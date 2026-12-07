@@ -139,7 +139,7 @@ describe("collapseTurns", () => {
   it("stands at its host's timeline position, taking a new row when that position lands", () => {
     const live = collapse([user("u1"), shell("c1"), reply("r1")]);
     expect(live.summaryRowsByHostId.get("u1")).not.toHaveProperty("timelineCursor");
-    const cursor = { epoch: "epoch-1", seq: 7 };
+    const cursor = { epoch: "epoch-1", seq: 7, anchorSeq: 7 };
     const placed = [{ ...user("u1"), timelineCursor: cursor }, shell("c1"), reply("r1")];
     const canonical = collapse(placed, { previousSummaryRowsByHostId: live.summaryRowsByHostId });
     expect(canonical.summaryRowsByHostId.get("u1")).not.toBe(live.summaryRowsByHostId.get("u1"));
@@ -162,11 +162,12 @@ describe("collapseTurns", () => {
     create.payload.data.detail = { type: "unknown", input: { title: "Side fix" }, output: null };
     const finished = shell("finished");
     if (finished.payload.source !== "agent") throw new Error("Expected agent tool");
-    finished.payload.data.name = "agent_notification";
-    finished.payload.data.agentMessage = {
-      event: "finished",
-      sender: { id: "worker", title: "PR helper" },
+    finished.payload.data.name = "agent_finished";
+    finished.payload.data.detail = {
+      type: "plain_text",
+      label: "PR helper",
       text: "Finished",
+      icon: "bot",
     };
     const items: StreamItem[] = [
       user("u1"),

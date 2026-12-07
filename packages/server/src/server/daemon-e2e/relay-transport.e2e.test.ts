@@ -114,6 +114,9 @@ async function openUpdatedRelayClient(args: {
   channel: SecureChannel;
   serverInfo: { features?: Record<string, unknown> };
   messages: unknown[];
+  wireOutbound: Array<{ isBinary: boolean; byteLength: number }>;
+  wireInbound: Array<{ isBinary: boolean; text: string | null }>;
+  retryHello: () => void;
   waitFor: (predicate: (message: unknown) => boolean) => Promise<unknown>;
   close: () => void;
 }> {
@@ -125,8 +128,18 @@ async function openUpdatedRelayClient(args: {
       role: "client",
     }),
   );
+  const wireOutbound: Array<{ isBinary: boolean; byteLength: number }> = [];
+  const wireInbound: Array<{ isBinary: boolean; text: string | null }> = [];
+  let helloText: string | undefined;
   const transport: Transport = {
-    send: (data) => ws.send(data),
+    send: (data) => {
+      if (typeof data === "string") helloText ??= data;
+      wireOutbound.push({
+        isBinary: typeof data !== "string",
+        byteLength: typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength,
+      });
+      ws.send(data);
+    },
     close: (code?: number, reason?: string) => ws.close(code, reason),
     onmessage: null,
     onclose: null,
@@ -134,10 +147,10 @@ async function openUpdatedRelayClient(args: {
   };
   ws.on("message", (data, isBinary) => {
     const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
+    const text = isBinary ? null : buffer.toString("utf8");
+    wireInbound.push({ isBinary, text });
     transport.onmessage?.({
-      data: isBinary
-        ? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
-        : buffer.toString("utf8"),
+      data: text ?? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       isBinary,
     });
   });
@@ -202,6 +215,12 @@ async function openUpdatedRelayClient(args: {
     channel,
     serverInfo: serverInfoMessage.message.payload,
     messages,
+    wireOutbound,
+    wireInbound,
+    retryHello: () => {
+      if (helloText === undefined) throw new Error("Missing relay handshake hello");
+      transport.send(helloText);
+    },
     waitFor,
     close: () => ws.close(),
   };
@@ -230,38 +249,35 @@ function parseEncryptedJson(sharedKey: Uint8Array, text: string): unknown {
   return JSON.parse(plaintext);
 }
 
-async function getAvailablePort(): Promise<number> {
+// Wrangler binds the port itself (`--port 0`) and reports it once it listens.
+// Reserving a free port first and passing it in races other test files that
+// bind ports between the reservation and wrangler's bind.
+async function waitForRelayListening(relay: ChildProcess, timeout = 60000): Promise<number> {
   return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close(() => reject(new Error("Failed to acquire port")));
-        return;
-      }
-      server.close(() => resolve(address.port));
-    });
+    const output: string[] = [];
+    const cleanup = () => {
+      clearTimeout(timer);
+      relay.stdout?.off("data", onData);
+      relay.stderr?.off("data", onData);
+      relay.off("exit", onExit);
+    };
+    const fail = (reason: string) => {
+      cleanup();
+      reject(new Error(`${reason}. Recent output:\n${output.slice(-20).join("")}`));
+    };
+    const onData = (data: Buffer) => {
+      output.push(data.toString());
+      const ready = /Ready on http:\/\/127\.0\.0\.1:(\d+)\r?\n/.exec(output.join(""));
+      if (!ready) return;
+      cleanup();
+      resolve(Number(ready[1]));
+    };
+    const onExit = (code: number | null) => fail(`Local relay exited with code ${code}`);
+    const timer = setTimeout(() => fail(`Local relay did not listen within ${timeout}ms`), timeout);
+    relay.stdout?.on("data", onData);
+    relay.stderr?.on("data", onData);
+    relay.once("exit", onExit);
   });
-}
-
-async function waitForServer(port: number, timeout = 15000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const socket = net.connect(port, "127.0.0.1", () => {
-          socket.end();
-          resolve();
-        });
-        socket.on("error", reject);
-      });
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`Server did not start on port ${port} within ${timeout}ms`);
 }
 
 async function waitForRelayWebSocketReady(port: number, timeout = 60000): Promise<void> {
@@ -333,7 +349,6 @@ async function waitForCapturedLog(
       await waitForRelayWebSocketReady(relayPort, 60000);
       return;
     }
-    relayPort = options.port ?? (await getAvailablePort());
     const relayDir = path.resolve(process.cwd(), "../relay");
     const relayArgs = [
       "wrangler",
@@ -342,11 +357,11 @@ async function waitForCapturedLog(
       "--ip",
       "127.0.0.1",
       "--port",
-      String(relayPort),
+      String(options.port ?? 0),
       "--live-reload=false",
       "--show-interactive-dev-session=false",
     ];
-    if (options.useLocalRelay) {
+    if (options.useLocalRelay !== false) {
       relayArgs.push("--var", "PASEO_RELAY_UPSTREAM:");
     }
     relayProcess = spawn(
@@ -386,7 +401,7 @@ async function waitForCapturedLog(
       }
     });
 
-    await waitForServer(relayPort, 30000);
+    relayPort = await waitForRelayListening(relayProcess);
     await waitForRelayWebSocketReady(relayPort, 60000);
   };
 
@@ -394,6 +409,7 @@ async function waitForCapturedLog(
     if (!relayProcess) return;
     const process = relayProcess;
     relayProcess = null;
+    if (process.exitCode !== null || process.signalCode !== null) return;
     const exited = once(process, "exit");
     process.kill("SIGTERM");
     await withTimeout(exited, 10000, "Local relay did not stop");
@@ -700,7 +716,113 @@ async function waitForCapturedLog(
     120000,
   );
 
-  test("daemon connects to relay and client ping/pong works through relay", async () => {
+  test("multi-photo >24 MiB batch crosses encrypted relay via file.upload.request with supportsDrain=false", async () => {
+    await startRelay({ useLocalRelay: true });
+    const daemon = await createTestPaseoDaemon({
+      relayEnabled: true,
+      relayEndpoint: `127.0.0.1:${relayPort}`,
+      relayUseTls: false,
+      relayPublicUseTls: false,
+    });
+    let client: HostClient | null = null;
+    let maxOutboundFrameBytes = 0;
+    try {
+      const offerUrl = await getPairingOfferUrl({
+        paseoHome: daemon.paseoHome,
+        relayEnabled: true,
+        relayEndpoint: daemon.config.relayEndpoint,
+      });
+      const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
+      client = new HostClient({
+        clientId: "uploaded-images-relay-mobile",
+        webSocketFactory: Object.assign(
+          (url: string) => {
+            const ws = new WebSocket(url);
+            const origSend = ws.send.bind(ws);
+            ws.send = ((data: Parameters<WebSocket["send"]>[0], ...rest: unknown[]) => {
+              let byteLength = 0;
+              if (typeof data === "string") {
+                byteLength = Buffer.byteLength(data, "utf8");
+              } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+                byteLength = data.byteLength;
+              }
+              if (byteLength > maxOutboundFrameBytes) {
+                maxOutboundFrameBytes = byteLength;
+              }
+              return (origSend as (...args: unknown[]) => unknown)(data, ...rest);
+            }) as WebSocket["send"];
+            return ws;
+          },
+          { supportsDrain: false },
+        ),
+        url: buildRelayWebSocketUrl({
+          endpoint: `127.0.0.1:${relayPort}`,
+          useTls: false,
+          serverId,
+          role: "client",
+        }),
+        e2ee: { enabled: true, daemonPublicKeyB64 },
+        reconnect: { baseDelayMs: 100, maxDelayMs: 100 },
+      });
+      await client.connect();
+      const statuses: string[] = [];
+      client.subscribeConnectionStatus((state) => statuses.push(state.status));
+
+      const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
+
+      // 13 photos × 2 MiB = 26 MiB (> 24 MiB) uploaded sequentially over encrypted relay
+      const photoCount = 13;
+      const photoSize = 2 * 1024 * 1024;
+      const uploadedImageAttachments = [];
+      for (let index = 0; index < photoCount; index += 1) {
+        const bytes = new Uint8Array(photoSize);
+        bytes.fill((index + 17) & 0xff);
+        bytes[0] = 0xff;
+        bytes[1] = 0xd8;
+        bytes[photoSize - 1] = index;
+
+        const upload = await client.uploadFile({
+          fileName: `relay-photo-${index + 1}.jpg`,
+          mimeType: "image/jpeg",
+          bytes,
+        });
+        expect(upload.error).toBeNull();
+        expect(upload.file).not.toBeNull();
+        uploadedImageAttachments.push({
+          ...upload.file!,
+          role: "image" as const,
+        });
+      }
+
+      await client.sendMessage(agent.id, "Check all 13 relay photos", {
+        messageId: "relay-batch-13",
+        attachments: uploadedImageAttachments,
+      });
+
+      // Every frame stayed tiny (well under 16 MiB OkHttp and 32 MiB relay caps).
+      expect(maxOutboundFrameBytes).toBeLessThan(256 * 1024);
+
+      // Connection never dropped or reconnected.
+      await client.ping();
+      expect(statuses).toEqual(["connected"]);
+
+      const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
+      const userRow = timeline.entries.find(
+        (entry) =>
+          entry.item.type === "user_message" && entry.item.clientMessageId === "relay-batch-13",
+      );
+      expect(userRow?.item.type).toBe("user_message");
+      if (userRow?.item.type === "user_message") {
+        expect(userRow.item.images).toHaveLength(photoCount);
+      }
+    } finally {
+      await client?.close();
+      await daemon.close();
+      await stopRelay();
+    }
+  }, 120000);
+
+  test("daemon connects to relay and client ping/pong works through relay when protected security is opted out", async () => {
     process.env.PASEO_PRIMARY_LAN_IP = "192.168.1.12";
 
     const { logger, lines } = createCapturingLogger();
@@ -711,6 +833,7 @@ async function waitForCapturedLog(
       logger,
       relayEnabled: true,
       relayEndpoint: `127.0.0.1:${relayPort}`,
+      relayRequireProtectedSecurity: false,
     });
 
     try {
@@ -719,9 +842,19 @@ async function waitForCapturedLog(
         relayEnabled: daemon.config.relayEnabled,
         relayEndpoint: daemon.config.relayEndpoint,
         relayPublicEndpoint: daemon.config.relayPublicEndpoint,
+        relayRequireProtectedSecurity: daemon.config.relayRequireProtectedSecurity,
         appBaseUrl: daemon.config.appBaseUrl,
       });
-      const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
+      const offer = ConnectionOfferSchema.parse(
+        JSON.parse(
+          Buffer.from(
+            offerUrl.slice(offerUrl.indexOf("#offer=") + "#offer=".length),
+            "base64url",
+          ).toString("utf8"),
+        ),
+      );
+      expect(offer.minimumSecurityMode).toBeUndefined();
+      const { serverId, daemonPublicKeyB64 } = offer;
 
       const stableClientId = `cid_test_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
       const ws = new WebSocket(
@@ -873,11 +1006,31 @@ async function waitForCapturedLog(
         expect(client.channel.securityMode()).toBe("protected");
         expect(client.serverInfo.features?.relayProtectedSecurity).toBe(true);
 
-        await client.channel.send(JSON.stringify({ type: "ping" }));
+        const pingPayload = JSON.stringify({ type: "ping" });
+        const inboundBeforeRetry = client.wireInbound.length;
+        client.retryHello();
+        const outboundBeforePing = client.wireOutbound.length;
+        await client.channel.send(pingPayload);
         const pong = await client.waitFor(
           (message) => (message as { type?: string }).type === "pong",
         );
         expect(pong).toEqual({ type: "pong" });
+        // Handshake frames (e2ee_hello / e2ee_ready) are text; every protected
+        // application JSON frame (hello, server_info, ping, pong) crosses as binary.
+        expect(client.wireOutbound[0]?.isBinary).toBe(false);
+        const readyText = client.wireInbound[0]?.text;
+        if (readyText == null) throw new Error("Missing text relay handshake ready");
+        expect(JSON.parse(readyText)).toMatchObject({ type: "e2ee_ready" });
+        expect(client.wireInbound.slice(inboundBeforeRetry)).toContainEqual({
+          isBinary: false,
+          text: readyText,
+        });
+        const pingWire = client.wireOutbound[outboundBeforePing];
+        expect(pingWire?.isBinary).toBe(true);
+        expect(pingWire?.byteLength).toBe(client.channel.outboundWireByteLength(pingPayload));
+        const applicationFrames = client.wireInbound.filter((frame) => frame.text !== readyText);
+        expect(applicationFrames.length).toBeGreaterThanOrEqual(2);
+        expect(applicationFrames.every((frame) => frame.isBinary)).toBe(true);
         await waitForCapturedLog(
           lines,
           (line) => line.includes('"securityMode":"protected"'),
@@ -896,7 +1049,7 @@ async function waitForCapturedLog(
     }
   }, 90000);
 
-  test("daemon requiring protected security rejects a legacy relay client and admits an updated one", async () => {
+  test("daemon defaults to requiring protected security: rejects a legacy relay client and admits an updated one", async () => {
     process.env.PASEO_PRIMARY_LAN_IP = "192.168.1.12";
 
     const { logger, lines } = createCapturingLogger();
@@ -907,7 +1060,6 @@ async function waitForCapturedLog(
       logger,
       relayEnabled: true,
       relayEndpoint: `127.0.0.1:${relayPort}`,
-      relayRequireProtectedSecurity: true,
     });
 
     try {
@@ -1014,6 +1166,7 @@ async function waitForCapturedLog(
         logger,
         relayEnabled: true,
         relayEndpoint: `127.0.0.1:${relayPort}`,
+        relayRequireProtectedSecurity: false,
       });
 
       try {
@@ -1132,6 +1285,7 @@ async function waitForCapturedLog(
       logger,
       relayEnabled: true,
       relayEndpoint: `127.0.0.1:${relayPort}`,
+      relayRequireProtectedSecurity: false,
     });
 
     try {
@@ -1140,6 +1294,7 @@ async function waitForCapturedLog(
         relayEnabled: daemon.config.relayEnabled,
         relayEndpoint: daemon.config.relayEndpoint,
         relayPublicEndpoint: daemon.config.relayPublicEndpoint,
+        relayRequireProtectedSecurity: daemon.config.relayRequireProtectedSecurity,
         appBaseUrl: daemon.config.appBaseUrl,
       });
       const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
@@ -1278,6 +1433,7 @@ async function waitForCapturedLog(
       logger,
       relayEnabled: true,
       relayEndpoint: `127.0.0.1:${relayPort}`,
+      relayRequireProtectedSecurity: false,
     });
 
     try {
@@ -1286,6 +1442,7 @@ async function waitForCapturedLog(
         relayEnabled: daemon.config.relayEnabled,
         relayEndpoint: daemon.config.relayEndpoint,
         relayPublicEndpoint: daemon.config.relayPublicEndpoint,
+        relayRequireProtectedSecurity: daemon.config.relayRequireProtectedSecurity,
         appBaseUrl: daemon.config.appBaseUrl,
       });
       const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);

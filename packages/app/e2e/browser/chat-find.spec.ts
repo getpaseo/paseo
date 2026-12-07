@@ -20,7 +20,9 @@ import {
 } from "../support/helpers/composer";
 
 import { openCommandCenter, closeCommandCenter } from "../support/helpers/command-center";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
+  PROMPT_PLUGIN_ID,
   expectPromptsDrawnByPlugin,
   withPromptTimelinePlugin,
 } from "../support/helpers/plugin-timeline";
@@ -279,6 +281,7 @@ test("finds text in a prompt a timeline plugin draws", async ({ page }, testInfo
     await agent.client.waitForFinish(agent.agentId, 15_000);
     await withPromptTimelinePlugin(async () => {
       await openAgentRoute(page, agent);
+      await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
       await expectPromptsDrawnByPlugin(page);
       await openChatFind(page);
       await query(page).fill("scope-needle");
@@ -606,6 +609,35 @@ async function refocusFindAndReplaceQuery(page: Page, shortcut: string) {
   await page.keyboard.type("a.b");
   await expect(query(page)).toHaveValue("a.b");
   await expectHighlight(page, "a.b");
+  await typeInTheSameTaskAsShortcut(page, shortcut, "x");
+  await page.keyboard.type(".y");
+  await expect(query(page)).toHaveValue("x.y");
+}
+
+/**
+ * A fast typist's first key can land before the browser runs any timer queued
+ * by the shortcut. Pressing the shortcut and typing in one task makes that
+ * ordering certain instead of left to CI speed.
+ */
+async function typeInTheSameTaskAsShortcut(page: Page, shortcut: string, text: string) {
+  await composerLocator(page).click();
+  await expectComposerFocused(page);
+  await composerLocator(page).evaluate(
+    (element, { metaKey, typed }) => {
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "f",
+          metaKey,
+          ctrlKey: !metaKey,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      document.execCommand("insertText", false, typed);
+    },
+    { metaKey: shortcut.startsWith("Meta"), typed: text },
+  );
+  await expect(query(page)).toBeFocused();
 }
 
 async function expectCommandCenterOwnsFindShortcut(page: Page, shortcut: string) {

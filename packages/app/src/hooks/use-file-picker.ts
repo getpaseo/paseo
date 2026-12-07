@@ -4,7 +4,11 @@ import { File } from "expo-file-system";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
 import { getMimeTypeFromPath } from "@/attachments/file-types";
-import { readDesktopFileBytes, type SelectedFile } from "@/attachments/selected-file";
+import {
+  readDesktopFileBytes,
+  selectedFileFromWebFile,
+  type SelectedFile,
+} from "@/attachments/selected-file";
 
 async function pickFilesWithDesktopDialog(): Promise<SelectedFile[] | null> {
   const dialog = getDesktopHost()?.dialog;
@@ -52,15 +56,7 @@ function pickFilesWithWebInput(): Promise<SelectedFile[] | null> {
         return;
       }
 
-      const result: SelectedFile[] = [];
-      for (const file of files) {
-        result.push({
-          fileName: file.name,
-          mimeType: file.type || getMimeTypeFromPath(file.name),
-          readBytes: async () => new Uint8Array(await file.arrayBuffer()),
-        });
-      }
-      resolve(result);
+      resolve(files.map(selectedFileFromWebFile));
     });
 
     input.addEventListener("cancel", () => {

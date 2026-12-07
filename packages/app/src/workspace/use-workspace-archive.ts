@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-context";
@@ -14,7 +14,11 @@ import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { archiveWorkspaceWithUndo, supportsWorkspaceArchiveUndo } from "@/workspace/archive-undo";
 import {
   archiveWorkspaceOptimistically,
+  isWorkspaceArchiveAttemptPending,
+  isWorkspaceArchiveIndicatorVisible,
   runWorkspaceArchiveAttempt,
+  subscribeWorkspaceArchiveAttempts,
+  type WorkspaceArchiveConfirmContext,
   type WorkspaceArchiveTarget,
 } from "@/workspace/workspace-archive";
 
@@ -41,6 +45,10 @@ export interface ArchiveWorkspaceInput {
 
 export interface WorkspaceArchiveController {
   archive: () => void;
+  /** True from the press until the archive starts or you cancel it, wherever it was pressed. */
+  isConfirming: boolean;
+  /** True only after a brief delay while waiting on the host's pre-archive check. */
+  isShowingArchiveIndicator: boolean;
 }
 
 export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArchiveController {
@@ -62,61 +70,88 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
   const onArchiveStartedRef = useRef(onArchiveStarted);
   onArchiveStartedRef.current = onArchiveStarted;
 
-  const archiveWorkspaceRecord = useCallback(async () => {
-    const client = getHostRuntimeStore().getClient(serverId);
-    if (!client) {
-      toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
-      return;
-    }
-    const workspace = { serverId, workspaceId };
-    onSetHiding?.(true);
-    try {
-      onArchiveStartedRef.current(workspace);
-      if (supportsWorkspaceArchiveUndo(serverId)) {
-        await archiveWorkspaceWithUndo({
-          client,
-          workspace,
-          toast,
-          onArchiveCommitted: () => purgeArchivedWorkspaceState(workspace),
-        });
-      } else {
-        // COMPAT(workspaceArchiveUndo): hosts before v0.15.3 cannot undo; remove after 2027-05-06.
-        await archiveWorkspaceOptimistically({ client, workspace });
-        purgeArchivedWorkspaceState(workspace);
+  const archiveWorkspaceRecord = useCallback(
+    async (options?: { force: boolean }) => {
+      const client = getHostRuntimeStore().getClient(serverId);
+      if (!client) {
+        toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
+        return;
       }
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : t("sidebar.workspace.toasts.archiveFailed"),
-      );
-    } finally {
-      onSetHiding?.(false);
-    }
-  }, [onSetHiding, serverId, t, toast, workspaceId]);
-
-  // The host removes a worktree it archives, uncommitted work included. Ask it what that would
-  // lose: the sidebar row's git status is empty until the row receives it.
-  const confirmWorktreeArchive = useCallback(async (): Promise<boolean> => {
-    const client = getHostRuntimeStore().getClient(serverId);
-    if (!client) {
-      toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
-      return false;
-    }
-    const risk = await readWorktreeArchiveRisk(client, workspaceDirectory).catch(
-      (error: unknown) => {
+      const workspace = { serverId, workspaceId };
+      onSetHiding?.(true);
+      try {
+        onArchiveStartedRef.current(workspace);
+        if (supportsWorkspaceArchiveUndo(serverId)) {
+          await archiveWorkspaceWithUndo({
+            client,
+            workspace,
+            force: options?.force,
+            toast,
+            onArchiveCommitted: () => purgeArchivedWorkspaceState(workspace),
+          });
+        } else {
+          // COMPAT(workspaceArchiveUndo): hosts before v0.15.3 cannot undo; remove after 2027-05-06.
+          await archiveWorkspaceOptimistically({ client, workspace, force: options?.force });
+          purgeArchivedWorkspaceState(workspace);
+        }
+      } catch (error) {
         toast.error(
           error instanceof Error ? error.message : t("sidebar.workspace.toasts.archiveFailed"),
         );
+      } finally {
+        onSetHiding?.(false);
+      }
+    },
+    [onSetHiding, serverId, t, toast, workspaceId],
+  );
+
+  // Ask the host what the archive would lose. The sidebar may not have loaded Git status.
+  const confirmWorktreeArchive = useCallback(
+    async (context: WorkspaceArchiveConfirmContext): Promise<{ force: boolean } | null> => {
+      const client = getHostRuntimeStore().getClient(serverId);
+      if (!client) {
+        toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
         return null;
-      },
-    );
-    if (!risk) {
-      return false;
-    }
-    return await confirmRiskyWorktreeArchive(
-      { workspaceName: name, diffStat, ...risk },
-      warningLabels,
-    );
-  }, [diffStat, name, serverId, t, toast, warningLabels, workspaceDirectory]);
+      }
+      const risk = await readWorktreeArchiveRisk(client, workspaceDirectory).catch(
+        (error: unknown) => {
+          toast.error(
+            error instanceof Error ? error.message : t("sidebar.workspace.toasts.archiveFailed"),
+          );
+          return null;
+        },
+      );
+      if (!risk) {
+        return null;
+      }
+      const confirmed = await confirmRiskyWorktreeArchive(
+        { workspaceName: name, diffStat, ...risk },
+        warningLabels,
+        { onPromptOpen: context.onAwaitingConfirmation },
+      );
+      return confirmed ? { force: risk.isDirty === true } : null;
+    },
+    [diffStat, name, serverId, t, toast, warningLabels, workspaceDirectory],
+  );
+
+  const readIsConfirming = useCallback(
+    () => isWorkspaceArchiveAttemptPending({ serverId, workspaceId }),
+    [serverId, workspaceId],
+  );
+  const isConfirming = useSyncExternalStore(
+    subscribeWorkspaceArchiveAttempts,
+    readIsConfirming,
+    readIsConfirming,
+  );
+  const readIsShowingArchiveIndicator = useCallback(
+    () => isWorkspaceArchiveIndicatorVisible({ serverId, workspaceId }),
+    [serverId, workspaceId],
+  );
+  const isShowingArchiveIndicator = useSyncExternalStore(
+    subscribeWorkspaceArchiveAttempts,
+    readIsShowingArchiveIndicator,
+    readIsShowingArchiveIndicator,
+  );
 
   const archive = useCallback(() => {
     void runWorkspaceArchiveAttempt({
@@ -128,5 +163,7 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
 
   return {
     archive,
+    isConfirming,
+    isShowingArchiveIndicator,
   };
 }

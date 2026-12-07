@@ -39,7 +39,7 @@ test("real OpenCode server advertises agent-scoped notification descriptions", a
     logger,
   };
   const bridge = new OpenCodeBridge({ paseoHome: root, logger });
-  bridge.setManifestCatalog(createPaseoAgentToolManifest(dependencies));
+  bridge.setManifestCatalogFactory(() => createPaseoAgentToolManifest(dependencies));
   const manager = new OpenCodeServerManager({
     logger,
     resolveHomeDir: () => root,
@@ -138,7 +138,7 @@ test("real OpenCode server shares one process while shell.env stays session-scop
   await bridge.start();
   const firstTools = createCallerCatalog("real-agent-one");
   const secondTools = createCallerCatalog("real-agent-two");
-  bridge.setManifestCatalog(firstTools);
+  bridge.setManifestCatalogFactory(() => firstTools);
   const manager = new OpenCodeServerManager({
     logger,
     resolveHomeDir: () => root,
@@ -270,7 +270,7 @@ test("real OpenCode server asks before running a Paseo tool with an ask rule", a
   const bridge = new OpenCodeBridge({ paseoHome: root, logger });
   await bridge.start();
   const catalog = createCallerCatalog("ask-rule-agent");
-  bridge.setManifestCatalog(catalog);
+  bridge.setManifestCatalogFactory(() => catalog);
   const realSettings = getRealProviderRuntimeSettings("opencode");
   const runtimeSettings = {
     ...realSettings,
@@ -356,7 +356,7 @@ test("v2 native tool bridge preserves caller identity", async () => {
   const logger = createTestLogger();
   const bridge = new OpenCodeBridge({ paseoHome: root, logger });
   const catalog = createCallerCatalog("paseo-v2-caller");
-  bridge.setManifestCatalog(catalog);
+  bridge.setManifestCatalogFactory(() => catalog);
   await bridge.start();
   const client = new OpenCodeV2AgentClient({ logger, bridge });
   let session: Awaited<ReturnType<typeof client.createSession>> | undefined;

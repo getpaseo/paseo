@@ -13,7 +13,7 @@ export const PLUGIN_GRID_CLASS =
 
 /** First allowed image, or the plugin tile on a quiet backdrop when there is none. */
 function PluginShot({ plugin }: { plugin: Plugin }) {
-  const url = firstMediaImage(plugin);
+  const url = firstMediaImage(plugin, useLocale());
   return (
     <div
       aria-hidden
