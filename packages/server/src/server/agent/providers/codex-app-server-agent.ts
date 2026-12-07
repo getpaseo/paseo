@@ -3994,6 +3994,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private unpairedCompactionNotificationCompletions = 0;
   private unpairedCompactionItemCompletions = 0;
   private connectionState: "disconnected" | "history-ready" | "connected" = "disconnected";
+  // Resuming a thread can start a saved goal. Keep metadata local after Stop retires its runtime.
+  private retiredForInterrupt = false;
   private connectionPromise: Promise<void> | null = null;
   private connectingRuntime: ConnectingCodexRuntime | null = null;
   private readonly startupAbort = new AbortController();
@@ -4090,7 +4092,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  async connect(): Promise<void> {
+  async connect({ forMetadata = false }: { forMetadata?: boolean } = {}): Promise<void> {
     // A replacement process must not inherit the previous process's queued events.
     if (this.connectionState === "disconnected") await this.pendingNotifications;
     if (this.closed) {
@@ -4099,7 +4101,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (this.interruptRecovery) {
       throw new Error("The previous Codex runtime has not stopped. Try Stop again.");
     }
-    if (this.connectionState !== "disconnected") return;
+    if (this.connectionState !== "disconnected" || (forMetadata && this.retiredForInterrupt))
+      return;
     if (this.connectionPromise) {
       await this.connectionPromise;
       if (this.closed) {
@@ -4209,6 +4212,10 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw this.createClosedError();
       }
       this.connectionState = "connected";
+      if (this.retiredForInterrupt) {
+        this.retiredForInterrupt = false;
+        this.cachedRuntimeInfo = null;
+      }
       this.background.changed(this.currentThreadId);
     } catch (error) {
       try {
@@ -5399,9 +5406,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
     if (this.cachedRuntimeInfo) return { ...this.cachedRuntimeInfo };
     if (this.connectionState === "disconnected") {
-      await this.connect();
+      await this.connect({ forMetadata: true });
     }
-    if (!this.currentThreadId) {
+    if (!this.currentThreadId && !this.retiredForInterrupt) {
       await this.ensureThread();
     }
     const info: AgentRuntimeInfo = {
@@ -6074,6 +6081,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.client = null;
     this.interruptRecovery = null;
     this.connectionState = "disconnected";
+    this.retiredForInterrupt = true;
   }
 
   stopBackgroundWork(id: string): Promise<void> {
@@ -6314,7 +6322,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   async listCommands(): Promise<AgentSlashCommand[]> {
     const prompts = await listCodexCustomPrompts(this.codexHome);
     if (this.connectionState === "disconnected") {
-      await this.connect();
+      await this.connect({ forMetadata: true });
     } else {
       await this.loadSkills();
     }

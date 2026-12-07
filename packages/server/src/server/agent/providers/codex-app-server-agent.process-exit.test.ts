@@ -680,13 +680,18 @@ test("runtime info cannot reconnect after Stop fails to retire an in-flight reco
     await session.interrupt();
 
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({ sessionId: "thread-1" });
+    await expect(session.listCommands?.()).resolves.toContainEqual(
+      expect.objectContaining({ name: "compact" }),
+    );
+    expect(replacement.requests()).toEqual([]);
+
+    await session.startTurn("use the recovered runtime");
     expect(replacement.requests()).toContainEqual(
       expect.objectContaining({
         method: "thread/resume",
         params: expect.objectContaining({ threadId: "thread-1" }),
       }),
     );
-    await session.startTurn("use the recovered runtime");
     await expect(replacement.waitForTurnStart()).resolves.toMatchObject({ threadId: "thread-1" });
   } finally {
     vi.useRealTimers();
@@ -762,6 +767,8 @@ test.each(["spawn", "initialize", "spawn timeout"])(
       expect(reconnect.requests().map(({ method }) => method)).not.toContain("thread/resume");
 
       await expect(session.getRuntimeInfo()).resolves.toMatchObject({ sessionId: "thread-1" });
+      expect(replacement.requests()).toEqual([]);
+      await session.startTurn("use the recovered runtime");
       expect(replacement.requests().map(({ method }) => method)).toContain("thread/resume");
     } finally {
       vi.useRealTimers();
@@ -929,6 +936,48 @@ test("replacement retires an unresponsive Codex app-server before resuming the s
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
   } finally {
     if (agentId) await manager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("changing Codex options after Stop retires the runtime leaves the saved goal stopped", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "codex-retired-goal-"));
+  const stalled = createFakeCodexAppServer({ "turn/interrupt": () => new Promise(() => {}) });
+  const resumed = createFakeCodexAppServer({
+    "thread/resume": () => {
+      resumed.startsTurn({ threadId: "thread-1", turnId: "resumed-goal" });
+      resumed.completeTurn();
+      return { thread: { id: "thread-1" } };
+    },
+  });
+  const manager = new AgentManager({
+    clients: { codex: new ProcessExitCodexClient([stalled, resumed]) },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const running = manager.runAgent(agent.id, "work on the goal");
+    const started = await stalled.waitForTurnStart();
+    stalled.startsTurn({ threadId: String(started.threadId), turnId: "stalled-turn" });
+    await manager.waitForAgentRunStart(agent.id);
+
+    const stopping = cancelAgentRunCommand({ agentManager: manager, logger }, agent.id);
+    await stalled.waitForRequest("turn/interrupt");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(stopping).resolves.toMatchObject({ cancelled: true });
+    await expect(running).resolves.toMatchObject({ canceled: true });
+
+    await manager.setAgentOptions(agent.id, { plan_mode: true });
+    expect(manager.getAgent(agent.id)?.config.providerOptions).toMatchObject({ plan_mode: true });
+    expect(manager.getAgent(agent.id)?.runtimeInfo?.sessionId).toBe(started.threadId);
+    expect(resumed.requests()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+    await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }
 });
