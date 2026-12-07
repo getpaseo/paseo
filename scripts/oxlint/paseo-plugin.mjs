@@ -16,6 +16,37 @@ export const NO_RAW_PRESSABLE_MESSAGE =
   "ComposerTrackRow; other rows use PressHighlight (@/components/ui/press-highlight); labelled " +
   "buttons use Button. See docs/design.md §2.";
 
+const RAW_TEXT_INPUT_NAMES = new Set(["EditingTextInput", "SheetAwareTextInput"]);
+const RAW_TEXT_INPUT_SOURCE_RE = /(?:^|\/)components\/ui\/text-input(?:\/|$)/;
+
+export const NO_RAW_TEXT_INPUT_MESSAGE =
+  "A raw EditingTextInput has no form chrome, focus ring, or inner outline suppression. Use " +
+  "FormTextInput (@/components/ui/form-field) for forms and textareas, or SearchField " +
+  "(@/components/ui/search-field) for search inputs. See docs/forms.md and docs/design.md §2.";
+
+const noRawTextInput = {
+  create(context) {
+    return {
+      ImportDeclaration(node) {
+        if (node.importKind === "type" || !RAW_TEXT_INPUT_SOURCE_RE.test(node.source.value)) {
+          return;
+        }
+        for (const specifier of node.specifiers) {
+          if (specifier.type === "ImportNamespaceSpecifier") {
+            context.report({ node: specifier, message: NO_RAW_TEXT_INPUT_MESSAGE });
+          } else if (
+            specifier.type === "ImportSpecifier" &&
+            specifier.importKind !== "type" &&
+            RAW_TEXT_INPUT_NAMES.has(specifier.imported.name)
+          ) {
+            context.report({ node: specifier, message: NO_RAW_TEXT_INPUT_MESSAGE });
+          }
+        }
+      },
+    };
+  },
+};
+
 const noRawPressable = {
   create(context) {
     return {
@@ -158,6 +189,7 @@ export default {
   meta: { name: "paseo" },
   rules: {
     "no-raw-pressable": noRawPressable,
+    "no-raw-text-input": noRawTextInput,
     "no-sync-io": noSyncIo,
   },
 };

@@ -1,6 +1,6 @@
 # Brand assets
 
-Canonical marks, lockups, and wordmark font for **Paseo** and **Paseo Hub**. These are the source assets that will replace the existing icons across the app, desktop client, website, docs, and Hub in follow-up work.
+Canonical marks, lockups, and wordmark font for **Paseo** and **Paseo Hub**. These are the source assets for the icons across the app, desktop client, website, docs, and Hub.
 
 ## Brand architecture
 
@@ -37,6 +37,10 @@ All lockups (`lockups/*.svg`) share a `144`-unit height (`140`-unit flower ink h
 ```text
 assets/brand/
   build.mjs                     Regenerates all marks and lockups
+  build-app-icons.mjs           Regenerates the desktop and mobile app icons
+  app-icons/
+    paseo-lit.png
+    paseo-dev-lit.png
   fonts/
     PlusJakartaSans-SemiBold.ttf
     OFL.txt
@@ -61,3 +65,27 @@ assets/brand/
 ```sh
 node assets/brand/build.mjs
 ```
+
+## App icons
+
+`build-app-icons.mjs` renders every desktop and mobile app icon from `marks/paseo-white.svg`: the white butterfly on a black tile, and a blueprint tile for desktop development builds. Regenerate them after changing the butterfly:
+
+```sh
+node assets/brand/build-app-icons.mjs
+```
+
+The icons that ship are flat. Each platform masks and lights its own icons, so lit artwork ends up lit twice. `app-icons/` keeps a lit version of the two desktop icons, a baked approximation of macOS Liquid Glass. Nothing uses them.
+
+The packaged Mac app (`packages/desktop/assets/icon.icon`) and the iOS app (`packages/app/assets/images/Paseo.icon`) take their icons from Icon Composer documents the script writes. Xcode's `actool` (26 or later) compiles them into live Liquid Glass layers plus dark, tinted, clear, and pre-26 fallback assets. iOS builds use only `Paseo.icon`; `packages/app/assets/images/icon.png` serves the root Expo `icon` field and Android legacy icons, and the Nix desktop build uses `icon.icns` because it has no Xcode.
+
+Android uses separate `android-icon-foreground.png` and `android-icon-monochrome.png` layers sized to keep the butterfly inside the `66 dp` circular safe zone on a `108 dp` adaptive canvas, plus a full-bleed opaque `512 × 512` store icon at `fastlane/metadata/android/en-US/images/icon.png` for Google Play and F-Droid. The web manifest splits rounded `purpose: "any"` icons from full-bleed opaque `purpose: "maskable"` icons sized inside the central `80%` safe circle.
+
+To see what Apple renders from either Icon Composer document without packaging the app, export it with Icon Composer's command line tool on a Mac:
+
+```sh
+"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" \
+  packages/app/assets/images/Paseo.icon --export-image --output-file icon.png \
+  --platform iOS --rendition Default --width 1024 --height 1024 --scale 1
+```
+
+`--rendition` also takes `Dark`, `TintedLight`, `TintedDark`, `ClearLight`, and `ClearDark`.

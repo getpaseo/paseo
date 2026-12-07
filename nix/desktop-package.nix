@@ -30,6 +30,8 @@ buildNpmPackage {
       # Exclude mobile-only platform code (we only need the web/electron build)
       !(lib.hasPrefix "/packages/app/android" relPath)
       && !(lib.hasPrefix "/packages/app/ios" relPath)
+      && !(lib.hasPrefix "/packages/react-native-enriched-markdown/android" relPath)
+      && !(lib.hasPrefix "/packages/react-native-enriched-markdown/ios" relPath)
       # Website is unrelated to the desktop app
       && !(lib.hasPrefix "/packages/website" relPath)
       # Documentation, CI definitions and agent/editor configuration. None of
@@ -97,6 +99,12 @@ buildNpmPackage {
   buildPhase = ''
     runHook preBuild
 
+    # npm ci runs with --ignore-scripts, so the root postinstall that applies
+    # patches/ never runs. The web bundle imports modules those patches add
+    # (lucide-react-native/context). The script spawns patch-package by name,
+    # which only resolves with node_modules/.bin on PATH (npm run sets it).
+    PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
+
     # Native deps (terminal emulation; libuv-linked on Linux)
     npm rebuild node-pty
 
@@ -126,6 +134,8 @@ buildNpmPackage {
         cd packages/desktop
         # The Nix output is not a distributable DMG, so leave it unsigned and
         # disable the hardened runtime that requires a matching signature.
+        # Compiling the Icon Composer document needs Xcode, which the build
+        # does not have, so use the prebuilt icns.
         CSC_IDENTITY_AUTO_DISCOVERY=false \
           npm exec --offline -- electron-builder \
             --config electron-builder.yml \
@@ -136,7 +146,8 @@ buildNpmPackage {
             --config.buildVersion=${lib.escapeShellArg buildVersion} \
             --config.mac.identity=null \
             --config.mac.hardenedRuntime=false \
-            --config.mac.notarize=false
+            --config.mac.notarize=false \
+            --config.mac.icon=assets/icon.icns
       )
     ''}
 

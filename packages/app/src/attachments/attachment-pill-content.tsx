@@ -1,13 +1,11 @@
 import type { ReactNode } from "react";
 import type { TFunction } from "i18next";
 import React from "react";
-import {
-  CircleDot,
-  FileText,
-  GitPullRequest,
-  MessageSquareCode,
-  MousePointer2,
-} from "lucide-react-native";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import FileText from "lucide-react-native/icons/file-text";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import MessageSquareCode from "lucide-react-native/icons/message-square-code";
+import MousePointer2 from "lucide-react-native/icons/mouse-pointer-2";
 import { withUnistyles } from "react-native-unistyles";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";

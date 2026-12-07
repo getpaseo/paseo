@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   FIT_TRANSFORM,
+  canPanContent,
   fitContentSize,
   isPointInsideTransformedContent,
   panContent,
@@ -41,6 +42,10 @@ function midpoint(points: ViewportPoint[]): ViewportPoint {
 
 function distance(points: ViewportPoint[]): number {
   return Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+}
+
+function preventDragStart(event: React.DragEvent<HTMLDivElement>): void {
+  event.preventDefault();
 }
 
 export function ZoomableViewport({
@@ -140,30 +145,41 @@ export function ZoomableViewport({
     return () => activeCanvas.removeEventListener("wheel", zoomWithWheel);
   }, [wheelActivation, zoomAt]);
 
-  const beginPointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
-    if (event.pointerType !== "mouse") setHasTouchInput(true);
-    if (pointersRef.current.size === 0) suppressClickRef.current = false;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    const points = Array.from(pointersRef.current.values());
-    if (points.length >= 2) {
+  const canPanAtCurrentTransform = useCallback(
+    () =>
+      fittedContent !== null &&
+      viewport !== null &&
+      canPanContent(transformRef.current.scale, fittedContent, viewport),
+    [fittedContent, viewport],
+  );
+
+  const beginPointer = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (event.pointerType !== "mouse") setHasTouchInput(true);
+      if (pointersRef.current.size === 0) suppressClickRef.current = false;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const points = Array.from(pointersRef.current.values());
+      if (points.length >= 2) {
+        gestureRef.current = {
+          type: "pinch",
+          distance: distance(points),
+          midpoint: midpoint(points),
+        };
+        setIsDragging(true);
+        return;
+      }
       gestureRef.current = {
-        type: "pinch",
-        distance: distance(points),
-        midpoint: midpoint(points),
+        type: "drag",
+        pointerId: event.pointerId,
+        startPoint: points[0],
+        startTransform: transformRef.current,
       };
-      setIsDragging(true);
-      return;
-    }
-    gestureRef.current = {
-      type: "drag",
-      pointerId: event.pointerId,
-      startPoint: points[0],
-      startTransform: transformRef.current,
-    };
-    setIsDragging(transformRef.current.scale > 1);
-  }, []);
+      setIsDragging(canPanAtCurrentTransform());
+    },
+    [canPanAtCurrentTransform],
+  );
 
   const movePointer = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
@@ -219,26 +235,29 @@ export function ZoomableViewport({
     [commitTransform, fittedContent, limits, viewport],
   );
 
-  const endPointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    pointersRef.current.delete(event.pointerId);
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    const remaining = Array.from(pointersRef.current.entries());
-    if (remaining.length === 1) {
-      const [pointerId, point] = remaining[0];
-      gestureRef.current = {
-        type: "drag",
-        pointerId,
-        startPoint: point,
-        startTransform: transformRef.current,
-      };
-      setIsDragging(transformRef.current.scale > 1);
-      return;
-    }
-    gestureRef.current = null;
-    setIsDragging(false);
-  }, []);
+  const endPointer = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      pointersRef.current.delete(event.pointerId);
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      const remaining = Array.from(pointersRef.current.entries());
+      if (remaining.length === 1) {
+        const [pointerId, point] = remaining[0];
+        gestureRef.current = {
+          type: "drag",
+          pointerId,
+          startPoint: point,
+          startTransform: transformRef.current,
+        };
+        setIsDragging(canPanAtCurrentTransform());
+        return;
+      }
+      gestureRef.current = null;
+      setIsDragging(false);
+    },
+    [canPanAtCurrentTransform],
+  );
 
   const handleCanvasClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -261,9 +280,13 @@ export function ZoomableViewport({
 
   const renderedCanvasStyle = useMemo<React.CSSProperties>(() => {
     let cursor: React.CSSProperties["cursor"] = "default";
-    if (transform.scale > 1) cursor = isDragging ? "grabbing" : "grab";
+    const canPan =
+      fittedContent !== null &&
+      viewport !== null &&
+      canPanContent(transform.scale, fittedContent, viewport);
+    if (canPan) cursor = isDragging ? "grabbing" : "grab";
     return { ...canvasDomStyle, cursor };
-  }, [isDragging, transform.scale]);
+  }, [fittedContent, isDragging, transform.scale, viewport]);
   const renderedContentStyle = useMemo<React.CSSProperties>(
     () => ({
       ...contentDomStyle,
@@ -286,6 +309,7 @@ export function ZoomableViewport({
         data-testid={testID ? `${testID}-canvas` : undefined}
         onClick={handleCanvasClick}
         onDoubleClick={reset}
+        onDragStart={preventDragStart}
         onFocusCapture={handleFocus}
         onBlurCapture={handleBlur}
         onMouseEnter={handleMouseEnter}

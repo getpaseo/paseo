@@ -301,7 +301,12 @@ paseo send <id> --no-wait "run this task"
 paseo send <id> --behavior interrupt "stop and do this instead"
 ```
 
-由 Agent 发起的发送（设置了 `PASEO_AGENT_ID`）默认引导正在进行的轮次。其他发送默认中断它。使用 `--behavior steer` 或 `--behavior interrupt` 覆盖默认行为。引导使用与客户端相同的后备方式：如果无法引导，正在进行的轮次会被中断并替换。
+除非消息不能等待，否则不要设置 `--behavior`。默认行为取决于发送方：
+
+- 由 Agent 发送（设置了 `PASEO_AGENT_ID`）时，默认是 `queue`。消息会等到接收方正在进行的轮次结束。`--behavior steer` 把消息加入正在进行的轮次，`--behavior interrupt` 停止该轮次，并用这条消息开始新的一轮。steer 或 interrupt 也会按顺序送达你在它之前排队的消息。
+- 由人发送时，默认是 `interrupt`。`--behavior steer` 则把消息加入正在进行的轮次。
+
+如果接收方的 Provider 无法引导，`steer` 会改为中断正在进行的轮次。使用 `--no-wait` 时，输出会说明 Agent 发送的消息发生了什么，以及如何立即送达排队中的消息。
 
 ## 查看日志 {#viewing-logs}
 
@@ -408,6 +413,8 @@ PASEO_LISTEN=127.0.0.1:6799 PASEO_RELAY_ENABLED=false paseo daemon run --home ~/
 
 仅限本地的 `start`、`daemon run`、`config`、`onboard` 和 `set-password` 会拒绝显式的 `--host`，并忽略 `PASEO_HOST`。端点操作保留 TCP、Unix 套接字、Windows 管道、SSH 和配对信息等传输方式。在宿主机上控制容器的 CLI 需要 `--host` 或 `PASEO_HOST`。
 
+通过中继配对时，CLI 最多等待 90 秒建立连接。
+
 ## Hub {#hub}
 
 ```bash
@@ -423,6 +430,7 @@ paseo hub disconnect           # End it
 paseo hub deploy               # Validate and install .paseo/triggers/*.yml
 paseo hub deploy --dry-run     # Validate without installing
 paseo hub deploy -p <project>   # Deploy an existing legacy project bundle
+paseo hub run <trigger> [prompt]  # Start a manual.run trigger
 paseo hub logout               # Remove the active stored CLI login
 ```
 
@@ -439,6 +447,18 @@ paseo hub logout               # Remove the active stored CLI login
 不提供执行模式的 Provider（例如 Pi）会被 `paseo hub init` 过滤掉，但仍可在 Hub 控制台或 `.paseo/triggers/*.yml` 中配置并通过 `paseo hub deploy` 部署。
 
 接着设置会询问允许的发送者身份（GitHub 用户名、Slack 成员 ID 或 Discord 用户 ID），对照已连接的 daemon 校验触发器，写入 `.paseo/triggers/<provider>-help.yml` 并询问是否部署。替换已有入门文件需要确认，同时保留其他触发器文件。见[生成的入门触发器](/docs/hub/configuration#generated-starter-trigger)。
+
+`paseo hub run` 启动带有 `manual.run` 事件的触发器：
+
+```bash
+paseo hub run triage
+paseo hub run deploy -i environment=staging "ship the hotfix"
+RUN_ID=$(paseo hub run triage --prompt-file report.md --quiet)
+```
+
+用 `-i name=value` 设置声明的输入，每个输入写一次。值不能包含空格；自由文本请放在提示词或 `--prompt-file` 中。Hub 以单个字符串接收输入和提示词，因此 `${{ paseo.prompt }}` 以这些 `name=value` 对开头；提示词或提示词文件开头的 `name=value` 对同样会设置输入。如果这段文本不可信，请用 `-i` 设置每个声明的输入；Hub 会拒绝同一输入的第二个值。在终端中省略触发器名称即可从列表中选择，缺少的必填输入会逐一询问。非 TTY、`--json` 和 `--quiet` 运行不会提示。
+
+Hub 接受运行后命令即以 `0` 退出，不会等待运行结束；请在 Hub 的 **Activity** 中查看进展。在 CI 中设置 `PASEO_HUB_URL` 和 `PASEO_HUB_API_KEY`。密钥需要 `runs:dispatch`；再加上 `configuration:validate`，即可在运行开始前检查 `-i` 名称。发送者名称为 `paseo-cli`；当触发器的 `filters.from_users` 限制发送者时，请传入 `--actor <name>`。如果不确定 Hub 是否收到了请求，请用错误信息中的 `--delivery-key` 重试，这样运行只会启动一次。Hub 保留使用某个键发送的第一个请求，因此修改任何内容时请换用新的键。
 
 交互式 `paseo hub logout` 会检查连接到同一 Hub 的 daemon，并在删除登录前询问是否断开。JSON 和非交互式退出不会提示或断开，除非传入 `--disconnect-daemon`（可配合 `--force`）。如果断开失败，登录凭据会保留。
 
