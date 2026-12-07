@@ -74,4 +74,6 @@ npm run typecheck         # always run after changes
 sqlite3 -readonly "$PASEO_HOME/paseo.db" "SELECT record_json FROM agents WHERE id = '{agent-id}'"
 ```
 
+In PowerShell, quote npm's argument separator (for example `npm run cli '--' ls -a -g` or `npm run build:desktop '--' --publish never --win`). PowerShell runs `npm` through the `npm.ps1` shim, which loses a bare `--`, so npm keeps the flags after it for itself.
+
 The globally installed `paseo` binary on macOS symlinks into the packaged desktop app, not this checkout. Session transcripts live at `~/.claude/projects/{cwd-with-dashes}/{session-id}.jsonl` and `~/.codex/sessions/{YYYY}/{MM}/{DD}/rollout-{timestamp}-{session-id}.jsonl`.
