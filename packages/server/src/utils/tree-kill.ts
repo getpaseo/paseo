@@ -87,7 +87,9 @@ function signalGroup(groupId: number, signal: NodeJS.Signals | 0): boolean {
     process.kill(-groupId, signal);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    const code = (error as NodeJS.ErrnoException).code;
+    // macOS reports EPERM for a process group whose remaining members are zombies.
+    if (code === "ESRCH" || (process.platform === "darwin" && code === "EPERM")) return false;
     throw error;
   }
 }
