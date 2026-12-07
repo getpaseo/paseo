@@ -94,6 +94,23 @@ Agent Provider，包括 Paseo 自带的一等 Provider 和你在 `agents.provide
 
 心智模型见 [Provider](/docs/providers)，Paseo 可以启动的全部 Agent 见[支持的 Provider](/docs/supported-providers)。要让 Claude 指向兼容 Anthropic 的端点（Z.AI、Alibaba/Qwen）、使用多个配置、自定义二进制文件、ACP Agent，以及了解 `additionalModels` 的合并行为，见[自定义 Provider](/docs/custom-providers)。完整的字段参考在 GitHub 上的 [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md)。
 
+## Agent 消息默认设置 {#agent-message-defaults}
+
+通过 `daemon.agentMessages` 设置 Agent 消息的接收方式，以及 Agent 作用域内的 MCP 是否订阅完成通知。更改配置后可重新加载，无需重启。
+
+```json
+{
+  "daemon": {
+    "agentMessages": {
+      "defaultBehavior": "queue",
+      "defaultNotifyOnFinish": false
+    }
+  }
+}
+```
+
+`defaultBehavior` 适用于 Agent 通过 CLI、WebSocket 和 MCP 发出的消息。连接多台主机时，由接收方守护进程选择消息行为。`defaultNotifyOnFinish` 控制发送方守护进程上的 MCP 通知订阅。CLI 和 WebSocket 不为发送方订阅这些通知。每次发送时显式指定的选项优先。未配置这些设置时，Paseo 会对 Agent 消息使用 `steer`，并默认向 Agent 作用域内的 MCP 发送方发送通知。
+
 ## 空闲运行时 {#idle-runtimes}
 
 当 daemon 的基础条件允许清理，且 Provider 已实现的安全检查也允许时，Paseo 会在可恢复的 Agent 空闲一小时后释放其进程。你的下一条提示词会恢复同一个会话。要为整个主机禁用此功能，请在 **设置 → 主机 → 守护进程** 中关闭 **释放空闲 Agent**，或设置：
