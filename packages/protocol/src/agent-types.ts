@@ -69,12 +69,21 @@ export interface McpSseServerConfig {
  */
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig | McpSseServerConfig;
 
+/**
+ * Closed, ordered security tiers for MCP mode-ceiling checks (lowest to highest).
+ * Separate from display `colorTier` and orthogonal to `isUnattended`.
+ */
+export const AGENT_MODE_PERMISSION_TIERS = ["planning", "safe", "moderate", "dangerous"] as const;
+
+export type AgentModePermissionTier = (typeof AGENT_MODE_PERMISSION_TIERS)[number];
+
 export interface AgentMode {
   id: string;
   label: string;
   description?: string;
   icon?: string;
   colorTier?: string;
+  isUnattended?: boolean;
 }
 
 export type ProviderStatus = "ready" | "loading" | "error" | "unavailable";
@@ -91,6 +100,8 @@ export interface AgentModelDefinition {
   contextWindowMaxTokens?: number;
   thinkingOptions?: AgentSelectOption[];
   defaultThinkingOptionId?: string;
+  /** A previous-release model. Pickers fold it behind the current models; search still finds it. */
+  legacy?: boolean;
 }
 
 export interface AgentSelectOption {
@@ -138,6 +149,8 @@ export interface ProviderSnapshotEntry {
   defaultModeId?: string | null;
   /** The provider can run a session behind an `agent.open.before` wrap. Absent means it cannot. */
   launchWrap?: boolean;
+  /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
+  shownModels?: string[];
 }
 
 export interface AgentFeatureToggle {
@@ -401,6 +414,25 @@ export interface PluginTimelineItem {
   data: JsonValue;
 }
 
+export interface ProviderSwitchContextSummary {
+  includedItems: number;
+  truncated: boolean;
+  charCount: number;
+  budgetChars: number;
+  omittedReasons?: string[];
+}
+
+export interface ProviderSwitchTimelineItem {
+  type: "provider_switch";
+  fromProvider: AgentProvider;
+  toProvider: AgentProvider;
+  fromModel?: string | null;
+  toModel?: string | null;
+  fromSessionId?: string | null;
+  toSessionId?: string | null;
+  context: ProviderSwitchContextSummary;
+}
+
 export interface AgentTaskItem {
   text: string;
   completed: boolean;
@@ -409,8 +441,22 @@ export interface AgentTaskItem {
   activeForm?: string;
 }
 
+export interface UploadedImage {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  path: string;
+}
+
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      images?: UploadedImage[];
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
@@ -423,7 +469,8 @@ export type AgentTimelineItem =
       modelChange?: { model: string | null };
     }
   | CompactionTimelineItem
-  | PluginTimelineItem;
+  | PluginTimelineItem
+  | ProviderSwitchTimelineItem;
 
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }

@@ -117,12 +117,18 @@ export function createChangeRequestWatches(deps: Dependencies) {
     windows.delete(url);
     clearTimeout(window.timer);
     for (const [recipientId, events] of window.recipients) {
-      deps.messages().enqueue({
-        recipientId,
-        source: { kind: "change-request-update", url },
-        prompt: [`Paseo change request update for ${url}`, ...events].join("\n"),
-        unarchive: false,
-      });
+      // Admission takes the digest's place in line now; the save is not awaited here.
+      void deps
+        .messages()
+        .enqueue({
+          recipientId,
+          source: { kind: "change-request-update", url },
+          text: [`Paseo change request update for ${url}`, ...events].join("\n"),
+          unarchive: false,
+        })
+        .catch((err) =>
+          deps.logger.warn({ err, url, recipientId }, "Could not enqueue change request update"),
+        );
     }
   }
 

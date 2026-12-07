@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,6 +14,9 @@ async function writeSource(files: Record<string, string>): Promise<void> {
   for (const [file, contents] of Object.entries(files)) {
     await mkdir(dirname(join(source, file)), { recursive: true });
     await writeFile(join(source, file), contents);
+  }
+  if (".gitignore" in files) {
+    await writeFile(join(worktree, ".gitignore"), files[".gitignore"]!);
   }
 }
 
@@ -47,6 +50,7 @@ beforeEach(async () => {
   await mkdir(source);
   await mkdir(worktree);
   execFileSync("git", ["init", "-q", source]);
+  execFileSync("git", ["init", "-q", worktree]);
 });
 
 afterEach(async () => {
@@ -250,6 +254,7 @@ describe("copyWorktreeIncludes", () => {
 
   it("matches patterns case-insensitively when the source repo ignores case", async () => {
     execFileSync("git", ["-C", source, "config", "core.ignoreCase", "true"]);
+    execFileSync("git", ["-C", worktree, "config", "core.ignoreCase", "true"]);
     await writeSource({
       ".gitignore": ".env\nconfig/\n",
       ".worktreeinclude": ".ENV\nCONFIG/a.json\n",
@@ -262,6 +267,7 @@ describe("copyWorktreeIncludes", () => {
 
   it("searches a pattern's path in the case it has on disk when the source repo ignores case", async () => {
     execFileSync("git", ["-C", source, "config", "core.ignoreCase", "true"]);
+    execFileSync("git", ["-C", worktree, "config", "core.ignoreCase", "true"]);
     await writeSource({
       ".gitignore": "Config/\nÉTÉ/\n",
       ".worktreeinclude": "config/a.json\nÉTÉ/sub/.env\n",
@@ -300,5 +306,112 @@ describe("copyWorktreeIncludes", () => {
     });
 
     expect(await copied()).toEqual(["newdir/.env"]);
+  });
+
+  it("rejects a symlinked parent directory in the destination worktree", async () => {
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await writeSource({
+      ".gitignore": "config/*.local.json\n",
+      ".worktreeinclude": "config/*.local.json\n",
+      "config/app.local.json": "SECRET=local",
+    });
+    await symlink(outside, join(worktree, "config"));
+
+    await expect(copyWorktreeIncludes(worktree, source)).rejects.toThrow(/symlink/i);
+    expect(existsSync(join(outside, "app.local.json"))).toBe(false);
+  });
+
+  it("rejects a dangling leaf symlink in the destination worktree", async () => {
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    const outsideTarget = join(outside, "stolen.env");
+    await writeSource({
+      ".gitignore": ".env\n",
+      ".worktreeinclude": ".env\n",
+      ".env": "SECRET=local",
+    });
+    await symlink(outsideTarget, join(worktree, ".env"));
+
+    await expect(copyWorktreeIncludes(worktree, source)).rejects.toThrow(/symlink/i);
+    expect(existsSync(outsideTarget)).toBe(false);
+  });
+
+  it("rejects a live leaf symlink in the destination worktree", async () => {
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    const outsideTarget = join(outside, "existing.env");
+    await writeFile(outsideTarget, "ORIGINAL");
+    await writeSource({
+      ".gitignore": ".env\n",
+      ".worktreeinclude": ".env\n",
+      ".env": "SECRET=local",
+    });
+    await symlink(outsideTarget, join(worktree, ".env"));
+
+    await expect(copyWorktreeIncludes(worktree, source)).rejects.toThrow(/symlink/i);
+    expect(await readFile(outsideTarget, "utf8")).toBe("ORIGINAL");
+  });
+
+  it("skips files that are not gitignored in the destination worktree", async () => {
+    await writeSource({
+      ".gitignore": ".env\nconfig/*.local.json\n",
+      ".worktreeinclude": ".env\nconfig/*.local.json\n",
+      ".env": "SECRET=root",
+      "config/app.local.json": "SECRET=config",
+    });
+    // Destination worktree only ignores .env, not config/*.local.json.
+    await writeFile(join(worktree, ".gitignore"), ".env\n");
+
+    const result = await copyWorktreeIncludes(worktree, source);
+    expect(result).toEqual({
+      kind: "copied",
+      copied: [".env"],
+      skipped: ["config/app.local.json"],
+    });
+    expect(existsSync(join(worktree, "config"))).toBe(false);
+  });
+
+  it("skips files that are tracked in the destination worktree even when deleted on disk", async () => {
+    await writeSource({
+      ".gitignore": ".env\nconfig/*.local.json\n",
+      ".worktreeinclude": ".env\nconfig/*.local.json\n",
+      ".env": "SECRET=source",
+      "config/app.local.json": "SECRET=config",
+    });
+    await writeFile(join(worktree, ".gitignore"), ".env\nconfig/*.local.json\n");
+    await writeFile(join(worktree, ".env"), "TRACKED=1");
+    execFileSync("git", ["add", ".gitignore"], { cwd: worktree, stdio: "pipe" });
+    execFileSync("git", ["add", "-f", ".env"], { cwd: worktree, stdio: "pipe" });
+    await rm(join(worktree, ".env"));
+
+    const result = await copyWorktreeIncludes(worktree, source);
+    expect(result).toEqual({
+      kind: "copied",
+      copied: ["config/app.local.json"],
+      skipped: [".env"],
+    });
+    expect(existsSync(join(worktree, ".env"))).toBe(false);
+  });
+
+  it("skips a tracked symlink in the destination worktree", async () => {
+    await writeSource({
+      ".gitignore": "local.json\n",
+      ".worktreeinclude": "local.json\n",
+      "local.json": '{"secret":true}',
+    });
+    await writeFile(join(worktree, ".gitignore"), "local.json\n");
+    await writeFile(join(worktree, "shared.json"), '{"shared":true}');
+    await symlink("shared.json", join(worktree, "local.json"));
+    execFileSync("git", ["add", ".gitignore", "shared.json"], { cwd: worktree, stdio: "pipe" });
+    execFileSync("git", ["add", "-f", "local.json"], { cwd: worktree, stdio: "pipe" });
+
+    const result = await copyWorktreeIncludes(worktree, source);
+    expect(result).toEqual({
+      kind: "copied",
+      copied: [],
+      skipped: ["local.json"],
+    });
+    expect(await readFile(join(worktree, "shared.json"), "utf8")).toBe('{"shared":true}');
   });
 });
