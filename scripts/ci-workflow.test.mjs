@@ -13,9 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relative as relativePath } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
 import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
+import { spawnArguments } from "./run-command.mjs";
 
 const repoRoot = new URL("../", import.meta.url);
 const ciWorkflowPath = new URL(".github/workflows/ci.yml", repoRoot);
@@ -95,7 +97,7 @@ function filesUnder(relativeDirectory, predicate) {
   return readdirSync(directory, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) =>
-      [relativeDirectory, relativePath(directory.pathname, entry.parentPath), entry.name]
+      [relativeDirectory, relativePath(fileURLToPath(directory), entry.parentPath), entry.name]
         .filter(Boolean)
         .join("/")
         .replaceAll("\\", "/"),
@@ -177,10 +179,16 @@ test("published npm packages declare and ship the repository license", () => {
   assert.match(rootManifest.scripts["release:ship:beta"], /^npm run release:push$/);
   const workspaceArgs = PUBLISH_WORKSPACES.map((workspace) => `--workspace=${workspace}`);
   const packed = JSON.parse(
-    execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json", ...workspaceArgs], {
-      cwd: repoRoot,
-      encoding: "utf8",
-    }),
+    execFileSync(
+      ...spawnArguments(
+        "npm",
+        ["pack", "--dry-run", "--ignore-scripts", "--json", ...workspaceArgs],
+        {
+          cwd: repoRoot,
+          encoding: "utf8",
+        },
+      ),
+    ),
   );
   const manifests = new Map(
     rootManifest.workspaces.map((workspace) => {
