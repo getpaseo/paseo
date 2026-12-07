@@ -2713,6 +2713,7 @@ export const ko: TranslationResources = {
     },
     backToWorkspace: "뒤로",
     addHost: "호스트 추가",
+    manageHosts: "호스트 관리",
     enableBuiltInDaemon: "내장 데몬 활성화",
     projects: "프로젝트",
     projectList: {
