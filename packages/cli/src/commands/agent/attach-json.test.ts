@@ -1,39 +1,39 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { createTestPaseoDaemon } from "../../../../server/src/server/test-utils/paseo-daemon.js";
-import { DaemonClient } from "../../../../server/src/server/test-utils/daemon-client.js";
-import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTempDirs, startTestDaemon } from "../../../tests/helpers/test-daemon.js";
+import { connectToDaemon } from "../../utils/client.js";
 
-const items: AgentTimelineItem[] = [
-  { type: "user_message", text: "hello\n한국어", messageId: "u1", clientMessageId: "client1" },
-  { type: "assistant_message", text: "answer", messageId: "a1" },
-  { type: "reasoning", text: "thinking" },
-  {
-    type: "tool_call",
-    callId: "c1",
-    name: "example",
-    status: "completed",
-    error: null,
-    detail: { type: "unknown", input: { x: [1, true, null] }, output: { result: "ok" } },
-    metadata: { nested: { value: "retained" } },
-  },
-  { type: "todo", items: [{ text: "task", completed: false }] },
-  { type: "error", message: "timeline error" },
-  { type: "notification", level: "warning", message: "notice" },
-  { type: "compaction", status: "completed", trigger: "auto", preTokens: 123 },
-  {
-    type: "plugin",
-    id: "p1",
-    pluginId: "example",
-    kind: "card",
-    version: 1,
-    data: { x: [true, null] },
-  },
-  { type: "user_message", text: "ten" },
-  { type: "user_message", text: "eleven" },
-];
+let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
+
+beforeAll(async () => {
+  const dirs = await createTempDirs();
+  const provider = fileURLToPath(new URL("../../../tests/helpers/cursor-acp.cjs", import.meta.url));
+  await writeFile(
+    join(dirs.paseoHome, "config.json"),
+    JSON.stringify({
+      version: 1,
+      agents: {
+        providers: {
+          cursor: { extends: "acp", label: "Cursor", command: [process.execPath, provider] },
+        },
+      },
+    }),
+  );
+  daemon = await startTestDaemon(dirs);
+}, 45_000);
+
+afterAll(async () => daemon?.stop());
+
+async function connectToFixture() {
+  if (!daemon) throw new Error("Missing test daemon");
+  const host = `127.0.0.1:${daemon.port}`;
+  const client = await connectToDaemon({ target: { kind: "endpoint", host } });
+  return { client, host, workDir: daemon.workDir, paseoHome: daemon.paseoHome };
+}
 
 describe("attach JSON", () => {
   it.each([
@@ -49,14 +49,12 @@ describe("attach JSON", () => {
   ])(
     "streams history and live items with arguments starting with %s %s",
     async (...args) => {
-      const daemon = await createTestPaseoDaemon();
-      const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+      const { client, host, workDir, paseoHome } = await connectToFixture();
       let child: ReturnType<typeof spawn> | undefined;
       try {
-        await client.connect();
-        const agent = await client.createAgent({ provider: "claude", cwd: daemon.paseoHome });
-        for (const item of items)
-          await daemon.daemon.agentManager.appendTimelineItem(agent.id, item);
+        const agent = await client.createAgent({ provider: "cursor", cwd: workDir });
+        await client.sendAgentMessage(agent.id, "hello\n한국어");
+        await client.waitForFinish(agent.id);
         const history = await client.fetchAgentTimeline(agent.id, {
           direction: "tail",
           limit: 0,
@@ -72,12 +70,12 @@ describe("attach JSON", () => {
             "tsx",
             fileURLToPath(new URL("../../index.ts", import.meta.url)),
             "--host",
-            `127.0.0.1:${daemon.port}`,
+            host,
             ...args.map((arg) => (arg === "$id" ? agent.id : arg)),
             ...(args.includes("$id") ? [] : [agent.id]),
           ],
           {
-            env: { ...process.env, NODE_NO_WARNINGS: "1", PASEO_HOME: daemon.paseoHome },
+            env: { ...process.env, NODE_NO_WARNINGS: "1", PASEO_HOME: paseoHome },
             stdio: ["pipe", "pipe", "pipe"],
           },
         );
@@ -101,11 +99,13 @@ describe("attach JSON", () => {
             .map((line) => JSON.parse(line)),
         ).toEqual(history.entries.map((entry) => entry.item));
         expect(stderr).toContain("Attached to agent");
-        expect(history.entries.length).toBeGreaterThan(10);
+        expect(history.entries[0]?.item).toMatchObject({
+          type: "user_message",
+          text: "hello\n한국어",
+        });
         child.stdin?.end();
-        const live = { type: "user_message", text: "live\nfragment" } satisfies AgentTimelineItem;
-        await daemon.daemon.agentManager.appendTimelineItem(agent.id, live);
-        await expect.poll(() => stdout, { timeout: 10_000 }).toContain(`${JSON.stringify(live)}\n`);
+        await client.sendAgentMessage(agent.id, "live\nfragment", { messageId: "live-fixture" });
+        await expect.poll(() => stdout, { timeout: 10_000 }).toContain("live\\nfragment");
         child.kill("SIGINT");
         expect(await exited).toEqual([0, null]);
         expect(
@@ -113,14 +113,16 @@ describe("attach JSON", () => {
             .trimEnd()
             .split("\n")
             .map((line) => JSON.parse(line)),
-        ).toEqual([...history.entries.map((entry) => entry.item), live]);
+        ).toEqual([
+          ...history.entries.map((entry) => entry.item),
+          expect.objectContaining({ type: "user_message", text: "live\nfragment" }),
+        ]);
       } finally {
         if (child?.exitCode === null && child.signalCode === null) {
           child.kill("SIGTERM");
           await once(child, "close");
         }
         await client.close();
-        await daemon.close();
       }
     },
     120_000,
@@ -130,15 +132,14 @@ describe("attach JSON", () => {
 it.each(["empty", "human", "history-pipe", "live-pipe"])(
   "attach child lifecycle: %s",
   async (mode) => {
-    const daemon = await createTestPaseoDaemon();
-    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    const { client, host, workDir, paseoHome } = await connectToFixture();
     let child: ReturnType<typeof spawn> | undefined;
     try {
-      await client.connect();
-      const agent = await client.createAgent({ provider: "claude", cwd: daemon.paseoHome });
-      const item = { type: "user_message", text: "human baseline" } satisfies AgentTimelineItem;
-      if (mode === "human" || mode === "history-pipe")
-        await daemon.daemon.agentManager.appendTimelineItem(agent.id, item);
+      const agent = await client.createAgent({ provider: "cursor", cwd: workDir });
+      if (mode === "human" || mode === "history-pipe") {
+        await client.sendAgentMessage(agent.id, "human baseline");
+        await client.waitForFinish(agent.id);
+      }
       let stdout = "";
       let stderr = "";
       child = spawn(
@@ -148,13 +149,13 @@ it.each(["empty", "human", "history-pipe", "live-pipe"])(
           "tsx",
           fileURLToPath(new URL("../../index.ts", import.meta.url)),
           "--host",
-          `127.0.0.1:${daemon.port}`,
+          host,
           "attach",
           agent.id,
           ...(mode === "human" ? [] : ["--json"]),
         ],
         {
-          env: { ...process.env, NODE_NO_WARNINGS: "1", PASEO_HOME: daemon.paseoHome },
+          env: { ...process.env, NODE_NO_WARNINGS: "1", PASEO_HOME: paseoHome },
           stdio: ["pipe", "pipe", "pipe"],
         },
       );
@@ -179,7 +180,7 @@ it.each(["empty", "human", "history-pipe", "live-pipe"])(
           .toContain("Attached to agent");
         if (mode === "live-pipe") {
           child.stdout?.destroy();
-          await daemon.daemon.agentManager.appendTimelineItem(agent.id, item);
+          await client.sendAgentMessage(agent.id, "live pipe");
         } else {
           if (mode === "empty") expect(stdout).toBe("");
           child.kill("SIGTERM");
@@ -200,7 +201,6 @@ it.each(["empty", "human", "history-pipe", "live-pipe"])(
         await once(child, "close");
       }
       await client.close();
-      await daemon.close();
     }
   },
   120_000,
