@@ -39,36 +39,12 @@ export function resolvePathFromBase(
   return resolve(baseCwd, trimmed);
 }
 
-function isExplicitWindowsPath(value: string): boolean {
-  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\]+[\\/][^\\]+/.test(value);
-}
-
-function isExplicitPosixPath(value: string): boolean {
-  return value.startsWith("/");
-}
-
-function normalizeFilterPath(value: string): string {
-  const trimmed = value.trim();
-  if (isExplicitWindowsPath(trimmed)) {
-    return win32.normalize(trimmed);
-  }
-  if (isExplicitPosixPath(trimmed)) {
-    return posix.normalize(trimmed);
-  }
-  return expandUserPath(trimmed);
-}
-
-export function isSameOrDescendantFilterPath(filterCwd: string, candidateCwd: string): boolean {
-  return isSameOrDescendantPath(normalizeFilterPath(filterCwd), normalizeFilterPath(candidateCwd));
-}
-
-export function isSameOrDescendantPath(basePath: string, candidatePath: string): boolean {
-  const isWindowsPath =
-    isExplicitWindowsPath(basePath) ||
-    isExplicitWindowsPath(candidatePath) ||
-    (process.platform === "win32" &&
-      !isExplicitPosixPath(basePath) &&
-      !isExplicitPosixPath(candidatePath));
+export function isSameOrDescendantPath(
+  basePath: string,
+  candidatePath: string,
+  options?: { platform?: NodeJS.Platform },
+): boolean {
+  const isWindowsPath = (options?.platform ?? process.platform) === "win32";
   const normalize = (value: string): string => {
     if (isWindowsPath) {
       return value.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();

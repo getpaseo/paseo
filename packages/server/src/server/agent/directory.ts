@@ -8,7 +8,7 @@ import {
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "../messages.js";
 import { CursorError } from "../pagination/cursor.js";
 import { SortablePager, type SortSpec } from "../pagination/sortable-pager.js";
-import { isSameOrDescendantFilterPath } from "../path-utils.js";
+import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import {
@@ -246,11 +246,12 @@ export function matchesAgentSnapshotFilters(
     requiresAttention?: boolean;
     thinkingOptionId?: string | null;
   },
+  cwdMatcher: (filterCwd: string | undefined, candidateCwd: string) => boolean = matchesAgentCwd,
 ): boolean {
   if (filter.statuses && filter.statuses.length > 0 && !filter.statuses.includes(agent.status)) {
     return false;
   }
-  if (!matchesAgentCwd(filter.cwd, agent.cwd)) {
+  if (!cwdMatcher(filter.cwd, agent.cwd)) {
     return false;
   }
   if (
@@ -268,7 +269,7 @@ export function matchesAgentSnapshotFilters(
 export function matchesAgentCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
   const trimmed = filterCwd?.trim();
   if (!trimmed) return true;
-  return isSameOrDescendantFilterPath(trimmed, candidateCwd);
+  return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
 }
 
 export function agentQueryMatchClass(

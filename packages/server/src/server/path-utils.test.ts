@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { expect, test, vi } from "vitest";
-import { expandUserPath, isSameOrDescendantFilterPath, resolvePathFromBase } from "./path-utils.js";
+import { expect, test } from "vitest";
+import { expandUserPath, isSameOrDescendantPath, resolvePathFromBase } from "./path-utils.js";
 
 test("expandUserPath and resolvePathFromBase expand ~/ everywhere and ~\\ only on win32", () => {
   expect(expandUserPath("~/dev/paseo")).toBe(resolve(homedir(), "dev/paseo"));
@@ -21,23 +21,15 @@ test("expandUserPath and resolvePathFromBase expand ~/ everywhere and ~\\ only o
   );
 });
 
-test("isSameOrDescendantFilterPath matches Windows drive and UNC paths case-insensitively on POSIX hosts", () => {
-  expect(isSameOrDescendantFilterPath("C:\\Dev", "c:\\dev\\repo")).toBe(true);
-  expect(isSameOrDescendantFilterPath("C:\\Dev", "D:\\dev\\repo")).toBe(false);
-  expect(isSameOrDescendantFilterPath("\\\\Server\\Share", "\\\\server\\share\\sub")).toBe(true);
-  if (process.platform !== "win32") {
-    expect(isSameOrDescendantFilterPath("/projects/repo", "/projects/repo\\archive")).toBe(false);
-    expect(isSameOrDescendantFilterPath("/projects/repo", "/projects/repo/archive")).toBe(true);
-  }
-});
-
-test("isSameOrDescendantFilterPath preserves POSIX case and separators on Windows hosts", () => {
-  const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  try {
-    expect(isSameOrDescendantFilterPath("/home/Alice/repo", "/home/alice/repo")).toBe(false);
-    expect(isSameOrDescendantFilterPath("/home/Alice/repo", "/home/Alice/repo/sub")).toBe(true);
-    expect(isSameOrDescendantFilterPath("/projects/repo", "/projects/repo\\archive")).toBe(false);
-  } finally {
-    platformSpy.mockRestore();
-  }
+test("isSameOrDescendantPath uses explicit or host platform separator and casing rules", () => {
+  expect(
+    isSameOrDescendantPath("/projects/repo", "/projects/repo\\archive", { platform: "linux" }),
+  ).toBe(false);
+  expect(
+    isSameOrDescendantPath("/home/Alice/repo", "/home/alice/repo", { platform: "linux" }),
+  ).toBe(false);
+  expect(isSameOrDescendantPath("C:\\Dev", "c:\\dev\\repo", { platform: "win32" })).toBe(true);
+  expect(
+    isSameOrDescendantPath("//Server/Share", "\\\\server\\share\\repo", { platform: "win32" }),
+  ).toBe(true);
 });

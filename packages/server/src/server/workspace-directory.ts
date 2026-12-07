@@ -19,7 +19,7 @@ import {
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
-import { isSameOrDescendantFilterPath } from "./path-utils.js";
+import { expandUserPath, isSameOrDescendantPath } from "./path-utils.js";
 import { CursorError } from "./pagination/cursor.js";
 import { SortablePager } from "./pagination/sortable-pager.js";
 import type { WorkspaceGitRuntimeSnapshot } from "./workspace-git-service.js";
@@ -363,7 +363,7 @@ export function resolveWorkspaceRecencyMs(
 function matchesWorkspaceCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
   const trimmed = filterCwd?.trim();
   if (!trimmed) return true;
-  return isSameOrDescendantFilterPath(trimmed, candidateCwd);
+  return isSameOrDescendantPath(expandUserPath(trimmed), expandUserPath(candidateCwd));
 }
 
 export function matchesWorkspaceFilterFields(input: {
@@ -373,8 +373,9 @@ export function matchesWorkspaceFilterFields(input: {
   background: boolean;
   searchFields: () => string[];
   filter: FetchWorkspacesRequestFilter | undefined;
+  cwdMatcher?: (filterCwd: string | undefined, candidateCwd: string) => boolean;
 }): { matched: boolean; matchClass: MatchClass | null } {
-  const { id, projectId, cwd, background, searchFields, filter } = input;
+  const { id, projectId, cwd, background, searchFields, filter, cwdMatcher } = input;
   const queryFilter = filter?.query?.trim() ?? "";
   if (background && filter?.includeBackground !== true && queryFilter !== id) {
     return { matched: false, matchClass: null };
@@ -388,7 +389,7 @@ export function matchesWorkspaceFilterFields(input: {
     return { matched: false, matchClass: null };
   }
 
-  if (!matchesWorkspaceCwd(filter.cwd, cwd)) {
+  if (!(cwdMatcher ?? matchesWorkspaceCwd)(filter.cwd, cwd)) {
     return { matched: false, matchClass: null };
   }
 

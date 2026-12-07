@@ -1,3 +1,4 @@
+import { posix, win32 } from "node:path";
 import { isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import {
   compareMatchClasses,
@@ -10,6 +11,7 @@ import type {
   ProjectPlacementPayload,
   WorkspaceDescriptorPayload,
 } from "../messages.js";
+import { expandUserPath, isSameOrDescendantPath } from "../path-utils.js";
 import {
   extractMetadataSearchFields,
   matchesWorkspaceFilterFields,
@@ -139,6 +141,44 @@ export function toAgentMcpListItem(agent: AgentSnapshotPayload): AgentDiscoveryI
   };
 }
 
+function inferCompatTargetPlatform(
+  candidatePaths: readonly string[],
+  filterCwd?: string,
+): NodeJS.Platform | undefined {
+  for (const candidate of candidatePaths) {
+    const trimmed = candidate.trim();
+    if (/^[a-zA-Z]:[\\/]|^\\\\[^\\]+[\\/]/.test(trimmed)) return "win32";
+    if (/^\/(?!\/)/.test(trimmed)) return "linux";
+  }
+  if (filterCwd) {
+    const trimmed = filterCwd.trim();
+    if (/^[a-zA-Z]:[\\/]|^\\\\[^\\]+[\\/]/.test(trimmed)) return "win32";
+    if (/^\/(?!\/)/.test(trimmed)) return "linux";
+  }
+  return undefined;
+}
+
+function normalizeCompatPath(value: string, targetPlatform: NodeJS.Platform | undefined): string {
+  const trimmed = value.trim();
+  if (targetPlatform === "win32") return win32.normalize(trimmed);
+  if (targetPlatform === "linux") return posix.normalize(trimmed);
+  return expandUserPath(trimmed);
+}
+
+function matchesCompatDirectoryCwd(
+  filterCwd: string | undefined,
+  candidateCwd: string,
+  targetPlatform: NodeJS.Platform | undefined,
+): boolean {
+  const trimmed = filterCwd?.trim();
+  if (!trimmed) return true;
+  return isSameOrDescendantPath(
+    normalizeCompatPath(trimmed, targetPlatform),
+    normalizeCompatPath(candidateCwd, targetPlatform),
+    targetPlatform ? { platform: targetPlatform } : undefined,
+  );
+}
+
 /**
  * Fallback filter/rank/slice for remote daemons predating `features.discoveryQuery`.
  * Reuses the exact server matching and ranking primitives so older hosts stay aligned.
@@ -157,6 +197,10 @@ export function selectCompatWorkspaceMcpList(
   totalCount: number;
   hasMore: boolean;
 } {
+  const targetPlatform = inferCompatTargetPlatform(
+    entries.map((workspace) => workspace.workspaceDirectory ?? workspace.projectRootPath),
+    input.cwd,
+  );
   const queryText = input.query?.trim() ?? "";
   const hasQuery = queryText.length > 0;
   const matched: Array<{
@@ -171,6 +215,8 @@ export function selectCompatWorkspaceMcpList(
       projectId: workspace.projectId,
       cwd: workspace.workspaceDirectory ?? workspace.projectRootPath,
       background: workspace.background === true,
+      cwdMatcher: (filterCwd, candidateCwd) =>
+        matchesCompatDirectoryCwd(filterCwd, candidateCwd, targetPlatform),
       searchFields: () => [
         workspace.name,
         workspace.title ?? "",
@@ -237,6 +283,10 @@ export function selectCompatAgentMcpList(
   totalCount: number;
   hasMore: boolean;
 } {
+  const targetPlatform = inferCompatTargetPlatform(
+    entries.map((entry) => entry.agent.cwd),
+    input.cwd,
+  );
   const queryText = input.query?.trim() ?? "";
   const workspaceIdFilter = input.workspaceId?.trim() || undefined;
   const labelEntries = Object.entries(input.labels ?? {});
@@ -253,7 +303,12 @@ export function selectCompatAgentMcpList(
     if (!input.includeBackground && agent.background) continue;
     if (workspaceIdFilter && agent.workspaceId !== workspaceIdFilter) continue;
     if (!labelEntries.every(([k, v]) => agent.labels?.[k] === v)) continue;
-    if (!matchesAgentSnapshotFilters(agent, input)) continue;
+    if (
+      !matchesAgentSnapshotFilters(agent, input, (filterCwd, candidateCwd) =>
+        matchesCompatDirectoryCwd(filterCwd, candidateCwd, targetPlatform),
+      )
+    )
+      continue;
 
     if (queryText.length > 0) {
       const matchClass = agentQueryMatchClass(queryText, agent, project);
