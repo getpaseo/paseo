@@ -144,7 +144,7 @@ if [ "$1" = "--version" ]; then
   echo "gh version test"
   exit 0
 fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "--hostname" ]; then
+if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$5" = "user" ]; then
   case "$AUTH_STATUS_MODE" in
     success)
       exit 0
@@ -163,12 +163,15 @@ if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "--hostname" ]; then
       ;;
   esac
 fi
+if [ "$1" = "repo" ] && [ "$2" = "set-default" ]; then
+  exit 0
+fi
 if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   echo '{"owner":{"login":"acme"},"name":"repo"}'
   exit 0
 fi
 if [ "$1" = "api" ]; then
-  echo '{"url":"https://github.acme.internal/acme/repo/pull/7","number":7}'
+  echo '{"url":"https://github.acme.internal/api/v3/repos/acme/repo/pulls/7","html_url":"https://github.acme.internal/acme/repo/pull/7","number":7}'
   exit 0
 fi
 echo "unexpected gh args: $*" >&2
@@ -528,6 +531,65 @@ describe("ForgeService", () => {
     vi.useFakeTimers();
   });
 
+  describe("getReferenceRepository", () => {
+    const forkView = JSON.stringify({
+      owner: { login: "fork-owner" },
+      name: "repo",
+      parent: { owner: { login: "main-owner" }, name: "repo" },
+    });
+
+    it("names the parent of a fork checkout, asking about the origin repository explicitly", async () => {
+      const runner = createRunner([forkView]);
+      const service = createGitHubService({
+        runner: runner.runner,
+        resolveRepoHost: async () => null,
+        resolveOriginRepository: async () => "fork-owner/repo",
+      });
+
+      await expect(service.getReferenceRepository?.({ cwd: "/tmp/repo" })).resolves.toBe(
+        "main-owner/repo",
+      );
+      expect(runner.calls).toHaveLength(1);
+      expect(runner.calls[0].args).toEqual([
+        "repo",
+        "view",
+        "fork-owner/repo",
+        "--json",
+        "owner,name,parent,defaultBranchRef",
+      ]);
+    });
+
+    it("rejects when gh cannot answer, so a failed lookup is not mistaken for a repository without a parent", async () => {
+      const service = createGitHubService({
+        runner: async () => {
+          throw new GitHubCommandError({
+            args: ["repo", "view"],
+            cwd: "/tmp/repo",
+            exitCode: 1,
+            stderr: "error connecting to api.github.com",
+          });
+        },
+        resolveRepoHost: async () => null,
+        resolveOriginRepository: async () => "fork-owner/repo",
+      });
+
+      await expect(service.getReferenceRepository?.({ cwd: "/tmp/repo" })).rejects.toBeInstanceOf(
+        GitHubCommandError,
+      );
+    });
+
+    it("is null for a repository that is not a fork", async () => {
+      const runner = createRunner([JSON.stringify({ owner: { login: "acme" }, name: "repo" })]);
+      const service = createGitHubService({
+        runner: runner.runner,
+        resolveRepoHost: async () => null,
+        resolveOriginRepository: async () => "acme/repo",
+      });
+
+      await expect(service.getReferenceRepository?.({ cwd: "/tmp/repo" })).resolves.toBeNull();
+    });
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -803,7 +865,7 @@ describe("ForgeService", () => {
     expect(runner.calls).toHaveLength(2);
     expect(runner.calls[0]).toEqual({
       cwd: "/repo",
-      args: ["repo", "view", "--json", "owner,name,parent"],
+      args: ["repo", "view", "--json", "owner,name,parent,defaultBranchRef"],
     });
     expect(runner.calls[1]?.cwd).toBe("/repo");
     expect(runner.calls[1]?.args.slice(0, 3)).toEqual(["api", "graphql", "-f"]);
@@ -848,6 +910,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
     const reads = recordCurrentPullRequestStatusReads(service);
@@ -921,6 +985,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
     const reads = recordCurrentPullRequestStatusReads(service);
@@ -967,6 +1033,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
     const reads = recordCurrentPullRequestStatusReads(service);
@@ -1010,6 +1078,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
 
@@ -1039,6 +1109,8 @@ describe("ForgeService", () => {
       ttlMs: 0,
       runner: runner.runner,
       resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => null,
       now: () => now,
     });
 
@@ -1051,6 +1123,56 @@ describe("ForgeService", () => {
 
     expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(1);
   });
+
+  it.each([
+    { currentBranch: undefined, state: "MERGED", expected: null, calls: 1 },
+    { currentBranch: undefined, state: "OPEN", expected: "open", calls: 2 },
+    { currentBranch: "fork/trunk", state: "MERGED", expected: "merged", calls: 2 },
+  ])(
+    "polls a $state PR with source trunk from checkout $currentBranch",
+    async ({ currentBranch, state, expected, calls }) => {
+      const runner = createScriptedRunner([
+        batchPollStatusJson({
+          t0: batchPollRepositoryJson(
+            [
+              batchPollPrNodeJson({
+                headRefName: "trunk",
+                state,
+                ...(state === "OPEN" ? { mergedAt: null } : {}),
+              }),
+            ],
+            {
+              defaultBranchRef: { name: "trunk" },
+            },
+          ),
+        }),
+        batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+      ]);
+      const service = createGitHubService({
+        runner: runner.runner,
+        resolveGhPath: async () => "/usr/bin/gh",
+        resolveRepoHost: async () => null,
+        resolveRepoSlug: async () => "acme/widgets",
+        now: () => 0,
+      });
+      const statuses: Array<CurrentPullRequestStatus | null> = [];
+      try {
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: "/repo",
+          headRef: "trunk",
+          currentBranch,
+          onStatus: (status) => statuses.push(status),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        await flushMicrotasks();
+
+        expect(statuses.map((status) => status?.state ?? null)).toEqual([expected]);
+        expect(runner.calls).toHaveLength(calls);
+      } finally {
+        service.dispose?.();
+      }
+    },
+  );
 
   it("batches PR status polls across workspaces into one GraphQL request", async () => {
     let now = 0;
@@ -1431,13 +1553,19 @@ describe("ForgeService", () => {
       batchPollStatusJson({
         t0: batchPollRepositoryJson([], { isFork: true, parent }),
       }),
-      batchPollStatusJson({ t0: batchPollRepositoryJson([forkPr]) }),
+      batchPollStatusJson({
+        t0: batchPollRepositoryJson([forkPr], { defaultBranchRef: { name: "feat-a" } }),
+        origin0: { defaultBranchRef: { name: "main" } },
+      }),
       batchPollStatusJson({
         t0: batchPollChecksAliasJson([
           { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
         ]),
       }),
-      batchPollStatusJson({ t0: batchPollRepositoryJson([forkPr]) }),
+      batchPollStatusJson({
+        t0: batchPollRepositoryJson([forkPr], { defaultBranchRef: { name: "feat-a" } }),
+        origin0: { defaultBranchRef: { name: "main" } },
+      }),
     ]);
     const service = createGitHubService({
       ttlMs: 0,
@@ -1464,6 +1592,9 @@ describe("ForgeService", () => {
     );
     expect(runner.calls[1]?.args[3]).toContain(
       't0: repository(owner: "upstream", name: "widgets")',
+    );
+    expect(runner.calls[1]?.args[3]).toContain(
+      'origin0: repository(owner: "forkowner", name: "widgets")',
     );
     expect(statuses).toEqual([
       expect.objectContaining({ number: 42, repoOwner: "upstream", checksStatus: "success" }),
@@ -2792,6 +2923,63 @@ describe("ForgeService", () => {
     });
   });
 
+  it("keeps check details and other job logs when one failed job log is unavailable", async () => {
+    const repoPath = "repos/acme/repo";
+    const failedJob = { status: "completed", conclusion: "failure" };
+    const responses = new Map<string, unknown>([
+      [`${repoPath}/check-runs/12`, { id: 12, name: "CI", ...failedJob }],
+      [
+        `${repoPath}/check-runs/12/annotations?per_page=20`,
+        [{ path: "src/index.ts", message: "Type error" }],
+      ],
+      [
+        `${repoPath}/actions/runs/34/jobs?per_page=100`,
+        {
+          jobs: [
+            { id: 56, name: "typecheck", ...failedJob },
+            { id: 57, name: "lint", ...failedJob },
+          ],
+        },
+      ],
+    ]);
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      runner: async (args) => {
+        const endpoint = args[1];
+        if (endpoint === `${repoPath}/actions/jobs/56/logs`) {
+          throw new GitHubCommandError({
+            args,
+            cwd: "/repo",
+            exitCode: 1,
+            stderr: "the response contains terminal escape sequences",
+          });
+        }
+        if (endpoint === `${repoPath}/actions/jobs/57/logs`) {
+          return { stdout: "Lint failed", stderr: "" };
+        }
+        return { stdout: JSON.stringify(responses.get(endpoint)), stderr: "" };
+      },
+    });
+
+    const details = await service.getCheckDetails({
+      cwd: "/repo",
+      repoOwner: "acme",
+      repoName: "repo",
+      checkRunId: 12,
+      workflowRunId: 34,
+    });
+
+    expect(details.annotations).toEqual([
+      expect.objectContaining({ path: "src/index.ts", message: "Type error" }),
+    ]);
+    expect(details.failedJobs).toMatchObject([
+      { jobId: 56, name: "typecheck", conclusion: "failure" },
+      { jobId: 57, name: "lint", conclusion: "failure", logTail: "Lint failed" },
+    ]);
+    expect(details.failedJobs[0]?.logTail).toBeUndefined();
+  });
+
   it("fetches GitHub check details with capped failed job log tails and reuses cached logs", async () => {
     const longLog = Array.from({ length: 220 }, (_, index) => `line ${index + 1}`).join("\n");
     const runner = createRunner([
@@ -2928,12 +3116,12 @@ describe("ForgeService", () => {
     expect(second.failedJobs[0]?.logTail).toBe(first.failedJobs[0]?.logTail);
     expect(runner.calls.map((call) => call.args)).toEqual([
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
       ["api", "repos/acme/repo/actions/jobs/789/logs"],
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
     ]);
   });
 
@@ -2994,8 +3182,8 @@ describe("ForgeService", () => {
     ]);
     expect(runner.calls.map((call) => call.args)).toEqual([
       ["api", "repos/acme/repo/check-runs/12345"],
-      ["api", "repos/acme/repo/check-runs/12345/annotations", "-f", "per_page=20"],
-      ["api", "repos/acme/repo/actions/runs/456/jobs", "-f", "per_page=100"],
+      ["api", "repos/acme/repo/check-runs/12345/annotations?per_page=20"],
+      ["api", "repos/acme/repo/actions/runs/456/jobs?per_page=100"],
       ["api", "repos/acme/repo/actions/jobs/800/logs"],
       ["api", "repos/acme/repo/actions/jobs/801/logs"],
       ["api", "repos/acme/repo/actions/jobs/802/logs"],
@@ -3217,6 +3405,30 @@ describe("ForgeService", () => {
         isInMergeQueue: false,
       },
     });
+  });
+
+  it.each([
+    ["main", "CLOSED"],
+    ["master", "MERGED"],
+  ])("hides a %s PR on the default branch in a direct read (state %s)", async (headRef, state) => {
+    const historical = currentPullRequestJson({
+      headRefName: headRef,
+      headRepositoryOwner: { login: "acme" },
+      state,
+    });
+    const runner = createScriptedRunner([
+      historical,
+      JSON.stringify({ owner: { login: "acme" }, defaultBranchRef: { name: headRef } }),
+      JSON.stringify([JSON.parse(historical)]),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+    });
+
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/repo", headRef }),
+    ).resolves.toBeNull();
   });
 
   it("keeps a merged PR when headRefOid matches the checkout HEAD", async () => {
@@ -3546,7 +3758,7 @@ describe("ForgeService", () => {
     });
     expect(runner.calls.slice(0, 5).map((call) => call.args)).toEqual([
       ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
-      ["repo", "view", "--json", "owner,name,parent"],
+      ["repo", "view", "--json", "owner,name,parent,defaultBranchRef"],
       ["api", `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`],
       ["pr", "view", "41", "--repo", "parentOwner/parentRepo", "--json", CURRENT_PR_STATUS_FIELDS],
       ["pr", "view", "42", "--repo", "parentOwner/parentRepo", "--json", CURRENT_PR_STATUS_FIELDS],
@@ -3778,7 +3990,7 @@ describe("ForgeService", () => {
     });
     expect(runner.calls.slice(0, 5).map((call) => call.args)).toEqual([
       ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
-      ["repo", "view", "--json", "owner,name,parent"],
+      ["repo", "view", "--json", "owner,name,parent,defaultBranchRef"],
       ["api", `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`],
       ["pr", "view", "42", "--repo", "parentOwner/parentRepo", "--json", CURRENT_PR_STATUS_FIELDS],
       [
@@ -3843,7 +4055,7 @@ describe("ForgeService", () => {
     ).resolves.toBeNull();
     expect(calls.map((call) => call.args)).toEqual([
       ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
-      ["repo", "view", "--json", "owner,name,parent"],
+      ["repo", "view", "--json", "owner,name,parent,defaultBranchRef"],
       [
         "pr",
         "list",
@@ -4675,7 +4887,11 @@ describe("ForgeService", () => {
   it("resolves the repo slug from the workspace when creating a pull request", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
-      JSON.stringify({ url: "https://github.com/acme/repo/pull/7", number: 7 }),
+      JSON.stringify({
+        url: "https://api.github.com/repos/acme/repo/pulls/7",
+        html_url: "https://github.com/acme/repo/pull/7",
+        number: 7,
+      }),
     ]);
     const service = createGitHubService({
       runner: runner.runner,
@@ -4691,7 +4907,12 @@ describe("ForgeService", () => {
       }),
     ).resolves.toEqual({ url: "https://github.com/acme/repo/pull/7", number: 7 });
 
-    expect(runner.calls[0]?.args).toEqual(["repo", "view", "--json", "owner,name,parent"]);
+    expect(runner.calls[0]?.args).toEqual([
+      "repo",
+      "view",
+      "--json",
+      "owner,name,parent,defaultBranchRef",
+    ]);
     expect(runner.calls[1]?.args).toEqual([
       "api",
       "-X",
@@ -4706,10 +4927,97 @@ describe("ForgeService", () => {
     ]);
   });
 
+  it.each([
+    {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+    {
+      originOwner: "fork-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: null,
+      expectedBase: "fork-owner/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "acme",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "feature",
+    },
+    {
+      originOwner: "old-owner",
+      currentOriginOwner: "fork-owner",
+      selectedBase: "acme/repo",
+      expectedBase: "acme/repo",
+      expectedHead: "fork-owner:feature",
+    },
+  ])(
+    "creates a PR in $expectedBase from $originOwner/repo with selected base $selectedBase",
+    async ({ originOwner, currentOriginOwner, selectedBase, expectedBase, expectedHead }) => {
+      const cwd = mkdtempSync(join(tmpdir(), "gh-fork-pr-"));
+      try {
+        execFileSync("git", ["init", "-q"], { cwd });
+        execFileSync(
+          "git",
+          ["remote", "add", "origin", `https://github.com/${originOwner}/repo.git`],
+          {
+            cwd,
+          },
+        );
+        execFileSync("git", ["remote", "add", "upstream", "https://github.com/acme/repo.git"], {
+          cwd,
+        });
+        const calls: string[][] = [];
+        const service = createGitHubService({
+          resolveRepoHost: async () => null,
+          runner: async (args) => {
+            calls.push(args);
+            if (args[1] === "set-default") {
+              return { stdout: selectedBase ?? "", stderr: "" };
+            }
+            const result =
+              args[0] === "repo" && args[1] === "view" && args[2] === `${originOwner}/repo`
+                ? { owner: { login: currentOriginOwner }, name: "repo" }
+                : {
+                    number: 7,
+                    url: "https://api.github.com/repos/acme/repo/pulls/7",
+                    html_url: "https://github.com/acme/repo/pull/7",
+                  };
+            return { stdout: JSON.stringify(result), stderr: "" };
+          },
+        });
+        await service.createPullRequest({ cwd, title: "Update", base: "main", head: "feature" });
+        expect(calls.at(-1)).toEqual([
+          "api",
+          "-X",
+          "POST",
+          `repos/${expectedBase}/pulls`,
+          "-f",
+          "title=Update",
+          "-f",
+          `head=${expectedHead}`,
+          "-f",
+          "base=main",
+        ]);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("routes gh calls to the resolved GitHub Enterprise host via GH_HOST", async () => {
     const runner = createRunner([
       JSON.stringify({ owner: { login: "acme" }, name: "repo" }),
-      JSON.stringify({ url: "https://github.acme.internal/acme/repo/pull/7", number: 7 }),
+      JSON.stringify({
+        url: "https://github.acme.internal/api/v3/repos/acme/repo/pulls/7",
+        html_url: "https://github.acme.internal/acme/repo/pull/7",
+        number: 7,
+      }),
     ]);
     const service = createGitHubService({
       runner: runner.runner,
@@ -4764,8 +5072,8 @@ describe("ForgeService", () => {
 
         expect(readFakeGitHubCliLog(fixture.logPath)).toEqual(
           expect.arrayContaining([
-            "auth status --hostname github.acme.internal|",
-            "repo view --json owner,name,parent|github.acme.internal",
+            "api --hostname github.acme.internal --silent user|",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );
@@ -4806,11 +5114,11 @@ describe("ForgeService", () => {
 
         const log = readFakeGitHubCliLog(fixture.logPath);
         expect(
-          log.filter((line) => line === "auth status --hostname github.acme.internal|"),
+          log.filter((line) => line === "api --hostname github.acme.internal --silent user|"),
         ).toHaveLength(2);
         expect(log).toEqual(
           expect.arrayContaining([
-            "repo view --json owner,name,parent|github.acme.internal",
+            "repo set-default --view|github.acme.internal",
             "api -X POST repos/acme/repo/pulls -f title=Add thing -f head=feature -f base=main|github.acme.internal",
           ]),
         );
@@ -4843,11 +5151,10 @@ describe("ForgeService", () => {
         ).rejects.toThrow(/authentication failed/i);
 
         const log = readFakeGitHubCliLog(fixture.logPath);
-        expect(log).toContain("auth status --hostname github.acme.internal|");
-        // It threw at host resolution, before running any api/graphql call.
-        expect(log.some((line) => line.startsWith("api ") || line.startsWith("graphql"))).toBe(
-          false,
-        );
+        // Only the host probe ran. No repository command reached GitHub.
+        expect(log.filter((line) => !line.startsWith("--version|"))).toEqual([
+          "api --hostname github.acme.internal --silent user|",
+        ]);
       } finally {
         fixture.dispose();
       }
@@ -4873,8 +5180,24 @@ describe("ForgeService", () => {
       ).resolves.toEqual({ url: "https://github.acme.internal/acme/repo/pull/7", number: 7 });
 
       const log = readFakeGitHubCliLog(fixture.logPath);
-      expect(log.some((line) => line.startsWith("auth status --hostname "))).toBe(false);
+      expect(log.some((line) => line.startsWith("api --hostname "))).toBe(false);
       expect(log.every((line) => line.endsWith("|"))).toBe(true);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  it.skipIf(isPlatform("win32"))("checks only the active login for github.com", async () => {
+    vi.useRealTimers();
+    const fixture = createFakeGitHubCliFixture({
+      remoteUrl: "https://github.com/acme/repo.git",
+      authStatusSucceeds: true,
+    });
+    try {
+      await expect(createGitHubService().isAuthenticated({ cwd: fixture.cwd })).resolves.toBe(true);
+      expect(readFakeGitHubCliLog(fixture.logPath)).toContain(
+        "api --hostname github.com --silent user|",
+      );
     } finally {
       fixture.dispose();
     }
@@ -4954,4 +5277,277 @@ describe("ForgeService", () => {
       }),
     ).rejects.toThrow("Unable to resolve GitHub repository for pull request creation");
   });
+});
+
+describe("exact GitHub pull request observations", () => {
+  it("shares alias batches and rejects an incomplete snapshot without discarding a healthy PR", async () => {
+    vi.useFakeTimers();
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const rateLimit = {
+      limit: 5000,
+      remaining: 4900,
+      resetAt: new Date(Date.now() + 100_000).toISOString(),
+    };
+    const pr = {
+      state: "OPEN",
+      headRefOid: "abc",
+      reviewDecision: null,
+      statusCheckRollup: null,
+      comments: empty,
+      reviews: empty,
+      reviewThreads: empty,
+    };
+    const paged = {
+      pullRequest: {
+        ...pr,
+        comments: { ...empty, pageInfo: { hasNextPage: true, endCursor: "page-2" } },
+      },
+    };
+    const comment = { id: "101", url: "https://github.com/owner/repo/pull/2#issuecomment-101" };
+    const runner = createRunner([
+      JSON.stringify({ data: { rateLimit, request0: { pullRequest: pr }, request1: paged } }),
+      JSON.stringify({ data: { rateLimit, request0: { pullRequest: null } } }),
+      JSON.stringify({ data: { rateLimit, request0: { pullRequest: pr }, request1: paged } }),
+      JSON.stringify({
+        data: {
+          rateLimit,
+          request0: { pullRequest: { comments: { ...empty, nodes: [comment] } } },
+        },
+      }),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "gh",
+      resolveRepoHost: async () => {
+        throw new Error("An exact URL must not resolve a checkout");
+      },
+    });
+    const received: unknown[] = [];
+    const errors: unknown[] = [];
+    const callbacks = {
+      async snapshot(snapshot: unknown) {
+        received.push(snapshot);
+      },
+      error(error: unknown) {
+        errors.push(error);
+      },
+    };
+    try {
+      const canonical = service.changeRequests.resolve(
+        "https://GitHub.com/Owner/Repo/pull/01?x=1#checks",
+      );
+      expect(canonical).toBe("https://github.com/owner/repo/pull/1");
+      service.changeRequests.observe(canonical, callbacks);
+      service.changeRequests.observe("https://github.com/owner/repo/pull/2", callbacks);
+      await vi.advanceTimersByTimeAsync(25);
+      expect(received).toHaveLength(1);
+      expect(errors).toHaveLength(1);
+      expect(runner.calls).toHaveLength(2);
+      expect(runner.calls[0]?.args.at(-1)).toContain("pullRequest(number: 1)");
+      expect(runner.calls[0]?.args.at(-1)).toContain("pullRequest(number: 2)");
+      expect(runner.calls[1]?.args.at(-1)).toContain('before: "page-2"');
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(received).toHaveLength(3);
+      expect(received[2]).toMatchObject({ activity: [{ ...comment, kind: "comment" }] });
+      expect(errors).toHaveLength(1);
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  });
+});
+
+it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
+  vi.useFakeTimers();
+  let now = 0;
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  const rollup = {
+    __typename: "StatusContext",
+    id: "context",
+    context: "ci",
+    state: "SUCCESS",
+  };
+  const checkUrl = "https://github.com/acme/widgets/actions/runs/7";
+  const check = {
+    __typename: "CheckRun",
+    id: "run",
+    name: "build",
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+    detailsUrl: checkUrl,
+  };
+  const targetUrl = "https://example.com/ci";
+  const runner = createRunner([
+    batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({
+          number: 41,
+          headRefName: "feature",
+          headRefOid: "abc",
+          state: "OPEN",
+        }),
+      ]),
+      rateLimit: {
+        limit: 5000,
+        remaining: 4900,
+        resetAt: new Date(Date.now() + 100_000).toISOString(),
+      },
+      request0: {
+        pullRequest: {
+          state: "OPEN",
+          headRefOid: "abc",
+          statusCheckRollup: {
+            state: "SUCCESS",
+            contexts: { nodes: [{ ...rollup, targetUrl }, check], pageInfo },
+          },
+          reviewDecision: null,
+          comments: { nodes: [], pageInfo },
+          reviews: { nodes: [], pageInfo },
+          reviewThreads: { nodes: [], pageInfo },
+        },
+      },
+    }),
+  ]);
+  const service = createGitHubService({
+    runner: runner.runner,
+    now: () => now,
+    resolveGhPath: async () => "gh",
+    resolveRepoHost: async () => null,
+    resolveRepoSlug: async () => "acme/widgets",
+  });
+  const statuses: unknown[] = [];
+  const snapshots: unknown[] = [];
+  const errors: unknown[] = [];
+  try {
+    service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+      async snapshot(value) {
+        snapshots.push(value);
+      },
+      error(error) {
+        errors.push(error);
+      },
+    });
+    service.retainCurrentPullRequestStatusPoll?.({
+      cwd: "/repo",
+      headRef: "feature",
+      headSha: "abc",
+      onStatus: (status) => statuses.push(status),
+    });
+    now = 25;
+    await vi.advanceTimersByTimeAsync(25);
+    expect(errors).toEqual([]);
+    expect(runner.calls).toHaveLength(1);
+    expect(runner.calls[0]?.args.at(-1)).toMatch(/query PaseoMixedPullRequestPoll/);
+    expect(runner.calls[0]?.args.at(-1)).toContain('pullRequests(headRefName: "feature"');
+    expect(runner.calls[0]?.args.at(-1)).toContain("pullRequest(number: 41)");
+    expect(runner.calls[0]?.args.at(-1)?.match(/statusCheckRollup/g)).toHaveLength(1);
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        headSha: "abc",
+        checksState: "passed",
+        checks: [
+          expect.objectContaining({ id: "context", url: targetUrl }),
+          expect.objectContaining({ id: "run", url: checkUrl }),
+        ],
+      }),
+    ]);
+    expect(statuses).toEqual([expect.objectContaining({ number: 41, checksStatus: "success" })]);
+  } finally {
+    service.dispose?.();
+    vi.useRealTimers();
+  }
+});
+
+it("skips pagination after the last exact observer releases its PR", async () => {
+  vi.useFakeTimers();
+  const runner = createDeferredRunner();
+  const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
+  const snapshots: unknown[] = [];
+  const errors: unknown[] = [];
+  try {
+    const release = service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+      async snapshot(value) {
+        snapshots.push(value);
+      },
+      error(error) {
+        errors.push(error);
+      },
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(runner.calls).toHaveLength(1);
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    release();
+    runner.resolveNext(
+      batchPollStatusJson({
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
+        },
+        request0: {
+          pullRequest: {
+            state: "OPEN",
+            headRefOid: "abc",
+            statusCheckRollup: null,
+            reviewDecision: null,
+            comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "more-comments" } },
+            reviews: empty,
+            reviewThreads: empty,
+          },
+        },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runner.calls).toHaveLength(1);
+    expect(snapshots).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    service.dispose?.();
+    vi.useRealTimers();
+  }
+});
+
+it("forwards the resolved gh executablePath to the command runner", async () => {
+  const seenExecutablePaths: Array<string | undefined> = [];
+  const service = createGitHubService({
+    resolveGhPath: async () => "/opt/github-cli/bin/gh",
+    resolveRepoHost: async () => null,
+    runner: async (_args, options) => {
+      seenExecutablePaths.push(options.executablePath);
+      return { stdout: "[]", stderr: "" };
+    },
+  });
+
+  await service.searchIssuesAndPrs({ cwd: "/repo", query: "test", kinds: ["github-issue"] });
+  expect(seenExecutablePaths).toEqual(["/opt/github-cli/bin/gh"]);
+});
+
+it("re-resolves gh and retries when the previously cached executable disappears", async () => {
+  let availablePath = "/first/bin/gh";
+  const seenExecutablePaths: Array<string | undefined> = [];
+  const service = createGitHubService({
+    resolveGhPath: async () => availablePath,
+    resolveRepoHost: async () => null,
+    runner: async (_args, options) => {
+      seenExecutablePaths.push(options.executablePath);
+      if (options.executablePath !== availablePath) {
+        const error = new Error("spawn ENOENT") as NodeJS.ErrnoException;
+        error.code = "ENOENT";
+        throw error;
+      }
+      return { stdout: "[]", stderr: "" };
+    },
+  });
+
+  await service.searchIssuesAndPrs({ cwd: "/repo", query: "first", kinds: ["github-issue"] });
+  availablePath = "/second/bin/gh";
+  const secondResult = await service.searchIssuesAndPrs({
+    cwd: "/repo",
+    query: "second",
+    kinds: ["github-issue"],
+  });
+
+  expect(secondResult.featuresEnabled).toBe(true);
+  expect(seenExecutablePaths).toEqual(["/first/bin/gh", "/first/bin/gh", "/second/bin/gh"]);
 });

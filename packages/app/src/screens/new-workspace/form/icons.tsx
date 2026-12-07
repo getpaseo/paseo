@@ -1,17 +1,23 @@
 import type { ReactElement } from "react";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Folder, FolderPlus, GitBranch, GitPullRequest } from "lucide-react-native";
+import Folder from "lucide-react-native/icons/folder";
+import FolderGit2 from "lucide-react-native/icons/folder-git-2";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 
 const ThemedFolder = withUnistyles(Folder);
 const ThemedFolderPlus = withUnistyles(FolderPlus);
+const ThemedFolderGit = withUnistyles(FolderGit2);
 const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export const folderIcon = <ThemedFolder size={ICON_SIZE.sm} uniProps={mutedColor} />;
+export const existingWorktreeIcon = <ThemedFolderGit size={ICON_SIZE.sm} uniProps={mutedColor} />;
 export const addProjectIcon = <ThemedFolderPlus size={ICON_SIZE.sm} uniProps={mutedColor} />;
 export const branchIcon = <ThemedGitBranch size={ICON_SIZE.sm} uniProps={mutedColor} />;
 export const pullRequestIcon = <ThemedGitPullRequest size={ICON_SIZE.sm} uniProps={mutedColor} />;

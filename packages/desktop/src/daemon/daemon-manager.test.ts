@@ -3,6 +3,7 @@ import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createDesktopAttachmentManager } from "../features/attachments";
 import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
 import { ExternalCliCommandError } from "./cli/external";
 import {
@@ -14,13 +15,22 @@ import {
 
 const mocks = vi.hoisted(() => ({
   paseoHome: "",
+  settingsError: null as Error | null,
   settings: {
-    releaseChannel: "stable",
+    releaseChannel: "stable" as "stable" | "beta",
+    updates: {
+      mode: "automatic" as "automatic" | "notify" | "off",
+    },
+    notifications: {
+      playSound: true,
+    },
     daemon: {
       manageBuiltInDaemon: true,
       keepRunningAfterQuit: true,
     },
   },
+  checkForAppUpdate: vi.fn(),
+  downloadAndInstallUpdate: vi.fn(),
   runExternalCliJsonCommand: vi.fn(),
   runExternalCliTextCommand: vi.fn(),
   createNodeEntrypointInvocation: vi.fn(() => ({
@@ -41,6 +51,8 @@ vi.mock("electron", () => ({
     getVersion: vi.fn(() => "1.2.3"),
     isPackaged: true,
   },
+  autoUpdater: undefined,
+  BrowserWindow: { getAllWindows: vi.fn(() => []) },
   ipcMain: { handle: vi.fn() },
   powerMonitor: { getSystemIdleTime: vi.fn(() => 0) },
 }));
@@ -65,7 +77,12 @@ vi.mock("@getpaseo/server/daemon-control", async (importOriginal) => ({
 
 vi.mock("../settings/desktop-settings-electron.js", () => ({
   getDesktopSettingsStore: () => ({
-    get: async () => mocks.settings,
+    get: async () => {
+      if (mocks.settingsError) {
+        throw mocks.settingsError;
+      }
+      return mocks.settings;
+    },
     patch: vi.fn(),
     migrateLegacyRendererSettings: vi.fn(),
   }),
@@ -77,6 +94,12 @@ vi.mock("./runtime-paths.js", () => ({
     entryPath: path.join(mocks.paseoHome, "daemon.js"),
     execArgv: [],
   })),
+}));
+
+vi.mock("../features/auto-updater.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkForAppUpdate: mocks.checkForAppUpdate,
+  downloadAndInstallUpdate: mocks.downloadAndInstallUpdate,
 }));
 
 vi.mock("./cli/external.js", async (importOriginal) => ({
@@ -93,6 +116,8 @@ describe("daemon-manager commands", () => {
     mocks.paseoHome = path.join(fixtureRoot, "home");
     mocks.appLogPath = path.join(fixtureRoot, "main.log");
     mocks.settings = DEFAULT_DESKTOP_SETTINGS;
+    mocks.checkForAppUpdate.mockReset();
+    mocks.downloadAndInstallUpdate.mockReset();
     mocks.runExternalCliJsonCommand.mockReset();
     mocks.runExternalCliTextCommand.mockReset();
     mocks.createNodeEntrypointInvocation.mockReset();
@@ -181,6 +206,54 @@ describe("daemon-manager commands", () => {
     expect(await handler({ listen: "remote:6799" })).toBeNull();
     writeFileSync(lockPath, JSON.stringify({ ...lock, desktopManaged: false }));
     expect(await handler({ listen: "localhost:6799" })).toBeNull();
+  });
+
+  it("delegates update checks to checkForAppUpdate even when desktop-settings.json cannot be read", async () => {
+    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    mocks.checkForAppUpdate.mockResolvedValue({
+      hasUpdate: true,
+      readyToInstall: false,
+      downloading: true,
+      currentVersion: "1.2.3",
+      latestVersion: "1.2.4",
+      body: null,
+      date: null,
+      errorMessage: null,
+    });
+    mocks.downloadAndInstallUpdate.mockResolvedValue({
+      installed: true,
+      version: "1.2.4",
+      message: "Update downloaded.",
+    });
+
+    mocks.settingsError = new SyntaxError("Unexpected token } in JSON");
+    try {
+      await createDaemonCommandHandlers().check_app_update({
+        intent: "manual",
+        releaseChannel: "beta",
+      });
+      expect(mocks.checkForAppUpdate).toHaveBeenLastCalledWith({
+        currentVersion: "1.2.3",
+        releaseChannel: "beta",
+        intent: "manual",
+      });
+
+      await createDaemonCommandHandlers().check_app_update({ intent: "automatic" });
+      expect(mocks.checkForAppUpdate).toHaveBeenLastCalledWith({
+        currentVersion: "1.2.3",
+        releaseChannel: "stable",
+        intent: "automatic",
+      });
+
+      await createDaemonCommandHandlers().install_app_update({});
+      expect(mocks.downloadAndInstallUpdate).toHaveBeenLastCalledWith(
+        { currentVersion: "1.2.3", releaseChannel: "stable" },
+        expect.any(Function),
+      );
+    } finally {
+      mocks.settingsError = null;
+      consoleWarn.mockRestore();
+    }
   });
 });
 
@@ -285,5 +358,44 @@ describe("desktop stops and terminals", () => {
       stopCapturedDaemon({ ...harness.input, reason: "app_update", keepTerminals: true }),
     ).rejects.toThrow("unreachable");
     expect(harness.stops).toEqual([{ keepTerminals: true }]);
+  });
+
+  it("scopes attachment writes and garbage collection by sender webContentsId", async () => {
+    const originalPaseoHome = process.env.PASEO_HOME;
+    const tempHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-attachments-"));
+    process.env.PASEO_HOME = tempHome;
+    try {
+      const attachments = createDesktopAttachmentManager();
+      attachments.registerWindow(10);
+      attachments.registerWindow(20);
+      const handlers = createDaemonCommandHandlers({ attachments });
+
+      const written = (await handlers.write_attachment_bytes(
+        { attachmentId: "att_win10", bytes: new Uint8Array([1, 2, 3]), extension: ".png" },
+        { senderWebContentsId: 10 },
+      )) as { path: string };
+      await handlers.garbage_collect_attachment_files(
+        { referencedIds: ["att_win10"] },
+        { senderWebContentsId: 10 },
+      );
+
+      // Window 20 sweeps with no references; window 10's file must remain readable.
+      await expect(
+        handlers.garbage_collect_attachment_files(
+          { referencedIds: [] },
+          { senderWebContentsId: 20 },
+        ),
+      ).resolves.toBe(0);
+      await expect(
+        handlers.read_file_base64({ path: written.path }, { senderWebContentsId: 10 }),
+      ).resolves.toBe(Buffer.from([1, 2, 3]).toString("base64"));
+    } finally {
+      if (originalPaseoHome === undefined) {
+        delete process.env.PASEO_HOME;
+      } else {
+        process.env.PASEO_HOME = originalPaseoHome;
+      }
+      rmSync(tempHome, { recursive: true, force: true });
+    }
   });
 });

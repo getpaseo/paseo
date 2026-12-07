@@ -25,7 +25,7 @@ import type {
   OmpRuntimeEvent,
   OmpSessionStats,
 } from "../rpc-types.js";
-import { FakeOmp } from "./fake-omp.js";
+import { FakeOmp, type FakeOmpBackgroundJob } from "./fake-omp.js";
 
 const CWD = "/tmp/paseo-omp-agent-test";
 
@@ -281,6 +281,23 @@ export class OmpHarness {
     runtime.state = { ...runtime.state, ...providerState };
     runtime.finishTurn();
     return { completion: run };
+  }
+
+  async startPromptWithNonTerminalEnd(
+    input: string,
+    output: string,
+  ): Promise<{ completion: Promise<unknown> }> {
+    const session = this.requireSession();
+    const promptStarted = this.omp.latestSession().nextPrompt();
+    const completion = session.run(input);
+    await promptStarted;
+    const runtime = this.omp.latestSession();
+    runtime.beginTurn();
+    runtime.acceptPrompt(input, "user-1");
+    runtime.streamAssistantText(output);
+    runtime.state = { ...runtime.state, isStreaming: true, isCompacting: false };
+    runtime.finishTurn(undefined, { isTerminal: false });
+    return { completion };
   }
 
   waitForProviderStateChecks(count: number): Promise<void> {
@@ -539,6 +556,29 @@ export class OmpHarness {
 
   runtimeSessions() {
     return this.omp.allSessions();
+  }
+
+  // Starts a turn whose model loop stops while these jobs run, so the turn waits on them.
+  async startTurnWaitingOnJobs(input: string, jobs: FakeOmpBackgroundJob[]): Promise<void> {
+    await this.requireStartTurn(input);
+    const runtime = this.omp.latestSession();
+    runtime.beginTurn();
+    runtime.acceptPrompt(input, "user-1");
+    runtime.streamAssistantText("Started the background job.");
+    runtime.pauseForBackgroundJobs(jobs);
+    await waitForImmediate();
+  }
+
+  publishBackgroundJobs(jobs: FakeOmpBackgroundJob[]): void {
+    this.omp.latestSession().publishBackgroundJobs(jobs);
+  }
+
+  stopBackgroundWork(id: string): Promise<void> {
+    return this.requireSession().stopBackgroundWork(id);
+  }
+
+  backgroundWorkUpdates() {
+    return this.events.flatMap((event) => (event.type === "background_work" ? [event.items] : []));
   }
 
   processExit(error: string): void {

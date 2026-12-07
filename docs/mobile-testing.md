@@ -49,6 +49,21 @@ restarting the process. It writes snapshots and native failure state under
 production package. This needs a native rebuild when the Unistyles patch changes; a Metro
 reload cannot update it.
 
+To check the first Android composer tap after pinch-to-zoom, install the rebuilt
+APK and connect it to a chat whose latest assistant message contains a visible
+Markdown image. For example, put `picture.png` in the agent workspace and have
+the assistant reply with `![Test image](picture.png)`. Set `CHAT_URL` to the
+chat's Paseo deep link and run from the repository root:
+
+```bash
+agent-device test packages/app/e2e/mobile/composer-keyboard/lightbox-pinch.android.ad \
+  --platform android --serial emulator-5554 -e APP_ID=sh.paseo -e "CHAT_URL=$CHAT_URL"
+```
+
+Use `APP_ID=sh.paseo.debug` for a development build. If the image has different
+alt text, pass it with `-e IMAGE_LABEL="..."`. The test pinches the image, closes
+it, types in the composer, and checks that a single Attach tap opens Upload file.
+
 For Android keyboard continuity, run the current checkout in the app, open an idle terminal
 with an empty prompt, hide its keyboard, and run:
 
@@ -112,7 +127,18 @@ With a Codex draft selected, set `_SCENARIO=growth` on a 402pt-wide iPhone to
 check live wrapping, shrinking, the 12pt anchor gap, and command insertion. Set
 `_SCENARIO=previews` on an SE-sized iPhone to check long and short descriptions
 under an eight-line draft, selection with the keyboard shown and hidden, and
-file mentions. These scenarios only need `_SERVER_ID` and `_WORKSPACE_ID`;
+file mentions. Set `_SCENARIO=controls` to tap the attach button and the model
+selector with a 3pt drag while the keyboard is open, then check that a wide
+layout's model popover clears both the trigger and the keyboard. Run it on an
+iPhone and on the iPhone Duo unfolded. Set `_SCENARIO=fullscreen` to toggle an
+eight-line draft in and out of fullscreen with the keyboard open, on a workspace
+draft tab and on New workspace. Every toggle must keep the keyboard, fullscreen
+must cover the screen behind the keyboard with Send above it, and exit must
+return the composer to its resting place. It then records the screen through
+eight toggles and fails if any frame draws Send anywhere but its inline or its
+fullscreen place; snapshots are a second apart and cannot see one wrong frame.
+The recording needs `ffmpeg` on the PATH and reads the booted simulator unless
+`_UDID` is set. These scenarios only need `_SERVER_ID` and `_WORKSPACE_ID`;
 `_UDID` selects an exact simulator and `_ARTIFACTS_DIR` overrides the output path.
 
 The Android sidebar scroll-retention flow requires a connected host with enough

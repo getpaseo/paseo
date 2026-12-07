@@ -1,6 +1,8 @@
 import { mkdir, rename, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { existsSync, readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,6 +38,66 @@ async function commitAll(repository: string, message: string): Promise<string> {
   return stdout.trim();
 }
 
+async function serveGitHttp({
+  request,
+  response,
+  root,
+}: {
+  request: IncomingMessage;
+  response: ServerResponse;
+  root: string;
+}) {
+  const url = new URL(request.url!, "http://localhost");
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  const body = Buffer.concat(chunks);
+  const child = spawn("git", ["http-backend"], {
+    env: {
+      ...process.env,
+      GIT_PROJECT_ROOT: root,
+      GIT_HTTP_EXPORT_ALL: "1",
+      PATH_INFO: url.pathname,
+      QUERY_STRING: url.search.slice(1),
+      REQUEST_METHOD: request.method,
+      CONTENT_TYPE: request.headers["content-type"],
+      CONTENT_LENGTH: String(body.length),
+      HTTP_GIT_PROTOCOL: request.headers["git-protocol"] as string | undefined,
+    },
+  });
+  const closed = once(child, "close");
+  child.stdin.end(body);
+  const output: Buffer[] = [];
+  for await (const chunk of child.stdout) output.push(chunk as Buffer);
+  const [code] = await closed;
+  const data = Buffer.concat(output);
+  const end = data.indexOf("\r\n\r\n");
+  if (code !== 0 || end < 0) throw new Error("git http-backend failed");
+  for (const line of data.subarray(0, end).toString().split("\r\n")) {
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+    const name = line.slice(0, colon);
+    const value = line.slice(colon + 1).trim();
+    if (name.toLowerCase() === "status") response.statusCode = Number(value.slice(0, 3));
+    else response.setHeader(name, value);
+  }
+  response.end(data.subarray(end + 4));
+}
+
+function createGitFixtureServer({ root, posts }: { root: string; posts: string[] }) {
+  return createServer((request, response) => {
+    if (
+      request.headers.authorization !==
+      `Basic ${Buffer.from("fixture:fake-secret").toString("base64")}`
+    ) {
+      response.writeHead(401, { "WWW-Authenticate": 'Basic realm="fixture"' }).end();
+      return;
+    }
+    const url = new URL(request.url!, "http://localhost");
+    if (request.method === "POST") posts.push(url.pathname);
+    void serveGitHttp({ request, response, root }).catch(() => response.writeHead(500).end());
+  });
+}
+
 /** Points https://github.com/fixture/repository.git at a local repository for the callback. */
 async function withGitHubFixture(repository: string, run: () => Promise<void>): Promise<void> {
   const overlay = {
@@ -55,31 +117,53 @@ async function withGitHubFixture(repository: string, run: () => Promise<void>): 
   }
 }
 
-describe("managed Git plugin sources", () => {
-  it("does not expose Git URL credentials when cloning fails", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-home-"));
-    roots.push(home);
-    const sources = new ManagedPluginSources(home);
-
-    // Own the failure response instead of relying on a closed port and OS connect timing.
-    const server = createServer((_request, response) => {
-      response.writeHead(500, { "Content-Type": "text/plain" });
-      response.end("clone rejected for oauth2:super-secret\n");
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address() as { port: number };
+// These HTTP fixtures supply credentials in the URL. Ambient helpers can persist
+// them and mutate shared Git config while other test files read it.
+function withoutCredentialHelpers(run: () => Promise<void>): () => Promise<void> {
+  return async () => {
+    const previous = process.env.GIT_CONFIG_PARAMETERS;
+    // Credentialed clones replace GIT_CONFIG_COUNT for their URL rewrite. Parameters
+    // survive that overlay and the empty helper resets Git's inherited helper list.
+    process.env.GIT_CONFIG_PARAMETERS = [previous, "'credential.helper='"]
+      .filter(Boolean)
+      .join(" ");
     try {
-      const failure = sources.prepareInstall({
-        source: `git:http://oauth2:super-secret@127.0.0.1:${address.port}/missing.git`,
-      });
-      await expect(failure).rejects.toThrow("500");
-      await expect(failure).rejects.toThrow("clone rejected for [redacted]:[redacted]");
-      await expect(failure).rejects.not.toThrow(/oauth2|super-secret/);
+      await run();
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previous === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+      else process.env.GIT_CONFIG_PARAMETERS = previous;
     }
-  });
+  };
+}
+
+describe("managed Git plugin sources", () => {
+  it(
+    "does not expose Git URL credentials when cloning fails",
+    withoutCredentialHelpers(async () => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-home-"));
+      roots.push(home);
+      const sources = new ManagedPluginSources(home);
+
+      // Own the failure response instead of relying on a closed port and OS connect timing.
+      const server = createServer((_request, response) => {
+        response.writeHead(500, { "Content-Type": "text/plain" });
+        response.end("clone rejected for oauth2:super-secret\n");
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address() as { port: number };
+      try {
+        const failure = sources.prepareInstall({
+          source: `git:http://oauth2:super-secret@127.0.0.1:${address.port}/missing.git`,
+        });
+        await expect(failure).rejects.toThrow("500");
+        await expect(failure).rejects.toThrow("clone rejected for [redacted]:[redacted]");
+        await expect(failure).rejects.not.toThrow(/oauth2|super-secret/);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }),
+  );
 
   it("normalizes explicit GitHub and Git identifiers to the same Git source", async () => {
     const repository = await createRepository();
@@ -96,6 +180,128 @@ describe("managed Git plugin sources", () => {
         await sources.discard(candidate);
       }
     });
+  }, 30_000);
+
+  it("downloads only the files of the installed commit, not every blob in history", async () => {
+    const repository = await createRepository();
+    // A file that exists only in history, like screenshots a plugin repository later dropped.
+    await writeFile(path.join(repository, "history-only.bin"), "x".repeat(256 * 1024));
+    await commitAll(repository, "add a large asset");
+    const { stdout: historyBlob } = await runGitCommand(["rev-parse", "HEAD:history-only.bin"], {
+      cwd: repository,
+    });
+    await rm(path.join(repository, "history-only.bin"));
+    await commitAll(repository, "drop the asset");
+    await runGitCommand(["config", "uploadpack.allowFilter", "true"], { cwd: repository });
+    await runGitCommand(["config", "uploadpack.allowAnySHA1InWant", "true"], { cwd: repository });
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-home-"));
+    roots.push(home);
+    const sources = new ManagedPluginSources(home);
+
+    let candidate = await sources.prepareInstall({
+      source: `git:${pathToFileURL(repository).href}`,
+    });
+    candidate = await sources.place("managed-example", candidate);
+
+    expect(await readFile(path.join(candidate.directory, "index.server.ts"), "utf8")).toContain(
+      "export default",
+    );
+    const { stdout: checkoutRoot } = await runGitCommand(["rev-parse", "--show-toplevel"], {
+      cwd: candidate.directory,
+    });
+    const { stdout: missing } = await runGitCommand(
+      ["rev-list", "--objects", "--all", "--missing=print"],
+      { cwd: checkoutRoot.trim() },
+    );
+    expect(missing.split("\n")).toContain(`?${historyBlob.trim()}`);
+  }, 30_000);
+
+  it("fetches filtered checkout blobs for credentialed Git installs and updates", async () => {
+    const repository = await createRepository();
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-plugin-smart-http-"));
+    roots.push(root);
+    await runGitCommand(["clone", "--bare", repository, "plugin.git"], { cwd: root });
+    const bare = path.join(root, "plugin.git");
+    await runGitCommand(["--git-dir", bare, "config", "uploadpack.allowFilter", "true"], {
+      cwd: root,
+    });
+    const posts: string[] = [];
+    const server = createGitFixtureServer({ root, posts });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected HTTP port");
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-credential-filter-"));
+    roots.push(home);
+    const previous = process.env.GIT_CONFIG_PARAMETERS;
+    process.env.GIT_CONFIG_PARAMETERS = [previous, "'credential.helper='"]
+      .filter(Boolean)
+      .join(" ");
+    try {
+      const remote = `http://fixture:fake-secret@127.0.0.1:${address.port}/plugin.git`;
+      const sources = new ManagedPluginSources(home);
+      let candidate = await sources.prepareInstall({ source: remote });
+      candidate = await sources.place("managed-example", candidate);
+      sources.commit("managed-example", candidate.record);
+      expect(await readFile(path.join(candidate.directory, "index.server.ts"), "utf8")).toContain(
+        "export default",
+      );
+      expect(posts.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(posts)).toEqual(new Set(["/plugin.git/git-upload-pack"]));
+      const installFetches = posts.length;
+      const config = await readFile(path.join(candidate.directory, ".git", "config"), "utf8");
+      expect(config).not.toMatch(/fixture:fake-secret/);
+      expect(config).toContain("https://paseo.invalid/plugin.git");
+      expect(config).toContain("partialclonefilter = blob:none");
+
+      await writeFile(
+        path.join(repository, "index.server.ts"),
+        "export default () => 'updated';\n",
+      );
+      const revision = await commitAll(repository, "update");
+      await runGitCommand(["push", bare, "main"], { cwd: repository });
+      const preview = await sources.preview("managed-example", candidate.directory);
+      expect(preview.target).toEqual({ kind: "git", commit: revision });
+      const updated = await sources.prepareUpdate(preview.proposal!, candidate.directory);
+      expect(await readFile(path.join(updated.directory, "index.server.ts"), "utf8")).toContain(
+        "updated",
+      );
+      expect(posts.length - installFetches).toBeGreaterThanOrEqual(2);
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+      else process.env.GIT_CONFIG_PARAMETERS = previous;
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 30_000);
+
+  it("rejects updating to a reviewed commit after the remote amends it away", async () => {
+    const repository = await createRepository();
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-home-"));
+    roots.push(home);
+    const remote = pathToFileURL(repository).href;
+    const sources = new ManagedPluginSources(home);
+
+    let candidate = await sources.prepareInstall({ source: `git:${remote}` });
+    candidate = await sources.place("managed-example", candidate);
+    sources.commit("managed-example", candidate.record);
+
+    await writeFile(path.join(repository, "index.server.ts"), "export default () => 'v2';\n");
+    await commitAll(repository, "update v2");
+    const preview = await sources.preview("managed-example", candidate.directory);
+    expect(preview.outcome).toBe("update");
+
+    // Rewriting the commit without running gc leaves the unreferenced commit in the remote's
+    // object store; revision resolution must not lazily fetch commits absent from remote refs.
+    await writeFile(
+      path.join(repository, "index.server.ts"),
+      "export default () => 'v2-amended';\n",
+    );
+    await runGitCommand(["add", "-A"], { cwd: repository });
+    await runGitCommand(["commit", "--amend", "-m", "update v2 amended"], { cwd: repository });
+
+    await expect(sources.prepareUpdate(preview.proposal!, candidate.directory)).rejects.toThrow(
+      /Git command failed/,
+    );
   }, 30_000);
 
   it("offers current default HEAD after installing a tag", async () => {
@@ -227,70 +433,109 @@ describe("managed Git plugin sources", () => {
       await restarted.preview(id, updated.directory, { kind: "git", ref: initial.slice(0, 8) }),
     ).toMatchObject({ target: { commit: initial } });
   }, 30_000);
-  it("uses retained acquisition remote when credential rewriting changes origin, preserving nested identity", async () => {
-    const repository = await createRepository();
-    const nested = path.join(repository, "plugins", "review");
-    await mkdir(nested, { recursive: true });
-    for (const name of ["paseo-plugin.json", "index.server.ts"])
-      await rename(path.join(repository, name), path.join(nested, name));
-    await commitAll(repository, "nested plugin");
-    await runGitCommand(["update-server-info"], { cwd: repository });
-    const server = createServer((request, response) => {
-      const pathname = new URL(request.url!, "http://localhost").pathname;
-      const file = path.resolve(repository, ".git", `.${pathname}`);
-      if (!file.startsWith(path.join(repository, ".git") + path.sep)) {
-        response.writeHead(404).end();
-        return;
-      }
-      try {
-        response.end(readFileSync(file));
-      } catch {
-        response.writeHead(404).end();
-      }
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected HTTP port");
-    const remote = `http://fixture:fake-secret@127.0.0.1:${address.port}/`;
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-credential-"));
-    roots.push(home);
-    try {
-      const sources = new ManagedPluginSources(home);
-      const candidate = await sources.place(
-        "nested",
-        await sources.prepareInstall({ source: remote, pluginPath: "plugins/review" }),
-      );
-      sources.commit("nested", candidate.record);
-      expect(
-        (
-          await runGitCommand(["remote", "get-url", "origin"], { cwd: candidate.directory })
-        ).stdout.trim(),
-      ).toBe("https://paseo.invalid/plugin.git");
-      const before = await sources.describe("nested", candidate.directory);
-      expect(before.identity).toEqual({
-        kind: "git",
-        remote: `http://127.0.0.1:${address.port}/`,
-        pluginPath: "plugins/review",
-      });
-      await writeFile(path.join(nested, "revision.txt"), "new");
-      const latest = await commitAll(repository, "advance");
+  it(
+    "uses retained acquisition remote when credential rewriting changes origin, preserving nested identity",
+    withoutCredentialHelpers(async () => {
+      const repository = await createRepository();
+      const nested = path.join(repository, "plugins", "review");
+      await mkdir(nested, { recursive: true });
+      for (const name of ["paseo-plugin.json", "index.server.ts"])
+        await rename(path.join(repository, name), path.join(nested, name));
+      await commitAll(repository, "nested plugin");
       await runGitCommand(["update-server-info"], { cwd: repository });
-      const restarted = new ManagedPluginSources(home);
-      const preview = await restarted.preview("nested", candidate.directory);
-      expect(preview.target).toEqual({ kind: "git", commit: latest });
-      const updated = await restarted.place(
-        "nested",
-        await restarted.prepareUpdate(preview.proposal!, candidate.directory),
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-credential-"));
+      roots.push(home);
+      const helper = path.join(home, "credential-helper.cjs");
+      const helperCalls = path.join(home, "credential-helper-calls");
+      const globalConfig = path.join(home, "gitconfig");
+      await writeFile(
+        helper,
+        'require("node:fs").writeFileSync(process.argv[2], process.argv[3]);\n',
       );
-      expect(await restarted.describe("nested", updated.directory)).toEqual({
-        identity: before.identity,
-        currentRevision: latest,
+      const helperCommand =
+        "!" +
+        [process.execPath, helper, helperCalls]
+          .map((argument) => `'${argument.replaceAll("'", "'\\''")}'`)
+          .join(" ");
+      await writeFile(globalConfig, "");
+      await runGitCommand(["config", "--file", globalConfig, "credential.helper", ""], {
+        cwd: repository,
       });
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  }, 30_000);
+      await runGitCommand(
+        ["config", "--file", globalConfig, "--add", "credential.helper", helperCommand],
+        { cwd: repository },
+      );
+      const server = createServer((request, response) => {
+        const pathname = new URL(request.url!, "http://localhost").pathname;
+        const file = path.resolve(repository, ".git", `.${pathname}`);
+        if (!file.startsWith(path.join(repository, ".git") + path.sep)) {
+          response.writeHead(404).end();
+          return;
+        }
+        try {
+          response.end(readFileSync(file));
+        } catch {
+          response.writeHead(404).end();
+        }
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected HTTP port");
+      const remote = `http://fixture:fake-secret@127.0.0.1:${address.port}/`;
+      const previousGlobalConfig = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = globalConfig;
+      try {
+        const sources = new ManagedPluginSources(home);
+        const candidate = await sources.place(
+          "nested",
+          await sources.prepareInstall({ source: remote, pluginPath: "plugins/review" }),
+        );
+        sources.commit("nested", candidate.record);
+        expect(
+          (
+            await runGitCommand(["remote", "get-url", "origin"], { cwd: candidate.directory })
+          ).stdout.trim(),
+        ).toBe("https://paseo.invalid/plugin.git");
+        const before = await sources.describe("nested", candidate.directory);
+        expect(before.identity).toEqual({
+          kind: "git",
+          remote: `http://127.0.0.1:${address.port}/`,
+          pluginPath: "plugins/review",
+        });
+        await writeFile(path.join(nested, "revision.txt"), "new");
+        const latest = await commitAll(repository, "advance");
+        await runGitCommand(["update-server-info"], { cwd: repository });
+        const restarted = new ManagedPluginSources(home);
+        const preview = await restarted.preview("nested", candidate.directory);
+        expect(preview.target).toEqual({ kind: "git", commit: latest });
+        const updated = await restarted.place(
+          "nested",
+          await restarted.prepareUpdate(preview.proposal!, candidate.directory),
+        );
+        expect(await restarted.describe("nested", updated.directory)).toEqual({
+          identity: before.identity,
+          currentRevision: latest,
+        });
+        expect(
+          existsSync(helperCalls),
+          "HTTP fixture must not invoke ambient credential helpers",
+        ).toBe(false);
+        // Verify the sentinel can run on this platform, so a broken executable
+        // cannot make the no-invocation assertion pass without a working guard.
+        await runGitCommand(["-c", `credential.helper=${helperCommand}`, "credential", "approve"], {
+          cwd: repository,
+          input: "protocol=http\nhost=127.0.0.1\nusername=fixture\npassword=fake-secret\n\n",
+        });
+        expect(await readFile(helperCalls, "utf8")).toBe("store");
+      } finally {
+        if (previousGlobalConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = previousGlobalConfig;
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }),
+    30_000,
+  );
 });
 
 describe("registry plugin sources", () => {
@@ -516,12 +761,118 @@ describe("registry plugin sources", () => {
   });
 });
 
-it("installs and updates only the npm artifacts pinned by the plugin registry", async () => {
+it("reads the registry directory and a listing with the registry's credentials, without install intent", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-registry-browse-home-"));
+  roots.push(home);
+  const listing = {
+    id: "acme/example",
+    name: "Example",
+    description: "Test",
+    categories: ["tools"],
+    author: { github: "acme" },
+    repository: { url: "https://github.com/acme/example" },
+    artifact: {
+      kind: "git",
+      remote: "https://github.com/acme/example.git",
+      commit: "a".repeat(40),
+    },
+    media: [],
+    submittedAt: "2026-10-03",
+    reviewedAt: "2026-10-03",
+    updatedAt: "2026-10-03",
+    publishedAt: "2026-10-03",
+  };
+  const documents: Record<string, unknown> = {
+    "/internal/index.json": {
+      schemaVersion: 1,
+      registry: { name: "Internal", url: "http://registry.test" },
+      categories: [{ slug: "tools", label: "Tools" }],
+      // A listing this host cannot read is left out; the rest stay browsable.
+      plugins: [listing, { ...listing, id: "acme/future", artifact: { kind: "oci" } }],
+      featured: ["acme/example"],
+      generatedAt: "2026-10-03",
+    },
+    "/internal/plugins/acme/example.json": { ...listing, readme: "# Example" },
+    "/internal/plugins/acme/other.json": { ...listing, readme: "# Example" },
+  };
+  const requests: Array<{ path?: string; intent?: string | string[]; authorization?: string }> = [];
+  const server = createServer((req, res) => {
+    requests.push({
+      path: req.url,
+      intent: req.headers["x-paseo-install"],
+      authorization: req.headers.authorization,
+    });
+    const document = req.url ? documents[req.url] : undefined;
+    if (!document) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(document));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing registry address");
+  const host = `127.0.0.1:${address.port}`;
+  try {
+    const sources = new ManagedPluginSources(home, {
+      defaultUrl: `http://${host}/internal/`,
+      registries: { [host]: { authorization: "Bearer test" } },
+    });
+    const index = await sources.listRegistry();
+    expect(index.plugins.map((plugin) => plugin.id)).toEqual(["acme/example"]);
+    expect(index.featured).toEqual(["acme/example"]);
+    expect((await sources.getRegistryPlugin("acme/example")).readme).toBe("# Example");
+    await expect(sources.getRegistryPlugin("acme/other")).rejects.toThrow(
+      "Registry returned a different plugin ID",
+    );
+    await expect(sources.getRegistryPlugin("acme/missing")).rejects.toThrow(
+      "Plugin registry returned 404 for plugins/acme/missing.json",
+    );
+    await expect(sources.getRegistryPlugin("../index")).rejects.toThrow();
+    expect(requests).toEqual([
+      { path: "/internal/index.json", intent: undefined, authorization: "Bearer test" },
+      {
+        path: "/internal/plugins/acme/example.json",
+        intent: undefined,
+        authorization: "Bearer test",
+      },
+      {
+        path: "/internal/plugins/acme/other.json",
+        intent: undefined,
+        authorization: "Bearer test",
+      },
+      {
+        path: "/internal/plugins/acme/missing.json",
+        intent: undefined,
+        authorization: "Bearer test",
+      },
+    ]);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("reports a misconfigured registry instead of asking the user to retry", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-registry-browse-config-"));
+  roots.push(home);
+  const sources = new ManagedPluginSources(home, {
+    defaultUrl: "http://registry.example",
+    registries: { "registry.example": { authorization: "Bearer test" } },
+  });
+  await expect(sources.listRegistry()).rejects.toThrow("Registry credentials require HTTPS");
+  await expect(sources.getRegistryPlugin("acme/example")).rejects.toThrow(
+    "Registry credentials require HTTPS",
+  );
+});
+
+it("installs and updates only pinned npm artifacts when npm is configured to omit registry URLs", async () => {
   const { startNpmRegistry, npmPluginPackages } =
     await import("../../../../../scripts/test-support/npm-registry.mjs");
   const { resolveNpm } = await import("./managed-source/npm.js");
   const npm = await startNpmRegistry(npmPluginPackages());
   const previous = process.env.npm_config_userconfig;
+  await writeFile(npm.userconfig, "omit-lockfile-registry-resolved=true\n", { flag: "a" });
   process.env.npm_config_userconfig = npm.userconfig;
   const home = await mkdtemp(path.join(tmpdir(), "paseo-registry-npm-"));
   roots.push(home);

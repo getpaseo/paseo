@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { afterAll, expect, onTestFinished, test } from "vitest";
 
 import { DaemonClient } from "./test-utils/index.js";
 import { WebSocket } from "ws";
@@ -14,6 +14,8 @@ import {
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { getCheckoutShortstat } from "../utils/checkout-git.js";
+import { readPaseoWorktreeMetadata } from "../utils/worktree-metadata.js";
 
 // The reshaped workspace.create.request forwards its worktree `source`
 // (action/refName/branchName/githubPrNumber/worktreeSlug) into createWorktreeCore.
@@ -22,22 +24,50 @@ import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 // the created worktree's observable branch is the only honest evidence the
 // request fields reached git.
 
-function createGitRepoWithBranch(): { repoDir: string; tempRoot: string } {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), "workspace-create-worktree-source-"));
-  const repoDir = path.join(tempRoot, "repo");
-  execFileSync("git", ["init", "-b", "main", repoDir], { stdio: "pipe" });
-  execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repoDir, stdio: "pipe" });
-  execFileSync("git", ["config", "user.email", "test@getpaseo.local"], {
-    cwd: repoDir,
+let templateRepoRoot: string | null = null;
+let templateRepoDir: string | null = null;
+
+function getTemplateGitRepoWithBranch(): string {
+  if (templateRepoDir) return templateRepoDir;
+  templateRepoRoot = mkdtempSync(path.join(tmpdir(), "workspace-create-worktree-source-template-"));
+  templateRepoDir = path.join(templateRepoRoot, "repo");
+  execFileSync("git", ["init", "-b", "main", templateRepoDir], { stdio: "pipe" });
+  execFileSync("git", ["config", "core.autocrlf", "false"], {
+    cwd: templateRepoDir,
     stdio: "pipe",
   });
-  execFileSync("git", ["config", "user.name", "Paseo Test"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["config", "user.email", "test@getpaseo.local"], {
+    cwd: templateRepoDir,
+    stdio: "pipe",
+  });
+  execFileSync("git", ["config", "user.name", "Paseo Test"], {
+    cwd: templateRepoDir,
+    stdio: "pipe",
+  });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "initial"], {
-    cwd: repoDir,
+    cwd: templateRepoDir,
     stdio: "pipe",
   });
   // An existing branch the checkout action must target by refName.
-  execFileSync("git", ["branch", "feature/existing-branch"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["branch", "feature/existing-branch"], {
+    cwd: templateRepoDir,
+    stdio: "pipe",
+  });
+  return templateRepoDir;
+}
+
+afterAll(() => {
+  if (templateRepoRoot) {
+    rmSync(templateRepoRoot, { recursive: true, force: true });
+    templateRepoRoot = null;
+    templateRepoDir = null;
+  }
+});
+
+function createGitRepoWithBranch(): { repoDir: string; tempRoot: string } {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "workspace-create-worktree-source-"));
+  const repoDir = path.join(tempRoot, "repo");
+  cpSync(getTemplateGitRepoWithBranch(), repoDir, { recursive: true });
   return { repoDir, tempRoot };
 }
 
@@ -66,6 +96,43 @@ test("workspace.create worktree source forwards action=checkout + refName into t
     // slug instead of checking out the named branch. The created worktree being
     // on feature/existing-branch is the observable proof both fields forwarded.
     expect(result.workspace?.gitRuntime?.currentBranch).toBe("feature/existing-branch");
+  } finally {
+    await client.close().catch(() => undefined);
+    await daemon.close();
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 180000);
+
+test("checkout.worktrees.list returns git worktrees Paseo did not create", async () => {
+  const daemon = await createTestPaseoDaemon();
+  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const manualPath = path.join(tempRoot, "manual");
+  execFileSync("git", ["worktree", "add", "-b", "feature/manual", manualPath], {
+    cwd: repoDir,
+    stdio: "pipe",
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.1.82",
+  });
+
+  try {
+    await client.connect();
+    const created = await client.createWorkspace({
+      source: { kind: "worktree", cwd: repoDir, action: "branch-off", branchName: "feature/paseo" },
+    });
+    expect(created.error).toBeNull();
+
+    const worktrees = await client.listCheckoutWorktrees(repoDir);
+
+    expect(worktrees.map(({ branchName, containsCwd }) => ({ branchName, containsCwd }))).toEqual(
+      expect.arrayContaining([
+        { branchName: "main", containsCwd: true },
+        { branchName: "feature/manual", containsCwd: false },
+        { branchName: "feature/paseo", containsCwd: false },
+      ]),
+    );
+    expect(worktrees).toHaveLength(3);
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
@@ -213,6 +280,17 @@ test("existing branch changes remain visible after archive and restore", async (
   commitFile(repoDir, "feature.txt", "feature change\n");
   runGit(repoDir, "switch", "main");
   await client.connect();
+  const events = client.observeEvents(["checkout_status_update"]);
+  const updates: { cwd: string; isGit: boolean; baseRef: string | null }[] = [];
+  events.subscribe({
+    snapshot: () => {},
+    update: (message) => {
+      if (message.type === "checkout_status_update") {
+        updates.push(message.payload);
+      }
+    },
+  });
+  await events.ready;
   const created = await client.createWorkspace({
     source: {
       kind: "worktree",
@@ -229,9 +307,16 @@ test("existing branch changes remain visible after archive and restore", async (
   expect(before.error).toBeNull();
   expect(before.files.map((file) => file.path)).toEqual(["feature.txt"]);
   expect((await client.getCheckoutStatus(cwd)).baseRef).toBe("main");
+  const gitStatus = { cwd, isGit: true, baseRef: "main" };
+  await client.checkoutRefresh(cwd);
+  expect(updates).toContainEqual(expect.objectContaining(gitStatus));
   expect((await client.archiveWorkspace(workspace.id)).error).toBeNull();
   expect(existsSync(cwd)).toBe(false);
+  await client.checkoutRefresh(cwd);
+  expect((await client.getCheckoutStatus(cwd)).isGit).toBe(false);
+  updates.length = 0;
   await client.restoreWorkspace(workspace.id);
+  expect(updates).toContainEqual(expect.objectContaining(gitStatus));
   expect(runGit(cwd, "rev-parse", "HEAD")).toBe(head);
   expect((await client.getCheckoutStatus(cwd)).baseRef).toBe("main");
   const after = await client.getCheckoutDiff(cwd, { mode: "base" });
@@ -475,7 +560,7 @@ async function createRestorableWorkspace(baseRef: string) {
     await daemon.close();
     await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-  createDivergentBases(repoDir);
+  createDivergentBases(repoDir, tempRoot);
   await client.connect();
   const created = await client.createWorkspace({
     source: {
@@ -503,16 +588,19 @@ async function createRestorableWorkspace(baseRef: string) {
 
 type RestorableWorkspace = Awaited<ReturnType<typeof createRestorableWorkspace>>;
 
-function createDivergentBases(repoDir: string): void {
+function createDivergentBases(repoDir: string, tempRoot: string): void {
   const root = runGit(repoDir, "rev-parse", "HEAD");
   // Same displayed name, three different commit streams.
   commitFile(repoDir, "local.txt", "local base\n");
-  runGit(repoDir, "switch", "--detach", root);
-  commitFile(repoDir, "origin.txt", "origin base\n");
-  runGit(repoDir, "update-ref", "refs/remotes/origin/main", "HEAD");
-  runGit(repoDir, "switch", "--detach", root);
-  commitFile(repoDir, "upstream.txt", "upstream base\n");
-  runGit(repoDir, "update-ref", "refs/remotes/upstream/main", "HEAD");
+  for (const remote of ["origin", "upstream"]) {
+    const remoteDir = path.join(tempRoot, `${remote}.git`);
+    runGit(tempRoot, "init", "--bare", "-b", "main", remoteDir);
+    runGit(repoDir, "remote", "add", remote, remoteDir);
+    runGit(repoDir, "switch", "--detach", root);
+    commitFile(repoDir, `${remote}.txt`, `${remote} base\n`);
+    runGit(repoDir, "push", remote, "HEAD:refs/heads/main");
+    runGit(repoDir, "fetch", remote);
+  }
   runGit(repoDir, "switch", "main");
 }
 
@@ -929,3 +1017,107 @@ test("agent creation rejects legacy worktree intent without provisioning or exec
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("worktree creation refreshes remote defaults and preserves explicit local bases", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: true });
+  const { repoDir, tempRoot } = createGitRepoWithBranch();
+  const remote = path.join(tempRoot, "remote.git");
+  const writer = path.join(tempRoot, "writer");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.1.82",
+  });
+  const mcp = new Client({ name: "base-ref-test", version: "1.0.0" });
+  try {
+    git(tempRoot, "clone", "--bare", repoDir, remote);
+    git(repoDir, "remote", "add", "origin", remote);
+    git(repoDir, "fetch", "origin");
+    git(tempRoot, "clone", remote, writer);
+    git(writer, "config", "user.name", "Test");
+    git(writer, "config", "user.email", "test@example.com");
+    const advance = (name: string) => {
+      writeFileSync(path.join(writer, name), `${name}\n`);
+      git(writer, "add", name);
+      git(writer, "-c", "commit.gpgsign=false", "commit", "-m", name);
+      git(writer, "push", "origin", "main");
+      return git(writer, "rev-parse", "HEAD");
+    };
+    await client.connect();
+    await mcp.connect(
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`)),
+    );
+    const firstTip = advance("first.txt");
+    const created = await mcp.callTool({
+      name: "create_workspace",
+      arguments: { isolation: "worktree", path: repoDir, worktreeSlug: "mcp-base" },
+    });
+    if (typeof created.structuredContent?.workspaceId !== "string")
+      throw new Error(JSON.stringify(created));
+    const mcpWorkspace = (await client.fetchWorkspaces()).entries.find(
+      (entry) => entry.id === created.structuredContent?.workspaceId,
+    );
+    if (!mcpWorkspace?.workspaceDirectory) throw new Error("Missing MCP workspace path");
+    const mcpPath = mcpWorkspace.workspaceDirectory;
+    expect(git(mcpPath, "rev-parse", "HEAD")).toBe(firstTip);
+    expect(await readPaseoWorktreeMetadata(mcpPath)).toMatchObject({
+      baseRef: "refs/remotes/origin/main",
+    });
+    const secondTip = advance("second.txt");
+    const rpc = await client.createWorkspace({
+      source: { kind: "worktree", cwd: repoDir, worktreeSlug: "rpc-base", baseBranch: "main" },
+    });
+    if (!rpc.workspace || rpc.error || !rpc.workspace.workspaceDirectory)
+      throw new Error(rpc.error ?? "Missing RPC workspace path");
+    expect(git(rpc.workspace.workspaceDirectory, "rev-parse", "HEAD")).toBe(secondTip);
+    expect(await readPaseoWorktreeMetadata(rpc.workspace.workspaceDirectory)).toMatchObject({
+      baseRef: "refs/remotes/origin/main",
+    });
+    git(mcpPath, "rebase", "refs/remotes/origin/main");
+    expect((await client.getCheckoutDiff(mcpPath, { mode: "base" })).files).toEqual([]);
+    expect(await getCheckoutShortstat(mcpPath, undefined, { force: true })).toBeNull();
+    const thirdTip = advance("third.txt");
+    const local = await client.createWorkspace({
+      source: {
+        kind: "worktree",
+        cwd: repoDir,
+        worktreeSlug: "local-base",
+        refName: "refs/heads/main",
+      },
+    });
+    if (!local.workspace || local.error || !local.workspace.workspaceDirectory)
+      throw new Error(local.error ?? "Missing local workspace path");
+    expect(git(local.workspace.workspaceDirectory, "rev-parse", "HEAD")).toBe(
+      git(repoDir, "rev-parse", "refs/heads/main"),
+    );
+    expect(await readPaseoWorktreeMetadata(local.workspace.workspaceDirectory)).toMatchObject({
+      baseRef: "refs/heads/main",
+    });
+    expect(git(repoDir, "rev-parse", "refs/remotes/origin/main")).toBe(secondTip);
+    const bare = await mcp.callTool({
+      name: "create_workspace",
+      arguments: {
+        isolation: "worktree",
+        path: repoDir,
+        worktreeSlug: "mcp-bare",
+        baseBranch: "main",
+      },
+    });
+    if (typeof bare.structuredContent?.workspaceId !== "string")
+      throw new Error(JSON.stringify(bare));
+    const bareWorkspace = (await client.fetchWorkspaces()).entries.find(
+      (entry) => entry.id === bare.structuredContent?.workspaceId,
+    );
+    if (!bareWorkspace?.workspaceDirectory) throw new Error("Missing bare MCP workspace path");
+    expect(git(bareWorkspace.workspaceDirectory, "rev-parse", "HEAD")).toBe(thirdTip);
+    expect(await readPaseoWorktreeMetadata(bareWorkspace.workspaceDirectory)).toMatchObject({
+      baseRef: "refs/remotes/origin/main",
+    });
+  } finally {
+    await mcp.close().catch(() => undefined);
+    await client.close().catch(() => undefined);
+    await daemon.close();
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 180000);

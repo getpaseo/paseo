@@ -1,6 +1,4 @@
 import { createElement, type ComponentType, type ReactElement } from "react";
-import * as LucideIcons from "lucide-react-native";
-import type { LucideIcon } from "lucide-react-native";
 import {
   findSvgIconProblem,
   type PluginIconProps,
@@ -8,8 +6,12 @@ import {
   type PluginSvgIcon,
 } from "@getpaseo/plugin";
 import type { PluginIcon } from "@getpaseo/plugin/client";
-import type { IconProps } from "@getpaseo/plugin/client/ui";
-import { SvgIcon } from "@/components/provider-icons";
+import type { IconProps, PluginProviderIconProps } from "@getpaseo/plugin/client/ui";
+import { SvgIcon, useProviderIcon } from "@/components/provider-icons";
+import { usePluginInstallationServerId } from "./installation-provider";
+import { isLucideIconName, useLucideIcon } from "./lucide-catalog";
+
+export { isLucideIconName };
 
 /** Host surfaces may thin a Lucide stroke; SVG and plugin components ignore it. */
 type HostIconProps = PluginIconProps & { strokeWidth?: number };
@@ -18,17 +20,6 @@ type HostIcon = (props: HostIconProps) => ReactElement | null;
 
 const lucideIconComponents = new Map<string, HostIcon>();
 const svgIconComponents = new Map<string, HostIcon>();
-
-function findLucideIcon(name: string): LucideIcon | null {
-  const candidate = Reflect.get(LucideIcons, name);
-  if (candidate === LucideIcons.Icon || candidate === LucideIcons.createLucideIcon) return null;
-  return isComponent(candidate) ? (candidate as LucideIcon) : null;
-}
-
-/** Whether `name` is a Lucide icon, so a caller can fall back before drawing nothing. */
-export function isLucideIconName(name: string): boolean {
-  return findLucideIcon(name) !== null;
-}
 
 function isComponent(value: unknown): boolean {
   return (
@@ -64,7 +55,7 @@ export function parseSerializablePluginIcon(
   if (typeof icon === "string") {
     const name = icon.trim();
     if (!name) throw new Error(`${owner} has no icon`);
-    if (!findLucideIcon(name)) throw invalidIcon(owner, `unknown Lucide icon "${name}"`);
+    if (!isLucideIconName(name)) throw invalidIcon(owner, `unknown Lucide icon "${name}"`);
     return name;
   }
   if (!isSvgIcon(icon)) throw invalidIcon(owner, "expected a Lucide icon name or { svg }");
@@ -90,8 +81,11 @@ function MissingIcon(): null {
   return null;
 }
 
-function createLucideIcon(name: string, Lucide: LucideIcon): HostIcon {
+/** Draws nothing until the Lucide catalog has loaded; it loads once, on the first icon drawn. */
+function createLucideIcon(name: string): HostIcon {
   function PluginLucideIcon({ size, color, strokeWidth }: HostIconProps) {
+    const Lucide = useLucideIcon(name);
+    if (!Lucide) return null;
     return createElement(Lucide, { size, color, strokeWidth });
   }
   PluginLucideIcon.displayName = `PluginLucideIcon(${name})`;
@@ -101,9 +95,8 @@ function createLucideIcon(name: string, Lucide: LucideIcon): HostIcon {
 function lucideIconComponent(name: string): HostIcon {
   const cached = lucideIconComponents.get(name);
   if (cached) return cached;
-  const Lucide = findLucideIcon(name);
-  if (!Lucide) return MissingIcon;
-  const icon = createLucideIcon(name, Lucide);
+  if (!isLucideIconName(name)) return MissingIcon;
+  const icon = createLucideIcon(name);
   lucideIconComponents.set(name, icon);
   return icon;
 }
@@ -140,7 +133,7 @@ export function PluginIconView({ icon, size, color }: PluginIconViewProps): Reac
 }
 
 function isRenderable(icon: PluginIcon): boolean {
-  if (typeof icon === "string") return findLucideIcon(icon) !== null;
+  if (typeof icon === "string") return isLucideIconName(icon);
   if (isSvgIcon(icon)) return findSvgIconProblem(icon.svg) === null;
   return isComponent(icon);
 }
@@ -152,4 +145,16 @@ export function Icon(props: IconProps): ReactElement | null {
   const size = props.size ?? 24;
   const color = props.color ?? "currentColor";
   return createElement(PluginIconView, { icon, size, color });
+}
+
+/** The kit `ProviderIcon`. Resolves built-in, catalog, or host-scoped plugin provider icons. */
+export function ProviderIcon({
+  provider,
+  hostId,
+  size = 24,
+  color = "currentColor",
+}: PluginProviderIconProps): ReactElement {
+  const installationServerId = usePluginInstallationServerId();
+  const icon = useProviderIcon(provider, hostId ?? installationServerId);
+  return createElement(icon, { size, color });
 }
