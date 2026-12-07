@@ -168,3 +168,35 @@ describe("runGitCommand repository discovery", () => {
     expect(String(belowRoot)).toMatch(/cannot use bare repository/);
   });
 });
+
+describe("runGitCommand process tree", () => {
+  it.each(["timeout", "truncation"])(
+    "stops a helper before settling on %s",
+    async (reason) => {
+      const repo = makeTempRepo();
+      const marker = path.join(repo, "marker");
+      const script = path.join(repo, "helper.sh");
+      writeFileSync(
+        script,
+        `#!/bin/sh
+(sleep 1; touch "${marker}") >/dev/null 2>&1 &
+printf 'too much output'
+exec sleep 4
+`,
+      );
+      const command = runGitCommand(["-c", `alias.paseo-helper=!sh '${script}'`, "paseo-helper"], {
+        cwd: repo,
+        timeout: reason === "timeout" ? 400 : 2500,
+        maxOutputBytes: reason === "truncation" ? 1 : 1000,
+      });
+      if (reason === "timeout") {
+        await expect(command).rejects.toThrow("timed out");
+      } else {
+        await expect(command).resolves.toMatchObject({ truncated: true });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(existsSync(marker)).toBe(false);
+    },
+    10000,
+  );
+});

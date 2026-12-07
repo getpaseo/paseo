@@ -17,6 +17,7 @@ import {
   resolveGitDiscovery,
 } from "./git-repository-discovery.js";
 import { spawnProcess } from "./spawn.js";
+import { terminateWithTreeKill } from "./tree-kill.js";
 import {
   GitProcessScheduler,
   type GitProcessPriority,
@@ -358,6 +359,7 @@ function executeGitCommand<Output>(
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let timer: NodeJS.Timeout | undefined;
+      let termination: Promise<unknown> | undefined;
 
       const settle = (callback: () => void) => {
         if (settled) return;
@@ -421,6 +423,7 @@ function executeGitCommand<Output>(
           cwd: options.cwd,
           envOverlay,
           shell: false,
+          detached: process.platform !== "win32",
           stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
         spawnGitCommandTrace(commandTrace, child.pid);
@@ -437,10 +440,20 @@ function executeGitCommand<Output>(
         return;
       }
 
+      const terminate = () => {
+        if (timer) clearTimeout(timer);
+        return (termination ??= terminateWithTreeKill(child, {
+          gracefulSignal: "SIGKILL",
+          forceSignal: "SIGKILL",
+          gracefulTimeoutMs: 0,
+          forceTimeoutMs: 5_000,
+          ownsProcessGroup: process.platform !== "win32",
+        }));
+      };
+
       timer = setTimeout(() => {
         timeoutError = new Error(`Git command timed out after ${timeout}ms: ${command}`);
-        child.kill("SIGKILL");
-        settle(() => reject(timeoutError));
+        void terminate().finally(() => settle(() => reject(timeoutError)));
         if (processExit) {
           settleTimeoutTrace(processExit.exitCode, processExit.signal);
         }
@@ -454,7 +467,7 @@ function executeGitCommand<Output>(
 
         if (remainingBytes <= 0) {
           truncated = true;
-          child.kill("SIGKILL");
+          void terminate();
           return;
         }
 
@@ -462,7 +475,7 @@ function executeGitCommand<Output>(
           stdoutChunks.push(buffer.subarray(0, remainingBytes));
           stdoutBytes += remainingBytes;
           truncated = true;
-          child.kill("SIGKILL");
+          void terminate();
           return;
         }
 
@@ -505,7 +518,7 @@ function executeGitCommand<Output>(
           // A command may close stdin when it exits or reaches the output limit.
           if (error.code !== "EPIPE") {
             processError = error;
-            child.kill("SIGKILL");
+            void terminate();
           }
         });
         child.stdin!.end(options.input);
@@ -513,7 +526,8 @@ function executeGitCommand<Output>(
 
       child.on("exit", markProcessExited);
 
-      child.on("close", (exitCode, signal) => {
+      child.on("close", async (exitCode, signal) => {
+        if (termination) await termination;
         markProcessExited(exitCode, signal);
         const result: GitCommandResult<Output> = {
           stdout: decode(Buffer.concat(stdoutChunks)),
