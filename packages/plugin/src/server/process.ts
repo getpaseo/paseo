@@ -160,18 +160,30 @@ export async function terminateProcess(
   child: ChildProcess,
   signal: NodeJS.Signals = "SIGKILL",
 ): Promise<void> {
-  if (process.platform !== "win32") {
+  return terminateProcessWith(child, signal);
+}
+
+export async function terminateProcessWith(
+  child: Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "kill">,
+  signal: NodeJS.Signals = "SIGKILL",
+  deps: { platform?: NodeJS.Platform; exec?: typeof execCommand } = {},
+): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if ((deps.platform ?? process.platform) !== "win32") {
     child.kill(signal);
     return;
   }
   if (child.pid === undefined) return;
   try {
-    await execCommand("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+    await (deps.exec ?? execCommand)("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
       shell: false,
       timeout: 5000,
     });
-  } catch (error) {
-    // The process can finish between its close check and taskkill.
-    if (!(error instanceof Error && "code" in error && error.code === 128)) throw error;
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // Callers verify exit; the process may already have exited.
+    }
   }
 }

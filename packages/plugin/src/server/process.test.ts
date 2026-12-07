@@ -2,8 +2,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { execCommand, spawnProcess } from "./index.js";
-import { resolveSpawnInvocation } from "./process.js";
+import { execCommand, spawnProcess, terminateProcess } from "./index.js";
+import { resolveSpawnInvocation, terminateProcessWith } from "./process.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -348,4 +348,111 @@ test.runIf(process.platform === "win32")(
     );
     expect(JSON.parse(await readStdout(child))).toEqual(["a b", "c"]);
   },
+);
+
+test("Windows taskkill failure falls back to killing the child", async () => {
+  for (const killThrows of [false, true]) {
+    const signals: NodeJS.Signals[] = [];
+    const child = {
+      pid: 123,
+      exitCode: null,
+      signalCode: null,
+      kill(signal?: NodeJS.Signals | number) {
+        signals.push(signal as NodeJS.Signals);
+        if (killThrows) throw new Error("already exited");
+        return true;
+      },
+    };
+    const exec: typeof execCommand = async (command, args, options) => {
+      expect([command, args, options]).toEqual([
+        "taskkill.exe",
+        ["/PID", "123", "/T", "/F"],
+        { shell: false, timeout: 5000 },
+      ]);
+      throw Object.assign(new Error("child already exited"), { code: 1 });
+    };
+    await expect(
+      terminateProcessWith(child, "SIGTERM", { platform: "win32", exec }),
+    ).resolves.toBeUndefined();
+    expect(signals).toEqual(["SIGTERM"]);
+  }
+});
+
+test("Windows termination skips a child that already exited", async () => {
+  const child = {
+    pid: 123,
+    exitCode: 0,
+    signalCode: null,
+    kill: () => {
+      throw new Error("unexpected kill");
+    },
+  };
+  const exec: typeof execCommand = async () => {
+    throw new Error("unexpected taskkill");
+  };
+  await expect(
+    terminateProcessWith(child, "SIGKILL", { platform: "win32", exec }),
+  ).resolves.toBeUndefined();
+});
+
+test.runIf(process.platform === "win32")(
+  "terminateProcess stops a Windows process tree",
+  async () => {
+    const child = spawnProcess(
+      process.execPath,
+      [
+        "-e",
+        `
+    const { spawn } = require("node:child_process");
+    const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    console.log(descendant.pid);
+    setInterval(() => {}, 1000);
+  `,
+      ],
+      { stdio: "pipe" },
+    );
+    let descendantPid: number | undefined;
+    try {
+      descendantPid = Number(
+        await new Promise<string>((resolve, reject) => {
+          child.once("error", reject);
+          child.stdout.once("data", (data: Buffer) => resolve(data.toString().trim()));
+          child.once("exit", () => reject(new Error("parent exited before reporting its child")));
+        }),
+      );
+      expect(descendantPid).toBeGreaterThan(0);
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      await terminateProcess(child);
+      await exited;
+      const { stdout } = await execCommand(
+        "tasklist.exe",
+        ["/FI", `PID eq ${descendantPid}`, "/FO", "CSV", "/NH"],
+        { shell: false },
+      );
+      expect(stdout).not.toContain(`"${descendantPid}"`);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) await terminateProcess(child);
+      if (descendantPid) {
+        try {
+          process.kill(descendantPid);
+        } catch {
+          /* already exited */
+        }
+      }
+    }
+  },
+  15_000,
+);
+
+test.runIf(process.platform === "win32")(
+  "terminateProcess accepts an already exited Windows child",
+  async () => {
+    const child = spawnProcess(process.execPath, ["-e", ""], { stdio: "ignore" });
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", () => resolve());
+    });
+    await expect(terminateProcess(child)).resolves.toBeUndefined();
+  },
+  15_000,
 );
