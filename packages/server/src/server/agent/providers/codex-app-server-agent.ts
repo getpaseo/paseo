@@ -1,3 +1,4 @@
+import { NativeComposerSuggestions } from "../native-composer-suggestions.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
@@ -3819,6 +3820,53 @@ interface ConsumedRootCompaction {
 }
 
 export class CodexAppServerAgentSession implements AgentSession {
+  private composerSamplingUnsupported = false;
+  private readonly composerSuggestions = new NativeComposerSuggestions({
+    sample: async (turnId) => {
+      if (
+        !this.client ||
+        !this.currentThreadId ||
+        this.planModeEnabled ||
+        this.composerSamplingUnsupported
+      )
+        return null;
+      let result;
+      try {
+        result = toObjectRecord(
+          await this.client.request(
+            "thread/sample",
+            {
+              threadId: this.currentThreadId,
+              expectedTurnId: turnId,
+              prompt:
+                "Do not call tools or continue the task. Predict the next message the user would type, in their language and style. Return one actionable request of at most 20 words, without quotes. Return NO_PREDICTION if they are done.",
+              effort: "low",
+              threadSource: "composer_predictions",
+              turnTrigger: "composer_predictions",
+              responsesapiClientMetadata: { generation_trigger: "composer_prediction" },
+            },
+            45_000,
+          ),
+        );
+      } catch (error) {
+        if (
+          error instanceof CodexAppServerRpcError &&
+          (error.code === -32601 ||
+            (error.code === -32600 && error.message.includes("unknown variant")))
+        ) {
+          this.composerSamplingUnsupported = true;
+        }
+        return null;
+      }
+      return typeof result?.responseId === "string" && typeof result.text === "string"
+        ? result.text
+        : null;
+    },
+  });
+  subscribeComposerSuggestions = (
+    listener: Parameters<NativeComposerSuggestions["subscribe"]>[0],
+  ) => this.composerSuggestions.subscribe(listener);
+
   readonly provider = CODEX_PROVIDER;
   readonly capabilities = CODEX_APP_SERVER_CAPABILITIES;
   readonly persistenceUpdatedOnResume = true;
@@ -4082,6 +4130,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       throw this.createClosedError();
     }
     this.client = client;
+    this.composerSamplingUnsupported = false;
     // Resume can emit autonomous commands before connection setup finishes. Their
     // ownership must live for the whole connection, including startup notifications.
     this.background.start({ client, thread: null });
@@ -4969,6 +5018,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
 
+    this.composerSuggestions.clear();
     let resolveStart!: () => void;
     const pendingStart = {
       promise: new Promise<void>((resolve) => {
@@ -5987,6 +6037,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async close(): Promise<void> {
+    this.composerSuggestions.close();
     this.closed = true;
     this.startupAbort.abort(this.createClosedError());
     this.background.stop();
@@ -6375,6 +6426,14 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
     }
     const tagged = turnId ? { ...event, turnId } : event;
+    // Sampling identifies a native Codex turn, while the public stream uses Paseo's turn ID.
+    if (
+      event.type === "turn_started" ||
+      event.type === "turn_completed" ||
+      event.type === "turn_failed" ||
+      event.type === "turn_canceled"
+    )
+      this.composerSuggestions.observe({ ...event, turnId: this.currentTurnId ?? undefined });
     if (this.startupEvents) {
       this.startupEvents.push(tagged);
       return;

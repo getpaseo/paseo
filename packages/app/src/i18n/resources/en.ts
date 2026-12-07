@@ -497,6 +497,8 @@ export const en = {
       workspace: "This workspace",
     },
     filters: {
+      directory: "Directory",
+      allDirectories: "All directories",
       all: "All",
     },
     status: {
@@ -3055,6 +3057,11 @@ export const en = {
       },
     },
     general: {
+      textComposer: {
+        section: "Input suggestions",
+        label: "Show text composer",
+        hint: "Desktop only. Currently supports Claude and Codex. Shows native next-message suggestions; press Tab to use one as an editable draft. May use additional provider quota. Requires a supported CLI version; Claude may need its next turn to enable suggestions.",
+      },
       title: "General",
       sending: "Sending",
       setup: {

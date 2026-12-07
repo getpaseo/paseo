@@ -88,7 +88,7 @@ describe("Codex executable discovery", () => {
   });
 });
 
-import { CodexAppServerClient } from "./codex/app-server-transport.js";
+import { CodexAppServerClient, CodexAppServerRpcError } from "./codex/app-server-transport.js";
 import {
   createCodexAppServerChildProcess,
   createFakeCodexAppServer,
@@ -187,6 +187,71 @@ function createSession(
   session.activeForegroundTurnId = "test-turn";
   return session;
 }
+
+describe("native composer suggestions", () => {
+  test("samples the completed native turn without creating another foreground message", async () => {
+    const session = createSession();
+    const request = vi.fn(async () => ({ responseId: "sample-1", text: "Run the tests" }));
+    session.client = { request };
+    const receive = vi.fn();
+    const release = session.subscribeComposerSuggestions!(receive);
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    await asInternals(session).handleNotification("turn/started", {
+      threadId: "test-thread",
+      turn: { id: "native-1" },
+    });
+    await asInternals(session).handleNotification("turn/completed", {
+      threadId: "test-thread",
+      turn: { id: "native-1", status: "completed" },
+    });
+    await vi.waitFor(() =>
+      expect(receive).toHaveBeenLastCalledWith({
+        text: "Run the tests",
+        sourceTurnId: "native-1",
+      }),
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "thread/sample",
+      expect.objectContaining({
+        threadId: "test-thread",
+        expectedTurnId: "native-1",
+        effort: "low",
+        threadSource: "composer_predictions",
+        turnTrigger: "composer_predictions",
+      }),
+      45_000,
+    );
+    expect(events.filter((event) => event.type === "turn_started")).toHaveLength(1);
+    expect(
+      events.filter((event) => event.type === "timeline" && event.item.type === "user_message"),
+    ).toHaveLength(0);
+    release();
+    unsubscribe();
+  });
+
+  test("stops sampling an older Codex after its method-not-found response", async () => {
+    const session = createSession();
+    const request = vi.fn(async () => {
+      throw new CodexAppServerRpcError("Method not found", -32601, undefined);
+    });
+    session.client = { request };
+    const release = session.subscribeComposerSuggestions!(vi.fn());
+    for (const id of ["one", "two"]) {
+      await asInternals(session).handleNotification("turn/started", {
+        threadId: "test-thread",
+        turn: { id },
+      });
+      await asInternals(session).handleNotification("turn/completed", {
+        threadId: "test-thread",
+        turn: { id, status: "completed" },
+      });
+      await Promise.resolve();
+    }
+    expect(request).toHaveBeenCalledTimes(1);
+    release();
+  });
+});
 
 function createProviderWithFakeAppServer(
   appServer: FakeCodexAppServer,

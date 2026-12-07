@@ -8,6 +8,7 @@ describe("detectRunningUnderARM64Translation", () => {
     expect(
       detectRunningUnderARM64Translation({
         platform: "linux",
+        arch: "x64",
         electronReportedTranslation: true,
         execFileSyncImpl,
       }),
@@ -21,6 +22,7 @@ describe("detectRunningUnderARM64Translation", () => {
     expect(
       detectRunningUnderARM64Translation({
         platform: "darwin",
+        arch: "x64",
         electronReportedTranslation: true,
         execFileSyncImpl,
       }),
@@ -34,6 +36,7 @@ describe("detectRunningUnderARM64Translation", () => {
     expect(
       detectRunningUnderARM64Translation({
         platform: "darwin",
+        arch: "x64",
         electronReportedTranslation: false,
         execFileSyncImpl,
       }),
@@ -52,8 +55,26 @@ describe("detectRunningUnderARM64Translation", () => {
     expect(
       detectRunningUnderARM64Translation({
         platform: "darwin",
+        arch: "x64",
         execFileSyncImpl,
       }),
     ).toBe(false);
   });
+
+  it.each([true, false, undefined])(
+    "does not report native arm64 as translated when Electron reports %s",
+    (electronReportedTranslation) => {
+      const execFileSyncImpl = vi.fn(() => "1\n");
+
+      expect(
+        detectRunningUnderARM64Translation({
+          platform: "darwin",
+          arch: "arm64",
+          electronReportedTranslation,
+          execFileSyncImpl,
+        }),
+      ).toBe(false);
+      expect(execFileSyncImpl).not.toHaveBeenCalled();
+    },
+  );
 });

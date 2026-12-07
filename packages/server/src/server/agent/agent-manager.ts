@@ -3836,6 +3836,15 @@ export class AgentManager {
     }
   }
 
+  subscribeComposerSuggestions(
+    agentId: string,
+    listener: (suggestion: { text: string; sourceTurnId: string } | null) => void,
+  ): (() => void) | null {
+    const agent = this.requirePublicAgent(agentId);
+    if (agent.provider !== "claude" && agent.provider !== "codex") return null;
+    return agent.session?.subscribeComposerSuggestions?.(listener) ?? null;
+  }
+
   async setAgentMode(
     agentId: string,
     modeId: string,

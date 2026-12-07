@@ -503,6 +503,8 @@ export const fr: TranslationResources = {
       workspace: "Cet espace de travail",
     },
     filters: {
+      directory: en.importSession.filters.directory,
+      allDirectories: en.importSession.filters.allDirectories,
       all: "Tous",
     },
     status: {
@@ -2963,6 +2965,7 @@ export const fr: TranslationResources = {
       },
     },
     general: {
+      textComposer: en.settings.general.textComposer,
       title: "Général",
       sending: "Envoi",
       setup: {
