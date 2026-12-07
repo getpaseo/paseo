@@ -645,6 +645,32 @@ test("new provider extending codex archives and unarchives its native sessions",
   ]);
 });
 
+test("launch-wrap support comes from the provider contract and follows extends", () => {
+  const registry = buildProviderRegistry(logger, {
+    isDev: true,
+    providerOverrides: {
+      "my-claude": { extends: "claude", label: "My Claude" },
+      "my-acp": { extends: "acp", label: "My ACP", command: ["my-acp", "--acp"] },
+    },
+  });
+
+  const support = Object.fromEntries(
+    Object.keys(registry).map((id) => [id, registry[id].createClient(logger).supportsLaunchWrap]),
+  );
+  expect(support).toEqual({
+    claude: true,
+    codex: true,
+    copilot: true,
+    opencode: true,
+    pi: true,
+    omp: true,
+    mock: false,
+    "mock-slow": false,
+    "my-claude": true,
+    "my-acp": true,
+  });
+});
+
 test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {
   const omp = new FakeOmp(["custom-omp"]);
   const registry = buildProviderRegistry(logger, {
@@ -1822,5 +1848,50 @@ describe("fetchCatalog", () => {
     expect(injectedClient.fetchCatalog).toHaveBeenCalledTimes(1);
     expect(catalog.models.map((model) => model.id)).toEqual(["catalog-model"]);
     expect(catalog.modes.map((mode) => mode.id)).toEqual(["ask"]);
+  });
+
+  test("preserves OpenCode runtime hex colorTier while inheriting static permissionTier", async () => {
+    const injectedClient = {
+      provider: "opencode",
+      capabilities: {},
+      fetchCatalog: vi.fn(async () => ({
+        models: [{ provider: "opencode", id: "model-1", label: "Model 1" }],
+        modes: [
+          { id: "plan", label: "Plan", icon: "Bot", colorTier: "#ff6b6b" },
+          { id: "build", label: "Build", icon: "Bot", colorTier: "#4ecdc4" },
+          { id: "review", label: "Review", icon: "Bot", colorTier: "#ffd166" },
+        ],
+      })),
+      isAvailable: vi.fn(async () => true),
+    } satisfies Partial<AgentClient> as AgentClient;
+
+    const registry = buildProviderRegistry(logger);
+    const catalog = await registry.opencode.fetchCatalog(
+      { cwd: "/tmp/catalog", force: false },
+      injectedClient,
+    );
+
+    expect(catalog.modes).toEqual([
+      {
+        id: "plan",
+        label: "Plan",
+        icon: "Bot",
+        colorTier: "#ff6b6b",
+        permissionTier: "planning",
+      },
+      {
+        id: "build",
+        label: "Build",
+        icon: "Bot",
+        colorTier: "#4ecdc4",
+        permissionTier: "moderate",
+      },
+      {
+        id: "review",
+        label: "Review",
+        icon: "Bot",
+        colorTier: "#ffd166",
+      },
+    ]);
   });
 });

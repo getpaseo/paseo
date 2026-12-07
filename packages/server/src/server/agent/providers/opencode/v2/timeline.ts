@@ -23,6 +23,8 @@ function detachedSuffix(text: string, start: number): string {
 export class V2Timeline {
   private readonly content = new Map<string, string>();
   private readonly streams = new Map<string, string>();
+  private readonly settledAssistants = new Set<string>();
+  private readonly acceptedStructuredTurns = new Set<string>();
 
   resetStreams() {
     this.streams.clear();
@@ -47,11 +49,13 @@ export class V2Timeline {
     if (!text.startsWith(emitted))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, text);
-    const suffix = detachedSuffix(text, emitted.length);
-    const item: AgentTimelineItem =
-      event.type === "text"
-        ? { type: "assistant_message", text: suffix, messageId: event.assistantMessageID }
-        : { type: "reasoning", text: suffix };
+    const item = this.textItem({
+      messageID: event.assistantMessageID,
+      type: event.type,
+      ordinal: event.ordinal,
+      text,
+      previous: emitted,
+    });
     return { type: "timeline", provider: "opencode", item, timestamp: new Date().toISOString() };
   }
 
@@ -65,9 +69,10 @@ export class V2Timeline {
     messages: SessionMessageInfo[],
     publish: (event: AgentStreamEvent) => void,
     published?: (message: SessionMessageInfo) => void,
+    options?: { startIndex?: number },
   ): Promise<void> {
     const result = this.pendingMessages.then(() =>
-      this.publishMessages(messages, publish, published),
+      this.publishMessages(messages, publish, published, options?.startIndex ?? 0),
     );
     this.pendingMessages = result.catch(() => {});
     return result;
@@ -77,9 +82,21 @@ export class V2Timeline {
     messages: SessionMessageInfo[],
     publish: (event: AgentStreamEvent) => void,
     published?: (message: SessionMessageInfo) => void,
+    rawStartIndex = 0,
   ): Promise<void> {
-    const state: TimelineState = { structured: false, accepted: false };
-    for (const message of messages) {
+    const startIndex = Math.max(0, Math.min(rawStartIndex, messages.length));
+    const state: TimelineState = { structured: false, accepted: false, userId: undefined };
+    for (let i = startIndex - 1; i >= 0; i--) {
+      const prior = messages[i];
+      if (prior.type === "user") {
+        state.userId = prior.id;
+        state.structured = prior.metadata?.paseoOutputSchema !== undefined;
+        state.accepted = this.acceptedStructuredTurns.has(prior.id);
+        break;
+      }
+    }
+    for (let i = startIndex; i < messages.length; i++) {
+      const message = messages[i];
       const timestamp = new Date(message.time.created).toISOString();
       const push = (item: AgentTimelineItem) =>
         publish({ type: "timeline", provider: "opencode", item, timestamp });
@@ -95,8 +112,9 @@ export class V2Timeline {
     state: TimelineState,
     push: (item: AgentTimelineItem) => void,
   ) {
+    state.userId = message.id;
     state.structured = message.metadata?.paseoOutputSchema !== undefined;
-    state.accepted = false;
+    state.accepted = this.acceptedStructuredTurns.has(message.id);
     if (this.content.has(message.id)) return;
     this.content.set(message.id, message.text);
     const clientMessageId = message.metadata?.paseoClientMessageId;
@@ -115,6 +133,11 @@ export class V2Timeline {
     state: TimelineState,
     push: (item: AgentTimelineItem) => void,
   ) {
+    if (this.settledAssistants.has(message.id)) {
+      if (state.structured && state.userId && this.acceptedStructuredTurns.has(state.userId))
+        state.accepted = true;
+      return;
+    }
     // Snapshot parts are indexed by position in `message.content`, but deltas
     // number text and reasoning separately. Track a per-type ordinal so both
     // paths address the same cursor entry.
@@ -128,6 +151,12 @@ export class V2Timeline {
         this.textPart(message.id, part, ordinal, state, push);
       } else {
         await this.toolPart(message.id, partIndex, part, push);
+      }
+    }
+    if (isAssistantSettled(message)) {
+      this.settledAssistants.add(message.id);
+      for (const [partIndex, part] of message.content.entries()) {
+        if (part.type === "tool") this.content.delete(`${message.id}:${partIndex}`);
       }
     }
   }
@@ -146,6 +175,7 @@ export class V2Timeline {
     const value = part.state.metadata?.paseoStructuredOutput;
     if (value === undefined) return;
     state.accepted = true;
+    if (state.userId) this.acceptedStructuredTurns.add(state.userId);
     const key = `${messageID}:${partIndex}`;
     const text = JSON.stringify(value);
     if (this.content.get(key) === text) return;
@@ -171,10 +201,35 @@ export class V2Timeline {
     if (!part.text.startsWith(previous))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, part.text);
-    const suffix = detachedSuffix(part.text, previous.length);
-    if (part.type === "text")
-      push({ type: "assistant_message", text: suffix, messageId: messageID });
-    else push({ type: "reasoning", text: suffix });
+    push(this.textItem({ messageID, type: part.type, ordinal, text: part.text, previous }));
+  }
+
+  private textItem({
+    messageID,
+    type,
+    ordinal,
+    text,
+    previous,
+  }: {
+    messageID: string;
+    type: "text" | "reasoning";
+    ordinal: number;
+    text: string;
+    previous: string;
+  }): AgentTimelineItem {
+    const suffix = detachedSuffix(text, previous.length);
+    if (type === "reasoning") return { type: "reasoning", text: suffix };
+
+    // Projection joins chunks with the same message ID. Separate OpenCode text parts
+    // once, at the first emitted chunk, so live output and history replay agree.
+    if (previous.length === 0) {
+      for (let earlier = ordinal - 1; earlier >= 0; earlier--) {
+        if (this.content.has(textPartKey(messageID, "text", earlier))) {
+          return { type: "assistant_message", text: `\n\n${suffix}`, messageId: messageID };
+        }
+      }
+    }
+    return { type: "assistant_message", text: suffix, messageId: messageID };
   }
 
   private async toolPart(
@@ -221,6 +276,15 @@ export class V2Timeline {
 interface TimelineState {
   structured: boolean;
   accepted: boolean;
+  userId: string | undefined;
+}
+
+function isAssistantSettled(message: Extract<SessionMessageInfo, { type: "assistant" }>): boolean {
+  if (message.time.completed === undefined) return false;
+  return message.content.every(
+    (part) =>
+      part.type !== "tool" || part.state.status === "completed" || part.state.status === "error",
+  );
 }
 
 interface TextPartIdentity {

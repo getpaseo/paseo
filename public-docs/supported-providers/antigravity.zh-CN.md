@@ -12,11 +12,11 @@ Paseo 通过你已安装的 `agy` CLI 提供的官方 Agent Client Protocol（`a
 
 Antigravity 内置于 Paseo 且默认启用，无需安装插件或额外配置。
 
-1. 在 daemon 主机上安装 1.5.0 或更高版本的 [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)（`agy`）。
+1. 在 daemon 主机上安装 1.5.1 或更高版本的 [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)（`agy`）。
 2. 在终端中运行 `agy` 并登录。
 3. 在 Paseo 中启动 Agent 时选择 **Antigravity**。
 
-如果 `agy` 不在 daemon 的 PATH 中，请使用[命令覆盖](/docs/custom-providers#custom-binary)，并在参数中保留 `acp` 和 `--disable-telemetry`。
+如果 `agy` 不在 daemon 的 PATH 中，请使用[命令覆盖](/docs/custom-providers#custom-binary)，并在参数中保留 `acp`。
 
 ## 权限 {#permissions}
 
@@ -29,7 +29,21 @@ Paseo 连接到 `agy acp`，并显示 CLI 提供的权限模式。**Full access*
 | Accept edits | Antigravity 会自动批准工作区内的编辑，仍会询问需要审批的命令。                                     |
 | Plan         | Antigravity 先规划，再执行。                                                                       |
 
-定时任务可以使用 **Full access**，无需人为逐次审批工具调用。切换到 **Full access** 或从该模式切换到其他模式前，请先完成或停止当前轮次。
+切换到 **Full access** 或从该模式切换到其他模式前，请先完成或停止当前轮次。
+
+## 登录和条款 {#sign-in-and-terms}
+
+Antigravity 的[条款](https://antigravity.google/terms/)和[常见问题](https://antigravity.google/docs/faq/)允许通过其支持的接口运行未经修改的 harness。这包括 Paseo 使用的 `agy acp` 连接，以及由其他 Agent 作为子 Agent 启动的 Antigravity Agent。
+
+个人 Google 登录（`oauth-personal`）使用你的 Antigravity 套餐配额。如果你希望按用量付费，或者你的 Agent 会达到套餐限额，请配置 API 密钥认证（`GEMINI_API_KEY` 或 `agent-platform`）。
+
+## 用量 {#usage}
+
+Paseo 在 **Usage** 中显示你的 Antigravity 套餐配额。为了读取配额，Paseo 会运行 `agy -p "/usage" --output-format json`。该命令不会启动模型轮次，也不消耗模型配额，但每次运行都会在 Google 后端刷新你的配额。
+
+Paseo 只在你选择 Antigravity 卡片上的 **Refresh** 或 **Refresh all** 时运行该命令。daemon 启动、打开 Usage 或任何定时计划都不会运行该命令。在 daemon 启动后你第一次刷新之前，卡片会显示尚未检查用量。刷新之后，卡片会保留该结果，直到你再次刷新。
+
+API 密钥认证没有订阅配额，所以使用 API 密钥时，Antigravity 卡片会显示一条说明，而不是配额。
 
 ## 会话和工具 {#sessions-and-tools}
 
@@ -45,7 +59,7 @@ Paseo 连接到 `agy acp`，并显示 CLI 提供的权限模式。**Full access*
 
 ### 缺少新模型 {#new-models-are-missing}
 
-Paseo 在 daemon 启动时和你选择 **刷新** 时从 `agy` 读取模型列表。如果你的账号在此之后获得了新模型，请打开 **设置 → Providers → Antigravity** 并选择 **刷新**。
+Paseo 会在首次启动（或升级 `agy` CLI 后）探测一次 Antigravity 的模型和思考级别，并将目录缓存到磁盘以便在 daemon 重启后复用，不会在后台定时轮询。当你的账号获得新模型时，请打开 **设置 → Providers → Antigravity** 并选择 **刷新**。
 
 ### Paseo 显示的模型与 `agy models` 不同 {#paseo-shows-different-models-than-agy-models}
 

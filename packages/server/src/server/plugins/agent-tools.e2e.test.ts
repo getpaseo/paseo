@@ -46,6 +46,7 @@ function recordingProvider(native: boolean, callbacks: TestAgentClientOptions = 
   const provider: AgentClient = {
     provider: inner.provider,
     capabilities: { ...inner.capabilities, supportsNativePaseoTools: native },
+    supportsLaunchWrap: true,
     createSession: async (config, context, options) => {
       launches.push({ config, context });
       return inner.createSession(config, context, options);
@@ -587,6 +588,44 @@ test("an idle agent reopens once before its next prompt after a session-hook plu
   }
 }, 60_000);
 
+function wrapPluginSource(profile: string) {
+  return `
+export default function contribute(server) {
+  server.addHook("agent.open.before", async ({ request }) => ({
+    ...request,
+    wrap: [${JSON.stringify(process.execPath)}, "--sandbox-profile", ${JSON.stringify(profile)}],
+  }));
+  return () => {};
+}
+`;
+}
+
+test("a plugin reload that changes the launch wrap reopens the idle session with the new wrap", async () => {
+  const h = await setup(false, wrapPluginSource("first"));
+  try {
+    const a = await h.create();
+    expect(h.launches.at(-1)!.context?.wrap).toEqual([
+      process.execPath,
+      "--sandbox-profile",
+      "first",
+    ]);
+    await writeFile(
+      path.join(h.directory, "tools-test", "index.server.ts"),
+      wrapPluginSource("second"),
+    );
+    await h.client.reloadPlugin("tools-test");
+    await sendAndFinish(h, a.id, "after reload");
+    expect(h.launches).toHaveLength(2);
+    expect(h.launches.at(-1)!.context?.wrap).toEqual([
+      process.execPath,
+      "--sandbox-profile",
+      "second",
+    ]);
+  } finally {
+    await h.close();
+  }
+}, 60_000);
+
 test("a busy agent is steered after plugin reload and reopens only at its next idle prompt", async () => {
   let release!: () => void;
   const blocked = new Promise<void>((resolve) => {
@@ -692,9 +731,8 @@ test("a busy agent's MCP lists and calls a restarted plugin's tools without reop
   }
 }, 60_000);
 
-function subagentStatuses(h: Awaited<ReturnType<typeof setup>>, agentId: string) {
-  return h.daemon.daemon.agentManager
-    .listProviderSubagentActivity()
+async function subagentStatuses(h: Awaited<ReturnType<typeof setup>>, agentId: string) {
+  return (await h.daemon.daemon.agentManager.listProviderSubagentActivity())
     .filter((subagent) => subagent.parentAgentId === agentId)
     .map((subagent) => subagent.status);
 }
@@ -704,11 +742,11 @@ test("reloading a plugin keeps an agent it does not target on its provider sessi
   try {
     const b = await h.create();
     await sendAndFinish(h, b.id, "Emit a provider child");
-    expect(subagentStatuses(h, b.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, b.id)).toEqual(["running"]);
     await h.client.reloadPlugin("tools-test");
     await sendAndFinish(h, b.id, "after reload");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, b.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, b.id)).toEqual(["running"]);
   } finally {
     await h.close();
   }
@@ -722,7 +760,7 @@ test("a restarted plugin that attaches the same tools keeps the agent's session,
     await h.client.reloadPlugin("tools-test");
     await sendAndFinish(h, a.id, "after reload");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
     // The restarted instance counts the one replayed open.
     const mcp = await h.mcp(a.id);
     expect(await mcp.callTool({ name: "other_opens", arguments: {} })).toMatchObject({
@@ -753,7 +791,7 @@ test("reverting a plugin's tool edit lets the agent keep its session, with its s
     expect(await description()).toBe("How often this plugin saw the session open");
     await sendAndFinish(h, a.id, "after revert");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
   } finally {
     await h.close();
   }
@@ -1062,7 +1100,7 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
     await reloading;
     await prompting;
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
     expect(
       await (await h.mcp(a.id)).callTool({ name: "other_opens", arguments: {} }),
     ).toMatchObject({ content: [{ type: "text", text: "1" }] });
