@@ -332,6 +332,7 @@ export class UsageSourceRegistry {
     cached: { at: number; staleAt: number; entry: UsageReportEntry },
     now: number,
   ): { at: number; staleAt: number; entry: UsageReportEntry } {
+    if (this.pending.has(cacheKey)) return cached;
     if (cached.entry.report.status !== "available" || !cached.entry.refreshDeferred) return cached;
     const activeBackoff = this.backoff.get(cacheKey);
     if (!activeBackoff || now < activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS) return cached;
@@ -370,6 +371,7 @@ export class UsageSourceRegistry {
     const delay = Math.max(0, graceExpiresAt - this.now());
     const timer = setTimeout(() => {
       this.backoffTimers.delete(cacheKey);
+      if (this.pending.has(cacheKey)) return;
       const cached = this.cache.get(cacheKey);
       if (!cached) return;
       const now = this.now();

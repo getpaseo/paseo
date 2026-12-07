@@ -3504,3 +3504,70 @@ test("an agent login's promoted error does not broadcast over a healthy multi-lo
     vi.useRealTimers();
   }
 });
+
+test("grace-deadline timer does not race an in-flight refresh and stamp a newer error over its success", async () => {
+  vi.useFakeTimers();
+  try {
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-07T08:00:00.000Z");
+    vi.setSystemTime(t0);
+    let mode: "initial" | "deferred" | "slow-success" = "initial";
+    let resolveSlowFetch!: (value: unknown) => void;
+    const registry = new UsageSourceRegistry(() => Date.now(), 300_000);
+    registry.register({
+      id: "claude",
+      label: "Claude",
+      discover: async () => [{ key: "work", input: "work" }],
+      fetch: async () => {
+        if (mode === "initial") {
+          return {
+            status: "available",
+            windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88 }],
+          };
+        }
+        if (mode === "deferred") {
+          return {
+            status: "error",
+            error: "Rate limited by Claude.",
+            retryAt: new Date(Date.now() + 6 * MIN).toISOString(),
+          };
+        }
+        return new Promise((resolve) => {
+          resolveSlowFetch = resolve;
+        });
+      },
+    });
+    const announced: UsageReportEntry[] = [];
+    registry.subscribe((entry) => announced.push(entry));
+
+    await registry.listReports();
+    vi.advanceTimersByTime(5 * MIN);
+    mode = "deferred";
+    const [deferred] = await registry.listReports();
+    expect(deferred?.report.status).toBe("available");
+
+    // Start a refresh 1 second before the 30m grace deadline.
+    vi.advanceTimersByTime(30 * MIN - 1_000);
+    mode = "slow-success";
+    const inFlight = registry.listReports({ reportIds: ["claude:work"], forceRefresh: true });
+
+    // Grace deadline passes while the refresh is still waiting on the vendor.
+    vi.advanceTimersByTime(2_000);
+    expect(announced).toEqual([]);
+
+    // Refresh succeeds; no promoted error overwrote it or raced ahead with a newer fetchedAt.
+    resolveSlowFetch({
+      status: "available",
+      windows: [{ id: "five_hour", label: "Session", usedPct: 25, remainingPct: 75 }],
+    });
+    const [recovered] = await inFlight;
+    expect(recovered?.report).toMatchObject({
+      status: "available",
+      windows: [{ id: "five_hour", usedPct: 25 }],
+    });
+    expect(recovered?.refreshDeferred).toBeUndefined();
+    expect(announced).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
