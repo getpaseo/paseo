@@ -59,6 +59,8 @@ The commands in this doc are written for bash. In PowerShell, `./gradlew` starts
 
 Gradle auto-fetches the platform/build-tools it needs once licenses are accepted, so adjust `android-35` only if it asks for a different level.
 
+On Windows, prebuild moves each module's CMake output into `cxx/` under the Gradle user home (`%USERPROFILE%\.gradle`): inside `node_modules` the paths pass the 260 character limit and the build fails with `ninja: error: manifest 'build.ninja' still dirty`. Removing a checkout leaves its folders there; delete `cxx/` to reclaim the space.
+
 ## Local build + install
 
 The `react-native-svg@15.15.4` patch prevents header fades retaining their old painted size after

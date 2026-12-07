@@ -142,6 +142,18 @@ describe("hardware keyboard scene integration", () => {
   });
 });
 
+// CMake output under node_modules passes Windows' 260 character path limit.
+it("keeps one short native build path across repeated Android prebuilds", () => {
+  const {
+    configureShortNativeBuildPath,
+  } = require("./plugins/with-android-short-native-build-path.js");
+  const settings = "rootProject.name = 'Paseo'\ninclude ':app'\n";
+  const configured = configureShortNativeBuildPath(settings);
+  expect(configured.startsWith(settings)).toBe(true);
+  expect(configured).toContain("gradle.gradleUserHomeDir");
+  expect(configureShortNativeBuildPath(configured)).toBe(configured);
+});
+
 // Android Bold text bolds unstyled text at draw time after React Native measured it
 // unbolded, which clips trailing words (#4057, #10152, #10850). The activity must opt out
 // with a sparse Configuration() so other configuration fields still update live.
