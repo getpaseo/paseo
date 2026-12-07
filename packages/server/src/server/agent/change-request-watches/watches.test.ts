@@ -655,6 +655,69 @@ test("does not restore a withdrawn close update after restart when the handoff r
   }
 });
 
+test("does not restore a close update withdrawn after startup when the startup rewrite failed", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const file = join(home, "change-request-watches.json");
+  const backup = join(home, "stale-watches.json");
+  const messageStore = createMemoryAgentMessageQueueStore();
+  const { activity: _activity, ...snapshot } = initial;
+  await writeFile(
+    file,
+    JSON.stringify([
+      {
+        forge: "github",
+        url,
+        snapshot: { ...snapshot, state: "closed" },
+        seenActivity: [],
+        watchers: [],
+        pendingDigest: {
+          id: "startup-close-1",
+          recipients: [{ agentId: "first", events: ["Change request closed."] }],
+        },
+      },
+    ]),
+    "utf8",
+  );
+
+  let h = createHarness(home, {
+    messageStore,
+    async isActive() {
+      // Block the watch file before start() tries to clear the recovered pendingDigest.
+      await rename(file, backup);
+      await mkdir(file);
+      return true;
+    },
+  });
+  try {
+    h.busy.add("first");
+    await h.messages.start();
+    await h.watches.start();
+    expect(await messageStore.listByRecipient("first")).toHaveLength(1);
+
+    // While the watch file is still unwritable, unsubscribe rejects rather than clearing only the queue.
+    await expect(h.watches.unsubscribe("first", url)).rejects.toThrow();
+    expect(await messageStore.listByRecipient("first")).toHaveLength(1);
+
+    // Restore the stale file on disk so unsubscribe can durably clear both copies.
+    await rm(file, { recursive: true, force: true });
+    await rename(backup, file);
+    await expect(h.watches.unsubscribe("first", url)).resolves.toEqual({ url, removed: true });
+    expect(await messageStore.listByRecipient("first")).toEqual([]);
+    await h.close();
+
+    h = createHarness(home, { messageStore });
+    await h.messages.start();
+    await h.watches.start();
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual([]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("preserves a prior subscriber's close update when the PR reopens and a later subscriber unsubscribes before flush", async () => {
   vi.useFakeTimers();
   const home = await createTestHome();

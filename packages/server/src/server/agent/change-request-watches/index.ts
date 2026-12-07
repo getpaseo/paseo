@@ -55,6 +55,7 @@ interface DigestWindow {
 interface RecoveryState {
   active: WatchGroup[];
   recoveredWindows: Array<{ url: string; window: DigestWindow }>;
+  flushedDigestUrls: string[];
 }
 
 interface Observation {
@@ -313,21 +314,36 @@ export function createChangeRequestWatches(deps: Dependencies) {
     return true;
   }
 
+  async function persistFlushedDigests(input: {
+    urls: readonly string[];
+    message: string;
+    logUrl?: string;
+  }): Promise<void> {
+    try {
+      await writeJsonFileAtomic(
+        file,
+        buildPersistedRecords({ nextGroups: groups, nextWindows: windows }),
+      );
+      staleDigestUrls.clear();
+    } catch (err) {
+      for (const url of input.urls) staleDigestUrls.add(url);
+      deps.logger.warn(
+        { err, ...(input.logUrl ? { url: input.logUrl } : {}), file },
+        input.message,
+      );
+    }
+  }
+
   async function handOff(input: { url: string; window: DigestWindow }): Promise<void> {
     const { url, window } = input;
     if (windows.get(url) !== window) return;
     const changed = await flushWindow({ url, window, reschedule: true });
     if (changed) {
-      try {
-        await writeJsonFileAtomic(
-          file,
-          buildPersistedRecords({ nextGroups: groups, nextWindows: windows }),
-        );
-        staleDigestUrls.clear();
-      } catch (err) {
-        staleDigestUrls.add(url);
-        deps.logger.warn({ err, url, file }, "Could not persist change request digest handoff");
-      }
+      await persistFlushedDigests({
+        urls: [url],
+        logUrl: url,
+        message: "Could not persist change request digest handoff",
+      });
     }
   }
 
@@ -340,16 +356,10 @@ export function createChangeRequestWatches(deps: Dependencies) {
       }
     }
     if (flushedUrls.length || staleDigestUrls.size) {
-      try {
-        await writeJsonFileAtomic(
-          file,
-          buildPersistedRecords({ nextGroups: groups, nextWindows: windows }),
-        );
-        staleDigestUrls.clear();
-      } catch (err) {
-        for (const url of flushedUrls) staleDigestUrls.add(url);
-        deps.logger.warn({ err, file }, "Could not persist change request digest flush");
-      }
+      await persistFlushedDigests({
+        urls: flushedUrls,
+        message: "Could not persist change request digest flush",
+      });
     }
   }
 
@@ -793,6 +803,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
     if (pendingDigest) {
       const recovered = await recoverPendingDigest({ group, pendingDigest, checkActive });
       dirty ||= recovered.dirty;
+      if (recovered.dirty) state.flushedDigestUrls.push(group.url);
       if (recovered.failed.size) {
         state.recoveredWindows.push({
           url: group.url,
@@ -823,7 +834,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
 
   return {
     async start() {
-      const state: RecoveryState = { active: [], recoveredWindows: [] };
+      const state: RecoveryState = { active: [], recoveredWindows: [], flushedDigestUrls: [] };
       const activeCache = new Map<string, boolean>();
       const checkActive = async (agentId: string): Promise<boolean> => {
         const cached = activeCache.get(agentId);
@@ -855,14 +866,10 @@ export function createChangeRequestWatches(deps: Dependencies) {
         scheduleWindowTimer({ url, window });
       }
       if (dirty) {
-        try {
-          await writeJsonFileAtomic(
-            file,
-            buildPersistedRecords({ nextGroups: groups, nextWindows: windows }),
-          );
-        } catch (error) {
-          deps.logger.warn({ err: error, file }, "Could not prune archived change request watches");
-        }
+        await persistFlushedDigests({
+          urls: state.flushedDigestUrls,
+          message: "Could not prune archived change request watches",
+        });
       }
       if (closed) return;
       for (const group of state.active) {
