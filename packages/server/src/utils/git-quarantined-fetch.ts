@@ -69,6 +69,26 @@ function hashHostNamespace(pidNamespace: string): string {
 const INSTANCE_ID = randomBytes(4).toString("hex");
 const activeStageDirs = new Set<string>();
 
+interface GitInvocation {
+  options: QuarantinedGitFetchOptions;
+  run: RunGitCommand;
+}
+
+interface StagedFetch extends GitInvocation {
+  /** The repository's live object store. */
+  objectsDir: string;
+  /** The private directory Git downloads into. */
+  stageDir: string;
+}
+
+interface RefChanges extends GitInvocation {
+  changes: readonly RefUpdate[];
+}
+
+interface RefTransaction extends RefChanges {
+  kind: "delete" | "update";
+}
+
 /**
  * Fetches from `remote` without letting Git write into the repository's live object store.
  *
@@ -84,9 +104,9 @@ export async function runQuarantinedGitFetch(
   deps: QuarantinedGitFetchDeps = {},
 ): Promise<void> {
   const run = options.run ?? runGitCommand;
-  const objectsDir = await resolveObjectsDir(options, run);
+  const objectsDir = await resolveObjectsDir({ options, run });
   const nsId = await readHostNsId();
-  await sweepAbandonedStageDirs(objectsDir, nsId);
+  await sweepAbandonedStageDirs({ objectsDir, nsId });
 
   const stageDir = await mkdtemp(
     join(objectsDir, `${STAGE_PREFIX}${nsId}-${process.pid}-${INSTANCE_ID}-`),
@@ -94,10 +114,11 @@ export async function runQuarantinedGitFetch(
   activeStageDirs.add(stageDir);
   try {
     const version = await (deps.readGitVersion ?? readGitVersion)();
+    const staged: StagedFetch = { options, run, objectsDir, stageDir };
     if (isGitVersionAtLeast(version, [2, 41])) {
-      await fetchWithPorcelainPlan(options, run, objectsDir, stageDir);
+      await fetchWithPorcelainPlan(staged);
     } else {
-      await fetchWithLiveRefUpdate(options, run, objectsDir, stageDir);
+      await fetchWithLiveRefUpdate(staged);
     }
   } finally {
     await rm(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(
@@ -107,10 +128,7 @@ export async function runQuarantinedGitFetch(
   }
 }
 
-async function resolveObjectsDir(
-  options: QuarantinedGitFetchOptions,
-  run: RunGitCommand,
-): Promise<string> {
+async function resolveObjectsDir({ options, run }: GitInvocation): Promise<string> {
   const { stdout } = await run(["rev-parse", "--git-path", "objects"], {
     cwd: options.cwd,
     envOverlay: options.envOverlay,
@@ -118,7 +136,13 @@ async function resolveObjectsDir(
   return resolve(options.cwd, stdout.trim());
 }
 
-function fetchArgs(options: QuarantinedGitFetchOptions, mode: readonly string[]): string[] {
+function fetchArgs({
+  options,
+  mode,
+}: {
+  options: QuarantinedGitFetchOptions;
+  mode: readonly string[];
+}): string[] {
   return [
     ...QUIET_CONFIG,
     "fetch",
@@ -130,11 +154,7 @@ function fetchArgs(options: QuarantinedGitFetchOptions, mode: readonly string[])
   ];
 }
 
-function stageEnvOverlay(
-  options: QuarantinedGitFetchOptions,
-  objectsDir: string,
-  stageDir: string,
-): ProcessEnvRecord {
+function stageEnvOverlay({ options, objectsDir, stageDir }: StagedFetch): ProcessEnvRecord {
   const inherited =
     options.envOverlay?.GIT_ALTERNATE_OBJECT_DIRECTORIES ??
     process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
@@ -149,18 +169,14 @@ function stageEnvOverlay(
 
 // Git >= 2.41: `--dry-run --porcelain` downloads the objects and prints the ref updates it
 // would make, so the transfer happens once and the refs are applied locally afterwards.
-async function fetchWithPorcelainPlan(
-  options: QuarantinedGitFetchOptions,
-  run: RunGitCommand,
-  objectsDir: string,
-  stageDir: string,
-): Promise<void> {
-  const result = await run(fetchArgs(options, ["--dry-run", "--porcelain"]), {
+async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<void> {
+  const { options, run, objectsDir, stageDir } = staged;
+  const result = await run(fetchArgs({ options, mode: ["--dry-run", "--porcelain"] }), {
     cwd: options.cwd,
     timeout: options.timeout,
     acceptExitCodes: [0, 1],
     maxOutputBytes: PORCELAIN_MAX_OUTPUT_BYTES,
-    envOverlay: stageEnvOverlay(options, objectsDir, stageDir),
+    envOverlay: stageEnvOverlay(staged),
   });
   if (result.truncated || result.signal !== null) {
     throw new Error("Quarantined git fetch output was truncated or interrupted");
@@ -172,9 +188,9 @@ async function fetchWithPorcelainPlan(
     throw fetchFailure(result);
   }
   if (plan.updates.length > 0) {
-    await promoteStagedObjects(stageDir, objectsDir);
+    await promoteStagedObjects({ stageDir, objectsDir });
   }
-  await publishRefs(options, run, plan);
+  await publishRefs({ options, run, plan });
   if (result.exitCode === 1) {
     throw new Error(
       `Git fetch rejected ref updates: ${plan.rejected.join(", ")}${stderrSuffix(result.stderr)}`,
@@ -184,22 +200,18 @@ async function fetchWithPorcelainPlan(
 
 // Git < 2.41 has no machine-readable plan. Stage the transfer, promote it, then let a live
 // fetch update refs; it finds every object locally and downloads nothing.
-async function fetchWithLiveRefUpdate(
-  options: QuarantinedGitFetchOptions,
-  run: RunGitCommand,
-  objectsDir: string,
-  stageDir: string,
-): Promise<void> {
+async function fetchWithLiveRefUpdate(staged: StagedFetch): Promise<void> {
+  const { options, run, objectsDir, stageDir } = staged;
   // Exit 1 is Git's partial success (some refs rejected, others accepted). Stage and promote
   // as usual; the live fetch below repeats Git's own partial update and reports the failure.
-  await run(fetchArgs(options, ["--dry-run"]), {
+  await run(fetchArgs({ options, mode: ["--dry-run"] }), {
     cwd: options.cwd,
     timeout: options.timeout,
     acceptExitCodes: [0, 1],
-    envOverlay: stageEnvOverlay(options, objectsDir, stageDir),
+    envOverlay: stageEnvOverlay(staged),
   });
-  await promoteStagedObjects(stageDir, objectsDir);
-  await run(fetchArgs(options, []), {
+  await promoteStagedObjects({ stageDir, objectsDir });
+  await run(fetchArgs({ options, mode: [] }), {
     cwd: options.cwd,
     timeout: options.timeout,
     envOverlay: options.envOverlay,
@@ -266,16 +278,30 @@ function parseFetchPorcelain(stdout: string): FetchPlan {
   return { deletes, updates: [...updates.values()], rejected };
 }
 
+interface FileMove {
+  source: string;
+  target: string;
+}
+
 // ---- promotion (mirrors Git's tmp_objdir_migrate order) ----
 
-async function promoteStagedObjects(stageDir: string, objectsDir: string): Promise<void> {
+async function promoteStagedObjects({
+  stageDir,
+  objectsDir,
+}: {
+  stageDir: string;
+  objectsDir: string;
+}): Promise<void> {
   const entries = await readdir(stageDir, { withFileTypes: true });
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^[0-9a-f]{2}$/.test(entry.name)) continue;
     const target = join(objectsDir, entry.name);
     await mkdir(target, { recursive: true });
     for (const file of await readdir(join(stageDir, entry.name))) {
-      await moveImmutableFile(join(stageDir, entry.name, file), join(target, file));
+      await moveImmutableFile({
+        source: join(stageDir, entry.name, file),
+        target: join(target, file),
+      });
     }
   }
   const stagedPacks = join(stageDir, "pack");
@@ -295,15 +321,15 @@ async function promoteStagedObjects(stageDir: string, objectsDir: string): Promi
   const livePacks = join(objectsDir, "pack");
   await mkdir(livePacks, { recursive: true });
   for (const name of ordered) {
-    await moveImmutableFile(join(stagedPacks, name), join(livePacks, name));
+    await moveImmutableFile({ source: join(stagedPacks, name), target: join(livePacks, name) });
   }
 }
 
 /** Objects are content-addressed, so a target that already exists holds the same bytes. */
-async function moveImmutableFile(source: string, target: string): Promise<void> {
+async function moveImmutableFile(paths: FileMove): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
-      await linkOrRename(source, target);
+      await linkOrRename(paths);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -316,7 +342,7 @@ async function moveImmutableFile(source: string, target: string): Promise<void> 
   }
 }
 
-async function linkOrRename(source: string, target: string): Promise<void> {
+async function linkOrRename({ source, target }: FileMove): Promise<void> {
   try {
     await link(source, target);
   } catch (error) {
@@ -329,39 +355,29 @@ async function linkOrRename(source: string, target: string): Promise<void> {
 
 // ---- ref publication ----
 
-async function publishRefs(
-  options: QuarantinedGitFetchOptions,
-  run: RunGitCommand,
-  plan: FetchPlan,
-): Promise<void> {
+async function publishRefs({
+  options,
+  run,
+  plan,
+}: GitInvocation & { plan: FetchPlan }): Promise<void> {
   // Prunes commit first: deleting `foo` and creating `foo/bar` conflicts inside one transaction.
-  await commitRefTransaction(options, run, plan.deletes, "delete");
-  await commitRefTransaction(options, run, plan.updates, "update");
+  await commitRefTransaction({ options, run, changes: plan.deletes, kind: "delete" });
+  await commitRefTransaction({ options, run, changes: plan.updates, kind: "update" });
 }
 
-async function commitRefTransaction(
-  options: QuarantinedGitFetchOptions,
-  run: RunGitCommand,
-  changes: readonly RefUpdate[],
-  kind: "delete" | "update",
-): Promise<void> {
-  if (changes.length === 0) return;
+async function commitRefTransaction(transaction: RefTransaction): Promise<void> {
+  if (transaction.changes.length === 0) return;
   try {
-    await updateRefs(options, run, changes, kind);
+    await updateRefs(transaction);
   } catch (error) {
     // Someone else moved a ref after Git planned the update. Keep their value, publish the rest.
-    const stillExpected = await filterUntouchedRefs(options, run, changes);
-    if (stillExpected.length === changes.length) throw error;
-    await updateRefs(options, run, stillExpected, kind);
+    const stillExpected = await filterUntouchedRefs(transaction);
+    if (stillExpected.length === transaction.changes.length) throw error;
+    await updateRefs({ ...transaction, changes: stillExpected });
   }
 }
 
-async function updateRefs(
-  options: QuarantinedGitFetchOptions,
-  run: RunGitCommand,
-  changes: readonly RefUpdate[],
-  kind: "delete" | "update",
-): Promise<void> {
+async function updateRefs({ options, run, changes, kind }: RefTransaction): Promise<void> {
   if (changes.length === 0) return;
   const input = changes
     .map((change) =>
@@ -380,11 +396,7 @@ async function updateRefs(
   );
 }
 
-async function filterUntouchedRefs(
-  options: QuarantinedGitFetchOptions,
-  run: RunGitCommand,
-  changes: readonly RefUpdate[],
-): Promise<RefUpdate[]> {
+async function filterUntouchedRefs({ options, run, changes }: RefChanges): Promise<RefUpdate[]> {
   const current = new Map<string, string>();
   const { stdout } = await run(["for-each-ref", "--format=%(refname)%00%(objectname)"], {
     cwd: options.cwd,
@@ -406,7 +418,13 @@ async function filterUntouchedRefs(
  * Removes stage directories this namespace left behind. Only names with our own prefix and
  * shape are considered, and a PID from another host or PID namespace is never probed.
  */
-async function sweepAbandonedStageDirs(objectsDir: string, nsId: string): Promise<void> {
+async function sweepAbandonedStageDirs({
+  objectsDir,
+  nsId,
+}: {
+  objectsDir: string;
+  nsId: string;
+}): Promise<void> {
   let names: string[];
   try {
     names = await readdir(objectsDir);
@@ -417,7 +435,7 @@ async function sweepAbandonedStageDirs(objectsDir: string, nsId: string): Promis
     const match = STAGE_NAME.exec(name);
     if (!match || match[1] !== nsId) continue;
     const path = join(objectsDir, name);
-    if (await isAbandoned(path, Number(match[2]), match[3]!)) {
+    if (await isAbandoned({ path, pid: Number(match[2]), instanceId: match[3]! })) {
       await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(
         () => {},
       );
@@ -425,7 +443,15 @@ async function sweepAbandonedStageDirs(objectsDir: string, nsId: string): Promis
   }
 }
 
-async function isAbandoned(path: string, pid: number, instanceId: string): Promise<boolean> {
+async function isAbandoned({
+  path,
+  pid,
+  instanceId,
+}: {
+  path: string;
+  pid: number;
+  instanceId: string;
+}): Promise<boolean> {
   if (instanceId === INSTANCE_ID) return !activeStageDirs.has(path);
   if (pid === process.pid) return true;
   if (isProcessAlive(pid)) return false;

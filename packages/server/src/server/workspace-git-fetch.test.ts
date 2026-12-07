@@ -489,15 +489,17 @@ describe("isGitFetchAuthError", () => {
 });
 
 // Real-Git fixtures: a local remote plus a clone that the background fetch maintains.
+interface LocalRemoteFixture {
+  root: string;
+  clone: string;
+  remote: string;
+  work: string;
+  git: (cwd: string, args: string[]) => string;
+  run: RunGitCommand;
+}
+
 async function withLocalRemote(
-  verify: (fixture: {
-    root: string;
-    clone: string;
-    remote: string;
-    work: string;
-    git: (cwd: string, args: string[]) => string;
-    run: RunGitCommand;
-  }) => Promise<void>,
+  verify: (fixture: LocalRemoteFixture) => Promise<void>,
 ): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "paseo-fetch-local-"));
   const config = join(root, "gitconfig");
