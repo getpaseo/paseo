@@ -31,7 +31,11 @@ const delegation = z.object({
 });
 
 export interface GptLiveCallbacks {
-  delegate: (prompt: string, reportProgress: () => void) => Promise<string>;
+  delegate: (
+    prompt: string,
+    reportProgress: () => void,
+    startSignal: AbortSignal,
+  ) => Promise<string>;
   play: (pcm: Buffer) => void;
   disconnected: () => void;
   onProtocolError?: (code: string) => void;
@@ -91,9 +95,43 @@ export function createGptVoiceDelegationHandler(
   signal?: AbortSignal,
 ) {
   const seen = new Set<string>();
-  let pending = 0;
+  type ReportCancellation = (interrupted: boolean) => void;
+  const newBatch = () => ({
+    start: new AbortController(),
+    pending: new Map<string, ReportCancellation>(),
+  });
+  let batch = newBatch();
   let tail = Promise.resolve();
-  return (event: unknown) => {
+  let cancellation: Promise<void> | null = null;
+
+  const cancelPendingWork = (interrupt: () => Promise<void>): Promise<void> => {
+    if (cancellation) return cancellation;
+    const canceled = batch;
+    const previousTail = tail;
+    batch = newBatch();
+    canceled.start.abort();
+    cancellation = Promise.resolve()
+      .then(interrupt)
+      .then(
+        () => {
+          for (const report of canceled.pending.values()) report(true);
+          return undefined;
+        },
+        (error: unknown) => {
+          for (const report of canceled.pending.values()) report(false);
+          throw error;
+        },
+      )
+      .finally(() => {
+        cancellation = null;
+      });
+
+    // A confirmed stop means the manager released the agent. Do not wait for
+    // the old delegation's result reader. If the stop failed, keep serializing.
+    tail = cancellation.catch(() => previousTail);
+    return cancellation;
+  };
+  const receive = (event: unknown) => {
     if (signal?.aborted) return;
     const request = delegation.safeParse(event);
     if (!request.success) return;
@@ -114,29 +152,40 @@ export function createGptVoiceDelegationHandler(
           content: [{ type: "input_text", text }],
         }),
       );
-    if (pending++)
+    if (batch.pending.size)
       append("commentary", "The agent will handle this request after its current work.");
+    const current = batch;
+    let stopHeartbeat: (() => void) | undefined;
+    current.pending.set(id, (interrupted) => {
+      stopHeartbeat?.();
+      if (signal?.aborted) return;
+      const text =
+        stopHeartbeat && !interrupted
+          ? "Paseo could not confirm that the agent stopped. Check the conversation."
+          : "This request was canceled.";
+      append("commentary", text);
+    });
+    const isCurrent = () => !signal?.aborted && batch === current;
     const run = async () => {
-      if (signal?.aborted) {
-        pending--;
-        return;
-      }
+      if (!isCurrent()) return;
       let lastProgress = 0;
       const reportProgress = () => {
-        if (Date.now() - lastProgress < 15000) return;
+        if (!isCurrent() || Date.now() - lastProgress < 15000) return;
         lastProgress = Date.now();
         append("commentary", "The agent is working. Keep listening for follow-up requests.");
       };
       const heartbeat = setInterval(reportProgress, 20000);
-      const stopHeartbeat = () => clearInterval(heartbeat);
+      stopHeartbeat = () => clearInterval(heartbeat);
       signal?.addEventListener("abort", stopHeartbeat, { once: true });
       try {
-        const text = await delegate(prompt, reportProgress);
+        const text = await delegate(prompt, reportProgress, current.start.signal);
+        if (!isCurrent()) return;
         append(
           "speakable",
           text.trim().slice(0, 12000) || "The agent finished without a text response.",
         );
       } catch {
+        if (!isCurrent()) return;
         append(
           "speakable",
           "The agent could not complete that request. Check the conversation in Paseo.",
@@ -144,12 +193,13 @@ export function createGptVoiceDelegationHandler(
       } finally {
         stopHeartbeat();
         signal?.removeEventListener("abort", stopHeartbeat);
-        pending--;
+        if (batch === current) current.pending.delete(id);
       }
     };
     tail = tail.then(run);
     return tail;
   };
+  return { receive, cancelPendingWork };
 }
 
 function parseVoiceEvent(data: string): { type?: string; error?: { code?: unknown } } {
@@ -215,7 +265,7 @@ export async function openDirectGptLive(
   const send = (event: string) => {
     if (!closing && socket.readyState === WebSocket.OPEN) socket.send(event);
   };
-  const handle = createGptVoiceDelegationHandler(callbacks.delegate, send, signal);
+  const work = createGptVoiceDelegationHandler(callbacks.delegate, send, signal);
   socket.on("message", (data) => {
     if (closing) return;
     const event = parseVoiceEvent(data.toString());
@@ -227,7 +277,7 @@ export async function openDirectGptLive(
       );
       return;
     }
-    void handle(event);
+    void work.receive(event);
   });
   try {
     await new Promise<void>((resolve, reject) => {
@@ -239,7 +289,12 @@ export async function openDirectGptLive(
     socket.once("close", () => {
       if (!signal.aborted) callbacks.disconnected();
     });
-    return { answer, close, updateBriefing: createBriefingWriter(send, briefing) };
+    return {
+      answer,
+      close,
+      cancelPendingWork: work.cancelPendingWork,
+      updateBriefing: createBriefingWriter(send, briefing),
+    };
   } catch (error) {
     close();
     throw error;
@@ -319,7 +374,7 @@ export async function openGptLive(
       ready.reject(new Error("GPT voice disconnected."));
       if (!closed) callbacks.disconnected();
     });
-    const handle = createGptVoiceDelegationHandler(
+    const work = createGptVoiceDelegationHandler(
       callbacks.delegate,
       (event) => {
         if (!closed && channel.readyState === "open") channel.send(event);
@@ -336,7 +391,7 @@ export async function openGptLive(
         callbacks.disconnected();
         return;
       }
-      void handle(event);
+      void work.receive(event);
     });
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
     const offer = await peer.createOffer();
@@ -354,6 +409,7 @@ export async function openGptLive(
     });
     return {
       close,
+      cancelPendingWork: work.cancelPendingWork,
       updateBriefing: createBriefingWriter((event) => {
         if (!closed && channel.readyState === "open") channel.send(event);
       }, briefing),

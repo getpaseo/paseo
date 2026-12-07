@@ -1,76 +1,78 @@
 type Speaker = "user" | "assistant";
 
 export interface VoiceCaption {
-  id: number;
+  id: string;
   speaker: Speaker;
   text: string;
   final: boolean;
 }
 
-interface WireEvent {
+interface TurnEvent {
   type?: string;
-  item?: { text?: unknown };
-  turn?: { role?: unknown; transcript?: unknown };
+  turn?: { id?: unknown; role?: unknown; transcript?: unknown };
+  turn_id?: unknown;
   delta?: unknown;
-  is_final?: unknown;
 }
+
+const MAX_VISIBLE_CAPTIONS = 30;
 
 export function updateVoiceCaptions(
   captions: readonly VoiceCaption[],
   payload: string,
 ): readonly VoiceCaption[] {
-  let event: WireEvent | null;
+  let event: TurnEvent | null;
   try {
     event = JSON.parse(payload);
   } catch {
     return captions;
   }
-  const caption = parseCaption(event);
-  if (!caption) return captions;
-  const last = captions.at(-1);
-  const finalTurn = event?.type === "turn.done";
-  const index = finalTurn
-    ? captions.findLastIndex((entry) => entry.speaker === caption.speaker)
-    : captions.length - 1;
-  const previous = captions[index];
-  if (previous?.speaker === caption.speaker) {
-    if (finalTurn && previous.final && previous.text === caption.text) return captions;
-    if (!previous.final) {
-      return captions.with(index, {
-        ...caption,
-        id: previous.id,
-        text: finalTurn ? caption.text : previous.text + caption.text,
-      });
-    }
-  }
-  return [...captions.slice(-29), { ...caption, id: (last?.id ?? 0) + 1 }];
-}
 
-function parseCaption(event: WireEvent | null): Omit<VoiceCaption, "id"> | null {
   switch (event?.type) {
-    case "input_transcript.added":
-      return transcriptPart("user", event.item?.text, false);
-    case "output_transcript.added":
-      return transcriptPart("assistant", event.item?.text, false);
-    case "session.input_transcript.delta":
-      return transcriptPart("user", event.delta, event.is_final === true);
-    case "session.output_transcript.delta":
-      return transcriptPart("assistant", event.delta, event.is_final === true);
-    case "turn.done": {
-      const role = event.turn?.role;
-      return role === "user" || role === "assistant"
-        ? transcriptPart(role, event.turn?.transcript, true)
-        : null;
-    }
+    case "turn.delta":
+      return appendVoiceDelta(captions, event);
+    case "turn.created":
+    case "turn.done":
+      return mergeVoiceTurn(captions, event);
     default:
-      return null;
+      return captions;
   }
 }
 
-function transcriptPart(
-  speaker: Speaker,
-  text: unknown,
-  final: boolean,
-): Omit<VoiceCaption, "id"> | null {
-  return typeof text === "string" && text.length > 0 ? { speaker, text, final } : null;
+function appendVoiceDelta(
+  captions: readonly VoiceCaption[],
+  event: TurnEvent,
+): readonly VoiceCaption[] {
+  const { turn_id: id, delta } = event;
+  if (typeof id !== "string" || typeof delta !== "string" || !delta) return captions;
+  const index = captions.findIndex((caption) => caption.id === id);
+  const caption = captions[index];
+  return caption && !caption.final
+    ? replaceCaption(captions, index, { ...caption, text: caption.text + delta })
+    : captions;
+}
+
+function mergeVoiceTurn(
+  captions: readonly VoiceCaption[],
+  event: TurnEvent,
+): readonly VoiceCaption[] {
+  const { id, role, transcript } = event.turn ?? {};
+  if (typeof id !== "string" || !id || (role !== "user" && role !== "assistant")) return captions;
+
+  const final = event.type === "turn.done";
+  const index = captions.findIndex((caption) => caption.id === id);
+  const previous = captions[index];
+  if (previous && (!final || previous.final)) return captions;
+
+  const text =
+    typeof transcript === "string" && transcript.trim() ? transcript : (previous?.text ?? "");
+  const caption: VoiceCaption = { id, speaker: role, text, final };
+  return previous
+    ? replaceCaption(captions, index, caption)
+    : [...captions.slice(1 - MAX_VISIBLE_CAPTIONS), caption];
+}
+
+function replaceCaption(captions: readonly VoiceCaption[], index: number, caption: VoiceCaption) {
+  const next = captions.slice();
+  next[index] = caption;
+  return next;
 }

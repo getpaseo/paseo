@@ -2421,6 +2421,7 @@ export const ptBR: TranslationResources = {
     savedTranscript: "Voz · {{speaker}}: {{text}}",
     captionYou: "Você",
     actions: {
+      cancelWork: "Cancelar tarefa",
       interrupt: "Interromper a resposta falada",
       mute: "Silenciar voz em tempo real",
       unmute: "Ativar voz em tempo real",

@@ -648,6 +648,7 @@ function MessageInputOverlay({
   onRetryFailedRecording,
   onDiscardFailedRecording,
   onRealtimeVoiceStop,
+  onCancelVoiceWork,
 }: {
   showDictationOverlay: boolean;
   showRealtimeOverlay: boolean;
@@ -655,7 +656,7 @@ function MessageInputOverlay({
     | {
         isMuted: boolean;
         isVoiceSwitching: boolean;
-        canInterruptSpeech?: boolean;
+        isDirectGptCall?: boolean;
         interruptSpeech: () => void;
         toggleMute: () => void;
       }
@@ -673,6 +674,7 @@ function MessageInputOverlay({
   onRetryFailedRecording: () => void;
   onDiscardFailedRecording: () => void;
   onRealtimeVoiceStop: () => void;
+  onCancelVoiceWork?: () => void;
 }) {
   if (showDictationOverlay) {
     return (
@@ -695,7 +697,8 @@ function MessageInputOverlay({
     return (
       <RealtimeVoiceOverlay
         isMuted={voice.isMuted}
-        onInterrupt={voice.canInterruptSpeech ? voice.interruptSpeech : undefined}
+        onInterrupt={voice.isDirectGptCall ? voice.interruptSpeech : undefined}
+        onCancelWork={voice.isDirectGptCall ? onCancelVoiceWork : undefined}
         isSwitching={voice.isVoiceSwitching}
         onToggleMute={voice.toggleMute}
         onStop={onRealtimeVoiceStop}
@@ -2075,6 +2078,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isDictating, isDictationStartEnabled],
     );
 
+    const handleCancelVoiceWork = useCallback(() => {
+      if (!voice || !isRealtimeVoiceForCurrentAgent) return;
+      void voice.cancelAgentWork().catch((error: unknown) => {
+        const message = extractErrorMessage(error);
+        if (message?.trim()) toast.error(message);
+      });
+    }, [isRealtimeVoiceForCurrentAgent, toast, voice]);
+
     const handleRealtimeVoiceStop = useCallback(() => {
       void handleStopRealtimeVoice();
     }, [handleStopRealtimeVoice]);
@@ -2402,6 +2413,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onRetryFailedRecording={handleRetryFailedRecording}
             onDiscardFailedRecording={handleDiscardFailedRecording}
             onRealtimeVoiceStop={handleRealtimeVoiceStop}
+            onCancelVoiceWork={isAgentRunning ? handleCancelVoiceWork : undefined}
           />
         </View>
       ),
@@ -2423,6 +2435,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleRetryFailedRecording,
         handleDiscardFailedRecording,
         handleRealtimeVoiceStop,
+        handleCancelVoiceWork,
+        isAgentRunning,
       ],
     );
     return (

@@ -2379,6 +2379,7 @@ export const ar: TranslationResources = {
     savedTranscript: "صوت · {{speaker}}: {{text}}",
     captionYou: "أنت",
     actions: {
+      cancelWork: "إلغاء المهمة",
       interrupt: "مقاطعة الرد الصوتي",
       mute: "كتم صوت الوقت الحقيقي",
       unmute: "إلغاء كتم صوت الوقت الحقيقي",

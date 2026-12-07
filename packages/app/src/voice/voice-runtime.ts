@@ -43,7 +43,7 @@ export interface VoiceRuntimeSnapshot {
   isMuted: boolean;
   activeServerId: string | null;
   activeAgentId: string | null;
-  canInterruptSpeech?: boolean;
+  isDirectGptCall?: boolean;
 }
 
 export interface VoiceRuntimeTelemetrySnapshot {
@@ -147,7 +147,7 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.isVoiceMode === right.isVoiceMode &&
     left.isVoiceSwitching === right.isVoiceSwitching &&
     left.isMuted === right.isMuted &&
-    left.canInterruptSpeech === right.canInterruptSpeech &&
+    left.isDirectGptCall === right.isDirectGptCall &&
     left.activeServerId === right.activeServerId &&
     left.activeAgentId === right.activeAgentId
   );
@@ -181,6 +181,7 @@ export interface VoiceRuntime {
   destroy(): Promise<void>;
   toggleMute(): void;
   interruptSpeech(): void;
+  cancelAgentWork(): Promise<void>;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
   shouldPlayVoiceAudio(serverId: string): boolean;
   onAssistantAudioStarted(serverId: string): void;
@@ -840,7 +841,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           isVoiceSwitching: false,
           phase: "listening",
           isMuted: directCall ? false : deps.engine.isMuted(),
-          canInterruptSpeech: Boolean(directCall),
+          isDirectGptCall: Boolean(directCall),
         }));
       } catch (error) {
         if (state.generation !== generation) return;
@@ -898,6 +899,12 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
     interruptSpeech() {
       directCall?.interrupt();
+    },
+
+    async cancelAgentWork() {
+      const session = getActiveSession();
+      if (!directCall || !state.snapshot.isVoiceMode || !session?.connected) return;
+      await session.adapter.abortRequest();
     },
 
     toggleMute() {

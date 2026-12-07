@@ -25,6 +25,7 @@ interface VoiceContextValue extends VoiceRuntimeSnapshot {
   isVoiceModeForAgent: (serverId: string, agentId: string) => boolean;
   toggleMute: () => void;
   interruptSpeech: () => void;
+  cancelAgentWork: () => Promise<void>;
 }
 
 const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
@@ -80,6 +81,7 @@ export function useVoiceOptional(): VoiceContextValue | null {
       isVoiceModeForAgent: runtime.isVoiceModeForAgent,
       toggleMute: runtime.toggleMute,
       interruptSpeech: runtime.interruptSpeech,
+      cancelAgentWork: runtime.cancelAgentWork,
     };
   }, [snapshot, runtime]);
 }

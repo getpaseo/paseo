@@ -1593,7 +1593,7 @@ export class Session {
               voiceTranscript: { speaker: role },
             });
           },
-          runVoiceRequest: async (agentId, text, reportProgress) => {
+          runVoiceRequest: async (agentId, text, reportProgress, startSignal) => {
             const unsubscribe = this.agentManager.subscribe(
               (update) => {
                 if (update.type !== "agent_stream" || update.event.type !== "timeline") return;
@@ -1603,7 +1603,7 @@ export class Session {
               { agentId, replayState: false },
             );
             try {
-              const result = await this.agentManager.runAgent(agentId, text);
+              const result = await this.agentManager.runAgent(agentId, text, { startSignal });
               return result.canceled ? "The agent turn was canceled." : result.finalText;
             } finally {
               unsubscribe();

@@ -138,7 +138,12 @@ export interface VoiceSessionHost {
   readGptVoiceContext?: (agentId: string) => Promise<GptVoiceBriefing>;
   watchGptVoiceContext?: (agentId: string, changed: () => void) => () => void;
   saveGptVoiceTranscript?: (agentId: string, item: GptVoiceHistoryItem) => Promise<void>;
-  runVoiceRequest?: (agentId: string, text: string, reportProgress: () => void) => Promise<string>;
+  runVoiceRequest?: (
+    agentId: string,
+    text: string,
+    reportProgress: () => void,
+    startSignal: AbortSignal,
+  ) => Promise<string>;
   sendSpokenInput(agentId: string, text: string): Promise<void>;
   interruptAgentIfRunning(agentId: string): Promise<void>;
   hasActiveAgentRun(agentId: string | null): boolean;
@@ -187,7 +192,11 @@ export class VoiceSession {
   private readonly onIdle: (() => void) | undefined;
   private processingPhase: ProcessingPhase = "idle";
 
-  private liveCall: { close(): void; append?(audio: string, format: string): void } | null = null;
+  private liveCall: {
+    close(): void;
+    cancelPendingWork(interrupt: () => Promise<void>): Promise<void>;
+    append?(audio: string, format: string): void;
+  } | null = null;
   private liveController: AbortController | null = null;
   private isVoiceMode = false;
   private speechInProgress = false;
@@ -387,10 +396,10 @@ export class VoiceSession {
         controller.signal.throwIfAborted();
         if (this.liveController !== controller) throw new Error("Voice call was superseded");
         const callbacks: GptLiveCallbacks = {
-          delegate: async (text, reportProgress) => {
+          delegate: async (text, reportProgress, startSignal) => {
             if (controller.signal.aborted || !this.host.runVoiceRequest)
               throw new Error("Voice call ended");
-            return this.host.runVoiceRequest(id, text, reportProgress);
+            return this.host.runVoiceRequest(id, text, reportProgress, startSignal);
           },
           play: (pcm) =>
             this.host.emit({
@@ -1268,7 +1277,13 @@ export class VoiceSession {
     // Voice abort should always interrupt active agent output immediately.
     if (this.isVoiceMode && this.voiceModeAgentId) {
       try {
-        await this.host.interruptAgentIfRunning(this.voiceModeAgentId);
+        const agentId = this.voiceModeAgentId;
+        const interrupt = () => this.host.interruptAgentIfRunning(agentId);
+        if (this.liveCall) {
+          await this.liveCall.cancelPendingWork(interrupt);
+        } else {
+          await interrupt();
+        }
       } catch (error) {
         const message = `Voice interruption failed: ${getErrorMessage(error)}`;
         this.emit({

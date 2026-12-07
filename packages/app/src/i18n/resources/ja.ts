@@ -2405,6 +2405,7 @@ export const ja: TranslationResources = {
     savedTranscript: "音声 · {{speaker}}: {{text}}",
     captionYou: "あなた",
     actions: {
+      cancelWork: "作業を中止",
       interrupt: "読み上げを中断",
       mute: "リアルタイム音声をミュート",
       unmute: "リアルタイム音声のミュートを解除",

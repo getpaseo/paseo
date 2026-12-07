@@ -18,6 +18,7 @@ interface RealtimeVoiceOverlayProps {
   onToggleMute: () => void;
   onStop: () => void;
   onInterrupt?: () => void;
+  onCancelWork?: () => void;
 }
 
 const OVERLAY_BUTTON_SIZE = 44;
@@ -29,6 +30,7 @@ export function RealtimeVoiceOverlay({
   onToggleMute,
   onStop,
   onInterrupt,
+  onCancelWork,
 }: RealtimeVoiceOverlayProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -58,6 +60,19 @@ export function RealtimeVoiceOverlay({
       </View>
 
       <View style={styles.actionsContainer}>
+        {onCancelWork && (
+          <Pressable
+            onPress={onCancelWork}
+            disabled={isSwitching}
+            accessibilityRole="button"
+            accessibilityLabel={t("realtimeVoice.actions.cancelWork")}
+            style={[styles.cancelWork, isSwitching && styles.buttonDisabled]}
+          >
+            <Text style={styles.cancelWorkText} numberOfLines={1}>
+              {t("realtimeVoice.actions.cancelWork")}
+            </Text>
+          </Pressable>
+        )}
         {onInterrupt && (
           <Pressable
             onPress={onInterrupt}
@@ -110,6 +125,7 @@ export function RealtimeVoiceOverlay({
 
 export function LiveVoiceCaptions({ visible }: { visible: boolean }) {
   const captions = useVoiceCaptions();
+  const visibleCaptions = useMemo(() => captions.filter(({ text }) => text.trim()), [captions]);
   const { t } = useTranslation();
   const { height } = useWindowDimensions();
   const transcriptStyle = useMemo(
@@ -118,10 +134,10 @@ export function LiveVoiceCaptions({ visible }: { visible: boolean }) {
   );
   const scroll = useRef<ScrollView>(null);
   const follow = useCallback(() => scroll.current?.scrollToEnd({ animated: false }), []);
-  if (!visible || !captions.length) return null;
+  if (!visible || !visibleCaptions.length) return null;
   return (
     <ScrollView ref={scroll} onContentSizeChange={follow} style={transcriptStyle}>
-      {captions.map((caption) => (
+      {visibleCaptions.map((caption) => (
         <Text key={caption.id} style={styles.caption}>
           <Text style={styles.captionSpeaker}>
             {caption.speaker === "user" ? t("realtimeVoice.captionYou") : "GPT"}
@@ -168,6 +184,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   actionsContainer: {
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -178,6 +195,16 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
+  },
+  cancelWork: {
+    flexShrink: 1,
+    minHeight: OVERLAY_BUTTON_SIZE,
+    justifyContent: "center",
+    paddingHorizontal: theme.spacing[2],
+  },
+  cancelWorkText: {
+    color: theme.colors.foreground,
+    fontWeight: "500",
   },
   interruptButton: {
     width: OVERLAY_BUTTON_SIZE,

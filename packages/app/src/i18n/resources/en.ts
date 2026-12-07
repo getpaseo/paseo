@@ -2411,6 +2411,7 @@ export const en = {
     savedTranscript: "Voice · {{speaker}}: {{text}}",
     captionYou: "You",
     actions: {
+      cancelWork: "Cancel work",
       interrupt: "Interrupt spoken reply",
       mute: "Mute realtime voice",
       unmute: "Unmute realtime voice",

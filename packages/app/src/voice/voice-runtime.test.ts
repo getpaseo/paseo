@@ -131,6 +131,13 @@ describe("voice runtime", () => {
     expect(call.setMuted).toHaveBeenCalledWith(true);
     runtime.interruptSpeech();
     expect(call.interrupt).toHaveBeenCalledTimes(1);
+    await runtime.cancelAgentWork();
+    expect(adapter.abortRequest).toHaveBeenCalledTimes(1);
+    expect(call.interrupt).toHaveBeenCalledTimes(1);
+    expect(call.setMuted).toHaveBeenCalledTimes(1);
+    expect(runtime.getSnapshot().isMuted).toBe(true);
+    expect(call.close).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().isVoiceMode).toBe(true);
     await runtime.stopVoice();
     expect(call.close).toHaveBeenCalledTimes(1);
     expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(false);

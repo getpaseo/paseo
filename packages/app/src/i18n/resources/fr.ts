@@ -2435,6 +2435,7 @@ export const fr: TranslationResources = {
     savedTranscript: "Voix · {{speaker}} : {{text}}",
     captionYou: "Vous",
     actions: {
+      cancelWork: "Annuler la tâche",
       interrupt: "Interrompre la réponse vocale",
       mute: "Couper la voix en temps réel",
       unmute: "Réactiver la voix en temps réel",

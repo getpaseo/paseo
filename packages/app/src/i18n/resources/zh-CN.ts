@@ -2352,6 +2352,7 @@ export const zhCN: TranslationResources = {
     savedTranscript: "语音 · {{speaker}}：{{text}}",
     captionYou: "你",
     actions: {
+      cancelWork: "取消任务",
       interrupt: "打断语音回复",
       mute: "静音 realtime voice",
       unmute: "取消静音 realtime voice",

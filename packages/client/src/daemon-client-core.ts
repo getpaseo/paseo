@@ -5565,7 +5565,7 @@ export class DaemonClientCore {
   }
 
   async abortRequest(): Promise<void> {
-    this.sendSessionMessage({ type: "abort_request" });
+    await this.sendSessionMessageStrict({ type: "abort_request" });
   }
 
   async audioPlayed(id: string): Promise<void> {
