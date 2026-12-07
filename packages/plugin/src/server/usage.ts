@@ -77,6 +77,12 @@ export interface UsageAccount {
   provider?: string;
   /** Store locator, opaque to the daemon. */
   input: JsonValue;
+  /**
+   * Optional usage report already obtained during discovery (for CLI-backed sources whose
+   * discovery command returns full quota data). Consumed only by the current discovery-to-fetch
+   * pass; standalone refreshes still call `fetch` live.
+   */
+  report?: UsageReport;
 }
 
 export const UsageScopeSchema = z.discriminatedUnion("kind", [

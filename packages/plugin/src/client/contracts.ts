@@ -104,12 +104,21 @@ export interface PluginPopoverProps extends PluginHostProps {
   openScreen(input: PluginOpenScreenInput): void;
 }
 
+/**
+ * What a composer pill item's popover receives: the base popover props plus the workspace and
+ * agent of the pill that opened it. A component typed `PluginPopoverProps` still fits.
+ */
+export interface PluginComposerPillPopoverProps extends PluginPopoverProps {
+  workspaceId: string;
+  agentId: string;
+}
+
 export interface PluginComposerPillItemProps extends PluginHostProps {
   workspaceId: string;
   agentId: string;
   openScreen(input: PluginOpenScreenInput): void;
   /** Anchored to the pill on wide layouts; a bottom sheet on compact layouts. */
-  openPopover(Content: ComponentType<PluginPopoverProps>): void;
+  openPopover(Content: ComponentType<PluginComposerPillPopoverProps>): void;
 }
 
 /**
@@ -212,6 +221,12 @@ interface PluginWorkspacePanelBase<Text extends PluginText = string> {
  * `tab.state` is strictly panel-owned, opaque persisted JSON (unlike `params`, which are sent by
  * whoever opens or retargets the tab). `tab.state` is never passed to `workspaceLayout.open(...)`
  * and is preserved across in-place `params` updates, `revision` bumps, and app reloads.
+ *
+ * `tab` is a new object when the value of `state` changes, so a component that reads `tab.state`
+ * renders again after a write that changes it. Writing a value equal to the current primitive state
+ * does not. `setModified`, `setTitle`, and `setState` never change identity: destructure
+ * them (`const { setTitle } = tab`) and list them as effect dependencies without re-running the
+ * effect on a state write.
  */
 export interface PluginTab {
   /** This tab in its workspace's layout, as `useWorkspaceLayout` reads and arranges it. */

@@ -108,6 +108,33 @@ export async function exitCommandCenterSublist(panel: Locator, title: string): P
   await expectCommandCenterTab(panel, "All");
 }
 
+export async function enterChangeThemeSublist(panel: Locator): Promise<void> {
+  await enterCommandCenterSublist(panel, "Change theme", "Search themes...");
+}
+
+export async function expectCommandCenterThemeSelected(
+  panel: Locator,
+  themeName: string,
+): Promise<void> {
+  await expect(panel.getByRole("button", { name: themeName, exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+}
+
+export async function switchThemeViaCommandCenter(
+  page: Page,
+  query: string,
+  themeName: string,
+): Promise<void> {
+  const panel = await openCommandCenter(page);
+  await enterChangeThemeSublist(panel);
+  await panel.getByTestId("command-center-input").fill(query);
+  await expect(panel.getByRole("button", { name: themeName, exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(panel).not.toBeVisible();
+}
+
 export function commandCenterSection(panel: Locator, title: string): Locator {
   return panel.getByTestId("command-center-results").getByText(title, { exact: true });
 }

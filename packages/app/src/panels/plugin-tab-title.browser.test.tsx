@@ -95,6 +95,18 @@ const MOUNT_TAB: WorkspaceTabDescriptor = {
   },
 };
 
+const STABLE_SETTERS_TAB: WorkspaceTabDescriptor = {
+  key: "plugin-stable-1",
+  tabId: "plugin-stable-1",
+  kind: "plugin",
+  target: {
+    kind: "plugin",
+    pluginId: PLUGIN_ID,
+    panelId: "stable-setters",
+    context: "workspace",
+  },
+};
+
 function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
   const controllers = (
     getHostRuntimeStore() as unknown as {
@@ -293,6 +305,33 @@ function buildBundle(versionLabel: string): string {
               }
             }, []);
             return React.createElement(RN.Text, null, "mount-${versionLabel}");
+          },
+        });
+        client.addWorkspacePanel({
+          id: "stable-setters",
+          title: "Stable Setters",
+          icon: "PanelsTopLeft",
+          Component: function(props) {
+            var setTitle = props.tab.setTitle;
+            var setState = props.tab.setState;
+            var runs = React.useRef(0);
+            React.useEffect(function() {
+              runs.current += 1;
+              setTitle("Effect ran " + runs.current);
+            }, [setTitle, setState]);
+            return React.createElement(
+              RN.View,
+              null,
+              React.createElement(RN.Text, null, "count:" + String(props.tab.state) + " effects:" + runs.current),
+              React.createElement(
+                RN.Pressable,
+                {
+                  accessibilityRole: "button",
+                  onPress: function() { setState((typeof props.tab.state === "number" ? props.tab.state : 0) + 1); },
+                },
+                React.createElement(RN.Text, null, "Increment tab state")
+              )
+            );
           },
         });
         return function() {};
@@ -584,5 +623,46 @@ describe("PluginTab.setTitle browser integration", () => {
     await expect.element(page.getByText("mount-v3")).toBeVisible();
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Mounted v3");
     await expect.element(page.getByTestId("probe-modified")).toHaveTextContent("false");
+  });
+
+  it("keeps tab setters stable across state writes so a destructured setTitle effect runs once", async () => {
+    const PluginPanel = pluginPanelRegistration.component;
+
+    // The host hands the panel a new write function on every state change, as a host that does not
+    // stabilize its writer would.
+    function StatefulHost() {
+      const [state, setState] = React.useState<number | undefined>(undefined);
+      const paneContext = React.useMemo<PaneContextValue>(
+        () => ({
+          ...makePaneContext(STABLE_SETTERS_TAB),
+          state,
+          setCurrentTabState: (next) => setState(next as number),
+        }),
+        [state],
+      );
+      return (
+        <PortalProvider>
+          <PresentationProbe tab={STABLE_SETTERS_TAB} />
+          <CoreRegistriesProvider>
+            <PaneProvider value={paneContext}>
+              <PaneFocusProvider value={FOCUS_VALUE}>
+                <PluginPanel />
+              </PaneFocusProvider>
+            </PaneProvider>
+          </CoreRegistriesProvider>
+        </PortalProvider>
+      );
+    }
+
+    root.render(<StatefulHost />);
+    await expect.element(page.getByText("count:undefined effects:1")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Effect ran 1");
+
+    await page.getByRole("button", { name: "Increment tab state", exact: true }).click();
+    await page.getByRole("button", { name: "Increment tab state", exact: true }).click();
+
+    // tab.state reaches the panel, and the effect that depends on setTitle did not run again.
+    await expect.element(page.getByText("count:2 effects:1")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Effect ran 1");
   });
 });

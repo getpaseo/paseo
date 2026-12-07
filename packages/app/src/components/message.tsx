@@ -1851,6 +1851,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 }: ExpandableBadgeProps) {
   const { t } = useTranslation();
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
+  const { finePointer } = usePointerCapabilities();
   const [isHovered, setIsHovered] = useState(false);
   const [isOpenFileHovered, setIsOpenFileHovered] = useState(false);
   const [isPressed, setIsPressed] = useState(false);
@@ -1952,7 +1953,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
   const iconNode = renderExpandableBadgeIcon({ isError, isActive, ThemedIcon });
   const iconSlotNode = renderExpandableBadgeIconSlot({
-    showChevron: isInteractive && (isHovered || isExpanded),
+    showChevron: isInteractive && isActive,
     chevronStyle,
     iconNode,
   });
@@ -1966,12 +1967,14 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       }
     : {};
 
+  const allowsBadgePointerHover = finePointer || isWeb;
+
   return (
     <View
       style={containerStyle}
       testID={testID}
-      onPointerEnter={isWeb ? handleHoverIn : undefined}
-      onPointerLeave={isWeb ? handleHoverOut : undefined}
+      onPointerEnter={allowsBadgePointerHover ? handleHoverIn : undefined}
+      onPointerLeave={allowsBadgePointerHover ? handleHoverOut : undefined}
     >
       <View style={[pressableStyle, expandableBadgeStylesheet.headerRow]}>
         <Pressable

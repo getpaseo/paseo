@@ -4,6 +4,7 @@ import {
   computeCanStartDictation,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
+  resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
@@ -619,5 +620,14 @@ describe("fullscreen glyph rail", () => {
     const inkInset =
       (geometry.controlSize - geometry.glyphIconSize) / 2 + (geometry.glyphIconSize * 2) / 24;
     expect(offset + inkInset).toBeCloseTo(0);
+  });
+});
+
+describe("resolveComposerSubmitBehavior", () => {
+  it("sets submitBehavior to submit only on non-web desktop when Enter sends", () => {
+    expect(resolveComposerSubmitBehavior(true, "enter", false)).toBe("submit");
+    expect(resolveComposerSubmitBehavior(true, "enter", true)).toBeUndefined();
+    expect(resolveComposerSubmitBehavior(true, "mod-enter", false)).toBeUndefined();
+    expect(resolveComposerSubmitBehavior(false, "enter", false)).toBeUndefined();
   });
 });

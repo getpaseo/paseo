@@ -278,6 +278,10 @@ describe("control geometry", () => {
     expect(geometry.segmentedSegmentMd.borderRadius).toBe(geometry.buttonMd.borderRadius);
     expect(geometry.segmentedContainerSm.minHeight).toEqual(geometry.buttonSm.minHeight);
     expect(geometry.segmentedContainerMd.minHeight).toEqual(geometry.buttonMd.minHeight);
+    expect(geometry.segmentedPillsContainerSm.minHeight).toEqual(CONTROL_HEIGHTS.sm);
+    expect(geometry.segmentedPillsContainerMd.minHeight).toEqual(CONTROL_HEIGHTS.md);
+    expect(geometry.segmentedPillsContainerSm.paddingHorizontal).toBe(0);
+    expect(geometry.segmentedPillsContainerSm.paddingVertical).toBe(0);
     expect(geometry.segmentedSegmentSm.minHeight).toEqual({ xs: 28, md: 24 });
     expect(geometry.segmentedSegmentMd.minHeight).toEqual({ xs: 40, md: 28 });
   });

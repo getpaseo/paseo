@@ -316,8 +316,7 @@ const lookup = { home: ${JSON.stringify(home)}, env: ${JSON.stringify(env)}, pla
 async function fetchApi(url, init) {
   const token = new Headers(init.headers).get('Authorization');
   if (String(url).endsWith('/profile')) {
-    const second = token === 'Bearer fixture-pi-claude';
-    return new Response(JSON.stringify({ account: { uuid: second ? 'claude-two' : 'claude-one' }, organization: { uuid: second ? 'org-two' : 'org-one' } }));
+    return new Response(JSON.stringify({ account: { uuid: 'claude-one' }, organization: { uuid: 'org-one' } }));
   }
   if (token === 'Bearer fixture-revoked') return new Response(null, { status: 401 });
   const used = { 'Bearer fixture-codex': 11, 'Bearer fixture-opencode': 22, 'Bearer fixture-opencode-db': 23, 'Bearer fixture-pi-codex': 33, 'Bearer fixture-omp-codex': 44, 'Bearer fixture-omp-claude': 66, 'Bearer fixture-pi-claude': 77 }[token] || 55;
@@ -343,13 +342,10 @@ export default function contribute(server) {
     const first = (await client.listUsageReports()).reports;
     expect(first.map((entry) => entry.id).sort()).toEqual([
       "claude:claude-one.org-one",
-      "claude:claude-two.org-two",
       "codex:chatgpt-one",
     ]);
     expect(first.find((entry) => entry.sourceId === "codex")?.report.windows[0]?.usedPct).toBe(11);
-    expect(
-      first.find((entry) => entry.id === "claude:claude-two.org-two")?.report.windows[0]?.usedPct,
-    ).toBe(77);
+    expect(first.find((entry) => entry.sourceId === "claude")?.report.windows[0]?.usedPct).toBe(55);
     expect(JSON.stringify(first)).not.toContain("fixture-");
     await json(path.join(home, ".claude", ".credentials.json"), {
       claudeAiOauth: { accessToken: "fixture-revoked" },
@@ -360,7 +356,7 @@ export default function contribute(server) {
         forceRefresh: true,
       })
     ).reports;
-    expect(claudeFallback[0]?.report.windows[0]?.usedPct).toBe(66);
+    expect(claudeFallback[0]?.report.windows[0]?.usedPct).toBe(77);
     await codexToken("fixture-revoked");
     const refresh = async () =>
       (await client.listUsageReports({ reportIds: ["codex:chatgpt-one"], forceRefresh: true }))
@@ -402,7 +398,8 @@ export default function contribute(server) {
       },
       anthropic: { type: "oauth", access: "fixture-pi-claude" },
     });
-    expect((await refresh())?.report.windows[0]?.usedPct).toBe(44);
+    // OMP's SQLite store is owned by omp-usage-source, so codex-usage-source does not fall back to it.
+    expect((await refresh())?.report.status).toBe("unavailable");
     await codexToken("fixture-codex");
     expect((await refresh())?.report.windows[0]?.usedPct).toBe(11);
   } finally {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createHardwareKeyboardPresence } from "./internal/hardware-presence";
+import * as gpuiConventions from "./internal/conventions.gpui";
 import * as webConventions from "./internal/conventions.web";
+import { hardwareKeyboardPresence as gpuiPresence } from "./internal/presence.gpui";
 import { createWebHardwareKeyboardPresence } from "./internal/presence.web";
 import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import { createKeyboardPipeline } from "./internal/pipeline";
@@ -67,12 +69,13 @@ describe("hardware keyboard availability", () => {
   it("answers keyboard presence and conventions per target", async () => {
     const nativeConventions = (await import(
       new URL("./internal/conventions.ts", import.meta.url).href
-    )) as typeof webConventions & { usesDesktopBindings: boolean };
+    )) as typeof gpuiConventions;
     const { hardwareKeyboardPresence: nativePresence } = (await import(
       new URL("./internal/presence.ts", import.meta.url).href
-    )) as { hardwareKeyboardPresence: { getSnapshot(): boolean } };
+    )) as { hardwareKeyboardPresence: typeof gpuiPresence };
 
     expect(nativePresence.getSnapshot()).toBe(false);
+    expect(gpuiPresence.getSnapshot()).toBe(true);
     expect(
       createWebHardwareKeyboardPresence({ matches: true } as MediaQueryList, null).getSnapshot(),
     ).toBe(true);
@@ -94,6 +97,16 @@ describe("hardware keyboard availability", () => {
       supportsConfigurableComposerSendKeys: webConventions.supportsConfigurableComposerSendKeys,
       hasSoftwareKeyboard: webConventions.hasSoftwareKeyboard,
     }).toEqual({
+      supportsConfigurableComposerSendKeys: true,
+      hasSoftwareKeyboard: false,
+    });
+
+    expect({
+      usesDesktopBindings: gpuiConventions.usesDesktopBindings,
+      supportsConfigurableComposerSendKeys: gpuiConventions.supportsConfigurableComposerSendKeys,
+      hasSoftwareKeyboard: gpuiConventions.hasSoftwareKeyboard,
+    }).toEqual({
+      usesDesktopBindings: true,
       supportsConfigurableComposerSendKeys: true,
       hasSoftwareKeyboard: false,
     });

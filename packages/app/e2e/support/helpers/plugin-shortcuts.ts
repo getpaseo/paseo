@@ -185,5 +185,5 @@ export async function expectInboxOpenOn(page: Page, serverId: string): Promise<v
 /** Picks the host the open plugin screen shows, with the host filter in its header. */
 export async function showScreenOnHost(page: Page, label: string): Promise<void> {
   await page.getByRole("button", { name: /^Filter: / }).click();
-  await page.getByRole("button", { name: new RegExp(`^${label}`) }).click();
+  await page.getByRole("option", { name: new RegExp(`^${label}`) }).click();
 }
