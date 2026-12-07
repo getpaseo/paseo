@@ -128,6 +128,33 @@ describe("GPUI release babel config", () => {
     );
   });
 
+  test("tracks arbitrarily named Unistyles sheets imported from local modules such as status-ring/frame", () => {
+    const code = transformReleaseModule(
+      `
+      import React, { memo } from "react";
+      import { Animated, View } from "react-native";
+      import { StatusRingFrame, rotatorStyles, styles } from "@/components/status-ring/frame";
+
+      export const StatusRing = memo(function StatusRing({ backdrop }: { backdrop?: string }) {
+        return (
+          <StatusRingFrame backdrop={backdrop}>
+            <Animated.View style={rotatorStyles.rotator}>
+              <View style={styles.arc} />
+            </Animated.View>
+          </StatusRingFrame>
+        );
+      });
+    `,
+      "../src/components/status-ring/index.tsx",
+    );
+
+    expect(code).toContain("__useStyleSubscription");
+    expect(code).toMatch(
+      /__useStyleSubscription\)\(.*\.styles\b|__useStyleSubscription\)\(styles\)/,
+    );
+    expect(code).not.toContain("rotatorStyles)");
+  });
+
   test("leaves plain non-unistyles files untouched", () => {
     const code = transformReleaseModule(`
       import React from "react";

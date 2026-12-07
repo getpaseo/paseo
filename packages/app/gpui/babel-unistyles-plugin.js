@@ -1,12 +1,247 @@
+const fs = require("node:fs");
 const path = require("node:path");
+const parser = require("@babel/parser");
 const t = require("@babel/types");
 
 const IMPORTED_STYLE_PATTERN = /(?:Styles|Stylesheet)$|^syntaxTokenStyle/;
 const HOOK_CALL_PATTERN = /^use[A-Z0-9]/;
 const COMPONENT_OR_HOOK_NAME = /^[A-Z]|^use[A-Z0-9]/;
+const RESOLVE_EXTENSIONS = [
+  ".gpui.tsx",
+  ".gpui.ts",
+  ".gpui.jsx",
+  ".gpui.js",
+  ".native.tsx",
+  ".native.ts",
+  ".native.jsx",
+  ".native.js",
+  ".tsx",
+  ".ts",
+  ".jsx",
+  ".js",
+];
+
+const moduleExportCache = new Map();
 
 function isLocalImport(source) {
   return source.startsWith("./") || source.startsWith("../") || source.startsWith("@/");
+}
+
+function isFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function resolveCandidateFile(basePath) {
+  if (isFile(basePath)) return basePath;
+  for (const ext of RESOLVE_EXTENSIONS) {
+    if (isFile(`${basePath}${ext}`)) return `${basePath}${ext}`;
+  }
+  for (const ext of RESOLVE_EXTENSIONS) {
+    const indexPath = path.join(basePath, `index${ext}`);
+    if (isFile(indexPath)) return indexPath;
+  }
+  return null;
+}
+
+function resolveLocalModulePath(source, currentFile, appRoot) {
+  let rawTarget = null;
+  if (source.startsWith("@/")) {
+    rawTarget = path.join(appRoot, source.slice(2));
+  } else if (source.startsWith("./") || source.startsWith("../")) {
+    rawTarget = path.resolve(path.dirname(currentFile), source);
+  }
+  if (!rawTarget) return null;
+
+  const direct = resolveCandidateFile(rawTarget);
+  if (direct) return direct;
+
+  const stripped = rawTarget.replace(/\.(?:[cm]?js|jsx)$/, "");
+  return stripped !== rawTarget ? resolveCandidateFile(stripped) : null;
+}
+
+function isStyleSheetCreateNode(node, styleSheetLocalNames) {
+  if (!t.isCallExpression(node)) return false;
+  const { callee } = node;
+  return (
+    t.isMemberExpression(callee) &&
+    t.isIdentifier(callee.object) &&
+    styleSheetLocalNames.has(callee.object.name) &&
+    t.isIdentifier(callee.property, { name: "create" })
+  );
+}
+
+function nodeReferencesAny(node, names) {
+  if (!node || names.size === 0) return false;
+  let found = false;
+  t.traverseFast(node, (child) => {
+    if (found) return;
+    if (t.isIdentifier(child) && names.has(child.name)) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function isLowercaseHelperName(name) {
+  return Boolean(name) && !COMPONENT_OR_HOOK_NAME.test(name);
+}
+
+function collectAstDeclarationStyles(body, styleSheetLocalNames, localStyleBindings) {
+  for (const stmt of body) {
+    const declNode = t.isExportNamedDeclaration(stmt) ? stmt.declaration : stmt;
+    if (!declNode) continue;
+
+    if (t.isVariableDeclaration(declNode)) {
+      for (const declarator of declNode.declarations) {
+        if (!t.isIdentifier(declarator.id) || !declarator.init) continue;
+        const name = declarator.id.name;
+        const isSheet = isStyleSheetCreateNode(declarator.init, styleSheetLocalNames);
+        const isAlias =
+          t.isIdentifier(declarator.init) && localStyleBindings.has(declarator.init.name);
+        const isHelper =
+          isLowercaseHelperName(name) &&
+          (t.isArrowFunctionExpression(declarator.init) ||
+            t.isFunctionExpression(declarator.init)) &&
+          nodeReferencesAny(declarator.init, localStyleBindings);
+        if (isSheet || isAlias || isHelper) {
+          localStyleBindings.add(name);
+        }
+      }
+    } else if (t.isFunctionDeclaration(declNode)) {
+      const name = declNode.id?.name;
+      if (isLowercaseHelperName(name) && nodeReferencesAny(declNode.body, localStyleBindings)) {
+        localStyleBindings.add(name);
+      }
+    }
+  }
+}
+
+function addExportedReExports(stmt, filePath, appRoot, visited, exportedNames) {
+  const source = stmt.source?.value;
+  if (!source || !isLocalImport(source)) return;
+  const resolved = resolveLocalModulePath(source, filePath, appRoot);
+  if (!resolved) return;
+  const targetExports = collectFileUnistylesExports(resolved, appRoot, visited);
+  if (t.isExportAllDeclaration(stmt)) {
+    for (const name of targetExports) exportedNames.add(name);
+    return;
+  }
+  for (const spec of stmt.specifiers) {
+    if (!t.isExportSpecifier(spec) || spec.exportKind === "type") continue;
+    if (targetExports.has(spec.local.name) && t.isIdentifier(spec.exported)) {
+      exportedNames.add(spec.exported.name);
+    }
+  }
+}
+
+function addNamedDeclarationExports(stmt, localStyleBindings, exportedNames) {
+  if (t.isVariableDeclaration(stmt.declaration)) {
+    for (const d of stmt.declaration.declarations) {
+      if (t.isIdentifier(d.id) && localStyleBindings.has(d.id.name)) {
+        exportedNames.add(d.id.name);
+      }
+    }
+  } else if (t.isFunctionDeclaration(stmt.declaration)) {
+    const name = stmt.declaration.id?.name;
+    if (name && localStyleBindings.has(name)) exportedNames.add(name);
+  }
+  for (const spec of stmt.specifiers) {
+    if (
+      t.isExportSpecifier(spec) &&
+      localStyleBindings.has(spec.local.name) &&
+      t.isIdentifier(spec.exported)
+    ) {
+      exportedNames.add(spec.exported.name);
+    }
+  }
+}
+
+function addStatementExports(
+  stmt,
+  filePath,
+  appRoot,
+  visited,
+  styleSheetLocalNames,
+  localStyleBindings,
+  exportedNames,
+) {
+  if (t.isExportAllDeclaration(stmt) || (t.isExportNamedDeclaration(stmt) && stmt.source)) {
+    addExportedReExports(stmt, filePath, appRoot, visited, exportedNames);
+    return;
+  }
+  if (t.isExportDefaultDeclaration(stmt)) {
+    const decl = stmt.declaration;
+    if (
+      isStyleSheetCreateNode(decl, styleSheetLocalNames) ||
+      (t.isIdentifier(decl) && localStyleBindings.has(decl.name))
+    ) {
+      exportedNames.add("default");
+    }
+    return;
+  }
+  if (t.isExportNamedDeclaration(stmt) && stmt.exportKind !== "type") {
+    addNamedDeclarationExports(stmt, localStyleBindings, exportedNames);
+  }
+}
+
+function collectFileUnistylesExports(filePath, appRoot, visited = new Set()) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return new Set();
+  }
+
+  const cached = moduleExportCache.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs) return cached.exports;
+  if (visited.has(filePath)) return new Set();
+  visited.add(filePath);
+
+  const code = fs.readFileSync(filePath, "utf8");
+  if (!code.includes("StyleSheet") && !/\bfrom\s+["'](?:\.|@\/)/.test(code)) {
+    const empty = new Set();
+    moduleExportCache.set(filePath, { mtimeMs: stat.mtimeMs, exports: empty });
+    return empty;
+  }
+
+  const ast = parser.parse(code, { sourceType: "module", plugins: ["typescript", "jsx"] });
+  const styleSheetLocalNames = new Set();
+  const localStyleBindings = new Set();
+  const exportedNames = new Set();
+
+  for (const stmt of ast.program.body) {
+    if (!t.isImportDeclaration(stmt) || stmt.importKind === "type") continue;
+    const source = stmt.source.value;
+    if (source === "react-native-unistyles") {
+      addValueImportSpecifiers(stmt.specifiers, (n) => n === "StyleSheet", styleSheetLocalNames);
+    } else if (isLocalImport(source)) {
+      const target = resolveLocalModulePath(source, filePath, appRoot);
+      if (target) {
+        const targetExports = collectFileUnistylesExports(target, appRoot, visited);
+        addResolvedImportSpecifiers(stmt.specifiers, targetExports, localStyleBindings);
+      }
+    }
+  }
+
+  collectAstDeclarationStyles(ast.program.body, styleSheetLocalNames, localStyleBindings);
+  for (const stmt of ast.program.body) {
+    addStatementExports(
+      stmt,
+      filePath,
+      appRoot,
+      visited,
+      styleSheetLocalNames,
+      localStyleBindings,
+      exportedNames,
+    );
+  }
+
+  moduleExportCache.set(filePath, { mtimeMs: stat.mtimeMs, exports: exportedNames });
+  return exportedNames;
 }
 
 function isHookOrComponentCall(callee) {
@@ -54,14 +289,7 @@ function isMemoOrCallbackCall(callee) {
 }
 
 function isStyleSheetCreateCall(initPath, styleSheetLocalNames) {
-  if (!initPath.isCallExpression()) return false;
-  const { callee } = initPath.node;
-  return (
-    t.isMemberExpression(callee) &&
-    t.isIdentifier(callee.object) &&
-    styleSheetLocalNames.has(callee.object.name) &&
-    t.isIdentifier(callee.property, { name: "create" })
-  );
+  return initPath.isCallExpression() && isStyleSheetCreateNode(initPath.node, styleSheetLocalNames);
 }
 
 function containsReactRenderOrHook(fnPath) {
@@ -111,17 +339,20 @@ function collectReferencedNames(targetPath, candidateNames, programScope) {
   return used;
 }
 
-function isInAppRoot(state) {
+function resolveAppSourceContext(state) {
   const rootOpt = state.opts?.root;
-  if (!rootOpt || !state.filename) return false;
+  if (!rootOpt || !state.filename) return null;
   const appRoot = path.isAbsolute(rootOpt)
     ? path.resolve(rootOpt)
     : path.resolve(state.file.opts.root, rootOpt);
   const resolvedFile = path.resolve(state.filename);
-  return (
-    !resolvedFile.includes(`${path.sep}node_modules${path.sep}`) &&
-    resolvedFile.startsWith(`${appRoot}${path.sep}`)
-  );
+  if (
+    resolvedFile.includes(`${path.sep}node_modules${path.sep}`) ||
+    !resolvedFile.startsWith(`${appRoot}${path.sep}`)
+  ) {
+    return null;
+  }
+  return { appRoot, resolvedFile };
 }
 
 function addValueImportSpecifiers(specifiers, filterFn, targetSet) {
@@ -133,7 +364,24 @@ function addValueImportSpecifiers(specifiers, filterFn, targetSet) {
   }
 }
 
-function collectProgramImports(programPath) {
+function addResolvedImportSpecifiers(specifiers, exportedStyles, targetSet) {
+  for (const spec of specifiers) {
+    if (spec.importKind === "type") continue;
+    if (t.isImportDefaultSpecifier(spec)) {
+      if (exportedStyles.has("default")) targetSet.add(spec.local.name);
+      continue;
+    }
+    if (
+      t.isImportSpecifier(spec) &&
+      t.isIdentifier(spec.imported) &&
+      exportedStyles.has(spec.imported.name)
+    ) {
+      targetSet.add(spec.local.name);
+    }
+  }
+}
+
+function collectProgramImports(programPath, currentFile, appRoot) {
   const styleSheetLocalNames = new Set();
   const styleBindings = new Set();
   let existingUnistylesImport = null;
@@ -149,11 +397,17 @@ function collectProgramImports(programPath) {
         styleSheetLocalNames,
       );
     } else if (isLocalImport(source)) {
-      addValueImportSpecifiers(
-        stmtPath.node.specifiers,
-        (name) => IMPORTED_STYLE_PATTERN.test(name),
-        styleBindings,
-      );
+      const resolvedTarget = resolveLocalModulePath(source, currentFile, appRoot);
+      if (resolvedTarget) {
+        const exportedStyles = collectFileUnistylesExports(resolvedTarget, appRoot);
+        addResolvedImportSpecifiers(stmtPath.node.specifiers, exportedStyles, styleBindings);
+      } else {
+        addValueImportSpecifiers(
+          stmtPath.node.specifiers,
+          (name) => IMPORTED_STYLE_PATTERN.test(name),
+          styleBindings,
+        );
+      }
     }
   }
 
@@ -326,10 +580,11 @@ module.exports = function paseoGpuiUnistylesPlugin() {
     visitor: {
       Program: {
         enter(programPath, state) {
-          if (!isInAppRoot(state)) return;
+          const ctx = resolveAppSourceContext(state);
+          if (!ctx) return;
 
           const { existingUnistylesImport, styleSheetLocalNames, styleBindings } =
-            collectProgramImports(programPath);
+            collectProgramImports(programPath, ctx.resolvedFile, ctx.appRoot);
           const { localHelpers, candidateTargets } = collectProgramTargets(
             programPath,
             styleSheetLocalNames,

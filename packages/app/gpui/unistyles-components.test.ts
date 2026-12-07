@@ -421,4 +421,68 @@ describe("GPUI Unistyles adapter", () => {
     expect(out.refSet).toBe(true);
     expect(out.uniPropsStripped).toBe(true);
   });
+
+  test("updates both imported track and arc colors when theme changes with a memoized status ring mounted", async () => {
+    const out = await runAdapterProbe(`
+      StyleSheet.configure({
+        themes: {
+          dark: { colors: { track: "#222222", arc: "#3b82f6" } },
+          light: { colors: { track: "#dddddd", arc: "#1d4ed8" } },
+        },
+        breakpoints: { xs: 0, md: 600 },
+        settings: { initialTheme: "dark", adaptiveThemes: false },
+      });
+
+      const rotatorStyles = Native.StyleSheet.create({
+        rotator: { position: "absolute" },
+      });
+      const styles = StyleSheet.create((theme) => ({
+        track: { borderColor: theme.colors.track },
+        arc: { borderTopColor: theme.colors.arc },
+      }));
+
+      const StatusRingFrame = memo(function StatusRingFrame({ children }) {
+        __useStyleSubscription(styles);
+        return React.createElement(
+          "div",
+          null,
+          React.createElement("div", { "data-testid": "track", "data-color": styles.track.borderColor }),
+          children,
+        );
+      });
+
+      const StatusRing = memo(function StatusRing() {
+        __useStyleSubscription(styles);
+        return React.createElement(
+          StatusRingFrame,
+          null,
+          React.createElement(
+            "div",
+            { style: rotatorStyles.rotator },
+            React.createElement("div", { "data-testid": "arc", "data-color": styles.arc.borderTopColor }),
+          ),
+        );
+      });
+
+      act(() => {
+        root.render(React.createElement(UnistylesProvider, null, React.createElement(StatusRing)));
+      });
+
+      const readColors = () => ({
+        track: container.querySelector('[data-testid="track"]').getAttribute("data-color"),
+        arc: container.querySelector('[data-testid="arc"]').getAttribute("data-color"),
+      });
+      const darkColors = readColors();
+
+      act(() => {
+        UnistylesRuntime.setTheme("light");
+      });
+      const lightColors = readColors();
+
+      console.log(JSON.stringify({ darkColors, lightColors }));
+    `);
+
+    expect(out.darkColors).toEqual({ track: "#222222", arc: "#3b82f6" });
+    expect(out.lightColors).toEqual({ track: "#dddddd", arc: "#1d4ed8" });
+  });
 });
