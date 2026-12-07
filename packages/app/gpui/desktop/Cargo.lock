@@ -5528,6 +5528,8 @@ dependencies = [
 name = "react-native-gpui-paseo-gpui"
 version = "0.1.0"
 dependencies = [
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
  "gpui",
  "gpui_platform",
  "image",
