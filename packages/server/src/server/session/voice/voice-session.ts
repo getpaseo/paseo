@@ -434,9 +434,9 @@ export class VoiceSession {
           },
         };
         const direct = sdpOffer
-          ? await openDirectGptLive(sdpOffer, callbacks, controller.signal, briefing?.history)
+          ? await openDirectGptLive(sdpOffer, callbacks, controller.signal, briefing)
           : undefined;
-        const call = direct ?? (await openGptLive(callbacks, controller.signal, briefing?.history));
+        const call = direct ?? (await openGptLive(callbacks, controller.signal, briefing));
         sdpAnswer = direct?.answer;
         if (this.liveController !== controller || controller.signal.aborted || this.closed) {
           call.close();

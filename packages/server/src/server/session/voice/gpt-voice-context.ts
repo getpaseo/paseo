@@ -1,4 +1,5 @@
 import type { AgentTimelineItem } from "../../agent/agent-sdk-types.js";
+import type { AgentTimelineRow } from "../../agent/agent-timeline-store-types.js";
 
 const MAX_CONTEXT_CHARS = 6000;
 const MAX_MESSAGE_CHARS = 1800;
@@ -8,31 +9,53 @@ export interface GptVoiceHistoryItem {
   text: string;
 }
 
-export interface GptVoiceBriefing {
-  history: readonly GptVoiceHistoryItem[];
-  state: "working" | "awaiting approval" | "idle";
+interface GptVoiceChatEntry extends GptVoiceHistoryItem {
+  sequence: number;
+  fromCall: boolean;
 }
 
-export function buildGptVoiceContext(items: readonly AgentTimelineItem[]): GptVoiceHistoryItem[] {
-  const recent: GptVoiceHistoryItem[] = [];
+export interface GptVoiceBriefing {
+  history: readonly GptVoiceChatEntry[];
+  state: "working" | "awaiting approval" | "idle";
+  epoch: string;
+  sequence: number;
+  retirementCount: number;
+}
+
+export function buildGptVoiceContext(
+  rows: readonly Pick<AgentTimelineRow, "item" | "seq">[],
+): GptVoiceChatEntry[] {
+  const recent: GptVoiceChatEntry[] = [];
   let remaining = MAX_CONTEXT_CHARS;
-  for (
-    let index = items.length - 1;
-    index >= 0 && remaining >= 128 && recent.length < 64;
-    index--
-  ) {
-    const item = items[index];
+  for (let index = rows.length - 1; index >= 0 && remaining >= 128 && recent.length < 64; index--) {
+    const { item, seq } = rows[index];
     const message = contextItem(item);
-    if (!message) continue;
+    if (!message?.text) continue;
     const { role, text } = message;
-    if (!text) continue;
+    const fromCall = item.type === "notification";
+    const last = recent[0];
+    if (last?.role === role && last.text === text && last.fromCall !== fromCall) {
+      if (fromCall) continue;
+      recent.shift();
+      remaining += last.text.length;
+    }
     const limit = Math.min(MAX_MESSAGE_CHARS, remaining);
     const excerpt =
       role === "assistant" ? "…" + text.slice(-(limit - 1)) : text.slice(0, limit - 1) + "…";
-    recent.unshift({ role, text: text.length > limit ? excerpt : text });
+    recent.unshift({ role, text: text.length > limit ? excerpt : text, sequence: seq, fromCall });
     remaining -= Math.min(text.length, limit);
   }
   return recent;
+}
+
+export function getGptVoiceBriefingUpdate(previous: GptVoiceBriefing, next: GptVoiceBriefing) {
+  const replaced =
+    previous.epoch !== next.epoch || previous.retirementCount !== next.retirementCount;
+  const history = next.history.flatMap(({ role, text, sequence, fromCall }) =>
+    !fromCall && (replaced || sequence > previous.sequence) ? [{ role, text }] : [],
+  );
+  if (!replaced && history.length === 0 && previous.state === next.state) return null;
+  return { state: next.state, replaced, history };
 }
 
 function contextItem(item: AgentTimelineItem): GptVoiceHistoryItem | undefined {

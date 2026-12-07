@@ -1551,7 +1551,10 @@ export class Session {
             const pending = this.agentManager.hasPendingPermissions(agentId);
             const runState = this.hasActiveAgentRun(agentId) ? "working" : "idle";
             return {
-              history: buildGptVoiceContext(page.rows.map((row) => row.item)),
+              history: buildGptVoiceContext(page.rows),
+              epoch: page.epoch,
+              sequence: page.window.maxSeq,
+              retirementCount: page.retirementCount,
               state: pending ? "awaiting approval" : runState,
             };
           },
@@ -1573,7 +1576,8 @@ export class Session {
                     if (
                       update.seq &&
                       (update.event.item.type === "user_message" ||
-                        update.event.item.type === "assistant_message")
+                        (update.event.item.type === "assistant_message" &&
+                          !this.hasActiveAgentRun(agentId)))
                     )
                       changed();
                     break;

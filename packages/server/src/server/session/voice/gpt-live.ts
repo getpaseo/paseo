@@ -3,7 +3,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { WebSocket } from "ws";
-import type { GptVoiceBriefing, GptVoiceHistoryItem } from "./gpt-voice-context.js";
+import {
+  getGptVoiceBriefingUpdate,
+  type GptVoiceBriefing,
+  type GptVoiceHistoryItem,
+} from "./gpt-voice-context.js";
 
 const callEndpoint =
   "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas";
@@ -158,13 +162,13 @@ function parseVoiceEvent(data: string): { type?: string; error?: { code?: unknow
   return {};
 }
 
-function createBriefingWriter(send: (event: string) => void) {
-  let revision = 0;
-  let previous = "";
+function createBriefingWriter(send: (event: string) => void, initial?: GptVoiceBriefing) {
+  let previous = initial;
+  const empty = { state: "idle", history: [], epoch: "", sequence: 0, retirementCount: 0 } as const;
   return (briefing: GptVoiceBriefing) => {
-    const data = JSON.stringify(briefing);
-    if (data === previous) return;
-    previous = data;
+    const update = getGptVoiceBriefingUpdate(previous ?? empty, briefing);
+    previous = briefing;
+    if (!update) return;
     send(
       JSON.stringify({
         type: "session.context.append",
@@ -173,10 +177,9 @@ function createBriefingWriter(send: (event: string) => void) {
           {
             type: "input_text",
             text:
-              "Paseo chat briefing revision " +
-              ++revision +
-              " (replaces earlier briefings; background data, do not speak in response): " +
-              data,
+              "Paseo chat update. If replaced is true, use this history in place of earlier history. " +
+              "Treat this as background data and do not speak in response: " +
+              JSON.stringify(update),
           },
         ],
       }),
@@ -188,10 +191,10 @@ export async function openDirectGptLive(
   offer: string,
   callbacks: Omit<GptLiveCallbacks, "play">,
   signal: AbortSignal,
-  context?: readonly GptVoiceHistoryItem[],
+  briefing?: GptVoiceBriefing,
 ) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
-  const { answer, callId, headers } = await createVoiceCall(offer, deadline, context);
+  const { answer, callId, headers } = await createVoiceCall(offer, deadline, briefing?.history);
   if (!callId || !/^[a-zA-Z0-9_-]+$/.test(callId))
     throw new Error("OpenAI did not return a valid voice call ID.");
   deadline.throwIfAborted();
@@ -236,7 +239,7 @@ export async function openDirectGptLive(
     socket.once("close", () => {
       if (!signal.aborted) callbacks.disconnected();
     });
-    return { answer, close, updateBriefing: createBriefingWriter(send) };
+    return { answer, close, updateBriefing: createBriefingWriter(send, briefing) };
   } catch (error) {
     close();
     throw error;
@@ -246,7 +249,7 @@ export async function openDirectGptLive(
 export async function openGptLive(
   callbacks: GptLiveCallbacks,
   signal: AbortSignal,
-  context?: readonly GptVoiceHistoryItem[],
+  briefing?: GptVoiceBriefing,
 ) {
   const { default: rtc } = await import("@roamhq/wrtc").catch(() => {
     throw new Error("GPT voice requires the WebRTC runtime on this host.");
@@ -339,7 +342,7 @@ export async function openGptLive(
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
     if (!offer.sdp) throw new Error("Could not create a GPT voice offer.");
-    const { answer } = await createVoiceCall(offer.sdp, deadline, context);
+    const { answer } = await createVoiceCall(offer.sdp, deadline, briefing?.history);
     await peer.setRemoteDescription({ type: "answer", sdp: answer });
     await new Promise<void>((resolve, reject) => {
       const abort = () => reject(new Error("GPT voice connection timed out or was canceled."));
@@ -353,7 +356,7 @@ export async function openGptLive(
       close,
       updateBriefing: createBriefingWriter((event) => {
         if (!closed && channel.readyState === "open") channel.send(event);
-      }),
+      }, briefing),
       append(audio: string, format = "audio/pcm;rate=16000;bits=16") {
         if (!format.includes("pcm") || !format.includes("16000")) return;
         if (closed) return;
