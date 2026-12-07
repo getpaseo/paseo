@@ -5,9 +5,11 @@ import {
   type DiffState,
 } from "./diff/index.js";
 import {
-  ChunkedTransport,
-  ChunkedTransportProtocolError,
-} from "@getpaseo/protocol/chunked-transport";
+  FrameTransport,
+  FrameTransportProtocolError,
+  selectFrameCodec,
+  type FrameCodec,
+} from "@getpaseo/protocol/frame-transport";
 import {
   HOST_ROUTE_OPCODE,
   encodeHostRouteFrame,
@@ -139,6 +141,7 @@ import type {
   DaemonTailscaleSetResponse,
   DaemonGetPairingOfferResponse,
   DaemonConfigReloadResponse,
+  DaemonAuthPasswordSetResponse,
   DiagnosticsResponse,
   AgentRewindResponseMessage,
   AgentProviderSwitchRequest,
@@ -292,26 +295,194 @@ type HelloAuth =
   | { kind: "localCredential"; token: string }
   | undefined;
 
+export interface DaemonHelloRejection {
+  readonly reason: string;
+  readonly accepts: readonly string[];
+  readonly message?: string;
+}
+
 export type DaemonAuthFailureReason = "password_required" | "incorrect_password";
 
-export class DaemonAuthenticationError extends Error {
-  readonly reason: DaemonAuthFailureReason;
+const MAX_HELLO_REJECTION_TOKEN_CODE_POINTS = 64;
+const MAX_HELLO_REJECTION_ACCEPTS = 16;
+const MAX_HELLO_REJECTION_MESSAGE_CODE_POINTS = 200;
 
-  constructor(reason: DaemonAuthFailureReason) {
-    super(reason === "password_required" ? "Password required" : "Incorrect password");
+// Strip ANSI CSI sequences without control-character regex literals.
+function stripAnsiCsi(input: string): string {
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    if (input.charCodeAt(i) === 0x1b && input.charCodeAt(i + 1) === 0x5b) {
+      i += 2;
+      while (i < input.length) {
+        const code = input.charCodeAt(i);
+        i += 1;
+        if (code >= 0x40 && code <= 0x7e) break;
+      }
+      continue;
+    }
+    out += input[i]!;
+    i += 1;
+  }
+  return out;
+}
+
+function isBidiOrFormatCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x2069) ||
+    cp === 0x061c ||
+    cp === 0xfeff
+  );
+}
+
+function stripControlAndFormat(input: string, replaceWhitespaceControlsWithSpace: boolean): string {
+  let out = "";
+  for (const ch of stripAnsiCsi(input)) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if (
+      replaceWhitespaceControlsWithSpace &&
+      (cp === 0x09 || cp === 0x0a || cp === 0x0b || cp === 0x0c || cp === 0x0d)
+    ) {
+      out += " ";
+      continue;
+    }
+    if (cp <= 0x1f || cp === 0x7f || isBidiOrFormatCodePoint(cp)) {
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function truncateCodePoints(text: string, maxCodePoints: number, ellipsis?: string): string {
+  const codePoints = Array.from(text);
+  if (codePoints.length <= maxCodePoints) return text;
+  if (!ellipsis) return codePoints.slice(0, maxCodePoints).join("");
+  const ellipsisLen = Array.from(ellipsis).length;
+  const keep = Math.max(0, maxCodePoints - ellipsisLen);
+  return `${codePoints.slice(0, keep).join("").trimEnd()}${ellipsis}`;
+}
+
+function sanitizeHelloRejectionToken(raw: string): string {
+  const cleaned = stripControlAndFormat(raw, false).trim();
+  return truncateCodePoints(cleaned, MAX_HELLO_REJECTION_TOKEN_CODE_POINTS);
+}
+
+function sanitizeHelloRejectionMessage(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = stripControlAndFormat(raw, true).replace(/\s+/g, " ").trim();
+  if (cleaned.length === 0) return undefined;
+  return truncateCodePoints(cleaned, MAX_HELLO_REJECTION_MESSAGE_CODE_POINTS, "…");
+}
+
+export function normalizeHelloRejection(raw: {
+  reason: string;
+  accepts?: readonly string[];
+  message?: string;
+}): DaemonHelloRejection {
+  const reason = sanitizeHelloRejectionToken(raw.reason) || "connection_refused";
+  const accepts: string[] = [];
+  if (reason !== "incompatible_protocol" && Array.isArray(raw.accepts)) {
+    const seen = new Set<string>();
+    for (const entry of raw.accepts) {
+      if (typeof entry !== "string") continue;
+      const token = sanitizeHelloRejectionToken(entry);
+      if (token.length === 0 || seen.has(token)) continue;
+      seen.add(token);
+      accepts.push(token);
+      if (accepts.length >= MAX_HELLO_REJECTION_ACCEPTS) break;
+    }
+  }
+  const message = sanitizeHelloRejectionMessage(raw.message);
+  return message !== undefined ? { reason, accepts, message } : { reason, accepts };
+}
+
+function describeHelloRejection(rejection: DaemonHelloRejection): string {
+  switch (rejection.reason) {
+    case "password_required":
+      return "Password required";
+    case "incorrect_password":
+      return "Incorrect password";
+    case "incompatible_protocol":
+      return "Incompatible protocol version";
+    default:
+      return `Connection refused (${rejection.reason})`;
+  }
+}
+
+export class DaemonHelloRejectedError extends Error {
+  readonly rejection: DaemonHelloRejection;
+  readonly reason: string;
+  readonly accepts: readonly string[];
+
+  constructor(rejection: DaemonHelloRejection, message?: string) {
+    super(message ?? describeHelloRejection(rejection));
+    this.name = "DaemonHelloRejectedError";
+    this.rejection = rejection;
+    this.reason = rejection.reason;
+    this.accepts = rejection.accepts;
+  }
+}
+
+export class DaemonAuthenticationError extends DaemonHelloRejectedError {
+  override readonly reason: DaemonAuthFailureReason;
+
+  constructor(reason: DaemonAuthFailureReason, rejection?: DaemonHelloRejection) {
+    const normalized = rejection ?? normalizeHelloRejection({ reason, accepts: ["password"] });
+    super(normalized, reason === "password_required" ? "Password required" : "Incorrect password");
     this.name = "DaemonAuthenticationError";
     this.reason = reason;
   }
+}
+
+export function createHelloRejectedError(
+  rejection: DaemonHelloRejection,
+): DaemonHelloRejectedError {
+  if (rejection.reason === "password_required" || rejection.reason === "incorrect_password") {
+    return new DaemonAuthenticationError(rejection.reason, rejection);
+  }
+  return new DaemonHelloRejectedError(rejection);
+}
+
+export function getDaemonHelloRejection(error: unknown): DaemonHelloRejection | null {
+  return error instanceof DaemonHelloRejectedError ? error.rejection : null;
 }
 
 export function getDaemonAuthFailureReason(error: unknown): DaemonAuthFailureReason | null {
   return error instanceof DaemonAuthenticationError ? error.reason : null;
 }
 
-function authFailureFromLegacyClose(event: unknown): DaemonAuthFailureReason | null {
-  if (!event || typeof event !== "object" || !("reason" in event)) return null;
-  if (event.reason === "Password required") return "password_required";
-  if (event.reason === "Incorrect password") return "incorrect_password";
+function toAuthFailureReason(
+  rejection: DaemonHelloRejection | null,
+): DaemonAuthFailureReason | null {
+  if (!rejection) return null;
+  if (rejection.reason === "password_required" || rejection.reason === "incorrect_password") {
+    return rejection.reason;
+  }
+  return null;
+}
+
+function helloRejectionFromLegacyClose(event: unknown): DaemonHelloRejection | null {
+  if (!event || typeof event !== "object") return null;
+  const reason = "reason" in event && typeof event.reason === "string" ? event.reason : "";
+  const code = "code" in event && typeof event.code === "number" ? event.code : null;
+  if (reason === "Password required") {
+    return normalizeHelloRejection({ reason: "password_required", accepts: ["password"] });
+  }
+  if (reason === "Incorrect password") {
+    return normalizeHelloRejection({ reason: "incorrect_password", accepts: ["password"] });
+  }
+  // COMPAT(evolvableHelloRejection): added in v0.20.0, remove after 2027-06-03.
+  // Daemons older than evolvable_hello_rejection close with 4003 without a hello.rejected frame.
+  if (
+    reason === "Incompatible protocol version" ||
+    (code === 4003 && reason.toLowerCase().includes("incompatible protocol"))
+  ) {
+    return normalizeHelloRejection({ reason: "incompatible_protocol", accepts: [] });
+  }
   return null;
 }
 
@@ -502,6 +673,8 @@ export interface DaemonClientConfig {
   runtimeMetricsWindowMs?: number;
   trace?: DaemonClientTrace;
   capabilities?: Partial<Record<ClientCapability, unknown>>;
+  /** Host-supplied stateless per-frame codecs (e.g. Node zlib, Web CompressionStream, native libz). */
+  frameCodecs?: readonly FrameCodec[];
   /**
    * Optional wire protocol codec. `DaemonClient` defaults to strict Zod/AOT validation;
    * `DaemonClientCore` / `createLeanHostClient` defaults to zero-Zod envelope parsing.
@@ -1205,7 +1378,7 @@ export class DaemonConnectionError extends Error {
   }
 }
 
-class DaemonRpcError extends Error {
+export class DaemonRpcError extends Error {
   readonly requestId: string;
   readonly requestType?: string;
   readonly code?: string;
@@ -1572,7 +1745,7 @@ export class DaemonClientCore {
   /** The current state of a synced resource partition, without keeping a subscription. */
   readonly readSync: SyncedStoreRegistry["read"];
   private transport: DaemonTransport | null = null;
-  private chunkedTransport: ChunkedTransport | null = null;
+  private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
   private transportCleanup: Array<() => void> = [];
   private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
@@ -1596,7 +1769,7 @@ export class DaemonClientCore {
   private lastErrorValue: string | null = null;
   private destinationServerId: string | undefined;
   private connectionFailure: Error | undefined;
-  private authFailureReasonValue: DaemonAuthFailureReason | null = null;
+  private helloRejectionValue: DaemonHelloRejection | null = null;
   private connectionState: ConnectionState = { status: "idle" };
   private readonly diffStreams = new DiffStreamRouter({
     modern: (compare) =>
@@ -1768,7 +1941,7 @@ export class DaemonClientCore {
       trigger === "STALE_CONNECT_ON_FOREGROUND" ? "Stale connection attempt" : "Reconnecting",
     );
     this.lastServerInfoMessage = null;
-    this.authFailureReasonValue = null;
+    this.helloRejectionValue = null;
     const attempt: ConnectionAttempt = { startedAt: Date.now(), timeout: null };
     this.connectionAttempt = attempt;
     this.updateConnectionState(
@@ -1820,7 +1993,7 @@ export class DaemonClientCore {
       });
       this.traceConnectionAttempt += 1;
       this.transport = transport;
-      this.chunkedTransport = new ChunkedTransport({
+      this.frameTransport = new FrameTransport({
         get supportsDrain() {
           return transport.supportsDrain;
         },
@@ -1829,6 +2002,7 @@ export class DaemonClientCore {
         },
         send: (frame) => transport.send(frame),
         onFailure: () => transport.close(4003, "Transport send failed"),
+        onProtocolError: () => transport.close(4003, "Invalid frame transport"),
         deliver: (frame) => this.handleTransportMessage(frame),
         onActivity: () => this.recordTransportActivity(),
       });
@@ -1853,14 +2027,14 @@ export class DaemonClientCore {
             clearTimeout(this.pendingGenericTransportErrorTimeout);
             this.pendingGenericTransportErrorTimeout = null;
           }
-          this.authFailureReasonValue ??= authFailureFromLegacyClose(event);
+          this.helloRejectionValue ??= helloRejectionFromLegacyClose(event);
           // An endpoint security policy close cannot be fixed by retrying.
           const securityFailure = describeEndpointSecurityClose(event);
           if (securityFailure) this.setReconnectEnabled(false);
           // A transport error may already have scheduled this socket's retry before its close.
-          if (this.reconnectTimeout && !securityFailure && !this.authFailureReasonValue) return;
-          const reason = this.authFailureReasonValue
-            ? new DaemonAuthenticationError(this.authFailureReasonValue).message
+          if (this.reconnectTimeout && !securityFailure && !this.helloRejectionValue) return;
+          const reason = this.helloRejectionValue
+            ? describeHelloRejection(this.helloRejectionValue)
             : (securityFailure ?? describeTransportClose(event));
           if (reason) {
             this.lastErrorValue = reason;
@@ -1918,12 +2092,13 @@ export class DaemonClientCore {
           if (this.transport !== transport) return;
           const bytes = asUint8Array(data);
           try {
-            if (typeof data === "string" || bytes)
-              this.chunkedTransport!.receive(typeof data === "string" ? data : bytes!);
-            else this.handleTransportMessage(data);
+            if (typeof data === "string" || bytes) {
+              return this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
+            }
+            this.handleTransportMessage(data);
           } catch (error) {
-            if (!(error instanceof ChunkedTransportProtocolError)) throw error;
-            transport.close(4003, "Invalid chunked transport");
+            if (!(error instanceof FrameTransportProtocolError)) throw error;
+            transport.close(4003, "Invalid frame transport");
           }
         }),
       ];
@@ -2228,8 +2403,12 @@ export class DaemonClientCore {
     return this.lastErrorValue;
   }
 
+  get helloRejection(): DaemonHelloRejection | null {
+    return this.helloRejectionValue;
+  }
+
   get authFailureReason(): DaemonAuthFailureReason | null {
-    return this.authFailureReasonValue;
+    return toAuthFailureReason(this.helloRejectionValue);
   }
 
   getLastLivenessRttMs(): number | null {
@@ -2395,7 +2574,7 @@ export class DaemonClientCore {
     try {
       submitted?.();
       const payload = typeof frame === "string" ? frame : asUint8Array(frame)!;
-      return this.chunkedTransport!.send(payload);
+      return this.frameTransport!.send(payload);
     } finally {
       this.endTraceSection(isOpen);
     }
@@ -6688,6 +6867,21 @@ export class DaemonClientCore {
     });
   }
 
+  async setDaemonPassword(
+    input: { password: string | null; currentPassword?: string },
+    requestId?: string,
+  ): Promise<DaemonAuthPasswordSetResponse["payload"]> {
+    this.requireDaemonPasswordManagementSupport();
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.auth.password.set.response">({
+      requestId,
+      message: {
+        type: "daemon.auth.password.set.request",
+        password: input.password,
+        ...(input.currentPassword !== undefined ? { currentPassword: input.currentPassword } : {}),
+      },
+    });
+  }
+
   async connectHub(
     hubUrl: string,
     token: string,
@@ -8021,6 +8215,13 @@ export class DaemonClientCore {
     }
   }
 
+  private requireDaemonPasswordManagementSupport(): void {
+    // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
+    if (this.lastServerInfoMessage?.features?.daemonPasswordManagement !== true) {
+      throw new Error("Update the host to manage the daemon password.");
+    }
+  }
+
   private resolveTransportUrlForAttempt(): string {
     return this.config.url;
   }
@@ -8039,6 +8240,22 @@ export class DaemonClientCore {
     try {
       if (this.transport !== transport) return;
       const auth = this.helloAuth;
+      const capabilities: Record<string, unknown> = {
+        ...DEFAULT_CLIENT_CAPABILITIES,
+        ...this.config.capabilities,
+      };
+      const advertised = this.advertisedFrameCodecs();
+      if (this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false) {
+        delete capabilities[CLIENT_CAPS.frameCodecs];
+      } else if (Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs])) {
+        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+          new Set(advertised.map((codec) => codec.id)),
+        );
+      } else if (advertised.length > 0) {
+        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+          new Set(advertised.map((codec) => codec.id)),
+        );
+      }
       this.sendJsonMessage("hello", "hello", {
         type: "hello",
         ...(this.config.sessionPermissions
@@ -8048,10 +8265,7 @@ export class DaemonClientCore {
         clientType: this.config.clientType ?? "cli",
         protocolVersion: 1,
         ...(auth ? { auth } : {}),
-        capabilities: {
-          ...DEFAULT_CLIENT_CAPABILITIES,
-          ...this.config.capabilities,
-        },
+        capabilities,
         ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
         ...(this.config.clientInfo ? { clientInfo: this.config.clientInfo } : {}),
         ...(this.config.hostLink ? { hostLink: true } : {}),
@@ -8068,8 +8282,8 @@ export class DaemonClientCore {
   }
 
   private disposeTransport(code = 1001, reason = "Reconnecting"): void {
-    this.chunkedTransport?.close();
-    this.chunkedTransport = null;
+    this.frameTransport?.close();
+    this.frameTransport = null;
     this.owned.disconnected();
     this.syncStores.disconnected();
     this.diffStreams.disconnected();
@@ -8235,15 +8449,10 @@ export class DaemonClientCore {
     }
 
     if (parsed.data.type === "hello.rejected") {
-      this.traceInstant("paseo.connection.rejected", { reason: parsed.data.reason });
-      const reasonMessage = {
-        password_required: "Password required",
-        incorrect_password: "Incorrect password",
-        incompatible_protocol: "Incompatible protocol version",
-      };
-      this.lastErrorValue = reasonMessage[parsed.data.reason];
-      this.authFailureReasonValue =
-        parsed.data.reason === "incompatible_protocol" ? null : parsed.data.reason;
+      const rejection = normalizeHelloRejection(parsed.data);
+      this.traceInstant("paseo.connection.rejected", { reason: rejection.reason });
+      this.helloRejectionValue = rejection;
+      this.lastErrorValue = describeHelloRejection(rejection);
       return;
     }
 
@@ -8517,7 +8726,7 @@ export class DaemonClientCore {
     this.terminalStreams.clearSlots();
     this.lastServerInfoMessage = null;
 
-    if (this.authFailureReasonValue) this.setReconnectEnabled(false);
+    if (this.helloRejectionValue) this.setReconnectEnabled(false);
 
     if (wasDisposed) {
       this.rejectConnect(new Error(reason ?? "Daemon client is disposed"));
@@ -8526,8 +8735,8 @@ export class DaemonClientCore {
     this.emitDisconnectedStateForReconnect(reason, input);
     if (!this.shouldReconnect || this.config.reconnect?.enabled === false) {
       this.rejectConnect(
-        this.authFailureReasonValue
-          ? new DaemonAuthenticationError(this.authFailureReasonValue)
+        this.helloRejectionValue
+          ? createHelloRejectedError(this.helloRejectionValue)
           : (input?.failure ?? new Error(reason ?? "Transport disconnected before connect")),
       );
       return;
@@ -8654,6 +8863,38 @@ export class DaemonClientCore {
     this.deliverSessionMessage(msg);
   }
 
+  /** Codecs this client may use on any connection, including hosts routed through it. */
+  getFrameCodecs(): readonly FrameCodec[] {
+    const installed = this.config.frameCodecs;
+    if (!installed?.length) return [];
+    const override = this.config.capabilities?.[CLIENT_CAPS.frameCodecs];
+    if (override === false) return [];
+    if (Array.isArray(override)) {
+      const allowed = new Set(override.filter((id): id is string => typeof id === "string"));
+      return installed.filter((codec) => allowed.has(codec.id));
+    }
+    return installed;
+  }
+
+  /** Compression costs CPU and saves no bandwidth when bytes never leave this machine. */
+  private advertisedFrameCodecs(): readonly FrameCodec[] {
+    const explicit = Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs]);
+    if (this.transport?.local === true && !explicit) return [];
+    return this.getFrameCodecs();
+  }
+
+  private applyServerFrameNegotiation(serverInfo: ServerInfoStatusPayload): void {
+    if (!this.frameTransport) return;
+    this.frameTransport.enabled =
+      serverInfo.features?.binaryChunkingV1 === true &&
+      this.config.capabilities?.[CLIENT_CAPS.binaryChunkingV1] !== false;
+    // COMPAT(frameCodecs): added in v0.20.0; older daemons omit features.frameCodecs and stay uncompressed.
+    this.frameTransport.codec = selectFrameCodec(
+      serverInfo.features?.frameCodecs,
+      this.advertisedFrameCodecs(),
+    );
+  }
+
   private deliverSessionMessage(msg: SessionOutboundMessage): void {
     const consumerMessage = normalizeProviderSnapshotUpdateMessage(
       msg,
@@ -8663,10 +8904,7 @@ export class DaemonClientCore {
     if (consumerMessage.type === "status") {
       const serverInfo = this.codec.parseServerInfo(consumerMessage.payload);
       if (serverInfo) {
-        if (this.chunkedTransport)
-          this.chunkedTransport.enabled =
-            serverInfo.features?.binaryChunkingV1 === true &&
-            this.config.capabilities?.[CLIENT_CAPS.binaryChunkingV1] !== false;
+        this.applyServerFrameNegotiation(serverInfo);
         this.lastServerInfoMessage = serverInfo;
         this.destinationServerId = serverInfo.serverId;
         this.connectionFailure = undefined;

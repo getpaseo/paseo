@@ -1152,7 +1152,6 @@ test("create_agent_request launches from an exact subdirectory in a created work
         mainRepoRoot: null,
       }),
       resolveRepoRoot: async () => parent,
-      resolveDefaultBranch: async () => "main",
     });
     await projectRegistry.upsert(
       createPersistedProjectRecord({
@@ -9394,7 +9393,6 @@ test("workspace.create worktree source checks out a GitHub PR from githubPrNumbe
     workspaceRegistry,
     workspaceGitService: createNoopWorkspaceGitService({
       resolveRepoRoot: async () => fixture.repoDir,
-      resolveDefaultBranch: async () => "main",
     }),
   });
 
@@ -9731,6 +9729,26 @@ test("checkout.rename_branch.request renames the branch without a denormalized b
   const persisted = workspaces.get(workspace.workspaceId);
   expect(persisted?.displayName).toBe("Refactor auth flow");
   expect(persisted?.title).toBe("Refactor auth flow");
+});
+
+test("workspace creation includes inline image count in the naming context", async () => {
+  const generateWorkspaceName = vi.fn(async () => null);
+  const session = createSessionForWorkspaceTests({ generateWorkspaceName });
+  await session.handleMessage({
+    type: "workspace.create.request",
+    requestId: "create-with-screenshot",
+    source: { kind: "directory", path: REPO_CWD },
+    agent: {
+      config: { cwd: REPO_CWD, provider: "codex" },
+      initialPrompt: "",
+      images: [{ mimeType: "image/png", data: "c2NyZWVuc2hvdA==" }],
+    },
+  });
+  await expect
+    .poll(() => generateWorkspaceName.mock.calls)
+    .toContainEqual([
+      expect.objectContaining({ firstAgentContext: expect.objectContaining({ imageCount: 1 }) }),
+    ]);
 });
 
 test("workspace.create.response persists the first prompt as the initial title", async () => {

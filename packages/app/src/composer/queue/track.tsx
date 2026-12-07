@@ -3,16 +3,14 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
-import {
-  ArrowRightLeft,
-  ArrowUp,
-  Bot,
-  GitPullRequest,
-  Paperclip,
-  Pause,
-  Pencil,
-  X,
-} from "lucide-react-native";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Bot from "lucide-react-native/icons/bot";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import Paperclip from "lucide-react-native/icons/paperclip";
+import Pause from "lucide-react-native/icons/pause";
+import Pencil from "lucide-react-native/icons/pencil";
+import X from "lucide-react-native/icons/x";
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z, type ZodType } from "zod";
-import { ProviderLaunchSchema } from "./provider.js";
+import { ProviderLaunchSchema, type ProviderLaunch } from "./provider.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
 export interface UsageWindow {
@@ -77,6 +77,12 @@ export interface UsageAccount {
   provider?: string;
   /** Store locator, opaque to the daemon. */
   input: JsonValue;
+  /**
+   * Optional usage report already obtained during discovery (for CLI-backed sources whose
+   * discovery command returns full quota data). Consumed only by the current discovery-to-fetch
+   * pass; standalone refreshes still call `fetch` live.
+   */
+  report?: UsageReport;
 }
 
 export const UsageScopeSchema = z.discriminatedUnion("kind", [
@@ -230,4 +236,53 @@ export function hashAccountKey(value: string): string {
 
 export function unavailable(problem: UsageProblem): UsageReport {
   return { status: "unavailable", problem };
+}
+
+export interface WrapperLaunchCheckInput {
+  readonly launch: Pick<ProviderLaunch, "command" | "args"> | undefined;
+  readonly expectedBinary: string;
+  /**
+   * CLI flags that isolate configuration, profile, endpoint, or credentials from
+   * the binary's default local store. Long flags (`--name`) match `--name` and
+   * `--name=value`; short flags (`-x`) match `-x`, `-xvalue`, and `-x=value`.
+   */
+  readonly isolatingFlags?: readonly string[];
+}
+
+function matchesIsolatingFlag(arg: string, isolatingFlags: readonly string[]): boolean {
+  for (const flag of isolatingFlags) {
+    if (flag.startsWith("--")) {
+      if (arg === flag || arg.startsWith(`${flag}=`)) return true;
+    } else if (flag.startsWith("-") && flag.length === 2) {
+      if (arg === flag || arg.startsWith(flag)) return true;
+    } else if (arg === flag) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when a provider launch invokes a different executable than `expectedBinary`
+ * (such as a wrapper script) or passes an isolating flag before `--`.
+ */
+export function isWrapperLaunch({
+  launch,
+  expectedBinary,
+  isolatingFlags,
+}: WrapperLaunchCheckInput): boolean {
+  if (!launch) return false;
+  const command = launch.command.trim();
+  if (!command) return false;
+  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
+  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+  if (stem !== expectedBinary.toLowerCase()) return true;
+
+  if (!isolatingFlags?.length) return false;
+
+  for (const arg of launch.args) {
+    if (arg === "--") break;
+    if (matchesIsolatingFlag(arg, isolatingFlags)) return true;
+  }
+  return false;
 }

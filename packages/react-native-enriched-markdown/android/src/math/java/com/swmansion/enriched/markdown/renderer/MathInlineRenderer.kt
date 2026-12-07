@@ -2,6 +2,7 @@ package com.swmansion.enriched.markdown.renderer
 
 import android.content.Context
 import android.text.SpannableStringBuilder
+import android.util.Log
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.spans.MathInlineSpan
 import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
@@ -14,11 +15,15 @@ class MathInlineRenderer(
   override fun render(
     node: MarkdownASTNode,
     builder: SpannableStringBuilder,
-    onLinkPress: ((String) -> Unit)?,
+    onLinkPress: ((String, String) -> Unit)?,
     onLinkLongPress: ((String) -> Unit)?,
     factory: RendererFactory,
   ) {
-    RaTeXFontLoader.ensureLoaded(context)
+    try {
+      RaTeXFontLoader.ensureLoaded(context)
+    } catch (e: Throwable) {
+      Log.w(TAG, "Failed to load RaTeX fonts; math will fall back to raw LaTeX", e)
+    }
 
     val latex = extractLatex(node)
     if (latex.isEmpty()) return
@@ -51,5 +56,9 @@ class MathInlineRenderer(
         else -> child.content
       }
     }
+  }
+
+  private companion object {
+    const val TAG = "MathInlineRenderer"
   }
 }

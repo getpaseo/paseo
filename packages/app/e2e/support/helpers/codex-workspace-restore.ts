@@ -13,6 +13,7 @@ import { assertComposerIdle } from "./rewind-flow";
 import { getServerId } from "./server-id";
 import { archiveWorkspaceFromSidebar, expectWorkspaceAbsentFromSidebar } from "./sidebar";
 import { createTempGitRepo } from "./workspace";
+import { createWsTextFrameDecoder } from "./ws-frames";
 import { waitForSidebarHydration } from "./workspace-ui";
 import type { SeedDaemonClient } from "./seed-client";
 
@@ -51,8 +52,16 @@ function recordTimelineWire(page: Page): string[] {
         wire.push(JSON.stringify({ at: Date.now(), direction, message }));
       }
     };
-    socket.on("framesent", ({ payload }) => recordFrame("sent", payload.toString()));
-    socket.on("framereceived", ({ payload }) => recordFrame("received", payload.toString()));
+    const decodeSent = createWsTextFrameDecoder();
+    const decodeReceived = createWsTextFrameDecoder();
+    socket.on("framesent", ({ payload }) => {
+      const text = decodeSent(payload);
+      if (text !== null) recordFrame("sent", text);
+    });
+    socket.on("framereceived", ({ payload }) => {
+      const text = decodeReceived(payload);
+      if (text !== null) recordFrame("received", text);
+    });
   });
   return wire;
 }

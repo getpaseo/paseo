@@ -124,6 +124,11 @@ function resolverFor(client: DaemonClient, caller: Caller | null) {
     serverId: "origin",
     callerAgentId: caller ? "caller" : undefined,
     caller: () => caller,
+    callerPolicy: {
+      assertMutableLabels() {},
+      async assertLineage() {},
+      async assertWithinCeiling() {},
+    },
     local: {} as HostOperations,
     hosts: () => ({
       directory: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),

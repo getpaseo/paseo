@@ -67,7 +67,7 @@ export interface AgentUpdatesService {
    * order with queued `agent_update` frames for that agent. Runs synchronously when nothing is
    * queued for the agent, and never waits on workspace broadcasts.
    */
-  runAfterUpdates(agentId: string, action: () => void): void;
+  runAfterUpdates(agentId: string, action: () => void): Promise<void>;
   dispose(): void;
 }
 
@@ -444,12 +444,12 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     }
   }
 
-  function runAfterUpdates(agentId: string, action: () => void): void {
+  function runAfterUpdates(agentId: string, action: () => void): Promise<void> {
     if (!liveAgentUpdateTails.has(agentId)) {
       action();
-      return;
+      return Promise.resolve();
     }
-    void enqueueAgentUpdate(agentId, action);
+    return enqueueAgentUpdate(agentId, action);
   }
 
   function dispose(): void {

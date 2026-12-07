@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  createRequireBearerMiddleware,
   extractHttpBearerToken,
   extractWsBearerProtocol,
   extractWsBearerToken,
@@ -74,6 +75,38 @@ describe("daemon bearer validator", () => {
     expect(shouldBypassBearerAuth("GET", "/api/status")).toBe(false);
     expect(shouldBypassBearerAuth("POST", "/api/files/upload")).toBe(false);
   });
+
+  test("returns 429 from HTTP bearer middleware when password verification is throttled", async () => {
+    const middleware = createRequireBearerMiddleware({
+      getPasswordHash: () => CORRECT_PASSWORD_HASH,
+      verifyPassword: async () => ({ ok: false, throttled: true }),
+    });
+    const req = {
+      method: "GET",
+      path: "/api/status",
+      header: (name: string) =>
+        name.toLowerCase() === "authorization" ? "Bearer guess" : undefined,
+    } as Parameters<typeof middleware>[0];
+    let statusCode: number | undefined;
+    let body: unknown;
+    const settled = new Promise<void>((resolve) => {
+      const res = {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(payload: unknown) {
+          body = payload;
+          resolve();
+          return this;
+        },
+      } as unknown as Parameters<typeof middleware>[1];
+      middleware(req, res, () => resolve());
+    });
+    await settled;
+    expect(statusCode).toBe(429);
+    expect(body).toEqual({ error: "Too many authentication attempts" });
+  });
 });
 
 describe("agent MCP request authorizer", () => {
@@ -128,14 +161,24 @@ describe("agent MCP request authorizer", () => {
 });
 
 describe("hello admission", () => {
-  test("admits a stale local credential when no password is configured", async () => {
+  test("admits a stale local credential as unprotected when no password is configured", async () => {
     expect(
       await resolveSessionAdmission({
         credential: { kind: "localCredential", token: "stale" },
         passwordHash: undefined,
         localCredential: "current",
       }),
-    ).toMatchObject({ admission: { principalId: "owner" } });
+    ).toMatchObject({ admission: { principalId: "owner", authMethod: "unprotected" } });
+  });
+
+  test("marks matching localCredential as local_credential even before a password is configured", async () => {
+    expect(
+      await resolveSessionAdmission({
+        credential: { kind: "localCredential", token: "current" },
+        passwordHash: undefined,
+        localCredential: "current",
+      }),
+    ).toMatchObject({ admission: { principalId: "owner", authMethod: "local_credential" } });
   });
   test("accepts a password and current local credential, but rejects old and wrong credentials", async () => {
     const home = await mkdtemp(join(tmpdir(), "paseo-local-auth-"));
