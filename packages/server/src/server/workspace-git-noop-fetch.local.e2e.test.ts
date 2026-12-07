@@ -161,6 +161,13 @@ function advanceOriginMain(originRoot: string): void {
   advanceOriginRef(originRoot, "refs/heads/main");
 }
 
+// A command may lead with `-c key=value` pairs; the operation is the first argument after them.
+function gitOperationName(args: readonly string[]): string {
+  let index = 0;
+  while (args[index] === "-c") index += 2;
+  return args[index] ?? "";
+}
+
 async function measureFetchScenario(
   name: string,
   beforeFetch: () => void,
@@ -225,7 +232,7 @@ async function measureFetchScenario(
     );
 
     const operations = Object.fromEntries(
-      [...Map.groupBy(postFetch.submissions, (command) => command.args[0] ?? "").entries()]
+      [...Map.groupBy(postFetch.submissions, (command) => gitOperationName(command.args)).entries()]
         .map(([operation, commands]) => [operation, commands.length] as const)
         .sort(([left], [right]) => left.localeCompare(right)),
     );
@@ -310,7 +317,7 @@ async function measureExternalFetchScenario(
       0,
     );
     const operations = Object.fromEntries(
-      [...Map.groupBy(postFetch.submissions, (command) => command.args[0] ?? "").entries()]
+      [...Map.groupBy(postFetch.submissions, (command) => gitOperationName(command.args)).entries()]
         .map(([operation, commands]) => [operation, commands.length] as const)
         .sort(([left], [right]) => left.localeCompare(right)),
     );
@@ -337,9 +344,9 @@ async function measureExternalFetchScenario(
 test("a no-op fetch does not refresh sibling worktrees", async () => {
   expect(await measureFetchScenario("a no-op fetch", () => {})).toEqual({
     fetchCount: 1,
-    gitCommands: 3,
+    gitCommands: 4,
     nonRemoteRefsChanged: false,
-    operations: { fetch: 1, "for-each-ref": 2 },
+    operations: { fetch: 1, "for-each-ref": 2, "rev-parse": 1 },
     snapshotUpdates: 0,
   });
 }, 240_000);
@@ -351,7 +358,7 @@ test("an origin/main update narrowly refreshes 59 sibling worktrees", async () =
     }),
   ).toEqual({
     fetchCount: 1,
-    gitCommands: 239,
+    gitCommands: 241,
     nonRemoteRefsChanged: false,
     operations: {
       diff: 59,
@@ -360,6 +367,8 @@ test("an origin/main update narrowly refreshes 59 sibling worktrees", async () =
       "ls-files": 59,
       "merge-base": 59,
       "rev-list": 59,
+      "rev-parse": 1,
+      "update-ref": 1,
     },
     snapshotUpdates: 59,
   });
@@ -374,9 +383,9 @@ test("an overlapping external no-op fetch stays idle", async () => {
   );
   expect(result).toEqual({
     fetchCount: 1,
-    gitCommands: 3,
+    gitCommands: 4,
     nonRemoteRefsChanged: false,
-    operations: { fetch: 1, "for-each-ref": 2 },
+    operations: { fetch: 1, "for-each-ref": 2, "rev-parse": 1 },
     snapshotUpdates: 0,
   });
 }, 240_000);
@@ -392,15 +401,17 @@ test("an overlapping external fetch of one main update stays narrow", async () =
   );
   expect(result).toEqual({
     fetchCount: 1,
-    gitCommands: 239,
+    gitCommands: 242,
     nonRemoteRefsChanged: false,
     operations: {
       diff: 59,
       fetch: 1,
-      "for-each-ref": 2,
+      "for-each-ref": 3,
       "ls-files": 59,
       "merge-base": 59,
       "rev-list": 59,
+      "rev-parse": 1,
+      "update-ref": 1,
     },
     snapshotUpdates: 59,
   });
@@ -417,9 +428,9 @@ test("an overlapping external fetch of an unrelated branch stays idle", async ()
   );
   expect(result).toEqual({
     fetchCount: 1,
-    gitCommands: 3,
+    gitCommands: 6,
     nonRemoteRefsChanged: false,
-    operations: { fetch: 1, "for-each-ref": 2 },
+    operations: { fetch: 1, "for-each-ref": 3, "rev-parse": 1, "update-ref": 1 },
     snapshotUpdates: 0,
   });
 }, 240_000);
@@ -441,7 +452,7 @@ test("a second same-ref fetch during calculation stays narrow", async () => {
   );
   expect(result).toEqual({
     fetchCount: 1,
-    gitCommands: 475,
+    gitCommands: 477,
     nonRemoteRefsChanged: false,
     operations: {
       diff: 118,
@@ -450,6 +461,8 @@ test("a second same-ref fetch during calculation stays narrow", async () => {
       "ls-files": 118,
       "merge-base": 118,
       "rev-list": 118,
+      "rev-parse": 1,
+      "update-ref": 1,
     },
     snapshotUpdates: 118,
   });
