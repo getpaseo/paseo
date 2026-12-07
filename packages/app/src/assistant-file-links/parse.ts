@@ -1,3 +1,4 @@
+import { isHardBlockedExternalProtocol } from "@getpaseo/protocol/link-classification";
 import { ASSISTANT_FILE_EXTENSIONS } from "./extensions";
 import { isAbsolutePath } from "@/utils/path";
 
@@ -393,6 +394,14 @@ function parseWorkspaceRelativeFileLink(
   value: string,
   options: AssistantHrefParseOptions,
 ): InlinePathTarget | null {
+  // cmd.exe variables are shell expressions. The file opener only resolves literal paths.
+  if (
+    !options.explicitLink &&
+    /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(options.workspaceRoot ?? "") &&
+    /^%[^%\\/]+%[\\/]/.test(value)
+  ) {
+    return null;
+  }
   const parsed = parseLocalPathParts(value, options);
   if (!parsed || isAbsolutePath(parsed.path)) {
     return null;
@@ -555,9 +564,30 @@ function isHomeRelativePath(pathValue: string): boolean {
   return pathValue === "~" || pathValue.startsWith("~/") || pathValue.startsWith("~\\");
 }
 
+// Opaque (non-`://`) external URI schemes whose body can be purely numeric (e.g. `tel:5550100`,
+// `sms:5550100`) and would otherwise collide with the `filename:line` inline path suffix rule.
+const OPAQUE_EXTERNAL_URI_SCHEMES = new Set([
+  "tel:",
+  "sms:",
+  "mailto:",
+  "callto:",
+  "facetime:",
+  "facetime-audio:",
+  "geo:",
+  "urn:",
+]);
+
 function isExternalHref(value: string): boolean {
   if (value.includes("://")) {
     return !value.toLowerCase().startsWith(`${FILE_PROTOCOL}//`);
+  }
+
+  const schemeMatch = value.match(/^([A-Za-z][A-Za-z0-9+.-]*:)/);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (isHardBlockedExternalProtocol(scheme) || OPAQUE_EXTERNAL_URI_SCHEMES.has(scheme)) {
+      return true;
+    }
   }
 
   const inlinePathTarget = parseInlinePathToken(value);

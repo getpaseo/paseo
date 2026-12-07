@@ -2,51 +2,76 @@ import {
   moveActiveResultId,
   preserveActiveResultId,
   type CommandCenterListProjection,
+  type CommandCenterResult,
 } from "./results";
-import type { CommandCenterTab } from "./tabs";
 
 interface Snapshot {
   query: string;
   activeId: string | null;
+  /** True only after real pointer motion since the last open, query edit, arrow key, or scope change. */
+  pointerHoverEnabled: boolean;
 }
 
 interface ResultsInput {
   open: boolean;
-  tab: CommandCenterTab;
+  /** Identifies the current view (e.g. "tab:all", "sublist:files", "sublist:models"). */
+  scopeKey: string;
+  /** True when stale rows from the previous query remain shown while the next query loads. */
+  deferSelectionWhileLoading: boolean;
+  /**
+   * True only while primary synchronous items (such as initial workspace hydration) are still
+   * arriving and may legitimately prepend above row 0. False for secondary async sources (like
+   * archived workspaces), so once a visible match is selected it stays locked against late arrivals.
+   */
+  followWhileLoading?: boolean;
   query: string;
   projection: CommandCenterListProjection;
-  /** A source of this query's and tab's results is still loading. */
+  /** A source of this query's and view's results is still loading. */
   loading: boolean;
+  /** Runs a queued confirmation once a deferred async query finishes loading. */
+  onConfirm?(result: CommandCenterResult): void;
 }
 
 /**
- * While a query's or tab's results are still loading, the selection follows the first result,
- * so Enter right after opening runs what ends up on top rather than whatever rendered first.
- * Once they have all loaded, or the user moves the selection, it stays on its row by ID through
- * any later reordering. Permission to move the viewport lasts for one user command.
+ * Owns Command Center query, active selection, viewport reveals, Enter confirmation during async
+ * search, and pointer-hover gating.
+ *
+ * Selection locks onto a visible row as soon as one is shown (unless `followWhileLoading` says the
+ * primary list itself is still hydrating), so late secondary results or background status updates
+ * never yank `activeId` out from under Enter. In deferred async views (such as `Search files`),
+ * pressing Enter while the current query is still loading queues confirmation until that exact
+ * query settles, unless cancelled by further typing, arrow keys, scope change, or close.
  */
 export function createCommandCenterInteraction(scrollToOffset: (offset: number) => void) {
-  let snapshot: Snapshot = { query: "", activeId: null };
+  let snapshot: Snapshot = { query: "", activeId: null, pointerHoverEnabled: false };
   const listeners = new Set<() => void>();
   let open = false;
-  let tab: CommandCenterTab = "all";
+  let scopeKey = "";
+  let deferSelectionWhileLoading = false;
   let projection: CommandCenterListProjection | null = null;
   let loading = false;
   let revealPending = false;
   let followingFirst = true;
+  let confirmPending = false;
   let offset = 0;
   let visibleLength = 0;
 
   function publish(next: Snapshot) {
-    if (next.query === snapshot.query && next.activeId === snapshot.activeId) return;
+    if (
+      next.query === snapshot.query &&
+      next.activeId === snapshot.activeId &&
+      next.pointerHoverEnabled === snapshot.pointerHoverEnabled
+    ) {
+      return;
+    }
     snapshot = next;
     for (const listener of listeners) listener();
   }
 
   function reveal() {
     if (!open || !revealPending || !projection || visibleLength <= 0) return;
-    // The Files tab keeps its previous entries while the next query is loading.
-    if (tab === "files" && loading) return;
+    // Scoped async lists (such as file search) keep previous entries while the next query loads.
+    if (deferSelectionWhileLoading && loading) return;
     if (!snapshot.activeId) {
       if (!loading) revealPending = false;
       return;
@@ -65,6 +90,31 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
     scrollToOffset(nextOffset);
   }
 
+  function resetClosed() {
+    projection = null;
+    revealPending = false;
+    confirmPending = false;
+    offset = 0;
+    visibleLength = 0;
+    publish({ query: "", activeId: null, pointerHoverEnabled: false });
+  }
+
+  function settleProjection(input: ResultsInput) {
+    if (!projection || (deferSelectionWhileLoading && loading)) return;
+    const nextActiveId = followingFirst
+      ? (projection.selectableResults[0]?.id ?? null)
+      : preserveActiveResultId(snapshot.activeId, projection.selectableResults);
+    publish({ ...snapshot, activeId: nextActiveId });
+    if (!loading || (nextActiveId !== null && !input.followWhileLoading)) {
+      followingFirst = false;
+    }
+    if (confirmPending && !loading) {
+      confirmPending = false;
+      const selected = projection.selectableResults.find((result) => result.id === nextActiveId);
+      if (selected) input.onConfirm?.(selected);
+    }
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -74,25 +124,23 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
       };
     },
     update(input: ResultsInput) {
-      const tabChanged = open && input.open && tab !== input.tab;
-      const resetSelection = input.open && (!open || tabChanged);
+      const scopeChanged = open && input.open && scopeKey !== input.scopeKey;
+      const resetSelection = input.open && (!open || scopeChanged);
       open = input.open;
-      tab = input.tab;
+      scopeKey = input.scopeKey;
+      deferSelectionWhileLoading = input.deferSelectionWhileLoading;
       if (!open) {
-        projection = null;
-        revealPending = false;
-        offset = 0;
-        visibleLength = 0;
-        publish({ query: "", activeId: null });
+        resetClosed();
         return;
       }
       if (resetSelection) {
         revealPending = true;
         followingFirst = true;
-        publish({ ...snapshot, activeId: null });
+        confirmPending = false;
+        publish({ ...snapshot, activeId: null, pointerHoverEnabled: false });
       }
-      // A tab is a different list: it starts at its top, section label included.
-      if (tabChanged && offset !== 0) {
+      // A different tab or sub-list is a different list: start at its top, section label included.
+      if (scopeChanged && offset !== 0) {
         offset = 0;
         scrollToOffset(0);
       }
@@ -100,39 +148,58 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
       if (input.query !== snapshot.query) return;
       projection = input.projection;
       loading = input.loading;
-      if (tab !== "files" || !loading) {
-        publish({
-          ...snapshot,
-          activeId: followingFirst
-            ? (projection.selectableResults[0]?.id ?? null)
-            : preserveActiveResultId(snapshot.activeId, projection.selectableResults),
-        });
-        if (!loading) followingFirst = false;
-      }
+      settleProjection(input);
       reveal();
     },
     setQuery(query: string) {
       projection = null;
       revealPending = true;
       followingFirst = true;
-      publish({ query, activeId: null });
+      confirmPending = false;
+      publish({ query, activeId: null, pointerHoverEnabled: false });
     },
     move(direction: "next" | "previous"): boolean {
+      if (!open) return false;
+      const cancelledPendingConfirm = confirmPending;
+      confirmPending = false;
       if (
-        !open ||
         !projection ||
-        (tab === "files" && loading) ||
+        (deferSelectionWhileLoading && loading) ||
         projection.selectableResults.length === 0
-      )
-        return false;
+      ) {
+        return cancelledPendingConfirm;
+      }
       followingFirst = false;
       publish({
         ...snapshot,
         activeId: moveActiveResultId(snapshot.activeId, projection.selectableResults, direction),
+        pointerHoverEnabled: false,
       });
       revealPending = true;
       reveal();
       return true;
+    },
+    confirm(onConfirm: (result: CommandCenterResult) => void): boolean {
+      if (!open) return false;
+      if (deferSelectionWhileLoading && loading) {
+        confirmPending = true;
+        return true;
+      }
+      if (!projection) return false;
+      const selected = projection.selectableResults.find(
+        (result) => result.id === snapshot.activeId,
+      );
+      if (!selected) return false;
+      confirmPending = false;
+      onConfirm(selected);
+      return true;
+    },
+    cancelConfirm() {
+      confirmPending = false;
+    },
+    pointerMoved() {
+      if (!open || snapshot.pointerHoverEnabled) return;
+      publish({ ...snapshot, pointerHoverEnabled: true });
     },
     layout(height: number) {
       visibleLength = height;

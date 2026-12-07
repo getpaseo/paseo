@@ -1,0 +1,589 @@
+import { afterEach, describe, expect, test } from "vitest";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { WebSocket } from "ws";
+import { DaemonRpcError } from "@getpaseo/client";
+import { createTestPaseoDaemon, DaemonClient, type TestPaseoDaemon } from "./test-utils/index.js";
+import { hashDaemonPassword } from "./auth.js";
+import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import { PasswordAttemptLimiter } from "./auth/password-attempt-limiter.js";
+import { readPersistedConfig, savePersistedConfig } from "./persisted-config.js";
+
+async function readLocalCredential(paseoHome: string): Promise<string> {
+  return (await readFile(path.join(paseoHome, "local-credential"), "utf8")).trim();
+}
+
+function waitForClose(ws: WebSocket, timeoutMs = 5_000): Promise<{ code: number; reason: string }> {
+  return new Promise((resolve, reject) => {
+    if (ws.readyState === WebSocket.CLOSED) {
+      resolve({ code: 0, reason: "" });
+      return;
+    }
+    const timer = setTimeout(() => {
+      reject(new Error("Timed out waiting for WebSocket close"));
+    }, timeoutMs);
+    ws.once("close", (code, reason) => {
+      clearTimeout(timer);
+      resolve({ code, reason: reason.toString("utf8") });
+    });
+  });
+}
+
+function openRawWs(url: string): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    ws.once("open", () => resolve(ws));
+    ws.once("error", reject);
+  });
+}
+
+async function rawHello(
+  ws: WebSocket,
+  hello: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for server_info")), 5_000);
+    const onMessage = (raw: WebSocket.RawData) => {
+      const parsed = JSON.parse(raw.toString("utf8")) as {
+        type: string;
+        message?: { type: string; payload?: Record<string, unknown> };
+      };
+      if (parsed.type === "session" && parsed.message?.type === "status") {
+        clearTimeout(timer);
+        ws.off("message", onMessage);
+        resolve(parsed.message.payload ?? {});
+      }
+    };
+    ws.on("message", onMessage);
+    ws.send(JSON.stringify(hello));
+  });
+}
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("Timed out waiting for condition");
+}
+
+describe("live daemon password management and session eviction", () => {
+  const daemons: TestPaseoDaemon[] = [];
+
+  afterEach(async () => {
+    while (daemons.length > 0) {
+      const daemon = daemons.pop()!;
+      await daemon.close();
+    }
+  });
+
+  test("sets, changes, and removes password live with targeted eviction, tunnel revocation, HTTP/MCP enforcement, and local-credential recovery", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      mcpEnabled: true,
+      lazyTerminalWorker: true,
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const httpBase = `http://127.0.0.1:${testDaemon.port}`;
+    const localToken = await readLocalCredential(testDaemon.paseoHome);
+
+    // 1. Connect local-credential client BEFORE any password exists.
+    const localClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "local-desktop",
+      localCredential: () => localToken,
+      reconnect: { enabled: false },
+    });
+    await localClient.connect();
+    const localEvents = localClient.observeEvents(["status.server_info"]);
+    await localEvents.ready;
+    expect(localClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(true);
+    expect(localClient.getLastServerInfoMessage()?.passwordConfigured).toBe(false);
+    expect(localClient.getLastServerInfoMessage()?.features?.daemonPasswordManagement).toBe(true);
+
+    // 2. Connect remote Client A (caller) and remote Client B (victim) without a password.
+    const clientA = new DaemonClient({
+      url: wsUrl,
+      clientId: "remote-a",
+      reconnect: { enabled: false },
+    });
+    await clientA.connect();
+    const clientAEvents = clientA.observeEvents(["status.server_info"]);
+    await clientAEvents.ready;
+    expect(clientA.getLastServerInfoMessage()?.localCredentialAuth).toBe(false);
+
+    const clientBWs = await openRawWs(wsUrl);
+    await rawHello(clientBWs, {
+      type: "hello",
+      clientId: "remote-b",
+      clientType: "browser",
+      protocolVersion: 1,
+    });
+    const clientBClosePromise = waitForClose(clientBWs);
+
+    // Also open a network tunnel from Client B AND one from Client A to verify session-scoped revocation.
+    const ticketB = await new Promise<string>((resolve, reject) => {
+      const onMsg = (raw: WebSocket.RawData) => {
+        const parsed = JSON.parse(raw.toString("utf8")) as {
+          type: string;
+          message?: { type: string; payload?: { requestId?: string; ticket?: string } };
+        };
+        if (
+          parsed.type === "session" &&
+          parsed.message?.type === "network.tunnel.create_ticket.response" &&
+          parsed.message.payload?.requestId === "tkt-b"
+        ) {
+          clientBWs.off("message", onMsg);
+          resolve(parsed.message.payload.ticket!);
+        }
+      };
+      clientBWs.on("message", onMsg);
+      clientBWs.send(
+        JSON.stringify({
+          type: "session",
+          message: { type: "network.tunnel.create_ticket.request", requestId: "tkt-b" },
+        }),
+      );
+      setTimeout(() => reject(new Error("Timed out creating tunnel ticket for B")), 3_000);
+    });
+
+    const tunnelBWs = await openRawWs(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      tunnelBWs.once("message", (raw) => {
+        const parsed = JSON.parse(raw.toString("utf8")) as { type: string };
+        if (parsed.type === "tunnel_ready") resolve();
+        else reject(new Error(`Unexpected tunnel frame: ${parsed.type}`));
+      });
+      tunnelBWs.send(JSON.stringify({ type: "tunnel_hello", ticket: ticketB }));
+    });
+    const tunnelBClosePromise = waitForClose(tunnelBWs);
+
+    const ticketA = await clientA.createNetworkTunnelTicket();
+    const tunnelAWs = await openRawWs(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      tunnelAWs.once("message", (raw) => {
+        const parsed = JSON.parse(raw.toString("utf8")) as { type: string };
+        if (parsed.type === "tunnel_ready") resolve();
+        else reject(new Error(`Unexpected tunnel frame: ${parsed.type}`));
+      });
+      tunnelAWs.send(JSON.stringify({ type: "tunnel_hello", ticket: ticketA.ticket }));
+    });
+
+    // 3. Open Client C then drop its socket so it sits in the 90s retained externalSessionsByKey table.
+    const clientCWs = await openRawWs(wsUrl);
+    await rawHello(clientCWs, {
+      type: "hello",
+      clientId: "remote-c-retained",
+      clientType: "browser",
+      protocolVersion: 1,
+    });
+    clientCWs.close();
+    await waitForClose(clientCWs);
+
+    // 4. Client A sets a password live.
+    const setResult = await clientA.setDaemonPassword({ password: "initial-password-123" });
+    expect(setResult.passwordConfigured).toBe(true);
+    // Client B (active) and Client C (retained in 90s grace window) were both evicted; Client A and Local survived.
+    expect(setResult.disconnectedSessionCount).toBe(2);
+
+    // Client B and its network tunnel are immediately closed with 4401.
+    const [closeB, closeTunnelB] = await Promise.all([clientBClosePromise, tunnelBClosePromise]);
+    expect(closeB).toEqual({ code: 4401, reason: "Password required" });
+    expect(closeTunnelB.code).toBe(4401);
+
+    // Client A, its tunnel, and localClient all stay alive and receive live server_info updates!
+    expect(tunnelAWs.readyState).toBe(WebSocket.OPEN);
+    await waitForCondition(
+      () =>
+        clientA.getLastServerInfoMessage()?.passwordConfigured === true &&
+        localClient.getLastServerInfoMessage()?.passwordConfigured === true,
+    );
+
+    // Daemon status reports passwordConfigured=true, passwordManagedByEnv=false.
+    const statusAfterSet = await localClient.getDaemonStatus({ includeProviders: false });
+    expect(statusAfterSet.passwordConfigured).toBe(true);
+    expect(statusAfterSet.passwordManagedByEnv).toBe(false);
+
+    // Persisted config.json now contains a bcrypt hash.
+    const persistedAfterSet = readPersistedConfig(testDaemon.paseoHome);
+    expect(persistedAfterSet.daemon?.auth?.password).toMatch(/^\$2[aby]\$12\$/);
+
+    // HTTP /api/status and /mcp/agents enforce the new password immediately with zero restart.
+    const unauthStatus = await fetch(`${httpBase}/api/status`);
+    expect(unauthStatus.status).toBe(401);
+    const authStatus = await fetch(`${httpBase}/api/status`, {
+      headers: { Authorization: "Bearer initial-password-123" },
+    });
+    expect(authStatus.status).toBe(200);
+    const authStatusJson = (await authStatus.json()) as {
+      passwordConfigured?: boolean;
+      passwordManagedByEnv?: boolean;
+    };
+    expect(authStatusJson.passwordConfigured).toBe(true);
+    expect(authStatusJson.passwordManagedByEnv).toBe(false);
+
+    const unauthMcp = await fetch(`${httpBase}/mcp/agents`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(unauthMcp.status).toBe(401);
+
+    // Evicted Client B cannot reconnect without the new password.
+    const rejectedWs = await openRawWs(wsUrl);
+    const rejectedClose = waitForClose(rejectedWs);
+    rejectedWs.send(
+      JSON.stringify({
+        type: "hello",
+        clientId: "remote-b",
+        clientType: "browser",
+        protocolVersion: 1,
+      }),
+    );
+    expect(await rejectedClose).toEqual({ code: 4401, reason: "Password required" });
+
+    // 5. Reconnect Client B with the new password, then change password from Client A.
+    const clientB2Ws = await openRawWs(wsUrl);
+    await rawHello(clientB2Ws, {
+      type: "hello",
+      clientId: "remote-b",
+      clientType: "browser",
+      protocolVersion: 1,
+      auth: { kind: "password", password: "initial-password-123" },
+    });
+    const clientB2Close = waitForClose(clientB2Ws);
+
+    // Remote Client A must supply valid currentPassword.
+    await expect(
+      clientA.setDaemonPassword({ password: "changed-password-456" }),
+    ).rejects.toMatchObject({ code: "current_password_required" });
+    await expect(
+      clientA.setDaemonPassword({
+        password: "changed-password-456",
+        currentPassword: "wrong-password",
+      }),
+    ).rejects.toMatchObject({ code: "incorrect_password" });
+
+    const changeResult = await clientA.setDaemonPassword({
+      password: "changed-password-456",
+      currentPassword: "initial-password-123",
+    });
+    expect(changeResult.passwordConfigured).toBe(true);
+    expect(changeResult.disconnectedSessionCount).toBe(1);
+    expect(await clientB2Close).toEqual({ code: 4401, reason: "Incorrect password" });
+
+    // 6. Local-credential client can recover (change and remove) without currentPassword!
+    const recoverResult = await localClient.setDaemonPassword({
+      password: "local-recovered-789",
+    });
+    expect(recoverResult.passwordConfigured).toBe(true);
+    // Client A was remote so local recovery evicted Client A too.
+    expect(recoverResult.disconnectedSessionCount).toBe(1);
+
+    const removeResult = await localClient.setDaemonPassword({ password: null });
+    expect(removeResult.passwordConfigured).toBe(false);
+    expect(removeResult.disconnectedSessionCount).toBe(0);
+
+    await waitForCondition(
+      () => localClient.getLastServerInfoMessage()?.passwordConfigured === false,
+    );
+    expect(readPersistedConfig(testDaemon.paseoHome).daemon?.auth?.password).toBeUndefined();
+
+    // Unauthenticated HTTP and WebSocket connections work again without restart.
+    const openStatus = await fetch(`${httpBase}/api/status`);
+    expect(openStatus.status).toBe(200);
+
+    const openWs = await openRawWs(wsUrl);
+    const openInfo = await rawHello(openWs, {
+      type: "hello",
+      clientId: "remote-open-again",
+      clientType: "browser",
+      protocolVersion: 1,
+    });
+    expect(openInfo.passwordConfigured).toBe(false);
+
+    openWs.close();
+    tunnelAWs.close();
+    await clientA.close();
+    await localClient.close();
+  }, 30_000);
+
+  test("rejects collaborator sessions missing daemon.manage or access.manage", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    const restricted = new DaemonClient({
+      url: wsUrl,
+      clientId: "restricted-client",
+      sessionPermissions: ["daemon.manage"], // missing access.manage
+      reconnect: { enabled: false },
+    });
+    await restricted.connect();
+
+    let caught: unknown;
+    try {
+      await restricted.setDaemonPassword({ password: "should-fail-123" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(DaemonRpcError);
+    expect((caught as DaemonRpcError).code).toBe("access_denied");
+
+    await restricted.close();
+  }, 20_000);
+
+  test("applies disk daemon.auth.password edits live on daemon.config.reload and evicts remote sessions", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const localToken = await readLocalCredential(testDaemon.paseoHome);
+
+    const localClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "local-cli",
+      localCredential: () => localToken,
+      reconnect: { enabled: false },
+    });
+    await localClient.connect();
+    const localEvents = localClient.observeEvents(["status.server_info"]);
+    await localEvents.ready;
+
+    const remoteWs = await openRawWs(wsUrl);
+    await rawHello(remoteWs, {
+      type: "hello",
+      clientId: "remote-before-reload",
+      clientType: "browser",
+      protocolVersion: 1,
+    });
+    const remoteClose = waitForClose(remoteWs);
+
+    const persisted = readPersistedConfig(testDaemon.paseoHome);
+    savePersistedConfig(testDaemon.paseoHome, {
+      ...persisted,
+      daemon: {
+        ...persisted.daemon,
+        auth: {
+          password: hashDaemonPassword("reloaded-secret-123"),
+        },
+      },
+    });
+
+    const reloadResult = await localClient.reloadDaemonConfig();
+    expect(reloadResult.appliedPaths).toContain("daemon.auth.password");
+    expect(reloadResult.restartRequiredPaths).not.toContain("daemon.auth.password");
+
+    expect(await remoteClose).toEqual({ code: 4401, reason: "Password required" });
+    await waitForCondition(
+      () => localClient.getLastServerInfoMessage()?.passwordConfigured === true,
+    );
+
+    await localClient.close();
+  }, 20_000);
+
+  test("reports passwordManagedByEnv=true and rejects mutations with managed_by_env when PASEO_PASSWORD is set", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: hashDaemonPassword("env-controlled-123"),
+        managedByEnv: true,
+      },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const localToken = await readLocalCredential(testDaemon.paseoHome);
+
+    const localClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "local-env-check",
+      localCredential: () => localToken,
+      reconnect: { enabled: false },
+    });
+    await localClient.connect();
+    expect(localClient.getLastServerInfoMessage()?.passwordConfigured).toBe(true);
+    expect(localClient.getLastServerInfoMessage()?.passwordManagedByEnv).toBe(true);
+
+    await expect(
+      localClient.setDaemonPassword({ password: "new-password-456" }),
+    ).rejects.toMatchObject({ code: "managed_by_env" });
+
+    await localClient.close();
+  }, 20_000);
+
+  test("never merges remote and local_credential sockets sharing a clientId", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: hashDaemonPassword("initial-secret-123"),
+      },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const localToken = await readLocalCredential(testDaemon.paseoHome);
+    const sharedClientId = "shared-client-id";
+
+    // Remote password-authenticated client connects first with sharedClientId.
+    const remoteClient = new DaemonClient({
+      url: wsUrl,
+      clientId: sharedClientId,
+      password: "initial-secret-123",
+      reconnect: { enabled: false },
+    });
+    await remoteClient.connect();
+    expect(remoteClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(false);
+
+    // Local client connects with the exact same clientId using local_credential.
+    const localClient = new DaemonClient({
+      url: wsUrl,
+      clientId: sharedClientId,
+      localCredential: () => localToken,
+      reconnect: { enabled: false },
+    });
+    await localClient.connect();
+    expect(localClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(true);
+
+    // Remote client MUST NOT inherit local trust: omitting currentPassword still fails.
+    await expect(
+      remoteClient.setDaemonPassword({ password: "hijacked-password" }),
+    ).rejects.toMatchObject({ code: "current_password_required" });
+
+    // Local client rotates the password: remote client with same clientId MUST still be evicted.
+    const rotated = await localClient.setDaemonPassword({ password: "rotated-secret-456" });
+    expect(rotated.disconnectedSessionCount).toBe(1);
+    await waitForCondition(() => !remoteClient.isConnected);
+
+    await localClient.close();
+    await remoteClient.close();
+  }, 20_000);
+
+  test("rejects an in-flight header-auth socket when the password rotates during verification", async () => {
+    let releaseCompare!: () => void;
+    let compareStarted!: () => void;
+    const compareStartedPromise = new Promise<void>((resolve) => {
+      compareStarted = resolve;
+    });
+    const compareGate = new Promise<void>((resolve) => {
+      releaseCompare = resolve;
+    });
+
+    const initialHash = hashDaemonPassword("old-pass-123");
+    const passwordStore = new DaemonPasswordStore({
+      initialHash,
+      comparePassword: async (candidate, hash) => {
+        if (candidate === "old-pass-123" && hash === initialHash) {
+          compareStarted();
+          await compareGate;
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: initialHash,
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate) => passwordStore.verify(candidate),
+      },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    // Start header-auth WebSocket using old password; pauses inside async compare.
+    const headerWs = new WebSocket(wsUrl, {
+      headers: { Authorization: "Bearer old-pass-123" },
+    });
+    const headerClose = waitForClose(headerWs);
+    await compareStartedPromise;
+
+    // Rotate the password while header-auth compare is still awaiting.
+    await passwordStore.setPassword({
+      password: "new-pass-456",
+      isLocalCredential: true,
+    });
+
+    // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
+    releaseCompare();
+    expect(await headerClose).toEqual({ code: 4401, reason: "Incorrect password" });
+  }, 20_000);
+
+  test("closes a throttled WebSocket hello with 1013 instead of Incorrect password", async () => {
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const limiter = new PasswordAttemptLimiter({ maxConcurrent: 1, maxQueued: 0 });
+    const passwordStore = new DaemonPasswordStore({
+      initialHash: hashDaemonPassword("correct-secret"),
+      limiter,
+      comparePassword: async () => {
+        firstStarted();
+        await firstGate;
+        return false;
+      },
+    });
+
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: passwordStore.getPasswordHash(),
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate) => passwordStore.verify(candidate),
+      },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    // Occupy the single verification slot.
+    const ws1 = await openRawWs(wsUrl);
+    const ws1Close = waitForClose(ws1);
+    ws1.send(
+      JSON.stringify({
+        type: "hello",
+        clientId: "flood-1",
+        clientType: "browser",
+        protocolVersion: 1,
+        auth: { kind: "password", password: "wrong" },
+      }),
+    );
+    await firstStartedPromise;
+
+    // Second hello hits the limiter queue overflow -> must close 1013, not 4401.
+    const ws2 = await openRawWs(wsUrl);
+    const ws2Close = waitForClose(ws2);
+    ws2.send(
+      JSON.stringify({
+        type: "hello",
+        clientId: "legit-client",
+        clientType: "browser",
+        protocolVersion: 1,
+        auth: { kind: "password", password: "correct-secret" },
+      }),
+    );
+
+    expect(await ws2Close).toEqual({ code: 1013, reason: "Too many password attempts" });
+
+    releaseFirst();
+    await ws1Close;
+  }, 20_000);
+});
