@@ -141,10 +141,13 @@ test.describe("Composer attachments", () => {
       await expect(
         page.getByRole("button", { name: "Attach Conversation context from Secondary" }),
       ).toHaveCount(0);
-      await openAttachmentMenu(page);
-      await page
-        .getByRole("menuitem", { name: "Attach Conversation context from Secondary" })
-        .click();
+      const openRemotePicker = async () => {
+        await openAttachmentMenu(page);
+        await page
+          .getByRole("menuitem", { name: "Attach Conversation context from Secondary" })
+          .click();
+      };
+      await openRemotePicker();
       const approveRemoteSearch = page.getByRole("option", {
         name: "Search Conversation context on Secondary",
       });
@@ -153,8 +156,7 @@ test.describe("Composer attachments", () => {
         "Readable results will be copied to this app. Your selected snapshot goes to the destination host when you send.";
       const disclosure = page.getByText(disclosureText, { exact: true });
       await expect(disclosure).toBeVisible();
-      const picker = page.getByTestId("combobox-desktop-container");
-      expect(await picker.ariaSnapshot()).toContain(disclosureText);
+      await expect(approveRemoteSearch).toHaveAccessibleDescription(disclosureText);
       await expect(approveRemoteSearch).not.toContainText("Readable results");
       const disclosureLineCount = await disclosure.evaluate((element) => {
         const range = element.ownerDocument.createRange();
@@ -179,6 +181,26 @@ test.describe("Composer attachments", () => {
       await expect(page.getByTestId("composer-plugin-resource-attachment-pill")).toContainText(
         "Secondary",
       );
+      await expect(page.getByTestId("composer-plugin-resource-attachment-pill")).toContainText(
+        "Example conversation",
+      );
+
+      await openRemotePicker();
+      await approveRemoteSearch.click();
+      await expect(result).toBeVisible();
+      await sourceHost.close();
+      const offline = page.getByText("Source host Secondary is offline", { exact: true });
+      await expect(offline).toBeVisible();
+      await expect(result).toHaveCount(0);
+
+      await page.keyboard.press("Escape");
+      await expect(offline).toHaveCount(0);
+      await openRemotePicker();
+      await approveRemoteSearch.click();
+      await expect(offline).toBeVisible();
+      await expect(result).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(offline).toHaveCount(0);
       await expect(page.getByTestId("composer-plugin-resource-attachment-pill")).toContainText(
         "Example conversation",
       );

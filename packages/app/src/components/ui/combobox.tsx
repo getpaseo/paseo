@@ -304,6 +304,8 @@ export interface ComboboxItemProps {
   active?: boolean;
   disabled?: boolean;
   accessibilityLabel?: string;
+  accessibilityDescribedBy?: string;
+  accessibilityHint?: string;
   /** When true, bumps hover/pressed colors up one surface level (for items on elevated backgrounds). */
   elevated?: boolean;
   onPress: () => void;
@@ -323,6 +325,8 @@ export function ComboboxItem({
   active,
   disabled,
   accessibilityLabel,
+  accessibilityDescribedBy,
+  accessibilityHint,
   elevated,
   onPress,
   testID,
@@ -429,6 +433,8 @@ export function ComboboxItem({
         style={itemPressableStyle}
         accessibilityRole={rowAccessibility ? undefined : "button"}
         accessibilityLabel={accessibilityLabel ?? label}
+        aria-describedby={IS_WEB ? accessibilityDescribedBy : undefined}
+        accessibilityHint={IS_WEB ? undefined : accessibilityHint}
       >
         {content}
       </Pressable>
@@ -445,6 +451,8 @@ export function ComboboxItem({
         style={splitPressableStyle}
         accessibilityRole={rowAccessibility ? undefined : "button"}
         accessibilityLabel={accessibilityLabel ?? label}
+        aria-describedby={IS_WEB ? accessibilityDescribedBy : undefined}
+        accessibilityHint={IS_WEB ? undefined : accessibilityHint}
       >
         {content}
       </Pressable>
