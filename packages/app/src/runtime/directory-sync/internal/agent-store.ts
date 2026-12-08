@@ -80,15 +80,19 @@ export class AgentStoreProjection {
   accept(agent: Agent): Agent {
     let accepted = agent;
     const store = useSessionStore.getState();
-    store.setAgents(this.serverId, (current) => {
-      const previous = current.get(agent.id);
-      const winner = acceptAgentDirectoryUpdate(previous, mergeSnapshotTurn(previous, agent));
-      accepted = previous ? keepUnchangedFields(previous, winner) : winner;
-      if (accepted === previous) return current;
-      const next = new Map(current);
-      next.set(agent.id, accepted);
-      return next;
-    });
+    store.setAgents(
+      this.serverId,
+      (current) => {
+        const previous = current.get(agent.id);
+        const winner = acceptAgentDirectoryUpdate(previous, mergeSnapshotTurn(previous, agent));
+        accepted = previous ? keepUnchangedFields(previous, winner) : winner;
+        if (accepted === previous) return current;
+        const next = new Map(current);
+        next.set(agent.id, accepted);
+        return next;
+      },
+      agent.id,
+    );
     if (!accepted.archivedAt) {
       clearUnarchiveAgentPending({ serverId: this.serverId, agentId: accepted.id });
       store.setAgentDetails(this.serverId, withoutAgent(accepted.id));
@@ -186,7 +190,7 @@ export class AgentStoreProjection {
     const store = useSessionStore.getState();
     const removeKey = withoutAgent(agentId);
     clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
-    store.setAgents(this.serverId, removeKey);
+    store.setAgents(this.serverId, removeKey, agentId);
     // Leaving the active directory (for example an archived agent loaded for history) must not
     // wipe an archived detail snapshot that an open pane is currently displaying.
     store.setAgentDetails(this.serverId, (current) => {

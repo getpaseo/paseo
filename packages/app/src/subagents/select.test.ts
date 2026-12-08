@@ -1,5 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSubagentsForParentSelector,
   selectProviderSubagentsForParent,
@@ -79,6 +79,33 @@ afterEach(() => {
 });
 
 describe("selectSubagentsForParent", () => {
+  it("reuses membership on an unrelated update and keeps tied rows ordered after reparenting", () => {
+    const first = makeAgent({ id: "first" });
+    const child = makeAgent({ id: "child", parentAgentId: "parent" });
+    setAgents([first, child]);
+    const store = useSessionStore.getState();
+    const select = createSubagentsForParentSelector(
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    const original = select(useSessionStore.getState());
+    expect(original.map(({ id }) => id)).toEqual(["child"]);
+
+    const update = (agent: Agent) =>
+      store.setAgents(SERVER_ID, (current) => new Map(current).set(agent.id, agent), agent.id);
+    update({ ...first, title: "Updated" });
+    const state = useSessionStore.getState();
+    const iterate = vi.spyOn(state.sessions[SERVER_ID]!.agents, Symbol.iterator);
+    expect(select(state)).toBe(original);
+    expect(iterate).not.toHaveBeenCalled();
+    iterate.mockRestore();
+
+    update(makeAgent({ id: "first", parentAgentId: "parent" }));
+    expect(select(useSessionStore.getState()).map(({ id }) => id)).toEqual(["first", "child"]);
+    update({ ...child, archivedAt: AGENT_TIMESTAMP });
+    expect(select(useSessionStore.getState()).map(({ id }) => id)).toEqual(["first"]);
+  });
+
   it("keeps equal child IDs on different hosts qualified to the complete parent address", () => {
     const parentId = "shared-parent";
     const childId = "shared-child";

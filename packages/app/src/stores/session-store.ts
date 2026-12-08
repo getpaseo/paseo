@@ -1,3 +1,4 @@
+import { inheritManagedSubagentIndex } from "@/subagents/managed-index";
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -828,6 +829,7 @@ interface SessionStoreActions {
   setAgents: (
     serverId: string,
     agents: Map<string, Agent> | ((prev: Map<string, Agent>) => Map<string, Agent>),
+    changedAgentId?: string,
   ) => void;
   setAgentDetails: (
     serverId: string,
@@ -1873,7 +1875,7 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       // Agents
-      setAgents: (serverId, agents) => {
+      setAgents: (serverId, agents, changedAgentId) => {
         set((prev) => {
           const session = prev.sessions[serverId];
           if (!session) {
@@ -1888,6 +1890,9 @@ export const useSessionStore = create<SessionStore>()(
           });
           if (!projected) {
             return prev;
+          }
+          if (changedAgentId !== undefined && session.agentOverlays.size === 0) {
+            inheritManagedSubagentIndex(session.agents, projected.agents, serverId, changedAgentId);
           }
           return {
             ...prev,
@@ -1979,6 +1984,7 @@ export const useSessionStore = create<SessionStore>()(
           }
           const nextMap =
             nextAgent === currentProjected ? targetMap : new Map(targetMap).set(agentId, nextAgent);
+          if (inAgents) inheritManagedSubagentIndex(targetMap, nextMap, serverId, agentId);
           return {
             ...prev,
             sessions: {

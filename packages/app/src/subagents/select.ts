@@ -1,5 +1,5 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
-import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import { managedSubagentIds } from "./managed-index";
 import { useEffect, useMemo } from "react";
 import { usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
 import equal from "fast-deep-equal";
@@ -80,17 +80,10 @@ export function selectSubagentsForParent(
 ): SubagentRow[] {
   const rows: SubagentRow[] = [];
   for (const [serverId, session] of Object.entries(state.sessions)) {
-    for (const agent of session.agents.values()) {
-      const parent = getParentAddressFromLabels(agent.labels, serverId);
-      if (
-        agent.archivedAt ||
-        agent.background ||
-        pendingArchiveIds.has(`${serverId}:${agent.id}`) ||
-        parent?.serverId !== params.serverId ||
-        parent.agentId !== params.parentAgentId
-      )
-        continue;
-      rows.push(toSubagentRow(agent));
+    const ids = managedSubagentIds(session.agents, serverId, params.serverId, params.parentAgentId);
+    for (const id of ids ?? []) {
+      const agent = session.agents.get(id)!;
+      if (!pendingArchiveIds.has(`${serverId}:${agent.id}`)) rows.push(toSubagentRow(agent));
     }
   }
 
