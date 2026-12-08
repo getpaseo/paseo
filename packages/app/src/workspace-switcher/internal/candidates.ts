@@ -39,6 +39,28 @@ function compareByActivityRecency(
   return left.title.localeCompare(right.title);
 }
 
+function selectRecentCandidates(
+  eligible: Iterable<SwitcherWorkspaceCandidate>,
+  included: ReadonlySet<string>,
+  slots: number,
+): SwitcherWorkspaceCandidate[] | null {
+  const best: SwitcherWorkspaceCandidate[] = [];
+  for (const workspace of eligible) {
+    if (included.has(workspace.workspaceKey)) continue;
+    // Preserve the full sort's treatment of invalid dates.
+    if (Number.isNaN(workspace.activityAt?.getTime())) return null;
+    if (best.length === slots && compareByActivityRecency(workspace, best[slots - 1]!) >= 0)
+      continue;
+    let position = best.length;
+    while (position > 0 && compareByActivityRecency(workspace, best[position - 1]!) < 0) {
+      position--;
+    }
+    best.splice(position, 0, workspace);
+    if (best.length > slots) best.pop();
+  }
+  return best;
+}
+
 export function isWorkspaceCandidateEligible(
   workspace: Pick<SwitcherWorkspaceCandidate, "background" | "archivingAt"> | null | undefined,
 ): boolean {
@@ -61,12 +83,10 @@ export function buildWorkspaceSwitcherCandidates(input: {
   if (limit === 0) return [];
 
   const eligibleByKey = new Map<string, SwitcherWorkspaceCandidate>();
-  const eligibleList: SwitcherWorkspaceCandidate[] = [];
   for (const workspace of input.availableWorkspaces) {
     if (!isWorkspaceCandidateEligible(workspace)) continue;
     if (eligibleByKey.has(workspace.workspaceKey)) continue;
     eligibleByKey.set(workspace.workspaceKey, workspace);
-    eligibleList.push(workspace);
   }
 
   const ordered: SwitcherWorkspaceCandidate[] = [];
@@ -88,7 +108,15 @@ export function buildWorkspaceSwitcherCandidates(input: {
     if (ordered.length >= limit) return ordered;
   }
 
-  const remaining = eligibleList
+  const slots = limit - ordered.length;
+  if (slots <= 0) return ordered;
+
+  if (slots <= 32) {
+    const best = selectRecentCandidates(eligibleByKey.values(), included, slots);
+    if (best) return ordered.concat(best);
+  }
+
+  const remaining = Array.from(eligibleByKey.values())
     .filter((workspace) => !included.has(workspace.workspaceKey))
     .sort(compareByActivityRecency);
 

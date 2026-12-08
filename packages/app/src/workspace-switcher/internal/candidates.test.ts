@@ -73,6 +73,21 @@ describe("buildWorkspaceSwitcherCandidates", () => {
     expect(candidates.map((item) => item.workspaceId)).toEqual(["w1", "w4", "w2", "w5", "w3"]);
   });
 
+  it("keeps stable ties and the first eligible duplicate at the backfill cutoff", () => {
+    const sharedTitle = { title: "Same" };
+    const workspaces = ["a", "b", "c", "d"].map((id) => makeWorkspace(id, sharedTitle));
+    workspaces.push(makeWorkspace("a", { title: "A", activityAt: new Date("2026-12-06") }));
+
+    const candidates = buildWorkspaceSwitcherCandidates({
+      mru: [],
+      currentWorkspace: null,
+      availableWorkspaces: workspaces,
+      limit: 2,
+    });
+
+    expect(candidates).toEqual(workspaces.slice(0, 2));
+  });
+
   it("excludes archived, deleted, and archiving workspaces from MRU and backfill", () => {
     const live = makeWorkspace("live", { activityAt: new Date("2026-12-05T01:00:00Z") });
     const archiving = makeWorkspace("archiving", {
