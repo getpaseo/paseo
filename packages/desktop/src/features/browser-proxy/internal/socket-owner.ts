@@ -39,31 +39,72 @@ export interface OsSocketOwnerVerifierDeps {
 const LINUX_LOOPBACK_IPV4_HEX = "0100007F";
 const LINUX_LOOPBACK_IPV4_MAPPED_IPV6_HEX = "0000000000000000FFFF00000100007F";
 const LOOKUP_TIMEOUT_MS = 3_000;
-const WINDOWS_WORKER_SCRIPT = [
-  "$selfSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;",
-  "$cache = @{};",
-  "while (($line = [Console]::In.ReadLine()) -ne $null) {",
-  "  $parts = $line.Trim().Split(' ');",
-  "  if ($parts.Length -ne 2) { [Console]::Out.WriteLine('0'); continue }",
-  "  $cp = [int]$parts[0]; $sp = [int]$parts[1];",
-  "  $conn = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $cp -RemoteAddress 127.0.0.1 -RemotePort $sp -ErrorAction SilentlyContinue | Select-Object -First 1;",
-  "  if (-not $conn) { [Console]::Out.WriteLine('0'); continue }",
-  "  $pidKey = [int]$conn.OwningProcess;",
-  "  $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();",
-  "  $entry = $cache[$pidKey];",
-  "  if ($entry -and ($now - $entry.ts) -lt 10000) {",
-  "    [Console]::Out.WriteLine($(if ($entry.ok) { '1' } else { '0' }));",
-  "    continue",
+const WINDOWS_WORKER_STARTUP_TIMEOUT_MS = 20_000;
+// Calls Win32 directly because Get-NetTCPConnection and Win32_Process go through
+// WMI, which takes seconds per lookup on some machines (issue #11507).
+// The lines are joined with spaces, so no line comments inside the C#.
+const WINDOWS_OWNER_CSHARP = [
+  "using System;",
+  "using System.Runtime.InteropServices;",
+  "using System.Security.Principal;",
+  "public static class PaseoSocketOwner {",
+  '  [DllImport("iphlpapi.dll")] static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int family, int tableClass, uint reserved);',
+  '  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);',
+  '  [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);',
+  '  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);',
+  "  const int AF_INET = 2, TCP_TABLE_OWNER_PID_CONNECTIONS = 4, ERROR_INSUFFICIENT_BUFFER = 122;",
+  "  const int LOOPBACK = 0x0100007F, ROW_BYTES = 24;",
+  "  const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, TOKEN_QUERY = 0x8;",
+  "  static int Port(int raw) { return ((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF); }",
+  "  static int FindPid(int clientPort, int serverPort) {",
+  "    int size = 0;",
+  "    uint error = ERROR_INSUFFICIENT_BUFFER;",
+  "    IntPtr table = IntPtr.Zero;",
+  "    try {",
+  "      for (int attempt = 0; attempt < 5 && error == ERROR_INSUFFICIENT_BUFFER; attempt++) {",
+  "        Marshal.FreeHGlobal(table);",
+  "        table = Marshal.AllocHGlobal(size);",
+  "        error = GetExtendedTcpTable(table, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);",
+  "      }",
+  "      if (error != 0) return 0;",
+  "      int count = Marshal.ReadInt32(table);",
+  "      for (int i = 0; i < count; i++) {",
+  "        int row = 4 + i * ROW_BYTES;",
+  "        if (Marshal.ReadInt32(table, row + 4) == LOOPBACK && Port(Marshal.ReadInt32(table, row + 8)) == clientPort &&",
+  "            Marshal.ReadInt32(table, row + 12) == LOOPBACK && Port(Marshal.ReadInt32(table, row + 16)) == serverPort)",
+  "          return Marshal.ReadInt32(table, row + 20);",
+  "      }",
+  "      return 0;",
+  "    } finally { Marshal.FreeHGlobal(table); }",
   "  }",
+  "  public static bool IsOwnedByCurrentUser(int clientPort, int serverPort) {",
+  "    int pid = FindPid(clientPort, serverPort);",
+  "    if (pid == 0) return false;",
+  "    IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);",
+  "    if (process == IntPtr.Zero) return false;",
+  "    IntPtr token = IntPtr.Zero;",
+  "    try {",
+  "      if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return false;",
+  "      using (WindowsIdentity owner = new WindowsIdentity(token))",
+  "      using (WindowsIdentity self = WindowsIdentity.GetCurrent())",
+  "        return owner.User.Equals(self.User);",
+  "    } finally {",
+  "      if (token != IntPtr.Zero) CloseHandle(token);",
+  "      CloseHandle(process);",
+  "    }",
+  "  }",
+  "}",
+].join(" ");
+const WINDOWS_WORKER_SCRIPT = [
+  "$ErrorActionPreference = 'Stop';",
+  `Add-Type -TypeDefinition '${WINDOWS_OWNER_CSHARP}';`,
+  "[Console]::Out.WriteLine('ready');",
+  "while (($line = [Console]::In.ReadLine()) -ne $null) {",
   "  $ok = $false;",
   "  try {",
-  '    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$pidKey" -ErrorAction SilentlyContinue;',
-  "    if ($proc) {",
-  "      $sid = (Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid).Sid;",
-  "      $ok = ($sid -eq $selfSid);",
-  "    }",
+  "    $parts = $line.Trim().Split(' ');",
+  "    $ok = [PaseoSocketOwner]::IsOwnedByCurrentUser([int]$parts[0], [int]$parts[1]);",
   "  } catch { $ok = $false }",
-  "  $cache[$pidKey] = @{ ok = $ok; ts = $now };",
   "  [Console]::Out.WriteLine($(if ($ok) { '1' } else { '0' }));",
   "}",
 ].join(" ");
@@ -144,7 +185,7 @@ export function parseWindowsLoopbackSocketOwner(output: string): string | null {
 
 /**
  * Keeps a single warm PowerShell worker on Windows so parallel browser
- * connections do not each pay PowerShell startup + NetTCPIP/WMI cold boot.
+ * connections do not each pay PowerShell startup + C# compilation.
  * Serializes line-delimited `<clientPort> <serverPort>` lookups and resets
  * cleanly on timeout or process exit.
  */
@@ -153,6 +194,7 @@ function createPersistentWindowsPowerShellWorker(
 ): WindowsSocketOwnerWorker {
   let child: ChildProcessWithoutNullStreams | null = null;
   let stdoutBuffer = "";
+  let ready = false;
   let disposed = false;
 
   interface QueuedLookup {
@@ -199,6 +241,7 @@ function createPersistentWindowsPowerShellWorker(
     ]);
     child = proc;
     stdoutBuffer = "";
+    ready = false;
 
     proc.stdin.on("error", () => {
       if (child === proc) failActiveAndReset();
@@ -210,13 +253,18 @@ function createPersistentWindowsPowerShellWorker(
       while (newlineIndex >= 0) {
         const line = stdoutBuffer.slice(0, newlineIndex).trim();
         stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
-        const current = active;
-        active = null;
-        if (current) {
-          if (current.timer) clearTimeout(current.timer);
-          current.resolve(line === "1");
+        if (line === "ready") {
+          ready = true;
+          if (active) armDeadline(active);
+        } else {
+          const current = active;
+          active = null;
+          if (current) {
+            if (current.timer) clearTimeout(current.timer);
+            current.resolve(line === "1");
+          }
+          pumpQueue();
         }
-        pumpQueue();
         newlineIndex = stdoutBuffer.indexOf("\n");
       }
     });
@@ -229,6 +277,21 @@ function createPersistentWindowsPowerShellWorker(
     return proc;
   };
 
+  // Process startup has its own limit: counting it against the lookup limit killed
+  // every cold worker on machines where PowerShell takes longer than that to start.
+  const armDeadline = (lookup: QueuedLookup) => {
+    if (lookup.timer) clearTimeout(lookup.timer);
+    lookup.timer = setTimeout(
+      () => {
+        if (active === lookup) {
+          failActiveAndReset();
+        }
+      },
+      ready ? LOOKUP_TIMEOUT_MS : WINDOWS_WORKER_STARTUP_TIMEOUT_MS,
+    );
+    lookup.timer.unref?.();
+  };
+
   const pumpQueue = () => {
     if (disposed || active || queue.length === 0) return;
     const next = queue.shift()!;
@@ -238,12 +301,7 @@ function createPersistentWindowsPowerShellWorker(
       return;
     }
     active = next;
-    next.timer = setTimeout(() => {
-      if (active === next) {
-        failActiveAndReset();
-      }
-    }, LOOKUP_TIMEOUT_MS);
-    next.timer.unref?.();
+    armDeadline(next);
 
     try {
       proc.stdin.write(`${next.input.clientPort} ${next.input.serverPort}\n`);
