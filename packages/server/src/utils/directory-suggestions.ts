@@ -417,6 +417,24 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
   return ranked;
 }
 
+function insertRankedEntry(
+  ranked: RankedEntry[],
+  candidate: RankedEntry,
+  limit: number,
+  compare: typeof compareRank,
+): void {
+  if (ranked.length === limit && compare(candidate, ranked[limit - 1]!) >= 0) return;
+  let low = 0;
+  let high = ranked.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (compare(candidate, ranked[middle]!) < 0) high = middle;
+    else low = middle + 1;
+  }
+  ranked.splice(low, 0, candidate);
+  if (ranked.length > limit) ranked.pop();
+}
+
 async function searchTree(
   input: SearchInput,
   start: WalkStart = { visiblePath: input.root, resolvedPath: input.root },
@@ -430,7 +448,7 @@ async function searchTree(
   for await (const entry of roundRobin(branches)) {
     scanned += 1;
     const scored = rankSuggestion(entry, input);
-    if (scored) ranked.push(scored);
+    if (scored) insertRankedEntry(ranked, scored, input.limit, compareRank);
     if (
       input.signal.aborted ||
       scanned >= input.maxEntriesScanned ||
