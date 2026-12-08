@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type pino from "pino";
 import { PASEO_CONFIG_FILE_NAME } from "../../../utils/paseo-config-file.js";
 import { workspaceFileObserver, type FileObserver } from "../../file-explorer/observer.js";
@@ -7,6 +8,13 @@ import type {
   WorkspaceGitRuntimeSnapshot,
   WorkspaceGitService,
 } from "../../workspace-git-service.js";
+
+type WorkspaceObservationTarget = Pick<
+  WorkspaceDescriptorPayload,
+  "id" | "workspaceDirectory" | "workspaceKind"
+>;
+
+const RECONCILE_BATCH_SIZE = 256;
 
 interface WorkspaceGitWatchTarget {
   workspaceIds: Set<string>;
@@ -41,10 +49,9 @@ export interface WorkspaceGitObserverMetrics {
 export interface WorkspaceGitObserverService {
   syncObservers(workspaces: Iterable<WorkspaceDescriptorPayload>): void;
   reconcileObservers(
-    workspaces: Iterable<
-      Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">
-    >,
-  ): void;
+    workspaces: Iterable<WorkspaceObservationTarget>,
+    signal?: AbortSignal,
+  ): Promise<void>;
   recordDescriptorState(workspaceId: string, workspace: WorkspaceDescriptorPayload | null): void;
   handleBranchSnapshot(cwd: string, branchName: string | null): void;
   getMetrics(): WorkspaceGitObserverMetrics;
@@ -78,6 +85,7 @@ export function createWorkspaceGitObserverService(deps: {
   const subscriptions = new Map<string, () => void>();
   const configWatches = new Map<string, { workspaceIds: Set<string>; release: () => void }>();
   const configCwds = new Map<string, string>();
+  let activeReconcile: { touched: Set<string> } | undefined;
 
   function observeConfig(cwd: string, workspaceId: string): void {
     const currentCwd = configCwds.get(workspaceId);
@@ -248,6 +256,7 @@ export function createWorkspaceGitObserverService(deps: {
 
   function syncObservers(workspaces: Iterable<WorkspaceDescriptorPayload>): void {
     for (const workspace of workspaces) {
+      activeReconcile?.touched.add(workspace.id);
       syncObserver(workspace.workspaceDirectory, {
         isGit: workspace.workspaceKind !== "directory",
         workspaceId: workspace.id,
@@ -257,20 +266,45 @@ export function createWorkspaceGitObserverService(deps: {
   }
 
   return {
-    reconcileObservers(workspaces) {
-      const retained = new Map<
-        string,
-        Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">
-      >();
-      for (const workspace of workspaces) retained.set(workspace.id, workspace);
-      for (const workspaceId of new Set([...workspaceStates.keys(), ...configCwds.keys()])) {
-        if (!retained.has(workspaceId)) removeForWorkspaceId(workspaceId);
-      }
-      for (const workspace of retained.values()) {
-        syncObserver(workspace.workspaceDirectory, {
-          isGit: workspace.workspaceKind !== "directory",
-          workspaceId: workspace.id,
-        });
+    async reconcileObservers(workspaces, signal) {
+      if (signal?.aborted) return;
+      const run = { touched: new Set<string>() };
+      activeReconcile = run;
+      const isCurrent = () => activeReconcile === run && !signal?.aborted;
+      let processed = 0;
+      let deadline = 0;
+      const shouldYield = () =>
+        ++processed % RECONCILE_BATCH_SIZE === 0 && performance.now() >= deadline;
+      const yieldAndCheck = async () => {
+        await setImmediate();
+        deadline = performance.now() + 8;
+        return isCurrent();
+      };
+      try {
+        const retained = new Map<string, WorkspaceObservationTarget>();
+        for (const workspace of workspaces) {
+          retained.set(workspace.id, workspace);
+          if (shouldYield() && !(await yieldAndCheck())) return;
+        }
+        for (const observed of [workspaceStates, configCwds]) {
+          for (const workspaceId of observed.keys()) {
+            if (!retained.has(workspaceId) && !run.touched.has(workspaceId)) {
+              removeForWorkspaceId(workspaceId);
+            }
+            if (shouldYield() && !(await yieldAndCheck())) return;
+          }
+        }
+        for (const workspace of retained.values()) {
+          if (!run.touched.has(workspace.id)) {
+            syncObserver(workspace.workspaceDirectory, {
+              isGit: workspace.workspaceKind !== "directory",
+              workspaceId: workspace.id,
+            });
+          }
+          if (shouldYield() && !(await yieldAndCheck())) return;
+        }
+      } finally {
+        if (activeReconcile === run) activeReconcile = undefined;
       }
     },
     syncObservers,
@@ -295,9 +329,13 @@ export function createWorkspaceGitObserverService(deps: {
       };
     },
 
-    removeForWorkspaceId,
+    removeForWorkspaceId(workspaceId) {
+      activeReconcile?.touched.add(workspaceId);
+      removeForWorkspaceId(workspaceId);
+    },
 
     dispose() {
+      activeReconcile = undefined;
       for (const unsubscribe of subscriptions.values()) {
         unsubscribe();
       }

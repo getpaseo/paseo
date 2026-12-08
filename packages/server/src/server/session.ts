@@ -8218,9 +8218,12 @@ export class Session {
       }
       const entries = await prepareWorkspaceObservationTargets(targets, run.signal);
       run.signal.throwIfAborted();
-      this.workspaceGitObserver.reconcileObservers(
-        this.wantsEvent("checkout_status_update") ? [...entries, ...all] : entries,
-      );
+      const includeAll = this.wantsEvent("checkout_status_update");
+      function* observationTargets() {
+        yield* entries;
+        if (includeAll) yield* all;
+      }
+      await this.workspaceGitObserver.reconcileObservers(observationTargets(), run.signal);
     } catch (error) {
       if (!run.signal.aborted) throw error;
     } finally {
