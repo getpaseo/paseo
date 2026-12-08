@@ -535,6 +535,8 @@ async function resolveWorkspaceScriptRuntimeEnvironment(params: {
   allocation: PaseoServicePortAllocation | undefined;
   excludedPorts: (idleServiceNames: ReadonlySet<string>) => ReadonlySet<number>;
 }): Promise<WorkspaceRuntimeEnvironment | null> {
+  const unavailableError = params.terminalManager.getUnavailableError?.();
+  if (unavailableError) throw unavailableError;
   const visible = params.suppressedScriptNames?.size
     ? (
         await Promise.all(

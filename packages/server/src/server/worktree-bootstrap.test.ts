@@ -477,6 +477,43 @@ describe("runWorktreeAutoTerminals", () => {
     });
   });
 
+  it.each(["script", "service"] as const)(
+    "rejects an unavailable worker before a %s leases any ports",
+    async (type) => {
+      commitPaseoConfig({
+        worktree: { servicePorts: { range: "43000-43003", blockSize: 4 } },
+        scripts: { dev: { type, command: "npm run dev" } },
+      });
+      const workspaceId = "unavailable-script-worker";
+      const runtimeStore = new WorkspaceScriptRuntimeStore();
+      const createTerminalCalls: CreateTerminalCall[] = [];
+      const unavailable = new Error("Terminals are held by a newer Paseo");
+      const terminalManager = {
+        ...createStubTerminalManager(createTerminalCalls),
+        getUnavailableError: () => unavailable,
+      };
+      const environment = new WorkspaceRuntimeEnvironmentService({
+        random: () => 0,
+        checkPortAvailable: async () => true,
+      });
+      await expect(
+        spawnWorkspaceScript({
+          repoRoot: repoDir,
+          workspaceId,
+          branchName: null,
+          scriptName: "dev",
+          runtimeStore,
+          terminalManager,
+          workspaceRuntimeEnvironment: environment,
+        }),
+      ).rejects.toThrow(unavailable);
+      expect(environment.get(workspaceId)).toBeNull();
+      expect(getAllReservedWorkspaceServicePorts()).toEqual(new Set());
+      expect(createTerminalCalls).toEqual([]);
+      expect(runtimeStore.listForWorkspace(workspaceId)).toEqual([]);
+    },
+  );
+
   it("injects the shared workspace runtime environment into plain scripts", async () => {
     commitPaseoConfig({
       worktree: {
