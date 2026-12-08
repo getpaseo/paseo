@@ -7534,6 +7534,8 @@ export const ProviderUsageWindowSchema = z.object({
 export const ProviderUsageBalanceSchema = z.object({
   id: z.string(),
   label: z.string(),
+  /** Like a window's `shortLabel`: names the balance where space is tight, e.g. "cr". */
+  shortLabel: z.string().optional(),
   used: z.number().nullable().optional(),
   remaining: z.number().nullable().optional(),
   limit: z.number().nullable().optional(),

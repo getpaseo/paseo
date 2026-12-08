@@ -207,7 +207,12 @@ export function formatAgo(
 export function formatAmount(value: number, unit: UsageBalanceUnit, locale?: string): string {
   switch (unit) {
     case "usd":
-      return new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(value);
+      return new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+        // A spend under a dollar keeps the cents rounding would erase: "$0.0123".
+        maximumFractionDigits: value !== 0 && Math.abs(value) < 1 ? 4 : 2,
+      }).format(value);
     case "tokens":
       return new Intl.NumberFormat(locale, {
         notation: "compact",
@@ -216,4 +221,26 @@ export function formatAmount(value: number, unit: UsageBalanceUnit, locale?: str
     default:
       return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
   }
+}
+
+/**
+ * A balance amount in a few characters, for the sidebar: "$14", "$12.50", "$1.2K", "420", "12K".
+ * Thousands are abbreviated, and whole dollars drop their cents.
+ */
+export function formatShortAmount(value: number, unit: UsageBalanceUnit, locale?: string): string {
+  const currency: Intl.NumberFormatOptions =
+    unit === "usd" ? { style: "currency", currency: "USD" } : {};
+  if (unit === "tokens" || Math.abs(value) >= 1000) {
+    return new Intl.NumberFormat(locale, {
+      ...currency,
+      notation: "compact",
+      maximumFractionDigits: 1,
+    }).format(value);
+  }
+  const fractionDigits = Number.isInteger(value) ? 0 : 2;
+  return new Intl.NumberFormat(locale, {
+    ...currency,
+    minimumFractionDigits: unit === "usd" ? fractionDigits : 0,
+    maximumFractionDigits: fractionDigits,
+  }).format(value);
 }

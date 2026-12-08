@@ -1,10 +1,11 @@
 import type { TFunction } from "i18next";
 import { i18n } from "@/i18n/i18next";
 import { usageCopy } from "./copy";
-import { formatDeferredRetryLabel, formatRetryLabel } from "./format";
+import { formatAmount, formatDeferredRetryLabel, formatRetryLabel } from "./format";
 import type { UsageDisplayAs } from "./preferences";
 import type {
   AvailableUsageReport,
+  UsageBalance,
   UsageReport,
   UsageReportEntry,
   UsageView,
@@ -26,17 +27,50 @@ export function displayPercent(window: UsageWindow, displayAs: UsageDisplayAs): 
 }
 
 /**
- * A window row's accessible label: what pinning it pins, then what the row shows. The row is a
+ * A pinnable row's accessible label: what pinning it pins, then what the row shows. The row is a
  * checkbox, so its checked state says whether it is pinned: "Pin Claude Session, 31% · resets in
  * 2h", checked.
  */
-export function usageWindowRowLabel(input: {
+export function usagePinRowLabel(input: {
   pinLabel: string;
   value: string;
   trailing: string | null | undefined;
 }): string {
   const summary = input.trailing ? `${input.value} · ${input.trailing}` : input.value;
   return `${input.pinLabel}, ${summary}`;
+}
+
+export interface ResolvedBalance {
+  /** What the balance card row shows: "$14.00 / $50.00", "420 left", "$3.20". */
+  amountText: string;
+  /** The share of the limit used, when the balance has a limit. */
+  usedPct: number | null;
+}
+
+/** A balance as its card row reads it: used of the limit, else what is left, else what was used. */
+export function resolveBalance(
+  balance: UsageBalance,
+  t: TFunction = i18n.t,
+  locale?: string,
+): ResolvedBalance {
+  const { used, remaining, limit, unit } = balance;
+  const format = (value: number) => formatAmount(value, unit, locale);
+  if (limit != null && limit > 0) {
+    const usedAmount = used ?? (remaining != null ? limit - remaining : null);
+    const usedPct = usedAmount != null ? (usedAmount / limit) * 100 : null;
+    const usedText = usedAmount != null ? format(usedAmount) : "—";
+    return { amountText: `${usedText} / ${format(limit)}`, usedPct };
+  }
+  if (remaining != null) {
+    return {
+      amountText: t("providerUsage.values.remaining", { amount: format(remaining) }),
+      usedPct: null,
+    };
+  }
+  if (used != null) {
+    return { amountText: format(used), usedPct: null };
+  }
+  return { amountText: "—", usedPct: null };
 }
 
 /** The outcome of a user-requested usage refresh. */

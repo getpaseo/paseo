@@ -28,7 +28,7 @@ import {
 import { resolveUsageReport, type UsageRefresh } from "./model";
 import { useReportRefresh } from "./queries";
 import { UsageSourceIcon } from "./source-icon";
-import type { UsageReport, UsageReportEntry, UsageWindow } from "./types";
+import type { UsageBalance, UsageReport, UsageReportEntry, UsageWindow } from "./types";
 import { UsageWindowBar } from "./window-bar";
 import { useRelativeTimeTick } from "./use-relative-time-tick";
 
@@ -207,7 +207,14 @@ function UsageCardBody({
             />
           ))}
           {balances.map((balance) => (
-            <UsageBalanceBar key={balance.id} balance={balance} retained={retained} />
+            <CardBalanceBar
+              key={balance.id}
+              entry={entry}
+              balance={balance}
+              retained={retained}
+              display={display}
+              pinnable={pinnable}
+            />
           ))}
         </View>
       ) : null}
@@ -303,6 +310,39 @@ function CardWindowBar({
       onTogglePin={toggle}
       pinLabel={`${t("providerUsage.pin")} ${entry.sourceLabel} ${formatProviderUsageLabel(window.id, window.label, t)}`}
       pinTestID={`usage-pin-${entry.sourceId}-${window.id}`}
+    />
+  );
+}
+
+function CardBalanceBar({
+  entry,
+  balance,
+  display,
+  pinnable,
+  retained,
+}: {
+  entry: UsageReportEntry;
+  balance: UsageBalance;
+  display: UsageDisplay;
+  pinnable: boolean;
+  retained: boolean;
+}) {
+  const { t } = useTranslation();
+  const pin = useMemo(
+    () => ({ sourceId: entry.sourceId, balanceId: balance.id }),
+    [entry.sourceId, balance.id],
+  );
+  const { togglePin } = display;
+  const toggle = useCallback(() => togglePin(pin), [pin, togglePin]);
+  return (
+    <UsageBalanceBar
+      balance={balance}
+      retained={retained}
+      pinnable={pinnable}
+      pinned={display.isPinned(pin)}
+      onTogglePin={toggle}
+      pinLabel={`${t("providerUsage.pin")} ${entry.sourceLabel} ${formatProviderUsageLabel(balance.id, balance.label, t)}`}
+      pinTestID={`usage-pin-${entry.sourceId}-balance-${balance.id}`}
     />
   );
 }
@@ -472,7 +512,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
-  // Window rows carry their own vertical padding, which already separates them.
+  // Window and balance rows carry their own vertical padding, which already separates them.
   bars: {
     gap: theme.spacing[1],
   },

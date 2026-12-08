@@ -15,7 +15,7 @@ import {
   resolveUsageView,
   settleReports,
   upsertReport,
-  usageWindowRowLabel,
+  usagePinRowLabel,
   type UsageHost,
   type UsageQueryState,
 } from "./model";
@@ -184,16 +184,16 @@ describe("resolveUsageModalHostId", () => {
   });
 });
 
-describe("usageWindowRowLabel", () => {
+describe("usagePinRowLabel", () => {
   it("names the window, its percent and its reset after what pinning it pins", () => {
     expect(
-      usageWindowRowLabel({
+      usagePinRowLabel({
         pinLabel: "Pin Claude Session",
         value: "31%",
         trailing: "resets in 2h",
       }),
     ).toBe("Pin Claude Session, 31% · resets in 2h");
-    expect(usageWindowRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
+    expect(usagePinRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
       "Pin Codex Weekly, —",
     );
   });

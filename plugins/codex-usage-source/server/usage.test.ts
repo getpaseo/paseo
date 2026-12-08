@@ -233,6 +233,7 @@ test("reports the Business individual limit as a window and a spend credits bala
     {
       id: "individual_limit_credits",
       label: "Spend credits",
+      shortLabel: "spend",
       used: 2500,
       remaining: 247500,
       limit: 250000,
