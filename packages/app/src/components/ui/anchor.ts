@@ -142,6 +142,33 @@ export function fitSurfaceWidth(requested: SurfaceWidth, displayWidth: number): 
   };
 }
 
+/**
+ * Narrows a display area so a surface stays on its trigger's side of each obstacle, such as a
+ * browser pane painted above app content. Only obstacles fully left or right of the trigger
+ * narrow the area; one the trigger sits inside is ignored.
+ */
+export function displayAreaBesideObstacles({
+  displayArea,
+  triggerRect,
+  obstacles,
+}: {
+  displayArea: Rect;
+  triggerRect: Rect;
+  obstacles: readonly Rect[];
+}): Rect {
+  let left = displayArea.x;
+  let right = displayArea.x + displayArea.width;
+  for (const obstacle of obstacles) {
+    const obstacleRight = obstacle.x + obstacle.width;
+    if (obstacle.x >= triggerRect.x + triggerRect.width) {
+      right = Math.min(right, obstacle.x);
+    } else if (obstacleRight <= triggerRect.x) {
+      left = Math.max(left, obstacleRight);
+    }
+  }
+  return { ...displayArea, x: left, width: Math.max(0, right - left) };
+}
+
 export function computePosition({
   triggerRect,
   contentSize,

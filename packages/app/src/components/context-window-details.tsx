@@ -72,7 +72,6 @@ export function ContextWindowDetails({
 const styles = StyleSheet.create((theme) => ({
   summary: {
     gap: theme.spacing[1.5],
-    minWidth: 200,
   },
   title: {
     color: theme.colors.foreground,

@@ -12,19 +12,29 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "react-native";
+import {
+  Dimensions,
+  StyleSheet as NativeStyleSheet,
+  View,
+  type Role,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal } from "@gorhom/portal";
 import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
+import { readPresentedBrowserRects } from "@/desktop/browser/resident-webviews";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import {
   computePosition,
+  displayAreaBesideObstacles,
+  fitSurfaceWidth,
   measureElement,
   type Alignment,
   type Placement,
@@ -442,6 +452,7 @@ function HoverCardSurface({
   const overlayRef = useRef<View>(null);
   const [position, setPosition] = useState<CardPosition | null>(null);
   const [bridge, setBridge] = useState<RectLike | null>(null);
+  const [browserAdjacentWidth, setBrowserAdjacentWidth] = useState<number | undefined>(undefined);
 
   const place = useCallback(() => {
     const trigger = triggerRef.current;
@@ -450,10 +461,22 @@ function HoverCardSurface({
     if (!trigger || !overlay || !content) return;
     measureCardLayout(trigger, overlay, content, (layout) => {
       const { width, height } = Dimensions.get("window");
+      const windowArea = { x: 0, y: 0, width, height };
+      // A side-opening card can cover its trigger when a browser fills the pane beside it.
+      const displayArea =
+        isWeb && (placement === "top" || placement === "bottom")
+          ? displayAreaBesideObstacles({
+              displayArea: windowArea,
+              triggerRect: layout.trigger,
+              obstacles: readPresentedBrowserRects(),
+            })
+          : windowArea;
+      // A pane narrower than the card needs both a width cap and position clamping.
+      setBrowserAdjacentWidth(displayArea.width < width ? displayArea.width : undefined);
       const { x, y, actualPlacement } = computePosition({
         triggerRect: layout.trigger,
         contentSize: layout.content,
-        displayArea: { x: 0, y: 0, width, height },
+        displayArea,
         placement,
         flipHorizontal: true,
         alignment,
@@ -510,7 +533,20 @@ function HoverCardSurface({
         : null,
     [bridge],
   );
-  const surfaceStyle = useMemo(() => [styles.surface, style], [style]);
+  const surfaceStyle = useMemo(() => {
+    if (browserAdjacentWidth === undefined) return [styles.surface, style];
+
+    const { width, minWidth, maxWidth } = NativeStyleSheet.flatten(style) ?? {};
+    const fittedWidth = fitSurfaceWidth(
+      {
+        width: typeof width === "number" ? width : undefined,
+        minWidth: typeof minWidth === "number" ? minWidth : undefined,
+        maxWidth: typeof maxWidth === "number" ? maxWidth : undefined,
+      },
+      browserAdjacentWidth,
+    );
+    return [styles.surface, style, fittedWidth];
+  }, [style, browserAdjacentWidth]);
 
   return (
     <View
