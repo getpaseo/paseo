@@ -154,7 +154,13 @@ export class Session {
     const nativeId = response.session.sessionId;
     this.liveState = {
       nativeId,
-      children: new Children(this.host, this.options.id, this.config.cwd, this.options.emit),
+      children: new Children(
+        this.host,
+        this.options.id,
+        this.config.cwd,
+        this.options.emit,
+        () => !this.closing && this.options.capabilities.includes("session.subsession"),
+      ),
       timeline: new Timeline(
         this.host,
         nativeId,
@@ -436,13 +442,16 @@ export class Session {
     this.live().recovery.activity(undefined, this.activeTurnIds().length > 0);
   }
   private runtimeFailed(error: unknown): void {
-    this.live().recovery.close();
-    this.live().children.stop();
-    this.options.emit({
-      type: "session.runtime_failed",
-      sessionId: this.options.id,
-      error: actionableError(error, this.options.launch),
-    });
+    // Closing the host can reject a notification's request. Let the close finish.
+    if (!this.closing) {
+      this.live().recovery.close();
+      this.live().children.stop();
+      this.options.emit({
+        type: "session.runtime_failed",
+        sessionId: this.options.id,
+        error: actionableError(error, this.options.launch),
+      });
+    }
     const interrupt = this.interruptCompletion;
     if (interrupt) interrupt.reject(error instanceof Error ? error : new Error(String(error)));
   }

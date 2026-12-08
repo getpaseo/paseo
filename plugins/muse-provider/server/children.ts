@@ -28,6 +28,7 @@ export class Children {
     private readonly parentId: string,
     private readonly cwd: string,
     private readonly emit: (event: ProviderEvent) => void,
+    private readonly canProjectChild: () => boolean,
   ) {}
 
   async update(item: WireItem): Promise<void> {
@@ -41,8 +42,9 @@ export class Children {
       )
     )
       return;
+    if (!this.canProjectChild()) return;
     const id = item.childSessionId;
-    if (!this.children.has(id)) await this.open(id, item);
+    if (!this.children.has(id) && !(await this.open(id, item))) return;
     await this.read(id);
     this.end(id, item);
   }
@@ -50,7 +52,7 @@ export class Children {
   // after creating it, and that must not fail the parent. A child whose session/read fails still
   // opens, without its title and workspace, so a later item update or refresh() can read it: the
   // item may be the child's last revision, which a replay would not deliver again.
-  private async open(id: string, item: WireItem): Promise<void> {
+  private async open(id: string, item: WireItem): Promise<boolean> {
     let session;
     try {
       ({ session } = await this.host.request(
@@ -61,6 +63,8 @@ export class Children {
     } catch (error) {
       this.readFailed(id, error);
     }
+    // The parent can close while Muse reads the child.
+    if (!this.canProjectChild()) return false;
     this.emit({
       type: "session.opened",
       sessionId: id,
@@ -78,6 +82,7 @@ export class Children {
       reading: undefined,
       retry: undefined,
     });
+    return true;
   }
   // A failed final read must recover even after the parent finishes and stops its silence timer.
   // Each update reads fresh history after any older read, with serialized cursor advancement.
