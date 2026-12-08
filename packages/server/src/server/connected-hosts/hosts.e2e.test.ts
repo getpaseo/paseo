@@ -10,7 +10,6 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
-import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
   decodeNetworkTunnelFrame,
@@ -2233,24 +2232,18 @@ test(
 );
 
 test(
-  "a constrained caller cannot use its own host's catalog to rank a remote agent's mode",
+  "a constrained caller leaves remote agent modes to its harness and the destination host",
   { timeout: 30000 },
   async () => {
-    const withCarefulMode = (permissionTier?: "safe") => {
-      const clients = createTestAgentClients();
-      const catalog = clients.codex!.fetchCatalog.bind(clients.codex);
-      clients.codex!.fetchCatalog = async (options) => {
-        const listed = await catalog(options);
-        return {
-          ...listed,
-          modes: [...listed.modes, { id: "careful", label: "Careful", permissionTier }],
-        };
-      };
-      return clients;
+    const clients = createTestAgentClients();
+    const catalog = clients.codex!.fetchCatalog.bind(clients.codex);
+    // An untiered mode only the destination knows about.
+    clients.codex!.fetchCatalog = async (options) => {
+      const listed = await catalog(options);
+      return { ...listed, modes: [...listed.modes, { id: "careful", label: "Careful" }] };
     };
-    // Only the caller's host gives "careful" a tier, and nothing has loaded that catalog yet.
-    const a = await daemon({ mcpEnabled: true, agentClients: withCarefulMode("safe") });
-    const b = await daemon({ agentClients: withCarefulMode() });
+    const a = await daemon({ mcpEnabled: true });
+    const b = await daemon({ agentClients: clients });
     const origin = await api(a);
     const destination = await api(b);
     await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
@@ -2272,43 +2265,33 @@ test(
         new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
       ),
     );
-    const refusal = {
-      isError: true,
-      content: [
-        expect.objectContaining({
-          text: expect.stringContaining("unclassified mode 'careful' (codex)"),
-        }),
-      ],
-    };
-    const createRemote = (provider: string, modeId: string) =>
-      mcp.callTool({
-        name: "create_agent",
-        arguments: {
-          serverId,
-          workspaceId: remoteWorkspace.id,
-          provider,
-          title: "Remote child",
-          initialPrompt: "Reply with OK",
-          settings: { modeId },
-        },
-      });
 
-    expect(await createRemote("codex/gpt-5.4", "careful")).toMatchObject(refusal);
+    const created = await mcp.callTool({
+      name: "create_agent",
+      arguments: {
+        serverId,
+        workspaceId: remoteWorkspace.id,
+        provider: "codex/gpt-5.4",
+        title: "Remote child",
+        initialPrompt: "Reply with OK",
+        settings: { modeId: "careful" },
+      },
+    });
+    expect(created.isError, JSON.stringify(created)).not.toBe(true);
+    expect(created.structuredContent).toMatchObject({ type: "codex", currentModeId: "careful" });
 
-    const codexChild = await remoteWorkspace.agents.create({
+    const unrelated = await remoteWorkspace.agents.create({
       config: { provider: "codex/gpt-5.4", modeId: "auto" },
       title: "Remote codex",
-      labels: parentAddressLabels({
-        agentId: parent.id,
-        serverId: origin.client.getLastServerInfoMessage()!.serverId,
-      }),
     });
-    expect(
-      await mcp.callTool({
-        name: "send_agent_prompt",
-        arguments: { serverId, agentId: codexChild.id, prompt: "Go", sessionMode: "careful" },
-      }),
-    ).toMatchObject(refusal);
+    const sent = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: { serverId, agentId: unrelated.id, prompt: "Go", sessionMode: "careful" },
+    });
+    expect(sent.isError, JSON.stringify(sent)).not.toBe(true);
+    await expect
+      .poll(async () => (await destination.client.fetchAgent(unrelated.id))?.agent.currentModeId)
+      .toBe("careful");
   },
 );
 
