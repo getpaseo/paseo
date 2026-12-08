@@ -113,7 +113,6 @@ function createWorkflowForRequestTest(options: {
         emit: () => {},
         sessionLogger: createLogger(),
         terminalManager: null,
-        serviceProxy: null,
         scriptRuntimeStore: null,
         getDaemonTcpPort: null,
         getDaemonTcpHost: null,
@@ -331,7 +330,8 @@ function createPaseoWorktreeForTest(options: {
   const workspaceRegistry: WorkspaceRegistry = {
     initialize: async () => {},
     existsOnDisk: async () => true,
-    list: async () => Array.from(workspaces.values()),
+    listAll: async () => Array.from(workspaces.values()),
+    listActive: async () => Array.from(workspaces.values()).filter((w) => !w.archivedAt),
     get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
     update: async (workspaceId, updater) => {
       const workspace = workspaces.get(workspaceId);
@@ -353,6 +353,7 @@ function createPaseoWorktreeForTest(options: {
     },
   };
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
     workspaceGitService,
@@ -360,12 +361,9 @@ function createPaseoWorktreeForTest(options: {
     logger: createLogger(),
   });
 
-  return (input, serviceOptions) => {
+  return (input) => {
     return createPaseoWorktreeService(input, {
       github: createGitHubServiceStub(),
-      ...(serviceOptions?.resolveDefaultBranch
-        ? { resolveDefaultBranch: serviceOptions.resolveDefaultBranch }
-        : {}),
       workspaceGitService,
       workspaceProvisioning,
     });
@@ -455,7 +453,6 @@ describe("create-agent worktree setup boundary", () => {
           emit: (message) => emitted.push(message),
           sessionLogger: createLogger(),
           terminalManager: createTerminalManagerStub().manager,
-          serviceProxy: null,
           scriptRuntimeStore: null,
           getDaemonTcpPort: null,
           getDaemonTcpHost: null,
@@ -477,9 +474,9 @@ describe("create-agent worktree setup boundary", () => {
   });
 });
 
-function createAgentStorageStub(): Pick<AgentStorage, "list"> {
+function createAgentStorageStub(): Pick<AgentStorage, "listAll"> {
   return {
-    list: async (): Promise<StoredAgentRecord[]> => [],
+    listAll: async (): Promise<StoredAgentRecord[]> => [],
   };
 }
 
@@ -1339,7 +1336,6 @@ describe("runWorktreeSetupInBackground", () => {
       emit: (message: SessionOutboundMessage) => emitted.push(message),
       sessionLogger: createLogger(),
       terminalManager: terminalManager.manager,
-      serviceProxy: null,
       scriptRuntimeStore: null,
       getDaemonTcpPort: null,
       getDaemonTcpHost: null,
@@ -1437,33 +1433,6 @@ describe("handleCreatePaseoWorktreeRequest", () => {
 
     const readme = readFileSync(path.join(worktreePath, "README.md"), "utf8");
     expect(readme).toContain("review branch");
-  });
-
-  test("createPaseoWorktreeForTest forwards the default branch resolver for branch-off intents", async () => {
-    const { tempDir, repoDir } = createGitRepo();
-    cleanupPaths.push(tempDir);
-    const paseoHome = path.join(tempDir, ".paseo");
-    const resolveDefaultBranch = vi.fn(async () => "main");
-
-    const result = await createPaseoWorktreeForTest({ paseoHome })(
-      {
-        cwd: repoDir,
-        worktreeSlug: "resolver-feature",
-        action: "branch-off",
-
-        paseoHome,
-      },
-      { resolveDefaultBranch },
-    );
-
-    expect(result.intent).toMatchObject({
-      kind: "branch-off",
-      baseBranch: "main",
-      branchName: "resolver-feature",
-    });
-    const resolvedCwd = resolveDefaultBranch.mock.calls[0]?.[0];
-    expect(resolvedCwd).toBeDefined();
-    expect(realpathSync.native(resolvedCwd ?? "")).toBe(realpathSync.native(repoDir));
   });
 });
 
@@ -1754,6 +1723,8 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
         markWorkspaceArchiving: vi.fn(),
         clearWorkspaceArchiving: vi.fn(),
         killTerminalsForWorkspace: vi.fn(async () => {}),
+        assertWorkspaceAutomationAllowed: async () => {},
+        isCheckoutUntrusted: async () => false,
         sessionLogger: createLogger(),
       },
       {
@@ -1830,6 +1801,8 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
         markWorkspaceArchiving: vi.fn(),
         clearWorkspaceArchiving: vi.fn(),
         killTerminalsForWorkspace: vi.fn(async () => {}),
+        assertWorkspaceAutomationAllowed: async () => {},
+        isCheckoutUntrusted: async () => false,
         sessionLogger: createLogger(),
       },
       {
@@ -1907,6 +1880,8 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
         markWorkspaceArchiving: vi.fn(),
         clearWorkspaceArchiving: vi.fn(),
         killTerminalsForWorkspace: vi.fn(async () => {}),
+        assertWorkspaceAutomationAllowed: async () => {},
+        isCheckoutUntrusted: async () => false,
         sessionLogger: createLogger(),
       },
       {
@@ -1980,6 +1955,8 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
       markWorkspaceArchiving: vi.fn(),
       clearWorkspaceArchiving: vi.fn(),
       killTerminalsForWorkspace: vi.fn(async () => {}),
+      assertWorkspaceAutomationAllowed: async () => {},
+      isCheckoutUntrusted: async () => false,
       sessionLogger: createLogger(),
     };
 

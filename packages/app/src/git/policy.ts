@@ -2,7 +2,11 @@ import type { ReactElement } from "react";
 
 import type { ActionStatus } from "@/components/ui/dropdown-menu";
 import { i18n } from "@/i18n/i18next";
-import type { CheckoutPrMergeMethod, PullRequestMergeable } from "@getpaseo/protocol/messages";
+import type {
+  CheckoutPrMergeMethod,
+  CheckoutStatusResponse,
+  PullRequestMergeable,
+} from "@getpaseo/protocol/messages";
 
 import type { MergeCapability } from "./merge-capability";
 
@@ -50,7 +54,114 @@ interface GitActionRuntimeState {
   handler: () => void;
 }
 
-export interface BuildGitActionsInput {
+type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
+
+export interface BaseBranchRelation {
+  /** The checkout is on its base branch, so it has no feature to merge, update, or open a PR for. */
+  isOnBaseBranch: boolean;
+  /** Merge can go into the local branch the base stands for. */
+  canMergeLocally: boolean;
+}
+
+/** `baseRef` is the exact base ref (`baseRefExact`) once the status cache has normalized it. */
+export function readBaseBranchRelation(
+  status: Pick<CheckoutStatusPayload, "currentBranch" | "baseRef" | "baseRefBranch">,
+): BaseBranchRelation {
+  const { currentBranch, baseRefBranch } = status;
+  if (baseRefBranch === undefined) {
+    return readLegacyBaseBranchRelation(currentBranch, status.baseRef);
+  }
+  if (!currentBranch || !baseRefBranch) return { isOnBaseBranch: false, canMergeLocally: false };
+  return {
+    isOnBaseBranch: baseRefBranch.isCurrent,
+    // The daemon merges into a local branch it infers only from a local base or origin's branch.
+    canMergeLocally:
+      (baseRefBranch.remote === null || baseRefBranch.remote === "origin") &&
+      baseRefBranch.branch !== currentBranch,
+  };
+}
+
+// COMPAT(checkoutBaseRefBranch): added in v0.19.2, remove after 2027-06-05 once the daemon floor
+// reports baseRefBranch. Older daemons send only the base ref, so its branch is read from the
+// ref's spelling and a remote is assumed to be origin.
+function readLegacyBaseBranchRelation(
+  currentBranch: string | null,
+  baseRef: string | null,
+): BaseBranchRelation {
+  if (!currentBranch || !baseRef) return { isOnBaseBranch: false, canMergeLocally: false };
+  return {
+    isOnBaseBranch: isLegacyCurrentBranchBase(currentBranch, baseRef),
+    canMergeLocally: canMergeIntoLegacyLocalBase(currentBranch, baseRef),
+  };
+}
+
+function isLegacyCurrentBranchBase(currentBranch: string, baseRef: string): boolean {
+  if (baseRef.startsWith("refs/heads/")) return baseRef === `refs/heads/${currentBranch}`;
+  if (baseRef.startsWith("refs/")) return false;
+  // Older hosts send a display name, which cannot distinguish a local ref from its remote.
+  return currentBranch === baseRef.replace(/^origin\//, "");
+}
+
+function canMergeIntoLegacyLocalBase(currentBranch: string, baseRef: string): boolean {
+  if (baseRef.startsWith("refs/remotes/") && !baseRef.startsWith("refs/remotes/origin/")) {
+    return false;
+  }
+  const localTarget = baseRef.replace(/^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/, "");
+  return currentBranch !== localTarget;
+}
+
+export type GitUpstreamState = NonNullable<CheckoutStatusPayload["upstreamState"]>;
+
+export function readUpstreamState(
+  status: Pick<CheckoutStatusPayload, "upstreamState" | "aheadOfOrigin" | "isPaseoOwnedWorktree">,
+): GitUpstreamState {
+  if (status.upstreamState !== undefined) {
+    return status.upstreamState;
+  }
+  // COMPAT(checkoutUpstreamState): added in v0.17.4, remove after 2027-05-23 once the daemon
+  // floor reports upstreamState. Older daemons send a null upstream for both a never-pushed and
+  // a deleted remote branch. Only a Paseo worktree's null was trusted as never pushed.
+  if (status.aheadOfOrigin !== null) {
+    return "tracked";
+  }
+  return status.isPaseoOwnedWorktree ? "none" : "unknown";
+}
+
+export interface SyncRemotes {
+  /** Pull has a remote to fetch the branch from. Not limited to origin. */
+  hasPullRemote: boolean;
+  /** Push has a remote to send the branch to. Not limited to origin. */
+  hasPushRemote: boolean;
+}
+
+export function readSyncRemotes(
+  status: Pick<
+    CheckoutStatusPayload,
+    | "pullRemote"
+    | "pushRemote"
+    | "hasRemote"
+    | "firstPushRemote"
+    | "upstreamState"
+    | "aheadOfOrigin"
+    | "isPaseoOwnedWorktree"
+  >,
+): SyncRemotes {
+  if (status.pullRemote !== undefined && status.pushRemote !== undefined) {
+    return { hasPullRemote: status.pullRemote !== null, hasPushRemote: status.pushRemote !== null };
+  }
+  // COMPAT(checkoutSyncRemotes): added in v0.17.5, remove after 2027-05-24 once the daemon floor
+  // reports pullRemote and pushRemote. Older daemons pull and push only in checkouts that have
+  // origin. They make a first push from a Paseo worktree, and from a regular checkout only where
+  // they report firstPushRemote.
+  const isFirstPush = readUpstreamState(status) === "none";
+  const canFirstPush = status.isPaseoOwnedWorktree || (status.firstPushRemote ?? null) !== null;
+  return {
+    hasPullRemote: status.hasRemote,
+    hasPushRemote: status.hasRemote && (!isFirstPush || canFirstPush),
+  };
+}
+
+export interface BuildGitActionsInput extends SyncRemotes {
   isGit: boolean;
   githubFeaturesEnabled: boolean;
   /** Forge brand label (e.g. "GitHub", "GitLab") for forge-neutral unavailable copy. */
@@ -65,9 +176,10 @@ export interface BuildGitActionsInput {
   pullRequestIsMerged: boolean;
   pullRequestMergeable: PullRequestMergeable;
   mergeCapability: MergeCapability | null;
-  hasRemote: boolean;
+  upstream: GitUpstreamState;
   isPaseoOwnedWorktree: boolean;
   isOnBaseBranch: boolean;
+  canMergeLocally: boolean;
   hasUncommittedChanges: boolean;
   baseRefAvailable: boolean;
   baseRefLabel: string;
@@ -349,7 +461,7 @@ function getPrimaryActionId(input: BuildGitActionsInput): GitActionId | null {
   if (input.shipDefault === "pr" && canUsePullRequestActionAsShipDefault(input)) {
     return "pr";
   }
-  if (!input.isOnBaseBranch && input.aheadCount > 0) {
+  if (!input.isOnBaseBranch && input.canMergeLocally && input.aheadCount > 0) {
     return "merge-branch";
   }
   if (!input.isOnBaseBranch && canMergeFromBase(input)) {
@@ -380,7 +492,7 @@ function getPullRequestActionIds(filter: {
 function getFeatureActionIds(input: BuildGitActionsInput): GitActionId[] {
   return [
     "merge-from-base",
-    "merge-branch",
+    ...(input.canMergeLocally ? (["merge-branch"] as const) : []),
     ...getPullRequestActionIds({ roles: ["status", "direct", "auto"], input }),
   ];
 }
@@ -522,20 +634,28 @@ function getEnablePullRequestAutoMergeActionLabel(id: PullRequestAutoMergeEnable
 }
 
 function canPull(input: BuildGitActionsInput): boolean {
-  return input.hasRemote && !input.hasUncommittedChanges && (input.behindOfOrigin ?? 0) > 0;
+  return input.hasPullRemote && !input.hasUncommittedChanges && (input.behindOfOrigin ?? 0) > 0;
 }
 
 function canPush(input: BuildGitActionsInput): boolean {
-  return input.hasRemote && hasPushableCommits(input) && (input.behindOfOrigin ?? 0) === 0;
+  return input.hasPushRemote && hasPushableCommits(input) && (input.behindOfOrigin ?? 0) === 0;
 }
 
 function hasPushableCommits(input: BuildGitActionsInput): boolean {
-  if ((input.aheadOfOrigin ?? 0) > 0) {
-    return true;
+  switch (input.upstream) {
+    case "tracked":
+      return (input.aheadOfOrigin ?? 0) > 0;
+    case "none":
+      // A first push, which sets the upstream. The commits to send are the ones ahead of the base.
+      return input.aheadCount > 0;
+    case "gone":
+    case "unknown":
+      // The branch has an upstream that is deleted or unreadable, so nothing counts the commits
+      // left to send. Paseo worktrees publish whenever the branch is ahead of its base, for
+      // example after a merged PR. Regular checkouts do not: Push would re-create a branch that
+      // was deleted.
+      return input.isPaseoOwnedWorktree && input.aheadCount > 0;
   }
-  // No-upstream Paseo worktrees are first-pushable: the daemon push sets upstream with `git push -u`.
-  // Do not fold this into aheadOfOrigin; null also covers deleted/pruned upstream branches.
-  return input.isPaseoOwnedWorktree && input.aheadOfOrigin === null && input.aheadCount > 0;
 }
 
 function canMergeFromBase(input: BuildGitActionsInput): boolean {
@@ -618,7 +738,7 @@ function hasEnabledPrAutoMerge(input: BuildGitActionsInput): boolean {
 }
 
 function getPullUnavailableMessage(input: BuildGitActionsInput): string | undefined {
-  if (!input.hasRemote) {
+  if (!input.hasPullRemote) {
     return i18n.t("workspace.git.actions.unavailable.pullNoRemote");
   }
   if (input.hasUncommittedChanges) {
@@ -634,20 +754,23 @@ function getPullUnavailableMessage(input: BuildGitActionsInput): string | undefi
 }
 
 function getPushUnavailableMessage(input: BuildGitActionsInput): string | undefined {
-  if (!input.hasRemote) {
+  if (!input.hasPushRemote) {
     return i18n.t("workspace.git.actions.unavailable.pushNoRemote");
   }
   if ((input.behindOfOrigin ?? 0) > 0) {
     return i18n.t("workspace.git.actions.unavailable.pushBehind");
   }
-  if (!hasPushableCommits(input)) {
-    return i18n.t("workspace.git.actions.unavailable.pushNothing");
+  if (hasPushableCommits(input)) {
+    return undefined;
   }
-  return undefined;
+  if (input.upstream === "gone") {
+    return i18n.t("workspace.git.actions.unavailable.pushUpstreamGone");
+  }
+  return i18n.t("workspace.git.actions.unavailable.pushNothing");
 }
 
 function getPullAndPushUnavailableMessage(input: BuildGitActionsInput): string | undefined {
-  if (!input.hasRemote) {
+  if (!input.hasPullRemote || !input.hasPushRemote) {
     return i18n.t("workspace.git.actions.unavailable.pullAndPushNoRemote");
   }
   if (input.hasUncommittedChanges) {

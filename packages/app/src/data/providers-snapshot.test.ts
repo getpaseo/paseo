@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { QueryClient, CancelledError } from "@tanstack/react-query";
+import { QueryClient, CancelledError, QueryObserver } from "@tanstack/react-query";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
@@ -65,7 +65,7 @@ const nativeRequire = createRequire(require.resolve("react-native/package.json")
 const { AbortController: NativeAbortController }: { AbortController: typeof AbortController } =
   nativeRequire("abort-controller/dist/abort-controller");
 
-function createStorage(onWrite: () => void = () => {}) {
+function createStorage(onWrite: (key: string) => void = () => {}) {
   const values = new Map<string, string>();
   return {
     async getItem(key: string) {
@@ -73,7 +73,7 @@ function createStorage(onWrite: () => void = () => {}) {
     },
     async setItem(key: string, value: string) {
       values.set(key, value);
-      onWrite();
+      onWrite(key);
     },
     async removeItem(key: string) {
       values.delete(key);
@@ -164,7 +164,9 @@ describe.each([
     async ({ abortOnWrite, hasBody, hasReference }) => {
       const controller = new Controller();
       let writes = 0;
-      const storage = createStorage(() => {
+      const storage = createStorage((key) => {
+        // The boundaries are the stored snapshots, not the cache's own index of them.
+        if (!key.startsWith("@paseo/provider-snapshot/")) return;
         writes += 1;
         if (writes === abortOnWrite) controller.abort();
       });
@@ -307,6 +309,14 @@ describe("provider snapshot publication identity", () => {
       snapshotHash: "next-hash",
       compactSnapshot: compactProviderSnapshot([{ ...entries[0]!, label: "Updated provider" }]),
     };
+    // Announcements only publish into a directory a screen is showing.
+    const shownKey = providersSnapshotQueryKey(serverId, snapshot.cwd);
+    queryClient.setQueryData(shownKey, snapshot);
+    const unsubscribe = new QueryObserver(queryClient, {
+      queryKey: shownKey,
+      queryFn: async () => snapshot,
+      staleTime: Infinity,
+    }).subscribe(() => {});
     try {
       for (const body of [snapshot, changed, changed]) {
         await applyProvidersSnapshotUpdate({
@@ -325,6 +335,7 @@ describe("provider snapshot publication identity", () => {
         expect(published.entries[0]!.models).toBe(canonical.entries[0]!.models);
       }
     } finally {
+      unsubscribe();
       queryClient.clear();
     }
   });

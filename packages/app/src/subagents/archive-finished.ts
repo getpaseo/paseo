@@ -19,7 +19,10 @@ export interface ArchiveFinishedOutcome {
   failures: Array<{ id: string; error: unknown }>;
 }
 
-export type ManagedSubagentSnapshot = Pick<Agent, "id" | "status" | "parentAgentId" | "archivedAt">;
+export type ManagedSubagentSnapshot = Pick<
+  Agent,
+  "id" | "status" | "parentAgentId" | "archivedAt" | "backgroundWork"
+>;
 
 export interface ArchiveFinishedSubagentsDeps {
   parentAgentId: string;
@@ -35,8 +38,15 @@ export interface ArchiveFinishedSubagents {
   archiveFinished(): Promise<ArchiveFinishedOutcome>;
 }
 
+// A closed agent has no live runtime (finished, or released by idle cleanup), so it is
+// finished for archiving purposes just like idle and error.
+function isArchivableManagedStatus(status: ManagedSubagentSnapshot["status"]): boolean {
+  return status === "idle" || status === "error" || status === "closed";
+}
+
 export function isFinishedSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return row.status === "idle" || row.status === "error";
+  if (row.kind === "paseo")
+    return isArchivableManagedStatus(row.status) && (row.backgroundWork?.count ?? 0) === 0;
   return row.status === "completed" || row.status === "failed" || row.status === "canceled";
 }
 
@@ -48,7 +58,8 @@ function canArchiveManagedSubagent(
     agent &&
     !agent.archivedAt &&
     agent.parentAgentId === parentAgentId &&
-    (agent.status === "idle" || agent.status === "error"),
+    (agent.backgroundWork?.count ?? 0) === 0 &&
+    isArchivableManagedStatus(agent.status),
   );
 }
 

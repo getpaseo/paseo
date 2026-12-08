@@ -40,9 +40,18 @@ worktree 默认存放在 `$PASEO_HOME/worktrees/` 下，按源检出路径的哈
 3. 对照基础分支审查 diff
 4. 合并或归档该工作区；使用该 worktree 的最后一个工作区被归档后，Paseo 会运行 teardown 并删除 worktree
 
-定时任务的运行默认会在结束时归档其工作区。在定时任务的应用表单中关闭 **Archive on finish**，即可[保留运行工作区](/docs/schedules#keep-run-workspaces)及其 worktree，直到你手动归档。
+定时任务的运行默认会在结束时归档其工作区。关闭 **Archive on finish**，即可[保留运行工作区](/docs/schedules#keep-run-workspaces)及其 worktree，直到你手动归档。
 
 ## 创建由 worktree 支撑的工作区 {#create-a-worktree-backed-workspace}
+
+在应用中，将 **隔离** 设为 **新建 worktree**，然后选择一个分支或 Pull Request。在列表旁边选择新 worktree 如何处理你的选择：
+
+- **新建分支** 从它创建一个新分支。分支默认使用这个选项。
+- **检出** 直接在该分支上工作。Pull Request 默认使用这个选项。
+
+从 Pull Request 新建分支时，新分支从 Pull Request 的最新提交开始，并且没有上游分支。推送不会进入 Pull Request 的分支。工作区的基础分支是 Pull Request 的分支。对于来自 fork 的 Pull Request，基础分支是该 Pull Request 要合并进的分支。
+
+Git 同一时间只允许一个 worktree 检出某个分支。如果你检出的分支已经在某个 worktree 中，Paseo 会在 **已有 worktree** 下选中那个 worktree，而不是再复制一份。
 
 下面的示例以当前目录作为源检出。传入 `--path ~/dev/my-app` 可以从另一个检出创建工作区。
 
@@ -79,6 +88,16 @@ paseo workspace create \
 ```
 
 当 Paseo 无法从源检出推断代码托管平台时，添加 `--forge <name>`。
+
+## 在已有 worktree 中工作 {#work-in-an-existing-worktree}
+
+要在磁盘上已有的 worktree 中继续工作，将 **隔离** 设为 **已有 worktree** 并选择它。列表显示仓库的所有 git worktree，包括你用 `git worktree add` 创建的。工作区沿用该 worktree 当前检出的分支。Paseo 不会创建分支，也不会运行 setup。
+
+在 CLI 中，在该 worktree 的目录上创建一个本地工作区：
+
+```bash
+paseo workspace create --isolation local --path ~/dev/my-app-feature
+```
 
 ## 使用 .worktreeinclude 复制本地文件 {#copy-local-files-with-worktreeinclude}
 
@@ -119,6 +138,19 @@ paseo workspace create \
 两个字段都接受多行 shell 脚本或命令数组；无论哪种形式，命令都按顺序运行。
 
 命令以 worktree 作为 `cwd` 运行。使用 `$PASEO_SOURCE_CHECKOUT_PATH` 访问原始检出中的文件（未跟踪的配置、本地缓存等）。
+
+teardown 的所有命令共用一分钟的时限。用 `teardownTimeoutMs` 修改它，单位为毫秒：
+
+```json
+{
+  "worktree": {
+    "teardown": "docker compose down",
+    "teardownTimeoutMs": 300000
+  }
+}
+```
+
+达到时限后，Paseo 会尝试停止命令及其子进程，并停止等待输出。如果 teardown 失败或达到时限，工作区仍会归档，worktree 会保留在磁盘上。`teardownTimeoutMs` 接受 1 到 2147483647 之间的整数。其他值使用默认时限。
 
 ## 脚本与服务 {#scripts-and-services}
 
@@ -194,30 +226,21 @@ paseo workspace create \
 
 Paseo 在工作区目录中运行该可执行文件，并传入四个参数：服务名、工作区 ID、分支名和 worktree 路径。由于脚本是直接执行的、不经过 shell，`portScript` 必须指向一个真正的可执行文件（例如编译后的二进制文件，或带有正确 shebang 行如 `#!/bin/bash` 的脚本），而不是内联的 shell 命令或管道。如果需要 shell 求值或管道，请把它们包装在一个小的可执行脚本中。没有分支时会传入空字符串。相同的值也可以通过 `PASEO_SCRIPTNAME`、`PASEO_WORKSPACE_ID`、`PASEO_BRANCH_NAME` 和 `PASEO_WORKTREE_PATH` 获取。它必须向 stdout 输出一个有效的 TCP 端口。同一块中 `portScript` 优先于 `range`。Paseo 信任外部分配器，因此返回的端口可能已经被占用，例如被 Paseo 将要连接的某个服务占用。
 
-### 反向代理 {#reverse-proxy}
+### 公共隧道 {#public-tunnels}
 
-每个服务都可以通过 daemon 以一个确定的主机名访问：
-
-```
-http://<script>--<branch>--<project>.localhost:<daemon-port>
-
-# on the default branch, the branch label is dropped:
-http://<script>--<project>.localhost:<daemon-port>
-```
-
-在现代系统上，`*.localhost` 解析为 `127.0.0.1`，因此这些 URL 开箱即用。代理支持 WebSocket 升级。
+每个运行中的服务都监听在分配给它的 `http://localhost:<port>` 上。要通过 HTTPS 分享运行中的服务，请打开工作区的 **Scripts** 菜单，选择 **隧道**，然后选择一个已注册的隧道提供程序（例如 Cloudflare Tunnel 或 Tailscale Funnel）。当你停止或重启服务、进程退出，或归档工作区时，Paseo 会自动关闭该隧道。
 
 ### 服务之间的访问 {#service-to-service}
 
-从同一工作区启动的服务可以看到彼此的端口和代理 URL。以上面的 `web` 和 `api` 为例，每个进程都会得到：
+从同一工作区启动的服务可以看到彼此的本地端口和 URL。以上面的 `web` 和 `api` 为例，每个进程都会得到：
 
 ```
 PASEO_PORT=3000                         # this service's port
-PASEO_URL=http://web--my-app.localhost:6767  # this service's proxy URL
+PASEO_URL=http://localhost:3000         # this service's local URL
 PASEO_SERVICE_API_PORT=51732
-PASEO_SERVICE_API_URL=http://api--my-app.localhost:6767
+PASEO_SERVICE_API_URL=http://localhost:51732
 PASEO_SERVICE_WEB_PORT=3000
-PASEO_SERVICE_WEB_URL=http://web--my-app.localhost:6767
+PASEO_SERVICE_WEB_URL=http://localhost:3000
 ```
 
 脚本名会转为大写，非字母数字字符变为 `_`。让你的前端指向 `$PASEO_SERVICE_API_URL`，而不是写死端口。

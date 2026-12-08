@@ -36,15 +36,18 @@ config/*.local.json
 
 A pattern only selects files that Git already ignores. Adding a path here does not ignore it, so also configure `.gitignore` when needed. Tracked files and untracked files that Git does not ignore are excluded.
 
+Paseo does not search inside a directory that Git ignores as a whole, such as `node_modules/`, unless a pattern names that directory or a path inside it. A bare name like `.env` matches `.env` and `apps/web/.env`, but not `node_modules/pkg/.env`. To copy from inside an ignored directory, name it in the pattern, as in `node_modules/pkg/.env` or `.secrets/`. A pattern with a glob in its first directory name, such as `**/.env` or `*/.env`, searches every ignored directory, including `node_modules/`, so name the directory instead when it is large.
+
 ## When files are copied
 
 The built-in `worktree-include` plugin reads the file from the checkout you create the worktree from. That source can itself be another worktree. Keep the plugin enabled for copying to run.
 
 - Without `.worktreeinclude`, the plugin copies nothing.
-- Matching files must exist in the source checkout.
+- Matching files must exist in the source checkout and remain gitignored and untracked in the destination worktree.
+- Untrusted cross-repository checkouts, such as fork pull requests, skip copying.
 - Existing destination files are skipped, preserving their contents.
 - Copies happen during creation, with no ongoing synchronization between checkouts.
-- A copy error aborts creation and removes the new worktree. Avoid including symlinked directories or nested repositories, which cannot be copied as files.
+- A copy error or a symlink in a destination path aborts creation and removes the new worktree. Avoid including symlinked directories or nested repositories, which cannot be copied as files.
 
 ## Run commands during setup
 

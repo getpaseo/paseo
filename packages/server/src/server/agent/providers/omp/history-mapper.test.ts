@@ -1,15 +1,19 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
+import { isolatePaseoHome } from "../../../../test-utils/isolated-paseo-home.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import { streamOmpCoreHistory, type OmpCapturedUserMessageEntry } from "./message-history.js";
 import type { OmpAgentMessage } from "./rpc-types.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { OMP_HISTORY_MAPPER_HOOKS } from "./history-hooks.js";
 import { readActiveOmpEntryChain, readOmpHistoryTodoState, streamOmpHistory } from "./history.js";
+
+isolatePaseoHome();
 
 async function collectHistory(
   messages: OmpAgentMessage[],
@@ -62,6 +66,70 @@ describe("OMP history mapper", () => {
     );
   });
 
+  test("replays stored intent on historical tool starts and results", async () => {
+    const events = await collectHistory([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "intent-1",
+            name: "read",
+            arguments: { path: "file", i: "Inspect file." },
+            intent: "Inspect file",
+          },
+          {
+            type: "toolCall",
+            id: "intent-2",
+            name: "bash",
+            arguments: { command: "false" },
+            intent: "Check failure",
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "intent-1",
+        toolName: "read",
+        content: [{ type: "text", text: "contents" }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "intent-2",
+        toolName: "bash",
+        content: [{ type: "text", text: "failed" }],
+        isError: true,
+      },
+    ]);
+    expect(events.map((event) => event.item)).toMatchObject([
+      { callId: "intent-1", status: "running", metadata: { intent: "Inspect file" } },
+      { callId: "intent-2", status: "running", metadata: { intent: "Check failure" } },
+      { callId: "intent-1", status: "completed", metadata: { intent: "Inspect file" } },
+      { callId: "intent-2", status: "failed", metadata: { intent: "Check failure" } },
+    ]);
+  });
+
+  test("does not replay a tool argument named i as intent", async () => {
+    const events = await collectHistory([
+      {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "own-i", name: "search", arguments: { i: "ordinary input" } },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "own-i",
+        toolName: "search",
+        content: [{ type: "text", text: "found" }],
+      },
+    ]);
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event.item).not.toHaveProperty("metadata");
+    }
+  });
+
   test("replays a web search details error as failed when OMP sets isError false", async () => {
     const events = await collectHistory([
       {
@@ -87,6 +155,87 @@ describe("OMP history mapper", () => {
       status: "failed",
       error: "All web search providers failed",
     });
+  });
+
+  test("replays an OMP browser screenshot after its completed tool call", async () => {
+    const events = await collectHistory([
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "shot-1", name: "browser_screenshot", arguments: {} }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "shot-1",
+        toolName: "browser_screenshot",
+        content: [
+          { type: "text", text: "Captured browser screenshot (1x1)." },
+          {
+            type: "image",
+            mimeType: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+          },
+        ],
+      },
+    ]);
+    expect(events.map((event) => event.item)).toMatchObject([
+      { type: "tool_call", status: "running" },
+      { type: "tool_call", status: "completed" },
+      { type: "assistant_message", text: expect.stringMatching(/!\[.*\]\(.*\.png\)/) },
+    ]);
+  });
+
+  test("replays a browser screenshot stored in the OMP blob directory", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "omp-screenshot-history-"));
+    const sessionFile = join(directory, "session.jsonl");
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const hash = createHash("sha256").update(png).digest("hex");
+    try {
+      await writeFile(join(directory, hash), png);
+      await writeFile(
+        sessionFile,
+        [
+          { type: "session", id: "session-1" },
+          {
+            type: "message",
+            id: "capture",
+            parentId: null,
+            message: {
+              role: "toolResult",
+              toolCallId: "shot-1",
+              toolName: "browser_screenshot",
+              content: [
+                { type: "text", text: "Captured browser screenshot (1x1)." },
+                { type: "image", data: `blob:sha256:${hash}`, mimeType: "image/png" },
+              ],
+            },
+          },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n") + "\n",
+      );
+      const events: AgentStreamEvent[] = [];
+      for await (const event of streamOmpHistory({
+        provider: "omp",
+        sessionFile,
+        blobDirectory: directory,
+      })) {
+        events.push(event);
+      }
+      expect(events.map((event) => event.item)).toMatchObject([
+        { type: "tool_call", status: "completed" },
+        { type: "assistant_message", text: expect.stringContaining(`${hash}.png`) },
+      ]);
+      const item = events[1]?.item;
+      if (item?.type !== "assistant_message") throw new Error("Missing screenshot");
+      const imagePath = item.text.match(/\(([^()]+)\)/)?.[1];
+      if (!imagePath) throw new Error("Missing screenshot URL");
+      expect(await readFile(new URL(imagePath))).toEqual(png);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   test("replays a Paseo browser tool result whose details error is an object", async () => {
@@ -160,6 +309,61 @@ describe("OMP history mapper", () => {
       status: "failed",
       error: "No browser automation host is connected.",
     });
+  });
+
+  test("ignores non-string persisted tool intents during journal replay", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "omp-intent-history-"));
+    try {
+      const sessionFile = join(dir, "session.jsonl");
+      await writeFile(
+        sessionFile,
+        [
+          { type: "session", id: "root" },
+          {
+            type: "message",
+            id: "assistant",
+            parentId: "root",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "toolCall",
+                  id: "valid",
+                  name: "read",
+                  arguments: { path: "file" },
+                  intent: "Read file",
+                },
+                {
+                  type: "toolCall",
+                  id: "number",
+                  name: "read",
+                  arguments: { path: "file" },
+                  intent: 42,
+                },
+                {
+                  type: "toolCall",
+                  id: "object",
+                  name: "read",
+                  arguments: { path: "file" },
+                  intent: { text: "invalid" },
+                },
+              ],
+            },
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n"),
+      );
+      const items: AgentStreamEvent["item"][] = [];
+      for await (const event of streamOmpHistory({ sessionFile, provider: "omp" }))
+        items.push(event.item);
+      expect(items).toHaveLength(3);
+      expect(items[0]).toMatchObject({ callId: "valid", metadata: { intent: "Read file" } });
+      expect(items[1]).not.toHaveProperty("metadata");
+      expect(items[2]).not.toHaveProperty("metadata");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("restores blocked and abandoned todo state from a session file", async () => {
@@ -878,7 +1082,7 @@ describe("OMP history mapper", () => {
 
     const events: AgentStreamEvent[] = [];
     for await (const event of streamOmpHistory({ sessionFile, provider: "omp" })) {
-      events.push(event);
+      if (event.type === "timeline") events.push(event);
     }
     expect(events.map((event) => event.item)).toEqual([
       { type: "assistant_message", text: "Before.", messageId: "resp-1" },
