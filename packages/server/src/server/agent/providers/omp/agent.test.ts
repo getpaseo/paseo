@@ -910,9 +910,11 @@ describe("OMP agent client and session", () => {
       args: { command: "sleep 30" },
     });
     expect(omp.runningToolCallIds()).toEqual(["tool-at-deadline"]);
+    // The watchdog can reject before the scheduler retry; attach the expectation now.
+    const rejection = expect(completion).rejects.toThrow(/provider idle/i);
     clock.advance(60);
     scheduler.retry();
-    await expect(completion).rejects.toThrow(/provider idle/i);
+    await rejection;
     expect(omp.runningToolCallIds()).toEqual([]);
     // The provider still owned the turn when the gate expired. Abort it so the
     // next prompt is not rejected with "Agent is already processing".
@@ -984,6 +986,25 @@ describe("OMP agent client and session", () => {
     omp.reportProviderState({ isStreaming: false, isCompacting: false });
     await omp.respondToPermission("approval-1", { behavior: "allow" });
     await expect(completion).resolves.toMatchObject({ finalText: "first done" });
+  });
+
+  test("fails a prompt that gets no provider event within the idle deadline", async () => {
+    const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
+    await omp.start();
+    const completion = omp.requireSession().run("hung request");
+
+    await expect(completion).rejects.toThrow(/provider idle/i);
+    expect(omp.wasAborted()).toBe(true);
+  });
+
+  test("fails a terminal agent_end that never produced an assistant response", async () => {
+    const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
+    await omp.start();
+    const { completion } = await omp.startPromptWithoutFinalResponse("zero token request");
+
+    await expect(completion).rejects.toThrow(/provider idle deadline/i);
+    expect(omp.completedTurnCount()).toBe(0);
+    expect(omp.wasAborted()).toBe(true);
   });
 
   test("steers a running turn and correlates a template-expanded echo exactly once", async () => {
