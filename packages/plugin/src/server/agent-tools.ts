@@ -1,10 +1,12 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { z } from "zod";
 import type { PluginHookAgent } from "./lifecycle.js";
+import type { PluginNotifications } from "./notifications.js";
 
 export interface AgentToolContext {
   agent: PluginHookAgent;
   paseo: PaseoApi;
+  notifications: PluginNotifications;
   signal: AbortSignal;
 }
 

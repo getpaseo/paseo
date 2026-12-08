@@ -160,12 +160,10 @@ import {
 } from "../provider-notices.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import {
-  applyCodexMcpToolApproval,
   applyCodexToolPolicy,
   CodexProviderOptionsSchema,
   type CodexProviderOptions,
 } from "./codex/options.js";
-import { PASEO_MCP_SERVER_NAME } from "../runtime-mcp-config.js";
 
 function assertChildWithPipes(
   child: ChildProcess,
@@ -305,6 +303,7 @@ const CODEX_APP_SERVER_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: false,
   supportsMcpServers: true,
+  supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: true,
@@ -370,7 +369,6 @@ interface CodexAppServerAgentDeps {
     extends: string;
   };
   customCodexConfig?: CodexCustomProviderConfig | null;
-  voiceToolsEnabled?: boolean;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
   _createCodexClient?: (
@@ -3863,8 +3861,11 @@ export class CodexAppServerAgentSession implements AgentSession {
   // in this app-server, so no other app-server can resume it and it is not reported.
   private savedThreadId: string | null = null;
   // After a lost start reply, a later send must not reuse the same unidentified turn.
-  private unconfirmedStart: { client: CodexAppServerClient; nativeTurnId: string | null } | null =
-    null;
+  private unconfirmedStart: {
+    client: CodexAppServerClient;
+    foregroundTurnId: string;
+    nativeTurnId: string | null;
+  } | null = null;
   private acceptedTurnId: string | null = null;
   private currentTurnId: string | null = null;
   private pendingForegroundTurnIdentification: {
@@ -4266,25 +4267,26 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     if (this.closed || this.client !== client) return;
     if (settlingInterrupt) {
-      this.retireDisconnectedClientState();
-      this.settleInterruptedTurn();
+      this.finishInterruptedClientRetirement();
       return;
     }
     this.handleUnexpectedTermination(error);
   }
 
-  private retireDisconnectedClientState(): void {
-    this.unconfirmedStart = null;
+  private finishInterruptedClientRetirement(): void {
     this.client = null;
     this.connectionState = "disconnected";
     this.background.stop();
     this.runningShellTurnIds.clear();
     this.terminalProcessIdsByTurnId.clear();
     this.currentThreadId = this.savedCurrentThreadId();
+    if (this.activeForegroundTurnId !== null || this.currentTurnId !== null) {
+      this.settleInterruptedTurn();
+    }
+    this.unconfirmedStart = null;
   }
 
   private handleUnexpectedTermination(error: Error): void {
-    this.unconfirmedStart = null;
     this.connectionState = "disconnected";
     this.background.stop();
     this.runningShellTurnIds.clear();
@@ -4304,6 +4306,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.currentTurnId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
     this.pendingForegroundTurnIdentification = null;
+    this.unconfirmedStart = null;
   }
 
   private async loadCollaborationModes(): Promise<void> {
@@ -4589,12 +4592,13 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async readThreadHistory(
     client: CodexAppServerClientLike | null,
   ): Promise<CodexThreadHistory> {
-    if (!client || !this.currentThreadId) {
+    const threadId = this.savedCurrentThreadId();
+    if (!client || !threadId) {
       return { timeline: [], providerSubagentEvents: [] };
     }
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
       client,
-      threadId: this.currentThreadId,
+      threadId,
       cwd: this.config.cwd ?? null,
     });
     this.subAgentCallsByCallId.clear();
@@ -5163,7 +5167,11 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.client === client &&
         this.activeForegroundTurnId === turnId
       ) {
-        this.unconfirmedStart = { client, nativeTurnId: this.currentTurnId };
+        this.unconfirmedStart = {
+          client,
+          foregroundTurnId: turnId,
+          nativeTurnId: this.currentTurnId,
+        };
       }
       throw error;
     }
@@ -5987,9 +5995,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (this.closed || this.client !== client) return;
     await client.dispose();
     if (this.closed || this.client !== client) return;
-    const cancelTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
-    this.retireDisconnectedClientState();
-    if (cancelTurn) this.settleInterruptedTurn();
+    this.finishInterruptedClientRetirement();
   }
 
   private async requestForegroundInterrupt({
@@ -6643,10 +6649,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         }
       }
     }
-    let configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
-    if (this.deps.voiceToolsEnabled && this.config.mcpServers?.[PASEO_MCP_SERVER_NAME]) {
-      configured = applyCodexMcpToolApproval(configured, PASEO_MCP_SERVER_NAME, "speak");
-    }
+    const configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
     return Object.keys(configured).length > 0 ? configured : null;
   }
 
@@ -6665,8 +6668,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.notifySubscribers(event);
   }
 
+  private foregroundEventTurnId(): string | undefined {
+    if (this.activeForegroundTurnId) return this.activeForegroundTurnId;
+    const previous = this.unconfirmedStart;
+    if (this.currentTurnId && previous?.nativeTurnId === this.currentTurnId) {
+      return previous.foregroundTurnId;
+    }
+    return undefined;
+  }
+
   private notifySubscribers(event: AgentStreamEvent): void {
-    let turnId = getAgentStreamEventTurnId(event) ?? this.activeForegroundTurnId;
+    let turnId = getAgentStreamEventTurnId(event) ?? this.foregroundEventTurnId();
     if (
       event.type === "timeline" &&
       event.item.type === "tool_call" &&
@@ -7497,6 +7509,12 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.markCurrentThreadSaved(parsed.threadId);
     this.acceptedTurnId = null;
     this.currentTurnId = parsed.turnId;
+    // The first root start can identify the submitted turn even after its RPC timed out.
+    // Keep that identity if a later autonomous turn starts on the same process.
+    const previous = this.unconfirmedStart;
+    if (previous?.nativeTurnId === null && previous.client === this.client) {
+      previous.nativeTurnId = parsed.turnId;
+    }
     if (this.resolveForegroundSettlement !== null) {
       this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
     }
@@ -7566,7 +7584,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private finishInterruptedTurn(): void {
-    const turnId = this.activeForegroundTurnId ?? undefined;
+    const turnId = this.foregroundEventTurnId();
     const resolveSettlement = this.resolveForegroundSettlement;
     this.settleStreamRetry({ status: "canceled" });
     this.dismissInterruptedAsyncQuestions();
@@ -9011,7 +9029,6 @@ export class CodexAppServerAgentClient implements AgentClient {
       {
         ...this.sessionDeps(launchContext?.env),
         environment,
-        ...(launchContext?.voiceToolsEnabled ? { voiceToolsEnabled: true } : {}),
       },
       options?.persistSession === false,
       goalsEnabled,
@@ -9069,7 +9086,6 @@ export class CodexAppServerAgentClient implements AgentClient {
       {
         ...this.sessionDeps(launchContext?.env),
         environment,
-        ...(launchContext?.voiceToolsEnabled ? { voiceToolsEnabled: true } : {}),
       },
       false,
       goalsEnabled,

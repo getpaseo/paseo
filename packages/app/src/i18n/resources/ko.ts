@@ -339,44 +339,18 @@ export const ko: TranslationResources = {
       unarchiving: "보관 해제 중...",
     },
   },
-  sessions: {
-    title: "기록",
-    empty: "아직 세션이 없습니다",
-    noMatches: "일치하는 세션이 없습니다",
-    tooManyMatches: "일치 항목이 너무 많습니다 — 검색 범위를 좁히세요",
-    hostLoadFailed: "{{host}}: 기록을 불러오지 못했습니다",
-    searchPlaceholder: "기록 검색",
-    actions: {
-      loadMore: "더 불러오기",
-      clearSearch: "검색 지우기",
-    },
+  archivedAgents: {
+    title: "보관된 에이전트",
+    placeholder: "보관된 에이전트 검색...",
+    empty: "보관된 에이전트가 없습니다",
+    showAll: "모두 보기",
+    loading: "불러오는 중...",
+    loadFailed: "보관된 에이전트를 불러오지 못했습니다: {{message}}",
   },
   agentList: {
     fallbackTitle: "새 세션",
-    dateSections: {
-      recent: "최근",
-      today: "오늘",
-      yesterday: "어제",
-      thisWeek: "이번 주",
-      thisMonth: "이번 달",
-      older: "이전",
-    },
-    status: {
-      initializing: "시작 중",
-      idle: "대기 중",
-      running: "실행 중",
-      error: "오류",
-      closed: "종료됨",
-    },
     badges: {
       archived: "보관됨",
-      pending: "대기 {{count}}개",
-      attention: "주의",
-    },
-    archiveSheet: {
-      hostOffline: "호스트 오프라인",
-      runningAgent: "이 에이전트는 아직 실행 중입니다. 보관하면 에이전트가 중지됩니다.",
-      archive: "보관",
     },
   },
   message: {
@@ -1354,6 +1328,7 @@ export const ko: TranslationResources = {
         created: "생성일",
         manual: "수동",
         lastPrompt: "마지막 프롬프트",
+        status: "상태",
         statusChange: "상태 변경",
         updateHost: "작업 공간을 정렬하려면 호스트를 업데이트하세요",
       },
@@ -1438,7 +1413,6 @@ export const ko: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "기록",
       search: "검색",
       schedules: "일정",
     },

@@ -1,43 +1,58 @@
 import { memo } from "react";
+import { View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import { withUnistyles } from "react-native-unistyles";
 import { StatusMarkFrame, type StatusRingProps } from "@/components/status-ring/frame";
 import {
   STATUS_RING_STROKE,
-  STATUS_WAITING_DASH_LENGTH,
   STATUS_WAITING_RING_RADIUS,
   STATUS_WAITING_RING_SIZE,
   STATUS_WAITING_START_ANGLE,
+  statusWaitingDashLength,
 } from "@/components/status-ring/geometry";
 import { isNative } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 
-const CENTER = STATUS_WAITING_RING_SIZE / 2;
-
-// Wrap the whole SVG: withUnistyles adds a div on web, which cannot sit inside an SVG.
-const WaitingRingDashes = withUnistyles(function WaitingRingDashes({ color }: { color?: string }) {
+/**
+ * The dashed ring in a `size` box, drawn in pixels rather than a scaled view box so the stroke is
+ * STATUS_RING_STROKE at every size and only the radius grows.
+ */
+function WaitingRingSvg({ size, radius, color }: { size: number; radius: number; color?: string }) {
+  const center = size / 2;
+  const dash = statusWaitingDashLength(radius);
   return (
     <Svg
-      width={STATUS_WAITING_RING_SIZE}
-      height={STATUS_WAITING_RING_SIZE}
-      viewBox={`0 0 ${STATUS_WAITING_RING_SIZE} ${STATUS_WAITING_RING_SIZE}`}
+      width={size}
+      height={size}
+      viewBox={`0 0 ${size} ${size}`}
       {...(isNative
         ? { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" }
         : { "aria-hidden": true })}
     >
       <Circle
-        cx={CENTER}
-        cy={CENTER}
-        r={STATUS_WAITING_RING_RADIUS}
+        cx={center}
+        cy={center}
+        r={radius}
         fill="none"
         stroke={color}
         strokeWidth={STATUS_RING_STROKE}
         strokeLinecap="butt"
-        strokeDasharray={`${STATUS_WAITING_DASH_LENGTH} ${STATUS_WAITING_DASH_LENGTH}`}
-        transform={`rotate(${STATUS_WAITING_START_ANGLE} ${CENTER} ${CENTER})`}
+        strokeDasharray={`${dash} ${dash}`}
+        transform={`rotate(${STATUS_WAITING_START_ANGLE} ${center} ${center})`}
       />
     </Svg>
+  );
+}
+
+// Wrap the whole SVG: withUnistyles adds a div on web, which cannot sit inside an SVG.
+const WaitingRingDashes = withUnistyles(function WaitingRingDashes({ color }: { color?: string }) {
+  return (
+    <WaitingRingSvg
+      size={STATUS_WAITING_RING_SIZE}
+      radius={STATUS_WAITING_RING_RADIUS}
+      color={color}
+    />
   );
 });
 
@@ -57,3 +72,19 @@ export const StatusWaitingRing = memo(function StatusWaitingRing({ backdrop }: S
     </StatusMarkFrame>
   );
 });
+
+// A lucide circle's centreline radius in its 24-unit box, so the ring sits on the same circle as
+// the circle icons beside it (a group header's alert, check and cross).
+const ICON_RADIUS_SHARE = 10 / 24;
+
+/**
+ * The waiting ring as an icon: drawn in a `size` box like any lucide glyph, for places that set
+ * icon sizes and colours, such as a group header or a row badge. Its stroke is the status mark's.
+ */
+export function WaitingRingIcon({ size, color }: { size: number; color: string }) {
+  return (
+    <View testID="status-waiting-ring">
+      <WaitingRingSvg size={size} radius={size * ICON_RADIUS_SHARE} color={color} />
+    </View>
+  );
+}

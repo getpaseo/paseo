@@ -34,13 +34,17 @@ export const STATUS_RING_HEAD_OPACITY = 0.9;
 // It is drawn smaller than the running ring and centred in the same frame. The frame and its
 // knockout stay the size the running ring needs, so nothing around the mark moves; the difference
 // is negative space between the ring and the icon art the knockout sits on.
+//
+// Wherever the ring is drawn, and at whatever diameter, it keeps STATUS_RING_STROKE: only the
+// radius changes with the size, so a large ring never reads thinner than a small one.
 export const STATUS_WAITING_DASH_COUNT = 8;
 export const STATUS_WAITING_RING_SIZE = 10;
 export const STATUS_WAITING_RING_RADIUS = (STATUS_WAITING_RING_SIZE - STATUS_RING_STROKE) / 2;
 // A dash and the gap after it are the same length, so the 8 dashes and 8 gaps close the circle
 // with nothing left over at the start point.
-export const STATUS_WAITING_DASH_LENGTH =
-  (2 * Math.PI * STATUS_WAITING_RING_RADIUS) / STATUS_WAITING_DASH_COUNT / 2;
+export function statusWaitingDashLength(radius: number): number {
+  return (2 * Math.PI * radius) / STATUS_WAITING_DASH_COUNT / 2;
+}
 // A stroked circle starts at three o'clock. Half a dash short of twelve puts a dash, not a gap,
 // across the top, so the mark is symmetric about both axes.
 export const STATUS_WAITING_START_ANGLE = -90 - 360 / STATUS_WAITING_DASH_COUNT / 4;

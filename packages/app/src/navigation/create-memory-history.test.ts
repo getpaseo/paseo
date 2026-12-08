@@ -347,7 +347,7 @@ describe("fork/createMemoryHistory", () => {
     const unsubscribe = history.listen(externalListener);
 
     history.replace({ path: "/h/srv/workspace/ws-a", state: { key: "a" } });
-    history.push({ path: "/sessions", state: { key: "sessions-1" } });
+    history.push({ path: "/schedules", state: { key: "schedules-1" } });
 
     env.setSkipGoPopState(true);
     const stalledGo = history.go(-1);
@@ -356,7 +356,7 @@ describe("fork/createMemoryHistory", () => {
     await stalledGo;
 
     history.replace({ path: "/h/srv/workspace/ws-b", state: { key: "b" } });
-    history.push({ path: "/sessions", state: { key: "sessions-2" } });
+    history.push({ path: "/schedules", state: { key: "schedules-2" } });
 
     env.setSkipGoPopState(false);
     env.setGoDelayMs(0);

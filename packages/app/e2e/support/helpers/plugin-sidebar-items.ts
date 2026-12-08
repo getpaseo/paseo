@@ -102,6 +102,7 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { SidebarRow, SidebarSeparator } from "@getpaseo/plugin/client/ui";
 
 const BOTS = [
+  { id: "bot-0", name: "Bot 0" },
   { id: "bot-1", name: "Bot 1" },
   { id: "bot-2", name: "Bot 2" },
 ];

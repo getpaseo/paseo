@@ -11,6 +11,8 @@ export const ARCHIVED_GROUP_LIMIT = 7;
 export interface ArchivedGroup {
   rows: ArchivedWorkspace[];
   showMore: boolean;
+  /** The row the group shows while closed, whether it is closed now or not. */
+  closedRow: ArchivedWorkspace | null;
 }
 
 /**
@@ -38,11 +40,9 @@ export function selectArchivedGroup(input: {
 }): ArchivedGroup | null {
   const { latest, open } = input;
   if (latest.length === 0 && !open) return null;
-  if (!input.expanded) {
-    // An open workspace older than the latest is still one of Archived's.
-    const peek = selectCollapsedRow(open ? [open, ...latest] : latest, input.selection);
-    return { rows: peek ? [peek] : [], showMore: false };
-  }
+  // An open workspace older than the latest is still one of Archived's.
+  const closedRow = selectCollapsedRow(open ? [open, ...latest] : latest, input.selection);
+  if (!input.expanded) return { rows: closedRow ? [closedRow] : [], showMore: false, closedRow };
 
   const maxHeight = input.space === null ? null : input.space / 2;
   const fit = (withShowAll: boolean) =>
@@ -53,13 +53,30 @@ export function selectArchivedGroup(input: {
       withShowAll,
     });
   const everything = arrange(input, fit(false));
-  return everything.showMore ? arrange(input, fit(true)) : everything;
+  const arranged = everything.showMore ? arrange(input, fit(true)) : everything;
+  return { ...arranged, closedRow };
+}
+
+/**
+ * How tall the group is while closed: its bar, and the row it keeps in sight, at that row's
+ * measured height once it has one. The list above keeps this much room whether the group is
+ * open or not, and an open group draws over the list's bottom, so a toggle moves no row.
+ */
+export function closedGroupHeight(input: {
+  hasClosedRow: boolean;
+  /** Null until that row has been measured. */
+  closedRowHeight: number | null;
+  sizing: ControlSizing;
+}): number {
+  if (!input.hasClosedRow) return sidebarSectionHeight([], input.sizing);
+  const extra = Math.max(0, (input.closedRowHeight ?? 0) - ROW_HEIGHTS[input.sizing]);
+  return sidebarSectionHeight(["row"], input.sizing) + extra;
 }
 
 function arrange(
   input: { latest: readonly ArchivedWorkspace[]; hasMore: boolean; open: ArchivedWorkspace | null },
   limit: number,
-): ArchivedGroup {
+): Omit<ArchivedGroup, "closedRow"> {
   const { latest, open } = input;
   let rows = latest.slice(0, limit);
   let leftOut = latest.length - rows.length;
@@ -107,6 +124,20 @@ export function recordRowHeight(
       ? heights
       : new Map([...heights].filter(([key]) => rendered.includes(key)));
   return new Map(kept).set(measured.workspaceKey, measured.height);
+}
+
+/** How tall the open group is with these rows, counting each at the tallest measured height. */
+export function openGroupHeight(input: {
+  group: ArchivedGroup;
+  rowHeight: number | null;
+  sizing: ControlSizing;
+}): number {
+  const { group, sizing } = input;
+  const extraPerRow = Math.max(0, (input.rowHeight ?? 0) - ROW_HEIGHTS[sizing]);
+  return (
+    sidebarSectionHeight(groupItems(group.rows.length, group.showMore), sizing) +
+    group.rows.length * extraPerRow
+  );
 }
 
 function groupItems(rows: number, withShowAll: boolean): SidebarItemKind[] {

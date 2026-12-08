@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { buildVoiceModeToolPolicy } from "../../voice-config.js";
 import { EventEmitter } from "node:events";
 import { type Dirent, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
@@ -141,6 +142,7 @@ interface CodexClientLike {
 type CodexTestSession = AgentSession & {
   connectionState: "disconnected" | "history-ready" | "connected";
   currentThreadId: string | null;
+  savedThreadId: string | null;
   activeForegroundTurnId: string | null;
   client: CodexClientLike | null;
 };
@@ -182,6 +184,7 @@ function createSession(
   ) as CodexTestSession;
   session.connectionState = "connected";
   session.currentThreadId = "test-thread";
+  session.savedThreadId = "test-thread";
   castInternals<{ instructionSnapshot: { recordNewThread(id: string): void } }>(
     session,
   ).instructionSnapshot.recordNewThread("test-thread");
@@ -2211,6 +2214,90 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("skips reading history for a new thread until Codex announces its first turn", async () => {
+    let persisted = false;
+    const appServer = createFakeCodexAppServer({
+      "thread/read": (params) => {
+        const { includeTurns } = params as { includeTurns?: boolean };
+        if (!includeTurns) {
+          return { thread: { id: "thread-1", historyMode: "paginated" } };
+        }
+        return {
+          __jsonRpcError: {
+            code: -32601,
+            message: "list_turns is not supported yet",
+          },
+        };
+      },
+      "thread/items/list": () => {
+        if (!persisted) {
+          return {
+            __jsonRpcError: {
+              code: -32601,
+              message: "thread/items/list is not supported yet",
+            },
+          };
+        }
+        return {
+          data: [
+            {
+              turnId: "turn-1",
+              item: {
+                type: "agentMessage",
+                id: "msg-1",
+                text: "First reply.",
+                timestamp: "2026-05-01T10:00:00.000Z",
+              },
+            },
+          ],
+          nextCursor: null,
+        };
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).createSession(createConfig());
+    try {
+      // Materialize the in-memory thread before any turn has been saved, matching what
+      // refreshAgentFromPersistence -> reopenAgentSession + reconcileProviderHistory does.
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({ sessionId: null });
+      expect(session.describePersistence()).toBeNull();
+
+      await expect(Array.fromAsync(session.streamHistory())).resolves.toEqual([]);
+      expect(
+        appServer
+          .requests()
+          .filter(
+            (request) => request.method === "thread/read" || request.method === "thread/items/list",
+          ),
+      ).toHaveLength(0);
+
+      await session.startTurn("first prompt");
+      await appServer.waitForTurnStart();
+      const saved = waitForNextEvent(session, "thread_started");
+      persisted = true;
+      appServer.startsTurn({ threadId: "thread-1" });
+      await saved;
+
+      await expect(Array.fromAsync(session.streamHistory())).resolves.toEqual([
+        {
+          type: "timeline",
+          provider: "codex",
+          timestamp: "2026-05-01T10:00:00.000Z",
+          item: {
+            type: "assistant_message",
+            text: "First reply.",
+            messageId: "msg-1",
+          },
+        },
+      ]);
+      expect(
+        appServer.requests().filter((request) => request.method === "thread/items/list"),
+      ).toHaveLength(1);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("injects MCP servers as per-server dotted overrides so alias -c mcp_servers.* entries survive", async () => {
     const appServer = createFakeCodexAppServer();
     const session = await createProviderWithFakeAppServer(appServer).createSession(
@@ -2294,7 +2381,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("auto-approves paseo speak tool during active voice sessions without restricting enabled_tools", async () => {
+  test("preapproves the paseo speak tool in voice mode without restricting the server", async () => {
     const appServer = createFakeCodexAppServer();
     const session = await createProviderWithFakeAppServer(appServer).createSession(
       createConfig({
@@ -2302,8 +2389,8 @@ describe("Codex app-server provider", () => {
         mcpServers: {
           paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
         },
+        toolPolicy: buildVoiceModeToolPolicy(undefined),
       }),
-      { voiceToolsEnabled: true },
     );
     try {
       await session.startTurn("say hello");
@@ -2326,7 +2413,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("preapproves only granted tools on the injected Codex MCP server", async () => {
+  test("preapproves granted tools without narrowing the injected Codex MCP server", async () => {
     const session = createSession({
       modeId: undefined,
       providerOptions: { sandbox_mode: "read-only" },
@@ -2357,12 +2444,11 @@ describe("Codex app-server provider", () => {
         sandbox_mode: "read-only",
         "mcp_servers.hub": {
           url: "http://127.0.0.1/hub",
-          enabled_tools: ["finish_execution"],
-          default_tools_approval_mode: "prompt",
           tools: { finish_execution: { approval_mode: "approve" } },
         },
       },
     });
+    expect(turnStart.config?.["mcp_servers.hub"]).not.toHaveProperty("enabled_tools");
     expect(turnStart.config).not.toHaveProperty("mcp_servers");
     expect(
       (turnStart.config?.["mcp_servers.hub"] as { tools?: Record<string, unknown> } | undefined)
@@ -10713,6 +10799,108 @@ describe("Codex interrupt recovery", () => {
       }
     },
   );
+
+  test.each(["before timeout", "after replacement reservation"] as const)(
+    "retirement leaves the replacement running when the original is identified %s",
+    async (identification) => {
+      const first = createFakeCodexAppServer({ "turn/start": () => new Promise(() => {}) });
+      const next = createFakeCodexAppServer();
+      const children = [first.child, next.child];
+      const manager = new AgentManager({
+        clients: {
+          codex: createFakeCodexManagerClient(() => {
+            const child = children.shift();
+            if (!child) throw new Error("Unexpected Codex app-server spawn");
+            return child;
+          }),
+        },
+        logger: createTestLogger(),
+      });
+      const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
+        workspaceId: undefined,
+      });
+      const session = agent.session;
+      if (!session) throw new Error("Expected a live session");
+      const identifyOriginal = async () => {
+        const started = waitForNextEvent(session, "turn_started");
+        first.startsTurn({ threadId: "thread-1", turnId: "original-native" });
+        return started;
+      };
+      const canceled: AgentStreamEvent[] = [];
+      manager.subscribe((update) => {
+        if (update.type === "agent_stream" && update.event.type === "turn_canceled") {
+          canceled.push(update.event);
+        }
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const unknown = expect(manager.runAgent(agent.id, "original")).rejects.toMatchObject({
+          deliveryOutcome: "unknown",
+        });
+        await first.waitForTurnStart();
+        const earlyStart = identification === "before timeout" ? await identifyOriginal() : null;
+        await vi.advanceTimersByTimeAsync(90_000);
+        await unknown;
+        const replacement = manager.streamAgent(agent.id, "replacement");
+        const originalStart = earlyStart ?? (await identifyOriginal());
+        const admitted = await replacement.next();
+        expect(admitted.value).toMatchObject({ type: "turn_started" });
+        await vi.waitFor(() => expect(canceled).toHaveLength(1));
+        expect(manager.hasInFlightRun(agent.id)).toBe(true);
+        expect(originalStart.turnId).toEqual(expect.any(String));
+        expect(canceled[0]).toMatchObject({ turnId: originalStart.turnId });
+        expect(admitted.value.turnId).not.toBe(originalStart.turnId);
+        expect(countMethodRequests(first, "turn/start")).toBe(1);
+        expect(countMethodRequests(next, "turn/start")).toBe(1);
+        next.startsTurn({ threadId: "thread-1", turnId: "replacement-native" });
+        next.completeTurn();
+        expect(await Array.fromAsync(replacement)).toContainEqual(
+          expect.objectContaining({
+            type: "turn_completed",
+            turnId: admitted.value.turnId,
+          }),
+        );
+        expect(manager.hasInFlightRun(agent.id)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        await manager.closeAgent(agent.id);
+      }
+    },
+  );
+
+  test("late identification does not give retirement ownership of an autonomous successor", async ({
+    onTestFinished,
+  }) => {
+    const harness = setup(createFakeCodexAppServer({ "turn/start": () => new Promise(() => {}) }));
+    onTestFinished(harness.close);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const unknown = expect(harness.session.startTurn("original")).rejects.toMatchObject({
+        deliveryOutcome: "unknown",
+      });
+      await harness.first.waitForTurnStart();
+      await vi.advanceTimersByTimeAsync(90_000);
+      await unknown;
+      const original = waitForNextEvent(harness.session, "turn_started");
+      harness.first.startsTurn({ threadId: "thread-1", turnId: "original-native" });
+      const { turnId } = await original;
+      expect(turnId).toEqual(expect.any(String));
+      const completed = waitForNextEvent(harness.session, "turn_completed");
+      harness.first.completeTurn();
+      await expect(completed).resolves.toMatchObject({ turnId });
+      const autonomous = waitForNextEvent(harness.session, "turn_started");
+      harness.first.startsTurn({ threadId: "thread-1", turnId: "autonomous-native" });
+      expect((await autonomous).turnId).not.toBe(turnId);
+      await expect(harness.session.startTurn("replacement")).rejects.toMatchObject({
+        deliveryOutcome: "not_submitted",
+      });
+      expect(harness.exitSignals).toEqual([]);
+      expect(harness.spawnCount()).toBe(1);
+      expect(countMethodRequests(harness.first, "turn/start")).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   test("a later send retires an unconfirmed start without replaying it", async ({
     onTestFinished,

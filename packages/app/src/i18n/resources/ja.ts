@@ -343,44 +343,18 @@ export const ja: TranslationResources = {
       unarchiving: "アーカイブ解除中...",
     },
   },
-  sessions: {
-    title: "履歴",
-    empty: "セッションがまだありません",
-    noMatches: "一致するセッションはありません",
-    tooManyMatches: "一致が多すぎます — 検索条件を絞ってください",
-    hostLoadFailed: "{{host}}: 履歴を読み込めませんでした",
-    searchPlaceholder: "履歴を検索",
-    actions: {
-      loadMore: "さらに読み込む",
-      clearSearch: "検索をクリア",
-    },
+  archivedAgents: {
+    title: "アーカイブ済みのエージェント",
+    placeholder: "アーカイブ済みのエージェントを検索...",
+    empty: "アーカイブ済みのエージェントはありません",
+    showAll: "すべて表示",
+    loading: "読み込み中...",
+    loadFailed: "アーカイブ済みのエージェントを読み込めませんでした: {{message}}",
   },
   agentList: {
     fallbackTitle: "新しいセッション",
-    dateSections: {
-      recent: "最近",
-      today: "今日",
-      yesterday: "昨日",
-      thisWeek: "今週",
-      thisMonth: "今月",
-      older: "以前",
-    },
-    status: {
-      initializing: "起動中",
-      idle: "アイドル",
-      running: "実行中",
-      error: "エラー",
-      closed: "クローズ",
-    },
     badges: {
       archived: "アーカイブ済み",
-      pending: "{{count}}件保留中",
-      attention: "注意",
-    },
-    archiveSheet: {
-      hostOffline: "ホストオフライン",
-      runningAgent: "このエージェントはまだ実行中です。アーカイブするとエージェントが停止します。",
-      archive: "アーカイブ",
     },
   },
   message: {
@@ -1360,6 +1334,7 @@ export const ja: TranslationResources = {
         created: "作成日時",
         manual: "手動",
         lastPrompt: "最後のプロンプト",
+        status: "ステータス",
         statusChange: "ステータス変更",
         updateHost: "ワークスペースを並べ替えるにはホストを更新してください",
       },
@@ -1445,7 +1420,6 @@ export const ja: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "履歴",
       search: "検索",
       schedules: "スケジュール",
     },
