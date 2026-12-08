@@ -305,6 +305,10 @@ function useSheet(group: ArchivedGroup, expanded: boolean, travel: number) {
  * place from the first frame, so an opening row takes presses at once; a closing one takes none
  * and is hidden from screen readers. The list's fade sits in a band on the rows' top edge and
  * slides with them; with no rows it sits on the header.
+ *
+ * Closed, the band stays out of the sliding view. The offset returns to 0 from JS once the rows
+ * are gone, and on native that write can land a frame after the closed layout, which would carry
+ * the band a full slide down, out of sight, for that frame.
  */
 function RevealSheet({
   phase,
@@ -342,17 +346,24 @@ function RevealSheet({
   }, [phase, from, travel, offset, onClosed]);
   const motion = useAnimatedStyle(() => ({ transform: [{ translateY: offset.value }] }));
   const closing = phase === "closing";
+  const resting = phase === "closed";
+  const band = (
+    <View style={styles.edgeBand} pointerEvents="none">
+      <CutOffFade cover={travel} />
+    </View>
+  );
   return (
-    <Animated.View
-      style={motion}
-      pointerEvents={closing ? "none" : "box-none"}
-      aria-hidden={closing}
-    >
-      <View style={styles.edgeBand} pointerEvents="none">
-        <CutOffFade cover={travel} />
-      </View>
-      {children}
-    </Animated.View>
+    <>
+      {resting ? band : null}
+      <Animated.View
+        style={motion}
+        pointerEvents={closing ? "none" : "box-none"}
+        aria-hidden={closing}
+      >
+        {resting ? null : band}
+        {children}
+      </Animated.View>
+    </>
   );
 }
 
