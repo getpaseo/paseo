@@ -3,7 +3,11 @@ import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { openSessions } from "../support/helpers/archive-tab";
+import {
+  expectArchivedAgentsMenuEmpty,
+  openArchivedAgentFromMenu,
+  openArchivedAgentsMenu,
+} from "../support/helpers/archived-agents";
 import { openCommandCenterWithShortcut } from "../support/helpers/command-center";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
@@ -193,19 +197,17 @@ async function verifyArchivedSelection(
     await expect(diff.getByText("No capture available for the latest turn.")).toBeVisible();
     await expect(picker).toContainText("Choose an agent");
 
-    await openSessions(page);
-    const archivedRow = page.getByTestId(`agent-row-${daemon.serverId}-${agentId}`);
-    await archivedRow.click();
+    await openArchivedAgentsMenu(page);
+    await openArchivedAgentFromMenu(page, "Latest turn demo");
     await expect(page.getByTestId("agent-archived-callout")).toBeVisible();
     await page.getByTestId("agent-open-latest-turn").filter({ visible: true }).click();
     await expect(picker).toContainText("Latest turn demo");
     await expect(diff.getByTestId("diff-file-0")).toHaveAccessibleName(/during-turn\.txt/);
 
     await client.deleteAgent(agentId);
-    await openSessions(page);
     await page.reload();
-    await expect(page.getByText("Other agent", { exact: true }).last()).toBeVisible();
-    await expect(archivedRow).toHaveCount(0);
+    await openArchivedAgentsMenu(page);
+    await expectArchivedAgentsMenuEmpty(page);
   } finally {
     await client.close();
   }

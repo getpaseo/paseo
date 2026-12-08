@@ -1339,6 +1339,7 @@ test("advertises client capabilities in hello", async () => {
       plugin_binary_payloads: true,
       workspace_setup_blocked: true,
       workspace_setup_observation: true,
+      workspace_waiting_status: true,
       hello_rejection: true,
       evolvable_hello_rejection: true,
       background_agents: true,
@@ -4918,6 +4919,33 @@ test("rejects an internal create before sending when the host predates internal 
   await expect(
     client.createAgent({ provider: "codex", cwd: "/tmp/project", background: true }),
   ).rejects.toThrow("Update the host to use background workspaces.");
+  expect(mock.sent).toHaveLength(0);
+});
+
+test.each([
+  ["refusing unmatched requests", { preapproved: [], unmatched: "deny" as const }],
+  ["a native tool approval", { preapproved: [{ kind: "tool" as const, name: "Bash" }] }],
+])("a host that cannot evaluate tool policies is not sent %s", async (_label, toolPolicy) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+
+  const update = "Update the host to use this tool policy.";
+  await expect(
+    client.createAgent({ config: { provider: "codex", cwd: "/tmp/project", toolPolicy } }),
+  ).rejects.toThrow(update);
+  await expect(
+    client.resumeAgent({ provider: "codex", sessionId: "session-1" }, { toolPolicy }),
+  ).rejects.toThrow(update);
   expect(mock.sent).toHaveLength(0);
 });
 
@@ -11949,6 +11977,27 @@ describe("agent queue RPCs and observation", () => {
       }),
     );
     await expect(promoteOk).resolves.toEqual({ promoted: true });
+
+    const promoteWithDispatched = client.promoteAgentQueueItem("agent-a", "msg-2", "steer");
+    const promoteReqDispatched = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.promote.response",
+        payload: {
+          requestId: promoteReqDispatched.requestId,
+          agentId: "agent-a",
+          messageId: "msg-2",
+          promoted: true,
+          dispatchedIds: ["msg-1", "msg-2"],
+          reason: null,
+          error: null,
+        },
+      }),
+    );
+    await expect(promoteWithDispatched).resolves.toEqual({
+      promoted: true,
+      dispatchedIds: ["msg-1", "msg-2"],
+    });
 
     const promoteMiss = client.promoteAgentQueueItem("agent-a", "msg-9", "steer");
     const promoteReq2 = parseSentFrame(transport.sent.at(-1));

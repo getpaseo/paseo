@@ -34,6 +34,7 @@ import {
   mapClaudeCompletedToolCall,
   mapClaudeFailedToolCall,
   mapClaudeRunningToolCall,
+  readClaudeMcpTool,
 } from "./tool-call-mapper.js";
 import {
   mapTaskNotificationSystemRecordToToolCall,
@@ -408,6 +409,7 @@ const CLAUDE_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
+  supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: true,
@@ -2668,6 +2670,7 @@ class ClaudeAgentSession implements AgentSession {
     }
   >();
   private readonly sidechainTracker = new ClaudeSidechainTracker({
+    getMcpServerNames: () => this.mcpServerNames(),
     getToolInput: (toolUseId) =>
       this.toolUseCache.get(toolUseId)?.input ??
       this.settledSubagentToolCalls.get(toolUseId)?.input ??
@@ -3330,6 +3333,7 @@ class ClaudeAgentSession implements AgentSession {
             request.id,
           input: request.input ?? null,
           output: null,
+          mcpServerNames: this.mcpServerNames(),
           error: { message: response.message ?? "Permission denied" },
         }),
       );
@@ -5978,6 +5982,10 @@ class ClaudeAgentSession implements AgentSession {
     return null;
   }
 
+  private mcpServerNames(): string[] {
+    return Object.keys(this.config.mcpServers ?? {});
+  }
+
   private convertUsage(message: SDKResultMessage): AgentUsage | undefined {
     return this.contextUsage.buildResultUsage(message, this.lastRuntimeModel ?? this.config.model);
   }
@@ -6012,10 +6020,15 @@ class ClaudeAgentSession implements AgentSession {
           })?.detail
         : undefined;
 
+    const mcp = readClaudeMcpTool(
+      toolName,
+      options.mcpServer ? [options.mcpServer.name] : this.mcpServerNames(),
+    );
     const request: AgentPermissionRequest = {
       id: requestId,
       provider: "claude",
       name: toolName,
+      ...(mcp ? { mcp } : {}),
       kind,
       description: readNonEmptyString(stripAnsi(options.decisionReason ?? ""))?.trim(),
       ...buildClaudeQuestionPermissionSummary(toolName, input),
@@ -6093,6 +6106,7 @@ class ClaudeAgentSession implements AgentSession {
       if (entry.started) {
         this.pushToolCall(
           mapClaudeCanceledToolCall({
+            mcpServerNames: this.mcpServerNames(),
             name: entry.name,
             callId: id,
             input: entry.input ?? null,
@@ -6634,6 +6648,7 @@ class ClaudeAgentSession implements AgentSession {
         callId: entry.id,
         input: entry.input ?? this.normalizeToolInput(block.input) ?? null,
         output: null,
+        mcpServerNames: this.mcpServerNames(),
       }),
       items,
     );
@@ -6666,6 +6681,7 @@ class ClaudeAgentSession implements AgentSession {
           callId,
           input: entry?.input ?? null,
           output: output ?? null,
+          mcpServerNames: this.mcpServerNames(),
           error: { ...normalizedBlock, content: text },
         })
       : mapClaudeCompletedToolCall({
@@ -6674,6 +6690,7 @@ class ClaudeAgentSession implements AgentSession {
           input: entry?.input ?? null,
           output: output ?? null,
           toolUseResult,
+          mcpServerNames: this.mcpServerNames(),
         });
     this.pushToolCall(settledToolCall, items);
     this.rememberSettledSubagentToolCall(settledToolCall, entry);
@@ -6998,6 +7015,7 @@ class ClaudeAgentSession implements AgentSession {
         callId: toolId,
         input: normalized,
         output: null,
+        mcpServerNames: this.mcpServerNames(),
       }),
     );
   }

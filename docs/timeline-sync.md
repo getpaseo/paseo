@@ -195,7 +195,12 @@ catch-up: none can run or fail until the host returns, so the running footer sta
 completed footer under messages known to be behind. Surfaces outside the timeline (the sidebar,
 tabs, the composer's stop and send controls) read the true status and never see this state. Live
 delivery needs no hold because `applyStreamEvent` commits queued rows before it applies turn
-liveness.
+liveness. Queued prompts are published as canonical `user_message` rows before `turn_started` and
+before the queue store removes them, and the client commits accepted prompt rows synchronously so
+the prompt enters the transcript and leaves the queue tray in one store write. When a foreground
+turn ends with a replacement or ready queued follow-up already claimed, `turn_completed` (or
+`turn_canceled`) and agent snapshots carry `nextTurnPending: true` so turn liveness stays active
+through drain and turn start and settles to idle as soon as the claim releases.
 
 The draft-create handoff has the same lifetime: the viewed-timeline owner releases it when the sync
 stops owing that chat a catch-up, not when the first authoritative page lands. Releasing it at the

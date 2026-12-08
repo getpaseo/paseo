@@ -37,6 +37,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { bySizing } from "@/components/ui/control-geometry";
+import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
 import {
   workspaceServiceLabelKey,
   type WorkspaceServiceSummary,
@@ -53,6 +54,8 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 });
 
 const ThemedMoreVertical = withUnistyles(MoreVertical);
+/** Larger on touch so the kebab is an easy tap target. */
+const KEBAB_BOX = { touch: 32, pointer: 18 };
 const ThemedCopy = withUnistyles(Copy);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedCheckSquare = withUnistyles(CheckSquare);
@@ -524,17 +527,15 @@ function archiveButtonStyle({
 
 const styles = StyleSheet.create((theme) => ({
   trigger: {
-    // Larger on touch so the kebab is an easy tap target.
-    width: bySizing({ touch: 32, pointer: 18 }),
-    height: bySizing({ touch: 32, pointer: 18 }),
+    width: bySizing(KEBAB_BOX),
+    height: bySizing(KEBAB_BOX),
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 4,
     // Center the touch box on the 20px title line it is anchored to.
     marginTop: bySizing({ touch: -6, pointer: 0 }),
-    // MoreVertical paints only around the center of its SVG. Keep the padded hit box, but
-    // pull the painted dots through that unused view-box space onto the trailing-content rail.
-    marginRight: bySizing({ touch: -14, pointer: -7 }),
+    // The padded hit box grows out from the dots, which sit on the trailing glyph rail.
+    marginRight: trailingRailMargin(KEBAB_BOX),
   },
   triggerHovered: {
     backgroundColor: theme.colors.interactionHighlight,

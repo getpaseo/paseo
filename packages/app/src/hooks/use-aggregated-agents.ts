@@ -102,6 +102,7 @@ export function useAggregatedAgents(options?: {
           title: agent.title ?? null,
           status: agent.status,
           backgroundWork: agent.backgroundWork,
+          waitingOn: agent.waitingOn,
           turn: agent.turn,
           lastActivityAt: agent.lastActivityAt,
           cwd: agent.cwd,
@@ -126,8 +127,8 @@ export function useAggregatedAgents(options?: {
 
     // Sort by: running agents first, then by most recent activity
     allAgents.sort((left, right) => {
-      const leftRunning = left.turn.phase === "open";
-      const rightRunning = right.turn.phase === "open";
+      const leftRunning = left.turn.phase !== "idle";
+      const rightRunning = right.turn.phase !== "idle";
       if (leftRunning && !rightRunning) {
         return -1;
       }

@@ -53,6 +53,19 @@ function OutlineLink({
   );
 }
 
+/**
+ * In a tall enough window the outline gives up height to what sits under it and
+ * scrolls inside itself; in a short one the whole column scrolls. The fade is
+ * taller than one heading, so a cut-off list always shows it, and no taller than
+ * the bottom padding, so a list that fits never does.
+ */
+const OUTLINE_CLASS = clsx(
+  "shrink-0 pt-[42px] pr-4 pb-10 scroll-pb-10",
+  "[mask-image:linear-gradient(to_bottom,black_calc(100%-2.5rem),transparent_calc(100%-0.5rem))]",
+  "[@media(min-height:36rem)]:min-h-0 [@media(min-height:36rem)]:shrink",
+  "[@media(min-height:36rem)]:overflow-y-auto",
+);
+
 export function DocsOutline({ headings }: DocsOutlineProps) {
   const { t } = useTranslation();
   const [activeId, setActiveId] = useState<string | null>(() =>
@@ -92,10 +105,7 @@ export function DocsOutline({ headings }: DocsOutlineProps) {
   if (headings.length === 0) return null;
 
   return (
-    <nav
-      aria-label={t("docs.onThisPage")}
-      className="sticky top-8 max-h-[calc(100vh-4rem)] overflow-y-auto py-8 pr-4"
-    >
+    <nav aria-label={t("docs.onThisPage")} className={OUTLINE_CLASS}>
       <div className="text-xs font-medium text-muted-foreground mb-3 px-3">
         {t("docs.onThisPage")}
       </div>

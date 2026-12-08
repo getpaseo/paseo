@@ -254,6 +254,21 @@ second line'`,
     expect(result).not.toContain("zod union");
   });
 
+  it("names an MCP call by its server and tool, whatever the provider calls it", () => {
+    const result = curateAgentActivity([
+      {
+        ...toolCallItem({
+          callId: "mcp-1",
+          name: "mcp_test_mcp_echo_ping",
+          input: { message: "hello" },
+        }),
+        mcp: { server: "test_mcp", tool: "echo_ping" },
+      },
+    ]);
+
+    expect(result).toBe('[test_mcp.echo_ping] {"message":"hello"}');
+  });
+
   it("falls back to input json for likely external tools", () => {
     const timeline: AgentTimelineItem[] = [
       toolCallItem({

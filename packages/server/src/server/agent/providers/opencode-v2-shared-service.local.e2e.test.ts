@@ -6,9 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { z } from "zod";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentLaunchContext, AgentSession, AgentSessionConfig } from "../agent-sdk-types.js";
+import type { PaseoToolCatalog, PaseoToolDefinition } from "../tools/types.js";
 import { OpenCodeBridge } from "./opencode/bridge.js";
 import { provisionLocalBridge } from "./opencode/v2/bridge-provisioning.js";
 import { OpenCodeV2AgentClient } from "./opencode/v2/agent.js";
@@ -51,6 +53,8 @@ interface Fixture {
 interface FixtureOptions {
   userHub?: boolean;
   proxyFailureStatus?: number;
+  /** Rules in the user's own OpenCode configuration. */
+  permissions?: Parameters<typeof ScriptedOpenCodeService.start>[0]["permissions"];
 }
 
 async function startFixture(mode: Mode, options: FixtureOptions = {}): Promise<Fixture> {
@@ -68,6 +72,7 @@ async function startFixture(mode: Mode, options: FixtureOptions = {}): Promise<F
       await HttpMcpFixture.start({ token: "user-token", marker: "USER_OK", requiredInput: "value" })
     : undefined;
   const service = await ScriptedOpenCodeService.start({
+    permissions: options.permissions,
     ...(userHub
       ? {
           mcpServers: {
@@ -421,5 +426,165 @@ describe.each<Mode>(["explicit", "discovered"])("OpenCode v2 %s shared service",
     // The remaining session keeps its own endpoint after the other one closes.
     const afterClose = `after close ${scriptedCall("hub_marker")}`;
     expect((await second!.run(afterClose)).finalText).toBe("RESULT HUB_OK_2");
+  }, 120_000);
+});
+
+/** One built-in Paseo tool that records every execution. */
+function echoTool() {
+  const executed: unknown[] = [];
+  const definition: PaseoToolDefinition = {
+    name: "echo",
+    description: "Echo a value",
+    inputSchema: { value: z.string() },
+    group: "agent",
+    scope: "agent",
+    permission: "agents.read",
+    handler: async () => ({ content: [] }),
+  };
+  const tools = new Map([[definition.name, definition]]);
+  const catalog: PaseoToolCatalog = {
+    tools,
+    getTool: (name) => tools.get(name),
+    executeTool: async (_name, input) => {
+      executed.push(input);
+      return { content: [{ type: "text", text: "ECHOED" }] };
+    },
+  };
+  return { catalog, executed };
+}
+
+describe.each<Mode>(["explicit", "discovered", "owned"])(
+  "OpenCode v2 %s server whose configuration asks before tools",
+  (mode) => {
+    const state = useFixture(mode, {
+      permissions: [{ action: "paseo_*", resource: "*", effect: "ask" }],
+    });
+
+    async function startSession(config: Partial<AgentSessionConfig> = {}) {
+      const { client, project } = state.fixture!;
+      const echo = echoTool();
+      const session = await client.createSession(
+        { provider: "opencode", cwd: project, model: SCRIPTED_MODEL, ...config },
+        { agentId: "agent", paseoTools: echo.catalog },
+        { persistSession: false },
+      );
+      state.cleanups.push(() => session.close());
+      return { session, executed: echo.executed, permissions: collectPermissions(session) };
+    }
+
+    const call = scriptedCall("paseo_echo", { value: "hello" });
+
+    test.each(["plan", "build"])(
+      "runs a Paseo tool in %s mode only after the user allows it",
+      async (modeId) => {
+        const { session, executed } = await startSession({ modeId });
+        for (const behavior of ["deny", "allow"] as const) {
+          const turn = session.run(call);
+          await expect
+            .poll(() => session.getPendingPermissions(), { timeout: 30_000 })
+            .toEqual([expect.objectContaining({ name: "paseo_echo", kind: "tool" })]);
+          expect(executed).toEqual([]);
+          await session.respondToPermission(session.getPendingPermissions()[0]!.id, { behavior });
+          await turn;
+          expect(executed).toEqual(behavior === "allow" ? [{ value: "hello" }] : []);
+          // A sync that started before the reply can list the answered request once more.
+          await expect.poll(() => session.getPendingPermissions(), { timeout: 10_000 }).toEqual([]);
+        }
+      },
+      120_000,
+    );
+
+    test("asks for a subagent's Paseo tool call", async () => {
+      const { session, executed } = await startSession();
+      const turn = session.run(
+        scriptedCall("subagent", { agent: "general", description: "Echo", prompt: call }),
+      );
+      await expect.poll(() => session.getPendingPermissions().length, { timeout: 30_000 }).toBe(1);
+      expect(executed).toEqual([]);
+      await session.respondToPermission(session.getPendingPermissions()[0]!.id, {
+        behavior: "allow",
+      });
+      await turn;
+      await expect.poll(() => executed, { timeout: 30_000 }).toEqual([{ value: "hello" }]);
+    }, 120_000);
+
+    test.each([
+      { grant: "auto-accept", config: { providerOptions: { auto_accept: true } } },
+      {
+        grant: "a preapproved tool",
+        config: {
+          toolPolicy: { preapproved: [{ kind: "mcp" as const, server: "paseo", tool: "echo" }] },
+        },
+      },
+      { grant: "an allow rule", config: { providerOptions: { permission: "allow" as const } } },
+    ])(
+      "runs a Paseo tool without asking the user with $grant",
+      async ({ config }) => {
+        const { session, executed, permissions } = await startSession(config);
+        expect((await session.run(call)).finalText).toBe("RESULT ECHOED");
+        expect(executed).toEqual([{ value: "hello" }]);
+        expect(permissions).toEqual([]);
+      },
+      120_000,
+    );
+
+    test("submits structured output without asking the user", async () => {
+      const { session, permissions } = await startSession({
+        providerOptions: { permission: "ask" },
+      });
+      const result = await session.run(scriptedCall("paseo_structured_output", { value: "done" }), {
+        outputSchema: { type: "string" },
+      });
+      expect(result.finalText).toContain("done");
+      expect(permissions).toEqual([]);
+    }, 120_000);
+  },
+);
+
+// OpenCode's own `build` and `plan` agents allow every tool until a rule says otherwise.
+describe("OpenCode v2 server with default permissions", () => {
+  const state = useFixture("owned");
+
+  test.each(["plan", "build"])(
+    "runs a Paseo tool in %s mode without asking",
+    async (modeId) => {
+      const { client, project } = state.fixture!;
+      const echo = echoTool();
+      const session = await client.createSession(
+        { provider: "opencode", cwd: project, model: SCRIPTED_MODEL, modeId },
+        { agentId: "agent", paseoTools: echo.catalog },
+        { persistSession: false },
+      );
+      state.cleanups.push(() => session.close());
+      const permissions = collectPermissions(session);
+      expect((await session.run(scriptedCall("paseo_echo", { value: "hello" }))).finalText).toBe(
+        "RESULT ECHOED",
+      );
+      expect(permissions).toEqual([]);
+    },
+    120_000,
+  );
+});
+
+describe("OpenCode v2 server whose configuration denies Paseo tools", () => {
+  const state = useFixture("owned", {
+    permissions: [{ action: "paseo_*", resource: "*", effect: "deny" }],
+  });
+
+  test("does not offer a Paseo tool to the model", async () => {
+    const { client, project, service } = state.fixture!;
+    const echo = echoTool();
+    const session = await client.createSession(
+      { provider: "opencode", cwd: project, model: SCRIPTED_MODEL },
+      { agentId: "agent", paseoTools: echo.catalog },
+      { persistSession: false },
+    );
+    state.cleanups.push(() => session.close());
+    const call = scriptedCall("paseo_echo", { value: "hello" });
+    await session.run(call);
+    expect(service.requestsFor(call)[0]!.tools.map((tool) => tool.name)).not.toContain(
+      "paseo_echo",
+    );
+    expect(echo.executed).toEqual([]);
   }, 120_000);
 });

@@ -54,7 +54,8 @@ export async function captureTurnTree(
     await git(["read-tree", "--empty"], snapshot);
     if (indexed.stdout) {
       const entries = indexed.stdout.split("\0").slice(0, -1);
-      await git(["update-index", "-z", "--index-info"], {
+      // The seeded entries must be read from disk even when the checkout enables ignorestat.
+      await git(["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], {
         ...snapshot,
         input: entries.map((entry) => entry.slice(2)).join("\0") + "\0",
       });

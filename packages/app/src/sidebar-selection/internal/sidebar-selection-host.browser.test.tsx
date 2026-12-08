@@ -6,7 +6,7 @@ import { Pressable, Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
-import { SidebarToastRegion } from "@/components/sidebar/sidebar-toast-region";
+import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarWorkspaceContextMenu } from "@/components/sidebar/sidebar-workspace-menu";
 import { ToastProvider, useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
@@ -51,6 +51,9 @@ function makeEntry(id: string): SidebarWorkspaceEntry {
     currentBranch: id,
     statusBucket: "done",
     statusEnteredAt: null,
+    waitingOn: 0,
+    createdAt: null,
+    lastUserMessageAt: null,
     archivingAt: null,
     diffStat: null,
     prHint: null,
@@ -140,6 +143,27 @@ function SelectableRowProbe({ entry }: { entry: SidebarWorkspaceEntry }) {
   );
 }
 
+/** The sidebar's toast region and selection host around the probe rows, as the list mounts them. */
+function SidebarProbe({
+  entries,
+  entriesByKey,
+}: {
+  entries: readonly SidebarWorkspaceEntry[];
+  entriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}) {
+  return (
+    <SidebarToastRegion active>
+      <SidebarToastStage>
+        <SidebarToastProbe />
+        {entries.map((entry) => (
+          <SelectableRowProbe key={entry.workspaceKey} entry={entry} />
+        ))}
+      </SidebarToastStage>
+      <SidebarSelectionHost active workspaceEntriesByKey={entriesByKey} />
+    </SidebarToastRegion>
+  );
+}
+
 function mountHost(
   entries: readonly SidebarWorkspaceEntry[],
   sidebarWidth = DEFAULT_SIDEBAR_WIDTH,
@@ -164,13 +188,7 @@ function mountHost(
             <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
               <FallbackArchiveProbe />
               <ToastProvider>
-                <SidebarToastRegion active>
-                  <SidebarToastProbe />
-                  {entries.map((entry) => (
-                    <SelectableRowProbe key={entry.workspaceKey} entry={entry} />
-                  ))}
-                  <SidebarSelectionHost active workspaceEntriesByKey={entriesByKey} />
-                </SidebarToastRegion>
+                <SidebarProbe entries={entries} entriesByKey={entriesByKey} />
               </ToastProvider>
             </ActionRegistryProvider>
           </SafeAreaProvider>

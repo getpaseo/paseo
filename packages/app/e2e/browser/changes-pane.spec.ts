@@ -1572,6 +1572,35 @@ test("scrolling clears the hovered review affordance", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Add review comment" })).toHaveCount(0);
 });
 
+test("a pinned file header hides the review affordance of the line it covers", async ({ page }) => {
+  const lines = Array.from({ length: 120 }, (_, index) => `export const line${index} = ${index};`);
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  const scroller = page.getByTestId("git-diff-scroll");
+  await scroller.evaluate((element) => {
+    element.scrollTop = 240;
+    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  const header = page.locator('[data-diff-header-path="src/selection.ts"]');
+  const [headerBounds, scrollerBounds] = await Promise.all([
+    header.boundingBox(),
+    scroller.boundingBox(),
+  ]);
+  if (!headerBounds || !scrollerBounds) throw new Error("Pinned diff header has no bounds");
+  expect(headerBounds.y).toBeCloseTo(scrollerBounds.y, 0);
+  const x = headerBounds.x + headerBounds.width - 32;
+  const affordance = page.getByRole("button", { name: "Add review comment" });
+
+  await page.mouse.move(x, headerBounds.y + headerBounds.height + 20);
+  await expect(affordance).toBeVisible();
+  await page.mouse.move(x, headerBounds.y + headerBounds.height / 2);
+  await expect(affordance).toHaveCount(0);
+  await page.mouse.move(x, headerBounds.y + headerBounds.height + 20);
+  await expect(affordance).toBeVisible();
+});
+
 test("canvas diff uses the overlay scrollbar and its thumb controls vertical scrolling", async ({
   page,
 }) => {
