@@ -423,7 +423,7 @@ function StatusGroupList({
 }
 
 const STATUS_GROUP_VISIBILITY = {
-  kind: "workspaces" as const,
+  kind: "status" as const,
   getStatusBucket: (workspace: SidebarWorkspaceEntry) => workspace.statusBucket,
 };
 

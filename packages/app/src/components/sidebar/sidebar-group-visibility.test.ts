@@ -24,7 +24,7 @@ function rows(statuses: readonly SidebarStateBucket[], rowServerId = serverId): 
 }
 
 const workspacePolicy: SidebarGroupVisibilityPolicy<Item> = {
-  kind: "workspaces",
+  kind: "status",
   getStatusBucket: (item) => item.statusBucket,
 };
 
@@ -33,6 +33,32 @@ function selectionFor(item: SidebarGroupItem): ActiveWorkspaceSelection {
 }
 
 describe("selectSidebarGroupVisibility", () => {
+  it.each([4, 12])("shows at most %i project workspaces before the next reveal", (limit) => {
+    const items = rows(Array(20).fill("attention"));
+    const result = selectSidebarGroupVisibility({
+      items,
+      expanded: false,
+      policy: { kind: "workspaces", limit },
+      selection: null,
+    });
+
+    expect(result.visibleItems).toEqual(items.slice(0, limit));
+    expect(result.canToggle).toBe(true);
+  });
+
+  it("keeps the open project workspace visible beyond the four-row limit", () => {
+    const items = rows(Array(20).fill("done"));
+    const result = selectSidebarGroupVisibility({
+      items,
+      expanded: false,
+      policy: { kind: "workspaces", limit: 4 },
+      selection: selectionFor(items[19]!),
+    });
+
+    expect(result.leadingItem).toBe(items[19]);
+    expect(result.visibleItems).toEqual(items.slice(0, 4));
+  });
+
   it("leads with a hidden open row while keeping the baseline order", () => {
     const items = rows(Array(9).fill("done"));
     const result = selectSidebarGroupVisibility({
