@@ -1,3 +1,4 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import type { StartupBlocker } from "@/navigation/host-runtime-bootstrap";
 
 export interface OpenProjectHostChoiceReadiness {
@@ -6,6 +7,8 @@ export interface OpenProjectHostChoiceReadiness {
   readonly hasDaemonStartError: boolean;
   readonly startupBlocker: StartupBlocker;
 }
+
+export type OpenProjectHostChoiceMode = "wait" | "auto" | "explicit";
 
 export type OpenProjectLaunchState =
   | { readonly kind: "idle" }
@@ -19,6 +22,12 @@ export type OpenProjectLaunchState =
       readonly path: string;
     }
   | {
+      readonly kind: "awaiting-reconnect";
+      readonly id: number;
+      readonly serverId: string;
+      readonly path: string;
+    }
+  | {
       readonly kind: "submitting";
       readonly id: number;
       readonly serverId: string;
@@ -27,12 +36,13 @@ export type OpenProjectLaunchState =
 
 export type OpenProjectChooseHost = (input: {
   title: string;
+  requireExplicitChoice?: boolean;
   onChooseHost: (serverId: string) => void;
   onDismiss?: () => void;
 }) => boolean;
 
 export interface OpenProjectLaunchSyncInput {
-  readonly canChooseHost: boolean;
+  readonly hostChoiceMode: OpenProjectHostChoiceMode;
   readonly hasHosts: boolean;
   readonly isHostConnected: boolean;
   readonly chooseHost: OpenProjectChooseHost;
@@ -46,17 +56,29 @@ export interface OpenProjectLaunchCoordinator {
   sync(input: OpenProjectLaunchSyncInput): void;
 }
 
-export function canChooseOpenProjectHost(input: OpenProjectHostChoiceReadiness): boolean {
-  return (
-    !input.isWaitingForHost &&
-    !input.daemonStartIsRunning &&
-    !input.hasDaemonStartError &&
-    input.startupBlocker.kind === "none"
-  );
+export function resolveOpenProjectHostChoiceMode(
+  input: OpenProjectHostChoiceReadiness,
+): OpenProjectHostChoiceMode {
+  if (
+    input.isWaitingForHost ||
+    input.daemonStartIsRunning ||
+    input.startupBlocker.kind !== "none"
+  ) {
+    return "wait";
+  }
+  return input.hasDaemonStartError ? "explicit" : "auto";
+}
+
+export function isDaemonConnectionLostError(error: unknown): boolean {
+  return error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST";
 }
 
 export function getOpenProjectTargetServerId(state: OpenProjectLaunchState): string | null {
-  if (state.kind === "awaiting-connection" || state.kind === "submitting") {
+  if (
+    state.kind === "awaiting-connection" ||
+    state.kind === "awaiting-reconnect" ||
+    state.kind === "submitting"
+  ) {
     return state.serverId;
   }
   return null;
@@ -65,6 +87,7 @@ export function getOpenProjectTargetServerId(state: OpenProjectLaunchState): str
 export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinator {
   let nextId = 1;
   let state: OpenProjectLaunchState = { kind: "idle" };
+  let lastIsHostConnected = false;
   const listeners = new Set<() => void>();
 
   function setState(next: OpenProjectLaunchState): void {
@@ -77,18 +100,23 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
   function startHostChoice(
     current: Extract<OpenProjectLaunchState, { kind: "awaiting-host" | "awaiting-first-host" }>,
     chooseHost: OpenProjectChooseHost,
+    requireExplicitChoice: boolean,
   ): void {
     const { id, path } = current;
     setState({ kind: "choosing-host", id, path });
     const started = chooseHost({
       title: "Choose host",
+      requireExplicitChoice,
       onChooseHost: (serverId) => {
         if (state.kind === "choosing-host" && state.id === id) {
           setState({ kind: "awaiting-connection", id, serverId, path });
         }
       },
       onDismiss: () => {
-        if (state.kind === "choosing-host" && state.id === id) {
+        if (
+          (state.kind === "choosing-host" || state.kind === "awaiting-first-host") &&
+          state.id === id
+        ) {
           setState({ kind: "idle" });
         }
       },
@@ -104,13 +132,30 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
   ): void {
     const { id, serverId, path } = current;
     setState({ kind: "submitting", id, serverId, path });
-    void openProject(path)
-      .catch(() => undefined)
-      .finally(() => {
+    void (async () => {
+      try {
+        await openProject(path);
         if (state.kind === "submitting" && state.id === id) {
           setState({ kind: "idle" });
         }
-      });
+      } catch (error: unknown) {
+        if (state.kind !== "submitting" || state.id !== id) {
+          return;
+        }
+        // Retry only on transport drops; daemon rejections resolve `{ ok: false }` above,
+        // and `project.add.request` is idempotent on the daemon by resolved root path.
+        if (isDaemonConnectionLostError(error)) {
+          setState({
+            kind: lastIsHostConnected ? "awaiting-reconnect" : "awaiting-connection",
+            id,
+            serverId,
+            path,
+          });
+          return;
+        }
+        setState({ kind: "idle" });
+      }
+    })();
   }
 
   return {
@@ -129,12 +174,26 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
       setState({ kind: "awaiting-host", id: nextId++, path });
     },
     sync: (input) => {
-      if (state.kind === "awaiting-host" && input.canChooseHost) {
-        startHostChoice(state, input.chooseHost);
+      lastIsHostConnected = input.isHostConnected;
+      if (state.kind === "awaiting-host" && input.hostChoiceMode !== "wait") {
+        startHostChoice(state, input.chooseHost, input.hostChoiceMode === "explicit");
         return;
       }
-      if (state.kind === "awaiting-first-host" && input.canChooseHost && input.hasHosts) {
-        startHostChoice(state, input.chooseHost);
+      if (
+        state.kind === "awaiting-first-host" &&
+        input.hostChoiceMode !== "wait" &&
+        input.hasHosts
+      ) {
+        startHostChoice(state, input.chooseHost, input.hostChoiceMode === "explicit");
+        return;
+      }
+      if (state.kind === "awaiting-reconnect" && !input.isHostConnected) {
+        setState({
+          kind: "awaiting-connection",
+          id: state.id,
+          serverId: state.serverId,
+          path: state.path,
+        });
         return;
       }
       if (state.kind === "awaiting-connection" && input.isHostConnected) {

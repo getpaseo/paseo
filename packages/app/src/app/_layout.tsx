@@ -119,9 +119,9 @@ import { reportNativeUserActivity } from "@/hooks/native-user-activity";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
 import {
-  canChooseOpenProjectHost,
   createOpenProjectLaunchCoordinator,
   getOpenProjectTargetServerId,
+  resolveOpenProjectHostChoiceMode,
 } from "@/hooks/open-project-launch";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useOpenProject } from "@/hooks/use-open-project";
@@ -784,10 +784,10 @@ function OpenProjectListener() {
   const openProject = useOpenProject(targetServerId);
   const isHostConnected = useHostRuntimeIsConnected(targetServerId ?? "");
 
-  // Wait for startup host sources and any managed-daemon error/retry to clear before
-  // choosing a host so a saved remote host cannot preempt the local daemon and Retry
-  // does not lose the launch path.
-  const canChooseHost = canChooseOpenProjectHost({
+  // Wait for startup host sources and Retry blockers to clear. If local daemon startup
+  // failed while another host is online (no Retry screen), require explicit host choice
+  // so a local folder is never auto-sent to a remote host.
+  const hostChoiceMode = resolveOpenProjectHostChoiceMode({
     isWaitingForHost,
     daemonStartIsRunning,
     hasDaemonStartError,
@@ -796,13 +796,21 @@ function OpenProjectListener() {
 
   useEffect(() => {
     coordinator.sync({
-      canChooseHost,
+      hostChoiceMode,
       hasHosts,
       isHostConnected,
       chooseHost,
       openProject,
     });
-  }, [canChooseHost, chooseHost, coordinator, hasHosts, isHostConnected, launchState, openProject]);
+  }, [
+    chooseHost,
+    coordinator,
+    hasHosts,
+    hostChoiceMode,
+    isHostConnected,
+    launchState,
+    openProject,
+  ]);
 
   // Reading the pending path consumes it, so this effect must not re-run and discard the reply.
   useEffect(() => {
