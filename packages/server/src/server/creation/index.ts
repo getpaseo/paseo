@@ -10,9 +10,16 @@ import {
   type WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
 import { writeFileAtomic } from "../atomic-file.js";
+import { toWireError } from "../wire-error.js";
 import { generateWorkspaceId } from "../workspace-registry-model.js";
 import { WorkspaceProvisioningError } from "../session/workspace-provisioning/workspace-provisioning-service.js";
-import { WorktreeRequestError, toWorktreeWireError } from "../worktree-errors.js";
+import { MissingCheckoutTargetError } from "../resolve-worktree-creation-intent.js";
+import {
+  UnknownBranchError,
+  InvalidGitBranchNameError,
+  BranchAlreadyCheckedOutError,
+} from "../../utils/worktree.js";
+import { WorktreeRequestError } from "../worktree-errors.js";
 
 export class CreationPermissionError extends Error {
   readonly code = "permission_denied";
@@ -234,7 +241,8 @@ export class CreationService {
         (input.kind === "workspace" && !record.snapshot.workspace ? "workspace" : "agent");
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
-      const { code, rejectedBeforeProvision } = classifyCreationFailure(error);
+      const { code, message } = toWireError(error);
+      const rejectedBeforeProvision = isPreProvisionRejection(error, code);
       const unknown =
         !preparing &&
         (stage === "prompt" ||
@@ -245,7 +253,7 @@ export class CreationService {
       if (!unknown) record.inFlight = null;
       await this.publish(identity, record, {
         phase: "failed",
-        error: error instanceof Error ? error.message : String(error),
+        error: message,
         errorCode: code,
         failedStage: stage,
         outcomeUnknown: unknown,
@@ -375,24 +383,25 @@ export class CreationService {
     return result;
   }
 }
-function classifyCreationFailure(error: unknown): {
-  code: string | undefined;
-  rejectedBeforeProvision: boolean;
-} {
-  const worktreeError = error instanceof WorktreeRequestError ? error : toWorktreeWireError(error);
-  let code =
-    error instanceof Error && "code" in error && typeof error.code === "string"
-      ? error.code
-      : undefined;
-  if (worktreeError.code !== "unknown") code = worktreeError.code;
-  // An arbitrary branch code does not prove that checkout side effects were rejected.
-  const rejectedBeforeProvision =
+function isPreProvisionRejection(error: unknown, code: string): boolean {
+  const cause = error instanceof WorktreeRequestError ? (error.cause ?? error) : error;
+  return (
     code === "directory_not_found" ||
     code === "source_required" ||
     error instanceof WorkspaceProvisioningError ||
     error instanceof CreationPermissionError ||
-    worktreeError.code !== "unknown";
-  return { code, rejectedBeforeProvision };
+    cause instanceof UnknownBranchError ||
+    cause instanceof InvalidGitBranchNameError ||
+    cause instanceof BranchAlreadyCheckedOutError ||
+    cause instanceof MissingCheckoutTargetError ||
+    (cause instanceof WorktreeRequestError &&
+      [
+        "unknown_branch",
+        "invalid_branch_name",
+        "branch_already_checked_out",
+        "missing_checkout_target",
+      ].includes(code))
+  );
 }
 
 function hasCommittedCreation(record: Record): boolean {

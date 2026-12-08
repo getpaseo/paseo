@@ -47,7 +47,11 @@ import {
 } from "./agent-messages/index.js";
 import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
-import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
+import {
+  ensureAgentLoaded,
+  ensureUnarchivedAgentLoaded,
+  loadAgentHistory,
+} from "./agent-loading.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentClient,
@@ -11979,6 +11983,70 @@ test("native archive and restore release the loaded session writer", async () =>
   }
 });
 
+test("importing archived history preserves the last effective thinking option", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-archived-history-thinking-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const agentId = randomUUID();
+  const sessionId = "archived-thread";
+  const timestamp = new Date().toISOString();
+  const runtimeInfo = { provider: "codex", sessionId, thinkingOptionId: "low" };
+  const reply = { type: "assistant_message", text: "Archived reply" } as const;
+
+  class HistorySession extends TestAgentSession {
+    override async getRuntimeInfo() {
+      return { ...(await super.getRuntimeInfo()), thinkingOptionId: null };
+    }
+
+    override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+      yield { type: "timeline", provider: "codex", item: reply };
+    }
+  }
+
+  class HistoryClient extends TestAgentClient {
+    override async resumeSession(): Promise<AgentSession> {
+      return new HistorySession({ provider: "codex", cwd });
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new HistoryClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    await storage.upsert({
+      id: agentId,
+      provider: "codex",
+      cwd,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      archivedAt: timestamp,
+      lastStatus: "closed",
+      labels: {},
+      metadata: {},
+      config: { provider: "codex", cwd },
+      persistence: { provider: "codex", sessionId },
+      runtimeInfo,
+    });
+
+    const source = await loadAgentHistory(agentId, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      purpose: "history",
+    });
+
+    expect(await manager.getTimeline(agentId)).toEqual([reply]);
+    expect(source.kind === "live" && toAgentPayload(source.agent).effectiveThinkingOptionId).toBe(
+      "low",
+    );
+    expect((await storage.get(agentId))?.runtimeInfo).toEqual(runtimeInfo);
+  } finally {
+    await manager.closeAgent(agentId);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("unarchiveSnapshot skips native provider unarchive for active records", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-unarchive-active-"));
   const storagePath = join(workdir, "agents");
@@ -17131,6 +17199,64 @@ test("folds provider background work and clears it when the agent closes", async
 
   expect(events).toContainEqual({ type: "background_work", agentId: snapshot.id, items: [] });
   expect(manager.getAgentBackgroundWorkSummary(snapshot.id)).toBeUndefined();
+});
+
+test("an agent is waiting on its counted background work plus the agents it awaits", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-waiting-on-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let activeSession: TestAgentSession | null = null;
+  class BackgroundWorkClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      activeSession = new TestAgentSession(config);
+      return activeSession;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new BackgroundWorkClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000203",
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const awaited = new Map<string, number>();
+  const listeners = new Set<(agentId: string) => void>();
+  manager.setAwaitedAgents({
+    awaitedCount: (agentId) => awaited.get(agentId) ?? 0,
+    onAwaitedChange: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  const events: AgentManagerEvent[] = [];
+  manager.subscribe((event) => events.push(event), { agentId: snapshot.id, replayState: false });
+  expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+
+  // A heartbeat is listed but not counted.
+  manager.setDaemonBackgroundWork({
+    agentId: snapshot.id,
+    namespace: "heartbeat",
+    id: "schedule-1",
+    kind: "heartbeat",
+    countsAsRunning: false,
+    description: "Check build",
+    startedAt: "2026-10-06T10:00:00.000Z",
+    stop: async () => undefined,
+  });
+  expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+
+  activeSession?.pushEvent({
+    type: "background_work",
+    provider: "codex",
+    items: [{ id: "bash-1", kind: "shell", description: "sleep 20" }],
+  });
+  await vi.waitFor(() => expect(manager.getAgentWaitingOn(snapshot.id)).toBe(1));
+
+  awaited.set(snapshot.id, 2);
+  for (const listener of listeners) listener(snapshot.id);
+  expect(manager.getAgentWaitingOn(snapshot.id)).toBe(3);
+  expect(events).toContainEqual({ type: "waiting_on", agentId: snapshot.id });
 });
 
 test("does not deliver an internal agent's background work to global subscribers", async () => {

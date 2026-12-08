@@ -1630,6 +1630,18 @@ test(
       serverId,
       workspaces: [expect.objectContaining({ workspaceId: destination.workspaceId })],
     });
+    expect(
+      await call("inspect_workspace", { serverId, workspaceId: destination.workspaceId }),
+    ).toMatchObject({
+      serverId,
+      workspaceId: destination.workspaceId,
+      cwd: b.staticDir,
+    });
+    expect(await call("inspect_workspace", {})).toMatchObject({
+      serverId: directory.self.serverId,
+      workspaceId: workspace.id,
+      cwd: a.staticDir,
+    });
     const self = await call("create_agent", {
       title: "Self child",
       provider: "claude/claude-test",
@@ -1698,14 +1710,14 @@ test(
     expect(await call("list_agents", { serverId })).toMatchObject({
       serverId,
       agents: expect.arrayContaining([
-        expect.objectContaining({ id: remote.agentId, title: "B child", cwd: b.staticDir }),
+        expect.objectContaining({ agentId: remote.agentId, title: "B child", cwd: b.staticDir }),
       ]),
     });
     expect(await call("list_agents", {})).toMatchObject({
       serverId: directory.self.serverId,
       agents: expect.arrayContaining([
         expect.objectContaining({
-          id: remote.agentId,
+          agentId: remote.agentId,
           title: "Unrelated equal ID on A",
           cwd: a.staticDir,
         }),
@@ -1754,7 +1766,7 @@ test(
       expect(await call("list_agents", selector)).toMatchObject({
         serverId: directory.self.serverId,
         agents: expect.arrayContaining([
-          expect.objectContaining({ id: self.agentId, title: "Self child" }),
+          expect.objectContaining({ agentId: self.agentId, title: "Self child" }),
         ]),
       });
       await expect
@@ -1909,7 +1921,7 @@ test(
     expect(task.content).toEqual([
       expect.objectContaining({
         type: "text",
-        text: expect.stringContaining('"deliveryStatus": "queued"'),
+        text: expect.stringContaining('"deliveryStatus":"queued"'),
       }),
     ]);
     expect(task.structuredContent).toMatchObject({
@@ -2228,6 +2240,70 @@ test(
     expect(await remoteMode("claude/claude-test", { modeId: "default" })).toBe("default");
     // Another provider's modes are unknown here, so the destination applies its own default.
     expect(await remoteMode("codex/gpt-5.4")).toBeNull();
+  },
+);
+
+test(
+  "a constrained caller leaves remote agent modes to its harness and the destination host",
+  { timeout: 30000 },
+  async () => {
+    const clients = createTestAgentClients();
+    const catalog = clients.codex!.fetchCatalog.bind(clients.codex);
+    // An untiered mode only the destination knows about.
+    clients.codex!.fetchCatalog = async (options) => {
+      const listed = await catalog(options);
+      return { ...listed, modes: [...listed.modes, { id: "careful", label: "Careful" }] };
+    };
+    const a = await daemon({ mcpEnabled: true });
+    const b = await daemon({ agentClients: clients });
+    const origin = await api(a);
+    const destination = await api(b);
+    await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+    const serverId = (await online(origin.paseo)).hosts[0]!.serverId!;
+    const workspace = await origin.paseo.workspaces.create({
+      source: { kind: "directory", path: a.staticDir },
+    });
+    const remoteWorkspace = await destination.paseo.workspaces.create({
+      source: { kind: "directory", path: b.staticDir },
+    });
+    const parent = await workspace.agents.create({
+      config: { provider: "claude/claude-test", modeId: "default" },
+      title: "Constrained parent",
+    });
+    const mcp = new Client({ name: "constrained-parent", version: "1" });
+    cleanup.push(() => mcp.close());
+    await mcp.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
+      ),
+    );
+
+    const created = await mcp.callTool({
+      name: "create_agent",
+      arguments: {
+        serverId,
+        workspaceId: remoteWorkspace.id,
+        provider: "codex/gpt-5.4",
+        title: "Remote child",
+        initialPrompt: "Reply with OK",
+        settings: { modeId: "careful" },
+      },
+    });
+    expect(created.isError, JSON.stringify(created)).not.toBe(true);
+    expect(created.structuredContent).toMatchObject({ type: "codex", currentModeId: "careful" });
+
+    const unrelated = await remoteWorkspace.agents.create({
+      config: { provider: "codex/gpt-5.4", modeId: "auto" },
+      title: "Remote codex",
+    });
+    const sent = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: { serverId, agentId: unrelated.id, prompt: "Go", sessionMode: "careful" },
+    });
+    expect(sent.isError, JSON.stringify(sent)).not.toBe(true);
+    await expect
+      .poll(async () => (await destination.client.fetchAgent(unrelated.id))?.agent.currentModeId)
+      .toBe("careful");
   },
 );
 

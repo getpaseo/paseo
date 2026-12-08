@@ -1278,11 +1278,11 @@ describe("agent MCP protocol negotiation", () => {
       });
       expect(listed.isError).not.toBe(true);
       const listedPayload = getStructuredContent(listed);
-      const agents = listedPayload?.agents as Array<{ id: string; shortId: string }>;
-      const listedAgent = agents.find((agent) => agent.id === fullId);
-      expect(listedAgent?.shortId).toBe(fullId.slice(0, 7));
+      const agents = listedPayload?.agents as Array<{ agentId: string }>;
+      const listedAgent = agents.find((agent) => agent.agentId === fullId);
+      expect(listedAgent?.agentId).toBe(fullId);
 
-      const shortId = listedAgent!.shortId;
+      const shortId = fullId.slice(0, 7);
       const status = await daemon.client.callTool({
         name: "get_agent_status",
         args: { agentId: shortId },

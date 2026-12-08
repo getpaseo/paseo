@@ -34,6 +34,7 @@ import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleDashed from "lucide-react-native/icons/circle-dashed";
 import CircleDot from "lucide-react-native/icons/circle-dot";
 import CircleX from "lucide-react-native/icons/circle-x";
 import { useToast } from "@/contexts/toast-context";
@@ -103,11 +104,15 @@ const attentionGroupIconProps = densityIconProps("sm", (theme) => ({
 const runningGroupIconProps = densityIconProps("sm", (theme) => ({
   color: getStatusDotColor({ theme, bucket: "running" }) ?? undefined,
 }));
+const waitingGroupIconProps = densityIconProps("sm", (theme) => ({
+  color: getStatusDotColor({ theme, bucket: "waiting" }) ?? undefined,
+}));
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
+const ThemedCircleDashed = withUnistyles(CircleDashed);
 const ThemedCircleDot = withUnistyles(CircleDot);
 const ThemedCircleX = withUnistyles(CircleX);
 const EMPTY_SHORTCUT_INDEX = new Map<string, number>();
@@ -609,6 +614,9 @@ function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
       return <ThemedCircleCheck uniProps={attentionGroupIconProps} />;
     case "running":
       return <ThemedCircleDot uniProps={runningGroupIconProps} />;
+    case "waiting":
+      // The dashed circle teaches what the dashed ring on a waiting row means.
+      return <ThemedCircleDashed uniProps={waitingGroupIconProps} />;
     case "done":
       return <ThemedCircleCheck uniProps={mutedGroupIconProps} />;
   }
@@ -939,7 +947,12 @@ function StatusWorkspaceRowInnerContent({
   const startDragPress = dragInteraction?.handlePressIn;
   const moveDragPress = dragInteraction?.handleTouchMove;
   const endDragPress = dragInteraction?.handlePressOut;
-  const { onPress: handleNavigatePress, feedback } = useWorkspaceRowPress({
+  const {
+    onPress: handleNavigatePress,
+    onPressIn: handleNavigatePressIn,
+    delayPressIn,
+    feedback,
+  } = useWorkspaceRowPress({
     didLongPressRef,
     onPress,
     selected,
@@ -948,6 +961,7 @@ function StatusWorkspaceRowInnerContent({
   const { onPress: handleRowPress, onPressIn: handleRowPressIn } = useWorkspaceSelectionPress({
     workspaceKey: workspace.workspaceKey,
     onNavigate: handleNavigatePress,
+    onNavigatePressIn: handleNavigatePressIn,
     onPressIn: startDragPress,
   });
 
@@ -1030,6 +1044,7 @@ function StatusWorkspaceRowInnerContent({
               style={workspaceRowStyle}
               highlightStyle={isEditingTitle ? undefined : styles.workspaceRowPressed}
               onHighlightChange={setIsHighlighted}
+              delayPressIn={delayPressIn}
               onPressIn={isEditingTitle ? undefined : handleRowPressIn}
               onTouchMove={disableDrag ? undefined : moveDragPress}
               onPressOut={disableDrag ? undefined : endDragPress}

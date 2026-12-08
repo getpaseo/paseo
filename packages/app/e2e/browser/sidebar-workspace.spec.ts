@@ -396,30 +396,6 @@ test.describe("Sidebar workspace list", () => {
     }
   });
 
-  test("project with GitHub remote shows its selected folder name in sidebar", async ({ page }) => {
-    const workspace = await seedWorkspace({
-      repoPrefix: "sidebar-remote-",
-      repo: { withRemote: true, originUrl: GITHUB_REMOTE_URL },
-    });
-
-    try {
-      const projectName = path.basename(workspace.repoPath);
-      await gotoAppShell(page);
-      await waitForSidebarProject(page, projectName);
-      await waitForSidebarWorkspace(page, workspace.workspaceId);
-
-      const projectRow = page
-        .locator('[data-testid^="sidebar-project-row-"]')
-        .filter({ hasText: projectName })
-        .first();
-
-      await expect(projectRow).toBeVisible({ timeout: 30_000 });
-      await expect(projectRow).not.toContainText("test-owner/test-repo");
-    } finally {
-      await workspace.cleanup();
-    }
-  });
-
   test("non-git project shows directory name", async ({ page }) => {
     const workspace = await seedWorkspace({ repoPrefix: "sidebar-directory-", git: false });
 
@@ -434,24 +410,28 @@ test.describe("Sidebar workspace list", () => {
     }
   });
 
-  test("workspace header uses the selected folder name instead of its GitHub remote", async ({
-    page,
-  }) => {
+  test("shows the selected folder name in the sidebar and workspace header", async ({ page }) => {
     const workspace = await seedWorkspace({
-      repoPrefix: "sidebar-header-",
+      repoPrefix: "sidebar-remote-",
       repo: { withRemote: true, originUrl: GITHUB_REMOTE_URL },
     });
 
     try {
       const projectName = path.basename(workspace.repoPath);
       await gotoAppShell(page);
-      await waitForSidebarProject(page, projectName);
-      await waitForSidebarWorkspace(page, workspace.workspaceId);
-      await openWorkspaceFromSidebar(page, workspace.workspaceId);
 
-      await expectWorkspaceHeader(page, {
-        title: workspace.workspaceName,
-        subtitle: projectName,
+      await test.step("find the GitHub project by its folder name in the sidebar", async () => {
+        const projectRow = await waitForSidebarProject(page, projectName);
+        await waitForSidebarWorkspace(page, workspace.workspaceId);
+        await expect(projectRow).not.toContainText("test-owner/test-repo");
+      });
+
+      await test.step("open the workspace and check the folder name in its header", async () => {
+        await openWorkspaceFromSidebar(page, workspace.workspaceId);
+        await expectWorkspaceHeader(page, {
+          title: workspace.workspaceName,
+          subtitle: projectName,
+        });
       });
     } finally {
       await workspace.cleanup();

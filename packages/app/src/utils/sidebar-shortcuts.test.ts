@@ -37,6 +37,7 @@ function workspace(input: {
     statusBucket: input.statusBucket ?? "done",
     archivingAt: null,
     statusEnteredAt: input.statusEnteredAt ?? null,
+    waitingOn: 0,
     diffStat: null,
     prHint: null,
     archiveHasUncommittedChanges: null,

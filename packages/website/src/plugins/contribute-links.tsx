@@ -7,7 +7,7 @@ const LINK_CLASS =
 const PRIMARY_BUTTON_CLASS =
   "inline-flex items-center justify-center rounded-lg bg-foreground px-4 py-2 text-sm font-medium text-background transition-colors hover:bg-foreground/90";
 const SECONDARY_BUTTON_CLASS =
-  "inline-flex items-center justify-center rounded-lg border border-white/12 px-4 py-2 text-sm text-white transition-colors hover:bg-white/10";
+  "inline-flex items-center justify-center rounded-lg border border-hairline-strong px-4 py-2 text-sm text-foreground transition-colors hover:bg-surface-hover";
 
 /** "Read the docs" and "Submit a plugin", as two quiet links. */
 export function ContributeLinks() {
@@ -47,7 +47,7 @@ export function ContributeSection() {
   return (
     <section
       aria-labelledby="build-your-own"
-      className="mt-20 rounded-xl border border-white/10 bg-white/[0.03] px-6 py-8 text-center sm:px-8"
+      className="mt-20 rounded-xl border border-hairline bg-surface-subtle px-6 py-8 text-center sm:px-8"
     >
       <h2 id="build-your-own" className="text-lg font-medium">
         {t("plugins.buildTitle")}

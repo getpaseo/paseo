@@ -32,10 +32,23 @@ export interface StatusRingProps {
  */
 export function StatusRingFrame({ backdrop, children }: StatusRingProps & { children: ReactNode }) {
   return (
-    <View style={[styles.frame, getBackdropStyle(backdrop)]} testID="status-ring">
+    <StatusMarkFrame backdrop={backdrop} testID="status-ring">
       <View style={styles.track} />
       {children}
       <View style={styles.centerDot} />
+    </StatusMarkFrame>
+  );
+}
+
+/** The box and knockout every busy mark is drawn in, so running and waiting fill the same space. */
+export function StatusMarkFrame({
+  backdrop,
+  children,
+  testID,
+}: StatusRingProps & { children: ReactNode; testID: string }) {
+  return (
+    <View style={[styles.frame, getBackdropStyle(backdrop)]} testID={testID}>
+      {children}
     </View>
   );
 }

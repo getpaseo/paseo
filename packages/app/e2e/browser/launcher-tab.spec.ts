@@ -5,7 +5,7 @@ import {
   assertNewTabMenuTriggerVisible,
   openNewTabMenuWithShortcut,
   clickNewChat,
-  clickNewTerminal,
+  openNewTerminalMenuItem,
   countTabsOfKind,
   waitForTabBar,
   pressNewTabShortcut,
@@ -228,20 +228,26 @@ test.describe("Tab creation", () => {
 
   test("the Terminal menu creates a terminal within the visual budget", async ({ page }) => {
     test.setTimeout(45_000);
-    await gotoWorkspace(page, workspace.workspaceId);
+    // Its own workspace: a terminal left by an earlier test would satisfy the surface locator.
+    const terminalWorkspace = await seedWorkspace({ repoPrefix: "launcher-terminal-e2e-" });
 
-    const elapsed = await measureTileTransition(
-      page,
-      () => clickNewTerminal(page),
-      terminalSurfaceLocator(page),
-      20_000,
-    );
-    expect(elapsed).toBeLessThan(5_000);
-    await expectTerminalSurfaceVisible(page);
+    try {
+      await gotoWorkspace(page, terminalWorkspace.workspaceId);
+      const terminalItem = await openNewTerminalMenuItem(page);
 
-    const tabsAfter = await getTabTestIds(page);
-    const terminalTabs = tabsAfter.filter((id) => id.includes("terminal"));
-    expect(terminalTabs.length).toBeGreaterThanOrEqual(1);
+      const elapsed = await measureTileTransition(
+        page,
+        () => terminalItem.click(),
+        terminalSurfaceLocator(page),
+        20_000,
+      );
+      expect(elapsed).toBeLessThan(5_000);
+
+      const tabsAfter = await getTabTestIds(page);
+      expect(tabsAfter.filter((id) => id.includes("terminal"))).toHaveLength(1);
+    } finally {
+      await terminalWorkspace.cleanup();
+    }
   });
 
   test("launching a profile from the New tab menu drops its empty prompt argument", async ({
