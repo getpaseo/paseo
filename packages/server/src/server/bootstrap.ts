@@ -1633,6 +1633,8 @@ async function assemblePaseoDaemon({
     }),
   });
 
+  agentManager.setAwaitedAgents(finishSubscriptions);
+
   /** A deleted agent's queue goes with it, and a withdrawn message has no completion to report. */
   function connectAgentMessageLifecycle(
     agentMessages: AgentMessageDelivery,

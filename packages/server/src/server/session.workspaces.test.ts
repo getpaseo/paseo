@@ -253,6 +253,8 @@ function makeAgent(input: {
   attentionReason?: AgentSnapshotPayload["attentionReason"];
   attentionTimestamp?: string | null;
   labels?: Record<string, string>;
+  backgroundWork?: AgentSnapshotPayload["backgroundWork"];
+  waitingOn?: number;
 }): AgentSnapshotPayload {
   const pendingPermissionCount = input.pendingPermissions ?? 0;
   return {
@@ -293,6 +295,8 @@ function makeAgent(input: {
     requiresAttention: input.requiresAttention ?? false,
     attentionReason: input.attentionReason ?? null,
     attentionTimestamp: input.attentionTimestamp ?? null,
+    ...(input.backgroundWork ? { backgroundWork: input.backgroundWork } : {}),
+    ...(input.waitingOn === undefined ? {} : { waitingOn: input.waitingOn }),
     archivedAt: null,
   };
 }
@@ -3762,6 +3766,54 @@ test("branch/detached policies and dominant status bucket are deterministic", as
   expect(result.entries[0]?.status).toBe("needs_input");
 });
 
+test("an idle agent with background work makes its workspace waiting only for clients that know the state", async () => {
+  const deliveries = new Map<object, SessionOutboundMessage[]>();
+  const session = createSessionForWorkspaceTests({
+    onMessageToSource: (source, message) => {
+      deliveries.set(source, [...(deliveries.get(source) ?? []), message]);
+    },
+  });
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    createPersistedWorkspaceRecord({
+      workspaceId: "ws-waiting",
+      projectId: "proj-waiting",
+      cwd: REPO_CWD,
+      kind: "local_checkout",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+  ];
+  session.listAgentPayloads = async () => [
+    makeAgent({
+      id: "a1",
+      cwd: REPO_CWD,
+      workspaceId: "ws-waiting",
+      status: "idle",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+      backgroundWork: { count: 1 },
+    }),
+  ];
+
+  const olderApp = {};
+  const currentApp = {};
+  session.updateClientCapabilities({}, olderApp);
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceWaitingStatus]: true }, currentApp);
+  for (const source of [olderApp, currentApp]) {
+    await session.handleMessage(
+      { type: "fetch_workspaces_request", requestId: "fetch-waiting" },
+      source,
+    );
+  }
+
+  const statusSeenBy = (source: object) =>
+    filterByType(deliveries.get(source) ?? [], "fetch_workspaces_response").map((message) =>
+      message.payload.entries.map((entry) => entry.status),
+    );
+  expect(statusSeenBy(currentApp)).toEqual([["waiting"]]);
+  expect(statusSeenBy(olderApp)).toEqual([["running"]]);
+});
+
 test("subdirectory agents contribute to their owning workspace descriptor", async () => {
   const session = createSessionForWorkspaceTests();
   session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
@@ -6618,7 +6670,12 @@ test("listWorkspaceDescriptorsSnapshot keeps git workspaces on the baseline desc
   expect(describeWorkspaceRecord).toHaveBeenCalledWith(workspace, project);
   expect(describeWorkspaceRecordWithGitData).not.toHaveBeenCalled();
   expect(descriptors).toEqual([
-    { ...baselineDescriptor, createdAt: workspace.createdAt, lastUserMessageAt: null },
+    {
+      ...baselineDescriptor,
+      createdAt: workspace.createdAt,
+      lastUserMessageAt: null,
+      waitingOn: 0,
+    },
   ]);
 });
 
@@ -7139,6 +7196,135 @@ test("emitWorkspaceUpdatesForWorkspaceIds includes archiving state and dedupes u
       },
     },
   ]);
+});
+
+test("a workspace update goes out when what an agent waits on changes, not when it is reported unchanged", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-waiting-count",
+    projectId: "proj-waiting-count",
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    workspace,
+  ];
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceWaitingStatus]: true });
+  await session.handleMessage({
+    type: "fetch_workspaces_request",
+    requestId: "sub-waiting-count",
+    filter: undefined,
+    subscribe: { subscriptionId: "sub-waiting-count" },
+  });
+  const report = async (waitingOn: number) => {
+    session.listAgentPayloads = async () => [
+      makeAgent({
+        id: "lead",
+        cwd: REPO_CWD,
+        workspaceId: workspace.workspaceId,
+        status: "idle",
+        updatedAt: "2026-03-01T12:00:00.000Z",
+        waitingOn,
+      }),
+    ];
+    emitted.length = 0;
+    await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+    return filterByType(emitted, "workspace_update").flatMap((message) =>
+      message.payload.kind === "upsert"
+        ? [[message.payload.workspace.status, message.payload.workspace.waitingOn]]
+        : [],
+    );
+  };
+
+  expect(await report(3)).toEqual([["waiting", 3]]);
+  expect(await report(3)).toEqual([]);
+  expect(await report(2)).toEqual([["waiting", 2]]);
+  expect(await report(0)).toEqual([["done", 0]]);
+});
+
+test("a live workspace update shows a waiting workspace as running to an app that predates waiting", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-waiting-live-old-app",
+    projectId: "proj-waiting-live-old-app",
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    workspace,
+  ];
+  // No workspaceWaitingStatus capability: an app from before the waiting state.
+  session.updateClientCapabilities({});
+  await session.handleMessage({
+    type: "fetch_workspaces_request",
+    requestId: "sub-waiting-live-old-app",
+    filter: undefined,
+    subscribe: { subscriptionId: "sub-waiting-live-old-app" },
+  });
+  session.listAgentPayloads = async () => [
+    makeAgent({
+      id: "lead",
+      cwd: REPO_CWD,
+      workspaceId: workspace.workspaceId,
+      status: "idle",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+      waitingOn: 2,
+    }),
+  ];
+  emitted.length = 0;
+  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+
+  const statuses = filterByType(emitted, "workspace_update").flatMap((message) =>
+    message.payload.kind === "upsert" ? [message.payload.workspace.status] : [],
+  );
+  expect(statuses).toEqual(["running"]);
+});
+
+test("fetching one waiting workspace shows it as running to an app that predates waiting", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-waiting-fetch-old-app",
+    projectId: "proj-waiting-fetch-old-app",
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    workspace,
+  ];
+  session.listAgentPayloads = async () => [
+    makeAgent({
+      id: "lead",
+      cwd: REPO_CWD,
+      workspaceId: workspace.workspaceId,
+      status: "idle",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+      waitingOn: 2,
+    }),
+  ];
+  // No workspaceWaitingStatus capability: an app from before the waiting state.
+  session.updateClientCapabilities({});
+  await session.handleMessage({
+    type: "fetch_workspace_request",
+    requestId: "fetch-waiting-old-app",
+    workspaceId: workspace.workspaceId,
+  });
+
+  const statuses = filterByType(emitted, "fetch_workspace_response").map(
+    (message) => message.payload.workspace?.status,
+  );
+  expect(statuses).toEqual(["running"]);
 });
 
 test("external workspace updates emit one deduplicated batch", async () => {

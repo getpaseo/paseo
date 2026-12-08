@@ -17201,6 +17201,64 @@ test("folds provider background work and clears it when the agent closes", async
   expect(manager.getAgentBackgroundWorkSummary(snapshot.id)).toBeUndefined();
 });
 
+test("an agent is waiting on its counted background work plus the agents it awaits", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-waiting-on-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let activeSession: TestAgentSession | null = null;
+  class BackgroundWorkClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      activeSession = new TestAgentSession(config);
+      return activeSession;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new BackgroundWorkClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000203",
+  });
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const awaited = new Map<string, number>();
+  const listeners = new Set<(agentId: string) => void>();
+  manager.setAwaitedAgents({
+    awaitedCount: (agentId) => awaited.get(agentId) ?? 0,
+    onAwaitedChange: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  const events: AgentManagerEvent[] = [];
+  manager.subscribe((event) => events.push(event), { agentId: snapshot.id, replayState: false });
+  expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+
+  // A heartbeat is listed but not counted.
+  manager.setDaemonBackgroundWork({
+    agentId: snapshot.id,
+    namespace: "heartbeat",
+    id: "schedule-1",
+    kind: "heartbeat",
+    countsAsRunning: false,
+    description: "Check build",
+    startedAt: "2026-10-06T10:00:00.000Z",
+    stop: async () => undefined,
+  });
+  expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+
+  activeSession?.pushEvent({
+    type: "background_work",
+    provider: "codex",
+    items: [{ id: "bash-1", kind: "shell", description: "sleep 20" }],
+  });
+  await vi.waitFor(() => expect(manager.getAgentWaitingOn(snapshot.id)).toBe(1));
+
+  awaited.set(snapshot.id, 2);
+  for (const listener of listeners) listener(snapshot.id);
+  expect(manager.getAgentWaitingOn(snapshot.id)).toBe(3);
+  expect(events).toContainEqual({ type: "waiting_on", agentId: snapshot.id });
+});
+
 test("does not deliver an internal agent's background work to global subscribers", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-background-work-internal-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

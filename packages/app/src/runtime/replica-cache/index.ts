@@ -270,6 +270,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   lastUserMessageAt: IsoDateSchema.nullable(),
   status: AgentStatusSchema,
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
+  waitingOn: z.number().int().nonnegative().optional(),
   activeTurn: z
     .strictObject({
       turnId: z.string(),
@@ -364,8 +365,11 @@ const StoredWorkspaceSchema = z.strictObject({
   labels: z.array(z.string()).optional(),
   // Require metadata so older rows written before metadata was cached invalidate the workspace cursor.
   metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
-  status: z.enum(["needs_input", "failed", "running", "attention", "done"]),
+  status: z.enum(["needs_input", "failed", "running", "waiting", "attention", "done"]),
   statusEnteredAt: IsoDateSchema.nullable(),
+  // Required, with null for a daemon that does not send it: a row cached without the key would
+  // restore as "waiting on nothing" and the current cursor would never bring the count back.
+  waitingOn: z.number().int().nonnegative().nullable(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
@@ -807,6 +811,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     ...(agent.background ? { background: true } : {}),
     requiresAttention: agent.requiresAttention ?? false,
     backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
@@ -840,7 +845,11 @@ function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
 }
 
 function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
-  return normalizeWorkspaceDescriptor({ ...stored, createdAt: stored.createdAt ?? undefined });
+  return normalizeWorkspaceDescriptor({
+    ...stored,
+    createdAt: stored.createdAt ?? undefined,
+    waitingOn: stored.waitingOn ?? undefined,
+  });
 }
 
 function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
@@ -866,6 +875,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     metadata: workspace.metadata ?? {},
     status: workspace.status,
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
+    waitingOn: workspace.waitingOn ?? null,
     activityAt: null,
     archivingAt: workspace.archivingAt,
     diffStat: workspace.diffStat,

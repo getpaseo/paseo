@@ -24,6 +24,7 @@ import { z } from "zod";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createAgentMcpServer as createAgentMcpServerWithDependencies } from "./mcp-server.js";
+import { WorkspaceInspectPayloadSchema } from "./discovery-projections.js";
 import { PaseoToolInputError } from "./tools/types.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { ensureAgentLoaded } from "./agent-loading.js";
@@ -270,6 +271,7 @@ function buildAgentManagerSpies() {
     notifyAgentState: vi.fn(),
     getAgent: vi.fn(),
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
+    getAgentWaitingOn: vi.fn().mockReturnValue(0),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
     resumeAgentFromPersistence: vi.fn(),
@@ -2982,6 +2984,40 @@ describe("create_agent MCP tool", () => {
       hasMore: false,
       workspaces: [expect.objectContaining({ workspaceId: "ws-03" })],
     });
+  });
+
+  it("reports a waiting workspace through inspect_workspace within its declared output", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "ws-waiting",
+      projectId: "project-1",
+      cwd: REPO_CWD,
+      kind: "worktree",
+      displayName: "feat/waiting",
+      createdAt: "2026-07-17T00:00:00.000Z",
+      updatedAt: "2026-07-17T01:00:00.000Z",
+    });
+    spies.agentManager.listAgents.mockReturnValue([
+      createManagedAgent({ id: "lead", cwd: REPO_CWD, workspaceId: "ws-waiting" }),
+    ]);
+    spies.agentManager.getAgentWaitingOn.mockReturnValue(2);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceRegistry: {
+        get: vi.fn(async () => workspace),
+        listActive: vi.fn(async () => [workspace]),
+        upsert: vi.fn(async () => undefined),
+      },
+      logger,
+    });
+    const tool = registeredTool(server, "inspect_workspace");
+
+    const result = await invokeToolWithParsedInput(tool, { workspaceId: "ws-waiting" });
+
+    expect(result.structuredContent).toMatchObject({ status: "waiting" });
+    expect(WorkspaceInspectPayloadSchema.safeParse(result.structuredContent).success).toBe(true);
   });
 
   it("inspects a workspace by explicit id or caller workspace and enforces policy", async () => {
@@ -8089,6 +8125,7 @@ describe("agent snapshot MCP serialization", () => {
         spies.agentManager.listAgents.mockReturnValue([agent]);
       }
       spies.agentManager.getAgentBackgroundWorkSummary.mockReturnValue({ count: 1 });
+      spies.agentManager.getAgentWaitingOn.mockReturnValue(3);
 
       const server = await createAgentMcpServer({
         agentManager,
@@ -8103,10 +8140,16 @@ describe("agent snapshot MCP serialization", () => {
 
       expect(status.structuredContent).toEqual({
         status: "idle",
-        snapshot: expect.objectContaining({ status: "idle", backgroundWork: { count: 1 } }),
+        snapshot: expect.objectContaining({
+          status: "idle",
+          backgroundWork: { count: 1 },
+          waitingOn: 3,
+        }),
       });
       expect(list.structuredContent).toEqual({
-        agents: [expect.objectContaining({ agentId: "agent-with-shell", status: "idle" })],
+        agents: [
+          expect.objectContaining({ agentId: "agent-with-shell", status: "idle", waitingOn: 3 }),
+        ],
         totalCount: 1,
         hasMore: false,
       });

@@ -168,6 +168,7 @@ import {
   type DaemonBackgroundWorkInput,
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
+import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
@@ -447,6 +448,8 @@ export type AgentManagerEvent =
       retirementCount: number;
     }
   | { type: "background_work"; agentId: string; items: AgentBackgroundWorkItem[] }
+  /** The agents `agentId` awaits a finish notification from changed in number. */
+  | { type: "waiting_on"; agentId: string }
   | {
       type: "agent_stream";
       agentId: string;
@@ -514,6 +517,12 @@ export interface AgentAttentionEvent {
 }
 
 export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
+
+/** Which agents each agent awaits a finish notification from. Finish subscriptions own the answer. */
+export interface AwaitedAgents {
+  awaitedCount(agentId: string): number;
+  onAwaitedChange(listener: (agentId: string) => void): () => void;
+}
 
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
 
@@ -916,11 +925,12 @@ interface SteerEventBarrier {
   events: AgentStreamEvent[];
 }
 
-const BUSY_STATUSES: Set<AgentLifecycleStatus> = new Set(["initializing", "running"]);
+const STARTING_OR_RUNNING: Set<AgentLifecycleStatus> = new Set(["initializing", "running"]);
 const AgentIdSchema = z.guid();
 
-function isAgentBusy(status: AgentLifecycleStatus): boolean {
-  return BUSY_STATUSES.has(status);
+// Not the protocol's isAgentBusy, which also counts what the agent waits on after its turn.
+function isStartingOrRunning(status: AgentLifecycleStatus): boolean {
+  return STARTING_OR_RUNNING.has(status);
 }
 
 function isTurnTerminalEvent(event: AgentStreamEvent): boolean {
@@ -1246,6 +1256,7 @@ export class AgentManager {
    */
   private readonly runningProviderSubagents = new Map<string, Set<string>>();
   private readonly backgroundWork = new AgentBackgroundWorkStore();
+  private awaitedAgents?: AwaitedAgents;
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
@@ -2066,6 +2077,23 @@ export class AgentManager {
 
   getAgentBackgroundWorkSummary(agentId: string) {
     return this.backgroundWork.summary(agentId);
+  }
+
+  /**
+   * Whatever the agent started and still waits to hear from: its counted background work plus the
+   * agents it awaits a finish notification from. Clients read this one number.
+   */
+  getAgentWaitingOn(agentId: string): number {
+    return (
+      countedBackgroundWork(this.backgroundWork.summary(agentId)) +
+      (this.awaitedAgents?.awaitedCount(agentId) ?? 0)
+    );
+  }
+
+  /** Counts the agents each agent awaits, and announces a change in that count. */
+  setAwaitedAgents(awaited: AwaitedAgents): void {
+    this.awaitedAgents = awaited;
+    awaited.onAwaitedChange((agentId) => this.dispatch({ type: "waiting_on", agentId }));
   }
 
   /** The live session started work that will start another turn by itself. */
@@ -6090,7 +6118,7 @@ export class AgentManager {
     }
 
     const initialStatus = snapshot.lifecycle;
-    const initialBusy = isAgentBusy(initialStatus) || hasForegroundTurn;
+    const initialBusy = isStartingOrRunning(initialStatus) || hasForegroundTurn;
     const waitForActive = options?.waitForActive ?? false;
     if (!waitForActive && !initialBusy) {
       return {
@@ -6121,7 +6149,7 @@ export class AgentManager {
 
       let currentStatus: AgentLifecycleStatus = initialStatus;
       let hasStarted =
-        isAgentBusy(initialStatus) ||
+        isStartingOrRunning(initialStatus) ||
         Boolean(snapshot.activeForegroundTurnId) ||
         pendingForegroundRun?.start.status === "started";
       let terminalStatusOverride: AgentLifecycleStatus | null = null;
@@ -6195,7 +6223,7 @@ export class AgentManager {
               finish(pending);
               return;
             }
-            if (isAgentBusy(event.agent.lifecycle)) {
+            if (isStartingOrRunning(event.agent.lifecycle)) {
               hasStarted = true;
               return;
             }
@@ -8082,7 +8110,7 @@ export class AgentManager {
       }
       if (
         subscriber.agentId &&
-        event.type === "background_work" &&
+        (event.type === "background_work" || event.type === "waiting_on") &&
         subscriber.agentId !== event.agentId
       ) {
         continue;
@@ -8120,7 +8148,8 @@ export class AgentManager {
     if (event.type === "agent_state") return event.agent.internal === true;
     if (event.type === "agent_removed") return event.internal;
     if (event.type === "agent_stream") return this.agents.get(event.agentId)?.internal === true;
-    if (event.type === "background_work") return this.agents.get(event.agentId)?.internal === true;
+    if (event.type === "background_work" || event.type === "waiting_on")
+      return this.agents.get(event.agentId)?.internal === true;
     if (event.type !== "provider_subagent") return false;
     const parentAgentId =
       event.event.type === "upsert"

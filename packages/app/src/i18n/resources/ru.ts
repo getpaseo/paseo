@@ -445,6 +445,7 @@ export const ru: TranslationResources = {
       answerPlaceholder: "Введите ответ...",
       otherPlaceholder: "Другой ответ...",
     },
+    waitingOnAgents: "Ожидает агентов",
     backgroundWork: {
       heartbeat: "Периодический сигнал",
       pillOne: "1 фоновая задача",
@@ -1353,6 +1354,7 @@ export const ru: TranslationResources = {
       failed: "Ошибка",
       readyToReview: "На проверку",
       working: "В работе",
+      waiting: "Ожидание",
       done: "Готово",
     },
     display: {
@@ -1386,6 +1388,7 @@ export const ru: TranslationResources = {
         checks: "Проверки",
         services: "Сервисы",
         labels: "Метки",
+        waitingCount: "Число ожидаемых",
         diff: "Статистика изменений",
         timestamp: "Последняя активность",
       },
@@ -2471,6 +2474,7 @@ export const ru: TranslationResources = {
     pillLabelOne: "1 субагент",
     pillLabelMany: "Субагентов: {{count}}",
     pillLabelWorking: "{{count}} в работе",
+    pillLabelWaiting: "{{count}} в ожидании",
     pillLabelFailed: "{{count}} с ошибкой",
     pillLabelNeedsInputOne: "1 ожидает ввода",
     pillLabelNeedsInputMany: "{{count}} ожидают ввода",

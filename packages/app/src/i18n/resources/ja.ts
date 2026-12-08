@@ -446,6 +446,7 @@ export const ja: TranslationResources = {
       answerPlaceholder: "回答を入力...",
       otherPlaceholder: "その他...",
     },
+    waitingOnAgents: "エージェントを待機中",
     backgroundWork: {
       heartbeat: "ハートビート",
       pillOne: "バックグラウンドタスク1件",
@@ -1348,6 +1349,7 @@ export const ja: TranslationResources = {
       failed: "失敗",
       readyToReview: "レビュー待ち",
       working: "実行中",
+      waiting: "待機中",
       done: "完了",
     },
     display: {
@@ -1381,6 +1383,7 @@ export const ja: TranslationResources = {
         checks: "チェック",
         services: "サービス",
         labels: "ラベル",
+        waitingCount: "待機数",
         diff: "差分統計",
         timestamp: "最終アクティビティ",
       },
@@ -2455,6 +2458,7 @@ export const ja: TranslationResources = {
     pillLabelOne: "サブエージェント 1 件",
     pillLabelMany: "サブエージェント {{count}} 件",
     pillLabelWorking: "{{count}} 件実行中",
+    pillLabelWaiting: "{{count}} 件待機中",
     pillLabelFailed: "{{count}} 件失敗",
     pillLabelNeedsInputOne: "1 件が入力待ち",
     pillLabelNeedsInputMany: "{{count}} 件が入力待ち",

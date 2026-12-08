@@ -4067,7 +4067,11 @@ async function projectLiveAgentSnapshot(
 ) {
   const snapshot = await serializeSnapshotWithMetadata(deps.agentStorage, agent, deps.logger);
   const backgroundWork = deps.agentManager.getAgentBackgroundWorkSummary(agent.id);
-  return backgroundWork ? { ...snapshot, backgroundWork } : snapshot;
+  return {
+    ...snapshot,
+    ...(backgroundWork ? { backgroundWork } : {}),
+    waitingOn: deps.agentManager.getAgentWaitingOn(agent.id),
+  };
 }
 
 function projectStoredAgentSnapshot(
@@ -4079,5 +4083,6 @@ function projectStoredAgentSnapshot(
     new Set(deps.providerSnapshotManager.listRegisteredProviderIds()),
     (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
     deps.agentManager.getAgentBackgroundWorkSummary(record.id),
+    deps.agentManager.getAgentWaitingOn(record.id),
   );
 }

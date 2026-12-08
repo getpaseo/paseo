@@ -441,6 +441,7 @@ export const ar: TranslationResources = {
       answerPlaceholder: "اكتب إجابتك...",
       otherPlaceholder: "آخر...",
     },
+    waitingOnAgents: "في انتظار الوكلاء",
     backgroundWork: {
       heartbeat: "نبضة دورية",
       pillOne: "مهمة واحدة في الخلفية",
@@ -1334,6 +1335,7 @@ export const ar: TranslationResources = {
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",
       working: "قيد العمل",
+      waiting: "في الانتظار",
       done: "تم",
     },
     display: {
@@ -1367,6 +1369,7 @@ export const ar: TranslationResources = {
         checks: "الفحوصات",
         services: "الخدمات",
         labels: "التسميات",
+        waitingCount: "عدد الانتظار",
         diff: "إحصائيات الفروق",
         timestamp: "آخر نشاط",
       },
@@ -2429,6 +2432,7 @@ export const ar: TranslationResources = {
     pillLabelOne: "وكيل فرعي واحد",
     pillLabelMany: "{{count}} وكلاء فرعيين",
     pillLabelWorking: "{{count}} قيد التشغيل",
+    pillLabelWaiting: "{{count}} في الانتظار",
     pillLabelFailed: "{{count}} فشلت",
     pillLabelNeedsInputOne: "واحد يحتاج إدخالاً",
     pillLabelNeedsInputMany: "{{count}} تحتاج إدخالاً",

@@ -61,6 +61,7 @@ export function createFetchAgentsPager(): SortablePager<AgentSnapshotPayload, Fe
             requiresAttention: agent.requiresAttention,
             attentionReason: agent.attentionReason ?? null,
             backgroundWork: agent.backgroundWork,
+            waitingOn: agent.waitingOn,
           });
         case "created_at":
           return Date.parse(agent.createdAt);
