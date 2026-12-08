@@ -204,7 +204,11 @@ export function formatAgo(
 }
 
 /** A balance amount as the app's language writes it: "$1,234.50", "12,345". */
-export function formatAmount(value: number, unit: UsageBalanceUnit, locale?: string): string {
+export function formatAmount(
+  value: number,
+  unit: UsageBalanceUnit,
+  locale: string | undefined = i18n.resolvedLanguage,
+): string {
   switch (unit) {
     case "usd":
       return new Intl.NumberFormat(locale, {
@@ -227,7 +231,11 @@ export function formatAmount(value: number, unit: UsageBalanceUnit, locale?: str
  * A balance amount in a few characters, for the sidebar: "$14", "$12.50", "$1.2K", "420", "12K".
  * Thousands are abbreviated, and whole dollars drop their cents.
  */
-export function formatShortAmount(value: number, unit: UsageBalanceUnit, locale?: string): string {
+export function formatShortAmount(
+  value: number,
+  unit: UsageBalanceUnit,
+  locale: string | undefined = i18n.resolvedLanguage,
+): string {
   const currency: Intl.NumberFormatOptions =
     unit === "usd" ? { style: "currency", currency: "USD" } : {};
   if (unit === "tokens" || Math.abs(value) >= 1000) {

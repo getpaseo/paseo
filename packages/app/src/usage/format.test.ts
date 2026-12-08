@@ -41,6 +41,10 @@ describe("formatAmount", () => {
 });
 
 describe("formatShortAmount", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
   it("drops cents from whole dollars and keeps them otherwise", () => {
     expect(formatShortAmount(14, "usd", "en")).toBe("$14");
     expect(formatShortAmount(12.5, "usd", "en")).toBe("$12.50");
@@ -53,8 +57,10 @@ describe("formatShortAmount", () => {
     expect(formatShortAmount(1_234_567, "tokens", "en")).toBe("1.2M");
   });
 
-  it("writes the amount in the app's language", () => {
-    expect(formatShortAmount(12.5, "usd", "fr").replace(/\s/g, " ")).toBe("12,50 $US");
+  it("writes the amount in the app's language, not the device's", async () => {
+    await i18n.changeLanguage("fr");
+    expect(formatShortAmount(12.5, "usd").replace(/\s/g, " ")).toBe("12,50 $US");
+    expect(formatAmount(12345, "credits").replace(/\s/g, " ")).toBe("12 345");
   });
 
   it("localizes usage timing without patching the global clock", async () => {
