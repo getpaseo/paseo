@@ -91,6 +91,22 @@ describe("file explorer tree", () => {
     expect(rows.indexOfPath("missing")).toBe(-1);
   });
 
+  it("matches exact paths among equivalent names and handles legacy spelling", () => {
+    const names = ["e\u0301", "é", "trailing "];
+    const entries = names.map((name) =>
+      Object.assign(makeDirectoryEntry(name, name.trimEnd()), { kind: "file" as const }),
+    );
+    const rows = indexExplorerTree({
+      directories: new Map([[".", { path: ".", entries }]]),
+      expandedPaths: new Set(["."]),
+      sortOption: "name",
+      showHiddenFiles: true,
+    });
+    expect(rows.indexOfPath("é")).toBe(1);
+    expect(rows.indexOfPath("e\u0301")).toBe(0);
+    expect(rows.at(rows.indexOfPath("trailing")).entry.name).toBe("trailing ");
+  });
+
   it("flattens a deeply expanded tree without consuming the call stack", () => {
     const depth = 10_000;
     const directories = new Map<string, { path: string; entries: ExplorerEntry[] }>();
