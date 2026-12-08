@@ -1,8 +1,4 @@
-<<<<<<< HEAD
-import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
-=======
 import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
->>>>>>> 607498cb1 (Filter Pi/OMP import candidates by header cwd before reading tails)
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, onTestFinished, test } from "vitest";
@@ -225,7 +221,6 @@ test("Pi import config preserves thinking before a later model in large sessions
   });
 });
 
-<<<<<<< HEAD
 test("a Pi session copy names the new cwd in its header and keeps every later byte", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-pi-session-copy-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
@@ -318,7 +313,8 @@ test("a Pi session copy reports a missing session file", async () => {
   await expect(
     copyPiSessionFileWithCwd({ sourceFile, targetFile: path.join(root, "copy.jsonl"), cwd: "/" }),
   ).rejects.toThrow(`Pi session file is missing: ${sourceFile}`);
-=======
+});
+
 test("cwd filtering does not read unrelated session tails", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-pi-cwd-reads-"));
   try {
@@ -467,5 +463,4 @@ test.skipIf(process.platform === "win32")("workspace filtering accepts a symlink
   } finally {
     await rm(root, { recursive: true, force: true });
   }
->>>>>>> 607498cb1 (Filter Pi/OMP import candidates by header cwd before reading tails)
 });
