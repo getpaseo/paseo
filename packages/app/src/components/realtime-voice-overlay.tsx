@@ -6,8 +6,10 @@ import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import Mic from "lucide-react-native/icons/mic";
 import MicOff from "lucide-react-native/icons/mic-off";
 import Square from "lucide-react-native/icons/square";
+import VolumeX from "lucide-react-native/icons/volume-x";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import { useVoiceTelemetry } from "@/contexts/voice-context";
+import { AppearanceText as Text } from "@/appearance/text";
 import { VolumeMeter } from "./volume-meter";
 
 interface RealtimeVoiceOverlayProps {
@@ -15,6 +17,8 @@ interface RealtimeVoiceOverlayProps {
   isSwitching: boolean;
   onToggleMute: () => void;
   onStop: () => void;
+  onInterrupt?: () => void;
+  onCancelWork?: () => void;
 }
 
 const OVERLAY_BUTTON_SIZE = 44;
@@ -25,6 +29,8 @@ export function RealtimeVoiceOverlay({
   isSwitching,
   onToggleMute,
   onStop,
+  onInterrupt,
+  onCancelWork,
 }: RealtimeVoiceOverlayProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -54,6 +60,30 @@ export function RealtimeVoiceOverlay({
       </View>
 
       <View style={styles.actionsContainer}>
+        {onCancelWork && (
+          <Pressable
+            onPress={onCancelWork}
+            disabled={isSwitching}
+            accessibilityRole="button"
+            accessibilityLabel={t("realtimeVoice.actions.cancelWork")}
+            style={[styles.cancelWork, isSwitching && styles.buttonDisabled]}
+          >
+            <Text style={styles.cancelWorkText} numberOfLines={1}>
+              {t("realtimeVoice.actions.cancelWork")}
+            </Text>
+          </Pressable>
+        )}
+        {onInterrupt && (
+          <Pressable
+            onPress={onInterrupt}
+            disabled={isSwitching}
+            accessibilityRole="button"
+            accessibilityLabel={t("realtimeVoice.actions.interrupt")}
+            style={styles.interruptButton}
+          >
+            <VolumeX size={theme.iconSize.lg} color={theme.colors.foreground} />
+          </Pressable>
+        )}
         <Pressable
           onPress={onToggleMute}
           disabled={isSwitching}
@@ -113,6 +143,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   actionsContainer: {
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -121,6 +152,22 @@ const styles = StyleSheet.create((theme) => ({
     width: OVERLAY_BUTTON_SIZE,
     height: OVERLAY_BUTTON_SIZE,
     borderRadius: theme.borderRadius.full,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelWork: {
+    flexShrink: 1,
+    minHeight: OVERLAY_BUTTON_SIZE,
+    justifyContent: "center",
+    paddingHorizontal: theme.spacing[2],
+  },
+  cancelWorkText: {
+    color: theme.colors.foreground,
+    fontWeight: "500",
+  },
+  interruptButton: {
+    width: OVERLAY_BUTTON_SIZE,
+    height: OVERLAY_BUTTON_SIZE,
     alignItems: "center",
     justifyContent: "center",
   },

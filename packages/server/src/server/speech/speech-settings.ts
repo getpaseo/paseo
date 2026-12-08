@@ -114,6 +114,7 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
         ),
       },
       voiceMode: {
+        gptLive: voiceMode?.gptLive ?? false,
         enabled: providers.voiceStt.enabled !== false,
         ...(voiceMode?.llm ? { llm: voiceMode.llm } : {}),
         ...(voiceMode?.turnDetection

@@ -219,9 +219,13 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   useEffect(() => {
     const unregister = voiceRuntime?.registerSession({
       serverId,
-      setVoiceMode: async (enabled, agentId) => {
+      setVoiceMode: async (enabled, agentId, sdpOffer) => {
         if (!client) {
           throw new Error(t("common.errors.daemonUnavailable"));
+        }
+        if (sdpOffer) {
+          const result = await client.setVoiceMode(enabled, agentId, sdpOffer);
+          return result.sdpAnswer;
         }
         await client.setVoiceMode(enabled, agentId);
       },
@@ -561,6 +565,17 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
 
     const unsubVoiceInputState = client.on("voice_input_state", (message) => {
       if (message.type !== "voice_input_state") return;
+      const state = voiceRuntime?.getSnapshot();
+      if (
+        voiceRuntime &&
+        state?.activeServerId === serverId &&
+        message.payload.endedAgentId &&
+        state.activeAgentId === message.payload.endedAgentId
+      ) {
+        void voiceRuntime
+          .stopVoice()
+          .catch((error) => console.warn("[Voice] Unable to stop call", error));
+      }
       voiceRuntime?.onServerSpeechStateChanged(serverId, message.payload.isSpeaking);
     });
 

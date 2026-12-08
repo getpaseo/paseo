@@ -2422,7 +2422,11 @@ export const en = {
     },
   },
   realtimeVoice: {
+    savedTranscript: "Voice · {{speaker}}: {{text}}",
+    captionYou: "You",
     actions: {
+      cancelWork: "Cancel work",
+      interrupt: "Interrupt spoken reply",
       mute: "Mute realtime voice",
       unmute: "Unmute realtime voice",
       stop: "Stop realtime voice and interrupt turn",
@@ -3035,6 +3039,9 @@ export const en = {
       },
       voiceMode: {
         title: "Voice mode",
+        gptLive: "GPT voice",
+        gptLiveHint:
+          "Uses Pi’s ChatGPT sign-in to send call audio and recent chat context to OpenAI. Finished voice captions are saved in the chat.",
         info: "Voice mode transcribes what you say and reads agent replies aloud.",
         enabled: "Voice mode",
         enabledHint: "Talk with your agents hands-free",

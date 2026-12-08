@@ -1,3 +1,5 @@
+import { updateVoiceCaptions, type VoiceCaption } from "./gpt-transcript";
+import { createDirectGptCall, type DirectGptCall } from "./direct-gpt-call";
 import { Buffer } from "buffer";
 import type { AgentStreamEventPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
@@ -41,6 +43,7 @@ export interface VoiceRuntimeSnapshot {
   isMuted: boolean;
   activeServerId: string | null;
   activeAgentId: string | null;
+  isDirectGptCall?: boolean;
 }
 
 export interface VoiceRuntimeTelemetrySnapshot {
@@ -51,7 +54,7 @@ export interface VoiceRuntimeTelemetrySnapshot {
 
 export interface VoiceSessionAdapter {
   serverId: string;
-  setVoiceMode(enabled: boolean, agentId?: string): Promise<void>;
+  setVoiceMode(enabled: boolean, agentId?: string, sdpOffer?: string): Promise<void | string>;
   sendVoiceAudioChunk(audioData: string, mimeType: string): Promise<void>;
   audioPlayed(chunkId: string): Promise<void>;
   abortRequest(): Promise<void>;
@@ -61,6 +64,7 @@ export interface VoiceSessionAdapter {
 export interface VoiceRuntimeDeps {
   engine: AudioEngine;
   getServerInfo(serverId: string): DaemonServerInfo | null;
+  createDirectCall?: typeof createDirectGptCall;
   activateKeepAwake(tag: string): Promise<void>;
   deactivateKeepAwake(tag: string): Promise<void>;
   loadThinkingCue(): Promise<ThinkingCue>;
@@ -143,6 +147,7 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.isVoiceMode === right.isVoiceMode &&
     left.isVoiceSwitching === right.isVoiceSwitching &&
     left.isMuted === right.isMuted &&
+    left.isDirectGptCall === right.isDirectGptCall &&
     left.activeServerId === right.activeServerId &&
     left.activeAgentId === right.activeAgentId
   );
@@ -162,6 +167,8 @@ function telemetryEqual(
 export interface VoiceRuntime {
   subscribe(listener: () => void): () => void;
   getSnapshot(): VoiceRuntimeSnapshot;
+  subscribeCaptions(listener: () => void): () => void;
+  getCaptions(): readonly VoiceCaption[];
   subscribeTelemetry(listener: () => void): () => void;
   getTelemetrySnapshot(): VoiceRuntimeTelemetrySnapshot;
   registerSession(adapter: VoiceSessionAdapter): () => void;
@@ -173,6 +180,8 @@ export interface VoiceRuntime {
   stopVoice(): Promise<void>;
   destroy(): Promise<void>;
   toggleMute(): void;
+  interruptSpeech(): void;
+  cancelAgentWork(): Promise<void>;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
   shouldPlayVoiceAudio(serverId: string): boolean;
   onAssistantAudioStarted(serverId: string): void;
@@ -186,6 +195,13 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
   const instanceId = nextVoiceRuntimeInstanceId++;
   const listeners = new Set<() => void>();
   const telemetryListeners = new Set<() => void>();
+  const captionListeners = new Set<() => void>();
+  let captions: readonly VoiceCaption[] = [];
+  function setCaptions(next: readonly VoiceCaption[]): void {
+    if (next === captions) return;
+    captions = next;
+    for (const listener of captionListeners) listener();
+  }
   const sessions = new Map<string, RuntimeSessionState>();
   const state: RuntimeState = {
     snapshot: INITIAL_SNAPSHOT,
@@ -429,6 +445,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
   function canPlayCue(): boolean {
     return (
+      !directCall &&
       state.snapshot.isVoiceMode &&
       state.snapshot.phase === "waiting" &&
       !state.telemetry.isSpeaking
@@ -541,7 +558,45 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     }));
   }
 
+  const createDirectCall = deps.createDirectCall ?? createDirectGptCall;
+  let directCall: DirectGptCall | undefined;
+  function closeDirectCall(): void {
+    directCall?.close();
+    directCall = undefined;
+    if (captions.length) setCaptions([]);
+  }
+
+  async function connectDirectVoice(
+    session: RuntimeSessionState,
+    agentId: string,
+    generation: number,
+  ): Promise<void> {
+    if (!createDirectCall) return;
+    await deps.engine.stopCapture();
+    if (state.generation !== generation) return;
+    const call = createDirectCall(
+      () => {
+        if (directCall === call && state.generation === generation)
+          void api.stopVoice().catch(() => undefined);
+      },
+      (payload) => {
+        if (directCall === call) setCaptions(updateVoiceCaptions(captions, payload));
+      },
+    );
+    directCall = call;
+    try {
+      await call.connect(async (offer) => {
+        if (state.generation !== generation) throw new Error("GPT voice call was superseded.");
+        const answer = await session.adapter.setVoiceMode(true, agentId, offer);
+        return answer || undefined;
+      });
+    } finally {
+      if (state.generation !== generation) call.close();
+    }
+  }
+
   async function performLocalStop(): Promise<void> {
+    closeDirectCall();
     stopCue();
     uploader.reset();
     resetPlaybackState();
@@ -595,6 +650,14 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       };
     },
 
+    getCaptions: () => captions,
+    subscribeCaptions(listener) {
+      captionListeners.add(listener);
+      return () => {
+        captionListeners.delete(listener);
+      };
+    },
+
     getTelemetrySnapshot() {
       return state.telemetry;
     },
@@ -625,13 +688,14 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }
       if (!connected) {
         state.transportReady = false;
+        if (directCall) void performLocalStop();
         return;
       }
       void resyncVoiceMode(serverId);
     },
 
     handleCapturePcm(chunk) {
-      if (!state.snapshot.isVoiceMode || state.snapshot.isMuted) {
+      if (directCall || !state.snapshot.isVoiceMode || state.snapshot.isMuted) {
         return;
       }
       uploader.pushPcmChunk(chunk);
@@ -725,6 +789,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       const generation = state.generation + 1;
       let enabledCurrentVoiceMode = false;
       state.generation = generation;
+      closeDirectCall();
+      stopCue();
       state.transportReady = false;
       patchSnapshot((prev) => ({
         ...prev,
@@ -751,15 +817,21 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           console.warn("[VoiceRuntime] Failed to activate keep-awake:", error);
         });
 
-        await deps.engine.initialize();
-        await session.adapter.setVoiceMode(true, agentId);
-        enabledCurrentVoiceMode = true;
-        await deps.engine.startCapture();
+        if (state.generation !== generation) return;
+        if (createDirectCall && serverInfo?.capabilities?.voice?.gptLiveWebRtc) {
+          enabledCurrentVoiceMode = true;
+          await connectDirectVoice(session, agentId, generation);
+        } else {
+          await deps.engine.initialize();
+          enabledCurrentVoiceMode = true;
+          await session.adapter.setVoiceMode(true, agentId);
+          await deps.engine.startCapture();
+        }
         if (state.generation !== generation) {
           return;
         }
 
-        state.transportReady = true;
+        state.transportReady = !directCall;
         state.turnInProgress = false;
         uploader.reset();
         resetCaptureTelemetry();
@@ -768,9 +840,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           isVoiceMode: true,
           isVoiceSwitching: false,
           phase: "listening",
-          isMuted: deps.engine.isMuted(),
+          isMuted: directCall ? false : deps.engine.isMuted(),
+          isDirectGptCall: Boolean(directCall),
         }));
       } catch (error) {
+        if (state.generation !== generation) return;
         if (enabledCurrentVoiceMode) {
           await session.adapter.setVoiceMode(false).catch(() => undefined);
         }
@@ -790,6 +864,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }));
 
       try {
+        closeDirectCall();
         stopCue();
         uploader.reset();
         state.transportReady = false;
@@ -818,11 +893,23 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       await deps.engine.destroy();
       listeners.clear();
       telemetryListeners.clear();
+      captionListeners.clear();
       sessions.clear();
     },
 
+    interruptSpeech() {
+      directCall?.interrupt();
+    },
+
+    async cancelAgentWork() {
+      const session = getActiveSession();
+      if (!directCall || !state.snapshot.isVoiceMode || !session?.connected) return;
+      await session.adapter.abortRequest();
+    },
+
     toggleMute() {
-      const nextMuted = deps.engine.toggleMute();
+      const nextMuted = directCall ? !state.snapshot.isMuted : deps.engine.toggleMute();
+      directCall?.setMuted(nextMuted);
       if (nextMuted) {
         uploader.reset();
         resetCaptureTelemetry();

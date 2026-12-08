@@ -57,6 +57,27 @@ describe("resolveSpeechConfig", () => {
     });
   });
 
+  test.each([
+    ["true", true],
+    ["false", false],
+  ] as const)("honors the voice override %s with GPT voice selected", (flag, enabled) => {
+    const persisted = PersistedConfigSchema.parse({ features: { voiceMode: { gptLive: true } } });
+    const { speech } = resolveSpeechConfig({
+      paseoHome: "/tmp/paseo-test",
+      persisted,
+      env: { PASEO_VOICE_MODE_ENABLED: flag },
+    });
+    expect(speech.gptLive).toBe(enabled);
+    expect(speech.providers.dictationStt.enabled).toBe(true);
+    for (const site of [
+      speech.providers.voiceStt,
+      speech.providers.voiceTts,
+      speech.providers.voiceTurnDetection,
+    ]) {
+      expect(site.enabled).toBe(false);
+    }
+  });
+
   test("resolves feature-scoped local speech settings", () => {
     const persisted = PersistedConfigSchema.parse({
       features: {

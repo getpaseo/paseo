@@ -74,6 +74,10 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
     (enabled: boolean) => saveSwitch({ voiceMode: { enabled } }),
     [saveSwitch],
   );
+  const setGptLive = useCallback(
+    (gptLive: boolean) => saveSwitch({ voiceMode: { gptLive } }),
+    [saveSwitch],
+  );
   const openSheet = useCallback((siteId: SpeechSiteId) => {
     setSheet((current) => ({
       siteId,
@@ -132,7 +136,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
       </SettingsSection>
       <SettingsSection
         title={t("settings.voice.voiceMode.title")}
-        info={t("settings.voice.voiceMode.info")}
+        info={features.voiceMode.gptLive ? undefined : t("settings.voice.voiceMode.info")}
         testID="voice-voice-mode"
       >
         <SettingsCard>
@@ -143,8 +147,18 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
             value={features.voiceMode.enabled}
             onChange={setVoiceModeEnabled}
           />
-          {siteRow("voiceMode.stt", t("settings.voice.sites.voiceModeStt"))}
-          {siteRow("voiceMode.tts", t("settings.voice.sites.voiceModeTts"))}
+          {features.voiceMode.gptLive !== undefined && (
+            <FeatureSwitchRow
+              label={t("settings.voice.voiceMode.gptLive")}
+              hint={t("settings.voice.voiceMode.gptLiveHint")}
+              value={features.voiceMode.gptLive}
+              onChange={setGptLive}
+            />
+          )}
+          {!features.voiceMode.gptLive &&
+            siteRow("voiceMode.stt", t("settings.voice.sites.voiceModeStt"))}
+          {!features.voiceMode.gptLive &&
+            siteRow("voiceMode.tts", t("settings.voice.sites.voiceModeTts"))}
         </SettingsCard>
       </SettingsSection>
       {sheet && sheetSite && sheetSite.provider !== "unknown" ? (
@@ -185,7 +199,7 @@ function FeatureSwitchRow({
 }: {
   label: string;
   hint: string;
-  envVar: string | undefined;
+  envVar?: string;
   value: boolean;
   onChange: (value: boolean) => void;
 }) {

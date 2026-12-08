@@ -1,3 +1,5 @@
+import { buildGptVoiceContext } from "./session/voice/gpt-voice-context.js";
+import { isVoiceModeEnabled } from "./speech/speech-config-resolver.js";
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
@@ -1549,6 +1551,80 @@ export class Session {
             }),
           reloadAgentSession: (agentId, overrides, reloadOptions) =>
             this.agentManager.reloadAgentSession(agentId, overrides, reloadOptions),
+          gptLiveEnabled: () => {
+            const persisted = this.daemonConfigStore.get();
+            return (
+              persisted.features?.voiceMode?.gptLive === true &&
+              isVoiceModeEnabled({ env: process.env, persisted })
+            );
+          },
+          readGptVoiceContext: async (agentId) => {
+            const page = await this.agentManager.fetchTimeline(agentId, {
+              limit: 256,
+              direction: "tail",
+            });
+            const pending = this.agentManager.hasPendingPermissions(agentId);
+            const runState = this.hasActiveAgentRun(agentId) ? "working" : "idle";
+            return {
+              history: buildGptVoiceContext(page.rows),
+              epoch: page.epoch,
+              sequence: page.window.maxSeq,
+              retirementCount: page.retirementCount,
+              state: pending ? "awaiting approval" : runState,
+            };
+          },
+          watchGptVoiceContext: (agentId, changed) =>
+            this.agentManager.subscribe(
+              (update) => {
+                if (update.type === "timeline_retirement") changed();
+                if (update.type !== "agent_stream") return;
+                switch (update.event.type) {
+                  case "turn_started":
+                  case "turn_completed":
+                  case "turn_failed":
+                  case "turn_canceled":
+                  case "permission_requested":
+                  case "permission_resolved":
+                    changed();
+                    break;
+                  case "timeline":
+                    if (
+                      update.seq &&
+                      (update.event.item.type === "user_message" ||
+                        (update.event.item.type === "assistant_message" &&
+                          !this.hasActiveAgentRun(agentId)))
+                    )
+                      changed();
+                    break;
+                }
+              },
+              { agentId, replayState: false },
+            ),
+          saveGptVoiceTranscript: async (agentId, { role, text, turnId }) => {
+            await this.agentManager.appendTimelineItem(agentId, {
+              type: "notification",
+              level: "info",
+              message: text,
+              voiceTranscript: { speaker: role, turnId },
+            });
+          },
+          runVoiceRequest: async (agentId, text, reportProgress, startSignal) => {
+            const unsubscribe = this.agentManager.subscribe(
+              (update) => {
+                if (update.type !== "agent_stream" || update.event.type !== "timeline") return;
+                const item = update.event.item;
+                if (item.type === "tool_call" && item.status === "running") reportProgress();
+              },
+              { agentId, replayState: false },
+            );
+            try {
+              const result = await this.agentManager.runAgent(agentId, text, { startSignal });
+              return result.canceled ? "The agent turn was canceled." : result.finalText;
+            } finally {
+              unsubscribe();
+            }
+          },
+
           sendSpokenInput: async (agentId, text) => {
             await this.handleSendAgentMessage(
               agentId,

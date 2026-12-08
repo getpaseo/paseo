@@ -11661,6 +11661,42 @@ test.each(["reload", "retry", "stale retry"])(
   },
 );
 
+test("does not send a canceled deferred prompt to the provider", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-canceled-deferred-"));
+  const startTurn = vi.fn();
+  class Client extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new TestAgentSession(config);
+      startTurn.mockImplementation(session.startTurn.bind(session));
+      session.startTurn = startTurn;
+      return session;
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new Client() }, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const controller = new AbortController();
+    const result = manager.runAgent(agent.id, "Cancel this deferred prompt", {
+      startSignal: controller.signal,
+    });
+    expect(manager.hasInFlightRun(agent.id)).toBe(true);
+    controller.abort();
+    await expect(result).resolves.toMatchObject({ canceled: true });
+    await expect(
+      manager.runAgent(agent.id, "Do not register this prompt", { startSignal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(manager.hasInFlightRun(agent.id)).toBe(false);
+  } finally {
+    manager.prepareForShutdown();
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    await manager.flushForShutdown();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a sender's start wait rejects when Stop cancels its pending stale-session retry", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-retry-stop-"));
   const releaseStart = deferred<void>();

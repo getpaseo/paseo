@@ -44,6 +44,22 @@ describe.each(
     },
   ]),
 )("AgentTimeline over a $name backend", ({ create, createTimeline }) => {
+  it("keeps saved voice transcripts as informational rows when the timeline is reopened", async () => {
+    const backend = create();
+    const writer = new AgentTimeline(backend);
+    await writer.create(root("voice"));
+    const item = {
+      type: "notification",
+      level: "info",
+      message: "A completed voice reply",
+      voiceTranscript: { speaker: "assistant" },
+    } satisfies AgentTimelineItem;
+    await append(writer, "voice", item);
+    const reader = new AgentTimeline(backend);
+    expect((await reader.fetch(root("voice"))).rows.map((row) => row.item)).toEqual([item]);
+    expect((await reader.readPrompts(root("voice"))).rows).toEqual([]);
+  });
+
   it("lets a read observe writes called before it without awaiting them", async () => {
     const timeline = createTimeline();
     void timeline.create(root("a"), { epoch: "e" });

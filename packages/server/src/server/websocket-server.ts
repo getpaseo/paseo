@@ -486,6 +486,7 @@ function buildServerCapabilities(params: {
   }
   return {
     voice: {
+      ...(readiness.gptLiveWebRtc ? { gptLiveWebRtc: true, voiceTranscriptTurnIds: true } : {}),
       dictation: toServerCapabilityState({
         state: readiness.dictation,
         reason: resolveCapabilityReason({

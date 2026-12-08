@@ -340,6 +340,7 @@ export interface PaseoSpeechSttLanguages {
 }
 
 export interface PaseoSpeechConfig {
+  gptLive?: boolean;
   providers: RequestedSpeechProviders;
   // Where local models live, whether or not a feature currently uses the local provider.
   localModelsDir: string;

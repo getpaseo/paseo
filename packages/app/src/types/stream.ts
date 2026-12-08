@@ -948,6 +948,10 @@ export function getAssistantReply(
 
 type NotificationLevel = "info" | "warning" | "error";
 
+export function voiceTranscriptRowId(turnId: string) {
+  return "voice-transcript:" + turnId;
+}
+
 export interface NotificationItem {
   kind: "notification";
   sourceType: "error" | "notification";
@@ -957,6 +961,7 @@ export interface NotificationItem {
   timestamp: Date;
   level: NotificationLevel;
   message: string;
+  voiceTranscript?: { speaker: "user" | "assistant"; turnId?: string };
 }
 
 export interface CompactionItem {
@@ -1868,11 +1873,14 @@ function reduceTimelineEvent(
       const notification: NotificationItem = {
         kind: "notification",
         sourceType: "notification",
-        id: createUniqueTimelineId(state, "notification", item.message, timestamp),
+        id: item.voiceTranscript?.turnId
+          ? voiceTranscriptRowId(item.voiceTranscript.turnId)
+          : createUniqueTimelineId(state, "notification", item.message, timestamp),
         ...(timelineCursor ? { timelineCursor } : {}),
         timestamp,
         level: item.level,
         message: item.message,
+        ...(item.voiceTranscript ? { voiceTranscript: item.voiceTranscript } : {}),
       };
       return appendNotification(state, notification);
     }

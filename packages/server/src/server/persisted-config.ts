@@ -154,6 +154,7 @@ const FeatureDictationSchema = z
 
 const FeatureVoiceModeSchema = z
   .object({
+    gptLive: z.boolean().optional(),
     enabled: z.boolean().optional(),
     llm: z
       .object({

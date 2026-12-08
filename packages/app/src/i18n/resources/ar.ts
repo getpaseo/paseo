@@ -2390,7 +2390,11 @@ export const ar: TranslationResources = {
     },
   },
   realtimeVoice: {
+    savedTranscript: "صوت · {{speaker}}: {{text}}",
+    captionYou: "أنت",
     actions: {
+      cancelWork: "إلغاء المهمة",
+      interrupt: "مقاطعة الرد الصوتي",
       mute: "كتم صوت الوقت الحقيقي",
       unmute: "إلغاء كتم صوت الوقت الحقيقي",
       stop: "إيقاف الصوت في الوقت الحقيقي ومقاطعة الدوران",
@@ -2916,6 +2920,9 @@ export const ar: TranslationResources = {
         enabledHint: "تحدّث في مربع الرسالة بدلًا من الكتابة",
       },
       voiceMode: {
+        gptLive: "صوت GPT",
+        gptLiveHint:
+          "يُستخدم تسجيل دخول Pi إلى ChatGPT لإرسال الصوت وسياق المحادثة الأخير إلى OpenAI. يُحفظ النص النهائي في المحادثة.",
         title: "وضع الصوت",
         info: "يحوّل وضع الصوت كلامك إلى نص ويقرأ ردود الوكيل بصوت عالٍ.",
         enabled: "وضع الصوت",

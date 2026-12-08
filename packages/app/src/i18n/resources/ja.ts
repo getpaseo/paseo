@@ -2415,7 +2415,11 @@ export const ja: TranslationResources = {
     },
   },
   realtimeVoice: {
+    savedTranscript: "音声 · {{speaker}}: {{text}}",
+    captionYou: "あなた",
     actions: {
+      cancelWork: "作業を中止",
+      interrupt: "読み上げを中断",
       mute: "リアルタイム音声をミュート",
       unmute: "リアルタイム音声のミュートを解除",
       stop: "リアルタイム音声を停止してターンを中断",
@@ -2908,6 +2912,9 @@ export const ja: TranslationResources = {
         enabledHint: "入力する代わりにメッセージ欄に話しかけます",
       },
       voiceMode: {
+        gptLive: "GPT 音声",
+        gptLiveHint:
+          "Pi の ChatGPT ログインを使って音声と最近の会話を OpenAI に送信します。確定した字幕はチャットに保存されます。",
         title: "ボイスモード",
         info: "ボイスモードは話した内容を文字起こしし、エージェントの返答を読み上げます。",
         enabled: "ボイスモード",

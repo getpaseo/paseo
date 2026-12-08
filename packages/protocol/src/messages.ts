@@ -903,6 +903,9 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     type: z.literal("notification"),
     level: z.enum(["info", "warning", "error"]),
     message: z.string(),
+    voiceTranscript: z
+      .object({ speaker: z.enum(["user", "assistant"]), turnId: z.string().optional() })
+      .optional(),
   }),
   z.object({
     type: z.literal("compaction"),
@@ -1344,6 +1347,7 @@ export const WorkspaceArchiveUndoRequestSchema = z.object({
 export const SetVoiceModeMessageSchema = z.object({
   type: z.literal("set_voice_mode"),
   enabled: z.boolean(),
+  sdpOffer: z.string().min(1).max(65536).optional(),
   agentId: z.string().optional(),
   requestId: z.string().optional(),
 });
@@ -2732,6 +2736,7 @@ export const WorkspaceArchiveUndoResponseSchema = z.object({
 export const SetVoiceModeResponseMessageSchema = z.object({
   type: z.literal("set_voice_mode_response"),
   payload: z.object({
+    sdpAnswer: z.string().min(1).max(65536).optional(),
     requestId: z.string(),
     enabled: z.boolean(),
     agentId: z.string().nullable(),
@@ -4214,6 +4219,7 @@ export const TranscriptionResultMessageSchema = z.object({
 export const VoiceInputStateMessageSchema = z.object({
   type: z.literal("voice_input_state"),
   payload: z.object({
+    endedAgentId: z.string().optional(),
     isSpeaking: z.boolean(),
   }),
 });
@@ -4269,6 +4275,8 @@ export const ServerCapabilityStateSchema = z.object({
 });
 
 export const ServerVoiceCapabilitiesSchema = z.object({
+  gptLiveWebRtc: z.boolean().optional(),
+  voiceTranscriptTurnIds: z.boolean().optional(),
   dictation: ServerCapabilityStateSchema,
   voice: ServerCapabilityStateSchema,
 });
