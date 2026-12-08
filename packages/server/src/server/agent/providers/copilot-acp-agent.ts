@@ -16,6 +16,7 @@ import {
   ACPAgentClient,
   type ACPConfigFeatureOption,
   type ACPBeforeModeWriteResult,
+  type ACPProcessSpawner,
   type ACPProviderModeWriteResult,
   type ACPProviderModeWriterContext,
   type ACPToolSnapshot,
@@ -92,6 +93,7 @@ export const COPILOT_MODES: AgentMode[] = [
 interface CopilotACPAgentClientOptions {
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
+  spawnProcess?: ACPProcessSpawner;
 }
 
 /** `copilot --version` prints `GitHub Copilot CLI <version>.` and a hint; report the version. */
@@ -118,6 +120,7 @@ export class CopilotACPAgentClient extends ACPAgentClient {
       providerModeWriter: writeCopilotProviderMode,
       beforeModeWriter: beforeCopilotModeWriter,
       capabilities: COPILOT_CAPABILITIES,
+      spawnProcess: options.spawnProcess,
     });
     // Copilot's updater lives in its native binary, so there is no known release source to check.
     this.installation = createCliInstallation({
