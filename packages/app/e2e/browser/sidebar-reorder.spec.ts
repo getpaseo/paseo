@@ -5,6 +5,7 @@ import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { getServerId } from "../support/helpers/server-id";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
+import { scrollLiveList } from "../support/helpers/sidebar-archived";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 async function rowTestIds(rows: Locator) {
@@ -30,12 +31,17 @@ async function pressWorkspaceRow(rows: Locator) {
     .locator("stop")
     .nth(1);
   const hoverScrimColor = await solidScrimStop.getAttribute("stop-color");
-  // The press repaints the row: its scrim takes the pressed colour, or goes when the pressed row
-  // stops showing hover (seen on CI after the press opened the row).
-  const rowPaint = async () =>
-    (await solidScrimStop.count()) === 0 ? "no scrim" : solidScrimStop.getAttribute("stop-color");
   await rows.page().mouse.down();
-  await expect.poll(rowPaint).not.toBe(hoverScrimColor);
+  await expect.poll(() => solidScrimStop.getAttribute("stop-color")).not.toBe(hoverScrimColor);
+}
+
+/**
+ * A press that opens the row. In a folded group led by the open workspace, that row leaves the
+ * lead and the pressed row can move out from under the pointer, so its hover paint is no signal.
+ */
+async function pressOpensWorkspaceRow(rows: Locator) {
+  await rows.page().mouse.down();
+  await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true");
 }
 
 async function quickDragFirstRowAfterSecond(
@@ -503,9 +509,15 @@ test("a Manual drag in a collapsed group keeps the open workspace's saved place"
     await openWorkspaceRow(page, ids[9]!);
     await toggle.click();
     await expectWorkspaceOrder(rows, [ids[9]!, ...ids.slice(0, 7)]);
+    // Where the list sits decides whether the grabbed row stays under the pointer once the
+    // promoted row leaves; start from the top rather than wherever the clicks above scrolled it.
+    await scrollLiveList(page, "top");
     // Grabbing a row opens it on mouse-down, so the promoted workspace returns to its saved place
     // and the dragged row, already inside the first seven, is the open one.
-    await quickDragFirstRowAfterSecond(workspaceRows(page, [ids[0]!, ids[1]!]), pressWorkspaceRow);
+    await quickDragFirstRowAfterSecond(
+      workspaceRows(page, [ids[0]!, ids[1]!]),
+      pressOpensWorkspaceRow,
+    );
     await expectWorkspaceOrder(rows, [ids[1]!, ids[0]!, ...ids.slice(2, 7)]);
     await reconnectSidebar(page);
     await expectWorkspaceOrder(rows, [ids[1]!, ids[0]!, ...ids.slice(2, 7)]);
