@@ -58,8 +58,8 @@ export interface PluginWorkspaceSnapshot {
   readonly title: string | null;
   /**
    * Raw daemon status; prefer indicator for presentation. `waiting` means no turn is running and
-   * the workspace is waiting on background work an agent started. Hosts that predate it report
-   * that state as `running`.
+   * an agent is waiting on background work it started or on other agents. Hosts that predate it
+   * report that state as `running`.
    */
   readonly status: WorkspaceIndicator;
   readonly statusEnteredAt: string | null;
