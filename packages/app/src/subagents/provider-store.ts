@@ -357,7 +357,7 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
   },
 }));
 
-/** Keeps a child timeline alive while at least one pane is mounted for it. */
+/** Keeps a child timeline alive while a view or open tab retains it. */
 export function retainProviderSubagentTimeline(
   serverId: string,
   parentAgentId: string,

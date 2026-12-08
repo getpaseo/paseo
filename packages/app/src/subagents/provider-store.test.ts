@@ -1,3 +1,5 @@
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { retainWorkspaceSubagentTranscript } from "./workspace-transcript";
 import { createHistoryStartPagination } from "@/agent-stream/history-start-pagination";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -755,6 +757,40 @@ describe("projected child history", () => {
     retainTimeline();
     page("ABC", 1, 3);
     expect(text()).toBe("ABC");
+  });
+
+  test("keeps loaded history and live output after an open tab's pane unmounts", () => {
+    const layout = useWorkspaceLayoutStore.getState();
+    const workspaceId = "subagent-retention-test";
+    const workspaceKey = `${SERVER_ID}:${workspaceId}`;
+    const target = {
+      kind: "provider_subagent",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+    } as const;
+    const tabId = layout.openTab({ workspaceKey, target, intent: "reveal" });
+    if (!tabId) throw new Error("Expected an open child tab");
+    try {
+      const mount = () =>
+        retainWorkspaceSubagentTranscript({
+          serverId: SERVER_ID,
+          workspaceId,
+          tabId,
+          parentAgentId: PARENT_ID,
+          subagentId: SUBAGENT_ID,
+        });
+      const unmount = mount();
+      page("AB", 1, 2);
+      unmount();
+      stream(3, "C");
+      expect(useProviderSubagentStore.getState().timelines.get(key)?.cursor?.startSeq).toBe(1);
+      expect(text()).toBe("ABC");
+      mount()();
+    } finally {
+      layout.closeTab(workspaceKey, tabId);
+    }
+    stream(4, "D");
+    expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
   });
 
   test("reconciles a tail snapshot racing newer live text", () => {

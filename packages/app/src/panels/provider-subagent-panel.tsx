@@ -1,3 +1,4 @@
+import { retainWorkspaceSubagentTranscript } from "@/subagents/workspace-transcript";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -27,7 +28,6 @@ import {
   providerSubagentKey,
   providerSubagentLifecycleStatus,
   refreshProviderSubagents,
-  retainProviderSubagentTimeline,
   observeProviderSubagentTimeline,
   loadOlderProviderSubagentTimeline,
   useProviderSubagentStore,
@@ -163,8 +163,15 @@ function ProviderSubagentPanel() {
   }, [client, isConnected, serverId, supported, target.parentAgentId]);
 
   useEffect(
-    () => retainProviderSubagentTimeline(serverId, target.parentAgentId, target.subagentId),
-    [serverId, target.parentAgentId, target.subagentId],
+    () =>
+      retainWorkspaceSubagentTranscript({
+        serverId,
+        workspaceId,
+        tabId,
+        parentAgentId: target.parentAgentId,
+        subagentId: target.subagentId,
+      }),
+    [serverId, workspaceId, tabId, target.parentAgentId, target.subagentId],
   );
 
   useEffect(() => {
