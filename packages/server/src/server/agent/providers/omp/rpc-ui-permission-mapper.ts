@@ -3,9 +3,11 @@ import type {
   AgentPermissionRequest,
   AgentPermissionResponse,
   AgentProvider,
+  McpToolIdentity,
   ToolCallDetail,
 } from "../../agent-sdk-types.js";
 import type { OmpRuntimeEvent } from "./rpc-types.js";
+import { formatBridgedToolName } from "./tool-call-detail.js";
 
 const OMP_PROVIDER = "omp";
 const OMP_RPC_UI_TOOL_APPROVAL_METADATA = "omp_rpc_ui_tool_approval";
@@ -25,10 +27,14 @@ export type OmpRpcUiPermissionClassification =
 
 type ExtensionUiRequestEvent = Extract<OmpRuntimeEvent, { type: "extension_ui_request" }>;
 
+/** Resolves a native tool name to the MCP tool Paseo bridged into OMP under it. */
+type BridgedToolLookup = (nativeName: string) => McpToolIdentity | undefined;
+
 interface ToolApprovalDescriptor {
-  toolName: "bash" | "edit" | "write";
+  toolName: string;
+  mcp?: McpToolIdentity;
   args: AgentMetadata;
-  detail: ToolCallDetail;
+  detail?: ToolCallDetail;
   description?: string;
   choices: ToolApprovalChoices;
 }
@@ -40,9 +46,9 @@ interface ToolApprovalChoices {
 
 export function classifyOmpRpcUiPermissionRequest(
   event: ExtensionUiRequestEvent,
-  options: { provider?: AgentProvider } = {},
+  options: { provider?: AgentProvider; bridgedTool?: BridgedToolLookup } = {},
 ): OmpRpcUiPermissionClassification {
-  const descriptor = parseToolApprovalDescriptor(event);
+  const descriptor = parseToolApprovalDescriptor(event, options.bridgedTool);
   if (!descriptor) {
     return { kind: "passthrough" };
   }
@@ -61,10 +67,11 @@ export function classifyOmpRpcUiPermissionRequest(
       id: event.id,
       provider,
       name: descriptor.toolName,
+      ...(descriptor.mcp ? { mcp: descriptor.mcp } : {}),
       kind: "tool",
       title: `Allow tool: ${descriptor.toolName}`,
       ...(descriptor.description ? { description: descriptor.description } : {}),
-      detail: descriptor.detail,
+      ...(descriptor.detail ? { detail: descriptor.detail } : {}),
       actions: [
         {
           id: "deny",
@@ -95,7 +102,7 @@ export function classifyOmpRpcUiPermissionRequest(
 
 export function mapOmpRpcUiPermissionRequest(
   event: ExtensionUiRequestEvent,
-  options: { provider?: AgentProvider } = {},
+  options: { provider?: AgentProvider; bridgedTool?: BridgedToolLookup } = {},
 ): AgentPermissionRequest | null {
   const classification = classifyOmpRpcUiPermissionRequest(event, options);
   return classification.kind === "tool" ? classification.request : null;
@@ -128,6 +135,7 @@ export function buildOmpRpcUiPermissionResponse(
 
 function parseToolApprovalDescriptor(
   event: ExtensionUiRequestEvent,
+  bridgedTool: BridgedToolLookup | undefined,
 ): ToolApprovalDescriptor | null {
   const choices = event.method === "select" ? readToolApprovalChoices(event.options) : null;
   if (!choices) {
@@ -147,7 +155,10 @@ function parseToolApprovalDescriptor(
   const body = firstLineBreak < 0 ? "" : title.slice(firstLineBreak).replace(/^\r?\n/, "");
   const bodyLines = body.split(/\r?\n/);
 
-  const parsed = parseToolApprovalBody(rawToolName, body, bodyLines);
+  const mcp = bridgedTool?.(rawToolName);
+  const parsed = mcp
+    ? parseBridgedToolApproval(mcp, body)
+    : parseToolApprovalBody(rawToolName, body, bodyLines);
   return parsed ? { ...parsed, choices } : null;
 }
 
@@ -166,6 +177,18 @@ function parseToolApprovalBody(
     default:
       return null;
   }
+}
+
+function parseBridgedToolApproval(
+  mcp: McpToolIdentity,
+  body: string,
+): Omit<ToolApprovalDescriptor, "choices"> {
+  return {
+    toolName: formatBridgedToolName(mcp),
+    mcp,
+    args: {},
+    ...(body.trim() ? { description: body.trim() } : {}),
+  };
 }
 
 function parseBashApproval(body: string): Omit<ToolApprovalDescriptor, "choices"> | null {

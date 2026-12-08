@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createRecordingCoreRegistries } from "@/core-actions/testing";
+import type { SwitcherWorkspaceCandidate } from "@/workspace-switcher/internal/candidates";
+import { createWorkspaceSwitcherSession } from "@/workspace-switcher/internal/session";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { overlays } from "./internal/overlays";
 import { createHardwareKeyboardSource } from "./internal/sources/native";
@@ -50,6 +52,26 @@ function attachGpuiShortcuts(isMac: boolean) {
   };
 }
 
+function workspaceCandidate(id: string): SwitcherWorkspaceCandidate {
+  return {
+    serverId: "host-a",
+    workspaceId: id,
+    workspaceKey: `host-a:${id}`,
+    name: `Workspace ${id}`,
+    title: `Workspace ${id}`,
+    projectViewKey: "proj-1",
+    projectName: "paseo",
+    projectId: "proj-1",
+    repoRoot: "/repo",
+    currentBranch: `feat/${id}`,
+    prHint: null,
+    changeRequestNumber: null,
+    activityAt: new Date("2026-12-05T00:00:00Z"),
+    background: false,
+    archivingAt: null,
+  };
+}
+
 describe("GPUI keyboard shortcuts", () => {
   it("runs Cmd shortcuts from the root view's key events on macOS", () => {
     const shortcuts = attachGpuiShortcuts(true);
@@ -86,5 +108,40 @@ describe("GPUI keyboard shortcuts", () => {
 
   it("reports a hardware keyboard, since a desktop window always has one", () => {
     expect(gpuiHardware.getHardwareKeyboardPresent()).toBe(true);
+  });
+
+  it("commits the workspace switcher when the runtime reports Control released", () => {
+    const committed: string[] = [];
+    const session = createWorkspaceSwitcherSession({
+      onCommit: (target) => committed.push(target.workspaceId),
+    });
+    const detach = createHardwareKeyboardSource({
+      subscribe: gpuiHardware.subscribeHardwareKeyboard,
+      setOverlayKeys: gpuiHardware.setHardwareKeyboardOverlayKeys,
+      setClaimedShortcuts: gpuiHardware.setHardwareKeyboardClaimedShortcuts,
+    }).attach({
+      keyDown: () => {},
+      keyUp: (event) => session.handleKeyUp(event),
+      blur: () => {},
+      commandCenterOpen: () => false,
+      subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
+    });
+    session.triggerCycle({
+      delta: 1,
+      releaseModifier: "Control",
+      currentWorkspace: { serverId: "host-a", workspaceId: "a" },
+      getItems: () => [workspaceCandidate("a"), workspaceCandidate("b")],
+    });
+    expect(session.getSnapshot().phase).toBe("pending");
+
+    // GPUI reports a bare modifier release as a key-up of the modifier itself,
+    // with its own flag already cleared.
+    gpuiHardware.forwardGpuiKeyEvent(gpuiKey("Control", "ControlLeft", { ctrlKey: false }), "up");
+
+    expect(committed).toEqual(["b"]);
+    expect(session.getSnapshot().phase).toBe("idle");
+    detach();
   });
 });

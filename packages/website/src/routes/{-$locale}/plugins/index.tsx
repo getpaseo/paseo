@@ -213,10 +213,10 @@ function PluginsPage() {
                 <a
                   key={category}
                   href={localize(categoryHref(category))}
-                  className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3.5 transition-colors hover:border-white/20 hover:bg-white/[0.05] sm:px-4"
+                  className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-subtle px-3.5 py-3.5 transition-colors hover:border-hairline-strong hover:bg-surface-hover sm:px-4"
                 >
                   <Icon className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 text-sm leading-tight text-white">
+                  <span className="min-w-0 flex-1 text-sm leading-tight text-foreground">
                     {t(`plugins.categories.${category}.label`)}
                   </span>
                   <span className="text-xs tabular-nums text-extra-muted-foreground">

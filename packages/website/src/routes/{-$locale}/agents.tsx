@@ -23,7 +23,7 @@ export const Route = createFileRoute("/{-$locale}/agents")({
   component: AgentsPage,
 });
 
-const LINK_CLASS = "underline hover:text-white";
+const LINK_CLASS = "underline hover:text-foreground";
 
 function AgentsPage() {
   const { t } = useTranslation();
@@ -38,7 +38,7 @@ function AgentsPage() {
   return (
     <SiteShell width="default">
       <h1 className="text-3xl font-medium tracking-tight mb-4">{t("agents.title")}</h1>
-      <p className="text-lg text-white/70 leading-relaxed max-w-2xl">
+      <p className="text-lg text-muted-foreground leading-relaxed max-w-2xl">
         <Trans i18nKey="agents.intro" components={introLinks} />
       </p>
       <a
@@ -56,10 +56,10 @@ function AgentsPage() {
           <Link
             key={agent.slug}
             to={localize(`/${agent.slug}`)}
-            className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 hover:border-white/20 hover:bg-white/[0.05] transition-colors"
+            className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-subtle px-4 py-3 hover:border-hairline-strong hover:bg-surface-hover transition-colors"
           >
-            <AgentPageIcon slug={agent.slug} className="h-5 w-5 shrink-0 text-white/80" />
-            <span className="min-w-0 text-sm font-medium leading-snug text-white">
+            <AgentPageIcon slug={agent.slug} className="h-5 w-5 shrink-0 text-foreground/80" />
+            <span className="min-w-0 text-sm font-medium leading-snug text-foreground">
               {agent.name}
             </span>
           </Link>

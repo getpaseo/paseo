@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import type { ToolCallDetail, ToolCallTimelineItem } from "../../agent-sdk-types.js";
+import type {
+  McpToolIdentity,
+  ToolCallDetail,
+  ToolCallTimelineItem,
+} from "../../agent-sdk-types.js";
 import { omitNullArgs } from "../tool-call-args.js";
 
 interface BashToolInput {
@@ -358,6 +362,11 @@ function parseToolArgsByName(toolName: string, rawArgs: unknown): OmpTrackedTool
     }
   }
   return { kind: "unknown", toolName, args: rawArgs ?? null };
+}
+
+/** The row and approval name of an MCP tool Paseo bridged into OMP. */
+export function formatBridgedToolName(mcp: McpToolIdentity): string {
+  return `${mcp.server} / ${mcp.tool}`;
 }
 
 export function resolveToolCallName(toolCall: OmpTrackedToolCall, result?: OmpToolResult): string {

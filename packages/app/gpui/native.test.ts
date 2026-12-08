@@ -74,16 +74,20 @@ test.skipIf(!endpoint || appearanceFixture)(
 );
 
 test.skipIf(!endpoint || appearanceFixture)(
-  "real Paseo opens History",
+  "real Paseo opens Schedules",
   async () => {
-    const history = await driver.nodeWithId("sidebar-sessions");
-    await driver.click(history.tag);
+    const schedules = await driver.nodeWithId("sidebar-schedules");
+    await driver.click(schedules.tag);
     await expect
       .poll(
         async () => {
           const current = await driver.nodes();
           if (current.some((node) => node.testID === "root-error-boundary")) return "error screen";
-          return current.some((node) => node.testID.startsWith("agent-row-")) ? "list" : "loading";
+          return current.some(
+            (node) => node.testID === "schedules-list" || node.testID === "schedules-empty",
+          )
+            ? "list"
+            : "loading";
         },
         { timeout: 15_000 },
       )
@@ -190,6 +194,44 @@ test.skipIf(!endpoint || appearanceFixture)(
     await driver.closeCommandCenter();
   },
   15_000,
+);
+
+test.skipIf(!endpoint || appearanceFixture)(
+  "real Paseo updates layout and header button sizing across the 600px breakpoint",
+  async () => {
+    const [workspace] = await sidebarWorkspaceRows(1);
+    await driver.openWorkspaceAndWaitForComposer(workspace!);
+
+    const initialSize = await driver.request<{ width: number; height: number }>("getWindowSize");
+    const displays =
+      await driver.request<Array<{ primary: boolean; scaleFactor: number }>>("displays");
+    const scale =
+      displays.find((display) => display.primary)?.scaleFactor ?? displays[0]?.scaleFactor ?? 1;
+
+    try {
+      await driver.request("setWindowSize", { width: 1200, height: 800 });
+      await driver.nodeWithId("wide-shell", true);
+      const wideMenuBtn = await driver.nodeWithId("menu-button", true);
+      expect(Math.abs(wideMenuBtn.frame![2] - 26)).toBeLessThanOrEqual(1 / scale);
+      expect(Math.abs(wideMenuBtn.frame![3] - 26)).toBeLessThanOrEqual(1 / scale);
+
+      await driver.request("setWindowSize", { width: 500, height: 800 });
+      await driver.nodeWithId("compact-shell", true);
+      const compactMenuBtn = await driver.nodeWithId("menu-button", true);
+      expect(Math.abs(compactMenuBtn.frame![2] - 44)).toBeLessThanOrEqual(1 / scale);
+      expect(Math.abs(compactMenuBtn.frame![3] - 44)).toBeLessThanOrEqual(1 / scale);
+    } finally {
+      await driver.request("setWindowSize", {
+        width: initialSize.width,
+        height: initialSize.height,
+      });
+      await driver.nodeWithId("wide-shell", true);
+      const restoredMenuBtn = await driver.nodeWithId("menu-button", true);
+      expect(Math.abs(restoredMenuBtn.frame![2] - 26)).toBeLessThanOrEqual(1 / scale);
+      expect(Math.abs(restoredMenuBtn.frame![3] - 26)).toBeLessThanOrEqual(1 / scale);
+    }
+  },
+  30_000,
 );
 
 test.skipIf(!endpoint || !appearanceFixture)(

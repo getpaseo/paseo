@@ -229,10 +229,10 @@ test.describe("Command center workspaces", () => {
 
       await test.step("opening it lands where the workspace can be unarchived", async () => {
         await page.keyboard.press("Enter");
-        await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
+        await expect(page.getByTestId("workspace-archived-name")).toBeVisible({
           timeout: 30_000,
         });
-        await expect(page.getByRole("button", { name: "Unarchive", exact: true })).toBeVisible();
+        await expect(page.getByTestId("workspace-recovery-action")).toContainText("Unarchive");
       });
     } finally {
       await active.cleanup();

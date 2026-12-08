@@ -19,7 +19,7 @@ export {
 } from "./internal/conventions";
 export type { BrowserKeyboardPolicy } from "./internal/sources/electron-browser";
 export { useHardwareKeyboardPresent } from "./availability";
-export { readPressModifiers } from "./internal/press-modifiers";
+export { isMousePress, readPressModifiers } from "./internal/press-modifiers";
 export type { PressModifiers } from "./internal/press-modifiers";
 export {
   createKeybindingRegistry,

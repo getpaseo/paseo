@@ -19,6 +19,7 @@ export const SIDEBAR_ROW_ITEMS = [
   "changeRequest",
   "services",
   "labels",
+  "waitingCount",
 ] as const;
 
 export type SidebarRowItem = (typeof SIDEBAR_ROW_ITEMS)[number];
@@ -33,6 +34,7 @@ export const DEFAULT_SIDEBAR_ROW_ITEMS: SidebarRowItems = {
   changeRequest: true,
   services: true,
   labels: true,
+  waitingCount: true,
 };
 
 /**
