@@ -284,7 +284,7 @@ describe("terminal worker runtime copy", () => {
     expect(readdirSync(terminalWorkerDirectory(home))).toEqual([]);
   });
 
-  it("removes only copies no worker record names", async () => {
+  it("removes only copies no worker record names once past the grace window", async () => {
     const home = makeDir("tw-runtime-home-");
     const used = prepareTerminalWorkerRuntime({
       paseoHome: home,
@@ -296,6 +296,9 @@ describe("terminal worker runtime copy", () => {
       paseoVersion: "0.9.0",
       ...makeSources(),
     });
+    const staleAgeMs = 15 * 60 * 1000;
+    ageDirectory(path.dirname(used.scriptPath), staleAgeMs);
+    ageDirectory(path.dirname(unused.scriptPath), staleAgeMs);
     writeTerminalWorkerRecord(home, recordNaming(used.runtime));
     const socketDirectory = path.join(terminalWorkerDirectory(home), "sock");
     mkdirSync(socketDirectory);
@@ -305,6 +308,28 @@ describe("terminal worker runtime copy", () => {
     expect(result.removed).toEqual([path.join(terminalWorkerDirectory(home), unused.runtime!)]);
     expect(existsSync(path.dirname(used.scriptPath))).toBe(true);
     expect(existsSync(socketDirectory)).toBe(true);
+  });
+
+  it("keeps recently published copies during the grace window unless explicitly retired", async () => {
+    const home = makeDir("tw-runtime-home-");
+    const freshFinished = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources(),
+    });
+    const freshDirectory = path.dirname(freshFinished.scriptPath);
+
+    const duringGrace = await pruneTerminalWorkerRuntimes(home);
+
+    expect(duringGrace.removed).toEqual([]);
+    expect(existsSync(freshFinished.scriptPath)).toBe(true);
+
+    const retiredResult = await pruneTerminalWorkerRuntimes(home, {
+      retiredRuntimes: new Set([freshFinished.runtime!]),
+    });
+
+    expect(retiredResult.removed).toEqual([freshDirectory]);
+    expect(existsSync(freshDirectory)).toBe(false);
   });
 
   it("keeps in-progress copies and removes abandoned ones only once stale", async () => {
@@ -363,12 +388,15 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(regularFileWithRuntimeName)).toBe(true);
   });
 
-  it("removes finished legacy runtime copies once no worker record names them", async () => {
+  it("removes finished legacy runtime copies once past the grace window", async () => {
     const home = makeDir("tw-runtime-home-");
     const root = terminalWorkerDirectory(home);
     const legacyFinished = path.join(root, "0.20.1-1895aba18b2b");
     mkdirSync(legacyFinished, { recursive: true });
     writeFileSync(path.join(legacyFinished, "paseo-terminal-worker-runtime.json"), "{}\n");
+
+    expect((await pruneTerminalWorkerRuntimes(home)).removed).toEqual([]);
+    ageDirectory(legacyFinished, 15 * 60 * 1000);
 
     const result = await pruneTerminalWorkerRuntimes(home);
 
@@ -382,6 +410,7 @@ describe("terminal worker runtime copy", () => {
       paseoVersion: "1.0.0",
       ...makeSources(),
     });
+    ageDirectory(path.dirname(copy.scriptPath), 15 * 60 * 1000);
     writeFileSync(path.join(terminalWorkerDirectory(home), "4242.json"), "{ not json");
 
     expect((await pruneTerminalWorkerRuntimes(home)).removed).toEqual([]);
@@ -399,6 +428,7 @@ describe("terminal worker runtime copy", () => {
       });
       const directory = path.dirname(copy.scriptPath);
       const marker = path.join(directory, "paseo-terminal-worker-runtime.json");
+      ageDirectory(directory, 15 * 60 * 1000);
       heldFiles.push(openSync(marker, WINDOWS_EXCLUSIVE_OPEN));
 
       const result = await pruneTerminalWorkerRuntimes(home);
@@ -424,6 +454,7 @@ describe("terminal worker runtime copy", () => {
         ...makeSources(),
       });
       const directory = path.dirname(copy.scriptPath);
+      ageDirectory(directory, 15 * 60 * 1000);
       chmodSync(directory, 0o555);
       const restore = setTimeout(() => chmodSync(directory, 0o755), DELETABLE_AGAIN_AFTER_MS);
       try {
