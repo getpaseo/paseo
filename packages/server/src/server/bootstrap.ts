@@ -1283,6 +1283,16 @@ async function assemblePaseoDaemon({
     },
     scriptRuntimeStore,
     getGlobalServicePorts: () => daemonConfigStore.readServicePorts(),
+    getSiblingWorkspaceIds: async (workspaceId) => {
+      const workspace = await workspaceRegistry.get(workspaceId);
+      if (!workspace) return [];
+      return (await workspaceRegistry.listActive())
+        .filter(
+          (sibling) =>
+            sibling.projectId === workspace.projectId && sibling.workspaceId !== workspaceId,
+        )
+        .map((sibling) => sibling.workspaceId);
+    },
     emitWorkspaceUpdates: emitWorkspaceUpdatesExternal,
     logger,
   });

@@ -1899,6 +1899,141 @@ describe("WorkspaceLaunchManager", () => {
     }
   });
 
+  it.each(["idle", "runtime store", "visible worker", "closing worker"] as const)(
+    "reconciles a sibling's suppressed service lease (%s)",
+    async (owner) => {
+      const directory = mkdtempSync(join(tmpdir(), "paseo-launch-sibling-lease-"));
+      tempDirs.push(directory);
+      writeFileSync(
+        join(directory, "paseo.json"),
+        JSON.stringify({
+          worktree: { servicePorts: { range: "43000-43007", blockSize: 4 } },
+          launches: { dev: { command: "./bin/dev" } },
+        }),
+      );
+      const siblingId = "sibling-service-plan";
+      const unrelatedId = "unrelated-service-plan";
+      for (const [workspaceId, port] of [
+        [siblingId, 43000],
+        [unrelatedId, 43100],
+      ] as const) {
+        await ensureWorkspaceServicePortPlan({
+          workspaceId,
+          services: [{ scriptName: "dev", port }],
+          allocatePort: async () => {
+            throw new Error("An explicit port must not be allocated");
+          },
+        });
+      }
+      const terminals = createTerminalManager();
+      const runtimeStore = new WorkspaceScriptRuntimeStore();
+      if (owner === "runtime store") {
+        runtimeStore.set({
+          workspaceId: siblingId,
+          scriptName: "dev",
+          type: "service",
+          lifecycle: "running",
+          terminalId: "service-terminal",
+          exitCode: null,
+          port: 43000,
+        });
+      }
+      if (owner === "visible worker" || owner === "closing worker") {
+        const terminal = await terminals.manager.createTerminal({
+          cwd: directory,
+          workspaceId: siblingId,
+          workspaceScriptName: "dev",
+          workspaceServicePort: 43000,
+        });
+        if (owner === "closing worker") terminals.manager.killTerminal(terminal.id);
+      }
+      const environment = new WorkspaceRuntimeEnvironmentService({
+        random: () => 0,
+        checkPortAvailable: async () => true,
+      });
+      const manager = new WorkspaceLaunchManager({
+        terminalManager: terminals.manager,
+        workspaceRuntimeEnvironment: environment,
+        scriptRuntimeStore: runtimeStore,
+        getSiblingWorkspaceIds: async () => [siblingId],
+        assertAutomationAllowed: async () => {},
+        endpointProbe: { probeTcp: async () => false, probeHttp: async () => false },
+        logger: pino({ level: "silent" }),
+      });
+      const context = {
+        workspaceId: "launch-next-to-sibling",
+        workspaceDirectory: directory,
+        projectSlug: "project",
+        branchName: null,
+      };
+      const expectedBase = owner === "idle" ? 43000 : 43001;
+      const expectedPorts = owner === "idle" ? [43100] : [43000, 43100];
+      try {
+        await expect(manager.start(context, "dev")).resolves.toMatchObject({
+          portBase: expectedBase,
+        });
+        expect(getAllReservedWorkspaceServicePorts()).toEqual(new Set(expectedPorts));
+      } finally {
+        await manager.disposeWorkspace(context.workspaceId);
+        await manager.disposeWorkspace(siblingId);
+        releaseWorkspaceServicePortPlan(unrelatedId);
+      }
+    },
+  );
+
+  it("reconciles sibling leases without deadlocking concurrent launch starts", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "paseo-concurrent-sibling-launches-"));
+    tempDirs.push(directory);
+    writeFileSync(
+      join(directory, "paseo.json"),
+      JSON.stringify({
+        worktree: { servicePorts: { range: "43000-43007", blockSize: 4 } },
+        launches: { dev: { command: "./bin/dev" } },
+      }),
+    );
+    const workspaceIds = ["sibling-launch-a", "sibling-launch-b"];
+    for (const [index, workspaceId] of workspaceIds.entries()) {
+      await ensureWorkspaceServicePortPlan({
+        workspaceId,
+        services: [{ scriptName: "dev", port: 43000 + index }],
+        allocatePort: async () => {
+          throw new Error("An explicit port must not be allocated");
+        },
+      });
+    }
+    const environment = new WorkspaceRuntimeEnvironmentService({
+      random: () => 0,
+      checkPortAvailable: async () => true,
+    });
+    const manager = new WorkspaceLaunchManager({
+      terminalManager: createTerminalManager().manager,
+      workspaceRuntimeEnvironment: environment,
+      getSiblingWorkspaceIds: async (id) => workspaceIds.filter((other) => other !== id),
+      assertAutomationAllowed: async () => {},
+      endpointProbe: { probeTcp: async () => false, probeHttp: async () => false },
+      logger: pino({ level: "silent" }),
+    });
+    try {
+      const launches = await Promise.all(
+        workspaceIds.map((workspaceId) =>
+          manager.start(
+            {
+              workspaceId,
+              workspaceDirectory: directory,
+              projectSlug: "project",
+              branchName: null,
+            },
+            "dev",
+          ),
+        ),
+      );
+      expect(launches.map((launch) => launch.portBase).sort()).toEqual([43000, 43004]);
+      expect(getAllReservedWorkspaceServicePorts()).toEqual(new Set());
+    } finally {
+      await Promise.all(workspaceIds.map((id) => manager.disposeWorkspace(id)));
+    }
+  });
+
   it.each(["runtime store", "surviving worker", "protocol 7"] as const)(
     "protects a peer service port tracked by the %s",
     async (owner) => {

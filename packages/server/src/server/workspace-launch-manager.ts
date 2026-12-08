@@ -106,6 +106,7 @@ export interface WorkspaceLaunchManagerDependencies {
   assertAutomationAllowed: (workspaceId: string) => Promise<void>;
   scriptRuntimeStore?: WorkspaceScriptRuntimeStore | null;
   getGlobalServicePorts?: () => Promise<PaseoServicePortAllocation | undefined>;
+  getSiblingWorkspaceIds?: (workspaceId: string) => Promise<readonly string[]>;
   emitWorkspaceUpdates?: (workspaceIds: Iterable<string>) => Promise<void>;
   /** Injected by tests so listener lifecycle races can be reproduced deterministically. */
   endpointProbe?: WorkspaceLaunchEndpointProbe;
@@ -252,11 +253,38 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     context: WorkspaceLaunchContext,
     launchName: string,
   ): Promise<WorkspaceLaunchPayload> {
+    // Reconcile each sibling before taking this workspace's operation lock.
+    // Concurrent sibling launches must never hold one lock while waiting on the other.
+    await this.reconcileSiblingServicePorts(context, launchName);
     return await this.runExclusive(context.workspaceId, async () => {
       // Archive/disposal can finish while this request waits behind another operation.
       await this.deps.assertAutomationAllowed(context.workspaceId);
       return await this.startInternal(context, launchName);
     });
+  }
+
+  private async reconcileSiblingServicePorts(
+    context: WorkspaceLaunchContext,
+    launchName: string,
+  ): Promise<void> {
+    if (!this.deps.getSiblingWorkspaceIds) return;
+    await this.deps.assertAutomationAllowed(context.workspaceId);
+    const result = await readPaseoConfig(this.getConfigDirectory(context));
+    if (!result.ok) throw paseoConfigParseError(result);
+    if (!getWorkspaceLaunchConfigs(result.config).has(launchName)) return;
+    for (const workspaceId of await this.deps.getSiblingWorkspaceIds(context.workspaceId)) {
+      if (workspaceId === context.workspaceId) continue;
+      await this.runExclusive(workspaceId, async () => {
+        const terminals = await this.getWorkspaceTerminals(workspaceId);
+        const suppressed = this.getSuppressedServiceNames(
+          { workspaceId },
+          result.config,
+          null,
+          terminals,
+        );
+        await releaseWorkspaceServicePorts(workspaceId, Array.from(suppressed));
+      });
+    }
   }
 
   private async startInternal(
@@ -830,9 +858,9 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   }
 
   private getSuppressedServiceNames(
-    context: WorkspaceLaunchContext,
+    context: Pick<WorkspaceLaunchContext, "workspaceId">,
     projectConfig: PaseoConfig | null,
-    activeLaunchName: string,
+    activeLaunchName: string | null,
     workspaceTerminals: readonly TerminalSession[],
   ): Set<string> {
     const launchNames = new Set(getWorkspaceLaunchConfigs(projectConfig).keys());
