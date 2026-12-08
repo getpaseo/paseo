@@ -1738,6 +1738,12 @@ export class OmpAgentSession implements AgentSession {
         this.armProviderSilenceWatchdog(turnId);
         return;
       }
+      // Activity can arrive without rearming (a permission answer or steer).
+      // Recheck the elapsed time so the old timer cannot abort fresh work.
+      if (Date.now() - this.lastProviderActivityAt < this.providerIdleDeadlineMs) {
+        this.armProviderSilenceWatchdog(turnId);
+        return;
+      }
       void this.failProviderIdleTurn(turnId);
     }, this.providerIdleDeadlineMs);
     timer.unref?.();

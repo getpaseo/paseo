@@ -617,6 +617,31 @@ describe("OMP agent client and session", () => {
     await expect(completion).resolves.toMatchObject({ finalText: "first done" });
   });
 
+  test("does not abort when a UI response arrives just before the deadline", async () => {
+    const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
+    await omp.start();
+    const session = omp.requireSession();
+    const runtime = omp.runtime();
+    const promptStarted = runtime.nextPrompt();
+    const outcome = session.run("first").then(
+      () => "resolved",
+      (error: unknown) => String(error),
+    );
+    await promptStarted;
+    runtime.beginTurn();
+    runtime.acceptPrompt("first", "user-1");
+    omp.requestToolApproval({ id: "approval-1", tool: "bash", detail: "echo hi" });
+
+    await delay(40);
+    await omp.respondToPermission("approval-1", { behavior: "allow" });
+    await delay(30);
+
+    expect(omp.eventTypes()).not.toContain("turn_failed");
+    runtime.streamAssistantText("done");
+    runtime.finishTurn();
+    await expect(outcome).resolves.toBe("resolved");
+  });
+
   test("fails a prompt that gets no provider event within the idle deadline", async () => {
     const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
     await omp.start();
