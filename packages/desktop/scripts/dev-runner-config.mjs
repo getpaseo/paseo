@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+
 export function createElectronSpawnOptions({ env, colorEnv, expoDevUrl, devBuildLabel }) {
   return {
     // Electron must stay in the runner's process group. Paseo workspace scripts
@@ -15,6 +17,16 @@ export function createElectronSpawnOptions({ env, colorEnv, expoDevUrl, devBuild
 
 export function resolveChildKillTarget(pid, detached) {
   return detached ? -pid : pid;
+}
+
+// A child that owns its tree leads a process group on macOS and Linux. Windows has no group to
+// signal, so taskkill walks the tree.
+export function killChild({ pid, ownsTree }, signal) {
+  if (ownsTree && process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+    return;
+  }
+  process.kill(resolveChildKillTarget(pid, ownsTree), signal);
 }
 
 export function registerDevRunnerShutdownSignals({ signalSource, stop }) {

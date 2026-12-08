@@ -446,8 +446,8 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Verify build command launchers
-        run: node --test scripts/run-command.test.mjs
+      - name: Verify build and dev launchers
+        run: node --test scripts/run-command.test.mjs scripts/dev-home.test.mjs
 
       - name: Install dependencies with retry
         run: node scripts/npm-retry.mjs ci

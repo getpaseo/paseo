@@ -1,6 +1,5 @@
 import {
   cpSync,
-  realpathSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -10,7 +9,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 export function seedPaseoHome(source, target) {
   if (!existsSync(source)) {
@@ -77,8 +75,4 @@ function isDirectory(path) {
   } catch {
     return false;
   }
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  seedPaseoHome(process.argv[2], process.argv[3]);
 }
