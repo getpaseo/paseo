@@ -338,18 +338,6 @@ export const zhCN: TranslationResources = {
       unarchiving: "正在取消归档...",
     },
   },
-  sessions: {
-    title: "历史",
-    empty: "还没有会话",
-    noMatches: "没有匹配的会话",
-    tooManyMatches: "匹配过多 — 请缩小搜索范围",
-    hostLoadFailed: "{{host}}：无法加载历史",
-    searchPlaceholder: "搜索历史",
-    actions: {
-      loadMore: "加载更多",
-      clearSearch: "清除搜索",
-    },
-  },
   archivedAgents: {
     title: "已归档的智能体",
     placeholder: "搜索已归档的智能体...",
@@ -360,30 +348,8 @@ export const zhCN: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "新会话",
-    dateSections: {
-      recent: "最近",
-      today: "今天",
-      yesterday: "昨天",
-      thisWeek: "本周",
-      thisMonth: "本月",
-      older: "更早",
-    },
-    status: {
-      initializing: "正在启动",
-      idle: "空闲",
-      running: "运行中",
-      error: "错误",
-      closed: "已关闭",
-    },
     badges: {
       archived: "已归档",
-      pending: "{{count}} 个待处理",
-      attention: "需要注意",
-    },
-    archiveSheet: {
-      hostOffline: "Host 离线",
-      runningAgent: "此 Agent 仍在运行。归档会停止该 Agent。",
-      archive: "归档",
     },
   },
   message: {
@@ -1432,7 +1398,6 @@ export const zhCN: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "历史",
       search: "搜索",
       schedules: "计划",
     },

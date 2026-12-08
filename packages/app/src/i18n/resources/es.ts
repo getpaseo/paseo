@@ -343,18 +343,6 @@ export const es: TranslationResources = {
       unarchiving: "Desarchivando...",
     },
   },
-  sessions: {
-    title: "Historial",
-    empty: "Aún no hay sesiones",
-    noMatches: "No hay sesiones que coincidan",
-    tooManyMatches: "Demasiadas coincidencias: acota la búsqueda",
-    hostLoadFailed: "{{host}}: No se pudo cargar el historial",
-    searchPlaceholder: "Buscar en el historial",
-    actions: {
-      loadMore: "Cargar más",
-      clearSearch: "Borrar búsqueda",
-    },
-  },
   archivedAgents: {
     title: "Agentes archivados",
     placeholder: "Buscar agentes archivados...",
@@ -365,30 +353,8 @@ export const es: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nueva sesión",
-    dateSections: {
-      recent: "Reciente",
-      today: "Hoy",
-      yesterday: "Ayer",
-      thisWeek: "Esta semana",
-      thisMonth: "este mes",
-      older: "Más viejo",
-    },
-    status: {
-      initializing: "A partir de",
-      idle: "Inactivo",
-      running: "Correr",
-      error: "Error",
-      closed: "Cerrado",
-    },
     badges: {
       archived: "Archivado",
-      pending: "{{count}}pendiente",
-      attention: "Atención",
-    },
-    archiveSheet: {
-      hostOffline: "Hostfuera de línea",
-      runningAgent: "Este agente todavía está ejecutándose. Archivarlo detendrá al agente.",
-      archive: "Archivo",
     },
   },
   message: {
@@ -1476,7 +1442,6 @@ export const es: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "Historial",
       search: "Buscar",
       schedules: "Horarios",
     },

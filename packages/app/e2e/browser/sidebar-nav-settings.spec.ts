@@ -55,7 +55,7 @@ async function showDeveloperToast(page: Page): Promise<void> {
 test("developer toasts leave concurrent sidebar layout checks uninterrupted", async ({ page }) => {
   await gotoAppShell(page);
   await showDeveloperToast(page);
-  await expectSidebarOrder(page, ["new-workspace", "history", "search", "schedules"]);
+  await expectSidebarOrder(page, ["new-workspace", "search", "schedules"]);
   await expect(page.locator("#error-toast")).toBeHidden();
 });
 
@@ -115,7 +115,7 @@ test.describe("Sidebar items in Appearance settings", () => {
     await gotoAppShell(page);
 
     await test.step("the sidebar starts in the default order", async () => {
-      await expectSidebarOrder(page, ["new-workspace", "history", "search", "schedules"]);
+      await expectSidebarOrder(page, ["new-workspace", "search", "schedules"]);
       await expect(page.locator('[data-testid="sidebar-nav-separator"]:visible')).toHaveCount(1);
     });
 
@@ -125,15 +125,10 @@ test.describe("Sidebar items in Appearance settings", () => {
       await expect(page.getByTestId("sidebar-nav-section-header-info")).toHaveAccessibleName(
         "About Header",
       );
-      await expectSidebarNavSettingsOrder(page, [
-        "new-workspace",
-        "history",
-        "search",
-        "schedules",
-      ]);
+      await expectSidebarNavSettingsOrder(page, ["new-workspace", "search", "schedules"]);
       await expectSidebarNavSettingsRow(page, {
-        key: "history",
-        label: "History",
+        key: "schedules",
+        label: "Schedules",
         visible: true,
       });
       // Items with a keyboard shortcut badge it next to their name. Chords render
@@ -143,52 +138,43 @@ test.describe("Sidebar items in Appearance settings", () => {
       ).toBeVisible();
     });
 
-    await test.step("moving Schedules up twice lifts it above History", async () => {
+    await test.step("moving Schedules up twice lifts it to the top", async () => {
       await moveSidebarNavItemUp(page, "schedules");
-      await expectSidebarNavSettingsOrder(page, [
-        "new-workspace",
-        "history",
-        "schedules",
-        "search",
-      ]);
+      await expectSidebarNavSettingsOrder(page, ["new-workspace", "schedules", "search"]);
       await moveSidebarNavItemUp(page, "schedules");
-      await expectSidebarNavSettingsOrder(page, [
-        "new-workspace",
-        "schedules",
-        "history",
-        "search",
-      ]);
+      await expectSidebarNavSettingsOrder(page, ["schedules", "new-workspace", "search"]);
 
       await leaveSettings(page);
-      await expectSidebarOrder(page, ["new-workspace", "schedules", "history", "search"]);
+      await expectSidebarOrder(page, ["schedules", "new-workspace", "search"]);
     });
 
-    await test.step("turning History off removes it from the sidebar", async () => {
+    await test.step("turning Schedules off removes it from the sidebar", async () => {
       await openSidebarNavSettings(page);
-      await setSidebarNavItemVisible(page, "history", false);
+      await setSidebarNavItemVisible(page, "schedules", false);
       await expectStoredSidebarNav(page, [
+        { key: "schedules", visible: false },
         { key: "new-workspace", visible: true },
-        { key: "schedules", visible: true },
-        { key: "history", visible: false },
         { key: "search", visible: true },
       ]);
 
       await leaveSettings(page);
-      await expectSidebarItemHidden(page, "history");
-      await expectSidebarOrder(page, ["new-workspace", "schedules", "search"]);
+      await expectSidebarItemHidden(page, "schedules");
+      await expectSidebarOrder(page, ["new-workspace", "search"]);
     });
 
     await test.step("the sidebar keeps that shape across a reload", async () => {
       await page.reload();
-      await expectSidebarItemHidden(page, "history");
-      await expectSidebarOrder(page, ["new-workspace", "schedules", "search"]);
+      await expectSidebarItemHidden(page, "schedules");
+      await expectSidebarOrder(page, ["new-workspace", "search"]);
     });
   });
 
-  test("renders no top-level items when every one is turned off", async ({ page }) => {
+  test("renders no top-level items when every one is turned off, ignoring retired keys", async ({
+    page,
+  }) => {
     await seedSidebarNavPreferences(page, [
       { key: "new-workspace", visible: false },
-      { key: "history", visible: false },
+      { key: "history", visible: true },
       { key: "search", visible: false },
       { key: "schedules", visible: false },
     ]);
@@ -199,7 +185,6 @@ test.describe("Sidebar items in Appearance settings", () => {
       timeout: 30_000,
     });
     await expectSidebarItemHidden(page, "new-workspace");
-    await expectSidebarItemHidden(page, "history");
     await expectSidebarItemHidden(page, "search");
     await expectSidebarItemHidden(page, "schedules");
     // Nothing is left above the Workspaces section: no drag strip, no empty divider.

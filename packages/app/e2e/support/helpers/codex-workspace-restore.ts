@@ -7,11 +7,11 @@ import { z } from "zod";
 import type { TestInfo } from "@playwright/test";
 import { test as base, expect, type Page } from "../fixtures";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
-import { openSessions } from "./archive-tab";
 import { getE2EDaemonPort, getE2EMcpRequestInit } from "./daemon-port";
 import { assertComposerIdle } from "./rewind-flow";
 import { getServerId } from "./server-id";
 import { archiveWorkspaceFromSidebar, expectWorkspaceAbsentFromSidebar } from "./sidebar";
+import { openArchivedWorkspaceFromSidebar } from "./workspace-recovery";
 import { createTempGitRepo } from "./workspace";
 import { createWsTextFrameDecoder } from "./ws-frames";
 import { waitForSidebarHydration } from "./workspace-ui";
@@ -158,11 +158,9 @@ async function createCodexRestoreJourney(page: Page, client: SeedDaemonClient, i
           entries: expect.arrayContaining([expect.objectContaining({ id: target.workspaceId })]),
         });
     },
-    async openArchivedWorkspaceFromHistory() {
-      await openSessions(page);
-      const row = page.getByTestId(`agent-row-${getServerId()}-${created().agentId}`);
-      await expect(row).toContainText("Archived");
-      await row.click();
+    async openArchivedWorkspaceFromSidebar() {
+      await waitForSidebarHydration(page);
+      await openArchivedWorkspaceFromSidebar(page, created().workspaceId);
       await expect(page.getByTestId("workspace-archived-name")).toBeVisible();
     },
     async restoreWorkspace() {
