@@ -441,7 +441,11 @@ export function SponsorsRail() {
   const localize = useLocalizePath();
   const labelId = React.useId();
   return (
-    <div role="group" aria-labelledby={labelId} className="shrink-0 pt-1 pr-4 pb-8 pl-3 first:pt-8">
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      className="shrink-0 pt-1 pr-4 pb-8 pl-3 first:pt-[42px]"
+    >
       <div id={labelId} className="mb-3.5 text-xs font-medium text-muted-foreground">
         {t("sponsor.sponsors")}
       </div>

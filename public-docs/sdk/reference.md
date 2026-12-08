@@ -3,7 +3,7 @@ title: SDK API reference
 description: Public configuration, methods, handles, results, defaults, and lifecycle behavior for @getpaseo/client.
 nav: API reference
 order: 58
-category: TypeScript SDK
+category: Reference
 ---
 
 # SDK API reference

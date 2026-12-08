@@ -61,6 +61,28 @@
     "notFound": "文档不存在。",
     "notFoundTitle": "页面不存在 - Paseo 文档",
     "pageTitle": "{{title}} - Paseo 文档",
+    "copyPage": "复制页面",
+    "copyOptions": "更多复制选项",
+    "productSwitcher": "产品：{{product}}",
+    "productMenu": "产品",
+    "products": {
+      "core": {
+        "name": "核心",
+        "description": "应用、daemon 和 CLI"
+      },
+      "hub": {
+        "name": "Hub",
+        "description": "由事件触发的 Agent"
+      },
+      "plugins": {
+        "name": "插件",
+        "description": "扩展应用"
+      },
+      "sdk": {
+        "name": "TypeScript SDK",
+        "description": "用代码驱动 Paseo"
+      }
+    },
     "categories": {
       "Getting started": "快速上手",
       "Workspaces": "工作区",
@@ -69,10 +91,11 @@
       "Browser": "浏览器",
       "Schedules": "定时任务",
       "Configuration": "配置",
-      "Plugins": "插件",
-      "TypeScript SDK": "TypeScript SDK",
-      "Hub": "Hub",
-      "Troubleshooting": "故障排查"
+      "Troubleshooting": "故障排查",
+      "Triggers": "触发器",
+      "Operations": "运维",
+      "Guides": "指南",
+      "Reference": "参考"
     }
   },
   "agentPages": {

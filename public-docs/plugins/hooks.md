@@ -3,7 +3,7 @@ title: Plugin hooks
 description: Register hooks to change requests or observe agent and workspace operations.
 nav: Hooks
 order: 49
-category: Plugins
+category: Reference
 ---
 
 # Plugin hooks
