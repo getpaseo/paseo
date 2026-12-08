@@ -53,7 +53,7 @@ export function toggleSidebarProjectFilter(
     : [...filters, ...project.hosts.map(placementRef)];
 }
 
-/** Preserve unresolved keys until their hosts are visible so startup and host filters keep selections. */
+/** Upgrade against the full project directory, preserving any keys that still have no match. */
 export function upgradeSidebarProjectFilters(
   filters: SidebarProjectFilter[],
   projects: readonly SidebarProjectFilterTarget[],

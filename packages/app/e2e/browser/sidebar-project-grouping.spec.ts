@@ -21,7 +21,13 @@ import {
   type IsolatedHostDaemon,
   startIsolatedHostDaemon,
 } from "../support/helpers/isolated-host-daemon";
-import { waitForConnectedHost } from "../support/helpers/hosts";
+import { gotoAppShell } from "../support/helpers/app";
+import {
+  addConnectedHostsAndReload,
+  openSidebarHostFilter,
+  toggleHostFilter,
+  waitForConnectedHost,
+} from "../support/helpers/hosts";
 import {
   connectSeedClient,
   seedWorkspace,
@@ -436,6 +442,13 @@ function projectUnlinkTestId(serverId: string, projectId: string): string {
   return `project-unlink-${JSON.stringify([serverId, projectId])}`;
 }
 
+function readPersistedProjectFilters(page: Page) {
+  return page.evaluate(() => {
+    const saved = localStorage.getItem("sidebar-view");
+    return saved ? JSON.parse(saved).state.projectFilters : [];
+  });
+}
+
 test.describe("Sidebar project grouping", () => {
   test.describe.configure({ timeout: 120_000 });
 
@@ -448,6 +461,67 @@ test.describe("Sidebar project grouping", () => {
       projectName: GROUPED_PROJECT_NAME,
       workspaceNames: ["Primary workspace", "Secondary workspace"],
     });
+  });
+
+  test("keeps a legacy project filter selected when switching hosts", async ({
+    page,
+    crossHostProject,
+  }) => {
+    const primaryServerId = getServerId();
+    const [secondaryHost] = crossHostProject.hosts;
+    const unrelated = await seedWorkspace({
+      port: secondaryHost.port,
+      repoPrefix: "other-secondary-project-",
+      title: "Unrelated secondary workspace",
+    });
+    try {
+      await gotoAppShell(page);
+      await page.evaluate(
+        ({ serverId, projectKey }) => {
+          localStorage.setItem(
+            "sidebar-view",
+            JSON.stringify({
+              state: { groupMode: "none", hostFilters: [serverId], projectFilters: [projectKey] },
+              version: 8,
+            }),
+          );
+        },
+        { serverId: primaryServerId, projectKey: crossHostProject.primaryProjectKey },
+      );
+      await addConnectedHostsAndReload(page, crossHostProject.hosts, {
+        primaryLabel: crossHostProject.primaryLabel,
+      });
+      const primaryWorkspace = page.getByText("Primary workspace", { exact: true });
+      const secondaryWorkspace = page.getByText("Secondary workspace", { exact: true });
+      const unrelatedRow = page.getByTestId(
+        `sidebar-workspace-row-${secondaryHost.serverId}:${unrelated.workspaceId}`,
+      );
+      await expect(primaryWorkspace).toBeVisible();
+      await expect(secondaryWorkspace).toHaveCount(0);
+      await expect
+        .poll(() => readPersistedProjectFilters(page), { timeout: 30_000 })
+        .toEqual(
+          expect.arrayContaining([
+            { serverId: primaryServerId, projectId: crossHostProject.primaryProjectId },
+            { serverId: secondaryHost.serverId, projectId: crossHostProject.secondaryProjectId },
+          ]),
+        );
+
+      await openSidebarHostFilter(page);
+      await toggleHostFilter(page, secondaryHost.serverId);
+      await toggleHostFilter(page, primaryServerId);
+      await closeSidebarDisplayPreferences(page);
+      await expect(secondaryWorkspace).toBeVisible();
+      await expect(primaryWorkspace).toHaveCount(0);
+      await expect(unrelatedRow).toHaveCount(0);
+
+      await openSidebarProjectFilter(page);
+      await toggleProjectFilter(page, crossHostProject.primaryProjectKey);
+      await closeSidebarDisplayPreferences(page);
+      await expect(unrelatedRow).toBeVisible();
+    } finally {
+      await unrelated.cleanup();
+    }
   });
 
   test.describe("Project links in the sidebar menu", () => {

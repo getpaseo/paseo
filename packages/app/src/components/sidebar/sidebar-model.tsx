@@ -66,7 +66,6 @@ export function SidebarModelProvider({
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
-  const upgradeProjectFilters = useSidebarViewStore((state) => state.upgradeProjectFilters);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
   const { hosts: labelHosts } = useWorkspaceLabelProjection();
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
@@ -92,9 +91,6 @@ export function SidebarModelProvider({
     if (!hasAuthoritativeLabelCatalog) return;
     reconcileLabelFilter(availableLabelNames);
   }, [availableLabelNames, hasAuthoritativeLabelCatalog, reconcileLabelFilter]);
-  useEffect(() => {
-    upgradeProjectFilters(list.projects);
-  }, [projectFilters, list.projects, upgradeProjectFilters]);
   const hasActiveLabelFilter = hasActiveSidebarLabelFilter(labelFilter);
   const resolvedProjectFilters = useMemo(
     () => resolveActiveProjectFilters(projectFilters, list.projects),
