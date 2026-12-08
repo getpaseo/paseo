@@ -36,6 +36,7 @@ import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createTerminalManager } from "../terminal/terminal-manager.js";
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
 import type { ProviderSubagentDescriptor } from "./agent/provider-subagents/store.js";
+import { WorkspaceProvisioningError } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
 import type {
   AgentClient,
@@ -4648,40 +4649,50 @@ test("import_agent_request imports into the workspace that opened the import she
   expect(workspaceCreated).toBe(false);
 });
 
-test("import_agent_request maps an import failure to agent_create_failed", async () => {
-  const emitted: SessionOutboundMessage[] = [];
-  const session = createSessionForWorkspaceTests({
-    onMessage: (message) => emitted.push(message),
-  });
-  session.projectRegistry.get = async () =>
-    createPersistedProjectRecord({
-      projectId: "proj-repo-running",
-      rootPath: REPO_CWD,
-      kind: "non_git",
-      displayName: "repo",
-      createdAt: "2026-03-01T12:00:00.000Z",
-      updatedAt: "2026-03-01T12:00:00.000Z",
+test.each([
+  { thrown: new Error("provider session is unavailable"), errorCode: "unknown" },
+  {
+    thrown: new WorkspaceProvisioningError("archived_project", "proj-repo-running"),
+    errorCode: "archived_project",
+  },
+])(
+  "import_agent_request maps an import failure to agent_create_failed ($errorCode)",
+  async ({ thrown, errorCode }) => {
+    const emitted: SessionOutboundMessage[] = [];
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
     });
-  session.agentStorage.listAll = async () => [];
-  session.agentManager.importProviderSession = async () => {
-    throw new Error("provider session is unavailable");
-  };
+    session.projectRegistry.get = async () =>
+      createPersistedProjectRecord({
+        projectId: "proj-repo-running",
+        rootPath: REPO_CWD,
+        kind: "non_git",
+        displayName: "repo",
+        createdAt: "2026-03-01T12:00:00.000Z",
+        updatedAt: "2026-03-01T12:00:00.000Z",
+      });
+    session.agentStorage.listAll = async () => [];
+    session.agentManager.importProviderSession = async () => {
+      throw thrown;
+    };
 
-  await session.handleMessage({
-    type: "import_agent_request",
-    requestId: "req-failed-import",
-    providerId: "codex",
-    providerHandleId: "stale-session",
-    cwd: REPO_CWD,
-    workspaceId: "ws-repo-running",
-  });
+    await session.handleMessage({
+      type: "import_agent_request",
+      requestId: "req-failed-import",
+      providerId: "codex",
+      providerHandleId: "stale-session",
+      cwd: REPO_CWD,
+      workspaceId: "ws-repo-running",
+    });
 
-  expect(findByType(emitted, "status")?.payload).toMatchObject({
-    status: "agent_create_failed",
-    requestId: "req-failed-import",
-    error: "provider session is unavailable",
-  });
-});
+    expect(findByType(emitted, "status")?.payload).toMatchObject({
+      status: "agent_create_failed",
+      requestId: "req-failed-import",
+      error: thrown.message,
+      errorCode,
+    });
+  },
+);
 
 test("open_project_response returns immediately even when the GitHub fetch is slow", async () => {
   const emitted: SessionOutboundMessage[] = [];
