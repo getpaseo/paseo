@@ -8,6 +8,7 @@ import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-cli
 import { getServerId } from "../support/helpers/server-id";
 import { openSettingsSection } from "../support/helpers/settings";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
+import { switchWorkspaceTab } from "../support/helpers/workspace-tabs-wheel-scroll";
 
 type TabPlacementOption = "Horizontal (top)" | "Vertical (left)";
 
@@ -107,6 +108,37 @@ async function dragBy(handle: Locator, deltaX: number, deltaY: number): Promise<
 
 async function columnWidth(page: Page): Promise<number> {
   return (await boxOf(tabColumns(page).first())).width;
+}
+
+/** Opens draft agent tabs, which a reload keeps. */
+async function openDraftTabs(page: Page, count: number): Promise<void> {
+  for (let opened = 0; opened < count; opened += 1) {
+    await clickNewChat(page);
+  }
+}
+
+async function scrollTopOf(scroller: Locator): Promise<number> {
+  return scroller.evaluate((element) => element.scrollTop);
+}
+
+/** How much of a scroller's content lies beyond what it shows. */
+async function scrollOverflowOf(scroller: Locator): Promise<number> {
+  return scroller.evaluate((element) => element.scrollHeight - element.clientHeight);
+}
+
+async function wheelColumnToTopThenDown(scroller: Locator): Promise<void> {
+  const page = scroller.page();
+  await scroller.hover();
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(() => scrollTopOf(scroller)).toBe(0);
+  await page.mouse.wheel(0, 120);
+  await expect.poll(() => scrollTopOf(scroller)).toBeGreaterThan(0);
+}
+
+async function expectActiveTabInView(column: Locator, index: number): Promise<void> {
+  const tab = tabsIn(column).nth(index);
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(tab).toBeInViewport({ ratio: 0.99 });
 }
 
 async function centerY(locator: Locator): Promise<number> {
@@ -282,6 +314,45 @@ test.describe("Tab placement", () => {
       await page.setViewportSize({ width: 1600, height: 900 });
       await expect(tabColumns(page)).toHaveCount(1);
       await expect(visible(page, "workspace-tab-switcher-trigger")).toHaveCount(0);
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  test("a column longer than its pane scrolls with the wheel and reveals the active tab", async ({
+    page,
+  }, testInfo) => {
+    const workspace = await openWorkspaceWithTabColumn(page, "tab-placement-overflow-");
+    try {
+      await page.setViewportSize({ width: 1600, height: 420 });
+      await openDraftTabs(page, 12);
+      const column = tabColumns(page);
+      const scroller = column.getByTestId("workspace-tabs-scroll");
+      await expect(tabsIn(column)).toHaveCount(15);
+      await expect.poll(() => scrollOverflowOf(scroller)).toBeGreaterThan(0);
+
+      await test.step("the newest tab opens in view at the bottom", async () => {
+        await expectActiveTabInView(column, 14);
+        await page.screenshot({ path: testInfo.outputPath("column-overflow.png") });
+      });
+
+      await test.step("the wheel scrolls the column and leaves the active tab alone", async () => {
+        await wheelColumnToTopThenDown(scroller);
+        await expect(tabsIn(column).nth(14)).toHaveAttribute("aria-selected", "true");
+      });
+
+      await test.step("stepping past either end brings the next tab into view", async () => {
+        await switchWorkspaceTab(page, "next");
+        await expectActiveTabInView(column, 0);
+        await switchWorkspaceTab(page, "previous");
+        await expectActiveTabInView(column, 14);
+      });
+
+      await test.step("a reload opens on the active tab", async () => {
+        await page.reload();
+        await expect(tabsIn(tabColumns(page))).toHaveCount(15);
+        await expectActiveTabInView(tabColumns(page), 14);
+      });
     } finally {
       await workspace.cleanup();
     }

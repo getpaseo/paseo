@@ -1360,8 +1360,9 @@ function ResolvedWorkspaceDesktopTabsRow({
     const activeTab = displayedTabs.find((item) => item.isActive);
     return activeTab ? tabKeyExtractor(activeTab) : null;
   }, [displayedTabs]);
+  // A column can outgrow its pane at any time. A row scrolls only once its tabs stop fitting.
   const tabsScrollRef = useWorkspaceTabsScroll(
-    layout.requiresHorizontalScrollFallback,
+    inColumn || layout.requiresHorizontalScrollFallback,
     activeTabKey,
   );
 
@@ -1524,6 +1525,7 @@ function ResolvedWorkspaceDesktopTabsRow({
             />
           </View>
           <ScrollView
+            ref={tabsScrollRef}
             testID="workspace-tabs-scroll"
             style={styles.tabsColumnScroll}
             contentContainerStyle={styles.tabsColumnContent}
