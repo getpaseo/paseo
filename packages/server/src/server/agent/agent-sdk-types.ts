@@ -996,6 +996,11 @@ export interface AgentClientInstallationContext {
 export interface AgentClientInstallation {
   installUrl?: string;
   updateUrl?: string;
+  /**
+   * Settles detection that the URLs and answers below depend on (such as which harness the
+   * installed CLI is). Called before `installUrl` and `updateUrl` are read.
+   */
+  prepare?(): Promise<void>;
   inspect?(context: AgentClientInstallationContext): Promise<ProviderInspection>;
   /** See `ProviderInstallation.checkForUpdates` in the plugin contract. */
   checkForUpdates?(context: AgentClientUpdateCheckContext): Promise<ProviderUpdateCheck>;

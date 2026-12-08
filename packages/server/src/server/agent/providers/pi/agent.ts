@@ -51,7 +51,12 @@ import {
 } from "../../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
-import { createCliInstallation } from "../cli-installation.js";
+import {
+  createCliInstallation,
+  resolveCliInstallation,
+  type InstalledCli,
+} from "../cli-installation.js";
+import { lookupLatestPiRustRelease, PI_RUST_INSTALL_URL, readPiRustDoctor } from "./pi-rust.js";
 import {
   compareWithLatestRelease,
   fetchReleaseField,
@@ -224,7 +229,10 @@ export interface PiRpcAgentClientOptions {
   runtimeSettings?: ProviderRuntimeSettings;
   runtime?: PiRuntime;
   usagePollScheduler?: PiUsagePollScheduler;
+  /** The release channel for an upstream pi install. */
   lookupLatestRelease?: LatestReleaseLookup;
+  /** The release channel for a pi-rust install. */
+  lookupLatestPiRustRelease?: LatestReleaseLookup;
 }
 
 const PI_INSTALL_URL = "https://pi.dev/docs/latest/quickstart";
@@ -2784,6 +2792,8 @@ export class PiRpcAgentClient implements AgentClient {
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly runtime?: PiRuntime;
   private readonly usagePollScheduler?: PiUsagePollScheduler;
+  private piRustDetection?: Promise<boolean>;
+  private cachedInstallUrl = PI_INSTALL_URL;
 
   constructor(options: PiRpcAgentClientOptions) {
     this.provider = PI_PROVIDER;
@@ -2793,20 +2803,65 @@ export class PiRpcAgentClient implements AgentClient {
     this.runtime = options.runtime;
     this.usagePollScheduler = options.usagePollScheduler;
     const lookup = options.lookupLatestRelease ?? lookupLatestPiRelease;
-    this.installation = createCliInstallation({
+    const piRustLookup = options.lookupLatestPiRustRelease ?? lookupLatestPiRustRelease;
+    const base = createCliInstallation({
       name: "Pi",
       defaultBinary: PI_BINARY_COMMAND,
       runtimeSettings: options.runtimeSettings,
       installUrl: PI_INSTALL_URL,
       updateUrl: PI_INSTALL_URL,
-      checkForUpdates: async ({ cli, installedVersion, signal }) =>
-        compareWithLatestRelease({
+      checkForUpdates: async ({ cli, installedVersion, signal }) => {
+        const piRust = await this.detectPiRust(cli, signal);
+        const releaseLookup = piRust ? piRustLookup : lookup;
+        return compareWithLatestRelease({
           installed: installedVersion,
-          latest: await lookup({ executablePath: cli.command, signal }),
-        }),
+          latest: await releaseLookup({ executablePath: cli.command, signal }),
+        });
+      },
       // `--self` updates Pi itself and leaves installed Pi packages alone.
       update: { args: ["update", "--self"], successMessage: updatedForNewAgents("Pi") },
     });
+    const installation: AgentClientInstallation = {
+      ...base,
+      prepare: () => this.detectPiRust().then(() => undefined),
+    };
+    // The installed harness decides the product links: upstream pi and pi-rust are different
+    // binaries, so the links must follow the binary, not the provider.
+    for (const key of ["installUrl", "updateUrl"] as const) {
+      Object.defineProperty(installation, key, {
+        enumerable: true,
+        configurable: true,
+        get: () => this.cachedInstallUrl,
+      });
+    }
+    this.installation = installation;
+  }
+
+  /**
+   * Whether the installed `pi` is pi-rust, asked once per client. pi-rust answers
+   * `doctor --json` with its own target; anything else (or nothing) is upstream pi.
+   */
+  private detectPiRust(cli?: InstalledCli, signal?: AbortSignal): Promise<boolean> {
+    return (this.piRustDetection ??= (async () => {
+      try {
+        const resolved =
+          cli ??
+          (await resolveCliInstallation({
+            defaultBinary: PI_BINARY_COMMAND,
+            runtimeSettings: this.runtimeSettings,
+          }));
+        if (!resolved) return false;
+        const piRust = await readPiRustDoctor({
+          cli: resolved,
+          runtimeSettings: this.runtimeSettings,
+          signal: signal ?? AbortSignal.timeout(15_000),
+        });
+        this.cachedInstallUrl = piRust ? PI_RUST_INSTALL_URL : PI_INSTALL_URL;
+        return piRust;
+      } catch {
+        return false;
+      }
+    })());
   }
 
   async createSession(

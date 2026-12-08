@@ -132,6 +132,7 @@ export class ProviderInstallations {
     const client = this.requireClient(provider);
     const installation = client.installation;
     if (!installation) return null;
+    await installation.prepare?.();
     const result: ProviderInstallation = {};
     if (installation.installUrl) result.installUrl = installation.installUrl;
     if (installation.updateUrl) result.updateUrl = installation.updateUrl;

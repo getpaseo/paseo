@@ -19,6 +19,30 @@ export interface InstalledCli {
   env: Record<string, string> | undefined;
 }
 
+/** The CLI as configured, found on the provider's PATH, or null when it is not available. */
+export async function resolveCliInstallation(options: {
+  defaultBinary: string;
+  runtimeSettings: ProviderRuntimeSettings | undefined;
+}): Promise<InstalledCli | null> {
+  const { runtimeSettings } = options;
+  const launch = await resolveProviderLaunch({
+    commandConfig: runtimeSettings?.command,
+    defaultBinary: options.defaultBinary,
+  });
+  // Agents spawn the bare command with the provider's environment, so look on its PATH. The
+  // OpenCode 1.x legacy server is the exception: it resolves on the daemon's PATH.
+  const availability = await checkProviderLaunchAvailable({
+    ...launch,
+    env: createProviderEnv({ runtimeSettings }),
+  });
+  if (!availability.available) return null;
+  return {
+    command: availability.resolvedPath ?? launch.command,
+    args: [...launch.args],
+    env: runtimeSettings?.env,
+  };
+}
+
 export interface CliInstallationOptions {
   /** The product name used in messages, such as "Copilot". */
   name: string;
@@ -52,22 +76,10 @@ export function createCliInstallation(options: CliInstallationOptions): AgentCli
   const versionLabel = options.versionLabel ?? firstLine;
 
   async function resolveCli(): Promise<InstalledCli | null> {
-    const launch = await resolveProviderLaunch({
-      commandConfig: runtimeSettings?.command,
+    return resolveCliInstallation({
       defaultBinary: options.defaultBinary,
+      runtimeSettings,
     });
-    // Agents spawn the bare command with the provider's environment, so look on its PATH. The
-    // OpenCode 1.x legacy server is the exception: it resolves on the daemon's PATH.
-    const availability = await checkProviderLaunchAvailable({
-      ...launch,
-      env: createProviderEnv({ runtimeSettings }),
-    });
-    if (!availability.available) return null;
-    return {
-      command: availability.resolvedPath ?? launch.command,
-      args: [...launch.args],
-      env: runtimeSettings?.env,
-    };
   }
 
   async function readVersion(cli: InstalledCli, signal: AbortSignal): Promise<string | undefined> {
