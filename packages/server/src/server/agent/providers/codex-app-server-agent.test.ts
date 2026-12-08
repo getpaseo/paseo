@@ -10271,16 +10271,7 @@ describe("legacy empty additions", () => {
 });
 
 describe("Codex interrupt recovery", () => {
-  test.each([
-    "missing turn/started",
-    "missing turn/completed",
-    "interrupt RPC timeout",
-    "unconfirmed exit",
-    "resume",
-  ])("%s", async (scenario) => {
-    const first = createFakeCodexAppServer({
-      "turn/interrupt": () => (scenario === "interrupt RPC timeout" ? new Promise(() => {}) : {}),
-    });
+  function setup(first = createFakeCodexAppServer({ "turn/interrupt": () => ({}) })) {
     const replacement = createFakeCodexAppServer();
     const children = [first.child, replacement.child];
     const session = new CodexAppServerAgentSession(
@@ -10295,59 +10286,111 @@ describe("Codex interrupt recovery", () => {
     );
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
-    const originalKill = first.child.kill;
-    if (scenario === "unconfirmed exit") first.child.kill = () => true;
-    let exitSignal: NodeJS.Signals | null = null;
+    const exitSignals: NodeJS.Signals[] = [];
     first.child.once("exit", (_code, signal: NodeJS.Signals) => {
-      exitSignal = signal;
+      exitSignals.push(signal);
       first.child.signalCode = signal;
     });
+    const originalKill = first.child.kill;
 
-    try {
-      await session.startTurn("work");
-      if (scenario !== "missing turn/started") {
+    return {
+      session,
+      replacement,
+      exitSignals,
+      canceled: () => events.filter((event) => event.type === "turn_canceled"),
+      async startIdentifiedTurn() {
+        await session.startTurn("work");
         const started = waitForNextEvent(session, "turn_started");
         first.startsTurn({ threadId: "thread-1", turnId: "native-A" });
         await started;
-      }
+      },
+      refuseExit() {
+        first.child.kill = () => true;
+      },
+      close() {
+        first.child.kill = originalKill;
+        return session.close();
+      },
+    };
+  }
 
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  async function interruptWithinBudget(session: CodexAppServerAgentSession): Promise<string> {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
       const outcome = session.interrupt().then(
         () => "resolved",
         (error: unknown) => (error instanceof Error ? error.message : String(error)),
       );
       await vi.advanceTimersByTimeAsync(10_000);
-      if (scenario === "unconfirmed exit") {
-        expect(await Promise.race([outcome, Promise.resolve("pending")])).toMatch(
-          /did not report exit/,
-        );
-        expect(exitSignal).toBeNull();
-        expect(events.some((event) => event.type === "turn_canceled")).toBe(false);
-        await expect(session.startTurn("later prompt")).rejects.toThrow(
-          "A foreground turn is already active",
-        );
-        return;
-      }
-
-      expect(await Promise.race([outcome, Promise.resolve("pending")])).toBe("resolved");
-      expect(exitSignal).toBe("SIGKILL");
-      expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
-      if (scenario === "resume") {
-        await session.startTurn("later prompt");
-        expect(replacement.requests()).toContainEqual(
-          expect.objectContaining({
-            method: "thread/resume",
-            params: expect.objectContaining({ threadId: "thread-1" }),
-          }),
-        );
-        expect(replacement.requests()).toContainEqual(
-          expect.objectContaining({ method: "turn/start" }),
-        );
-      }
+      return await Promise.race([outcome, Promise.resolve("pending")]);
     } finally {
       vi.useRealTimers();
-      first.child.kill = originalKill;
-      await session.close();
     }
+  }
+
+  async function expectRetired(harness: ReturnType<typeof setup>): Promise<void> {
+    expect(await interruptWithinBudget(harness.session)).toBe("resolved");
+    expect(harness.exitSignals).toEqual(["SIGKILL"]);
+    expect(harness.canceled()).toHaveLength(1);
+  }
+
+  test("retires Codex when an accepted turn is never identified", async ({ onTestFinished }) => {
+    const harness = setup();
+    onTestFinished(harness.close);
+    await harness.session.startTurn("work");
+    await expectRetired(harness);
+  });
+
+  test("retires Codex when it acknowledges an interrupt without ending the turn", async ({
+    onTestFinished,
+  }) => {
+    const harness = setup();
+    onTestFinished(harness.close);
+    await harness.startIdentifiedTurn();
+    await expectRetired(harness);
+  });
+
+  test("retires Codex when the interrupt RPC times out", async ({ onTestFinished }) => {
+    const harness = setup(
+      createFakeCodexAppServer({
+        "turn/interrupt": () => new Promise(() => {}),
+      }),
+    );
+    onTestFinished(harness.close);
+    await harness.startIdentifiedTurn();
+    await expectRetired(harness);
+  });
+
+  test("rejects and keeps the foreground slot when exit is unconfirmed", async ({
+    onTestFinished,
+  }) => {
+    const harness = setup();
+    onTestFinished(harness.close);
+    await harness.startIdentifiedTurn();
+    harness.refuseExit();
+    expect(await interruptWithinBudget(harness.session)).toMatch(/did not report exit/);
+    expect(harness.exitSignals).toEqual([]);
+    expect(harness.canceled()).toEqual([]);
+    await expect(harness.session.startTurn("later prompt")).rejects.toThrow(
+      "A foreground turn is already active",
+    );
+  });
+
+  test("resumes the saved thread in a fresh Codex process", async ({ onTestFinished }) => {
+    const harness = setup();
+    onTestFinished(harness.close);
+    await harness.startIdentifiedTurn();
+    await expectRetired(harness);
+
+    await harness.session.startTurn("later prompt");
+    expect(harness.replacement.requests()).toContainEqual(
+      expect.objectContaining({
+        method: "thread/resume",
+        params: expect.objectContaining({ threadId: "thread-1" }),
+      }),
+    );
+    expect(harness.replacement.requests()).toContainEqual(
+      expect.objectContaining({ method: "turn/start" }),
+    );
   });
 });

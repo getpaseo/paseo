@@ -349,14 +349,14 @@ export class CodexAppServerClient {
     this.child.stdin.write(`${JSON.stringify(payload)}\n`);
   }
 
-  dispose(options?: { force?: boolean }): Promise<void> {
-    this.disposing ??= this.disposeProcess(options?.force ?? false).finally(() => {
+  dispose(options: { force?: boolean } = {}): Promise<void> {
+    this.disposing ??= this.disposeProcess(options).finally(() => {
       this.disposing = null;
     });
     return this.disposing;
   }
 
-  private async disposeProcess(force: boolean): Promise<void> {
+  private async disposeProcess({ force = false }: { force?: boolean }): Promise<void> {
     this.disposed = true;
     this.unexpectedTerminationHandler = null;
     this.stdoutLineReader.close();

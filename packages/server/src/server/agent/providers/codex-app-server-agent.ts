@@ -5831,7 +5831,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       await withTimeout(
         Promise.race([
           settled,
-          this.requestForegroundInterrupt(client, threadId, stillOwnsTurn, settled),
+          this.requestForegroundInterrupt({ client, threadId, stillOwnsTurn, settled }),
         ]),
         Math.min(INTERRUPT_TIMEOUT_MS, remaining()),
         "Codex turn did not settle after interrupt",
@@ -5861,12 +5861,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async requestForegroundInterrupt(
-    client: CodexAppServerClient,
-    threadId: string,
-    stillOwnsTurn: () => boolean,
-    settled: Promise<void>,
-  ): Promise<void> {
+  private async requestForegroundInterrupt({
+    client,
+    threadId,
+    stillOwnsTurn,
+    settled,
+  }: {
+    client: CodexAppServerClient;
+    threadId: string;
+    stillOwnsTurn: () => boolean;
+    settled: Promise<void>;
+  }): Promise<void> {
     const turnId = this.currentTurnId ?? (await this.pendingForegroundTurnIdentification?.promise);
     if (!stillOwnsTurn()) return;
     if (!turnId) throw new Error("Codex did not identify the active turn");
