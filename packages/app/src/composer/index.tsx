@@ -88,6 +88,8 @@ import {
   useSessionStore,
 } from "@/stores/session-store";
 import { useFilePicker } from "@/hooks/use-file-picker";
+import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { getDesktopHost } from "@/desktop/host";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import type { DroppedItem } from "@/components/file-drop/types";
 import {
@@ -175,7 +177,7 @@ import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/su
 import { ComposerInputProvider, type ComposerInput } from "@/composer/session";
 import type { ComposerFocusOptions } from "@/composer/model";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { insertAtSelection } from "@/composer/insert-text";
+import { insertAtSelection, insertSpacedAtSelection } from "@/composer/insert-text";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { forgeItemKey } from "@/composer/attachments/forge-item-key";
 import { RestoredAttachmentPill } from "@/composer/attachments/restored-pill";
@@ -184,7 +186,7 @@ import { ComposerQueueTrack } from "@/composer/queue/track";
 import { ComposerInputCap } from "@/composer/dock";
 import { useHostFeature } from "@/runtime/host-features";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
-import { droppedItemsToSelectedFiles } from "@/composer/attachments/drop";
+import { droppedItemsToSelectedFiles, resolveDroppedFolders } from "@/composer/attachments/drop";
 import { getFileTypeLabel } from "@/attachments/file-types";
 import { ComposerGithubPicker } from "./github-picker";
 import {
@@ -1214,6 +1216,7 @@ function ComposerContentImpl({
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const isLocalDaemon = useIsLocalDaemon(serverId);
   const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
   const toast = useToast();
   const toastErrorRef = useRef(toast.error);
@@ -1390,17 +1393,23 @@ function ComposerContentImpl({
     [onChangeText],
   );
 
-  const insertUserInput = useCallback(
-    (text: string) => {
+  const insertIntoUserInput = useCallback(
+    (text: string, insert: typeof insertAtSelection) => {
       const input = messageInputRef.current;
       if (!input) {
-        onChangeText(textSource.getSnapshot() + text);
+        const current = textSource.getSnapshot();
+        const end = current.length;
+        onChangeText(insert({ text: current, selection: { start: end, end } }, text).text);
         return;
       }
-      const inserted = insertAtSelection(input.getInputSnapshot(), text);
+      const inserted = insert(input.getInputSnapshot(), text);
       input.replaceText(inserted.text, inserted.selection);
     },
     [onChangeText, textSource],
+  );
+  const insertUserInput = useCallback(
+    (text: string) => insertIntoUserInput(text, insertAtSelection),
+    [insertIntoUserInput],
   );
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
@@ -1991,6 +2000,17 @@ function ComposerContentImpl({
 
   const handleGenericFilesDropped = useCallback(
     async (items: DroppedItem[]) => {
+      const folders = resolveDroppedFolders(items, {
+        hostIsLocal: isLocalDaemon,
+        bridge: getDesktopHost(),
+      });
+      if (folders.text) {
+        insertIntoUserInput(folders.text, insertSpacedAtSelection);
+        focusInput();
+      }
+      if (folders.refused > 0) {
+        toastErrorRef.current(t("composer.errors.uploadFailed"));
+      }
       try {
         const files = droppedItemsToSelectedFiles(items);
         if (files.length === 0) return;
@@ -2007,7 +2027,7 @@ function ComposerContentImpl({
         );
       }
     },
-    [client, focusInput, isConnected, t, uploadSelectedFiles],
+    [client, focusInput, insertIntoUserInput, isConnected, isLocalDaemon, t, uploadSelectedFiles],
   );
 
   const handleRemoveAttachment = useCallback(
