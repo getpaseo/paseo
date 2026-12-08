@@ -3539,6 +3539,7 @@ class ClaudeAgentSession implements AgentSession {
     // direct child process.
     if (this.childProcess) {
       const result = await terminateWithTreeKill(this.childProcess, {
+        stdinClosed: true,
         gracefulTimeoutMs: 2_000,
         forceTimeoutMs: 2_000,
       });
@@ -4051,6 +4052,7 @@ class ClaudeAgentSession implements AgentSession {
     // survive as orphans when the session spawns a replacement query.
     if (retiredChild) {
       await terminateWithTreeKill(retiredChild, {
+        stdinClosed: true,
         gracefulTimeoutMs: 2_000,
         forceTimeoutMs: 2_000,
       }).catch(() => {

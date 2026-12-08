@@ -157,6 +157,25 @@ describe("terminateWithTreeKill", () => {
     },
   );
 
+  test("force-kills a tree whose root outlives its closed stdin", async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "paseo-server-tree-kill-"));
+    const childPidPath = join(tempDir, "descendant.pid");
+
+    ownerProcess = spawnOwnerWithDescendant({ childPidPath, detachedDescendant: false });
+    await waitForFixtureReady(childPidPath);
+
+    const result = await terminateWithTreeKill(ownerProcess, {
+      stdinClosed: true,
+      gracefulTimeoutMs: 100,
+      forceTimeoutMs: 2000,
+    });
+
+    expect(result).toBe("killed");
+    await expectOwnerAndDescendantStopped(
+      "owner or descendant survived a stop after stdin was closed",
+    );
+  });
+
   test.runIf(process.platform !== "win32")(
     "force-kills descendants that started their own process group",
     async () => {

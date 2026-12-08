@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -124,6 +124,59 @@ describe("Claude spawn override", () => {
     expect(claudeSpawnCall).toBeDefined();
     const spawnOptions = claudeSpawnCall?.[2];
     expect(spawnOptions?.shell).toBe(false);
+  });
+
+  test("close lets Claude Code finish its exit work before killing the process", async () => {
+    // Claude Code runs its SessionEnd hooks after stdin closes, then exits. Windows has no
+    // signal that asks a process to stop, so a tree kill sent at once cuts the hooks off.
+    const root = await mkdtemp(path.join(os.tmpdir(), "claude-session-end-"));
+    const marker = path.join(root, "session-end");
+    const claude = `
+      process.on("SIGTERM", () => {});
+      process.stdin.resume();
+      process.stdin.on("end", () => setTimeout(() => {
+        require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran");
+        process.exit(0);
+      }, 1000));
+      process.stdout.write("ready");
+    `;
+    let capturedOptions: Options | undefined;
+    let child: SpawnedProcess | undefined;
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: ({ options }: ClaudeQueryInput) => {
+        capturedOptions = options;
+        // Like the SDK: the query stays open until close(), which ends the process's stdin.
+        const closed = Promise.withResolvers<IteratorResult<never>>();
+        return Object.assign(createQueryMock([]), {
+          next: () => closed.promise,
+          close: () => {
+            child?.stdin.end();
+            closed.resolve({ done: true, value: undefined });
+          },
+        });
+      },
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: root });
+
+    try {
+      await session.listCommands!();
+      child = capturedOptions?.spawnClaudeCodeProcess?.({
+        ...SPAWN_OPTIONS,
+        args: ["-e", claude],
+        cwd: root,
+        env: { ...process.env },
+      });
+      await new Promise((resolve) => child?.stdout.once("data", resolve));
+
+      await session.close();
+
+      await expect(readFile(marker, "utf8")).resolves.toBe("ran");
+    } finally {
+      await session.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test.each(["2.1.326", undefined])(

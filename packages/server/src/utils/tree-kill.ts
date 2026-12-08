@@ -18,6 +18,11 @@ export interface TerminateWithTreeKillOptions {
   ownsProcessGroup?: boolean;
   /** Signal only the owned POSIX process group, without enumerating descendants. */
   processGroupOnly?: boolean;
+  /**
+   * The caller already closed the child's stdin and the child exits on that. On Windows
+   * every tree kill is forced, so the grace period runs before the first one.
+   */
+  stdinClosed?: boolean;
 }
 
 export type TerminateWithTreeKillResult =
@@ -46,12 +51,7 @@ export async function terminateWithTreeKill(
 
   const waitForExit = createExitWaiter(child, processGroupId);
 
-  const gracefulSignal = options.gracefulSignal ?? "SIGTERM";
-  if ((launcherExited || options.processGroupOnly) && processGroupId !== undefined) {
-    signalGroup(processGroupId, gracefulSignal);
-  } else {
-    await signalProcessTree(child, gracefulSignal);
-  }
+  await requestGracefulStop(child, options, processGroupId);
   if (await waitForExit(options.gracefulTimeoutMs)) {
     return "terminated";
   }
@@ -69,6 +69,19 @@ export async function terminateWithTreeKill(
     return "killed";
   }
   return (await waitForExit(options.forceTimeoutMs)) ? "killed" : "kill-timeout";
+}
+
+async function requestGracefulStop(
+  child: TreeKillTarget,
+  options: TerminateWithTreeKillOptions,
+  processGroupId: number | undefined,
+): Promise<void> {
+  const signal = options.gracefulSignal ?? "SIGTERM";
+  if ((isProcessExited(child) || options.processGroupOnly) && processGroupId !== undefined) {
+    signalGroup(processGroupId, signal);
+  } else if (!(options.stdinClosed && process.platform === "win32")) {
+    await signalProcessTree(child, signal);
+  }
 }
 
 function createExitWaiter(
