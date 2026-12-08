@@ -1472,6 +1472,49 @@ test("starts its own turn when the previous turn fails to start under a steer se
   }
 });
 
+test.each(["confirm", "cancel"])("a first Claude turn stays Starting until %s", async (outcome) => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-claude-start-"));
+  const session = new SteeringTestSession({ provider: "claude", cwd: workdir });
+  Object.assign(session, { provider: "claude" });
+  const persistence = vi.spyOn(session, "describePersistence").mockReturnValue(null);
+  const manager = new AgentManager({
+    clients: {
+      claude: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const run = manager.streamAgent(agent.id, "original prompt");
+    const consume = (async () => {
+      for await (const _event of run) {
+        // Drain the foreground stream as the daemon does.
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("initializing");
+    if (outcome === "confirm") {
+      persistence.mockReturnValue({ provider: "claude", sessionId: session.id });
+      session.pushEvent({ type: "thread_started", provider: "claude", sessionId: session.id });
+      await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("running"));
+      session.pushEvent({ type: "turn_completed", provider: "claude", turnId: "active-turn-1" });
+    } else {
+      await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+    }
+    await consume;
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("answers whether an agent's session can steer a running turn", async () => {
   const steering = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   const plain = new TestAgentSession({ provider: "claude", cwd: process.cwd() });

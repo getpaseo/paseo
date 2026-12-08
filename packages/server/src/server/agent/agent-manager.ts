@@ -818,7 +818,7 @@ type ManagedAgentWithSession = ManagedAgentBase & {
 
 type ManagedAgentInitializing = ManagedAgentWithSession & {
   lifecycle: "initializing";
-  activeForegroundTurnId: null;
+  activeForegroundTurnId: string | null;
 };
 
 type ManagedAgentIdle = ManagedAgentWithSession & {
@@ -5141,7 +5141,12 @@ export class AgentManager {
       agent.activeForegroundTurnId = turnId;
       this.openActiveTurn(agent, turnId, turnStartedAt);
       agent.attention = { requiresAttention: false };
-      agent.lifecycle = "running";
+      // Claude's startTurn accepts input into a local queue. Its first system/init
+      // binds the native session. Keep Stop available while the runtime starts.
+      const startingClaude =
+        (agent.session.provider === "claude" || agent.runtimeInfo?.provider === "claude") &&
+        !agent.session.describePersistence()?.sessionId;
+      agent.lifecycle = startingClaude ? "initializing" : "running";
       this.touchUpdatedAt(agent);
       const submittedPromptReady = this.publishAcceptedForegroundStart({
         agent,
@@ -7701,7 +7706,7 @@ export class AgentManager {
       params;
     switch (event.type) {
       case "thread_started":
-        this.onStreamThreadStarted(agent);
+        this.onStreamThreadStarted(agent, options?.fromHistory === true);
         return undefined;
       case "usage_updated":
         agent.lastUsage = event.usage;
@@ -7782,10 +7787,13 @@ export class AgentManager {
     }
   }
 
-  private onStreamThreadStarted(agent: ActiveManagedAgent): void {
+  private onStreamThreadStarted(agent: ActiveManagedAgent, fromHistory: boolean): void {
     const previousSessionId = agent.persistence?.sessionId ?? null;
     this.refreshSessionPersistence(agent);
-    if (agent.persistence?.sessionId !== previousSessionId) {
+    const confirmedStart =
+      !fromHistory && agent.lifecycle === "initializing" && !!agent.activeForegroundTurnId;
+    agent.lifecycle = confirmedStart ? "running" : agent.lifecycle;
+    if (confirmedStart || agent.persistence?.sessionId !== previousSessionId) {
       this.emitState(agent);
     }
     void this.refreshRuntimeInfo(agent);
