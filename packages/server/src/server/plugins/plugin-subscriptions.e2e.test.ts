@@ -144,7 +144,7 @@ export default function contribute(server: PluginServerContext) {
     await new Promise((resolve) => setTimeout(resolve, 750));
     return Uint8Array.from(bytes).reverse();
   });
-  server.handle(managed, ({ mode }, { push }) => {
+  server.handle(managed, ({ mode }, { push, signal }) => {
     if (mode === "sync") {
       managedActive += 1;
       const emit = (step: string) => push({ step });
@@ -175,9 +175,12 @@ export default function contribute(server: PluginServerContext) {
     }
     if (mode === "reload-during-setup") {
       return (async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener("abort", () => resolve(), { once: true });
+        });
         return async () => {
-          await new Promise((resolve) => setTimeout(resolve, 40));
+          await new Promise<void>((resolve) => setImmediate(resolve));
           console.log("late reload cleanup finished");
         };
       })();
@@ -685,10 +688,10 @@ test("aborting mid-async-setup invokes returned cleanup immediately and cleanup 
     });
     await reloadDuringSetup.ready;
     await client.reloadPlugin(PLUGIN_ID);
+    expect(JSON.stringify(await client.getPluginLogs(PLUGIN_ID))).toContain(
+      "late reload cleanup finished",
+    );
     await reloadDuringSetup.release();
-    await expect
-      .poll(async () => JSON.stringify(await client.getPluginLogs(PLUGIN_ID)))
-      .toContain("late reload cleanup finished");
   } finally {
     await harness.close();
   }
