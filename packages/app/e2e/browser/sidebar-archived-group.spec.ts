@@ -25,7 +25,7 @@ import {
   archiveInOrder,
   expectArchivedGroup,
   expectArchivedList,
-  expectArchivedMarkOnEveryRow,
+  expectRowsMarkedArchivedOnlyForScreenReaders,
   expectResultTimesUncut,
   failArchiveLookup,
   failArchiveSearch,
@@ -83,7 +83,7 @@ test.describe("Sidebar Archived group", () => {
       await toggleArchivedGroup(page);
       await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
       await expectArchiveTimeOnEveryRow(page, 2);
-      await expectArchivedMarkOnEveryRow(page, 2);
+      await expectRowsMarkedArchivedOnlyForScreenReaders(page, 2);
     });
 
     await test.step("closed, it keeps only the archived workspace on screen", async () => {

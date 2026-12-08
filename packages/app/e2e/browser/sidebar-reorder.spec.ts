@@ -240,7 +240,8 @@ async function expectWorkspaceOrder(rows: Locator, ids: string[]) {
     .toEqual(ids.map((id) => `sidebar-workspace-row-${getServerId()}:${id}`));
 }
 
-async function revealWorkspaces(list: Locator, action: "Show more" | "Show less") {
+/** A group's link reads "Show N more" while rows are hidden and "Show less" once they are not. */
+async function revealWorkspaces(list: Locator, action: `Show ${number} more` | "Show less") {
   await list.getByLabel(action, { exact: true }).click();
 }
 
@@ -279,7 +280,7 @@ async function expectRevealSurvivesSortingAndCollapse(
 ) {
   const { rows, group, project } = compactProjectRows(page, seed);
   const retainedRows = await rows.elementHandles();
-  await revealWorkspaces(group, "Show more");
+  await revealWorkspaces(group, "Show 5 more");
   await expectWorkspaceOrder(rows, ids);
   for (const [index, retained] of retainedRows.entries()) {
     expect(
@@ -315,7 +316,7 @@ async function expectStatusBucketsRetainActiveOverflow(
   const done = page.getByTestId("sidebar-status-group-rows-done");
   const doneRows = done.locator('[data-testid^="sidebar-workspace-row-"]');
   await expect(doneRows).toHaveCount(7);
-  await revealWorkspaces(done, "Show more");
+  await revealWorkspaces(done, "Show 5 more");
   await expect(doneRows).toHaveCount(12);
   await seed.client.sendAgentMessage(agent.id, "status overflow");
   await seed.client.waitForFinish(agent.id, 15_000);
@@ -348,7 +349,7 @@ async function expectStatusBucketsRetainActiveOverflow(
   await Promise.all(activeAgents.map((item) => seed.client.waitForFinish(item.id, 15_000)));
   const attention = page.getByTestId("sidebar-status-group-rows-attention");
   await expect(attention.locator('[data-testid^="sidebar-workspace-row-"]')).toHaveCount(8);
-  await expect(attention.getByLabel("Show more", { exact: true })).toHaveCount(0);
+  await expect(attention.getByLabel(/^Show \d+ more$/)).toHaveCount(0);
   for (const workspaceId of ids.slice(0, 8)) await seed.client.clearWorkspaceAttention(workspaceId);
   await expect(doneRows).toHaveCount(7);
   await selectProjectGrouping(page);
@@ -453,7 +454,7 @@ test("collapsed groups lead with the open workspace instead of hiding it behind 
     await selectWorkspaceSort(page, "Created");
     const { rows, group } = compactProjectRows(page, seed);
     await expectWorkspaceOrder(rows, ids.slice(0, 7));
-    await revealWorkspaces(group, "Show more");
+    await revealWorkspaces(group, "Show 5 more");
     await openWorkspaceRow(page, ids[9]!);
     await expectWorkspaceOrder(rows, ids);
     await revealWorkspaces(group, "Show less");

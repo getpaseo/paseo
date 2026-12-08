@@ -166,10 +166,17 @@ export async function expectArchiveTimeOnEveryRow(page: Page, count: number): Pr
   ).toHaveText(Array(count).fill("now"));
 }
 
-export async function expectArchivedMarkOnEveryRow(page: Page, count: number): Promise<void> {
-  await expect(
-    page.getByTestId("sidebar-archived-group").getByTestId("project-archived-badge"),
-  ).toHaveCount(count);
+/**
+ * The Archived header shows what the rows are, so no row draws its own archived badge; a screen
+ * reader still hears "Archived" on every row, because it does not hear the header with each one.
+ */
+export async function expectRowsMarkedArchivedOnlyForScreenReaders(
+  page: Page,
+  count: number,
+): Promise<void> {
+  const group = page.getByTestId("sidebar-archived-group");
+  await expect(group.getByRole("button", { name: /, Archived$/ })).toHaveCount(count);
+  await expect(group.getByText("Archived", { exact: true })).toHaveCount(1);
 }
 
 export async function unarchiveFromRowMenu(page: Page, workspaceId: string): Promise<void> {

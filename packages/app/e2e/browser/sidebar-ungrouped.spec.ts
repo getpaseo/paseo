@@ -153,7 +153,7 @@ test.describe("Sidebar group: none", () => {
     expect(await readSidebarSortValue(page)).toContain("Manual");
   });
 
-  test("a flat-list row sits on the same left edge as a Pinned row; a status-group row stays indented", async ({
+  test("a flat-list row and a status-group row sit on the same edges as a Pinned row", async ({
     page,
   }) => {
     const pinned = await seedFinishedWorkspace("Pinned one");
@@ -177,10 +177,8 @@ test.describe("Sidebar group: none", () => {
     await expect(page.getByTestId("sidebar-status-group-rows-all")).toHaveCount(0, {
       timeout: 30_000,
     });
-    const grouped = await readRowEdges(page, flat.workspaceId);
-    // The indent is padding inside the row: its highlight keeps the edges, the icon moves in.
-    expect(grouped.rowLeft).toBe(pinnedEdges.rowLeft);
-    expect(grouped.iconLeft).toBeGreaterThan(pinnedEdges.iconLeft);
+    // A group header is told apart by its height and name, not by indenting the rows under it.
+    expect(await readRowEdges(page, flat.workspaceId)).toEqual(pinnedEdges);
   });
 
   test("a row's waiting count sits where it does in Status grouping, at the same row height", async ({
