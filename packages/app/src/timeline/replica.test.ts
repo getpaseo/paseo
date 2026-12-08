@@ -1121,6 +1121,30 @@ describe("turn boundaries", () => {
     });
 
     expect(committedKinds()).toEqual(["provider_switch", "user_message"]);
+    expect(
+      useSessionStore.getState().sessions[SERVER_ID]?.observedDeliveredQueueIds.get(AGENT_ID),
+    ).toEqual(new Set(["queued-1"]));
+    // A rejected user_message (no turnId) must NOT enter observedDeliveredQueueIds.
+    owner.applyStreamEvent(AGENT_ID, {
+      event: {
+        type: "timeline",
+        provider: "codex",
+        item: {
+          type: "user_message",
+          text: "Rejected attempt",
+          clientMessageId: "rejected-1",
+        },
+      } as AgentStreamEventPayload,
+      seq: 13,
+      epoch: "epoch-1",
+      timestamp: at(3),
+    });
+    expect(
+      useSessionStore
+        .getState()
+        .sessions[SERVER_ID]?.observedDeliveredQueueIds.get(AGENT_ID)
+        ?.has("rejected-1"),
+    ).toBe(false);
     expect(livenessChanges).toEqual([
       {
         type: "stream_open",

@@ -66,38 +66,36 @@ export function optimisticRemoveAgentQueueItem(
 }
 
 /**
- * Removes the promoted dispatch batch from the tray immediately and clears any paused banner while
- * the host promotes it. User rows stay hidden via the viewed timeline/submissions once committed,
- * so settlement only waits for `held` to clear (and for any non-user rows to leave the host queue),
- * avoiding a redundant catch-up sync round-trip.
+ * Marks the promoted row dispatching while keeping `meta.held` steady until the host dispatches or
+ * settles it, so clicking Send now never drops the paused banner before the prompt lands.
  */
-export function optimisticPromoteAgentQueueItems(
+export function optimisticPromoteAgentQueueItem(
   client: Pick<SyncClient, "sync">,
   agentId: string,
-  input: {
-    removeIds: readonly string[];
-    waitForRemovalIds?: readonly string[];
-  },
+  messageId: string,
 ): SyncOptimisticHandle {
-  const removed = new Set(input.removeIds);
-  const waitForRemoval = input.waitForRemovalIds ?? [];
+  let heldWhilePromoting: boolean | null = null;
   return client.sync(AgentQueueCollection, { agentId }).optimistic({
     apply: (state) => {
       if (!state) return state;
-      const byId = new Map(state.byId);
-      let changed = state.meta.held;
-      for (const id of removed) {
-        if (byId.delete(id)) changed = true;
+      if (heldWhilePromoting === null) {
+        heldWhilePromoting = state.meta.held;
       }
-      if (!changed) return state;
-      return buildQueueState(byId, { held: false });
+      const existing = state.byId.get(messageId);
+      const nextHeld = heldWhilePromoting ? true : state.meta.held;
+      if (!existing) {
+        return state.meta.held === nextHeld
+          ? state
+          : buildQueueState(new Map(state.byId), { held: nextHeld });
+      }
+      if (existing.state === "dispatching" && state.meta.held === nextHeld) return state;
+      const byId = new Map(state.byId);
+      byId.set(messageId, { ...existing, state: "dispatching" });
+      return buildQueueState(byId, { held: nextHeld });
     },
     settled: (authoritative) => {
-      if (authoritative.meta.held) return false;
-      if (waitForRemoval.length > 0) {
-        return waitForRemoval.every((id) => !authoritative.byId.has(id));
-      }
-      return true;
+      const item = authoritative.byId.get(messageId);
+      return !item || item.state === "dispatching" || !authoritative.meta.held;
     },
   });
 }

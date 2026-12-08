@@ -330,7 +330,7 @@ async function prepareImagePayload(
 }
 
 /** Images the host already holds render as images, the way its timeline echo does. */
-export function separateUploadedImages(attachments: readonly AgentAttachment[]) {
+function separateUploadedImages(attachments: AgentAttachment[]) {
   const uploads: UploadedFileAttachment[] = [];
   const rest: AgentAttachment[] = [];
   for (const attachment of attachments) {

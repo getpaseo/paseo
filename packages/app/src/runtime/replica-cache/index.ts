@@ -746,7 +746,7 @@ function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"
 }
 
 function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
-  if (agent.turn.phase === "idle") return { phase: "idle" };
+  if (agent.turn.phase !== "open") return { phase: "idle" };
   return {
     phase: "open",
     turnId: agent.turn.turnId,

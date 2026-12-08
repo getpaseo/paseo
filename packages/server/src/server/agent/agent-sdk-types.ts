@@ -460,6 +460,8 @@ export type AgentStreamEvent =
       turnId?: string;
       /** Shown on the completed turn's footer. */
       metrics?: AgentMetric[];
+      /** True when a claimed replacement or ready queued follow-up is starting next. */
+      nextTurnPending?: boolean;
     }
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
@@ -492,7 +494,13 @@ export type AgentStreamEvent =
       diagnostic?: string;
       turnId?: string;
     }
-  | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  | {
+      type: "turn_canceled";
+      provider: AgentProvider;
+      reason: string;
+      turnId?: string;
+      nextTurnPending?: boolean;
+    }
   | {
       type: "timeline";
       item: AgentTimelineItem;

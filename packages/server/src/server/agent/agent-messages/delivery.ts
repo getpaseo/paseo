@@ -191,9 +191,12 @@ interface Dependencies {
   subscribe?: (listener: (recipientId: string) => void) => () => void;
   /** Notify before a recipient's turn is stopped with no prompt replacing it. */
   onStop?: (listener: (recipientId: string) => void) => () => void;
-  /** Notify after a drain step finishes so an agent held busy for a queued follow-up can settle idle. */
-  onDrainSettled?: (recipientId: string) => void;
-  tryRunOutOfBand?(request: DispatchRequest, onAccepted: () => void): Promise<boolean>;
+  /** Notify whenever a recipient no longer has a ready follow-up so a pending turn claim can release. */
+  onFollowUpCleared?: (recipientId: string) => void;
+  tryRunOutOfBand?(
+    request: DispatchRequest,
+    onAccepted: () => boolean | void | Promise<boolean | void>,
+  ): Promise<boolean>;
   /** Hand a batch to the recipient. Resolves once the provider admitted it. */
   dispatch(request: DispatchRequest): Promise<PromptDispatchDisposition>;
   /** Bound the wait for the provider to admit a direct prompt. Unbounded when absent. */
@@ -238,7 +241,10 @@ export interface AgentMessageDelivery {
     recipientId: string,
     messageId: string,
     urgency: QueuedMessageUrgency,
-  ): Promise<"promoted" | "not_found" | "already_dispatching">;
+  ): Promise<
+    | { status: "promoted"; dispatched: Promise<readonly string[]> }
+    | { status: "not_found" | "already_dispatching" }
+  >;
   /** Drop the recipient's queue because the recipient is archived or deleted. */
   clearRecipient(recipientId: string): Promise<void>;
   /** Remove matching messages that the queue still owns before dispatcher handoff. */
@@ -595,6 +601,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (!inbox || index < 0) return;
     inbox.messages.splice(index, 1);
     if (!inbox.messages.length) retire(message.recipientId, inbox);
+    notifyIfFollowUpCleared(message.recipientId);
   }
 
   function claim(message: Admitted, disposition: PromptDispatchDisposition): void {
@@ -711,9 +718,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     void tracked.then(() => {
       if (releasing.get(recipientId) === tracked) {
         releasing.delete(recipientId);
-        if (!isRunning(recipientId) && !hasReadyFollowUp(recipientId)) {
-          dependencies.onDrainSettled?.(recipientId);
-        }
+        notifyIfFollowUpCleared(recipientId);
       }
       return undefined;
     });
@@ -721,9 +726,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   function hasReadyFollowUp(recipientId: string): boolean {
     const inbox = inboxes.get(recipientId);
-    if (!inbox || inbox.phase === "held" || inbox.restoring) return false;
+    if (closed || !inbox || inbox.phase !== "waiting" || inbox.restoring) return false;
     if (dependencies.hasPendingPermission?.(recipientId)) return false;
     return inbox.messages.some(isQueued);
+  }
+
+  function notifyIfFollowUpCleared(recipientId: string): void {
+    if (!hasReadyFollowUp(recipientId)) {
+      dependencies.onFollowUpCleared?.(recipientId);
+    }
   }
 
   /** After an operation, a waiting queue keeps polling for the turn to end. */
@@ -795,6 +806,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       idleOnly: boolean;
       activeTurnBehavior?: QueuedMessageUrgency;
       allowReplace?: boolean;
+      onDispatched?: (ids: readonly string[]) => void;
     },
   ): Promise<void> {
     for (;;) {
@@ -812,7 +824,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       try {
         for (const message of messages) message.beforeDispatch?.();
         const disposition = await dependencies.dispatch(request);
-        return complete(recipientId, messages, disposition);
+        await complete(recipientId, messages, disposition);
+        options.onDispatched?.(idsOf(messages));
+        return;
       } catch (error) {
         const outcome = await handleDispatchError({
           error,
@@ -833,6 +847,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     candidates: Admitted[],
     stopped: () => boolean,
     stillDue: () => boolean = () => true,
+    onDispatched?: (ids: readonly string[]) => void,
   ): Promise<void> {
     const tryRunOutOfBand = dependencies.tryRunOutOfBand;
     if (!tryRunOutOfBand) return;
@@ -846,29 +861,27 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const { message } = ready;
       if (!isQueued(message)) continue;
       const request = requestFor(recipientId, [ready], stopped, { idleOnly: true });
-      let acceptedLocally = false;
-      let markPromise: Promise<Ready[]> | null = null;
+      let acceptedByProvider = false;
+      let marked = false;
       try {
-        const accepted = await tryRunOutOfBand(request, () => {
+        const accepted = await tryRunOutOfBand(request, async () => {
+          acceptedByProvider = true;
           if (!request.admit()) throw new Error("Queued agent message was withdrawn");
-          acceptedLocally = true;
-          markPromise = markDispatching(recipientId, [ready]);
+          const dispatching = await markDispatching(recipientId, [ready]);
+          if (!dispatching.length) return false;
+          marked = true;
           message.beforeDispatch?.();
+          return true;
         });
         if (accepted) {
-          await (markPromise ?? markDispatching(recipientId, [ready]));
           await complete(recipientId, [message], "out_of_band");
-        } else {
-          if (markPromise) {
-            await markPromise;
-            await handBack(recipientId, [message]);
-          }
+          onDispatched?.([message.id]);
+        } else if (!acceptedByProvider) {
           message.outOfBandDeclined = true;
         }
       } catch (error) {
-        if (markPromise) await markPromise;
         if (isWithdrawn(message) || (stopped() && isQueued(message))) {
-          if (acceptedLocally) await handBack(recipientId, [message]);
+          if (marked) await handBack(recipientId, [message]);
         } else {
           await discard(recipientId, [message], error);
         }
@@ -886,6 +899,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     recipientId: string,
     ahead: Admitted[],
     stopped: () => boolean,
+    onDispatched?: (ids: readonly string[]) => void,
   ): Promise<boolean> {
     const last = ahead.findLastIndex(isUrgent);
     if (last < 0) return false;
@@ -926,6 +940,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       idleOnly: !replaceActiveTurn && isHumanQueued(head),
       activeTurnBehavior: behavior,
       allowReplace: replaceActiveTurn,
+      onDispatched,
     });
     return true;
   }
@@ -940,23 +955,26 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inbox: Inbox,
     ahead: Admitted[],
     stopped: () => boolean,
+    onDispatched?: (ids: readonly string[]) => void,
   ): Promise<void> {
     await Promise.allSettled(ahead.map((message) => message.saved));
     if (stopped()) return;
     const urgent = ahead.filter(isUrgent);
     if (urgent.length) {
       // A command the provider runs beside the turn replaces nothing, so it takes nothing along.
-      await offerOutOfBand(recipientId, beforeSwitch(urgent), stopped);
-      if (await release(recipientId, ahead, stopped)) return;
+      await offerOutOfBand(recipientId, beforeSwitch(urgent), stopped, () => true, onDispatched);
+      if (await release(recipientId, ahead, stopped, onDispatched)) return;
     }
     const waiting = (): boolean => inbox.phase === "waiting" && !inbox.restoring;
     if (!waiting()) return;
     const running = (): boolean => waiting() && isRunning(recipientId);
-    if (running()) await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running);
+    if (running())
+      await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
     // Later mode groups stay queued for the turn ends that follow.
     if (waiting() && !isRunning(recipientId))
       await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
         idleOnly: true,
+        onDispatched,
       });
   }
 
@@ -964,12 +982,24 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
    * Line up a queue step behind the recipient's current operation, for what is queued now.
    * A Stop voids the steps reserved before it: what they covered waits for the next prompt.
    */
-  function lineUp(recipientId: string, inbox: Inbox, onStart?: () => void): void {
+  function lineUp(
+    recipientId: string,
+    inbox: Inbox,
+    hooks?: {
+      onStart?: () => void;
+      onDispatched?: (ids: readonly string[]) => void;
+      onDone?: () => void;
+    },
+  ): void {
     const ahead = [...inbox.messages];
     const stopped = watchForStop(inbox);
     run(recipientId, async () => {
-      onStart?.();
-      if (!stopped()) await advance(recipientId, inbox, ahead, stopped);
+      hooks?.onStart?.();
+      try {
+        if (!stopped()) await advance(recipientId, inbox, ahead, stopped, hooks?.onDispatched);
+      } finally {
+        hooks?.onDone?.();
+      }
     });
   }
 
@@ -977,8 +1007,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   function nudge(recipientId: string, inbox: Inbox): void {
     if (inbox.advancing) return;
     inbox.advancing = true;
-    lineUp(recipientId, inbox, () => {
-      inbox.advancing = false;
+    lineUp(recipientId, inbox, {
+      onStart: () => {
+        inbox.advancing = false;
+      },
     });
   }
 
@@ -1171,9 +1203,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       message.held = true;
     }
     void write(store.markHeld(recipientId), recipientId);
-    if (!isRunning(recipientId) && !hasReadyFollowUp(recipientId)) {
-      dependencies.onDrainSettled?.(recipientId);
-    }
+    notifyIfFollowUpCleared(recipientId);
   }
 
   /** A prompt admitted after a Stop unpauses any held queue so it drains after this turn. */
@@ -1475,9 +1505,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         holdIfNothingReopensIt(recipientId);
         changed(recipientId);
         await announceWithdrawn(recipientId, messageId);
-        if (!isRunning(recipientId) && !hasReadyFollowUp(recipientId)) {
-          dependencies.onDrainSettled?.(recipientId);
-        }
       }
       // The provider admitted it and the store already let it go.
       if (result.status === "not_found" && message?.state === "claimed")
@@ -1489,11 +1516,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const before = inboxes.get(recipientId);
       const stopped = before ? watchForStop(before) : () => false;
       const result = await store.promote(recipientId, messageId, urgency);
-      if (result.status !== "promoted") return result.status;
-      changed(recipientId);
+      if (result.status !== "promoted") return { status: result.status };
       const inbox = inboxes.get(recipientId);
       // A Stop that arrived during the write holds the queue it just released.
-      if (!inbox || stopped()) return "promoted";
+      if (!inbox || stopped()) {
+        changed(recipientId);
+        return { status: "promoted", dispatched: Promise.resolve([]) };
+      }
       const promoted = new Set(result.promoted.map((record) => record.id));
       for (const message of inbox.messages) {
         if (!promoted.has(message.id)) continue;
@@ -1504,8 +1533,23 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       inbox.cancelTimer();
       clearCap(inbox);
       inbox.phase = "waiting";
-      lineUp(recipientId, inbox);
-      return "promoted";
+      let resolveDispatched!: (ids: readonly string[]) => void;
+      const dispatched = new Promise<readonly string[]>((resolve) => {
+        resolveDispatched = resolve;
+      });
+      const dispatchedIds: string[] = [];
+      lineUp(recipientId, inbox, {
+        onDispatched: (ids) => {
+          dispatchedIds.push(...ids);
+        },
+        onDone: () => {
+          if (dispatchedIds.length === 0) {
+            changed(recipientId);
+          }
+          resolveDispatched(dispatchedIds);
+        },
+      });
+      return { status: "promoted", dispatched };
     },
     async clearRecipient(recipientId) {
       // A copy: withdrawing takes the message out of the inbox.
@@ -1550,7 +1594,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     hasReadyFollowUp,
     notifyTurnEnded(recipientId) {
-      attempt(recipientId);
+      const inbox = inboxes.get(recipientId);
+      if (closed || !inbox || inbox.phase !== "waiting" || inbox.restoring) return;
+      if (!isRunning(recipientId)) attempt(recipientId);
     },
     async waitForDispatch(recipientId, signal) {
       signal.throwIfAborted();
@@ -1595,9 +1641,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       closed = true;
       unsubscribe?.();
       unsubscribeStop?.();
-      for (const inbox of inboxes.values()) {
+      for (const [recipientId, inbox] of inboxes) {
         inbox.cancelTimer();
         clearCap(inbox);
+        dependencies.onFollowUpCleared?.(recipientId);
       }
       closing = drain();
       return closing;

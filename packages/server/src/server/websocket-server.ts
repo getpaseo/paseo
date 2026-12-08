@@ -938,6 +938,9 @@ export class VoiceAssistantWebSocketServer {
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
               : {}),
+            ...(request.uploadedImagesByMessageId.size > 0
+              ? { uploadedImagesByMessageId: request.uploadedImagesByMessageId }
+              : {}),
           },
           onAccepted,
         ),
@@ -952,7 +955,7 @@ export class VoiceAssistantWebSocketServer {
           { replayState: false },
         ),
       onStop: (notify) => agentManager.onStop(notify),
-      onDrainSettled: (agentId) => agentManager.reconcileHeldBusyLifecycle(agentId),
+      onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
       dispatch: async (batch) => {
         const send = {
           agentManager,
@@ -963,6 +966,7 @@ export class VoiceAssistantWebSocketServer {
           ...(batch.uploadedImagesByMessageId.size > 0
             ? { uploadedImagesByMessageId: batch.uploadedImagesByMessageId }
             : {}),
+          publishPromptBeforeTurnStart: true,
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
@@ -2730,6 +2734,8 @@ export class VoiceAssistantWebSocketServer {
         nonAgentMessageQueue: true,
         // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
         agentMessageQueue: true,
+        // COMPAT(agentQueueAtomicHandoff): added in v0.20.2, remove gate after 2027-06-01.
+        agentQueueAtomicHandoff: true,
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
         stableProjectIdentity: true,
         // COMPAT(workspaceScriptManagement): added in v0.1.105, remove gate after 2027-01-10.

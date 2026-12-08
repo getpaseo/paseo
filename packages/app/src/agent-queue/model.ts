@@ -7,7 +7,7 @@ import {
   hostRuntimeSyncHost,
   type SyncClient,
 } from "@/sync";
-import { optimisticPromoteAgentQueueItems, optimisticRemoveAgentQueueItem } from "./overlays";
+import { optimisticPromoteAgentQueueItem, optimisticRemoveAgentQueueItem } from "./overlays";
 
 type AgentQueueClient = SyncClient &
   Pick<DaemonClient, "withdrawAgentQueueItem" | "promoteAgentQueueItem">;
@@ -129,24 +129,18 @@ export function createAgentQueueModel({
         if (result.withdrawn) optimisticRemoveAgentQueueItem(client, agentId, messageId).commit();
         return result;
       }),
-    promote: (
-      messageId: string,
-      activeTurnBehavior: ActiveTurnBehavior,
-      options?: {
-        removeIds?: readonly string[];
-        waitForRemovalIds?: readonly string[];
-      },
-    ) =>
+    promote: (messageId: string, activeTurnBehavior: ActiveTurnBehavior) =>
       command(messageId, async (client) => {
-        const removeIds = options?.removeIds ?? [messageId];
-        const overlay = optimisticPromoteAgentQueueItems(client, agentId, {
-          removeIds,
-          waitForRemovalIds: options?.waitForRemovalIds,
-        });
+        const overlay = optimisticPromoteAgentQueueItem(client, agentId, messageId);
         try {
           const result = await client.promoteAgentQueueItem(agentId, messageId, activeTurnBehavior);
-          if (result.promoted) overlay.commit();
-          else overlay.rollback();
+          // Hosts advertising `agentQueueAtomicHandoff` flush the post-dispatch queue state before
+          // answering `promote`, so releasing the overlay immediately avoids redundant catch-up.
+          if (result.promoted && result.dispatchedIds === undefined) {
+            overlay.commit();
+          } else {
+            overlay.rollback();
+          }
           return result;
         } catch (error) {
           overlay.rollback();

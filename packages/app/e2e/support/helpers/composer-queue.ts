@@ -146,12 +146,15 @@ export interface QueuedHandoffSample {
   pausedVisible: boolean;
   workingVisible: boolean;
   rowCount: number;
+  anchorTop: number | null;
+  distanceFromBottom: number | null;
 }
 
 /**
  * Watches every animation frame while a queued prompt moves into the transcript and checks that
  * no painted frame loses the message, duplicates it across queue and timeline, drops the paused
- * notice ahead of the row, or starts a working indicator before the prompt is on screen.
+ * notice ahead of the row, starts a working indicator before the prompt is on screen, or shifts
+ * the transcript downward during the handoff.
  */
 export async function startQueuedHandoffRecorder(
   page: Page,
@@ -176,9 +179,18 @@ export async function startQueuedHandoffRecorder(
             )
           : [];
       const inQueue = rows.some((row) => row.textContent?.includes(text));
-      const inTimeline = Array.from(
+      const userMessages = Array.from(
         scroller?.querySelectorAll('[data-testid="user-message"]') ?? [],
-      ).some((el) => isVisible(el) && el.textContent?.includes(text));
+      ).filter((el) => isVisible(el));
+      const inTimeline = userMessages.some((el) => el.textContent?.includes(text));
+      const anchor = userMessages.toReversed().find((el) => !el.textContent?.includes(text));
+      const anchorTop = anchor ? Math.round(anchor.getBoundingClientRect().top) : null;
+      const distanceFromBottom = scroller
+        ? Math.max(
+            0,
+            Math.round(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight),
+          )
+        : null;
       const pausedVisible = Boolean(
         Array.from(document.querySelectorAll("div,span")).find(
           (el) =>
@@ -196,6 +208,8 @@ export async function startQueuedHandoffRecorder(
         pausedVisible,
         workingVisible,
         rowCount: rows.length,
+        anchorTop,
+        distanceFromBottom,
       });
       requestAnimationFrame(tick);
     };
@@ -226,7 +240,12 @@ export async function startQueuedHandoffRecorder(
 
 export function expectAtomicQueuedHandoff(
   samples: readonly QueuedHandoffSample[],
-  options: { startedPaused?: boolean } = {},
+  options: {
+    startedPaused?: boolean;
+    expectMonotonicUp?: boolean;
+    expectPinnedOnLanding?: boolean;
+    expectContinuousWorking?: boolean;
+  } = {},
 ): void {
   expect(samples.length).toBeGreaterThan(0);
   const vanishedFrames = samples.filter((frame) => !frame.inQueue && !frame.inTimeline);
@@ -243,5 +262,29 @@ export function expectAtomicQueuedHandoff(
       spinnerWithoutPrompt,
       "running indicator appeared before the promoted prompt entered the timeline",
     ).toEqual([]);
+  }
+  if (options.expectContinuousWorking) {
+    const idleFlashFrames = samples.filter((frame) => !frame.workingVisible);
+    expect(idleFlashFrames, "working indicator flashed off between turns").toEqual([]);
+  }
+  if (options.expectMonotonicUp) {
+    const downwardDrops: Array<{ from: number; to: number }> = [];
+    let prevTop: number | null = null;
+    for (const frame of samples) {
+      if (frame.anchorTop === null) continue;
+      if (prevTop !== null && frame.anchorTop - prevTop > 2) {
+        downwardDrops.push({ from: prevTop, to: frame.anchorTop });
+      }
+      prevTop = frame.anchorTop;
+    }
+    expect(downwardDrops, "transcript shifted downward during queued handoff").toEqual([]);
+  }
+  if (options.expectPinnedOnLanding) {
+    const landedFrame = samples.find((frame) => frame.inTimeline);
+    expect(landedFrame, "promoted prompt never landed in timeline").toBeDefined();
+    expect(
+      landedFrame?.distanceFromBottom ?? Number.POSITIVE_INFINITY,
+      "scrolled-up Send now did not pin to bottom on the landing frame",
+    ).toBeLessThanOrEqual(2);
   }
 }

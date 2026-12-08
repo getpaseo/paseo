@@ -128,4 +128,73 @@ describe("turn activity", () => {
       cancellationRequestId: null,
     });
   });
+
+  it("stays active across pending_next continuity on nextTurnPending and settles idle when released", () => {
+    const open = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
+      type: "stream_open",
+      turn: { turnId: "turn-1", startedAt },
+    });
+    const pendingNext = reduceTurnLiveness(open, {
+      type: "stream_close",
+      turnId: "turn-1",
+      nextTurnPending: true,
+    });
+
+    expect(pendingNext).toEqual({
+      phase: "pending_next",
+      closedTurnId: "turn-1",
+      cancellationRequestId: null,
+    });
+    expect(resolveTurnPresentation(pendingNext, false)).toEqual({
+      isActive: true,
+      isCancelling: false,
+      startedAt: null,
+      turnId: null,
+    });
+
+    // Lagging snapshots or stale stream_open for the closed turn cannot reopen turn-1.
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "snapshot",
+        activeTurn: { turnId: "turn-1", startedAt },
+      }),
+    ).toBe(pendingNext);
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "stream_open",
+        turn: { turnId: "turn-1", startedAt },
+      }),
+    ).toBe(pendingNext);
+
+    // Refresh snapshot while nextTurnPending stays true keeps continuity.
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "snapshot",
+        activeTurn: null,
+        nextTurnPending: true,
+      }),
+    ).toBe(pendingNext);
+
+    // Releasing the claim settles cleanly back to idle.
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "snapshot",
+        activeTurn: null,
+      }),
+    ).toEqual(TURN_LIVENESS_IDLE);
+
+    // Starting turn-2 transitions directly from pending_next to open.
+    const nextStartedAt = new Date("2026-07-31T10:01:00.000Z");
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "stream_open",
+        turn: { turnId: "turn-2", startedAt: nextStartedAt },
+      }),
+    ).toEqual({
+      phase: "open",
+      turnId: "turn-2",
+      startedAt: nextStartedAt,
+      cancellationRequestId: null,
+    });
+  });
 });

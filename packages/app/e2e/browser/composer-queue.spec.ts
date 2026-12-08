@@ -38,6 +38,8 @@ import {
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
 
+const isAgentRunning = (snapshot: { status: string }) => snapshot.status === "running";
+
 test.describe("Composer queue", () => {
   test("a queued image prompt can be edited, survives a reload, and is delivered once", async ({
     page,
@@ -359,8 +361,9 @@ test.describe("Composer queue", () => {
       await expectAgentIdle(page);
 
       await test.step("Send now from a paused queue moves the prompt in one atomic frame", async () => {
-        await fillComposerDraft(page, "Emit synthetic plan approval.");
+        await fillComposerDraft(page, "Start a running turn before pausing.");
         await composerLocator(page).press("Enter");
+        await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
         await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
         const promoted = "Promoted paused follow-up.";
         await queueMessage(page, promoted);
@@ -371,30 +374,33 @@ test.describe("Composer queue", () => {
         const recorder = await startQueuedHandoffRecorder(page, promoted);
         await sendQueuedMessageNow(page, promoted);
         const frames = await recorder.finish();
-        expectAtomicQueuedHandoff(frames, { startedPaused: true });
+        expectAtomicQueuedHandoff(frames, { startedPaused: true, expectMonotonicUp: true });
+        await cancelAgent(page);
         await expectAgentIdle(page);
       });
 
       await test.step("Auto-dequeue on turn end moves queued prompts without vanishing or duplicating", async () => {
         const autoQueued = "Auto-dequeued follow-up.";
-        await fillComposerDraft(page, "Emit synthetic plan approval.");
+        await fillComposerDraft(page, "Run a turn that finishes naturally before auto-dequeue.");
         await composerLocator(page).press("Enter");
+        await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
         await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
         await queueMessage(page, autoQueued);
 
         const recorder = await startQueuedHandoffRecorder(page, autoQueued);
-        const fetched = await workspace.client.fetchAgent({ agentId: agent.id });
-        const request = fetched?.agent.pendingPermissions[0];
-        if (!request) throw new Error("Expected pending plan approval to finish turn");
-        await workspace.client.respondToPermission(agent.id, request.id, { behavior: "allow" });
         const frames = await recorder.finish();
-        expectAtomicQueuedHandoff(frames);
+        expectAtomicQueuedHandoff(frames, {
+          expectMonotonicUp: true,
+          expectContinuousWorking: true,
+        });
+        await cancelAgent(page);
         await expectAgentIdle(page);
       });
 
       await test.step("Send now while scrolled up immediately scrolls the sent message into view", async () => {
-        await fillComposerDraft(page, "Emit synthetic plan approval.");
+        await fillComposerDraft(page, "Start a running turn before scrolled-up pause.");
         await composerLocator(page).press("Enter");
+        await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
         await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
         const scrolledPrompt = "Scrolled-up promoted follow-up.";
         await queueMessage(page, scrolledPrompt);
@@ -410,11 +416,12 @@ test.describe("Composer queue", () => {
         const recorder = await startQueuedHandoffRecorder(page, scrolledPrompt);
         await sendQueuedMessageNow(page, scrolledPrompt);
         const frames = await recorder.finish();
-        expectAtomicQueuedHandoff(frames, { startedPaused: true });
+        expectAtomicQueuedHandoff(frames, { startedPaused: true, expectPinnedOnLanding: true });
         await expect(
           page.getByTestId("user-message").filter({ hasText: scrolledPrompt }),
         ).toBeInViewport();
         await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
+        await cancelAgent(page);
         await expectAgentIdle(page);
       });
     } finally {

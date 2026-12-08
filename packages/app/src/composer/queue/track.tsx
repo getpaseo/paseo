@@ -20,10 +20,8 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { SendBehavior } from "@/composer/input/state";
 import { COMPOSER_PADDING_HORIZONTAL } from "@/composer/input/toolbar-rails";
-import { createMessageSubmissionWriter } from "@/composer/submission/writer";
-import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
+import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
-import type { StreamItem } from "@/types/stream";
 import {
   cancelQueuedMessage,
   editQueuedMessage,
@@ -73,14 +71,10 @@ export function ComposerQueueTrack({
   const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
-  const deliveredSelector = useMemo(
-    () => createDeliveredQueueIdsSelector(queue.items, serverId, agentId),
-    [agentId, queue.items, serverId],
-  );
-  const hiddenIdsList = useSessionStore(deliveredSelector);
-  const hiddenIds = useMemo(
-    () => (hiddenIdsList.length > 0 ? new Set(hiddenIdsList) : undefined),
-    [hiddenIdsList],
+  const deliveredIds = useSessionStore((state) =>
+    queue.items.length > 0
+      ? state.sessions[serverId]?.observedDeliveredQueueIds.get(agentId)
+      : undefined,
   );
   const view = useMemo(
     () =>
@@ -88,9 +82,9 @@ export function ComposerQueueTrack({
         t,
         agentTitle: (senderId) => titles[senderId] ?? null,
         providerLabel,
-        hiddenIds,
+        deliveredIds,
       }),
-    [hiddenIds, providerLabel, queue, t, titles],
+    [deliveredIds, providerLabel, queue, t, titles],
   );
 
   const handleEdit = useCallback(
@@ -112,18 +106,22 @@ export function ComposerQueueTrack({
   );
   const handleSendNow = useCallback(
     (messageId: string) => {
-      const session = useSessionStore.getState().sessions[serverId];
-      const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-      const activeTurnId = selectAgentTurnPresentation(session, agentId).turnId;
+      const subscribeDelivered = (onDelivered: () => void) => {
+        const before = useSessionStore
+          .getState()
+          .sessions[serverId]?.observedDeliveredQueueIds.get(agentId);
+        return useSessionStore.subscribe((state) => {
+          const current = state.sessions[serverId]?.observedDeliveredQueueIds.get(agentId);
+          if (current && current !== before) {
+            onDelivered();
+          }
+        });
+      };
       sendQueuedMessageNow({
         model,
-        agentId,
         messageId,
         sendBehavior,
-        submission: createMessageSubmissionWriter(serverId),
-        activeTurnId,
-        currentProvider: agent?.provider ?? null,
-        currentModel: agent?.model ?? null,
+        subscribeDelivered,
         onMessageSent,
       }).catch(onError);
     },
@@ -187,100 +185,6 @@ function selectSenderTitles(items: readonly PaseoAgentQueueItem[], hostId: strin
       if (agent?.title) titles[sender.agentId] = agent.title;
     }
     return titles;
-  };
-}
-
-const DELIVERED_TOOL_CALL_PREFIXES = ["paseo-agent-message:", "paseo-change-request:"] as const;
-const EMPTY_DELIVERED_QUEUE_IDS: string[] = [];
-const EMPTY_ID_SET: ReadonlySet<string> = new Set();
-const streamDeliveredIdsCache = new WeakMap<readonly StreamItem[], ReadonlySet<string>>();
-
-function indexStreamDeliveredIds(stream: readonly StreamItem[] | undefined): ReadonlySet<string> {
-  if (!stream || stream.length === 0) return EMPTY_ID_SET;
-  const cached = streamDeliveredIdsCache.get(stream);
-  if (cached) return cached;
-  const ids = new Set<string>();
-  for (const entry of stream) {
-    if (entry.kind === "user_message") {
-      if (entry.clientMessageId) ids.add(entry.clientMessageId);
-      if (entry.messageId) ids.add(entry.messageId);
-      ids.add(entry.id);
-      continue;
-    }
-    if (entry.kind === "tool_call" && entry.payload.source === "agent") {
-      const callId = entry.payload.data.callId;
-      for (const prefix of DELIVERED_TOOL_CALL_PREFIXES) {
-        if (callId.startsWith(prefix)) {
-          ids.add(callId.slice(prefix.length));
-          break;
-        }
-      }
-    }
-  }
-  streamDeliveredIdsCache.set(stream, ids);
-  return ids;
-}
-
-function sameStringList(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
-  return true;
-}
-
-function createDeliveredQueueIdsSelector(
-  items: readonly PaseoAgentQueueItem[],
-  serverId: string,
-  agentId: string,
-) {
-  if (items.length === 0) {
-    return (): string[] => EMPTY_DELIVERED_QUEUE_IDS;
-  }
-  const queueIds = items.map((item) => item.id);
-  let lastHead: readonly StreamItem[] | undefined;
-  let lastTail: readonly StreamItem[] | undefined;
-  let lastSubmissions: unknown;
-  let lastResult: string[] = EMPTY_DELIVERED_QUEUE_IDS;
-  let hasCached = false;
-
-  return (state: ReturnType<typeof useSessionStore.getState>): string[] => {
-    const session = state.sessions[serverId];
-    const head = session?.agentStreamHead.get(agentId);
-    const tail = session?.agentStreamTail.get(agentId);
-    const submissions = session?.messageSubmissions.get(agentId);
-    if (hasCached && head === lastHead && tail === lastTail && submissions === lastSubmissions) {
-      return lastResult;
-    }
-    lastHead = head;
-    lastTail = tail;
-    lastSubmissions = submissions;
-    hasCached = true;
-
-    if (!session) {
-      lastResult = EMPTY_DELIVERED_QUEUE_IDS;
-      return lastResult;
-    }
-
-    const submissionIds =
-      submissions && submissions.length > 0
-        ? new Set(submissions.map((submission) => submission.clientMessageId))
-        : EMPTY_ID_SET;
-    const headIds = indexStreamDeliveredIds(head);
-    const tailIds = indexStreamDeliveredIds(tail);
-
-    const delivered: string[] = [];
-    for (const id of queueIds) {
-      if (submissionIds.has(id) || headIds.has(id) || tailIds.has(id)) {
-        delivered.push(id);
-      }
-    }
-
-    const next = delivered.length === 0 ? EMPTY_DELIVERED_QUEUE_IDS : delivered;
-    if (!sameStringList(lastResult, next)) {
-      lastResult = next;
-    }
-    return lastResult;
   };
 }
 

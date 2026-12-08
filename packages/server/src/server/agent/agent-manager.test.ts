@@ -9476,9 +9476,13 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
   await secondStartEntered.promise;
 
   const replaceGapSnapshot = manager.getAgent(snapshot.id) as
-    | { pendingReplacement: boolean; activeForegroundTurnId: string | null; lifecycle: string }
+    | {
+        pendingTurnClaim: "replacement" | "queued_follow_up" | null;
+        activeForegroundTurnId: string | null;
+        lifecycle: string;
+      }
     | undefined;
-  expect(replaceGapSnapshot?.pendingReplacement).toBe(true);
+  expect(replaceGapSnapshot?.pendingTurnClaim).toBe("replacement");
   expect(replaceGapSnapshot?.activeForegroundTurnId).toBeNull();
   expect(replaceGapSnapshot?.lifecycle).toBe("running");
 
@@ -14623,6 +14627,7 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
     expect(await run).toMatchObject({ canceled: false });
 
     expect(streamEvents()).toEqual([
+      { type: "turn_started" },
       {
         type: "user_message",
         seq: 1,
@@ -14630,7 +14635,6 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
         clientMessageId: "msg-client-1",
         messageId: "msg-client-1",
       },
-      { type: "turn_started" },
       { type: "assistant_message", seq: 2 },
       { type: "turn_completed" },
     ]);
@@ -19359,6 +19363,7 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
 
     const stream = manager.streamAgent(agent.id, batchedPrompt, {
       clientMessageId: "msg-1",
+      publishPromptBeforeTurnStart: true,
       uploadedImages: [img],
       uploadedImagesByMessageId: new Map([
         ["msg-1", [img]],
@@ -19393,6 +19398,33 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
       { id: "img-1" },
     ]);
     expect(userRows.find((r) => r.clientMessageId === "msg-2")?.images ?? []).toEqual([]);
+
+    // Rejected multi-row batches must also isolate uploaded images per queued message ID (#12499).
+    session.startTurn = async () => {
+      throw new Error("provider refused batch");
+    };
+    const rejectedPrompt = [
+      formatAgentMessage({ id: "rej-1", source: null, text: "Rejected with image" }),
+      formatAgentMessage({ id: "rej-2", source: null, text: "Rejected text only" }),
+    ].join("\n\n");
+    const rejectedStream = manager.streamAgent(agent.id, rejectedPrompt, {
+      clientMessageId: "rej-1",
+      publishPromptBeforeTurnStart: true,
+      uploadedImages: [img],
+      uploadedImagesByMessageId: new Map([
+        ["rej-1", [img]],
+        ["rej-2", []],
+      ]),
+    });
+    await expect(rejectedStream.next()).rejects.toThrow("provider refused batch");
+    const allUserRows = (await manager.getTimeline(agent.id)).filter(
+      (item): item is Extract<typeof item, { type: "user_message" }> =>
+        item.type === "user_message",
+    );
+    expect(allUserRows.find((r) => r.clientMessageId === "rej-1")?.images).toMatchObject([
+      { id: "img-1" },
+    ]);
+    expect(allUserRows.find((r) => r.clientMessageId === "rej-2")?.images ?? []).toEqual([]);
   } finally {
     unsubscribe();
     await manager.closeAgent(agent.id);
@@ -19400,8 +19432,8 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
   }
 });
 
-test("finalizeForegroundTurn suppresses transient idle when a queued follow-up is ready and reconciles if drain aborts", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-idle-"));
+test("finalizeForegroundTurn claims the next turn via pendingTurnClaim with truthful raw lifecycle, nextTurnPending stream continuity, and releasePendingTurnClaim cleanup", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-claim-"));
   const testLogger = createTestLogger();
   const session = new TestAgentSession({ provider: "codex", cwd: workdir });
   const client = new (class extends TestAgentClient {
@@ -19421,18 +19453,24 @@ test("finalizeForegroundTurn suppresses transient idle when a queued follow-up i
 
   let readyFollowUp = true;
   let notifiedCount = 0;
+  const order: string[] = [];
   manager.setQueuedFollowUpHook({
     hasReadyFollowUp: () => readyFollowUp,
     onForegroundTurnFinalized: () => {
       notifiedCount += 1;
+      order.push("follow_up_notified");
     },
   });
 
   const lifecycles: string[] = [];
+  const completedEvents: Array<{ nextTurnPending?: boolean }> = [];
   const unsubscribe = manager.subscribe(
     (event) => {
       if (event.type === "agent_state") {
         lifecycles.push(event.agent.lifecycle);
+      } else if (event.type === "agent_stream" && event.event.type === "turn_completed") {
+        order.push("turn_completed_dispatched");
+        completedEvents.push({ nextTurnPending: event.event.nextTurnPending });
       }
     },
     { agentId: agent.id, replayState: false },
@@ -19453,13 +19491,24 @@ test("finalizeForegroundTurn suppresses transient idle when a queued follow-up i
     }
 
     expect(notifiedCount).toBe(1);
+    expect(order).toEqual(["turn_completed_dispatched", "follow_up_notified"]);
+    expect(completedEvents).toEqual([{ nextTurnPending: true }]);
     expect(lifecycles).not.toContain("idle");
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    // Raw lifecycle is truthful ("idle", not in-flight) while wire snapshot projects continuity.
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(manager.hasInFlightRun(agent.id)).toBe(false);
+    expect(manager.hasPendingTurnWork(agent.id)).toBe(false);
+    const snapshotPayload = toAgentPayload(manager.getAgent(agent.id)!);
+    expect(snapshotPayload.status).toBe("running");
+    expect(snapshotPayload.activeTurn).toBeNull();
+    expect(snapshotPayload.nextTurnPending).toBe(true);
 
     readyFollowUp = false;
-    manager.reconcileHeldBusyLifecycle(agent.id);
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    manager.releasePendingTurnClaim(agent.id);
     expect(lifecycles.at(-1)).toBe("idle");
+    const settledPayload = toAgentPayload(manager.getAgent(agent.id)!);
+    expect(settledPayload.status).toBe("idle");
+    expect(settledPayload.nextTurnPending).toBeUndefined();
   } finally {
     unsubscribe();
     await manager.closeAgent(agent.id);
@@ -19467,7 +19516,7 @@ test("finalizeForegroundTurn suppresses transient idle when a queued follow-up i
   }
 });
 
-test("cancelAgentRun during a queued follow-up busy hold stops cleanly without inventing an autonomous run", async () => {
+test("cancelAgentRun during a queued follow-up turn claim stops cleanly without inventing an autonomous run", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-stop-"));
   const testLogger = createTestLogger();
   let interruptCalls = 0;
@@ -19515,14 +19564,218 @@ test("cancelAgentRun during a queued follow-up busy hold stops cleanly without i
       // drain
     }
 
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBe(true);
 
     const cancelResult = await manager.cancelAgentRun(agent.id);
     expect(cancelResult).toEqual({ status: "settled" });
     expect(stoppedAgentId).toBe(agent.id);
     expect(interruptCalls).toBe(0);
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBeUndefined();
   } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("wired AgentManager + AgentMessageDelivery keeps user_message before queue removal under slow startTurn and releases claims on withdrawPending, clearRecipient, and collecting quiet window", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-delivery-wired-"));
+  const testLogger = createTestLogger();
+  let startGate: (() => void) | null = null;
+  let startCount = 0;
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  const baseStartTurn = session.startTurn.bind(session);
+  session.startTurn = async (prompt, options) => {
+    startCount += 1;
+    if (startCount === 2) {
+      await new Promise<void>((resolve) => {
+        startGate = resolve;
+      });
+    }
+    return baseStartTurn(prompt, options);
+  };
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), testLogger);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger: testLogger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  const timelineOrder: string[] = [];
+  const baseStore = createMemoryAgentMessageQueueStore();
+  const store = {
+    ...baseStore,
+    remove: async (recipientId: string, ids: readonly string[]) => {
+      timelineOrder.push(`queue_remove:${ids.join(",")}`);
+      return baseStore.remove(recipientId, ids);
+    },
+  };
+  const timers: Array<{ delayMs: number; callback: () => void; canceled: boolean }> = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: (delayMs, callback) => {
+      const entry = { delayMs, callback, canceled: false };
+      timers.push(entry);
+      return () => {
+        entry.canceled = true;
+      };
+    },
+    isRunning: (agentId) => manager.hasInFlightRun(agentId),
+    canSteer: (agentId) => manager.canSteer(agentId),
+    hasPendingPermission: (agentId) => manager.hasPendingPermissions(agentId),
+    subscribe: (notify) =>
+      manager.subscribe(
+        (event) => {
+          if (event.type === "agent_state") notify(event.agent.id);
+        },
+        { replayState: false },
+      ),
+    onStop: (notify) => manager.onStop(notify),
+    onFollowUpCleared: (agentId) => manager.releasePendingTurnClaim(agentId),
+    dispatch: async (batch) => {
+      const dispatched = await sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: batch.recipientId,
+        prompt: batch.prompt,
+        publishPromptBeforeTurnStart: true,
+        activeTurnBehavior: batch.activeTurnBehavior,
+        idleOnly: batch.idleOnly,
+        admit: batch.admit,
+        clearPendingPermissions: batch.clearPendingPermissions,
+        unarchive: batch.unarchive,
+        replaceRunning: batch.replaceRunning,
+        sessionMode: batch.sessionMode,
+        runOptions: { clientMessageId: batch.messageIds[0] },
+        logger: testLogger,
+      });
+      if (dispatched.disposition === "turn_started") {
+        await dispatched.started;
+      }
+      return dispatched.disposition;
+    },
+    onError: (err) => {
+      throw err;
+    },
+  });
+  manager.setQueuedFollowUpHook({
+    hasReadyFollowUp: (agentId) => delivery.hasReadyFollowUp(agentId),
+    onForegroundTurnFinalized: (agentId) => delivery.notifyTurnEnded(agentId),
+  });
+
+  const completedNextPending: Array<boolean | undefined> = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_stream") {
+        if (event.event.type === "timeline" && event.event.item.type === "user_message") {
+          timelineOrder.push(`user_message:${event.event.item.clientMessageId ?? ""}`);
+        } else if (event.event.type === "turn_completed") {
+          completedNextPending.push(event.event.nextTurnPending);
+        }
+      }
+    },
+    { agentId: agent.id, replayState: false },
+  );
+
+  try {
+    // 1. Slow startTurn: Turn 1 ends -> nextTurnPending holds continuity, and Turn 2's
+    // user_message strictly precedes queue_remove.
+    const turn1 = manager.streamAgent(agent.id, "Turn 1", { clientMessageId: "t1" });
+    const started1 = await turn1.next();
+    expect(started1.value?.type).toBe("turn_started");
+
+    const queued2 = await delivery.enqueue({
+      recipientId: agent.id,
+      messageId: "q2",
+      text: "Queued Turn 2",
+      activeTurnBehavior: "queue",
+    });
+
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: started1.value?.type === "turn_started" ? started1.value.turnId : undefined,
+    });
+    for await (const _ of turn1) {
+      // drain Turn 1
+    }
+
+    expect(completedNextPending.at(-1)).toBe(true);
+    expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBe(true);
+
+    await vi.waitFor(() => expect(startGate).not.toBeNull());
+    // While Turn 2's slow startTurn is blocked, queue_remove has NOT fired yet.
+    expect(timelineOrder.filter((entry) => entry.startsWith("queue_remove:"))).toEqual([]);
+
+    startGate!();
+    await expect(queued2.dispatched).resolves.toBe("turn_started");
+    expect(timelineOrder.indexOf("user_message:q2")).toBeGreaterThanOrEqual(0);
+    expect(timelineOrder.indexOf("queue_remove:q2")).toBeGreaterThan(
+      timelineOrder.indexOf("user_message:q2"),
+    );
+
+    // Finish Turn 2 cleanly with a collecting agent notification queued: it must NOT claim
+    // nextTurnPending or wake before the 2s quiet window.
+    await delivery.enqueue({
+      recipientId: agent.id,
+      messageId: "notif-collect",
+      source: { kind: "agent-notification", agentId: "worker-1", event: "finished" },
+      text: "Worker finished",
+      activeTurnBehavior: "queue",
+    });
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: manager.getAgent(agent.id)?.activeTurnId ?? undefined,
+    });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle"));
+    expect(completedNextPending.at(-1)).toBeUndefined();
+    expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBeUndefined();
+    expect((await delivery.list(agent.id)).items.map((item) => item.id)).toEqual(["notif-collect"]);
+
+    // 2. withdrawPending releases a queued follow-up claim deterministically.
+    await delivery.clearRecipient(agent.id);
+    const turn3 = manager.streamAgent(agent.id, "Turn 3", { clientMessageId: "t3" });
+    const started3 = await turn3.next();
+    await delivery.enqueue({
+      recipientId: agent.id,
+      messageId: "peer-1",
+      source: { kind: "agent-message", agentId: "peer-agent" },
+      text: "From peer",
+      activeTurnBehavior: "queue",
+    });
+    // Advance the quiet window so peer-1 is in waiting phase when Turn 3 finishes.
+    for (const timer of timers.splice(0)) {
+      if (!timer.canceled) timer.callback();
+    }
+    expect(delivery.hasReadyFollowUp(agent.id)).toBe(true);
+    // Withdraw the peer message via withdrawPending before Turn 3 drains -> claim clears cleanly.
+    const removedCount = delivery.withdrawPending(
+      agent.id,
+      (source) => source.kind === "agent-message" && source.agentId === "peer-agent",
+    );
+    expect(removedCount).toBe(1);
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: started3.value?.type === "turn_started" ? started3.value.turnId : undefined,
+    });
+    for await (const _ of turn3) {
+      // drain
+    }
+    expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBeUndefined();
+  } finally {
+    unsubscribe();
+    await delivery.close();
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }

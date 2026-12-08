@@ -271,7 +271,7 @@ function createServer(options?: {
       subscribe: vi.fn(() => () => {}),
       onStop: () => () => {},
       setQueuedFollowUpHook: vi.fn(),
-      reconcileHeldBusyLifecycle: vi.fn(),
+      releasePendingTurnClaim: vi.fn(),
       setAgentAttentionCallback: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({
