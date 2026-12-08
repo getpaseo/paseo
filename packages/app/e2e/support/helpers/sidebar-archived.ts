@@ -173,6 +173,15 @@ export function liveListScrollOffset(page: Page): Promise<number> {
   return liveList(page).evaluate((element) => element.scrollTop);
 }
 
+/** Moves the pointer onto the Archived header and returns where it is, to press there again. */
+export async function pointAtArchivedHeader(page: Page): Promise<{ x: number; y: number }> {
+  const box = await archivedHeader(page).boundingBox();
+  if (!box) throw new Error("The Archived header is not on screen");
+  const pointer = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(pointer.x, pointer.y);
+  return pointer;
+}
+
 export async function toggleArchivedGroup(page: Page): Promise<void> {
   await archivedHeader(page).click();
 }

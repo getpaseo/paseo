@@ -37,6 +37,9 @@ import { useRowProjects } from "./use-row-projects";
  * scroll, above the footer, so it stays in place at every scroll position. Open, it is as tall
  * as its rows, up to half of `space`: no scroll of its own. Absent until something is archived.
  *
+ * Its header sits at the bottom, on the footer, and the rows open upward from it, so the header
+ * never moves: a second press where the first one landed closes the group again.
+ *
  * Render it after the list, in a container the list fills. The list keeps room for the closed
  * group only; the open group draws over the list's bottom, so opening or closing it moves no row
  * of the list, at any scroll position.
@@ -159,13 +162,16 @@ function ArchivedDock({
         icon={Archive}
         collapsed={!expanded}
         onToggle={onToggle}
+        ruled={false}
         chevron="trailing"
+        opens="up"
         testID="sidebar-archived-section-header"
       />
       {group.rows.length > 0 || group.showMore ? (
         <SidebarSectionBody
           first={group.rows.length > 0 ? "row" : "link"}
           last={group.showMore ? "link" : "row"}
+          opens="up"
         >
           {group.rows.map((workspace) => (
             <ArchivedRow
@@ -233,12 +239,17 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-  // The list's horizontal inset, so the rows line up with the ones above; the header reaches
-  // back through it to draw its rule edge to edge. It covers the list's bottom while open. A
-  // sidebar too short for even one row clips the dock at its space rather than letting it draw
-  // over the footer.
+  // The list's horizontal inset, so the rows line up with the ones above, with the section rule
+  // on its top edge. It covers the list's bottom while open. A sidebar too short for even one row
+  // clips the dock at its space rather than letting it draw over the footer.
+  //
+  // The header comes first in reading order, so a screen reader and Tab reach the group's name
+  // before its rows, and the reversed column draws it at the bottom, under the rows.
   dock: {
+    flexDirection: "column-reverse",
     paddingHorizontal: theme.spacing[2],
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
     flexShrink: 1,
     minHeight: 0,
     overflow: "hidden",

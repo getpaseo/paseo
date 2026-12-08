@@ -36,6 +36,7 @@ import {
   expectArchiveTimeOnEveryRow,
   forgetArchivedWorkspaces,
   liveListScrollOffset,
+  pointAtArchivedHeader,
   liveRow,
   scrollLiveList,
   unarchiveFromContextMenu,
@@ -344,11 +345,16 @@ test.describe("Sidebar Archived group", () => {
       await expect(archivedHeader(page)).toBeInViewport({ ratio: 1 });
     });
 
-    await test.step("opening Archived shows its rows and leaves the list where it was", async () => {
+    await test.step("Archived opens and closes under one pointer, and leaves the list where it was", async () => {
       const offset = await liveListScrollOffset(page);
       expect(offset).toBeGreaterThan(0);
-      await toggleArchivedGroup(page);
+      const pointer = await pointAtArchivedHeader(page);
+      await page.mouse.click(pointer.x, pointer.y);
+      await expectArchivedGroup(page, "open", ["Old task"]);
       await expect(archivedRow(page, archived)).toBeInViewport({ ratio: 1 });
+      expect(await liveListScrollOffset(page)).toBe(offset);
+      await page.mouse.click(pointer.x, pointer.y);
+      await expectArchivedGroup(page, "closed", []);
       expect(await liveListScrollOffset(page)).toBe(offset);
     });
   });
