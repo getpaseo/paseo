@@ -411,6 +411,7 @@ export class AgentDirectory {
   async list(filter?: {
     /** An existing set is borrowed for the duration of the request. */
     workspaceIds?: Iterable<string>;
+    workspaceOrder?: "storage";
     /** Include parent chains by ID for workspace root classification. */
     includeAncestors?: boolean;
     labels?: Record<string, string>;
