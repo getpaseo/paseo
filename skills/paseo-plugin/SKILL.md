@@ -92,6 +92,7 @@ Use an absolute path on the daemon machine. `init` writes files but does not ins
 
 ```bash
 paseo plugin init /absolute/path/to/my-plugin
+# Or add --server-only for a daemon-only plugin without client UI or React dependencies.
 cd /absolute/path/to/my-plugin
 npm install
 ```

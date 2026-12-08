@@ -65,7 +65,11 @@ my-plugin/
   shared/greeting.ts
   package.json
   tsconfig.json
+  .gitignore
 ```
+
+Pass `--server-only` to omit `index.client.tsx`, `client/`, `shared/`, and React dependencies when
+the plugin runs only on the daemon.
 
 The required root manifest is `paseo-plugin.json`:
 
@@ -4213,6 +4217,7 @@ deletes its managed files; removing a directory plugin keeps your source directo
 
 ```bash
 paseo plugin init /absolute/path/to/plugin
+paseo plugin init /absolute/path/to/plugin --server-only
 paseo plugin install /absolute/path/to/plugin
 paseo plugin install /absolute/path/to/plugin --id another-runtime-id
 paseo plugin add owner/slug
