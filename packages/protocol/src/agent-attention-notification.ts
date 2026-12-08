@@ -50,8 +50,37 @@ const truncateNotificationText = (text: string, limit: number): string => {
   return trimmed.length > 0 ? `${trimmed}...` : text.slice(0, limit);
 };
 
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * The text outside fenced code blocks; an unclosed fence runs to the end. A preview reads the prose
+ * around a block, not its source: a plugin's ```ui card or a diff is noise in one line of text.
+ */
+const withoutFencedBlocks = (text: string): string => {
+  const kept: string[] = [];
+  let closing: RegExp | null = null;
+  for (const line of text.split("\n")) {
+    if (closing) {
+      if (closing.test(line)) closing = null;
+      continue;
+    }
+    const open = FENCE_OPEN.exec(line);
+    if (open) {
+      const marker = open[1] ?? "```";
+      closing = new RegExp(`^ {0,3}\\${marker[0]}{${marker.length},}\\s*$`);
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join("\n");
+};
+
 const stripMarkdownToText = (markdown: string): string => {
   let text = markdown.replace(/\r\n/g, "\n");
+
+  // Prose around code blocks wins; a reply that is only code keeps the code.
+  const prose = withoutFencedBlocks(text);
+  if (prose.trim()) text = prose;
 
   // Strip fenced code markers but keep the code content itself.
   text = text.replace(/^\s*```[^\n]*$/gm, "");

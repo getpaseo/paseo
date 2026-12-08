@@ -43,6 +43,30 @@ describe("buildAgentAttentionNotificationPayload", () => {
     });
   });
 
+  it.each([
+    [
+      "drops a fenced block when prose surrounds it",
+      'Build is green.\n\n```ui\nCard("Build", [Metric("Tests", "83 passed")])\n```\n\nShip it?',
+      "Build is green. Ship it?",
+    ],
+    ["drops an unclosed fence to the end", "Here it is:\n~~~ts\nconst a = 1;", "Here it is:"],
+    [
+      "keeps a longer fence open past a shorter marker",
+      "Done.\n````md\n```\nnested\n```\n````\nBye.",
+      "Done. Bye.",
+    ],
+    ["keeps the code when the reply is only code", "```sh\nnpm test\n```", "npm test"],
+  ])("%s", (_name, assistantMessage, body) => {
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "finished",
+      serverId: "srv-1",
+      agentId: "agent-1",
+      assistantMessage,
+    });
+
+    expect(payload.body).toBe(body);
+  });
+
   it("keeps underscores that sit inside a word", () => {
     const body = (assistantMessage: string) =>
       buildAgentAttentionNotificationPayload({
