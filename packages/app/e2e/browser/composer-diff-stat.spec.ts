@@ -934,12 +934,12 @@ test.describe("touch composer tracks", () => {
       await expect.poll(() => trackScrollOffset(track)).toBeLessThanOrEqual(1);
       await swipeComposerTracks(page, touch, "left");
       await expect.poll(() => trackScrollOffset(track)).toBeGreaterThan(0);
-      await expect(page.getByTestId("sidebar-sessions")).not.toBeInViewport();
+      await expect(page.getByTestId("sidebar-search")).not.toBeInViewport();
       await expect(page.getByTestId("workspace-explorer-sidebar")).not.toBeInViewport();
       await page.getByRole("button", { name: "Open menu" }).click();
-      await expect(page.getByTestId("sidebar-sessions")).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1 });
       await page.getByTestId("sidebar-close").click();
-      await expect(page.getByTestId("sidebar-sessions")).not.toBeInViewport();
+      await expect(page.getByTestId("sidebar-search")).not.toBeInViewport();
       await expect(changes).toBeInViewport();
       await changes.click();
       await expect(

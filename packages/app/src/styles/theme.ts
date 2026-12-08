@@ -669,8 +669,13 @@ export const OPACITY = {
 // Platform default font stacks — copied verbatim from constants/theme.ts `Fonts`
 // (sans -> ui, mono -> mono). These seed the dynamic `fontFamily` theme token and
 // are the fallback an empty user-supplied family resolves to at apply time.
+//
+// The macOS app runs on GPUI, which looks families up by name. "normal" matches
+// no macOS family and falls back to Helvetica. gpui::font_name_with_fallbacks
+// maps ".SystemUIFont" to ".AppleSystemUIFont" (San Francisco).
 export const DEFAULT_UI_FONT_STACK: string = Platform.select({
   ios: "system-ui",
+  macos: ".SystemUIFont",
   default: "normal",
   web: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
 });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { ToolCallTimelineItem } from "../../agent-sdk-types.js";
+import type { McpToolIdentity, ToolCallTimelineItem } from "../../agent-sdk-types.js";
 import { isSpeakToolName } from "@getpaseo/protocol/tool-name-normalization";
 import { deriveClaudeToolDetail } from "./tool-call-detail-parser.js";
 
@@ -11,6 +11,32 @@ interface MapperParams {
   output?: unknown;
   toolUseResult?: unknown;
   metadata?: Record<string, unknown>;
+  /** The configured MCP servers, which decide where the server ends in a tool name. */
+  mcpServerNames?: readonly string[];
+}
+
+/** Reads Claude's `mcp__<server>__<tool>` wire name. */
+export function readClaudeMcpTool(
+  toolName: string,
+  serverNames: readonly string[],
+): McpToolIdentity | undefined {
+  if (!toolName.startsWith("mcp__")) return undefined;
+  const qualified = toolName.slice("mcp__".length);
+  // Claude writes characters outside this set as "_". The longest match wins, so a server whose
+  // name contains the separator is not cut short.
+  const configured = serverNames
+    .map((server) => ({ server, prefix: `${server.replace(/[^a-zA-Z0-9_-]/g, "_")}__` }))
+    .filter(({ prefix }) => qualified.startsWith(prefix))
+    .toSorted((a, b) => b.prefix.length - a.prefix.length)[0];
+  if (configured) {
+    const tool = qualified.slice(configured.prefix.length);
+    return tool ? { server: configured.server, tool } : undefined;
+  }
+  // Claude also loads servers of its own that the session config does not list.
+  const separator = qualified.indexOf("__");
+  const server = qualified.slice(0, separator);
+  const tool = qualified.slice(separator + 2);
+  return separator > 0 && tool ? { server, tool } : undefined;
 }
 
 const ClaudePlanInputSchema = z.object({ plan: z.string() });
@@ -139,6 +165,7 @@ function mapClaudeToolCall(
       };
     }
   }
+  const mcp = readClaudeMcpTool(trimmedName, params.mcpServerNames ?? []);
   const toolKind = resolveClaudeToolKind(trimmedName);
   const name = toolKind === "speak" ? "speak" : trimmedName;
   const input = raw.input ?? null;
@@ -150,26 +177,18 @@ function mapClaudeToolCall(
     toolUseResult: status === "completed" ? raw.toolUseResult : undefined,
   });
 
-  if (raw.status === "failed") {
-    return {
-      type: "tool_call",
-      callId,
-      name,
-      detail,
-      status: "failed",
-      error: raw.error ?? { message: "Tool call failed" },
-      ...(raw.metadata ? { metadata: raw.metadata } : {}),
-    };
-  }
-  return {
-    type: "tool_call",
+  const base = {
+    type: "tool_call" as const,
     callId,
     name,
+    ...(mcp ? { mcp } : {}),
     detail,
-    status: raw.status,
-    error: null,
     ...(raw.metadata ? { metadata: raw.metadata } : {}),
   };
+  if (raw.status === "failed") {
+    return { ...base, status: "failed", error: raw.error ?? { message: "Tool call failed" } };
+  }
+  return { ...base, status: raw.status, error: null };
 }
 
 export function mapClaudeRunningToolCall(params: MapperParams): ToolCallTimelineItem | null {

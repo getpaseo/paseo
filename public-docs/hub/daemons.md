@@ -3,7 +3,7 @@ title: Daemons in Hub
 description: Enroll a Paseo daemon with Hub, grant execution permission, and target it from triggers.
 nav: Daemons
 order: 63
-category: Hub
+category: Getting started
 ---
 
 # Daemons in Hub
