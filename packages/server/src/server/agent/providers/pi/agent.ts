@@ -49,6 +49,7 @@ import {
   type ConversationRewindCut,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
+import { withTimeout } from "../../../../utils/promise-timeout.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
 import { createCliInstallation } from "../cli-installation.js";
@@ -141,6 +142,8 @@ const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
 const PASEO_PI_COMMAND_RESULT_MARKER = "PASEO_COMMAND_RESULT";
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
+// Leave time for process termination within the daemon close deadline.
+const PI_CLOSE_SETTLEMENT_TIMEOUT_MS = 1_000;
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -1591,16 +1594,7 @@ export class PiRpcAgentSession implements AgentSession {
       (this.activeTurnId !== null || this.activeTurnStarted) &&
       this.currentTurnIdForEvent() === turnId;
     try {
-      try {
-        await this.runtimeSession.clearQueue(canRetire);
-      } catch (error) {
-        // COMPAT(piClearQueueFallback): added in v0.5.0, remove after 2027-03-01 once
-        // the pi floor supports clear_queue (added in pi 0.84.4).
-        if (!isPiMissingClearQueueRpc(error)) {
-          throw error;
-        }
-      }
-      await this.runtimeSession.abort(canRetire);
+      await this.abortRuntimeWork(canRetire);
     } catch (error) {
       const terminalError = this.interruptingTurn === interruption ? interruption?.error : null;
       if (this.interruptingTurn === interruption) {
@@ -1654,6 +1648,19 @@ export class PiRpcAgentSession implements AgentSession {
     if (this.interruptingTurn === interruption) {
       this.interruptingTurn = null;
     }
+  }
+
+  private async abortRuntimeWork(canRetire?: () => boolean): Promise<void> {
+    try {
+      await this.runtimeSession.clearQueue(canRetire);
+    } catch (error) {
+      // COMPAT(piClearQueueFallback): added in v0.5.0, remove after 2027-03-01 once
+      // the pi floor supports clear_queue (added in pi 0.84.4).
+      if (!isPiMissingClearQueueRpc(error)) {
+        throw error;
+      }
+    }
+    await this.runtimeSession.abort(canRetire);
   }
 
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
@@ -1714,6 +1721,18 @@ export class PiRpcAgentSession implements AgentSession {
     return !state.isStreaming && !state.isCompacting && state.pendingMessageCount === 0;
   }
 
+  private async settleRuntimeBeforeClose(): Promise<void> {
+    await Promise.all(
+      [...this.pendingExtensionUiRequests.keys()].map((id) =>
+        this.respondToPermission(id, { behavior: "deny" }),
+      ),
+    );
+    if (this.activeTurnId || this.activeTurnStarted) {
+      // Pi persists terminal tool results before acknowledging abort.
+      await this.abortRuntimeWork();
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed) {
       return;
@@ -1723,6 +1742,13 @@ export class PiRpcAgentSession implements AgentSession {
     this.extensionHost.close();
     this.usagePoller.close();
     try {
+      await withTimeout({
+        promise: this.settleRuntimeBeforeClose(),
+        timeoutMs: PI_CLOSE_SETTLEMENT_TIMEOUT_MS,
+        label: "settle Pi work before closing",
+      }).catch((err) => {
+        this.logger.warn({ err }, "Failed to settle Pi work before closing its runtime");
+      });
       await this.runtimeSession.close();
     } finally {
       await Promise.all([this.pendingOutput, ...this.pendingExtensionHydrations]);
@@ -2225,6 +2251,11 @@ export class PiRpcAgentSession implements AgentSession {
           message,
         },
       });
+      return;
+    }
+
+    if (this.closed && ["select", "confirm", "input", "editor"].includes(event.method)) {
+      this.runtimeSession.cancelExtensionUiRequest(event.id);
       return;
     }
 
