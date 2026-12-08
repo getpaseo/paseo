@@ -32,7 +32,8 @@ export type ExternalMcpErrorCode =
   | "invalid_config"
   | "permission_denied"
   | "limit_reached"
-  | "approval_not_found";
+  | "approval_not_found"
+  | "unavailable";
 
 export class ExternalMcpError extends Error {
   constructor(
@@ -80,6 +81,15 @@ type ListenerState =
   | { kind: "stopped" }
   | { kind: "listening"; server: Server; host: string; port: number }
   | { kind: "error"; host: string; port: number; error: string };
+
+/**
+ * Whether the stored credentials and signing key loaded. Until they have, nothing serves sign-ins
+ * and nothing writes the credentials file, so a file this daemon cannot read is never replaced.
+ */
+type Startup =
+  | { kind: "pending" }
+  | { kind: "ready"; oauth: OAuthServer }
+  | { kind: "failed"; error: string };
 
 function firstHeader(req: IncomingMessage, name: string): string | undefined {
   const value = req.headers[name];
@@ -147,7 +157,7 @@ export class ExternalMcp {
   private readonly now: () => Date;
   private readonly credentials: CredentialStore;
   private readonly approvals: Approvals;
-  private oauth: OAuthServer | null = null;
+  private startup: Startup = { kind: "pending" };
   private listener: ListenerState = { kind: "stopped" };
   /**
    * Where the tunnel delivers requests. Tunnels may rewrite Host to the address they forward to,
@@ -170,11 +180,17 @@ export class ExternalMcp {
 
   async start(): Promise<void> {
     const directory = path.join(this.options.paseoHome, "external-mcp");
-    await this.credentials.load();
-    this.oauth = new OAuthServer(
-      await loadSigningKey(path.join(directory, "oauth-signing-key")),
-      this.now,
-    );
+    try {
+      await this.credentials.load();
+      const signingKey = await loadSigningKey(path.join(directory, "oauth-signing-key"));
+      this.startup = { kind: "ready", oauth: new OAuthServer(signingKey, this.now) };
+    } catch (error) {
+      this.options.logger.error({ err: error }, "External MCP could not load its credentials");
+      this.startup = {
+        kind: "failed",
+        error: `Could not load External MCP credentials from ${directory}. See the daemon log.`,
+      };
+    }
     this.cleanups.push(
       this.credentials.subscribe(() => this.emitAccess()),
       this.approvals.subscribe(() => this.emitAccess()),
@@ -253,6 +269,7 @@ export class ExternalMcp {
     expiresAt: string | null;
     grantor: ReadonlySet<DaemonPermission>;
   }): Promise<{ credential: ExternalMcpCredential; token: string }> {
+    this.ready();
     assertSubset(input.permissions, input.grantor);
     if (input.expiresAt !== null) {
       const expiresAtMs = Date.parse(input.expiresAt);
@@ -276,7 +293,8 @@ export class ExternalMcp {
     }
   }
 
-  revoke(credentialId: string): Promise<boolean> {
+  async revoke(credentialId: string): Promise<boolean> {
+    this.ready();
     return this.credentials.revoke(credentialId);
   }
 
@@ -298,6 +316,7 @@ export class ExternalMcp {
     permissions: DaemonPermission[],
     grantor: ReadonlySet<DaemonPermission>,
   ): { code: string; expiresAt: string } {
+    this.ready();
     assertSubset(permissions, grantor);
     try {
       return this.approvals.createCode(permissions);
@@ -307,6 +326,15 @@ export class ExternalMcp {
       }
       throw error;
     }
+  }
+
+  /** The sign-in server, once the stored credentials loaded. */
+  private ready(): OAuthServer {
+    if (this.startup.kind === "ready") return this.startup.oauth;
+    throw new ExternalMcpError(
+      "unavailable",
+      this.startup.kind === "failed" ? this.startup.error : "External MCP is still starting.",
+    );
   }
 
   /** Brings the listener and tunnel in line with the config. Runs one at a time. */
@@ -342,9 +370,10 @@ export class ExternalMcp {
     port: number,
     origin: (req: IncomingMessage) => string | null,
   ): Promise<Server> {
+    const oauth = this.ready();
     const server = createServer(
       createExternalMcpRequestListener({
-        oauth: this.oauth!,
+        oauth,
         approvals: this.approvals,
         credentials: this.credentials,
         origin,

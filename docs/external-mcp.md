@@ -26,6 +26,7 @@ A tunnel does not reach the listener. External MCP opens a second socket on `127
 - **Redirects** must be `https` or loopback `http`, without fragments or credentials. HTTPS redirects match exactly. Loopback redirects ignore the port (RFC 8252), because native apps pick a free port per sign-in.
 - **PKCE S256** is required. Codes live 60 seconds and are spent by the first exchange, even a failed one.
 - **Tokens** are long-lived bearer tokens with no refresh tokens. Revoking the credential is the only way to end one.
+- **Unreadable credentials** stop External MCP. If `credentials.json` or the signing key fails to load, for example after a downgrade drops a permission, the listener reports an error and nothing writes the file, so the stored grants survive until a daemon that can read them starts.
 
 Errors before the redirect URI is verified show a page; later ones redirect back to the app with `error`, `state`, and `iss`.
 

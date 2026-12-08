@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -53,7 +53,12 @@ describe("ExternalMcp", () => {
     toolsEnabled = true;
     toolListeners = new Set();
     tunnels = new TunnelManager();
-    externalMcp = new ExternalMcp({
+    externalMcp = createExternalMcp();
+    await externalMcp.start();
+  });
+
+  function createExternalMcp(): ExternalMcp {
+    return new ExternalMcp({
       paseoHome: home,
       config: {
         read: () => config,
@@ -73,8 +78,7 @@ describe("ExternalMcp", () => {
       logger: pino({ level: "silent" }),
       defaultPort: 0,
     });
-    await externalMcp.start();
-  });
+  }
 
   afterEach(async () => {
     await externalMcp.stop();
@@ -224,6 +228,45 @@ describe("ExternalMcp", () => {
       ),
     ).toThrow("You cannot grant permissions you do not hold: workspace.write.");
     expect(externalMcp.getAccess().credentials).toEqual([]);
+  });
+
+  test("a credentials file it cannot read stops the listener and stays as it was", async () => {
+    await externalMcp.stop();
+    const file = path.join(home, "external-mcp", "credentials.json");
+    // A permission from a newer daemon, as after a downgrade.
+    const unreadable = JSON.stringify({
+      version: 1,
+      credentials: [
+        {
+          id: "0123456789abcdef",
+          label: "Claude",
+          authKind: "oauth",
+          secretHash: "0".repeat(64),
+          permissions: ["daemon.read", "future.permission"],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          lastUsedAt: null,
+          expiresAt: null,
+          redirectHost: "claude.ai",
+        },
+      ],
+    });
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, unreadable);
+    externalMcp = createExternalMcp();
+    await externalMcp.start();
+
+    const status = await externalMcp.configure({ enabled: true });
+    expect(status.listener.state).toBe("error");
+    expect(status.listener.error).toContain("Could not load External MCP credentials");
+    await expect(
+      externalMcp.createToken({
+        label: "Bot",
+        permissions: ["daemon.read"],
+        expiresAt: null,
+        grantor: new Set(["daemon.read"]),
+      }),
+    ).rejects.toThrow(ExternalMcpError);
+    expect(await readFile(file, "utf8")).toBe(unreadable);
   });
 
   test("rejects a public URL with a path", async () => {
