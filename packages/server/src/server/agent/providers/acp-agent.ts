@@ -2039,7 +2039,10 @@ export class ACPAgentClient implements AgentClient {
       commandConfig: this.runtimeSettings?.command,
       defaultBinary: this.defaultCommand[0],
     });
-    const availability = await checkProviderLaunchAvailable(prefix);
+    const availability = await checkProviderLaunchAvailable({
+      ...prefix,
+      env: createProviderEnv({ runtimeSettings: this.runtimeSettings }),
+    });
     if (!availability.available) {
       const message = `${this.provider} command '${prefix.command}' not found`;
       if (prefix.source === "override") {
@@ -2048,7 +2051,7 @@ export class ACPAgentClient implements AgentClient {
       throw await defaultProviderExecutableError(prefix.command, message);
     }
     return {
-      command: prefix.command,
+      command: availability.resolvedPath ?? prefix.command,
       args: [...prefix.args, ...this.defaultCommand.slice(1)],
     };
   }
@@ -3599,12 +3602,18 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       commandConfig: this.runtimeSettings?.command,
       defaultBinary: this.defaultCommand[0],
     });
-    const availability = await checkProviderLaunchAvailable(prefix);
+    const availability = await checkProviderLaunchAvailable({
+      ...prefix,
+      env: createProviderEnv({
+        runtimeSettings: this.runtimeSettings,
+        overlays: [this.launchEnv],
+      }),
+    });
     if (!availability.available) {
       throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
     }
 
-    const command = prefix.command;
+    const command = availability.resolvedPath ?? prefix.command;
     const args = [...prefix.args, ...this.defaultCommand.slice(1)];
     const child = spawnProcess(command, args, {
       wrap: this.wrap,
