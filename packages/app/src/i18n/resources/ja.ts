@@ -2699,6 +2699,7 @@ export const ja: TranslationResources = {
       resettingNow: "まもなくリセット",
       resetsIn: "{{duration}}後にリセット",
       retryingIn: "{{duration}}後に再試行",
+      deferredRetry: "レート制限中 · {{duration}}後に再試行",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
       limitReached: "上限に達しました",

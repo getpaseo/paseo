@@ -384,6 +384,17 @@ it("shows retained windows and marks errored sources in the sidebar summary", ()
       preferences([{ sourceId: "codex", windowId: "weekly" }]),
     ),
   ).toEqual([]);
+
+  const deferred: UsageReportEntry = {
+    ...claude,
+    refreshDeferred: {
+      reason: "Rate limited by Claude.",
+      retryAt: "2026-01-01T00:10:00.000Z",
+    },
+  };
+  expect(
+    resolvePinnedUsage([deferred], preferences([{ sourceId: "claude", windowId: "five-hour" }])),
+  ).toMatchObject([{ key: "claude:default", hasError: false, windows: [{ percentText: "31%" }] }]);
 });
 
 it("localizes pinned labels and meanings while preserving custom window names", async () => {

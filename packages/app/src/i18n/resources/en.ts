@@ -2703,6 +2703,7 @@ export const en = {
       resettingNow: "resetting now",
       resetsIn: "resets in {{duration}}",
       retryingIn: "Retrying in {{duration}}",
+      deferredRetry: "Rate limited · retrying in {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limit reached",

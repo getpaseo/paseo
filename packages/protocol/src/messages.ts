@@ -7635,6 +7635,16 @@ export const UsageReportEntrySchema = z.object({
   report: UsageEntryReportSchema,
   // Successful completion time; fetchedAt remains the attempt timestamp for ordering.
   successfulAt: z.string().optional(),
+  /**
+   * Present while an automatic refresh is transiently deferred (e.g. a vendor rate limit within
+   * the grace window) and `report` continues to serve the last successful snapshot.
+   */
+  refreshDeferred: z
+    .object({
+      reason: z.string(),
+      retryAt: z.iso.datetime(),
+    })
+    .optional(),
   lastSuccessful: z
     .object({ fetchedAt: z.string(), report: AvailableUsageReportSchema })
     .optional(),

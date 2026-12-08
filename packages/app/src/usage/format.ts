@@ -127,6 +127,17 @@ export function formatRetryLabel(iso: string, now: number, t: TFunction = i18n.t
   return t("providerUsage.timing.retryingIn", { duration: formatRelativeDuration(rel, t) });
 }
 
+/** Muted inline notice shown after an explicit Refresh hits a transient deferred cooldown. */
+export function formatDeferredRetryLabel(
+  iso: string,
+  now: number,
+  t: TFunction = i18n.t,
+): string | null {
+  const rel = relativeDuration(iso, now);
+  if (rel?.kind !== "remaining") return null;
+  return t("providerUsage.timing.deferredRetry", { duration: formatRelativeDuration(rel, t) });
+}
+
 /**
  * A clock time today, a weekday for the next six calendar days, and a weekday plus date after that.
  * Names follow the app language. The clock uses the device's 12/24h preference.
