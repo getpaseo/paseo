@@ -23,6 +23,18 @@ async function seedFinishedWorkspace(title: string): Promise<MockAgentWorkspace>
   return workspace;
 }
 
+async function waitForPendingQuestion(workspace: MockAgentWorkspace): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const snapshot = await workspace.client.fetchAgent({ agentId: workspace.agentId });
+        return snapshot?.agent.pendingPermissions.length ?? 0;
+      },
+      { timeout: FINISH_MS },
+    )
+    .toBeGreaterThan(0);
+}
+
 /** The workspace ids in the flat list, top to bottom. Pinned rows are not part of it. */
 async function flatListOrder(page: Page): Promise<string[]> {
   const rows = page
@@ -80,7 +92,12 @@ test.describe("Sidebar group: none", () => {
     await expectFlatListOrder(page, [second, first]);
 
     // 2. The sorts under None, and Manual is not one of them: the stored Manual reads as Created.
-    expect(await listOfferedSidebarSorts(page)).toEqual(["created", "lastPrompt", "statusChange"]);
+    expect(await listOfferedSidebarSorts(page)).toEqual([
+      "created",
+      "lastPrompt",
+      "status",
+      "statusChange",
+    ]);
     expect(await readSidebarSortValue(page)).toContain("Created");
 
     await first.client.sendAgentMessage(first.agentId, "Finish this turn again.");
@@ -164,5 +181,108 @@ test.describe("Sidebar group: none", () => {
       timeout: 30_000,
     });
     await expect(count).toBeVisible({ timeout: 30_000 });
+  });
+
+  test("sorts the flat list by status order, updates live, and persists across reload", async ({
+    page,
+  }) => {
+    const doneOlder = await seedFinishedWorkspace("Done older");
+    await doneOlder.client.clearWorkspaceAttention(doneOlder.workspaceId);
+    const doneNewer = await seedFinishedWorkspace("Done newer");
+    await doneNewer.client.clearWorkspaceAttention(doneNewer.workspaceId);
+    const attention = await seedFinishedWorkspace("Ready to review");
+    const failed = await seedMockAgentWorkspace({
+      repoPrefix: "sidebar-ungrouped-",
+      title: "Failed",
+      initialPrompt: "Emit a synthetic turn failure.",
+    });
+    await failed.client.waitForFinish(failed.agentId, FINISH_MS);
+    const needsInput = await seedMockAgentWorkspace({
+      repoPrefix: "sidebar-ungrouped-",
+      title: "Needs input",
+      initialPrompt: "Emit synthetic questions.",
+    });
+    await waitForPendingQuestion(needsInput);
+    const pinned = await seedFinishedWorkspace("Pinned");
+    seeded.push(doneOlder, doneNewer, attention, failed, needsInput, pinned);
+
+    await gotoAppShell(page);
+    await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeVisible({
+      timeout: 30_000,
+    });
+
+    // Seed long-lived running and waiting workspaces once the app is open so they outlast startup.
+    const running = await seedMockAgentWorkspace({
+      repoPrefix: "sidebar-ungrouped-",
+      title: "Working",
+      initialPrompt: "Hold a running shell tool call for 120000ms.",
+    });
+    const waiting = await seedMockAgentWorkspace({
+      repoPrefix: "sidebar-ungrouped-",
+      title: "Waiting",
+      initialPrompt: "Please start a background shell command for 120000ms.",
+    });
+    seeded.push(running, waiting);
+    await running.client.waitForAgentUpsert(
+      running.agentId,
+      (snapshot) => snapshot.status === "running",
+      FINISH_MS,
+    );
+    await waiting.client.waitForFinish(waiting.agentId, FINISH_MS);
+
+    await selectSidebarGrouping(page, "none");
+    await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
+    await pinWorkspaceFromSidebar(page, pinned.workspaceId);
+    await selectSidebarSort(page, "status");
+
+    await expect(page.locator('[data-testid^="sidebar-status-group-attention"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="sidebar-project-row-"]')).toHaveCount(0);
+    await expectFlatListOrder(page, [
+      needsInput,
+      failed,
+      attention,
+      running,
+      waiting,
+      doneNewer,
+      doneOlder,
+    ]);
+
+    // Live updates move rows immediately: clearing attention drops it to the top of done;
+    // asking a question moves an older done row to the top of needs_input.
+    await attention.client.clearWorkspaceAttention(attention.workspaceId);
+    await expectFlatListOrder(page, [
+      needsInput,
+      failed,
+      running,
+      waiting,
+      attention,
+      doneNewer,
+      doneOlder,
+    ]);
+
+    await doneOlder.client.sendAgentMessage(doneOlder.agentId, "Emit synthetic questions.");
+    await waitForPendingQuestion(doneOlder);
+    await expectFlatListOrder(page, [
+      doneOlder,
+      needsInput,
+      failed,
+      running,
+      waiting,
+      attention,
+      doneNewer,
+    ]);
+
+    await page.reload();
+    await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
+    expect(await readSidebarSortValue(page)).toContain("Status");
+    await expectFlatListOrder(page, [
+      doneOlder,
+      needsInput,
+      failed,
+      running,
+      waiting,
+      attention,
+      doneNewer,
+    ]);
   });
 });
