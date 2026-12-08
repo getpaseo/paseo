@@ -1,10 +1,12 @@
-import { useCallback, useMemo, type ReactElement } from "react";
+import { useCallback, useId, useMemo, type ReactElement } from "react";
 import {
   DndContext,
   closestCenter,
   KeyboardSensor,
   PointerSensor,
   type Modifier,
+  useDraggable,
+  useDroppable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
@@ -14,7 +16,7 @@ import {
   horizontalListSortingStrategy,
   useSortable,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { CSS, useCombinedRefs } from "@dnd-kit/utilities";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { useDragReorderState } from "./drag-reorder";
 
@@ -25,10 +27,8 @@ const restrictToHorizontalAxis: Modifier = ({ transform }) => ({
 
 const DND_MODIFIERS: Modifier[] = [restrictToHorizontalAxis];
 
-function computeDragOpacity(hasExternalContext: boolean, isDragging: boolean): number {
-  if (!isDragging) return 1;
-  return hasExternalContext ? 0.3 : 0.9;
-}
+const EXTERNAL_DRAG_ACTIVE_STYLE = { opacity: 0.3, zIndex: 1000 };
+const EXTERNAL_DRAG_IDLE_STYLE = { opacity: 1, zIndex: 1 };
 
 function SortableItem<T>({
   id,
@@ -39,7 +39,6 @@ function SortableItem<T>({
   useDragHandle,
   disabled,
   itemData,
-  externalDndContext,
 }: {
   id: string;
   item: T;
@@ -49,7 +48,6 @@ function SortableItem<T>({
   useDragHandle: boolean;
   disabled: boolean;
   itemData?: Record<string, unknown>;
-  externalDndContext: boolean;
 }): ReactElement {
   const {
     attributes,
@@ -66,24 +64,20 @@ function SortableItem<T>({
     // This is a no-op but matches the mobile API
   }, []);
 
-  // External DnD contexts render their own insertion affordance, so keep the
-  // tab row static and let the DragOverlay carry the moving chip.
-  const baseTransform = externalDndContext
-    ? undefined
-    : CSS.Transform.toString(
-        transform && isDragging ? { ...transform, scaleX: 1, scaleY: 1 } : transform,
-      );
-  const scaleTransform = !externalDndContext && isDragging ? "scale(1.01)" : "";
+  const baseTransform = CSS.Transform.toString(
+    transform && isDragging ? { ...transform, scaleX: 1, scaleY: 1 } : transform,
+  );
+  const scaleTransform = isDragging ? "scale(1.01)" : "";
   const combinedTransform = [baseTransform, scaleTransform].filter(Boolean).join(" ");
 
   const style = useMemo(
     () => ({
       transform: combinedTransform || undefined,
       transition,
-      opacity: computeDragOpacity(Boolean(externalDndContext), isDragging),
+      opacity: isDragging ? 0.9 : 1,
       zIndex: isDragging ? 1000 : 1,
     }),
-    [combinedTransform, transition, externalDndContext, isDragging],
+    [combinedTransform, transition, isDragging],
   );
 
   const info: DraggableRenderItemInfo<T> = {
@@ -107,6 +101,77 @@ function SortableItem<T>({
   return (
     <div {...wrapperProps} style={style}>
       {renderItem(info)}
+    </div>
+  );
+}
+
+interface ExternalSortableItemProps<T> {
+  ids: string[];
+  containerId: string;
+  item: T;
+  index: number;
+  renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
+  activeId: string | null;
+  useDragHandle: boolean;
+  disabled: boolean;
+  itemData?: Record<string, unknown>;
+}
+
+const ignoreDrag = () => {};
+
+function ExternalSortableItem<T>({
+  ids,
+  containerId,
+  item,
+  index,
+  renderItem,
+  activeId,
+  useDragHandle,
+  disabled,
+  itemData,
+}: ExternalSortableItemProps<T>) {
+  const id = ids[index]!;
+  // The outer scope owns ordering and the insertion preview. Keep keyboard
+  // sensor metadata and share measurements for the rail across all items.
+  const data = useMemo(
+    () => ({ sortable: { containerId, index, items: ids }, ...itemData }),
+    [containerId, ids, index, itemData],
+  );
+  const draggable = useDraggable({
+    id,
+    data,
+    disabled,
+    attributes: { roleDescription: "sortable" },
+  });
+  const droppable = useDroppable({
+    id,
+    data,
+    disabled,
+    resizeObserverConfig: { updateMeasurementsFor: ids },
+  });
+  const ref = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
+  const activator = { ...draggable.attributes, ...draggable.listeners };
+  return (
+    <div
+      ref={ref}
+      {...(useDragHandle ? undefined : activator)}
+      style={draggable.isDragging ? EXTERNAL_DRAG_ACTIVE_STYLE : EXTERNAL_DRAG_IDLE_STYLE}
+    >
+      {renderItem({
+        item,
+        index,
+        drag: ignoreDrag,
+        isActive: activeId === id,
+        dragHandleProps: useDragHandle
+          ? {
+              attributes: draggable.attributes as unknown as Record<string, unknown>,
+              listeners: draggable.listeners as unknown as Record<string, unknown>,
+              setActivatorNodeRef: draggable.setActivatorNodeRef as unknown as (
+                node: unknown,
+              ) => void,
+            }
+          : undefined,
+      })}
     </div>
   );
 }
@@ -166,6 +231,28 @@ export function SortableInlineList<T>({
     [items, keyExtractor],
   );
 
+  const containerId = useId();
+  if (externalDndContext) {
+    return (
+      <>
+        {items.map((item, index) => (
+          <ExternalSortableItem
+            key={ids[index]}
+            ids={ids}
+            containerId={containerId}
+            item={item}
+            index={index}
+            renderItem={renderItem}
+            activeId={activeId}
+            useDragHandle={useDragHandle}
+            disabled={disabled}
+            itemData={getItemData?.(item, index)}
+          />
+        ))}
+      </>
+    );
+  }
+
   const renderedItems = (
     <SortableContext items={ids} strategy={horizontalListSortingStrategy}>
       {items.map((item, index) => {
@@ -181,16 +268,11 @@ export function SortableInlineList<T>({
             useDragHandle={useDragHandle}
             disabled={disabled}
             itemData={getItemData?.(item, index)}
-            externalDndContext={externalDndContext}
           />
         );
       })}
     </SortableContext>
   );
-
-  if (externalDndContext) {
-    return renderedItems;
-  }
 
   return (
     <DndContext
