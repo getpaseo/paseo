@@ -7302,15 +7302,15 @@ export class AgentManager {
         }
       | undefined;
   }): ActiveManagedAgent {
-    const { resolvedAgentId, session, config, effectiveOptions, now, options } = params;
+    const { resolvedAgentId, session, config, effectiveOptions, now, options = {} } = params;
     return {
       id: resolvedAgentId,
       provider: config.provider,
       cwd: config.cwd,
-      workspaceId: options?.workspaceId,
-      owner: options?.owner,
-      ...(options?.profile ? { profile: options.profile } : {}),
-      launchEnv: options?.launchEnv,
+      workspaceId: options.workspaceId,
+      owner: options.owner,
+      ...(options.profile ? { profile: options.profile } : {}),
+      launchEnv: options.launchEnv,
       session,
       capabilities: {
         ...session.capabilities,
@@ -7319,10 +7319,10 @@ export class AgentManager {
       config,
       // What the session opened with. Provider defaults edited later reach it when it next opens.
       effectiveOptions,
-      runtimeInfo: this.historySessions.has(session) ? options?.storedRuntimeInfo : undefined,
+      runtimeInfo: this.historySessions.has(session) ? options.storedRuntimeInfo : undefined,
       lifecycle: "initializing",
-      createdAt: options?.createdAt ?? now,
-      updatedAt: options?.updatedAt ?? now,
+      createdAt: options.createdAt ?? now,
+      updatedAt: options.updatedAt ?? now,
       availableModes: [],
       currentModeId: null,
       pendingPermissions: new Map<string, AgentPermissionRequest>(),
@@ -7337,14 +7337,14 @@ export class AgentManager {
       finalizedForegroundTurnIds: new Set<string>(),
       unsubscribeSession: null,
       persistence: normalizePersistenceForConfig(
-        options?.persistence ?? session.describePersistence(),
+        options.persistence ?? session.describePersistence(),
         config,
       ),
-      lastUserMessageAt: options?.lastUserMessageAt ?? null,
-      lastUsage: options?.lastUsage,
-      sessionMetrics: options?.sessionMetrics,
-      lastError: options?.lastError,
-      attention: resolveInitialAttention(options?.attention),
+      lastUserMessageAt: options.lastUserMessageAt ?? null,
+      lastUsage: options.lastUsage,
+      sessionMetrics: options.sessionMetrics,
+      lastError: options.lastError,
+      attention: resolveInitialAttention(options.attention),
       internal: config.internal ?? false,
       background: params.background,
       ...agentEntityData(options),
