@@ -77,9 +77,14 @@ async function requestGracefulStop(
   processGroupId: number | undefined,
 ): Promise<void> {
   const signal = options.gracefulSignal ?? "SIGTERM";
+  const waitForWindowsStdinExit =
+    options.stdinClosed === true &&
+    process.platform === "win32" &&
+    typeof child.pid === "number" &&
+    child.pid > 0;
   if ((isProcessExited(child) || options.processGroupOnly) && processGroupId !== undefined) {
     signalGroup(processGroupId, signal);
-  } else if (!(options.stdinClosed && process.platform === "win32")) {
+  } else if (!waitForWindowsStdinExit) {
     await signalProcessTree(child, signal);
   }
 }

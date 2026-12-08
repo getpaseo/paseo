@@ -3540,7 +3540,7 @@ class ClaudeAgentSession implements AgentSession {
     if (this.childProcess) {
       const result = await terminateWithTreeKill(this.childProcess, {
         stdinClosed: true,
-        gracefulTimeoutMs: 2_000,
+        gracefulTimeoutMs: 5_000,
         forceTimeoutMs: 2_000,
       });
       if (result === "kill-timeout") {
@@ -4053,7 +4053,7 @@ class ClaudeAgentSession implements AgentSession {
     if (retiredChild) {
       await terminateWithTreeKill(retiredChild, {
         stdinClosed: true,
-        gracefulTimeoutMs: 2_000,
+        gracefulTimeoutMs: 5_000,
         forceTimeoutMs: 2_000,
       }).catch(() => {
         /* process may already be dead */
