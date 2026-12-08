@@ -38,7 +38,8 @@ test("web switches to the previous and next tab with Alt+Shift+[ and ]", async (
 
 async function openBlankTabAfterTerminal(page: Page) {
   await clickNewTerminal(page);
-  await page.getByRole("button", { name: "Terminal 1", exact: true }).focus();
+  // The shell can replace the default terminal title before the tab receives focus.
+  await page.locator('[data-testid^="workspace-tab-terminal_"]:visible').focus();
   await openNewTabMenuWithShortcut(page);
   return page
     .getByRole("button", { name: "New tab", exact: true })
