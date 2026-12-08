@@ -1,10 +1,14 @@
 import {
   keepPreviousData,
   skipToken,
+  useInfiniteQuery,
   useQueries,
   useQuery,
+  type InfiniteData,
   type QueryKey,
   type QueryClient,
+  type UseInfiniteQueryOptions,
+  type UseInfiniteQueryResult,
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -124,4 +128,34 @@ export function fetchQueryOptions<
           query.state.data !== undefined && immutableWhen(query.state.data) ? Infinity : 0
       : staleTimeMs,
   };
+}
+
+type FetchInfiniteQueryInput<TPage, TQueryKey extends QueryKey, TPageParam> = Omit<
+  UseInfiniteQueryOptions<TPage, Error, InfiniteData<TPage, TPageParam>, TQueryKey, TPageParam>,
+  "initialData" | "placeholderData" | "staleTime"
+> & {
+  staleTimeMs: number;
+};
+
+/**
+ * A paged list read on demand. Like a `list` fetch query, the previous key's pages stand in while
+ * the next key loads, so a list does not blank between searches.
+ */
+export function useFetchInfiniteQuery<TPage, TQueryKey extends QueryKey, TPageParam>(
+  input: FetchInfiniteQueryInput<TPage, TQueryKey, TPageParam>,
+): UseInfiniteQueryResult<InfiniteData<TPage, TPageParam>, Error> {
+  if (!Number.isFinite(input.staleTimeMs)) {
+    throw new Error("Fetch queries must declare a finite staleTimeMs.");
+  }
+  const { meta, staleTimeMs, ...options } = input;
+  return useInfiniteQuery({
+    ...options,
+    placeholderData: keepPreviousData,
+    meta: {
+      ...meta,
+      serverDataPolicy: { class: "fetch", dataShape: "list" },
+    },
+    refetchOnMount: options.refetchOnMount ?? "always",
+    staleTime: staleTimeMs,
+  });
 }

@@ -1,5 +1,5 @@
 import type { WorkspaceCompactHeaderActions } from "./adaptive-workspace-chrome";
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useMemo, type ReactElement } from "react";
 import { View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -25,6 +25,7 @@ import {
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { useArchivedAgentsMenu } from "@/archived-agents";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
@@ -93,6 +94,11 @@ export interface WorkspaceHeaderWorkspaceActions {
   onOpenSetupTab: () => void;
 }
 
+interface WorkspaceHeaderWorkspaceActionItemsProps extends WorkspaceHeaderWorkspaceActions {
+  /** The row leading to the workspace's archived agents, when its host can list them. */
+  archivedAgentsTrigger: ReactElement | null;
+}
+
 function WorkspaceHeaderWorkspaceActionItems({
   management,
   currentBranchName,
@@ -103,7 +109,8 @@ function WorkspaceHeaderWorkspaceActionItems({
   onCopyWorkspacePath,
   onCopyBranchName,
   onOpenSetupTab,
-}: WorkspaceHeaderWorkspaceActions) {
+  archivedAgentsTrigger,
+}: WorkspaceHeaderWorkspaceActionItemsProps) {
   const { t } = useTranslation();
   return (
     <>
@@ -132,6 +139,7 @@ function WorkspaceHeaderWorkspaceActionItems({
       >
         {t("workspace.header.actions.importSession")}
       </DropdownMenuItem>
+      {archivedAgentsTrigger}
       {showWorkspaceSetup ? (
         <>
           <DropdownMenuSeparator />
@@ -164,8 +172,28 @@ function workspaceHeaderMenuButtonStyle({
 /**
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
  */
-export function WorkspaceHeaderMenuDesktop(props: WorkspaceHeaderWorkspaceActions) {
+export interface WorkspaceHeaderMenuDesktopProps extends WorkspaceHeaderWorkspaceActions {
+  normalizedServerId: string;
+  normalizedWorkspaceId: string;
+}
+
+export function WorkspaceHeaderMenuDesktop({
+  normalizedServerId,
+  normalizedWorkspaceId,
+  ...workspaceActions
+}: WorkspaceHeaderMenuDesktopProps) {
   const { t } = useTranslation();
+  const archivedAgents = useArchivedAgentsMenu(
+    useMemo(
+      () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
+      [normalizedServerId, normalizedWorkspaceId],
+    ),
+  );
+  const managementPages = workspaceActions.management.pages;
+  const pages = useMemo(
+    () => [...archivedAgents.pages, ...managementPages],
+    [archivedAgents.pages, managementPages],
+  );
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -176,13 +204,11 @@ export function WorkspaceHeaderMenuDesktop(props: WorkspaceHeaderWorkspaceAction
       >
         <WorkspaceHeaderMenuTriggerIcon />
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        width={220}
-        testID="workspace-header-menu"
-        pages={props.management.pages}
-      >
-        <WorkspaceHeaderWorkspaceActionItems {...props} />
+      <DropdownMenuContent align="start" width={220} testID="workspace-header-menu" pages={pages}>
+        <WorkspaceHeaderWorkspaceActionItems
+          {...workspaceActions}
+          archivedAgentsTrigger={archivedAgents.trigger}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -274,10 +300,16 @@ export function WorkspaceHeaderMenuMobile({
   }, [normalizedServerId, router]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
+  const archivedAgents = useArchivedAgentsMenu(
+    useMemo(
+      () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
+      [normalizedServerId, normalizedWorkspaceId],
+    ),
+  );
   const managementPages = workspaceActions.management.pages;
   const pages = useMemo(
-    () => [...scriptsMenu.pages, ...pluginMenu.pages, ...managementPages],
-    [scriptsMenu.pages, pluginMenu.pages, managementPages],
+    () => [...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages, ...managementPages],
+    [scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages, managementPages],
   );
 
   return (
@@ -342,7 +374,10 @@ export function WorkspaceHeaderMenuMobile({
             {t("workspace.header.actions.newBrowser")}
           </DropdownMenuItem>
         ) : null}
-        <WorkspaceHeaderWorkspaceActionItems {...workspaceActions} />
+        <WorkspaceHeaderWorkspaceActionItems
+          {...workspaceActions}
+          archivedAgentsTrigger={archivedAgents.trigger}
+        />
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t("workspace.tabs.actions.terminalProfilesMenu")}</DropdownMenuLabel>
         {profiles.map((profile) => (

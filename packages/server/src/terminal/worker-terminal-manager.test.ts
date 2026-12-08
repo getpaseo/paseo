@@ -815,14 +815,17 @@ it("adopts a detached worker's terminals with their activity tokens and keeps th
   temporaryDirs.push(cwd);
   const envPath = join(cwd, "adopt-env.json");
   const first = await startRealWorkerManager({ paseoHome });
+  manager = first;
   const created = await first.createTerminal({
     workspaceId: "ws-adopt",
     cwd,
     ...nodeTerminalCommand(`
-      require("node:fs").writeFileSync(
-        ${JSON.stringify(envPath)},
-        JSON.stringify({ token: process.env.PASEO_ACTIVITY_TOKEN }),
-      );
+      const { writeFileSync, renameSync } = require("node:fs");
+      const envPath = ${JSON.stringify(envPath)};
+      const pendingPath = envPath + ".tmp";
+      // Publish the file only after the parent can read complete JSON.
+      writeFileSync(pendingPath, JSON.stringify({ token: process.env.PASEO_ACTIVITY_TOKEN }));
+      renameSync(pendingPath, envPath);
       process.stdin.on("data", (chunk) => {
         process.stdout.write("adopted-output:" + chunk.toString());
       });

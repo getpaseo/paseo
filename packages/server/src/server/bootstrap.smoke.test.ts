@@ -26,6 +26,7 @@ import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
 import { ensureAgentLoaded, loadAgentHistory } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
+import { readLocalCredential } from "./local-credential.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
@@ -551,8 +552,11 @@ describe("paseo daemon bootstrap", () => {
       expect(beforeCors.headers.get("access-control-allow-origin")).toBe(
         "https://before.example.test",
       );
+      const localToken = readLocalCredential(paseoHome);
+      expect(localToken).toBeTruthy();
       const beforeMcp = await fetch(`http://127.0.0.1:${target.port}/mcp/agents`, {
         method: "POST",
+        headers: { Authorization: `Bearer ${localToken!}` },
       });
       // Any answer from the agent MCP handler proves the route is live; the handler
       // rejects a body-less POST as an unsupported media type.
@@ -624,6 +628,7 @@ describe("paseo daemon bootstrap", () => {
         (
           await fetch(`http://127.0.0.1:${target.port}/mcp/agents`, {
             method: "POST",
+            headers: { Authorization: `Bearer ${localToken!}` },
           })
         ).status,
       ).toBe(404);
@@ -1217,10 +1222,12 @@ export default function contribute(plugin: unknown) {
     });
 
     try {
+      const localToken = readLocalCredential(daemonHandle.paseoHome);
+      expect(localToken).toBeTruthy();
       const response = await fetch(`http://127.0.0.1:${daemonHandle.port}/mcp/agents`, {
         method: "POST",
         headers: {
-          Authorization: "Bearer secret-debug-token",
+          Authorization: `Bearer ${localToken!}`,
           Accept: "application/json, text/event-stream",
           "Content-Type": "application/json",
         },
@@ -1240,7 +1247,7 @@ export default function contribute(plugin: unknown) {
       expect(logs).toContain("[redacted]");
       expect(logs).toContain('"method":"tools/call"');
       expect(logs).toContain('"hasParams":true');
-      expect(logs).not.toContain("secret-debug-token");
+      expect(logs).not.toContain(localToken!);
       expect(logs).not.toContain("secret-body-token");
       expect(logs).not.toContain("apiKey");
     } finally {

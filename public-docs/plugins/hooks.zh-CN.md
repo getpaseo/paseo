@@ -309,7 +309,7 @@ setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第
 | `modeId`, `thinkingOptionId` | 特定于 Provider 的选择                                   |
 | `title`, `systemPrompt`      | Agent 配置                                               |
 | `providerOptions`            | Provider 选项，包括速度和自动批准的选择                  |
-| `mcpServers`, `toolPolicy`   | MCP 配置和精确的工具预批准                               |
+| `mcpServers`, `toolPolicy`   | MCP 配置和[工具策略](/docs/sdk/reference#tool-policy)    |
 | `cwd`                        | 不能修改                                                 |
 
 ### 修改已保存的配置 {#change-saved-configuration}
@@ -380,6 +380,12 @@ server.addHook("agent.open.before", async ({ request }, { paseo }) => {
   "background": false,
   "labels": { "notes/enabled": "true" },
   "metadata": { "linear.issue": { "id": "ENG-123" } },
+  "capabilities": {
+    "tools": true,
+    "disabledTools": [],
+    "appendSystemPrompt": true,
+    "mcpServers": true
+  },
   "tools": [],
   "mcpServers": {},
   "reason": "resume",
@@ -388,19 +394,20 @@ server.addHook("agent.open.before", async ({ request }, { paseo }) => {
 }
 ```
 
-| 字段          | 取值                                                                                                                       |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `workspaceId` | 字符串或 `null`                                                                                                            |
-| `title`       | 只读字符串或 `null`；创建时使用创建请求的标题，恢复时使用已保存的标题。                                                    |
-| `background`  | 只读；[后台 Agent](#background-agents) 为 `true`。在创建时确定。                                                           |
-| `labels`      | 只读的字符串映射；创建时使用创建请求的标签，恢复时使用已保存的标签。                                                       |
-| `metadata`    | 只读的 JSON 映射；Agent 上已保存的[元数据](#metadata)。                                                                    |
-| `tools`       | 可编辑的 `AgentToolDefinition[]`，仅包含此插件的工具。参阅[为 Agent 附加工具](#attach-tools-to-agents)。                   |
-| `mcpServers`  | 可编辑的服务器映射，仅用于启动且仅包含本插件的条目。参阅[注入 MCP 服务器](#inject-mcp-servers)。                           |
-| `reason`      | `create`、`resume`、`refresh`、`import`                                                                                    |
-| `purpose`     | `interactive`、`history`                                                                                                   |
-| `env`         | 启动覆盖映射；不包括 daemon 继承的环境变量。替换整个映射即可添加、替换或移除覆盖项。                                       |
-| `wrap`        | 可选的[启动包装](#launch-wraps)，用它启动 harness。参阅[通过启动包装运行 harness](#run-the-harness-behind-a-launch-wrap)。 |
+| 字段           | 取值                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaceId`  | 字符串或 `null`                                                                                                                                                                                                                                                                                                                                                                                    |
+| `title`        | 只读字符串或 `null`；创建时使用创建请求的标题，恢复时使用已保存的标题。                                                                                                                                                                                                                                                                                                                            |
+| `background`   | 只读；[后台 Agent](#background-agents) 为 `true`。在创建时确定。                                                                                                                                                                                                                                                                                                                                   |
+| `labels`       | 只读的字符串映射；创建时使用创建请求的标签，恢复时使用已保存的标签。                                                                                                                                                                                                                                                                                                                               |
+| `metadata`     | 只读的 JSON 映射；Agent 上已保存的[元数据](#metadata)。                                                                                                                                                                                                                                                                                                                                            |
+| `capabilities` | 只读的 `PluginSessionOpenCapabilities`（`tools`、`disabledTools`、`appendSystemPrompt`、`mcpServers`）。返回值省略时保持不变。当 `purpose` 为 `"history"` 时，`tools`、`appendSystemPrompt` 和 `mcpServers` 均为 `false`；对于 ACP Provider，HTTP MCP 支持会在 Agent 连接后才最终确定；对于插件 Provider，`appendSystemPrompt` 表示 Paseo 会传入 `config.systemPrompt`，但是否应用由插件自行决定。 |
+| `tools`        | 可编辑的 `AgentToolDefinition[]`，仅包含此插件的工具。参阅[为 Agent 附加工具](#attach-tools-to-agents)。                                                                                                                                                                                                                                                                                           |
+| `mcpServers`   | 可编辑的服务器映射，仅用于启动且仅包含本插件的条目。参阅[注入 MCP 服务器](#inject-mcp-servers)。                                                                                                                                                                                                                                                                                                   |
+| `reason`       | `create`、`resume`、`refresh`、`import`                                                                                                                                                                                                                                                                                                                                                            |
+| `purpose`      | `interactive`、`history`                                                                                                                                                                                                                                                                                                                                                                           |
+| `env`          | 启动覆盖映射；不包括 daemon 继承的环境变量。替换整个映射即可添加、替换或移除覆盖项。                                                                                                                                                                                                                                                                                                               |
+| `wrap`         | 可选的[启动包装](#launch-wraps)，用它启动 harness。参阅[通过启动包装运行 harness](#run-the-harness-behind-a-launch-wrap)。                                                                                                                                                                                                                                                                         |
 
 ### 通过启动包装运行 harness {#run-the-harness-behind-a-launch-wrap}
 
@@ -557,11 +564,12 @@ interface AgentToolResult {
 }
 ```
 
-| 执行 context | 值                                                                                                  |
-| ------------ | --------------------------------------------------------------------------------------------------- |
-| `agent`      | 发起调用的 Agent，以 `PluginHookAgent` 表示，包括 `id`、`workspaceId`、`provider`、`cwd` 和 `title` |
-| `paseo`      | 已连接到此 daemon 的 SDK                                                                            |
-| `signal`     | 此次工具调用的中止信号；请把它传给文件操作或外部请求                                                |
+| 执行 context    | 值                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------- |
+| `agent`         | 发起调用的 Agent，以 `PluginHookAgent` 表示，包括 `id`、`workspaceId`、`provider`、`cwd` 和 `title` |
+| `paseo`         | 已连接到此 daemon 的 SDK                                                                            |
+| `notifications` | `PluginNotifications` 句柄（`notifications.send(...)`），用于向用户发送通知                         |
+| `signal`        | 此次工具调用的中止信号；请把它传给文件操作或外部请求                                                |
 
 `execute` 在插件进程中运行。闭包和原始 Zod schema 保留在该进程中；只有工具元数据和调用的
 输入、结果会跨进程传递。Paseo 在调用 `execute` 前验证输入。无效输入会将 schema 问题返回给
