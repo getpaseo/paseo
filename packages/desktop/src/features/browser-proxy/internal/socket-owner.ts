@@ -33,6 +33,7 @@ export interface OsSocketOwnerVerifierDeps {
     options?: { timeout?: number; windowsHide?: boolean },
   ) => Promise<{ stdout: string }>;
   createWindowsWorker?: () => WindowsSocketOwnerWorker;
+  spawn?: (command: string, args: string[]) => ChildProcessWithoutNullStreams;
 }
 
 const LINUX_LOOPBACK_IPV4_HEX = "0100007F";
@@ -147,7 +148,9 @@ export function parseWindowsLoopbackSocketOwner(output: string): string | null {
  * Serializes line-delimited `<clientPort> <serverPort>` lookups and resets
  * cleanly on timeout or process exit.
  */
-function createPersistentWindowsPowerShellWorker(): WindowsSocketOwnerWorker {
+function createPersistentWindowsPowerShellWorker(
+  spawn: NonNullable<OsSocketOwnerVerifierDeps["spawn"]>,
+): WindowsSocketOwnerWorker {
   let child: ChildProcessWithoutNullStreams | null = null;
   let stdoutBuffer = "";
   let disposed = false;
@@ -188,14 +191,12 @@ function createPersistentWindowsPowerShellWorker(): WindowsSocketOwnerWorker {
     if (child && !child.killed && child.exitCode === null) {
       return child;
     }
-    const proc = nodeSpawn(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_WORKER_SCRIPT],
-      {
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
+    const proc = spawn("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      WINDOWS_WORKER_SCRIPT,
+    ]);
     child = proc;
     stdoutBuffer = "";
 
@@ -291,10 +292,15 @@ export function createOsSocketOwnerVerifier(
       return { stdout: result.stdout };
     });
 
+  const spawn =
+    deps.spawn ??
+    ((command, args) => nodeSpawn(command, args, { stdio: "pipe", windowsHide: true }));
+
   let windowsWorker: WindowsSocketOwnerWorker | null = null;
   const getWindowsWorker = (): WindowsSocketOwnerWorker => {
     if (!windowsWorker) {
-      windowsWorker = (deps.createWindowsWorker ?? createPersistentWindowsPowerShellWorker)();
+      windowsWorker =
+        deps.createWindowsWorker?.() ?? createPersistentWindowsPowerShellWorker(spawn);
     }
     return windowsWorker;
   };
