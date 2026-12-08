@@ -1,33 +1,84 @@
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  useSessionStore,
+  type ProjectDescriptor,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import { buildProjects } from "@/utils/projects";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import {
-  buildWorkspaceSwitcherCandidates,
+  indexWorkspaceSwitcherCandidates,
+  selectWorkspaceSwitcherCandidates,
   isWorkspaceCandidateEligible,
   type SwitcherWorkspaceCandidate,
 } from "./candidates";
 
-function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
+interface SwitcherHostSnapshot {
+  serverId: string;
+  serverName: string;
+  isOnline: boolean;
+  workspaces: ReadonlyMap<string, WorkspaceDescriptor> | undefined;
+  projects: ReadonlyMap<string, ProjectDescriptor> | undefined;
+}
+
+let cachedSnapshot:
+  | {
+      hosts: SwitcherHostSnapshot[];
+      eligible: ReadonlyMap<string, SwitcherWorkspaceCandidate>;
+    }
+  | undefined;
+
+function readLiveWorkspaceIndex(): ReadonlyMap<string, SwitcherWorkspaceCandidate> {
   const hostRuntime = getHostRuntimeStore();
   const hosts = hostRuntime.getHosts();
   const sessions = useSessionStore.getState().sessions;
 
-  const projectHosts = hosts.map((host) => {
+  const snapshots = hosts.map((host) => {
     const session = sessions[host.serverId];
     return {
       serverId: host.serverId,
       serverName: host.label,
       isOnline: hostRuntime.getSnapshot(host.serverId)?.connectionStatus === "online",
-      workspaces: Array.from(session?.workspaces.values() ?? []),
-      projects: Array.from(session?.projects.values() ?? []),
+      workspaces: session?.workspaces,
+      projects: session?.projects,
     };
   });
 
+  const previous = cachedSnapshot;
+  if (
+    previous?.hosts.length === snapshots.length &&
+    snapshots.every((host, index) => {
+      const saved = previous.hosts[index]!;
+      return (
+        host.serverId === saved.serverId &&
+        host.serverName === saved.serverName &&
+        host.isOnline === saved.isOnline &&
+        host.workspaces === saved.workspaces &&
+        host.projects === saved.projects
+      );
+    })
+  )
+    return previous.eligible;
+
+  const eligible = indexWorkspaceSwitcherCandidates(
+    readLiveWorkspaceCandidates(snapshots, sessions),
+  );
+  cachedSnapshot = { hosts: snapshots, eligible };
+  return eligible;
+}
+
+function* readLiveWorkspaceCandidates(
+  snapshots: SwitcherHostSnapshot[],
+  sessions: ReturnType<typeof useSessionStore.getState>["sessions"],
+): Iterable<SwitcherWorkspaceCandidate> {
+  const projectHosts = snapshots.map((host) => ({
+    ...host,
+    workspaces: Array.from(host.workspaces?.values() ?? []),
+    projects: Array.from(host.projects?.values() ?? []),
+  }));
   const { projects } = buildProjects({ hosts: projectHosts });
-  const candidates: SwitcherWorkspaceCandidate[] = [];
 
   for (const project of projects) {
     for (const host of project.hosts) {
@@ -51,7 +102,7 @@ function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
           descriptor?.createdAt ??
           null;
 
-        candidates.push({
+        yield {
           serverId: host.serverId,
           workspaceId: workspace.id,
           workspaceKey: `${host.serverId}:${workspace.id}`,
@@ -69,12 +120,10 @@ function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
           activityAt,
           background: workspace.background,
           archivingAt: workspace.archivingAt ?? null,
-        });
+        };
       }
     }
   }
-
-  return candidates;
 }
 
 export function isWorkspaceCandidateStillLive(target: ActiveWorkspaceSelection): boolean {
@@ -97,10 +146,5 @@ export function readWorkspaceSwitcherCandidates(input: {
   currentWorkspace: ActiveWorkspaceSelection | null;
   limit?: number;
 }): SwitcherWorkspaceCandidate[] {
-  return buildWorkspaceSwitcherCandidates({
-    mru: input.mru,
-    currentWorkspace: input.currentWorkspace,
-    availableWorkspaces: readLiveWorkspaceCandidates(),
-    limit: input.limit,
-  });
+  return selectWorkspaceSwitcherCandidates(input, readLiveWorkspaceIndex());
 }

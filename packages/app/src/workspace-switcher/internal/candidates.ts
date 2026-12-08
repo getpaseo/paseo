@@ -67,27 +67,42 @@ export function isWorkspaceCandidateEligible(
   return workspace != null && !workspace.background && workspace.archivingAt === null;
 }
 
-/**
- * Builds the frozen candidate list for a workspace switcher session:
- * 1. Anchors the active workspace at index 0 so index 1 is always the previous workspace.
- * 2. Appends committed visit-order MRU entries that still exist and are non-background/non-archiving.
- * 3. Backfills remaining slots up to `limit` (default 5) from activity-sorted eligible workspaces.
- */
-export function buildWorkspaceSwitcherCandidates(input: {
+export function indexWorkspaceSwitcherCandidates(
+  workspaces: Iterable<SwitcherWorkspaceCandidate>,
+): ReadonlyMap<string, SwitcherWorkspaceCandidate> {
+  const eligible = new Map<string, SwitcherWorkspaceCandidate>();
+  for (const workspace of workspaces) {
+    if (!isWorkspaceCandidateEligible(workspace)) continue;
+    if (!eligible.has(workspace.workspaceKey)) eligible.set(workspace.workspaceKey, workspace);
+  }
+  return eligible;
+}
+
+interface WorkspaceSwitcherSelection {
   mru: readonly ActiveWorkspaceSelection[];
   currentWorkspace: ActiveWorkspaceSelection | null;
-  availableWorkspaces: readonly SwitcherWorkspaceCandidate[];
   limit?: number;
-}): SwitcherWorkspaceCandidate[] {
+}
+
+export function buildWorkspaceSwitcherCandidates(
+  input: WorkspaceSwitcherSelection & {
+    availableWorkspaces: readonly SwitcherWorkspaceCandidate[];
+  },
+): SwitcherWorkspaceCandidate[] {
+  if (Math.floor(input.limit ?? DEFAULT_WORKSPACE_SWITCHER_LIMIT) <= 0) return [];
+  return selectWorkspaceSwitcherCandidates(
+    input,
+    indexWorkspaceSwitcherCandidates(input.availableWorkspaces),
+  );
+}
+
+/** The active workspace and visit history come before activity-based backfill. */
+export function selectWorkspaceSwitcherCandidates(
+  input: WorkspaceSwitcherSelection,
+  eligibleByKey: ReadonlyMap<string, SwitcherWorkspaceCandidate>,
+): SwitcherWorkspaceCandidate[] {
   const limit = Math.max(0, Math.floor(input.limit ?? DEFAULT_WORKSPACE_SWITCHER_LIMIT));
   if (limit === 0) return [];
-
-  const eligibleByKey = new Map<string, SwitcherWorkspaceCandidate>();
-  for (const workspace of input.availableWorkspaces) {
-    if (!isWorkspaceCandidateEligible(workspace)) continue;
-    if (eligibleByKey.has(workspace.workspaceKey)) continue;
-    eligibleByKey.set(workspace.workspaceKey, workspace);
-  }
 
   const ordered: SwitcherWorkspaceCandidate[] = [];
   const included = new Set<string>();
