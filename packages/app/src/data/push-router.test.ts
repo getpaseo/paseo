@@ -1,6 +1,6 @@
 import type { DiffState, OwnedSubscription, SubscriptionObserver } from "@getpaseo/client";
 import { QueryClient, QueryObserver, skipToken } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MutableDaemonConfig, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { deriveCheckoutDiffResult, type CheckoutDiffSnapshot } from "@/git/diff-snapshot";
 import { shareCheckoutDiff } from "@/git/diff-sharing";
@@ -294,6 +294,116 @@ function providerUpdate(generatedAt: string): ProvidersSnapshotUpdateMessage {
 }
 
 describe("server data push router", () => {
+  it("updates retained diff scopes without scanning other queries", () => {
+    const large = process.env.PASEO_BENCH_DIFF_PUSH === "1";
+    const inactiveCount = large ? 100_000 : 10;
+    const samples = large ? 1_000 : 2;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const cwd = "/repo";
+    const queryKey = checkoutDiffQueryKey(serverId, cwd, "uncommitted");
+    const retainedKey = [...queryKey, "scope", "retained"];
+    const unrelatedKey = checkoutDiffQueryKey(serverId, "/other", "uncommitted");
+    for (let index = 0; index < inactiveCount; index++) {
+      queryClient.setQueryData(
+        checkoutDiffQueryKey(serverId, `/retained/${index}`, "uncommitted"),
+        { sentinel: true },
+      );
+    }
+    queryClient.setQueryData(unrelatedKey, { sentinel: true });
+    queryClient.setQueryData(retainedKey, { cwd, requestId: "retained", files: [], error: null });
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: skipToken,
+      meta: checkoutDiffPushRoute({
+        enabled: true,
+        serverId,
+        subscriptionId: "active-diff",
+        cwd,
+        compare: { mode: "uncommitted" },
+      }),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const mountStarted = performance.now();
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    const mountMs = performance.now() - mountStarted;
+    const scans = vi.spyOn(queryClient.getQueryCache(), "getAll");
+    try {
+      const subscriptionId = fake.subscribeCheckoutDiffCalls[0]!.subscriptionId;
+      const start = performance.now();
+      for (let index = 0; index < samples; index++) {
+        fake.emit({
+          type: "checkout_diff_update",
+          payload: { subscriptionId, cwd, files: [], error: null, diffTooLarge: index % 2 === 0 },
+        });
+      }
+      const durationMs = performance.now() - start;
+      if (large) {
+        process.stdout.write(
+          JSON.stringify({
+            inactiveCount,
+            samples,
+            scans: scans.mock.calls.length,
+            mountMs,
+            durationMs,
+          }) + "\n",
+        );
+      }
+      expect(queryClient.getQueryData(retainedKey)).toEqual(queryClient.getQueryData(queryKey));
+      expect(queryClient.getQueryData(retainedKey)).toMatchObject({ cwd, diffTooLarge: false });
+      expect(queryClient.getQueryData(unrelatedKey)).toEqual({ sentinel: true });
+      expect(scans).not.toHaveBeenCalled();
+    } finally {
+      scans.mockRestore();
+      unsubscribe();
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("reconciles terminal observers without scanning retained queries", () => {
+    const large = process.env.PASEO_BENCH_PUSH_ROUTER === "1";
+    const inactiveCount = large ? 100_000 : 10;
+    const samples = large ? 333 : 2;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const cwd = "/repo";
+    const workspaceId = "workspace";
+    const queryKey = buildTerminalsQueryKey(serverId, cwd, workspaceId);
+    for (let index = 0; index < inactiveCount; index++) {
+      queryClient.setQueryData(["retained", index], index);
+    }
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    const scans = vi.spyOn(queryClient.getQueryCache(), "getAll");
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: skipToken,
+      meta: workspaceTerminalsPushRoute({ enabled: true, serverId, cwd, workspaceId }),
+    });
+    try {
+      const start = performance.now();
+      for (let index = 0; index < samples; index++) {
+        observer.subscribe(() => undefined)();
+      }
+      const durationMs = performance.now() - start;
+      if (large) {
+        process.stdout.write(
+          JSON.stringify({ inactiveCount, samples, scans: scans.mock.calls.length, durationMs }) +
+            "\n",
+        );
+      }
+      expect(fake.subscribeTerminalCalls).toHaveLength(samples);
+      expect(fake.unsubscribeTerminalCalls).toHaveLength(samples);
+      expect(scans).not.toHaveBeenCalled();
+    } finally {
+      scans.mockRestore();
+      unmount();
+      queryClient.clear();
+    }
+  });
+
   it("keeps a visible diff subscribed when a hidden panel switches to the same comparison", () => {
     const queryClient = new QueryClient();
     const fake = createFakeClient();
