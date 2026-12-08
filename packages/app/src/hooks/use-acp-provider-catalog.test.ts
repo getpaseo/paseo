@@ -59,15 +59,30 @@ describe("ACP provider catalog", () => {
     expect(findProvider("traecli").command).toEqual(["traecli", "acp", "serve"]);
   });
 
-  it("offers MiniMax Code through its pinned public ACP package", () => {
+  it("uses installed CLI binaries for native ACP harnesses instead of pinned npx packages", () => {
+    expect(findProvider("auggie")).toMatchObject({
+      version: "manual",
+      command: ["auggie", "--acp"],
+      env: undefined,
+    });
+    expect(findProvider("cline").command).toEqual(["cline", "--acp"]);
+    expect(findProvider("dimcode").command).toEqual(["dimcode", "acp"]);
+    expect(findProvider("dirac").command).toEqual(["dirac", "--acp"]);
+    expect(findProvider("factory-droid")).toMatchObject({
+      version: "manual",
+      command: ["droid", "exec", "--output-format", "acp-daemon"],
+      env: undefined,
+    });
+    expect(findProvider("gemini").command).toEqual(["gemini", "--acp"]);
     expect(findProvider("minimax-code")).toMatchObject({
       title: "MiniMax Code",
-      version: "0.6.13",
-      // The package publishes `mcode`, not `code`, so npx needs the package and
-      // the binary named separately.
-      command: ["npx", "-y", "-p", "@minimax-ai/code@0.6.13", "mcode", "acp"],
+      version: "manual",
+      command: ["mcode", "acp"],
     });
     expect(findProvider("minimax-code").iconSvg).toContain("<svg");
+    expect(findProvider("nova").command).toEqual(["nova", "acp"]);
+    expect(findProvider("qoder").command).toEqual(["qodercli", "--acp"]);
+    expect(findProvider("qwen-code").command).toEqual(["qwen", "--acp", "--experimental-skills"]);
   });
 
   it("offers Hoplite through its local ACP bridge with the Hoplite mark", () => {
@@ -128,10 +143,11 @@ describe("ACP provider catalog", () => {
   });
 
   it("preserves provider env in the daemon config patch", () => {
-    const patch = buildAcpProviderConfigPatch(findProvider("auggie"));
+    const patch = buildAcpProviderConfigPatch(findProvider("vtcode"));
 
-    expect(patch.providers?.auggie?.env).toEqual({
-      AUGMENT_DISABLE_AUTO_UPDATE: "1",
+    expect(patch.providers?.vtcode?.env).toEqual({
+      VT_ACP_ENABLED: "1",
+      VT_ACP_ZED_ENABLED: "1",
     });
   });
 
