@@ -748,6 +748,7 @@ export function WorkspaceDraftComposer({
         serverId={serverId}
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
+        submitBehavior="preserve-and-lock"
         onSubmitMessage={handleCreateFromInput}
         isSubmitLoading={isSubmitting || !draftInput.isHydrated}
         blurOnSubmit={true}

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { ForgeSearchItemSchema } from "@getpaseo/protocol/messages";
 
+import { WorkspaceDraftTabSetupStorageSchema } from "@/stores/workspace-layout-storage";
+
 const PickerItemSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("branch"),
@@ -15,6 +17,7 @@ const PickerItemSchema = z.discriminatedUnion("kind", [
 
 export const WorkspacePlacementSchema = z.object({
   creationId: z.string(),
+  composerSetup: WorkspaceDraftTabSetupStorageSchema.optional(),
   target: z.object({ serverId: z.string(), projectId: z.string().nullable() }),
   state: z.object({
     pickerSelection: z.object({

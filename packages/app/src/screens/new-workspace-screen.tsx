@@ -92,6 +92,7 @@ import type { UserComposerAttachment } from "@/attachments/types";
 import type { AgentAttachment, ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProvider, JsonValue } from "@getpaseo/protocol/agent-types";
+import { WorkspaceDraftTabSetupStorageSchema } from "@/stores/workspace-layout-storage";
 import type { WorkspaceDraftTabSetup, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { isEmptyWorkspaceSubmission, runCreateEmptyWorkspace } from "./new-workspace-empty";
 import {
@@ -1190,12 +1191,12 @@ function NewWorkspaceScreenReady({
   const client = useHostRuntimeClient(selectedServerId);
   const isConnected = useHostRuntimeIsConnected(selectedServerId);
   const draftKey = buildNewWorkspaceDraftKey(draftId);
-  const restoredProjectId = useMemo(() => {
+  const restoredPlacement = useMemo(() => {
     const identity = { serverId: selectedServerId, draftKey };
     const saved = useWorkspaceDraftSubmissionStore.getState().getPlacement(identity);
     const currentId = useDraftStore.getState().getDraftCreationId(identity);
     return saved && saved.creationId === currentId && saved.target.serverId === selectedServerId
-      ? saved.target.projectId
+      ? saved
       : null;
   }, [draftKey, selectedServerId]);
   const {
@@ -1213,7 +1214,7 @@ function NewWorkspaceScreenReady({
     routeProjectContextViewKey,
     lastActiveProject,
     allowAllProjects: supportsWorkspaceMultiplicity,
-    restoredProjectId,
+    restoredProjectId: restoredPlacement?.target.projectId ?? null,
   });
   const projectIconTargets = useMemo(
     () => buildNewWorkspaceProjectIconTargets(projects, selectedServerId),
@@ -1235,7 +1236,7 @@ function NewWorkspaceScreenReady({
       serverId: selectedServerId,
       workspaceDirectory: workspace?.workspaceDirectory ?? null,
       sourceDirectory: selectedSourceDirectory,
-      initialSetup: forkDraftSetup?.setup,
+      initialSetup: forkDraftSetup?.setup ?? restoredPlacement?.composerSetup,
     }),
   });
   const composerState = chatDraft.composerState;
@@ -1471,6 +1472,7 @@ function NewWorkspaceScreenReady({
         onEvent?: (snapshot: CreationSnapshot) => void;
       },
       preparedId?: string,
+      composerSetup?: WorkspaceDraftTabSetup,
     ) => {
       if (creationResult.workspace) {
         return creationResult;
@@ -1522,6 +1524,9 @@ function NewWorkspaceScreenReady({
             draftKey,
             placement: {
               creationId: creationDraftId,
+              ...(composerSetup
+                ? { composerSetup: WorkspaceDraftTabSetupStorageSchema.parse(composerSetup) }
+                : {}),
               target: {
                 serverId: selectedServerId,
                 projectId: getHostProjectId(selectedProject, selectedServerId),
@@ -1595,15 +1600,18 @@ function NewWorkspaceScreenReady({
               metadata: { ...useDraftStore.getState().metadataByDraftKey[draftKey] },
             }
           : composerState;
-        if (draftId && submittedComposerState?.selectedProvider) {
-          useWorkspaceDraftSubmissionStore.getState().setDraftSetup({
-            draftId,
-            sourceDirectory: forkDraftSetup?.sourceDirectory ?? selectedSourceDirectory,
-            setup: buildWorkspaceDraftSetupFromComposer({
+        const submittedSetup = submittedComposerState?.selectedProvider
+          ? buildWorkspaceDraftSetupFromComposer({
               cwd: forkDraftSetup?.setup.cwd ?? payload.cwd,
               provider: submittedComposerState.selectedProvider,
               composerState: submittedComposerState,
-            }),
+            })
+          : undefined;
+        if (draftId && submittedSetup) {
+          useWorkspaceDraftSubmissionStore.getState().setDraftSetup({
+            draftId,
+            sourceDirectory: forkDraftSetup?.sourceDirectory ?? selectedSourceDirectory,
+            setup: submittedSetup,
           });
         }
         const consumeCapturedDraft = captureWorkspaceDraftCleanup({
@@ -1665,7 +1673,8 @@ function NewWorkspaceScreenReady({
           payload,
           composerState: submittedComposerState,
           forkDraftSetup,
-          ensureWorkspace: (request) => ensureWorkspace(request, creationDraftId),
+          ensureWorkspace: (request) =>
+            ensureWorkspace(request, creationDraftId, draftId ? undefined : submittedSetup),
           serverId: selectedServerId,
           draftKey,
           draftId: creationDraftId,

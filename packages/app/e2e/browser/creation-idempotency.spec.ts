@@ -9,6 +9,11 @@ import {
 } from "../support/helpers/assistant-fork";
 import { draftCreationKey } from "../../src/composer/draft/creation-key";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import {
+  applyProfileFromPicker,
+  openModelPicker,
+  seedAgentProfiles,
+} from "../support/helpers/agent-profiles";
 import { chooseModel, reselectModel } from "../support/helpers/model-memory";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -1091,7 +1096,7 @@ test("an explicit local draft retains the pre-upgrade workspace key encoding wit
   }
 });
 
-test("an unchanged saved image draft recovers its completed workspace after reload", async ({
+test("an ordinary draft recovers its completed workspace with the submitted profile and image after reload", async ({
   creation,
   startup,
   page,
@@ -1100,6 +1105,17 @@ test("an unchanged saved image draft recovers its completed workspace after relo
   const client = await connectNewWorkspaceDaemonClient();
   const prompt = "Recover this saved image without another upload identity";
   const frames = await loadSessionMessageReaders();
+  const systemPrompt = "Keep the submitted profile instruction";
+  const profile = await seedAgentProfiles([
+    {
+      id: "agent_profile_e2e_recovery",
+      name: "Recovery profile",
+      provider: "mock",
+      model: "ten-second-stream",
+      modeId: "load-test",
+      systemPrompt,
+    },
+  ]);
   let uploads = 0;
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
@@ -1109,10 +1125,13 @@ test("an unchanged saved image draft recovers its completed workspace after relo
   try {
     await creation.openWorkspaceForm("local");
     const before = new Set((await client.fetchWorkspaces()).entries.map((entry) => entry.id));
+    await openModelPicker(page);
+    await applyProfileFromPicker(page, "Recovery profile");
     await attachComposerTestImage(page);
     await expectAttachmentPill(page, "composer-image-attachment-pill");
     await creation.submitPrompt(prompt, "Create");
     await delay.waitForCreateRequest();
+    expect(delay.agentRequests[0]?.config.systemPrompt).toBe(systemPrompt);
     await creation.leaveWorkspaceForm();
     delay.release();
     await page.waitForFunction(() =>
@@ -1151,6 +1170,7 @@ test("an unchanged saved image draft recovers its completed workspace after relo
     delay.release();
     await startup.release();
     await client.close();
+    await profile.restore();
   }
 });
 
@@ -1485,7 +1505,7 @@ for (const action of ["branch-off", "checkout"] as const) {
   });
 }
 
-test("a workspace draft checkpoints submitted context before dispatch and recovers after reload", async ({
+test("a workspace draft retains its submitted image and context before dispatch and recovers after reload", async ({
   page,
   startup,
 }) => {
@@ -1527,6 +1547,8 @@ test("a workspace draft checkpoints submitted context before dispatch and recove
     ).toBeVisible();
     // Leave the seeded context in memory; admission must checkpoint its durable copy.
     await page.evaluate(() => localStorage.removeItem("draft-workspace-context"));
+    await attachComposerTestImage(page);
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
     await fillComposerDraft(page, "Recover this workspace-context start");
     await page.getByRole("button", { name: "Send message", exact: true }).click();
     await page.waitForFunction(() => {
@@ -1541,9 +1563,10 @@ test("a workspace draft checkpoints submitted context before dispatch and recove
     await expect(
       page.getByRole("button", { name: "Open context attachment", exact: true }),
     ).toBeVisible();
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
+    await expect(composerLocator(page)).toHaveValue("Recover this workspace-context start");
     await startup.release();
     await expect.poll(async () => (await project.client.fetchAgents()).entries.length).toBe(1);
-    await fillComposerDraft(page, "Recover this workspace-context start");
     await page.getByRole("button", { name: "Send message", exact: true }).click();
     await expect(
       page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
