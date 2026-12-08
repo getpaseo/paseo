@@ -291,6 +291,14 @@ describe("translation resources", () => {
     expect(fr.sidebar.display.show.checks).toBe("Vérifications");
   });
 
+  it("shows Open location in French", () => {
+    expect(fr.settings.layout.openInSidePane.title).toBe("Emplacement d’ouverture");
+  });
+
+  it("shows the daemon stop action in French", () => {
+    expect(fr.desktop.daemon.lifecycle.stop).toBe("Arrêter le daemon");
+  });
+
   it("separates French interpolation placeholders from neighboring words", () => {
     const glued = Object.entries(flattenStrings(fr)).filter(([, value]) =>
       /\p{L}\{\{|\}\}\p{L}{2,}/u.test(value),
