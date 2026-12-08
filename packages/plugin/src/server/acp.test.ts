@@ -9836,6 +9836,64 @@ describe("includeToolCall", () => {
       await turn.connection.close();
     }
   });
+
+  it("does not truncate cwd-filtered session/list results before the daemon filters by workspace", async () => {
+    const harness = connectorHarness({
+      capabilities: { sessionCapabilities: { list: {} } },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/list") return false;
+        // Simulate an agent (like agy) that ignores `params.cwd` and returns sessions across
+        // workspaces, with the target workspace session older than the requested `limit`.
+        runtime.respond(request, {
+          sessions: [
+            {
+              sessionId: "other-1",
+              cwd: "/repo/other",
+              title: "Other 1",
+              updatedAt: "2026-12-03T12:00:00Z",
+            },
+            {
+              sessionId: "other-2",
+              cwd: "/repo/other",
+              title: "Other 2",
+              updatedAt: "2026-12-03T11:00:00Z",
+            },
+            {
+              sessionId: "target-old",
+              cwd: "/repo/target",
+              title: "Target older session",
+              updatedAt: "2026-12-01T10:00:00Z",
+            },
+          ],
+        });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "unfiltered-list-acp",
+      label: "Unfiltered List ACP",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["session.list"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "sessions",
+        requestId: "list-scoped",
+        cwd: "/repo/target",
+        limit: 2,
+      });
+      const listed = await waitForEvent(events, (event) => event.type === "sessions");
+      if (listed.type !== "sessions") throw new Error("Expected sessions event");
+      expect(listed.sessions.map((session) => session.cwd)).toEqual([
+        "/repo/other",
+        "/repo/other",
+        "/repo/target",
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
 });
 
 describe("ACP stdout byte admission", () => {

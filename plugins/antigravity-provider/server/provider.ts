@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { execCommand } from "@getpaseo/plugin/server";
 import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
 import type {
+  ProviderConnection,
   ProviderInstallationLaunch,
   ProviderLaunch,
   ProviderMode,
@@ -234,6 +237,157 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
 const relayedSubagentToolCallId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
 
+const PERCENT_ENCODED_BYTE = /%[0-9A-Fa-f]{2}/;
+const WINDOWS_LEADING_SLASH_DRIVE = /^\/[A-Za-z]:[\\/]/;
+const MISSING_PATH_CODES = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "EINVAL"]);
+const INACCESSIBLE_PATH_CODES = new Set(["EACCES", "EPERM"]);
+
+function hasErrnoCode(error: unknown, codes: ReadonlySet<string>): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    codes.has(error.code)
+  );
+}
+
+function normalizeWindowsDrivePath(value: string, platform: NodeJS.Platform): string {
+  if (platform !== "win32") return value;
+  const withoutLeadingSlash = WINDOWS_LEADING_SLASH_DRIVE.test(value) ? value.slice(1) : value;
+  return path.win32.normalize(withoutLeadingSlash);
+}
+
+function decodeListedCwdCandidate(
+  cwd: string,
+  platform: NodeJS.Platform,
+): { rawCandidate: string; decodedCandidate: string | null } {
+  if (cwd.startsWith("file://")) {
+    try {
+      const fromUrl =
+        platform === "win32" && process.platform !== "win32"
+          ? normalizeWindowsDrivePath(decodeURIComponent(new URL(cwd).pathname), platform)
+          : fileURLToPath(cwd);
+      return { rawCandidate: fromUrl, decodedCandidate: fromUrl };
+    } catch (error) {
+      if (error instanceof TypeError || error instanceof URIError) {
+        return { rawCandidate: cwd, decodedCandidate: null };
+      }
+      throw error;
+    }
+  }
+  const hasLeadingSlashDrive = platform === "win32" && WINDOWS_LEADING_SLASH_DRIVE.test(cwd);
+  const rawCandidate = hasLeadingSlashDrive ? normalizeWindowsDrivePath(cwd, platform) : cwd;
+  if (!PERCENT_ENCODED_BYTE.test(cwd)) {
+    return { rawCandidate, decodedCandidate: null };
+  }
+  try {
+    const decoded = decodeURIComponent(cwd);
+    const normalized =
+      platform === "win32" ? normalizeWindowsDrivePath(decoded, platform) : decoded;
+    return {
+      rawCandidate,
+      decodedCandidate: normalized === rawCandidate ? null : normalized,
+    };
+  } catch (error) {
+    if (error instanceof URIError) return { rawCandidate, decodedCandidate: null };
+    throw error;
+  }
+}
+
+// COMPAT(antigravityEncodedSessionCwd): added in v0.18.2, remove once Antigravity CLI decodes
+// file:// URIs and stops emitting leading-slash Windows drive paths (`/C:/...`) in session/list.
+// agy stores workspace paths as percent-encoded file:// URIs and strips only the scheme, leaving
+// Windows drive paths with a leading `/` (resolving to `C:\C:\...`) and non-ASCII/space segments
+// percent-encoded.
+export async function normalizeAntigravityListedCwd(
+  cwd: string,
+  options?: {
+    platform?: NodeJS.Platform;
+    statPath?: (target: string) => Promise<{ isDirectory(): boolean }>;
+  },
+): Promise<string> {
+  const platform = options?.platform ?? process.platform;
+  const statPath = options?.statPath ?? stat;
+  const { rawCandidate, decodedCandidate } = decodeListedCwdCandidate(cwd, platform);
+  if (decodedCandidate === null || decodedCandidate === rawCandidate) {
+    return rawCandidate;
+  }
+  // When rawCandidate already exists on disk (e.g. a real directory literally named `foo%20bar`),
+  // keep it untouched instead of redirecting to a different directory.
+  try {
+    await statPath(rawCandidate);
+    return rawCandidate;
+  } catch (error) {
+    if (hasErrnoCode(error, INACCESSIBLE_PATH_CODES)) return rawCandidate;
+    if (!hasErrnoCode(error, MISSING_PATH_CODES)) throw error;
+  }
+  try {
+    return (await statPath(decodedCandidate)).isDirectory() ? decodedCandidate : rawCandidate;
+  } catch (error) {
+    if (hasErrnoCode(error, MISSING_PATH_CODES) || hasErrnoCode(error, INACCESSIBLE_PATH_CODES)) {
+      return rawCandidate;
+    }
+    throw error;
+  }
+}
+
+function wrapConnectionForListedSessionCwds(connection: ProviderConnection): ProviderConnection {
+  return {
+    get version() {
+      return connection.version;
+    },
+    get capabilities() {
+      return connection.capabilities;
+    },
+    send(input) {
+      return connection.send(input);
+    },
+    onEvent(listener) {
+      let active = true;
+      let pending = 0;
+      let chain = Promise.resolve();
+      const unsubscribe = connection.onEvent((event) => {
+        if (event.type !== "sessions") {
+          if (pending === 0) {
+            if (active) listener(event);
+            return;
+          }
+          chain = chain.then(() => {
+            if (active) listener(event);
+            return undefined;
+          });
+          return;
+        }
+        pending += 1;
+        chain = chain
+          .then(async () => {
+            const sessions = await Promise.all(
+              event.sessions.map(async (session) => {
+                const cwd = await normalizeAntigravityListedCwd(session.cwd);
+                return cwd === session.cwd ? session : { ...session, cwd };
+              }),
+            );
+            if (active) listener({ ...event, sessions });
+            return undefined;
+          })
+          .catch(() => {
+            if (active) listener(event);
+          })
+          .finally(() => {
+            pending -= 1;
+          });
+      });
+      return () => {
+        active = false;
+        unsubscribe();
+      };
+    },
+    close() {
+      return connection.close();
+    },
+  };
+}
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
@@ -272,6 +426,9 @@ export function createAntigravityProvider(): ProviderRegistration {
   });
   return {
     ...provider,
+    async connect(request) {
+      return wrapConnectionForListedSessionCwds(await provider.connect(request));
+    },
     // An on-demand catalog is reused across Paseo upgrades with its modes as first discovered, so
     // fold the mode metadata table into the cache key to invalidate stale catalogs automatically.
     async getCatalogCacheKey(options) {
