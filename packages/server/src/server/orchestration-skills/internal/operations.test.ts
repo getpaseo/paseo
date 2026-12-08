@@ -164,7 +164,7 @@ describe("getSkillsStatus", () => {
     expect((await getSkillsStatus(sandbox.targets, ALL_SKILLS)).installed).toEqual(["paseo-chat"]);
   });
 
-  it.each(["agentsDir", "claudeDir", "codexDir"] as const)(
+  it.each(["agentsDir", "claudeDir", "codexDir", "antigravityDir"] as const)(
     "reports retired paseo-loop copies in %s for removal without making them selectable",
     async (target) => {
       await writeBundleSkill(sandbox.targets.sourceDir, "paseo", { "SKILL.md": "paseo-v1" });

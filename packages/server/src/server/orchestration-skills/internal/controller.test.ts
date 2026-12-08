@@ -372,6 +372,7 @@ describe("skills controller", () => {
       "loop-v1",
       "loop-v1",
       "loop-v1",
+      "loop-v1",
     ]);
 
     expect(await harness.controller.save({ mode: "all" })).toEqual({
@@ -383,6 +384,7 @@ describe("skills controller", () => {
       confirmationRequired: { removals: ["paseo-loop"] },
     });
     expect(await readUserFile(harness.targets, "paseo-loop", "notes/mine.md")).toEqual([
+      "keep this",
       "keep this",
       "keep this",
       "keep this",
@@ -402,6 +404,7 @@ describe("skills controller", () => {
       ["paseo", "paseo-advisor"],
       ["paseo", "paseo-advisor"],
       [],
+      ["paseo", "paseo-advisor"],
     ]);
   });
 
