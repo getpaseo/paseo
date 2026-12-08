@@ -25,7 +25,7 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   RewindNotAppliedError,
@@ -294,6 +294,48 @@ function createProviderHarness(options: ProviderHarnessOptions = {}) {
 function eventsOfType(events: AgentStreamEvent[], type: AgentStreamEvent["type"]) {
   return events.filter((event) => event.type === type);
 }
+
+test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const session = await registry.clients()[harness.registration.id]!.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  const mcp = { server: "test_mcp", tool: "echo_ping" };
+  try {
+    const open = harness.inputs.find((input) => input.type === "session.open")!;
+    harness.emit({
+      type: "timeline.item",
+      sessionId: open.sessionId,
+      item: {
+        id: "call-1",
+        type: "tool_call",
+        callId: "call-1",
+        name: "mcp_test_mcp_echo_ping",
+        mcp,
+        detail: { type: "unknown", input: {}, output: null },
+        status: "running",
+        error: null,
+      },
+    });
+    harness.emit({
+      type: "session.permission",
+      sessionId: open.sessionId,
+      request: { id: "permission-mcp", name: "mcp_test_mcp_echo_ping", kind: "tool", mcp },
+    });
+
+    await vi.waitFor(() => {
+      expect(eventsOfType(events, "timeline")).toMatchObject([{ item: { mcp } }]);
+      expect(eventsOfType(events, "permission_requested")).toMatchObject([{ request: { mcp } }]);
+    });
+  } finally {
+    await session.close();
+  }
+});
 
 test("preserves skills in a plugin session's command list", async () => {
   const harness = createProviderHarness();
@@ -1023,6 +1065,167 @@ test("plugin rewind retries a failed close before reopening the native writer", 
       expect(harness.inputs.filter((input) => input.type === "session.revert")).toHaveLength(1);
     },
   );
+});
+
+function failFirstClose() {
+  let failClose = true;
+  return {
+    handleInput: async (
+      input: ProviderInput,
+      emit: (event: ProviderEvent) => void,
+    ): Promise<boolean> => {
+      if (input.type !== "session.close" || !failClose) return false;
+      failClose = false;
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: "close failed" },
+      });
+      return true;
+    },
+  };
+}
+
+test("a plugin session whose close failed keeps delivering live events and closes again on retry", async () => {
+  await withPluginRewindSession(failFirstClose(), async (session, harness) => {
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await expect(session.close()).rejects.toThrow("close failed");
+
+    // The provider may still be running, so the agent keeps following it.
+    const root = harness.inputs.find((input) => input.type === "session.open")!;
+    if (root.type !== "session.open") throw new Error("Missing root");
+    harness.emit({
+      type: "timeline.item",
+      sessionId: root.sessionId,
+      item: { type: "assistant_message", id: "late-reply", text: "Late reply" },
+    });
+    expect(JSON.stringify(events)).toContain("Late reply");
+    expect(await pluginMessages(session)).toContain("Late reply");
+
+    await session.close();
+    expect(harness.inputs.filter((input) => input.type === "session.close")).toHaveLength(2);
+    await session.close();
+    expect(harness.inputs.filter((input) => input.type === "session.close")).toHaveLength(2);
+  });
+});
+
+test("a plugin session keeps an unclosed child until a retried close releases it", async () => {
+  let childCloses = 0;
+  await withPluginRewindSession(
+    {
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.close" || input.sessionId !== "stuck-child") return false;
+        if (childCloses++ > 0) return false;
+        emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: "child close failed" },
+        });
+        return true;
+      },
+    },
+    async (session, harness) => {
+      const root = harness.inputs.find((input) => input.type === "session.open")!;
+      if (root.type !== "session.open") throw new Error("Missing root");
+      harness.emit({
+        type: "session.opened",
+        sessionId: "stuck-child",
+        parentSessionId: root.sessionId,
+        capabilities: [],
+        restoration: "core",
+        cwd: tmpdir(),
+      });
+      const rootCloses = () =>
+        harness.inputs.filter(
+          (input) => input.type === "session.close" && input.sessionId === root.sessionId,
+        );
+
+      await expect(session.close()).rejects.toThrow("child close failed");
+      expect(rootCloses()).toHaveLength(1);
+
+      await session.close();
+      expect(
+        harness.inputs.filter(
+          (input) => input.type === "session.close" && input.sessionId === "stuck-child",
+        ),
+      ).toHaveLength(2);
+      // The root's native session was already released and is not closed again.
+      expect(rootCloses()).toHaveLength(1);
+    },
+  );
+});
+
+test("a plugin session hides teardown events from a close that succeeds", async () => {
+  await withPluginRewindSession(
+    {
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.close") return false;
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "assistant_message", id: "teardown", text: "Teardown noise" },
+        });
+        return false;
+      },
+    },
+    async (session) => {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      await session.close();
+      expect(JSON.stringify(events)).not.toContain("Teardown noise");
+    },
+  );
+});
+
+test("a plugin session delivers events held during a close that fails", async () => {
+  let failClose = true;
+  await withPluginRewindSession(
+    {
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.close" || !failClose) return false;
+        failClose = false;
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "assistant_message", id: "during-close", text: "Reply during close" },
+        });
+        emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: "close failed" },
+        });
+        return true;
+      },
+    },
+    async (session) => {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      await expect(session.close()).rejects.toThrow("close failed");
+      expect(JSON.stringify(events)).toContain("Reply during close");
+      expect(await pluginMessages(session)).toContain("Reply during close");
+      await session.close();
+    },
+  );
+});
+
+test("a plugin session whose close failed rejects prompts and configuration as stale until a retried close succeeds", async () => {
+  await withPluginRewindSession(failFirstClose(), async (session, harness) => {
+    const prompts = () => harness.inputs.filter((input) => input.type === "session.prompt");
+    await expect(session.close()).rejects.toThrow("close failed");
+    const promptsBefore = prompts().length;
+
+    await expect(
+      session.startTurn("after failed close", { clientMessageId: "after-failed-close" }),
+    ).rejects.toBeInstanceOf(StaleProviderSessionError);
+    await expect(session.setModel("another-model")).rejects.toBeInstanceOf(
+      StaleProviderSessionError,
+    );
+    expect(prompts()).toHaveLength(promptsBefore);
+
+    await session.close();
+  });
 });
 
 test("plugin rewind retries permission settlement before retiring its session", async () => {
@@ -1759,6 +1962,47 @@ describe("PluginAgentClientRegistry", () => {
       }
     },
   );
+
+  test("publishes reopened child sessions in replay order", async () => {
+    const harness = createProviderHarness({
+      openChildren(parentSessionId, emit) {
+        for (const title of ["First child run", "Latest child run"]) {
+          emit({
+            type: "session.opened",
+            sessionId: "reused-child",
+            parentSessionId,
+            capabilities: [],
+            restoration: "parent",
+            cwd: "/workspace",
+            title,
+          });
+          emit({ type: "session.closed", sessionId: "reused-child" });
+        }
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    try {
+      const session = await registry.clients()[harness.registration.id]!.createSession({
+        provider: harness.registration.id,
+        cwd: "/workspace",
+      });
+      const titles: string[] = [];
+      for await (const event of session.streamHistory()) {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "upsert" &&
+          event.event.id === "reused-child" &&
+          event.event.title
+        ) {
+          titles.push(event.event.title);
+        }
+      }
+      expect(titles.at(-1)).toBe("Latest child run");
+    } finally {
+      await registry.shutdown();
+    }
+  });
 
   test("preserves nested provider child ownership during opening", async () => {
     const harness = createProviderHarness({ openChildren: openNestedChildren });

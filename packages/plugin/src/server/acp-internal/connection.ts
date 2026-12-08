@@ -34,6 +34,7 @@ import {
   createBoundedNdJsonStream,
   ProviderStreamLimitError,
 } from "@getpaseo/protocol/provider-line-reader";
+import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import type {
   AcpConfigAccess,
   AcpConfigChange,
@@ -372,9 +373,9 @@ async function dispatch(
     }
     case "session.close": {
       const session = requireSession(state, input.sessionId);
-      state.sessions.delete(input.sessionId);
+      // The session stays routable until its process is confirmed gone, so a failed close can retry.
       await session.runtime.closeSession();
-      state.emit({ type: "session.closed", sessionId: input.sessionId });
+      state.retireSession(input.sessionId);
       state.emit({ type: "request.completed", requestId: input.requestId });
       return;
     }
@@ -1106,6 +1107,8 @@ class AcpRuntime {
     }
     if (this.closing || this.processFailed) {
       if (this.retirementFinalized || !this.activePrompt) {
+        // Retiring announces the session gone, so the process must be confirmed gone first.
+        await this.close();
         return { retired: true };
       }
     }
@@ -1431,7 +1434,7 @@ class AcpRuntime {
       // Let the ACP SDK flush the cancel response on the wire before closing the session/stream.
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    if (this.nativeSessionId) {
+    if (this.nativeSessionId && !this.closing) {
       await withTimeout(
         this.call(this.connection.closeSession({ sessionId: this.nativeSessionId })),
         1_000,
@@ -1741,7 +1744,8 @@ class AcpRuntime {
         sessionId: this.options.boundarySessionId,
         request: {
           id: permissionId,
-          name: request.toolCall.name ?? request.toolCall.title ?? "Tool",
+          name: presentation.name ?? presentation.title,
+          ...(presentation.mcp ? { mcp: presentation.mcp } : {}),
           kind: "tool",
           title: request.toolCall.title ?? undefined,
           input: jsonRecord(request.toolCall.rawInput),
@@ -2072,7 +2076,7 @@ class AcpRuntime {
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
   private presentToolCall(update: ToolCall | ToolCallUpdate): AcpToolCallPresentation {
     const tool = this.toolCalls.get(update.toolCallId);
-    const source = mergeToolCallSnapshot(update, tool?.source);
+    const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
     const context = {
       sessionId: this.options.boundarySessionId,
       mcpServerNames: this.mcpServerNames,
@@ -2825,10 +2829,14 @@ function ownConnectorStream(source: Stream): {
 function mergeToolCallSnapshot(
   update: ToolCall | ToolCallUpdate,
   current: AcpToolCallSnapshot | undefined,
+  mcpServerNames: readonly string[],
 ): AcpToolCallSnapshot {
+  const name = firstText(update.name, current?.name);
+  const mcp = name ? parseMcpToolName(name, mcpServerNames) : undefined;
   return {
     id: update.toolCallId,
-    name: firstText(update.name, current?.name),
+    name,
+    ...(mcp ? { mcp } : {}),
     title: firstText(update.title, current?.title, update.name) ?? "Tool call",
     kind: firstText(update.kind, current?.kind),
     status: firstDefined(update.status, current?.status, "pending") ?? "pending",
@@ -3024,6 +3032,7 @@ function toolTimelineItem(snapshot: AcpToolCallSnapshot): ToolCallTimelineItem {
     id: snapshot.id,
     callId: snapshot.id,
     name: snapshot.name ?? snapshot.title,
+    ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
   };
   if (status === "failed") {

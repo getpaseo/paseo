@@ -263,8 +263,17 @@ function buildStoredOptionControls(
   };
 }
 
-function visibleStoredActivity<T>(record: StoredAgentRecord, value: T | undefined): T | undefined {
-  return record.internal || record.archivedAt ? undefined : value;
+/** Internal and archived records report no live activity. */
+function visibleStoredActivity(
+  record: StoredAgentRecord,
+  activity: Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn">,
+): Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn"> {
+  if (record.internal || record.archivedAt) return {};
+  const { backgroundWork, waitingOn } = activity;
+  return {
+    ...(backgroundWork ? { backgroundWork } : {}),
+    ...(waitingOn === undefined ? {} : { waitingOn }),
+  };
 }
 
 export function buildStoredAgentPayload(
@@ -313,8 +322,7 @@ export function buildStoredAgentPayload(
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
-    backgroundWork: visibleStoredActivity(record, backgroundWork),
-    waitingOn: visibleStoredActivity(record, waitingOn),
+    ...visibleStoredActivity(record, { backgroundWork, waitingOn }),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
     availableModes: [],
@@ -360,6 +368,17 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
   };
 }
 
+export interface AgentActivityComparable {
+  id: string;
+  status: AgentSnapshotPayload["status"];
+  requiresAttention?: boolean;
+  updatedAt: string;
+  lastUserMessageAt?: string | null;
+  attentionTimestamp?: string | null;
+  archivedAt?: string | null;
+  createdAt: string;
+}
+
 function parseTimestamp(value: string | null | undefined): number {
   if (!value) {
     return 0;
@@ -368,7 +387,7 @@ function parseTimestamp(value: string | null | undefined): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-function resolveAgentListActivityTime(agent: AgentListItemPayload): number {
+export function resolveAgentListActivityTime(agent: AgentActivityComparable): number {
   return Math.max(
     parseTimestamp(agent.updatedAt),
     parseTimestamp(agent.lastUserMessageAt),
@@ -378,26 +397,36 @@ function resolveAgentListActivityTime(agent: AgentListItemPayload): number {
   );
 }
 
-function compareAgentListItems(a: AgentListItemPayload, b: AgentListItemPayload): number {
+export const AGENT_STATUS_SORT_ORDER: Record<string, number> = {
+  running: 0,
+  initializing: 1,
+  idle: 2,
+  error: 3,
+  closed: 4,
+};
+
+export function compareAgentListItems(
+  a: AgentActivityComparable,
+  b: AgentActivityComparable,
+): number {
   const attentionDelta =
     Number(b.requiresAttention ?? false) - Number(a.requiresAttention ?? false);
   if (attentionDelta !== 0) {
     return attentionDelta;
   }
 
-  const statusOrder = {
-    running: 0,
-    initializing: 1,
-    idle: 2,
-    error: 3,
-    closed: 4,
-  } as Record<string, number>;
-  const statusDelta = (statusOrder[a.status] ?? 999) - (statusOrder[b.status] ?? 999);
+  const statusDelta =
+    (AGENT_STATUS_SORT_ORDER[a.status] ?? 999) - (AGENT_STATUS_SORT_ORDER[b.status] ?? 999);
   if (statusDelta !== 0) {
     return statusDelta;
   }
 
-  return resolveAgentListActivityTime(b) - resolveAgentListActivityTime(a);
+  const timeDelta = resolveAgentListActivityTime(b) - resolveAgentListActivityTime(a);
+  if (timeDelta !== 0) {
+    return timeDelta;
+  }
+
+  return a.id.localeCompare(b.id);
 }
 
 export function selectAgentListItems(

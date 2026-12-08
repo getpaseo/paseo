@@ -66,4 +66,30 @@ describe("ToastViewport", () => {
     });
     expect(shownMessage()).toBe("Reloaded review");
   });
+
+  it("fades the sidebar toast from its current anchor after the sidebar shrinks", () => {
+    const toast = mountToastHost();
+    const sidebar = container!;
+    sidebar.style.position = "relative";
+    sidebar.style.height = "160px";
+
+    let dismiss = () => {};
+    act(() => {
+      dismiss = toast.show("Workspace archived", { durationMs: null });
+    });
+    const initialGap = gapAboveSidebarEdge(sidebar);
+
+    // Parent layout can move the toast without a React update to the toast itself.
+    sidebar.style.height = "120px";
+    expect(gapAboveSidebarEdge(sidebar)).toBeCloseTo(initialGap, 0);
+
+    act(() => dismiss());
+    expect(gapAboveSidebarEdge(sidebar)).toBeCloseTo(initialGap, 0);
+  });
 });
+
+function gapAboveSidebarEdge(sidebar: HTMLElement): number {
+  const toast = sidebar.querySelector('[role="alert"]');
+  if (!toast) throw new Error("The toast is missing");
+  return sidebar.getBoundingClientRect().bottom - toast.getBoundingClientRect().bottom;
+}

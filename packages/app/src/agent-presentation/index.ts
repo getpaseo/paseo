@@ -5,6 +5,7 @@ import { useProviderIcon } from "@/components/provider-icons";
 import type { PanelDescriptor } from "@/panels/panel-registry";
 import { resolveAgentLabel } from "@/panels/tab-labels";
 import { useSessionStore, selectAgentTurnPresentation, type Agent } from "@/stores/session-store";
+import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
 
 export { resolveAgentLabel };
@@ -52,6 +53,16 @@ export function useAgentDescriptor(
   return buildAgentDescriptor({ ...descriptorState, icon });
 }
 
+/**
+ * What a waiting agent waits on. It counts its own running background work plus the agents it
+ * awaits, so with none of the first running, it is waiting on agents.
+ */
+function describeWaiting(backgroundWork: Agent["backgroundWork"]): string {
+  return countedBackgroundWork(backgroundWork) > 0
+    ? i18n.t("message.backgroundWork.running")
+    : i18n.t("message.waitingOnAgents");
+}
+
 export function buildAgentDescriptor(input: {
   provider: Agent["provider"];
   title: string | null;
@@ -81,7 +92,7 @@ export function buildAgentDescriptor(input: {
     label: label ?? "",
     subtitle:
       statusBucket === "waiting"
-        ? i18n.t("message.backgroundWork.running")
+        ? describeWaiting(input.backgroundWork)
         : `${formatProviderLabel(provider)} agent`,
     tooltip: label ?? `${formatProviderLabel(provider)} agent`,
     titleState: label ? "ready" : "loading",

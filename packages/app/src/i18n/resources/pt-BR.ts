@@ -449,6 +449,7 @@ export const ptBR: TranslationResources = {
       answerPlaceholder: "Digite sua resposta...",
       otherPlaceholder: "Outro...",
     },
+    waitingOnAgents: "Aguardando agentes",
     backgroundWork: {
       heartbeat: "Batimento",
       pillOne: "1 tarefa em segundo plano",
@@ -1523,6 +1524,8 @@ export const ptBR: TranslationResources = {
         select: "Selecionar",
         archive: "Arquivar",
         archiveWorkspace: "Arquivar workspace",
+        markAsRead: "Marcar como lido",
+        markAsUnread: "Marcar como não lido",
         hideFromSidebar: "Ocultar da barra lateral",
         archiving: "Arquivando...",
         hiding: "Ocultando...",
@@ -2722,6 +2725,7 @@ export const ptBR: TranslationResources = {
       resettingNow: "redefinindo agora",
       resetsIn: "redefine em {{duration}}",
       retryingIn: "Nova tentativa em {{duration}}",
+      deferredRetry: "Limite de taxa · nova tentativa em {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limite atingido",
@@ -2747,6 +2751,7 @@ export const ptBR: TranslationResources = {
     },
     backToWorkspace: "Voltar",
     addHost: "Adicionar host",
+    manageHosts: "Gerenciar hosts",
     enableBuiltInDaemon: "Ativar o daemon integrado",
     projects: "Projetos",
     projectList: {

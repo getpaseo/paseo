@@ -1,7 +1,7 @@
 ---
 title: Hub 触发器
 description: 将事件、定时任务和 webhook 连接到在你的 Paseo daemon 上运行的 Agent。
-nav: 触发器
+nav: 概览
 ---
 
 # 触发器 {#triggers}

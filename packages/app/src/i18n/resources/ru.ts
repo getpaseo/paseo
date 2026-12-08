@@ -449,6 +449,7 @@ export const ru: TranslationResources = {
       answerPlaceholder: "Введите ответ...",
       otherPlaceholder: "Другой ответ...",
     },
+    waitingOnAgents: "Ожидает агентов",
     backgroundWork: {
       heartbeat: "Периодический сигнал",
       pillOne: "1 фоновая задача",
@@ -1515,6 +1516,8 @@ export const ru: TranslationResources = {
         select: "Выбрать",
         archive: "Архивировать",
         archiveWorkspace: "Архивировать рабочее пространство",
+        markAsRead: "Отметить как прочитанное",
+        markAsUnread: "Отметить как непрочитанное",
         hideFromSidebar: "Скрыть на боковой панели",
         archiving: "Архивирование...",
         hiding: "Скрытие...",
@@ -2723,6 +2726,7 @@ export const ru: TranslationResources = {
       resettingNow: "сброс сейчас",
       resetsIn: "сброс через {{duration}}",
       retryingIn: "Повтор через {{duration}}",
+      deferredRetry: "Лимит запросов · повтор через {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Лимит исчерпан",
@@ -2748,6 +2752,7 @@ export const ru: TranslationResources = {
     },
     backToWorkspace: "Назад",
     addHost: "Добавить хост",
+    manageHosts: "Управление хостами",
     enableBuiltInDaemon: "Включить встроенный демон",
     projects: "Проекты",
     projectList: {

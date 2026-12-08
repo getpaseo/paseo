@@ -177,10 +177,10 @@ describe("sidebar entity snapshots", () => {
     expect(Object.isFrozen(snapshot.metadata.issues)).toBe(true);
   });
 
-  it("reports a waiting workspace to plugins as waiting, labelled Working", () => {
+  it("reports a waiting workspace to plugins as waiting, labelled Waiting", () => {
     const snapshot = createPluginWorkspaceSnapshot({ ...workspace, status: "waiting" }, "host-1");
     expect(snapshot.indicator).toBe("waiting");
-    expect(snapshot.indicatorLabel).toBe("Working");
+    expect(snapshot.indicatorLabel).toBe("Waiting");
   });
 
   it("reads projects without requiring a workspace", () => {

@@ -1,0 +1,4 @@
+- LaTeX math formulas: Inline and display LaTeX math now renders by default in chats, plans, file previews and pull requests on desktop, web and mobile.
+- Fast workspace switcher: Flip to your last workspace with a quick shortcut tap, or hold to pick from recent workspaces in a floating switcher.
+
+Full notes: https://paseo.sh/changelog

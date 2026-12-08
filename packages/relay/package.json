@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/relay",
-  "version": "0.19.3",
+  "version": "0.20.2",
   "description": "Paseo relay for bridging daemon and client connections",
   "license": "Apache-2.0",
   "repository": {
@@ -41,12 +41,12 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@noble/ciphers": "^2.4.0",
-    "@noble/curves": "^2.4.0",
-    "@noble/hashes": "^2.4.0",
-    "base64-js": "^1.5.1",
-    "tweetnacl": "^1.0.3",
-    "ws": "^8.14.2"
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "base64-js": "1.5.1",
+    "tweetnacl": "1.0.3",
+    "ws": "8.20.0"
   },
   "devDependencies": {
     "@types/node": "^20.9.0",

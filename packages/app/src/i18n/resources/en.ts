@@ -444,6 +444,7 @@ export const en = {
       answerPlaceholder: "Type your answer...",
       otherPlaceholder: "Other...",
     },
+    waitingOnAgents: "Waiting on agents",
     backgroundWork: {
       heartbeat: "Heartbeat",
       pillOne: "1 background task",
@@ -1508,6 +1509,8 @@ export const en = {
         select: "Select",
         archive: "Archive",
         archiveWorkspace: "Archive workspace",
+        markAsRead: "Mark as read",
+        markAsUnread: "Mark as unread",
         hideFromSidebar: "Hide from sidebar",
         archiving: "Archiving...",
         hiding: "Hiding...",
@@ -2713,6 +2716,7 @@ export const en = {
       resettingNow: "resetting now",
       resetsIn: "resets in {{duration}}",
       retryingIn: "Retrying in {{duration}}",
+      deferredRetry: "Rate limited · retrying in {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limit reached",
@@ -2738,6 +2742,7 @@ export const en = {
     },
     backToWorkspace: "Back",
     addHost: "Add host",
+    manageHosts: "Manage hosts",
     enableBuiltInDaemon: "Enable built-in daemon",
     projects: "Projects",
     projectList: {

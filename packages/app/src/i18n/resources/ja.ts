@@ -450,6 +450,7 @@ export const ja: TranslationResources = {
       answerPlaceholder: "回答を入力...",
       otherPlaceholder: "その他...",
     },
+    waitingOnAgents: "エージェントを待機中",
     backgroundWork: {
       heartbeat: "ハートビート",
       pillOne: "バックグラウンドタスク1件",
@@ -1511,6 +1512,8 @@ export const ja: TranslationResources = {
         select: "選択",
         archive: "アーカイブ",
         archiveWorkspace: "ワークスペースをアーカイブ",
+        markAsRead: "既読にする",
+        markAsUnread: "未読にする",
         hideFromSidebar: "サイドバーから非表示",
         archiving: "アーカイブ中...",
         hiding: "非表示にしています...",
@@ -2708,6 +2711,7 @@ export const ja: TranslationResources = {
       resettingNow: "まもなくリセット",
       resetsIn: "{{duration}}後にリセット",
       retryingIn: "{{duration}}後に再試行",
+      deferredRetry: "レート制限中 · {{duration}}後に再試行",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
       limitReached: "上限に達しました",
@@ -2733,6 +2737,7 @@ export const ja: TranslationResources = {
     },
     backToWorkspace: "戻る",
     addHost: "ホストを追加",
+    manageHosts: "ホストを管理",
     enableBuiltInDaemon: "組み込みデーモンを有効にする",
     projects: "プロジェクト",
     projectList: {

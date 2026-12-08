@@ -450,6 +450,7 @@ export const fr: TranslationResources = {
       answerPlaceholder: "Saisissez votre réponse…",
       otherPlaceholder: "Autre…",
     },
+    waitingOnAgents: "En attente d’agents",
     backgroundWork: {
       heartbeat: "Battement périodique",
       pillOne: "1 tâche en arrière-plan",
@@ -1527,6 +1528,8 @@ export const fr: TranslationResources = {
         select: "Sélectionner",
         archive: "Archiver",
         archiveWorkspace: "Archiver l’espace de travail",
+        markAsRead: "Marquer comme lu",
+        markAsUnread: "Marquer comme non lu",
         hideFromSidebar: "Masquer de la barre latérale",
         archiving: "Archivage…",
         hiding: "Masquage…",
@@ -2740,6 +2743,7 @@ export const fr: TranslationResources = {
       resettingNow: "réinitialisation en cours",
       resetsIn: "se réinitialise dans {{duration}}",
       retryingIn: "Nouvel essai dans {{duration}}",
+      deferredRetry: "Limite de débit · nouvel essai dans {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limite atteinte",
@@ -2765,6 +2769,7 @@ export const fr: TranslationResources = {
     },
     backToWorkspace: "Retour",
     addHost: "Ajouter un hôte",
+    manageHosts: "Gérer les hôtes",
     enableBuiltInDaemon: "Activer le daemon intégré",
     projects: "Projets",
     projectList: {

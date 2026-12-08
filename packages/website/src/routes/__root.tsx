@@ -7,6 +7,7 @@ import { getVisitorPlatform } from "~/platform";
 import { getLatestRelease } from "~/release";
 import { getStarCount } from "~/stars";
 import { useLocale } from "~/i18n";
+import { THEME_INIT_SCRIPT, useThemeSync } from "~/theme";
 
 interface StarsContext {
   stars: string;
@@ -60,7 +61,6 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { name: "theme-color", content: "#101615" },
       { property: "og:site_name", content: "Paseo" },
       { property: "og:type", content: "website" },
       { property: "og:image", content: "https://paseo.sh/og-image.png" },
@@ -93,10 +93,12 @@ function RootComponent() {
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   const locale = useLocale();
+  useThemeSync();
   return (
-    <html lang={locale}>
+    <html lang={locale} suppressHydrationWarning>
       <head>
         <HeadContent />
+        <script dangerouslySetInnerHTML={THEME_INIT_SCRIPT} />
         <script async src="https://plausible.io/js/pa-cKNUoWbeH_Iksb2fh82s3.js" />
         <script dangerouslySetInnerHTML={PLAUSIBLE_INIT_SCRIPT} />
       </head>

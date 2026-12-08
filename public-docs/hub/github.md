@@ -2,8 +2,8 @@
 title: GitHub access
 description: Grant a Hub trigger a scoped GitHub installation token and isolated git configuration.
 nav: GitHub access
-order: 72
-category: Hub
+order: 74
+category: Configuration
 ---
 
 # GitHub access

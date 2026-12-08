@@ -48,6 +48,17 @@ export function isAgentBusy(input: AgentActivityInput): boolean {
   return isAgentTurnRunning(input) || isWaitingOnAnything(input);
 }
 
+/**
+ * @deprecated COMPAT(isAgentRunning): added in v0.21.0, remove after 2027-06-06.
+ * Published in 0.20.x, so outside importers still resolve it. It means a running turn or counted
+ * background work; use `isAgentTurnRunning` or `isAgentBusy` instead.
+ */
+export function isAgentRunning(
+  input: Pick<AgentActivityInput, "status" | "backgroundWork">,
+): boolean {
+  return isAgentTurnRunning(input) || countedBackgroundWork(input.backgroundWork) > 0;
+}
+
 const WORKSPACE_STATE_BUCKET_PRIORITY = {
   needs_input: 0,
   failed: 1,

@@ -445,6 +445,7 @@ export const zhCN: TranslationResources = {
       answerPlaceholder: "输入你的回答...",
       otherPlaceholder: "其他...",
     },
+    waitingOnAgents: "正在等待 Agent",
     backgroundWork: {
       heartbeat: "心跳",
       pillOne: "1 个后台任务",
@@ -1487,6 +1488,8 @@ export const zhCN: TranslationResources = {
         select: "选择",
         archive: "归档",
         archiveWorkspace: "归档工作区",
+        markAsRead: "标记为已读",
+        markAsUnread: "标记为未读",
         hideFromSidebar: "从侧边栏隐藏",
         archiving: "正在归档...",
         hiding: "正在隐藏...",
@@ -2654,6 +2657,7 @@ export const zhCN: TranslationResources = {
       resettingNow: "正在重置",
       resetsIn: "将在 {{duration}}后重置",
       retryingIn: "将在 {{duration}}后重试",
+      deferredRetry: "触发限流 · 将在 {{duration}}后重试",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
       limitReached: "已达到上限",
@@ -2679,6 +2683,7 @@ export const zhCN: TranslationResources = {
     },
     backToWorkspace: "返回",
     addHost: "添加主机",
+    manageHosts: "管理主机",
     enableBuiltInDaemon: "启用内置 daemon",
     projects: "项目",
     projectList: {

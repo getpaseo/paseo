@@ -132,6 +132,99 @@ export function claudeAndCodexReports(): UsageReportEntry[] {
   ];
 }
 
+/**
+ * Four accounts with numbered fields beside their windows, shaped like the built-in sources report
+ * them: Claude's extra usage spend, Codex credits, OpenRouter spend, and Cursor's plan spend.
+ */
+export function usageReportsWithBalances(): UsageReportEntry[] {
+  const [claude, codex] = claudeAndCodexReports();
+  const fetchedAt = new Date().toISOString();
+  return [
+    withNumberedFields(claude!, {
+      balances: [
+        {
+          id: "extra_usage_monthly",
+          label: "Extra usage",
+          shortLabel: "extra",
+          used: 14,
+          remaining: 36,
+          limit: 50,
+          unit: "usd",
+        },
+      ],
+      details: [{ id: "extra_usage", label: "Extra usage", value: "Enabled" }],
+    }),
+    withNumberedFields(codex!, {
+      balances: [
+        { id: "credits", label: "Credits", shortLabel: "cr", remaining: 420, unit: "credits" },
+      ],
+    }),
+    {
+      id: "openrouter:key",
+      account: { label: "API key spend" },
+      fetchedAt,
+      sourceId: "openrouter",
+      sourceLabel: "OpenRouter",
+      report: {
+        status: "available",
+        windows: [],
+        balances: [
+          {
+            id: "spend_daily",
+            label: "Spent today (UTC)",
+            shortLabel: "today",
+            used: 1.25,
+            unit: "usd",
+          },
+          {
+            id: "spend_monthly",
+            label: "Spent this month (UTC)",
+            shortLabel: "mo",
+            used: 38,
+            unit: "usd",
+          },
+        ],
+      },
+    },
+    {
+      id: "cursor:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "cursor",
+      sourceLabel: "Cursor",
+      icon: sourceIcon("cursor-usage-source"),
+      report: {
+        status: "available",
+        windows: [
+          { id: "plan_usage", label: "Total", shortLabel: "mo", summary: true, usedPct: 47 },
+        ],
+        balances: [
+          {
+            id: "plan_usage",
+            label: "Plan usage",
+            shortLabel: "",
+            used: 23.5,
+            limit: 50,
+            unit: "usd",
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function withNumberedFields(
+  entry: UsageReportEntry,
+  fields: { balances: AvailableBalances; details?: AvailableDetails },
+): UsageReportEntry {
+  if (entry.report.status !== "available") return entry;
+  return { ...entry, report: { ...entry.report, ...fields } };
+}
+
+type AvailableReport = Extract<UsageReportEntry["report"], { status: "available" }>;
+type AvailableBalances = NonNullable<AvailableReport["balances"]>;
+type AvailableDetails = NonNullable<AvailableReport["details"]>;
+
 /** The first visible match: the shell keeps a compact copy of the sidebar mounted. */
 function visible(page: Page, testID: string): Locator {
   return page.locator(`[data-testid="${testID}"]:visible`).first();
@@ -237,10 +330,42 @@ export async function recordUsageCardPositionsAfterRelease(
     });
 }
 
-/** Each pinned window as it reads: its percent and short label, "31% 5h". */
-export async function expectPinnedUsage(page: Page, windows: string[]): Promise<void> {
-  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-window");
-  await expect(pinned).toHaveText(windows);
+/** Each pinned value as it reads: a percent or amount and its short label, "31% 5h". */
+export async function expectPinnedUsage(page: Page, values: string[]): Promise<void> {
+  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-value");
+  await expect(pinned).toHaveText(values);
+}
+
+/** Drags the docked sidebar's edge to a page x; the sidebar stops at its own minimum and maximum. */
+export async function resizeSidebarTo(page: Page, x: number): Promise<void> {
+  const handle = page.getByTestId("left-sidebar-resize-handle");
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+}
+
+function pinnedValue(page: Page, text: string): Locator {
+  const item = usageItem(page);
+  // The item also holds hidden copies of its values that it measures, without the test id.
+  return item.getByTestId("sidebar-usage-pinned-value").and(item.getByText(text, { exact: true }));
+}
+
+/** One pinned value, by its text, can be seen. */
+export async function expectPinnedValueShown(page: Page, text: string): Promise<void> {
+  await expect(pinnedValue(page, text)).toBeInViewport();
+}
+
+/** One pinned value, by its text, is cut off past the summary's last line. */
+export async function expectPinnedValueCutOff(page: Page, text: string): Promise<void> {
+  await expect(pinnedValue(page, text)).not.toBeInViewport();
+}
+
+/** Every pinned value can be seen: none is cut off at the end of the Usage item. */
+export async function expectEveryPinnedValueShown(page: Page): Promise<void> {
+  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-value");
+  for (const value of await pinned.all()) await expect(value).toBeInViewport();
 }
 
 /** Without a summary window with data the footer has no Usage item, only the Usage icon. */
@@ -249,10 +374,10 @@ export async function expectNoUsageItem(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible();
 }
 
-/** A window row, which is itself the pin toggle: "Claude", "Session". */
-export function pinRow(scope: Locator, source: string, window: string): Locator {
+/** A window or balance row, which is itself the pin toggle: "Claude", "Session". */
+export function pinRow(scope: Locator, source: string, row: string): Locator {
   // The row's label goes on with its percent and reset: "Pin Claude Session, 31% · resets in 2h".
-  return scope.getByRole("checkbox", { name: new RegExp(`^Pin ${source} ${window}, `) });
+  return scope.getByRole("checkbox", { name: new RegExp(`^Pin ${source} ${row}, `) });
 }
 
 /**

@@ -17,7 +17,11 @@ import type {
   FetchAgentTimelinePayload,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { curateAgentActivity } from "@getpaseo/server/agent-activity";
+import {
+  curateAgentActivity,
+  curateProjectedActivityEntries,
+  projectAgentActivityItems,
+} from "@getpaseo/server/agent-activity";
 
 export function addLogsOptions(cmd: Command): Command {
   return cmd
@@ -201,6 +205,11 @@ export interface FollowTranscriptWriter {
   end(): void;
 }
 
+interface FollowTranscriptHistory {
+  items: readonly AgentTimelineItem[];
+  tailCount: number;
+}
+
 function lastNonWhitespaceIndex(text: string): number {
   for (let index = text.length - 1; index >= 0; index -= 1) {
     if (!/\s/.test(text[index])) {
@@ -222,7 +231,27 @@ function lastNonWhitespaceIndex(text: string): number {
 export function createFollowTranscriptWriter(
   write: (chunk: string) => void = (chunk) => void process.stdout.write(chunk),
   filter?: string,
+  history?: FollowTranscriptHistory,
 ): FollowTranscriptWriter {
+  let historyItems: AgentTimelineItem[] = [];
+  // Limit the transcript after projection, so deduplication remembers the tool rows it printed.
+  if (history && history.tailCount > 0) {
+    const projected = projectAgentActivityItems(history.items);
+    historyItems = selectTailItems(projected, history.tailCount);
+  }
+  const historyTranscript = curateProjectedActivityEntries(historyItems)
+    .map((entry) => entry.text)
+    .join("\n");
+  if (historyTranscript && historyTranscript !== NO_ACTIVITY_MESSAGE) {
+    write(`${historyTranscript}\n`);
+  }
+
+  const toolRows = new Map<string, string>();
+  for (const item of historyItems) {
+    if (item.type === "tool_call") {
+      toolRows.set(item.callId, formatAgentActivityTranscript([item]));
+    }
+  }
   let pending: PendingStreamingText | null = null;
 
   const emit = (chain: PendingStreamingText, text: string): void => {
@@ -303,10 +332,15 @@ export function createFollowTranscriptWriter(
       closePending();
       const transcript = formatAgentActivityTranscript([item]);
       if (transcript && transcript !== NO_ACTIVITY_MESSAGE) {
+        if (item.type === "tool_call") {
+          if (toolRows.get(item.callId) === transcript) return;
+          toolRows.set(item.callId, transcript);
+        }
         write(`${transcript}\n`);
       }
     },
     end() {
+      toolRows.clear();
       closePending();
     },
   };
@@ -474,9 +508,7 @@ export async function runFollowMode({
   const { stopped } = stopWatcher;
   let unsubscribe: (() => void) | undefined;
   const json = usesJsonOutput(options);
-  const writer = json
-    ? createFollowJsonWriter(options.filter)
-    : createFollowTranscriptWriter(undefined, options.filter);
+  let finishTranscript: (() => void) | undefined;
   try {
     if (stopWatcher.isSettled()) {
       await stopped;
@@ -503,15 +535,17 @@ export async function runFollowMode({
       existingItems = existingItems.filter((item) => matchesFilter(item, options.filter));
     }
 
-    // Print existing transcript (tail-like behavior)
+    const writer = json
+      ? createFollowJsonWriter(options.filter)
+      : createFollowTranscriptWriter(undefined, options.filter, {
+          items: existingItems,
+          tailCount,
+        });
+    finishTranscript = writer.end;
+
     if (json) {
       for (const item of selectTailItems(existingItems, tailCount)) {
         console.log(JSON.stringify(item));
-      }
-    } else if (tailCount > 0) {
-      const existingTranscript = formatAgentActivityTranscript(existingItems, tailCount);
-      if (existingTranscript !== NO_ACTIVITY_MESSAGE) {
-        console.log(existingTranscript);
       }
     }
 
@@ -570,7 +604,7 @@ export async function runFollowMode({
     await stopped;
   } finally {
     stopWatcher.dispose();
-    writer.end();
+    finishTranscript?.();
     unsubscribe?.();
     await client.close().catch(() => {});
   }

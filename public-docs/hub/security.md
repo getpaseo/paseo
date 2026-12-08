@@ -3,7 +3,7 @@ title: Hub security
 description: Security boundaries, untrusted input, scoped tools, and provider-native controls in Paseo Hub.
 nav: Security
 order: 82
-category: Hub
+category: Operations
 ---
 
 # Hub security

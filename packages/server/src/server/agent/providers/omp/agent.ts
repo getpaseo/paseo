@@ -47,6 +47,7 @@ import {
   type ToolCallDetail,
   type ConversationRewindCut,
   RewindNotAppliedError,
+  type McpToolIdentity,
 } from "../../agent-sdk-types.js";
 import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
@@ -100,7 +101,7 @@ import {
   parseOmpBackgroundWorkStatus,
 } from "./integration-extension.js";
 import type { OmpRuntime, OmpRuntimeSession, OmpStartSessionInput } from "./runtime.js";
-import { OmpMcpBridge, type OmpBridgedToolIdentity } from "./mcp-bridge.js";
+import { OmpMcpBridge } from "./mcp-bridge.js";
 import type {
   OmpAgentSessionEvent,
   OmpAgentMessage,
@@ -116,6 +117,7 @@ import {
   parseToolResult,
   toolFailureMessage,
   isOmpToolFailure,
+  formatBridgedToolName,
   resolveToolCallName,
   type OmpToolResult,
   type OmpTrackedToolCall,
@@ -199,7 +201,7 @@ interface OmpPersistenceMetadata {
   thinkingOptionId?: string;
   modeId?: string;
   systemPrompt?: string;
-  bridgedTools: Map<string, OmpBridgedToolIdentity>;
+  bridgedTools: Map<string, McpToolIdentity>;
 }
 
 /** OMP's outcome for one prompt, correlated by the prompt's request id. */
@@ -427,7 +429,7 @@ function parsePersistenceMetadata(metadata: AgentMetadata | undefined): OmpPersi
   if (!metadata) {
     return { bridgedTools: new Map() };
   }
-  const bridgedTools = new Map<string, OmpBridgedToolIdentity>();
+  const bridgedTools = new Map<string, McpToolIdentity>();
   if (Array.isArray(metadata.bridgedTools)) {
     for (const entry of metadata.bridgedTools) {
       if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") continue;
@@ -660,7 +662,7 @@ class OmpHistorySession implements AgentSession {
     private readonly config: OmpResumeConfig,
     private readonly sessionFile: string,
     provider: AgentProvider,
-    private readonly bridgedTools: ReadonlyMap<string, OmpBridgedToolIdentity>,
+    private readonly bridgedTools: ReadonlyMap<string, McpToolIdentity>,
     private readonly blobDirectory: string,
   ) {
     this.provider = provider;
@@ -1856,7 +1858,10 @@ export class OmpAgentSession implements AgentSession {
     }
 
     const request =
-      mapOmpRpcUiPermissionRequest(event, { provider: this.provider }) ??
+      mapOmpRpcUiPermissionRequest(event, {
+        provider: this.provider,
+        bridgedTool: (name) => this.hostTools?.bridge?.tool(name),
+      }) ??
       this.questionUi.handleRequest(event, this.provider, (id, response) =>
         this.runtimeSession.respondToExtensionUiRequest(id, response),
       );
@@ -2512,8 +2517,9 @@ export class OmpAgentSession implements AgentSession {
       type: "tool_call" as const,
       callId: toolCallId,
       name: bridgedTool
-        ? `${bridgedTool.server} / ${bridgedTool.tool}`
+        ? formatBridgedToolName(bridgedTool)
         : resolveToolCallName(toolCall, result),
+      ...(bridgedTool ? { mcp: bridgedTool } : {}),
       detail,
     };
     const item =

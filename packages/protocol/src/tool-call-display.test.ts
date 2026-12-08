@@ -191,3 +191,69 @@ describe("shared tool-call display mapping", () => {
     });
   });
 });
+
+describe("MCP tool-call display", () => {
+  const base = { status: "completed" as const, error: null };
+  const unknown = { type: "unknown" as const, input: {}, output: null };
+
+  it.each([
+    "mcp__test_mcp__echo_ping",
+    "test_mcp.echo_ping",
+    "test_mcp / echo_ping",
+    "test_mcp_echo_ping",
+    "other",
+  ])("labels a %s call by its identity", (name) => {
+    const display = buildToolCallDisplayModel({
+      ...base,
+      name,
+      mcp: { server: "test_mcp", tool: "echo_ping" },
+      detail: unknown,
+    });
+
+    expect(display.displayName).toBe("test_mcp.echo_ping");
+  });
+
+  it("recognizes a Paseo tool whose name does not spell it", () => {
+    const display = buildToolCallDisplayModel({
+      ...base,
+      name: "other",
+      mcp: { server: "paseo", tool: "list_agents" },
+      detail: unknown,
+    });
+
+    expect(display.displayName).toBe("List agents");
+  });
+
+  it("does not treat another server's tool as Paseo's because of its name", () => {
+    const display = buildToolCallDisplayModel({
+      ...base,
+      name: "paseo_tools.list_agents",
+      mcp: { server: "acme", tool: "list_agents" },
+      detail: unknown,
+    });
+
+    expect(display.displayName).toBe("acme.list_agents");
+  });
+
+  it("keeps the Speak label for the speak tool", () => {
+    const display = buildToolCallDisplayModel({
+      ...base,
+      name: "speak",
+      mcp: { server: "paseo", tool: "speak" },
+      detail: unknown,
+    });
+
+    expect(display.displayName).toBe("Speak");
+  });
+
+  it("keeps the label a canonical detail provides", () => {
+    const display = buildToolCallDisplayModel({
+      ...base,
+      name: "mcp__test_mcp__run",
+      mcp: { server: "test_mcp", tool: "run" },
+      detail: { type: "shell", command: "ls" },
+    });
+
+    expect(display).toEqual({ displayName: "Shell", summary: "ls" });
+  });
+});
