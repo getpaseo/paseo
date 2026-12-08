@@ -65,25 +65,39 @@ export function optimisticRemoveAgentQueueItem(
   });
 }
 
-/** Marks a promoted row dispatching and clears any paused banner while the host dispatches it. */
-export function optimisticPromoteAgentQueueItem(
+/**
+ * Removes the promoted dispatch batch from the tray immediately and clears any paused banner while
+ * the host promotes it. User rows stay hidden via the viewed timeline/submissions once committed,
+ * so settlement only waits for `held` to clear (and for any non-user rows to leave the host queue),
+ * avoiding a redundant catch-up sync round-trip.
+ */
+export function optimisticPromoteAgentQueueItems(
   client: Pick<SyncClient, "sync">,
   agentId: string,
-  messageId: string,
+  input: {
+    removeIds: readonly string[];
+    waitForRemovalIds?: readonly string[];
+  },
 ): SyncOptimisticHandle {
+  const removed = new Set(input.removeIds);
+  const waitForRemoval = input.waitForRemovalIds ?? [];
   return client.sync(AgentQueueCollection, { agentId }).optimistic({
     apply: (state) => {
       if (!state) return state;
-      const existing = state.byId.get(messageId);
-      if (!existing) return state;
-      if (existing.state === "dispatching" && !state.meta.held) return state;
       const byId = new Map(state.byId);
-      byId.set(messageId, { ...existing, state: "dispatching", held: false });
+      let changed = state.meta.held;
+      for (const id of removed) {
+        if (byId.delete(id)) changed = true;
+      }
+      if (!changed) return state;
       return buildQueueState(byId, { held: false });
     },
     settled: (authoritative) => {
-      const item = authoritative.byId.get(messageId);
-      return !item || item.state === "dispatching";
+      if (authoritative.meta.held) return false;
+      if (waitForRemoval.length > 0) {
+        return waitForRemoval.every((id) => !authoritative.byId.has(id));
+      }
+      return true;
     },
   });
 }

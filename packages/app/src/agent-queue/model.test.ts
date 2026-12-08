@@ -124,22 +124,36 @@ test("optimistic cancel hides the row immediately and restores it if the host re
   expect(rowIds()).toEqual(["a", "b"]);
 });
 
-test("optimistic promote marks the row dispatching, clears held, and rolls back if refused", async () => {
-  const { daemon, model } = await observeQueue({
+test("optimistic promote removes the promoted rows, clears held, and rolls back if refused", async () => {
+  const { daemon, model, rowIds } = await observeQueue({
     held: true,
     items: [queuedItem("a", { held: true }), queuedItem("b", { seq: 2, held: true })],
   });
 
   daemon.holdCommands();
-  const pending = model.promote("b", "interrupt");
+  const pending = model.promote("b", "interrupt", { removeIds: ["a", "b"] });
   expect(model.getSnapshot().held).toBe(false);
-  expect(model.getSnapshot().items.find((item) => item.id === "b")?.state).toBe("dispatching");
+  expect(rowIds()).toEqual([]);
 
   daemon.refusePromotions("already_dispatching");
   daemon.releaseCommands();
   expect(await pending).toEqual({ promoted: false, reason: "already_dispatching" });
   expect(model.getSnapshot().held).toBe(true);
+  expect(rowIds()).toEqual(["a", "b"]);
   expect(model.getSnapshot().items.find((item) => item.id === "b")?.state).toBe("queued");
+});
+
+test("optimistic promote does not trigger a redundant sync request once held clears", async () => {
+  const { daemon, model } = await observeQueue(queueOf("a"));
+  const requestsBefore = daemon.requestCount();
+
+  expect(await model.promote("a", "steer", { removeIds: ["a"], waitForRemovalIds: [] })).toEqual({
+    promoted: true,
+  });
+  await daemon.settle();
+
+  // Only the promote command itself should have gone over the wire — no catch-up sync request.
+  expect(daemon.requestCount()).toBe(requestsBefore + 1);
 });
 
 test("keeps the row when the host already started sending it", async () => {

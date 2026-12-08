@@ -14,6 +14,7 @@ import {
 import {
   cancelQueuedMessage,
   editQueuedMessage,
+  expectAtomicQueuedHandoff,
   expectDeliveredImage,
   expectComposerOnScreen,
   expectDeliveredOnce,
@@ -28,8 +29,14 @@ import {
   scrollQueueFrom,
   seedAgentWithOpenTurn,
   sendQueuedMessageNow,
+  startQueuedHandoffRecorder,
 } from "../support/helpers/composer-queue";
+import {
+  appendSettledTimelineTurns,
+  createSettledMockAgent,
+} from "../support/helpers/assistant-images";
 import { openAgentRoute } from "../support/helpers/mock-agent";
+import { seedWorkspace } from "../support/helpers/seed-client";
 
 test.describe("Composer queue", () => {
   test("a queued image prompt can be edited, survives a reload, and is delivered once", async ({
@@ -337,6 +344,81 @@ test.describe("Composer queue", () => {
       expect(scrollFrameHeight).toBeGreaterThanOrEqual(90);
     } finally {
       await agent.cleanup();
+    }
+  });
+
+  test("queued prompts hand off to the transcript atomically on Send now, auto-dequeue, and scrolled-up Send now", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({ repoPrefix: "queue-handoff-" });
+    try {
+      const agent = await createSettledMockAgent(workspace, "Queue handoff");
+      await appendSettledTimelineTurns(workspace.client, agent, 10);
+      await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.id });
+      await expectComposerVisible(page);
+      await expectAgentIdle(page);
+
+      await test.step("Send now from a paused queue moves the prompt in one atomic frame", async () => {
+        await fillComposerDraft(page, "Emit synthetic plan approval.");
+        await composerLocator(page).press("Enter");
+        await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
+        const promoted = "Promoted paused follow-up.";
+        await queueMessage(page, promoted);
+        await cancelAgent(page);
+        await expectAgentIdle(page);
+        await expect(queuePausedNotice(page)).toBeVisible();
+
+        const recorder = await startQueuedHandoffRecorder(page, promoted);
+        await sendQueuedMessageNow(page, promoted);
+        const frames = await recorder.finish();
+        expectAtomicQueuedHandoff(frames, { startedPaused: true });
+        await expectAgentIdle(page);
+      });
+
+      await test.step("Auto-dequeue on turn end moves queued prompts without vanishing or duplicating", async () => {
+        const autoQueued = "Auto-dequeued follow-up.";
+        await fillComposerDraft(page, "Emit synthetic plan approval.");
+        await composerLocator(page).press("Enter");
+        await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
+        await queueMessage(page, autoQueued);
+
+        const recorder = await startQueuedHandoffRecorder(page, autoQueued);
+        const fetched = await workspace.client.fetchAgent({ agentId: agent.id });
+        const request = fetched?.agent.pendingPermissions[0];
+        if (!request) throw new Error("Expected pending plan approval to finish turn");
+        await workspace.client.respondToPermission(agent.id, request.id, { behavior: "allow" });
+        const frames = await recorder.finish();
+        expectAtomicQueuedHandoff(frames);
+        await expectAgentIdle(page);
+      });
+
+      await test.step("Send now while scrolled up immediately scrolls the sent message into view", async () => {
+        await fillComposerDraft(page, "Emit synthetic plan approval.");
+        await composerLocator(page).press("Enter");
+        await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
+        const scrolledPrompt = "Scrolled-up promoted follow-up.";
+        await queueMessage(page, scrolledPrompt);
+        await cancelAgent(page);
+        await expectAgentIdle(page);
+        await expect(queuePausedNotice(page)).toBeVisible();
+
+        const scroller = page.getByTestId("agent-chat-scroll").first();
+        await scroller.hover();
+        await page.mouse.wheel(0, -600);
+        await expect(page.getByTestId("scroll-to-bottom-button")).toBeVisible();
+
+        const recorder = await startQueuedHandoffRecorder(page, scrolledPrompt);
+        await sendQueuedMessageNow(page, scrolledPrompt);
+        const frames = await recorder.finish();
+        expectAtomicQueuedHandoff(frames, { startedPaused: true });
+        await expect(
+          page.getByTestId("user-message").filter({ hasText: scrolledPrompt }),
+        ).toBeInViewport();
+        await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
+        await expectAgentIdle(page);
+      });
+    } finally {
+      await workspace.cleanup();
     }
   });
 });

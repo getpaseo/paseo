@@ -14623,7 +14623,6 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
     expect(await run).toMatchObject({ canceled: false });
 
     expect(streamEvents()).toEqual([
-      { type: "turn_started" },
       {
         type: "user_message",
         seq: 1,
@@ -14631,6 +14630,7 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
         clientMessageId: "msg-client-1",
         messageId: "msg-client-1",
       },
+      { type: "turn_started" },
       { type: "assistant_message", seq: 2 },
       { type: "turn_completed" },
     ]);
@@ -19306,6 +19306,162 @@ test("initialTimeline preserves outer providerMessageId across split bundled use
     );
     expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "appended" });
   } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("streamAgent broadcasts canonical user_message before turn_started and isolates per-row images", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-order-"));
+  const testLogger = createTestLogger();
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), testLogger);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger: testLogger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  const observed: string[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_stream") {
+        observed.push(
+          event.event.type === "timeline"
+            ? `timeline:${event.event.item.type}:${event.event.item.type === "user_message" ? (event.event.item.clientMessageId ?? "") : ""}`
+            : event.event.type,
+        );
+      }
+    },
+    { agentId: agent.id, replayState: false },
+  );
+
+  try {
+    const batchedPrompt = [
+      formatAgentMessage({ id: "msg-1", source: null, text: "With image" }),
+      formatAgentMessage({ id: "msg-2", source: null, text: "Text only" }),
+    ].join("\n\n");
+    const img = {
+      id: "img-1",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      size: 42,
+      path: "/tmp/shot.png",
+    };
+
+    const stream = manager.streamAgent(agent.id, batchedPrompt, {
+      clientMessageId: "msg-1",
+      uploadedImages: [img],
+      uploadedImagesByMessageId: new Map([
+        ["msg-1", [img]],
+        ["msg-2", []],
+      ]),
+    });
+    const firstYielded = await stream.next();
+    expect(firstYielded.value?.type).toBe("turn_started");
+
+    const firstUserIdx = observed.indexOf("timeline:user_message:msg-1");
+    const secondUserIdx = observed.indexOf("timeline:user_message:msg-2");
+    const turnStartedIdx = observed.indexOf("turn_started");
+    expect(firstUserIdx).toBeGreaterThanOrEqual(0);
+    expect(secondUserIdx).toBeGreaterThan(firstUserIdx);
+    expect(turnStartedIdx).toBeGreaterThan(secondUserIdx);
+
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: firstYielded.value?.type === "turn_started" ? firstYielded.value.turnId : undefined,
+    });
+    for await (const _ of stream) {
+      // drain
+    }
+
+    const userRows = (await manager.getTimeline(agent.id)).filter(
+      (item): item is Extract<typeof item, { type: "user_message" }> =>
+        item.type === "user_message",
+    );
+    expect(userRows).toHaveLength(2);
+    expect(userRows.find((r) => r.clientMessageId === "msg-1")?.images).toMatchObject([
+      { id: "img-1" },
+    ]);
+    expect(userRows.find((r) => r.clientMessageId === "msg-2")?.images ?? []).toEqual([]);
+  } finally {
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("finalizeForegroundTurn suppresses transient idle when a queued follow-up is ready and reconciles if drain aborts", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-idle-"));
+  const testLogger = createTestLogger();
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), testLogger);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger: testLogger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  let readyFollowUp = true;
+  let notifiedCount = 0;
+  manager.setQueuedFollowUpHook({
+    hasReadyFollowUp: () => readyFollowUp,
+    onForegroundTurnFinalized: () => {
+      notifiedCount += 1;
+    },
+  });
+
+  const lifecycles: string[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") {
+        lifecycles.push(event.agent.lifecycle);
+      }
+    },
+    { agentId: agent.id, replayState: false },
+  );
+
+  try {
+    const stream = manager.streamAgent(agent.id, "Turn 1", { clientMessageId: "t1" });
+    const started = await stream.next();
+    expect(started.value?.type).toBe("turn_started");
+
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: started.value?.type === "turn_started" ? started.value.turnId : undefined,
+    });
+    for await (const _ of stream) {
+      // drain
+    }
+
+    expect(notifiedCount).toBe(1);
+    expect(lifecycles).not.toContain("idle");
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+
+    readyFollowUp = false;
+    manager.reconcileHeldBusyLifecycle(agent.id);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(lifecycles.at(-1)).toBe("idle");
+  } finally {
+    unsubscribe();
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }

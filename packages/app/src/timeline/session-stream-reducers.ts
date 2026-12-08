@@ -2059,6 +2059,14 @@ export function deriveAgentStreamTurnLiveness(
         type: "stream_open",
         turn: { turnId: event.turnId ?? null, startedAt: timestamp },
       });
+    } else if (event.type === "timeline" && event.item.type === "user_message" && event.turnId) {
+      // Accepted user prompts now broadcast before turn_started; opening liveness on the prompt
+      // itself lets optimistic submissions retire without an idle frame while keeping queued
+      // turns anchored to their prompt on the very first commit.
+      transitions.push({
+        type: "stream_open",
+        turn: { turnId: event.turnId, startedAt: timestamp },
+      });
     } else if (
       event.type === "turn_completed" ||
       event.type === "turn_failed" ||

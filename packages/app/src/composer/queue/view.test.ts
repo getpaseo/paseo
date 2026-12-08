@@ -153,4 +153,40 @@ describe("presentQueue", () => {
     expect(present([item("a")]).notice).toBeNull();
     expect(present([], { held: true }).notice).toBeNull();
   });
+
+  it("hides queued rows whose ids are already in the viewed timeline or active submissions", () => {
+    const view = presentQueue(
+      {
+        status: "ready",
+        held: true,
+        items: [item("a", { held: true }), item("b", { seq: 2, held: true })],
+        busy: new Set(),
+      },
+      {
+        t: i18n.t,
+        agentTitle: () => null,
+        providerLabel: (provider) => provider.toUpperCase(),
+        hiddenIds: new Set(["a"]),
+      },
+    );
+    expect(view.rows.map((row) => row.id)).toEqual(["b"]);
+    expect(view.notice).toBe("Queue paused until you send a message");
+
+    const allHidden = presentQueue(
+      {
+        status: "ready",
+        held: true,
+        items: [item("a", { held: true })],
+        busy: new Set(),
+      },
+      {
+        t: i18n.t,
+        agentTitle: () => null,
+        providerLabel: (provider) => provider.toUpperCase(),
+        hiddenIds: new Set(["a"]),
+      },
+    );
+    expect(allHidden.rows).toEqual([]);
+    expect(allHidden.notice).toBeNull();
+  });
 });

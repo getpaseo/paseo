@@ -119,6 +119,8 @@ interface DispatchRequest {
   messageIds: readonly string[];
   prompt: AgentPromptInput;
   uploadedImages: readonly UploadedImage[];
+  /** Per-message uploaded images so multi-row batches keep each image on the row that owns it. */
+  uploadedImagesByMessageId: ReadonlyMap<string, readonly UploadedImage[]>;
   activeTurnBehavior: "steer" | "interrupt";
   idleOnly: boolean;
   /** True when this batch may interrupt/replace an active turn if steering is unavailable. */
@@ -189,6 +191,8 @@ interface Dependencies {
   subscribe?: (listener: (recipientId: string) => void) => () => void;
   /** Notify before a recipient's turn is stopped with no prompt replacing it. */
   onStop?: (listener: (recipientId: string) => void) => () => void;
+  /** Notify after a drain step finishes so an agent held busy for a queued follow-up can settle idle. */
+  onDrainSettled?: (recipientId: string) => void;
   tryRunOutOfBand?(request: DispatchRequest, onAccepted: () => void): Promise<boolean>;
   /** Hand a batch to the recipient. Resolves once the provider admitted it. */
   dispatch(request: DispatchRequest): Promise<PromptDispatchDisposition>;
@@ -258,6 +262,10 @@ export interface AgentMessageDelivery {
    * Pass `{ includeNotifications: false }` to exclude finish notices (`agent-notification`).
    */
   hasPending(recipientId: string, options?: { includeNotifications?: boolean }): boolean;
+  /** True when an unheld queued message is ready to drain as soon as the current turn finishes. */
+  hasReadyFollowUp(recipientId: string): boolean;
+  /** Wake the recipient's queue immediately after its foreground turn finishes. */
+  notifyTurnEnded(recipientId: string): void;
   /** Stop admission and wait for the dispatches in flight. The rest of the queue stays saved. */
   close(): Promise<void>;
   /** Completion waits include admitted messages, but return at permission checkpoints and holds. */
@@ -313,6 +321,10 @@ function formatBatch(batch: Ready[]): AgentPromptInput {
 
 const uploadedImagesOf = (batch: Ready[]): UploadedImage[] =>
   batch.flatMap(({ resolved }) => resolved.uploadedImages);
+const uploadedImagesByMessageIdOf = (
+  batch: Ready[],
+): ReadonlyMap<string, readonly UploadedImage[]> =>
+  new Map(batch.map(({ message, resolved }) => [message.id, resolved.uploadedImages]));
 const messagesOf = (batch: Ready[]): Admitted[] => batch.map(({ message }) => message);
 const idsOf = (messages: Admitted[]): string[] => messages.map((message) => message.id);
 
@@ -552,6 +564,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       messageIds: idsOf(messages),
       prompt: formatBatch(batch),
       uploadedImages: uploadedImagesOf(batch),
+      uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
       activeTurnBehavior: resolvedBehavior,
       replaceRunning: !idleOnly && (resolvedBehavior === "interrupt" || allowReplace),
@@ -696,9 +709,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       .then(() => rest(recipientId));
     releasing.set(recipientId, tracked);
     void tracked.then(() => {
-      if (releasing.get(recipientId) === tracked) releasing.delete(recipientId);
+      if (releasing.get(recipientId) === tracked) {
+        releasing.delete(recipientId);
+        if (!isRunning(recipientId) && !hasReadyFollowUp(recipientId)) {
+          dependencies.onDrainSettled?.(recipientId);
+        }
+      }
       return undefined;
     });
+  }
+
+  function hasReadyFollowUp(recipientId: string): boolean {
+    const inbox = inboxes.get(recipientId);
+    if (!inbox || inbox.phase === "held" || inbox.restoring) return false;
+    if (dependencies.hasPendingPermission?.(recipientId)) return false;
+    return inbox.messages.some(isQueued);
   }
 
   /** After an operation, a waiting queue keeps polling for the turn to end. */
@@ -815,30 +840,38 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     for (const candidate of candidates) {
       if (!due()) return;
       if (!isOfferable(candidate)) continue;
-      const prepared = await prepare(recipientId, [candidate]);
-      if (!due()) return;
-      const dispatching = await markDispatching(recipientId, prepared.filter(offerable));
-      if (!dispatching.length) continue;
-      const [message] = messagesOf(dispatching) as [Admitted];
-      if (!due() || !isQueued(message)) {
-        await handBack(recipientId, [message]);
-        continue;
-      }
-      const request = requestFor(recipientId, dispatching, stopped, { idleOnly: true });
+      const prepared = (await prepare(recipientId, [candidate])).filter(offerable);
+      if (!due() || !prepared.length) continue;
+      const [ready] = prepared as [Ready];
+      const { message } = ready;
+      if (!isQueued(message)) continue;
+      const request = requestFor(recipientId, [ready], stopped, { idleOnly: true });
+      let acceptedLocally = false;
+      let markPromise: Promise<Ready[]> | null = null;
       try {
         const accepted = await tryRunOutOfBand(request, () => {
           if (!request.admit()) throw new Error("Queued agent message was withdrawn");
+          acceptedLocally = true;
+          markPromise = markDispatching(recipientId, [ready]);
           message.beforeDispatch?.();
         });
-        if (accepted) await complete(recipientId, [message], "out_of_band");
-        else {
+        if (accepted) {
+          await (markPromise ?? markDispatching(recipientId, [ready]));
+          await complete(recipientId, [message], "out_of_band");
+        } else {
+          if (markPromise) {
+            await markPromise;
+            await handBack(recipientId, [message]);
+          }
           message.outOfBandDeclined = true;
-          await handBack(recipientId, [message]);
         }
       } catch (error) {
-        if (isWithdrawn(message) || (stopped() && isQueued(message)))
-          await handBack(recipientId, [message]);
-        else await discard(recipientId, [message], error);
+        if (markPromise) await markPromise;
+        if (isWithdrawn(message) || (stopped() && isQueued(message))) {
+          if (acceptedLocally) await handBack(recipientId, [message]);
+        } else {
+          await discard(recipientId, [message], error);
+        }
       }
     }
   }
@@ -1138,6 +1171,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       message.held = true;
     }
     void write(store.markHeld(recipientId), recipientId);
+    if (!isRunning(recipientId) && !hasReadyFollowUp(recipientId)) {
+      dependencies.onDrainSettled?.(recipientId);
+    }
   }
 
   /** A prompt admitted after a Stop unpauses any held queue so it drains after this turn. */
@@ -1439,6 +1475,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         holdIfNothingReopensIt(recipientId);
         changed(recipientId);
         await announceWithdrawn(recipientId, messageId);
+        if (!isRunning(recipientId) && !hasReadyFollowUp(recipientId)) {
+          dependencies.onDrainSettled?.(recipientId);
+        }
       }
       // The provider admitted it and the store already let it go.
       if (result.status === "not_found" && message?.state === "claimed")
@@ -1508,6 +1547,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return inbox.messages.some((message) => message.source?.kind !== "agent-notification");
       }
       return true;
+    },
+    hasReadyFollowUp,
+    notifyTurnEnded(recipientId) {
+      attempt(recipientId);
     },
     async waitForDispatch(recipientId, signal) {
       signal.throwIfAborted();

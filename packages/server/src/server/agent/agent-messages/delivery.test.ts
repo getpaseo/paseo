@@ -3884,3 +3884,125 @@ test("hasPending excludes agent-notification items only when includeNotification
 
   await recipient.delivery.close();
 });
+
+test("declining an out-of-band offer does not mark the row dispatching or emit a queue update", async () => {
+  const clock = createClock();
+  const baseStore = createMemoryAgentMessageQueueStore();
+  let markDispatchingCalls = 0;
+  const store = {
+    ...baseStore,
+    markDispatching: async (...args: Parameters<typeof baseStore.markDispatching>) => {
+      markDispatchingCalls += 1;
+      return baseStore.markDispatching(...args);
+    },
+  };
+  const changes: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    isRunning: () => true,
+    tryRunOutOfBand: async () => false,
+    dispatch: async () => "turn_started",
+    onError: (error) => {
+      throw error;
+    },
+  });
+  delivery.onChange((recipientId) => {
+    changes.push(recipientId);
+  });
+
+  await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "normal-1",
+    text: "Normal user follow-up",
+    activeTurnBehavior: "queue",
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(markDispatchingCalls).toBe(0);
+  // Only the initial enqueue save should emit a queue change — never a dispatching -> queued flicker.
+  expect(changes).toHaveLength(1);
+  expect((await delivery.list("parent")).items).toMatchObject([
+    { id: "normal-1", state: "queued" },
+  ]);
+
+  await delivery.close();
+});
+
+test("multi-message batches carry per-message uploadedImagesByMessageId without leaking images across rows", async () => {
+  const clock = createClock();
+  const paseoHome = await mkdtemp(join(tmpdir(), "paseo-delivery-per-row-images-"));
+  onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
+  let running = true;
+  let wake!: (recipientId: string) => void;
+  const requests: Array<{
+    messageIds: readonly string[];
+    uploadedImages: readonly { id: string }[];
+    uploadedImagesByMessageId?: ReadonlyMap<string, readonly { id: string }[]>;
+  }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    paseoHome,
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      wake = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      requests.push(request);
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const uploaded = await writeUploadedImage({
+    paseoHome,
+    data: "Zmlyc3Q=",
+    mimeType: "image/png",
+  });
+  const first = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "with-image",
+    text: "Look at this screenshot",
+    attachments: [uploaded],
+    activeTurnBehavior: "queue",
+  });
+  const second = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "text-only",
+    text: "And also check the logs",
+    activeTurnBehavior: "queue",
+  });
+
+  running = false;
+  wake("parent");
+  await Promise.all([first.dispatched, second.dispatched]);
+
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.messageIds).toEqual(["with-image", "text-only"]);
+  expect(requests[0]?.uploadedImagesByMessageId?.get("with-image")).toMatchObject([
+    { id: uploaded.id },
+  ]);
+  expect(requests[0]?.uploadedImagesByMessageId?.get("text-only")).toEqual([]);
+
+  await delivery.close();
+});
+
+test("hasReadyFollowUp reports whether an unheld queued message is ready to drain on turn end", async () => {
+  const recipient = createRecipient({ running: true });
+  expect(recipient.delivery.hasReadyFollowUp("recipient")).toBe(false);
+
+  await recipient.send("queue", "Next prompt");
+  await recipient.settle();
+  expect(recipient.delivery.hasReadyFollowUp("recipient")).toBe(true);
+
+  recipient.stop();
+  await recipient.settle();
+  expect(recipient.delivery.hasReadyFollowUp("recipient")).toBe(false);
+
+  await recipient.delivery.close();
+});

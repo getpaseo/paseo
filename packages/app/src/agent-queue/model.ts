@@ -7,7 +7,7 @@ import {
   hostRuntimeSyncHost,
   type SyncClient,
 } from "@/sync";
-import { optimisticPromoteAgentQueueItem, optimisticRemoveAgentQueueItem } from "./overlays";
+import { optimisticPromoteAgentQueueItems, optimisticRemoveAgentQueueItem } from "./overlays";
 
 type AgentQueueClient = SyncClient &
   Pick<DaemonClient, "withdrawAgentQueueItem" | "promoteAgentQueueItem">;
@@ -129,9 +129,20 @@ export function createAgentQueueModel({
         if (result.withdrawn) optimisticRemoveAgentQueueItem(client, agentId, messageId).commit();
         return result;
       }),
-    promote: (messageId: string, activeTurnBehavior: ActiveTurnBehavior) =>
+    promote: (
+      messageId: string,
+      activeTurnBehavior: ActiveTurnBehavior,
+      options?: {
+        removeIds?: readonly string[];
+        waitForRemovalIds?: readonly string[];
+      },
+    ) =>
       command(messageId, async (client) => {
-        const overlay = optimisticPromoteAgentQueueItem(client, agentId, messageId);
+        const removeIds = options?.removeIds ?? [messageId];
+        const overlay = optimisticPromoteAgentQueueItems(client, agentId, {
+          removeIds,
+          waitForRemovalIds: options?.waitForRemovalIds,
+        });
         try {
           const result = await client.promoteAgentQueueItem(agentId, messageId, activeTurnBehavior);
           if (result.promoted) overlay.commit();

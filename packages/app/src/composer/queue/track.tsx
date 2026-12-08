@@ -20,7 +20,8 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { SendBehavior } from "@/composer/input/state";
 import { COMPOSER_PADDING_HORIZONTAL } from "@/composer/input/toolbar-rails";
-import { useSessionStore } from "@/stores/session-store";
+import { createMessageSubmissionWriter } from "@/composer/submission/writer";
+import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
 import {
   cancelQueuedMessage,
@@ -50,6 +51,7 @@ interface ComposerQueueTrackProps {
   /** The user's send behavior setting. Send now interrupts only when it is `interrupt`; otherwise it steers. */
   sendBehavior: SendBehavior;
   providerLabel: (provider: string) => string;
+  onMessageSent?: () => void;
   onRestore: (message: RestoredQueuedMessage) => void;
   onAlreadySending: () => void;
   onError: (error: unknown) => void;
@@ -61,6 +63,7 @@ export function ComposerQueueTrack({
   agentId,
   sendBehavior,
   providerLabel,
+  onMessageSent,
   onRestore,
   onAlreadySending,
   onError,
@@ -69,14 +72,22 @@ export function ComposerQueueTrack({
   const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
+  const hiddenIdsList = useSessionStore(
+    useShallow(selectDeliveredQueueIds(queue.items, serverId, agentId)),
+  );
+  const hiddenIds = useMemo(
+    () => (hiddenIdsList.length > 0 ? new Set(hiddenIdsList) : undefined),
+    [hiddenIdsList],
+  );
   const view = useMemo(
     () =>
       presentQueue(queue, {
         t,
         agentTitle: (senderId) => titles[senderId] ?? null,
         providerLabel,
+        hiddenIds,
       }),
-    [providerLabel, queue, t, titles],
+    [hiddenIds, providerLabel, queue, t, titles],
   );
 
   const handleEdit = useCallback(
@@ -98,9 +109,22 @@ export function ComposerQueueTrack({
   );
   const handleSendNow = useCallback(
     (messageId: string) => {
-      sendQueuedMessageNow({ model, messageId, sendBehavior }).catch(onError);
+      const session = useSessionStore.getState().sessions[serverId];
+      const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+      const activeTurnId = selectAgentTurnPresentation(session, agentId).turnId;
+      sendQueuedMessageNow({
+        model,
+        agentId,
+        messageId,
+        sendBehavior,
+        submission: createMessageSubmissionWriter(serverId),
+        activeTurnId,
+        currentProvider: agent?.provider ?? null,
+        currentModel: agent?.model ?? null,
+        onMessageSent,
+      }).catch(onError);
     },
-    [model, sendBehavior, onError],
+    [agentId, model, onError, onMessageSent, sendBehavior, serverId],
   );
 
   const failedToLoad = queue.status === "error";
@@ -160,6 +184,65 @@ function selectSenderTitles(items: readonly PaseoAgentQueueItem[], hostId: strin
       if (agent?.title) titles[sender.agentId] = agent.title;
     }
     return titles;
+  };
+}
+
+const DELIVERED_TOOL_CALL_PREFIXES = ["paseo-agent-message:", "paseo-change-request:"] as const;
+const EMPTY_DELIVERED_QUEUE_IDS: string[] = [];
+
+function deliveredIdFromStreamEntry(
+  entry: import("@/types/stream").StreamItem,
+  queueIds: ReadonlySet<string>,
+): string | null {
+  if (entry.kind === "user_message") {
+    if (entry.clientMessageId && queueIds.has(entry.clientMessageId)) return entry.clientMessageId;
+    if (entry.messageId && queueIds.has(entry.messageId)) return entry.messageId;
+    return queueIds.has(entry.id) ? entry.id : null;
+  }
+  if (entry.kind !== "tool_call" || entry.payload.source !== "agent") return null;
+  const callId = entry.payload.data.callId;
+  for (const prefix of DELIVERED_TOOL_CALL_PREFIXES) {
+    if (!callId.startsWith(prefix)) continue;
+    const id = callId.slice(prefix.length);
+    if (queueIds.has(id)) return id;
+  }
+  return null;
+}
+
+function selectDeliveredQueueIds(
+  items: readonly PaseoAgentQueueItem[],
+  serverId: string,
+  agentId: string,
+) {
+  return (state: ReturnType<typeof useSessionStore.getState>): string[] => {
+    if (items.length === 0) return EMPTY_DELIVERED_QUEUE_IDS;
+    const session = state.sessions[serverId];
+    if (!session) return EMPTY_DELIVERED_QUEUE_IDS;
+    const queueIds = new Set(items.map((item) => item.id));
+    const delivered = new Set<string>();
+
+    const submissions = session.messageSubmissions.get(agentId);
+    if (submissions) {
+      for (const submission of submissions) {
+        if (queueIds.has(submission.clientMessageId)) {
+          delivered.add(submission.clientMessageId);
+        }
+      }
+    }
+
+    const scanStream = (stream: readonly import("@/types/stream").StreamItem[] | undefined) => {
+      if (!stream || delivered.size === queueIds.size) return;
+      for (let index = stream.length - 1; index >= 0; index -= 1) {
+        const id = deliveredIdFromStreamEntry(stream[index], queueIds);
+        if (id) delivered.add(id);
+        if (delivered.size === queueIds.size) return;
+      }
+    };
+
+    scanStream(session.agentStreamHead.get(agentId));
+    scanStream(session.agentStreamTail.get(agentId));
+
+    return delivered.size === 0 ? EMPTY_DELIVERED_QUEUE_IDS : Array.from(delivered);
   };
 }
 

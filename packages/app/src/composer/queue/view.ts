@@ -26,11 +26,16 @@ interface PresentQueueContext {
   /** The current title of an agent this app knows about. */
   agentTitle: (agentId: string, serverId?: string) => string | null;
   providerLabel: (provider: string) => string;
+  /** Message ids already rendered in the viewed timeline or active submissions. */
+  hiddenIds?: ReadonlySet<string>;
 }
 
 export function presentQueue(queue: AgentQueueSnapshot, context: PresentQueueContext): QueueView {
+  const visibleItems = context.hiddenIds?.size
+    ? queue.items.filter((item) => !context.hiddenIds!.has(item.id))
+    : queue.items;
   return {
-    rows: queue.items.map((item) => ({
+    rows: visibleItems.map((item) => ({
       id: item.id,
       ...presentSender(item, context),
       attachmentLabel: item.attachments?.length
@@ -44,7 +49,7 @@ export function presentQueue(queue: AgentQueueSnapshot, context: PresentQueueCon
       canEdit: item.sender.kind === "user",
       disabled: item.state === "dispatching" || queue.busy.has(item.id),
     })),
-    notice: queue.held && queue.items.length > 0 ? context.t("composer.queue.paused") : null,
+    notice: queue.held && visibleItems.length > 0 ? context.t("composer.queue.paused") : null,
   };
 }
 

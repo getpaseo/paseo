@@ -2,7 +2,14 @@ import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAgentQueueModel } from "@/agent-queue/model";
 import { startAgentQueueDaemon, type AgentQueueDaemon } from "@/test/agent-queue-daemon";
-import { cancelQueuedMessage, editQueuedMessage, sendQueuedMessageNow } from "./actions";
+import {
+  cancelQueuedMessage,
+  editQueuedMessage,
+  selectPromotedDispatchBatch,
+  sendQueuedMessageNow,
+} from "./actions";
+import type { MessageSubmissionWriter } from "@/composer/actions";
+import type { ProviderSwitchItem, UserMessageItem } from "@/types/stream";
 
 const upload = {
   type: "uploaded_file" as const,
@@ -129,6 +136,28 @@ describe("cancelQueuedMessage", () => {
   });
 });
 
+describe("selectPromotedDispatchBatch", () => {
+  it("returns the FIFO prefix up to the promoted item and stops at provider switches or slash commands", () => {
+    const a: PaseoAgentQueueItem = { ...queued, id: "a", seq: 1, text: "first" };
+    const b: PaseoAgentQueueItem = { ...queued, id: "b", seq: 2, text: "second" };
+    const slash: PaseoAgentQueueItem = { ...queued, id: "slash", seq: 3, text: "/compact" };
+    const sw: PaseoAgentQueueItem = {
+      ...queued,
+      id: "sw",
+      seq: 4,
+      text: "switch",
+      providerSwitch: { provider: "codex" },
+    };
+
+    expect(selectPromotedDispatchBatch([a, b, slash], "b").map((i) => i.id)).toEqual(["a", "b"]);
+    expect(selectPromotedDispatchBatch([a, slash, b], "b").map((i) => i.id)).toEqual(["a"]);
+    expect(selectPromotedDispatchBatch([slash, b], "b").map((i) => i.id)).toEqual(["slash"]);
+    expect(selectPromotedDispatchBatch([sw, a], "a").map((i) => i.id)).toEqual([]);
+    expect(selectPromotedDispatchBatch([sw, a], "sw").map((i) => i.id)).toEqual(["sw"]);
+    expect(selectPromotedDispatchBatch([a, sw], "sw").map((i) => i.id)).toEqual(["a"]);
+  });
+});
+
 describe("sendQueuedMessageNow", () => {
   it.each([
     ["steer", "a:steer"],
@@ -140,5 +169,104 @@ describe("sendQueuedMessageNow", () => {
     await sendQueuedMessageNow({ model: queue.model, messageId: "a", sendBehavior });
 
     expect(queue.promoted()).toEqual([expected]);
+  });
+
+  it("synchronously hands off optimistic user rows with per-row attachments, notifies onMessageSent, and accepts on success", async () => {
+    const daemon = await startAgentQueueDaemon();
+    daemons.push(daemon);
+    const second: PaseoAgentQueueItem = {
+      ...queued,
+      id: "b",
+      seq: 2,
+      text: "text-only follow-up",
+      attachments: undefined,
+    };
+    await daemon.publish("agent", {
+      held: true,
+      items: [
+        { ...queued, held: true },
+        { ...second, held: true },
+      ],
+    });
+    const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
+    model.subscribe(() => {});
+    await daemon.settle();
+
+    const begun: Array<{ message: UserMessageItem; providerSwitch?: ProviderSwitchItem }> = [];
+    const accepted: string[] = [];
+    const rejected: string[] = [];
+    const submission: MessageSubmissionWriter = {
+      begin: (_agentId, message, options) => {
+        begun.push({ message, providerSwitch: options?.providerSwitch });
+      },
+      accept: (_agentId, id) => {
+        accepted.push(id);
+      },
+      reject: (_agentId, id) => {
+        rejected.push(id);
+        return "rejected";
+      },
+    };
+    let sentCalls = 0;
+
+    daemon.holdCommands();
+    const pending = sendQueuedMessageNow({
+      model,
+      agentId: "agent",
+      messageId: "b",
+      sendBehavior: "queue",
+      submission,
+      onMessageSent: () => {
+        sentCalls += 1;
+      },
+    });
+
+    // Synchronously before the RPC resolves: queue rows removed, optimistic user rows inserted with
+    // per-row image ownership (no leaking onto row b), and onMessageSent called once.
+    expect(model.getSnapshot().items).toEqual([]);
+    expect(model.getSnapshot().held).toBe(false);
+    expect(sentCalls).toBe(1);
+    expect(begun).toHaveLength(2);
+    expect(begun[0]?.message.clientMessageId).toBe("a");
+    expect(begun[0]?.message.images).toHaveLength(1);
+    expect(begun[1]?.message.clientMessageId).toBe("b");
+    expect(begun[1]?.message.images ?? []).toHaveLength(0);
+
+    daemon.releaseCommands();
+    await pending;
+    expect(accepted).toEqual(["a", "b"]);
+    expect(rejected).toEqual([]);
+  });
+
+  it("rolls back both optimistic queue removal and timeline submissions when promotion is refused", async () => {
+    const daemon = await startAgentQueueDaemon();
+    daemons.push(daemon);
+    await daemon.publish("agent", { held: true, items: [{ ...queued, held: true }] });
+    daemon.refusePromotions("already_dispatching");
+    const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
+    model.subscribe(() => {});
+    await daemon.settle();
+
+    const rejected: string[] = [];
+    const submission: MessageSubmissionWriter = {
+      begin: () => {},
+      accept: () => {},
+      reject: (_agentId, id) => {
+        rejected.push(id);
+        return "rejected";
+      },
+    };
+
+    await sendQueuedMessageNow({
+      model,
+      agentId: "agent",
+      messageId: "a",
+      sendBehavior: "steer",
+      submission,
+    });
+
+    expect(rejected).toEqual(["a"]);
+    expect(model.getSnapshot().held).toBe(true);
+    expect(model.getSnapshot().items.map((item) => item.id)).toEqual(["a"]);
   });
 });

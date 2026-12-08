@@ -619,11 +619,15 @@ export type ActiveTurnSteerDispatchResult =
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
+  /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
+  uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
+  /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
+  uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
   /** Whether unavailable/rejected mid-turn steering may cancel and replace the running turn. */
   allowReplace?: boolean;
 }
@@ -636,15 +640,37 @@ function stripSteerOptions(
   return runOptions;
 }
 
+function formatSubmittedTimelineItem(input: {
+  item: AgentTimelineItem;
+  clientMessageId: string;
+  messageId: string | undefined;
+  perMessageImages: ReadonlyMap<string, readonly UploadedImage[]> | undefined;
+}): AgentTimelineItem {
+  const { item, clientMessageId, messageId, perMessageImages } = input;
+  if (item.type !== "user_message") return item;
+  const rowClientMessageId = item.clientMessageId ?? messageId ?? clientMessageId;
+  const rowImages = perMessageImages ? [...(perMessageImages.get(rowClientMessageId) ?? [])] : null;
+  return {
+    ...item,
+    ...(messageId ? { messageId: item.clientMessageId ?? messageId } : {}),
+    ...(rowImages && rowImages.length > 0 ? { images: rowImages } : {}),
+  };
+}
+
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, ...providerOptions } = options;
+  const { uploadedImages: _, uploadedImagesByMessageId: _byMsg, ...providerOptions } = options;
   return providerOptions;
 }
 
 function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, allowReplace: _allowReplace, ...providerOptions } = options;
+  const {
+    uploadedImages: _,
+    uploadedImagesByMessageId: _byMsg,
+    allowReplace: _allowReplace,
+    ...providerOptions
+  } = options;
   return providerOptions;
 }
 
@@ -1278,6 +1304,11 @@ export class AgentManager {
   private readonly runs = new AgentRunState();
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly stopListeners = new Set<(agentId: string) => void>();
+  private readonly heldBusyForQueuedFollowUp = new Set<string>();
+  private queuedFollowUpHook: {
+    hasReadyFollowUp: (agentId: string) => boolean;
+    onForegroundTurnFinalized: (agentId: string) => void;
+  } | null = null;
   private readonly usageListeners = new Set<UsageObservedListener>();
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
@@ -1730,7 +1761,7 @@ export class AgentManager {
     }
 
     return (
-      agent.lifecycle === "running" ||
+      (agent.lifecycle === "running" && !this.heldBusyForQueuedFollowUp.has(agentId)) ||
       Boolean(agent.activeForegroundTurnId) ||
       this.runs.hasRun(agentId)
     );
@@ -1743,6 +1774,31 @@ export class AgentManager {
   onStop(listener: (agentId: string) => void): () => void {
     this.stopListeners.add(listener);
     return () => this.stopListeners.delete(listener);
+  }
+
+  /**
+   * Coordinates foreground turn end with the message delivery queue so a queued follow-up can
+   * take over without emitting a transient idle state between turns.
+   */
+  setQueuedFollowUpHook(
+    hook: {
+      hasReadyFollowUp: (agentId: string) => boolean;
+      onForegroundTurnFinalized: (agentId: string) => void;
+    } | null,
+  ): void {
+    this.queuedFollowUpHook = hook;
+  }
+
+  /** Settles an agent back to idle if a queued follow-up held busy did not start a new turn. */
+  reconcileHeldBusyLifecycle(agentId: string): void {
+    const agent = this.agents.get(agentId);
+    if (!agent || !this.heldBusyForQueuedFollowUp.has(agentId)) return;
+    if (this.hasInFlightRun(agentId) || agent.pendingReplacement) return;
+    if (this.queuedFollowUpHook?.hasReadyFollowUp(agentId)) return;
+    this.heldBusyForQueuedFollowUp.delete(agentId);
+    agent.lifecycle = agent.lastError ? "error" : "idle";
+    this.touchUpdatedAt(agent);
+    this.emitState(agent);
   }
 
   /** Account usage an agent's provider observed while working (see `usage_observed`). */
@@ -5028,6 +5084,7 @@ export class AgentManager {
       if (isReplacement) {
         agent.pendingReplacement = false;
       }
+      this.heldBusyForQueuedFollowUp.delete(agent.id);
       const turnStartedAt = new Date();
       this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
       agent.activeForegroundTurnId = turnId;
@@ -5035,14 +5092,9 @@ export class AgentManager {
       agent.attention = { requiresAttention: false };
       agent.lifecycle = "running";
       this.touchUpdatedAt(agent);
-      // AgentManager owns the accepted-turn boundary. Publish liveness before the canonical
-      // prompt so clients can retire optimistic activity without painting an idle frame.
-      // The provider's duplicate start for this turn is suppressed at the ingestion boundary.
-      this.dispatchStream(
-        agent.id,
-        { type: "turn_started", provider: agent.provider, turnId },
-        { timestamp: turnStartedAt.toISOString() },
-      );
+      // AgentManager owns the accepted-turn boundary. When a submitted prompt is recorded,
+      // emit the canonical user_message(s) before turn_started and before staged/live provider
+      // events so clients never paint a running spinner without the prompt it belongs to.
       const stagedSubmittedPromptEcho = options?.clientMessageId
         ? pendingRun.stagedEvents.find(
             (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
@@ -5051,33 +5103,23 @@ export class AgentManager {
               event.item.clientMessageId === options.clientMessageId,
           )
         : undefined;
+      let submittedPromptReady: Promise<void> | undefined;
       if (options?.clientMessageId) {
-        // Not awaited: the start is already settled, so awaiting would let live provider events
-        // run ahead of the staged ones below. The timeline commits writes in call order, and
-        // stream handling waits for it before publishing anything else.
-        const clientMessageId = options.clientMessageId;
-        const write = this.recordSubmittedPrompt(
+        submittedPromptReady = this.publishAcceptedPromptAndTurnStart({
           agent,
           effectivePrompt,
-          clientMessageId,
-          "accepted",
-          {
-            messageId: clientMessageId,
-            turnId,
-            uploadedImages: options.uploadedImages,
-            providerMessageId:
-              stagedSubmittedPromptEcho?.item.type === "user_message"
-                ? stagedSubmittedPromptEcho.item.messageId
-                : undefined,
-            providerPromptText:
-              stagedSubmittedPromptEcho?.item.type === "user_message"
-                ? stagedSubmittedPromptEcho.item.text
-                : renderProviderPromptText(effectivePrompt),
-          },
-        ).finally(() => {
-          this.pendingSubmittedPrompts.delete(clientMessageId);
+          clientMessageId: options.clientMessageId,
+          turnId,
+          turnStartedAt,
+          options,
+          stagedSubmittedPromptEcho,
         });
-        this.trackTimelineWrite(agent.id, write);
+      } else {
+        this.dispatchStream(
+          agent.id,
+          { type: "turn_started", provider: agent.provider, turnId },
+          { timestamp: turnStartedAt.toISOString() },
+        );
       }
       for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
         const isAcceptedTurnStart =
@@ -5087,7 +5129,9 @@ export class AgentManager {
         }
         this.enqueueSessionEvent(agent.id, stagedEvent);
       }
-      this.emitState(agent);
+      if (!options?.clientMessageId) {
+        this.emitState(agent);
+      }
       this.logger.trace(
         {
           agentId,
@@ -5104,6 +5148,9 @@ export class AgentManager {
       this.runs.addWaiter(agent, turnStream.waiter);
 
       try {
+        if (submittedPromptReady) {
+          await submittedPromptReady;
+        }
         const acceptedTurnStartedEvent: AgentStreamEvent = {
           type: "turn_started",
           provider: agent.provider,
@@ -5127,6 +5174,73 @@ export class AgentManager {
     return streamForwarder;
   }
 
+  private publishAcceptedPromptAndTurnStart(params: {
+    agent: ActiveManagedAgent;
+    effectivePrompt: AgentPromptInput;
+    clientMessageId: string;
+    turnId: string;
+    turnStartedAt: Date;
+    options: AgentPromptSubmissionOptions;
+    stagedSubmittedPromptEcho: Extract<AgentStreamEvent, { type: "timeline" }> | undefined;
+  }): Promise<void> {
+    const {
+      agent,
+      effectivePrompt,
+      clientMessageId,
+      turnId,
+      turnStartedAt,
+      options,
+      stagedSubmittedPromptEcho,
+    } = params;
+    const echoItem =
+      stagedSubmittedPromptEcho?.item.type === "user_message"
+        ? stagedSubmittedPromptEcho.item
+        : undefined;
+    const recordWrite = this.recordSubmittedPrompt(
+      agent,
+      effectivePrompt,
+      clientMessageId,
+      "accepted",
+      {
+        messageId: clientMessageId,
+        turnId,
+        uploadedImages: options.uploadedImages,
+        uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+        providerMessageId: echoItem?.messageId,
+        providerPromptText: echoItem ? echoItem.text : renderProviderPromptText(effectivePrompt),
+      },
+    );
+    this.trackTimelineWrite(agent.id, recordWrite);
+    const promptReady = recordWrite
+      .catch(() => undefined)
+      .then(() => {
+        this.dispatchStream(
+          agent.id,
+          { type: "turn_started", provider: agent.provider, turnId },
+          { timestamp: turnStartedAt.toISOString() },
+        );
+        this.emitState(agent);
+        return undefined;
+      })
+      .finally(() => {
+        this.pendingSubmittedPrompts.delete(clientMessageId);
+      });
+    this.trackBackgroundTask(promptReady);
+    // Hold staged and live session events behind the canonical prompt + turn_started boundary.
+    const previousTail = this.sessionEventTails.get(agent.id) ?? Promise.resolve();
+    const barrier = previousTail
+      .catch(() => undefined)
+      .then(() => promptReady.catch(() => undefined));
+    this.sessionEventTails.set(agent.id, barrier);
+    this.trackBackgroundTask(barrier);
+    void barrier.finally(() => {
+      if (this.sessionEventTails.get(agent.id) === barrier) {
+        this.sessionEventTails.delete(agent.id);
+      }
+    });
+    return promptReady;
+  }
+
   private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string): void {
     const mutableAgent = agent;
     if (turnId) {
@@ -5136,8 +5250,13 @@ export class AgentManager {
     this.applyActiveTurnTerminal(mutableAgent, turnId);
     const terminalError = mutableAgent.lastError;
     const shouldHoldBusyForReplacement = mutableAgent.pendingReplacement && !terminalError;
+    const shouldHoldBusyForQueuedFollowUp =
+      !shouldHoldBusyForReplacement &&
+      !terminalError &&
+      Boolean(this.queuedFollowUpHook?.hasReadyFollowUp(agent.id));
+    const shouldHoldBusy = shouldHoldBusyForReplacement || shouldHoldBusyForQueuedFollowUp;
     let nextLifecycle: "running" | "error" | "idle";
-    if (shouldHoldBusyForReplacement) {
+    if (shouldHoldBusy) {
       nextLifecycle = "running";
     } else if (terminalError) {
       nextLifecycle = "error";
@@ -5168,9 +5287,13 @@ export class AgentManager {
       },
       "agent.manager.finalize",
     );
-    if (!shouldHoldBusyForReplacement) {
+    if (!shouldHoldBusy) {
+      this.heldBusyForQueuedFollowUp.delete(agent.id);
       this.touchUpdatedAt(mutableAgent);
       this.emitState(mutableAgent, { finishedTurnId: turnId });
+    } else if (shouldHoldBusyForQueuedFollowUp) {
+      this.heldBusyForQueuedFollowUp.add(agent.id);
+      this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
     }
   }
 
@@ -5228,6 +5351,7 @@ export class AgentManager {
           expectedTurnId,
           admission.providerMessageId,
           options?.uploadedImages,
+          options?.uploadedImagesByMessageId,
         );
       }
       return admission;
@@ -5273,6 +5397,7 @@ export class AgentManager {
               expectedTurnId,
               admission.providerMessageId,
               options?.uploadedImages,
+              options?.uploadedImagesByMessageId,
             );
           }
           return admission;
@@ -5462,6 +5587,7 @@ export class AgentManager {
     expectedTurnId: string,
     providerMessageId: string | undefined,
     uploadedImages?: readonly UploadedImage[],
+    uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>,
   ): Promise<void> {
     if (!clientMessageId) {
       return;
@@ -5470,6 +5596,7 @@ export class AgentManager {
       messageId: clientMessageId,
       turnId: expectedTurnId,
       uploadedImages,
+      uploadedImagesByMessageId,
       ...(providerMessageId ? { providerMessageId } : {}),
     });
     this.emitState(agent);
@@ -6871,6 +6998,7 @@ export class AgentManager {
 
   /** What a previous session of the agent left in this process; its saved history stays. */
   private discardRuntimeState(agentId: string): void {
+    this.heldBusyForQueuedFollowUp.delete(agentId);
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     this.clearProviderBackgroundWork(agentId);
@@ -7931,25 +8059,28 @@ export class AgentManager {
       providerPromptText?: string;
       turnId?: string;
       uploadedImages?: readonly UploadedImage[];
+      uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
     },
   ): Promise<void> {
     const images = options?.uploadedImages ? [...options.uploadedImages] : [];
+    const perMessageImages = options?.uploadedImagesByMessageId;
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
       clientMessageId,
-      ...(images.length > 0 ? { images } : {}),
+      ...(images.length > 0 && !perMessageImages ? { images } : {}),
     });
     const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
     const writes: Promise<void>[] = [];
     for (const item of items) {
       // Human attempts stay in history on rejection; delivery notifications require acceptance.
       if (outcome === "rejected" && item.type !== "user_message") continue;
-      // Give each projected user row its own submitted display ID rather than cloning one shared outer ID.
-      const submittedItem =
-        item.type === "user_message" && options?.messageId
-          ? { ...item, messageId: item.clientMessageId ?? options.messageId }
-          : item;
+      const submittedItem = formatSubmittedTimelineItem({
+        item,
+        clientMessageId,
+        messageId: options?.messageId,
+        perMessageImages,
+      });
       writes.push(
         this.recordSubmittedPromptItem(agent, submittedItem, {
           ...options,
