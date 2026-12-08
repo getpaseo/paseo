@@ -107,10 +107,7 @@ import {
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
-import {
-  createWorkspaceVisibilityPolicy,
-  selectSidebarGroupVisibility,
-} from "@/components/sidebar/sidebar-group-visibility";
+import { selectSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import {
   registerSidebarVisibleWorkspaceKeysReader,
   useIsSidebarSelectionMode,
@@ -177,6 +174,8 @@ const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspac
 const projectViewKeyExtractor = (project: SidebarProjectEntry) => project.viewKey;
 
 const WORKSPACE_STATUS_DOT_WIDTH = 14;
+const PROJECT_INITIAL_WORKSPACES = 4;
+const PROJECT_SECOND_PAGE_WORKSPACES = 12;
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedPlus = withUnistyles(Plus);
@@ -1586,7 +1585,7 @@ function ProjectBlock({
   showShortcutBadges,
   shortcutIndexByWorkspaceKey,
   onToggleCollapsed,
-  workspacesExpanded,
+  workspacesRevealLevel,
   onToggleWorkspacesExpanded,
   onWorkspacePress,
   parentGestureRef,
@@ -1614,9 +1613,8 @@ function ProjectBlock({
   showShortcutBadges: boolean;
   shortcutIndexByWorkspaceKey: Map<string, number>;
   onToggleCollapsed: (projectViewKey: string) => void;
-  /** "Show more" on this project's workspaces, owned by the list so a drop's remount keeps it. */
-  workspacesExpanded: boolean;
-  onToggleWorkspacesExpanded: (projectViewKey: string) => void;
+  workspacesRevealLevel: 0 | 1 | 2;
+  onToggleWorkspacesExpanded: (projectViewKey: string, hasHidden: boolean) => void;
   onWorkspacePress?: () => void;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   onWorkspaceReorder: (projectViewKey: string, workspaces: SidebarWorkspacePlacement[]) => void;
@@ -1635,8 +1633,12 @@ function ProjectBlock({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
   const visibilityPolicy = useMemo(
-    () => createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(workspaceEntriesByKey),
-    [workspaceEntriesByKey],
+    () => ({
+      kind: "workspaces" as const,
+      limit:
+        workspacesRevealLevel === 0 ? PROJECT_INITIAL_WORKSPACES : PROJECT_SECOND_PAGE_WORKSPACES,
+    }),
+    [workspacesRevealLevel],
   );
   const {
     leadingItem: leadingWorkspace,
@@ -1645,7 +1647,7 @@ function ProjectBlock({
   } = useLimitedSidebarGroup({
     items: project.workspaces,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
-    expanded: workspacesExpanded,
+    expanded: workspacesRevealLevel === 2,
     policy: visibilityPolicy,
   });
   const activeServerId = activeWorkspaceSelection?.serverId ?? null;
@@ -1662,11 +1664,15 @@ function ProjectBlock({
     [collapsed, preferredServerId, project, supportsMultiplicityByServerId],
   );
 
-  // Collapsed rows hide their workspace rows, so the project row carries the most urgent
-  // status among them; expanded rows leave the signal to the child rows themselves.
+  const hiddenWorkspaces = useMemo(() => {
+    if (collapsed) return project.workspaces;
+    const visibleKeys = new Set(visibleWorkspaces.map((item) => item.workspaceKey));
+    if (leadingWorkspace) visibleKeys.add(leadingWorkspace.workspaceKey);
+    return project.workspaces.filter((item) => !visibleKeys.has(item.workspaceKey));
+  }, [collapsed, leadingWorkspace, project.workspaces, visibleWorkspaces]);
   const aggregateStatusBucket = useSidebarProjectStatusBucket({
-    workspaces: project.workspaces,
-    enabled: collapsed,
+    workspaces: hiddenWorkspaces,
+    enabled: hiddenWorkspaces.length > 0,
   });
 
   const renderWorkspaceRow = useCallback(
@@ -1798,8 +1804,8 @@ function ProjectBlock({
   }, [onToggleCollapsed, project.viewKey]);
 
   const handleToggleWorkspacesExpanded = useCallback(() => {
-    onToggleWorkspacesExpanded(project.viewKey);
-  }, [onToggleWorkspacesExpanded, project.viewKey]);
+    onToggleWorkspacesExpanded(project.viewKey, canToggleWorkspaces);
+  }, [canToggleWorkspaces, onToggleWorkspacesExpanded, project.viewKey]);
 
   let projectChildren = null;
   if (!collapsed) {
@@ -1834,9 +1840,11 @@ function ProjectBlock({
               {visibleWorkspaces.map((item) => renderWorkspaceRow(item))}
             </View>
           )}
-          {canToggleWorkspaces ? (
+          {workspacesRevealLevel > 0 || canToggleWorkspaces ? (
             <SidebarGroupToggleRow
-              expanded={workspacesExpanded}
+              expanded={
+                workspacesRevealLevel === 2 || (workspacesRevealLevel > 0 && !canToggleWorkspaces)
+              }
               onPress={handleToggleWorkspacesExpanded}
               testID={`sidebar-project-show-more-${project.viewKey}`}
             />
@@ -1906,7 +1914,7 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.supportsPinningByServerId === next.supportsPinningByServerId &&
     previous.onToggleWorkspacePin === next.onToggleWorkspacePin &&
     previous.onToggleCollapsed === next.onToggleCollapsed &&
-    previous.workspacesExpanded === next.workspacesExpanded &&
+    previous.workspacesRevealLevel === next.workspacesRevealLevel &&
     previous.onToggleWorkspacesExpanded === next.onToggleWorkspacesExpanded &&
     previous.onWorkspacePress === next.onWorkspacePress &&
     previous.parentGestureRef === next.parentGestureRef &&
@@ -2241,16 +2249,22 @@ function ProjectModeList({
     () => setPinnedChatsExpanded((current) => !current),
     [],
   );
-  const [expandedProjectKeys, setExpandedProjectKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const [projectRevealLevels, setProjectRevealLevels] = useState<ReadonlyMap<string, 1 | 2>>(
+    () => new Map(),
   );
-  const toggleProjectWorkspacesExpanded = useCallback((projectViewKey: string) => {
-    setExpandedProjectKeys((current) => {
-      const next = new Set(current);
-      if (!next.delete(projectViewKey)) next.add(projectViewKey);
-      return next;
-    });
-  }, []);
+  const toggleProjectWorkspacesExpanded = useCallback(
+    (projectViewKey: string, hasHidden: boolean) => {
+      setProjectRevealLevels((current) => {
+        const next = new Map(current);
+        const level = current.get(projectViewKey) ?? 0;
+        if (level === 0) next.set(projectViewKey, 1);
+        else if (level === 1 && hasHidden) next.set(projectViewKey, 2);
+        else next.delete(projectViewKey);
+        return next;
+      });
+    },
+    [],
+  );
   const {
     leadingItem: leadingPinnedChat,
     visibleItems: visiblePinnedChats,
@@ -2267,10 +2281,9 @@ function ProjectModeList({
     visiblePinnedChats,
     unpinnedProjects,
     collapsedProjectKeys,
-    expandedProjectKeys,
+    projectRevealLevels,
     selectionEnabled,
     activeWorkspaceSelection,
-    workspaceEntriesByKey,
   });
   visibleOrderInputRef.current = {
     pinnedCollapsed,
@@ -2278,10 +2291,9 @@ function ProjectModeList({
     visiblePinnedChats,
     unpinnedProjects,
     collapsedProjectKeys,
-    expandedProjectKeys,
+    projectRevealLevels,
     selectionEnabled,
     activeWorkspaceSelection,
-    workspaceEntriesByKey,
   };
 
   useEffect(() => {
@@ -2294,9 +2306,6 @@ function ProjectModeList({
           keys.push(item.workspaceKey);
         }
       }
-      const policy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
-        current.workspaceEntriesByKey,
-      );
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
       for (const project of current.unpinnedProjects) {
         if (current.collapsedProjectKeys.has(project.viewKey) || project.workspaces.length === 0) {
@@ -2305,8 +2314,13 @@ function ProjectModeList({
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
           items: project.workspaces,
           selection,
-          expanded: current.expandedProjectKeys.has(project.viewKey),
-          policy,
+          expanded: current.projectRevealLevels.get(project.viewKey) === 2,
+          policy: {
+            kind: "workspaces",
+            limit: current.projectRevealLevels.has(project.viewKey)
+              ? PROJECT_SECOND_PAGE_WORKSPACES
+              : PROJECT_INITIAL_WORKSPACES,
+          },
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
         for (const item of visibleItems) {
@@ -2470,7 +2484,7 @@ function ProjectModeList({
           showShortcutBadges={showShortcutBadges}
           shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
           onToggleCollapsed={onToggleProjectCollapsed}
-          workspacesExpanded={expandedProjectKeys.has(item.viewKey)}
+          workspacesRevealLevel={projectRevealLevels.get(item.viewKey) ?? 0}
           onToggleWorkspacesExpanded={toggleProjectWorkspacesExpanded}
           onWorkspacePress={onWorkspacePress}
           manualSort={manualSort}
@@ -2493,7 +2507,7 @@ function ProjectModeList({
     },
     [
       collapsedProjectKeys,
-      expandedProjectKeys,
+      projectRevealLevels,
       toggleProjectWorkspacesExpanded,
       activeWorkspaceSelection,
       handleWorktreeCreated,

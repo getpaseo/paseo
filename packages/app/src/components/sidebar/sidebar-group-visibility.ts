@@ -26,19 +26,8 @@ export interface SidebarGroupVisibility<T> {
 
 export type SidebarGroupVisibilityPolicy<T> =
   | { kind: "pinned" }
-  | { kind: "workspaces"; getStatusBucket: (item: T) => SidebarStateBucket };
-
-// A placement can outrun its entry: a retained sidebar that is inactive (compact layout with the
-// sidebar closed) or still waiting for sessions keeps an empty entry map. A missing entry renders
-// no row, so it counts as Done and claims no slot past the limit.
-export function createWorkspaceVisibilityPolicy<T extends { workspaceKey: string }>(
-  entriesByKey: ReadonlyMap<string, { statusBucket: SidebarStateBucket }>,
-): SidebarGroupVisibilityPolicy<T> {
-  return {
-    kind: "workspaces",
-    getStatusBucket: (item) => entriesByKey.get(item.workspaceKey)?.statusBucket ?? "done",
-  };
-}
+  | { kind: "workspaces"; limit: number }
+  | { kind: "status"; getStatusBucket: (item: T) => SidebarStateBucket };
 
 function isOpenWorkspace(
   item: SidebarGroupItem,
@@ -55,14 +44,16 @@ export function selectSidebarGroupVisibility<T extends SidebarGroupItem>(
   input: SidebarGroupVisibilityInput<T>,
 ): SidebarGroupVisibility<T> {
   const { items, expanded, policy, selection } = input;
-  const limit = policy.kind === "pinned" ? 20 : 7;
+  let limit = 7;
+  if (policy.kind === "pinned") limit = 20;
+  if (policy.kind === "workspaces") limit = policy.limit;
   const baseline: T[] = [];
   let leadingItem: T | null = null;
   let canToggle = false;
 
   items.forEach((item, index) => {
     const inBaseline =
-      index < limit || (policy.kind === "workspaces" && policy.getStatusBucket(item) !== "done");
+      index < limit || (policy.kind === "status" && policy.getStatusBucket(item) !== "done");
     if (inBaseline) {
       baseline.push(item);
     } else if (leadingItem === null && isOpenWorkspace(item, selection)) {

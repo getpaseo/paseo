@@ -2,7 +2,6 @@
  * @vitest-environment jsdom
  */
 import { act, renderHook } from "@testing-library/react";
-import { createWorkspaceVisibilityPolicy } from "@/components/sidebar/sidebar-group-visibility";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { WorkspaceScriptPayload } from "@getpaseo/protocol/messages";
@@ -455,62 +454,54 @@ describe("sidebar group visibility", () => {
     );
   const policy = {
     kind: "workspaces" as const,
-    getStatusBucket: (entry: ReturnType<typeof createSidebarWorkspaceEntry>) => entry.statusBucket,
+    limit: 4,
   };
   const names = (items: readonly ReturnType<typeof createSidebarWorkspaceEntry>[]) =>
     items.map((item) => item.workspaceId);
 
-  it.each([0, 7, 8])("limits %i Done rows to seven", (count) => {
+  it.each([0, 4, 5])("limits %i project rows to four", (count) => {
     const items = entries(Array(count).fill("done"));
     const { result } = renderHook(() =>
       useLimitedSidebarGroup({ items, selection: null, expanded: false, policy }),
     );
-    expect(result.current.visibleItems).toEqual(items.slice(0, 7));
-    expect(result.current.canToggle).toBe(count > 7);
+    expect(result.current.visibleItems).toEqual(items.slice(0, 4));
+    expect(result.current.canToggle).toBe(count > 4);
+  });
+
+  it("reveals four, then twelve, then every workspace", () => {
+    const items = entries(Array(20).fill("done"));
+    const { result, rerender } = renderHook(
+      ({ limit, expanded }) =>
+        useLimitedSidebarGroup({
+          items,
+          selection: null,
+          expanded,
+          policy: { kind: "workspaces", limit },
+        }),
+      { initialProps: { limit: 4, expanded: false } },
+    );
+    expect(result.current.visibleItems).toEqual(items.slice(0, 4));
+    rerender({ limit: 12, expanded: false });
+    expect(result.current.visibleItems).toEqual(items.slice(0, 12));
+    rerender({ limit: 12, expanded: true });
+    expect(result.current.visibleItems).toEqual(items);
+    rerender({ limit: 4, expanded: false });
+    expect(result.current.visibleItems).toEqual(items.slice(0, 4));
   });
 
   it.each(["needs_input", "failed", "attention", "running"] as const)(
-    "keeps row twelve visible for %s without filling gaps",
+    "does not let %s bypass the four-row limit",
     (status) => {
       const items = entries([...Array(11).fill("done"), status]);
       const { result } = renderHook(() =>
         useLimitedSidebarGroup({ items, selection: null, expanded: false, policy }),
       );
-      expect(names(result.current.visibleItems)).toEqual([
-        "row-1",
-        "row-2",
-        "row-3",
-        "row-4",
-        "row-5",
-        "row-6",
-        "row-7",
-        "row-12",
-      ]);
-      expect(result.current.visibleItems[7]).toBe(items[11]);
+      expect(names(result.current.visibleItems)).toEqual(["row-1", "row-2", "row-3", "row-4"]);
       expect(result.current.canToggle).toBe(true);
     },
   );
 
-  it("treats placements without a hydrated entry as Done", () => {
-    const items = entries([...Array(8).fill("done"), "running", "done"]);
-    const hydrated = new Map(items.slice(0, 9).map((item) => [item.workspaceKey, item]));
-    for (const entriesByKey of [new Map(), hydrated]) {
-      const { result } = renderHook(() =>
-        useLimitedSidebarGroup({
-          items,
-          selection: null,
-          expanded: false,
-          policy: createWorkspaceVisibilityPolicy(entriesByKey),
-        }),
-      );
-      expect(result.current.canToggle).toBe(true);
-      expect(names(result.current.visibleItems)).toEqual(
-        entriesByKey.size === 0 ? names(items.slice(0, 7)) : [...names(items.slice(0, 7)), "row-9"],
-      );
-    }
-  });
-
-  it("shows eight active rows once with no redundant toggle", () => {
+  it("keeps eight active rows behind the same limit", () => {
     const items = entries([
       "running",
       "needs_input",
@@ -524,8 +515,8 @@ describe("sidebar group visibility", () => {
     const { result } = renderHook(() =>
       useLimitedSidebarGroup({ items, selection: null, expanded: false, policy }),
     );
-    expect(result.current.visibleItems).toEqual(items);
-    expect(result.current.canToggle).toBe(false);
+    expect(result.current.visibleItems).toEqual(items.slice(0, 4));
+    expect(result.current.canToggle).toBe(true);
   });
 
   it("recomputes current ordered membership and retains reveal through status, order and size changes", () => {
@@ -542,40 +533,21 @@ describe("sidebar group visibility", () => {
         useLimitedSidebarGroup({ items: rows, selection: null, expanded, policy }),
       { initialProps: { rows: items, expanded: false } },
     );
-    expect(names(result.current.visibleItems)).toEqual([
-      "row-1",
-      "row-2",
-      "row-3",
-      "row-4",
-      "row-5",
-      "row-6",
-      "row-7",
-      "row-8",
-      "row-10",
-      "row-12",
-    ]);
+    expect(names(result.current.visibleItems)).toEqual(["row-1", "row-2", "row-3", "row-4"]);
     rerender({ rows: items, expanded: true });
     expect(result.current.visibleItems).toEqual(items);
     rerender({ rows: items.map((item) => ({ ...item, statusBucket: "running" })), expanded: true });
-    expect(result.current.canToggle).toBe(false);
+    expect(result.current.canToggle).toBe(true);
     rerender({ rows: items.slice(0, 3), expanded: true });
     expect(result.current.canToggle).toBe(false);
     rerender({ rows: items.toReversed(), expanded: true });
     expect(result.current.visibleItems).toEqual(items.toReversed());
     rerender({ rows: items.toReversed(), expanded: false });
-    expect(names(result.current.visibleItems)).toEqual([
-      "row-12",
-      "row-11",
-      "row-10",
-      "row-9",
-      "row-8",
-      "row-7",
-      "row-6",
-    ]);
+    expect(names(result.current.visibleItems)).toEqual(["row-12", "row-11", "row-10", "row-9"]);
     const newest = { ...items[0], workspaceId: "new", workspaceKey: "srv:new" };
     rerender({ rows: [newest, ...items], expanded: false });
     expect(result.current.visibleItems[0]).toBe(newest);
-    expect(result.current.visibleItems).toHaveLength(10);
+    expect(result.current.visibleItems).toHaveLength(4);
   });
 
   it("shows the reveal its owner passes in on every mount", () => {
@@ -594,7 +566,7 @@ describe("sidebar group visibility", () => {
     expect(remounted.result.current.visibleItems).toEqual(items);
   });
 
-  it("follows effective pending creation, recovery and agent activity without changing Created order", () => {
+  it("keeps the limit when pending creation and agent activity change", () => {
     const items = entries(Array(12).fill("done"));
     const descriptor = workspace({
       id: "row-12",
@@ -622,7 +594,7 @@ describe("sidebar group visibility", () => {
         }),
       { initialProps: { last: items[11] } },
     );
-    expect(result.current.visibleItems).toHaveLength(7);
+    expect(result.current.visibleItems).toHaveLength(4);
     const creating = createSidebarWorkspaceEntry({
       serverId: SERVER_ID,
       workspace: descriptor,
@@ -630,14 +602,14 @@ describe("sidebar group visibility", () => {
     });
     expect(creating.statusBucket).toBe("running");
     rerender({ last: creating });
-    expect(names(result.current.visibleItems)).toEqual([...names(items.slice(0, 7)), "row-12"]);
+    expect(names(result.current.visibleItems)).toEqual(names(items.slice(0, 4)));
     const abandoned = createSidebarWorkspaceEntry({
       serverId: SERVER_ID,
       workspace: descriptor,
       pendingCreateAttempts: { draft: { ...pending, lifecycle: "abandoned" } },
     });
     rerender({ last: abandoned });
-    expect(result.current.visibleItems).toHaveLength(7);
+    expect(result.current.visibleItems).toHaveLength(4);
     rerender({ last: creating });
     for (const status of ["running", "attention", "needs_input", "failed", "done"] as const) {
       const last = createSidebarWorkspaceEntry({
@@ -649,9 +621,7 @@ describe("sidebar group visibility", () => {
       });
       expect(last.statusBucket).toBe(status);
       rerender({ last });
-      expect(names(result.current.visibleItems)).toEqual(
-        status === "done" ? names(items.slice(0, 7)) : [...names(items.slice(0, 7)), "row-12"],
-      );
+      expect(names(result.current.visibleItems)).toEqual(names(items.slice(0, 4)));
     }
   });
 
