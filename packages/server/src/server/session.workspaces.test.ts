@@ -7288,6 +7288,45 @@ test("a live workspace update shows a waiting workspace as running to an app tha
   expect(statuses).toEqual(["running"]);
 });
 
+test("fetching one waiting workspace shows it as running to an app that predates waiting", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-waiting-fetch-old-app",
+    projectId: "proj-waiting-fetch-old-app",
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    workspace,
+  ];
+  session.listAgentPayloads = async () => [
+    makeAgent({
+      id: "lead",
+      cwd: REPO_CWD,
+      workspaceId: workspace.workspaceId,
+      status: "idle",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+      waitingOn: 2,
+    }),
+  ];
+  // No workspaceWaitingStatus capability: an app from before the waiting state.
+  session.updateClientCapabilities({});
+  await session.handleMessage({
+    type: "fetch_workspace_request",
+    requestId: "fetch-waiting-old-app",
+    workspaceId: workspace.workspaceId,
+  });
+
+  const statuses = filterByType(emitted, "fetch_workspace_response").map(
+    (message) => message.payload.workspace?.status,
+  );
+  expect(statuses).toEqual(["running"]);
+});
+
 test("external workspace updates emit one deduplicated batch", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests();
