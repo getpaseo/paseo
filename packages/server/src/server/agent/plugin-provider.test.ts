@@ -24,6 +24,7 @@ import type {
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
+import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -37,7 +38,6 @@ import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
-import { ToolPolicyUnsupportedError } from "./provider-options.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
 import {
   isStaleProviderSessionError,
@@ -4263,7 +4263,7 @@ describe("plugin provider tool policy", () => {
 
   async function createWithToolPolicy(
     capabilities: ProviderConnection["capabilities"],
-    toolPolicy: { preapproved: (typeof grants)["preapproved"] },
+    toolPolicy: ToolPolicy,
   ) {
     const logger = createTestLogger();
     const harness = createProviderHarness({ capabilities });
@@ -4296,31 +4296,26 @@ describe("plugin provider tool policy", () => {
     ["exact grants", grants],
     ["an empty grant list", { preapproved: [] }],
   ])(
-    "a plugin without permission.tool_policy refuses %s with ToolPolicyUnsupportedError",
+    "a plugin without permission.tool_policy opens without the %s hint",
     async (_label, toolPolicy) => {
       const result = await createWithToolPolicy(CAPABILITIES, toolPolicy);
 
-      expect(result.error).toBeInstanceOf(ToolPolicyUnsupportedError);
-      expect(result.error).toMatchObject({
-        code: "tool_policy_unsupported",
-        provider: "plugin-direct",
-      });
-      expect(result.opened).toEqual([]);
+      expect(result.error).toBeNull();
+      expect(result.agent?.config.toolPolicy).toEqual(toolPolicy);
+      expect(result.opened).toHaveLength(1);
+      expect(result.opened[0]).not.toHaveProperty("config.toolPolicy");
     },
   );
 
-  test.each([
-    ["exact grants", grants],
-    ["an empty grant list", { preapproved: [] }],
-  ])("a plugin with permission.tool_policy opens with %s", async (_label, toolPolicy) => {
-    const result = await createWithToolPolicy(
-      [...CAPABILITIES, "permission.tool_policy"],
-      toolPolicy,
-    );
+  test("a plugin with permission.tool_policy is told the MCP grants only", async () => {
+    const result = await createWithToolPolicy([...CAPABILITIES, "permission.tool_policy"], {
+      preapproved: [...grants.preapproved, { kind: "tool", name: "Bash" }],
+      unmatched: "deny",
+    });
 
     expect(result.error).toBeNull();
     expect(result.opened).toHaveLength(1);
-    expect(result.opened[0]).toMatchObject({ config: { toolPolicy } });
+    expect(result.opened[0]).toHaveProperty("config.toolPolicy", grants);
   });
 });
 

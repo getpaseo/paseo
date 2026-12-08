@@ -5221,12 +5221,11 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
 
     // Non-voice sessions receive zero Paseo MCP servers and zero native Paseo tools.
     expect(mcpClient.configs.at(-1)?.mcpServers).toBeUndefined();
-    expect(mcpClient.launchContexts.at(-1)?.voiceToolsEnabled).toBeUndefined();
     expect(nativeClient.configs.at(-1)?.mcpServers).toBeUndefined();
     expect(nativeClient.launchContexts.at(-1)?.paseoTools).toBeUndefined();
     expect(catalogCalls).toEqual([]);
 
-    // Enabling voice mode on MCP provider injects loopback paseo MCP and marks voiceToolsEnabled.
+    // Enabling voice mode on MCP provider injects loopback paseo MCP.
     voiceActiveAgents.add(claudeAgent.id);
     await manager.reloadAgentSession(
       claudeAgent.id,
@@ -5238,7 +5237,6 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
       url: `http://127.0.0.1:6767/mcp/agents?callerAgentId=${claudeAgent.id}`,
       headers: { Authorization: "Bearer voice-token" },
     });
-    expect(mcpClient.launchContexts.at(-1)?.voiceToolsEnabled).toBe(true);
 
     // Enabling voice mode on native-tools provider builds a voiceOnly catalog with speak only.
     voiceActiveAgents.add(opencodeAgent.id);
@@ -5257,11 +5255,10 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     expect(nativeClient.launchContexts.at(-1)?.paseoTools).toBe(speakCatalog);
     expect(nativeClient.configs.at(-1)?.mcpServers?.paseo).toBeUndefined();
 
-    // Disabling voice mode removes paseo MCP and voiceToolsEnabled again.
+    // Disabling voice mode removes paseo MCP again.
     voiceActiveAgents.delete(claudeAgent.id);
     await manager.reloadAgentSession(claudeAgent.id, { systemPrompt: "normal prompt" });
     expect(mcpClient.configs.at(-1)?.mcpServers).toBeUndefined();
-    expect(mcpClient.launchContexts.at(-1)?.voiceToolsEnabled).toBeUndefined();
   } finally {
     rmSync(workdir, { recursive: true, force: true });
   }
@@ -18543,25 +18540,52 @@ test("late cancelAgentRun after a timed-out Stop escalates to session.forceInter
   }
 });
 
-describe("unattended Hub execution permission auto-deny", () => {
+describe("tool policy", () => {
+  const testMcp = { test_mcp: { type: "stdio" as const, command: "test-mcp" } };
+  const bash = { kind: "tool", name: "Bash" } as const;
+  const echoPing = {
+    kind: "tool",
+    name: "mcp__test_mcp__echo_ping",
+    mcp: { server: "test_mcp", tool: "echo_ping" },
+  } as const;
+  const question = { kind: "question", name: "AskUserQuestion" } as const;
+
+  type ScriptedRequest = Pick<AgentPermissionRequest, "kind" | "name" | "mcp">;
+
   function createPermissionPromptHarness() {
-    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-hub-auto-deny-"));
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-tool-policy-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const sessions = new Map<string, ScriptedPermissionSession>();
     const attentionReasons: Array<{ agentId: string; reason: string }> = [];
+    const pendingAtOpen: ScriptedRequest[] = [];
+    const capabilities = { ...TEST_CAPABILITIES, supportsMcpServers: true };
 
+    // A turn asks for the permission its prompt describes, then reports the answer.
     class ScriptedPermissionSession extends TestAgentSession {
-      readonly receivedResponses: Array<{
-        requestId: string;
-        response: AgentPermissionResponse;
-      }> = [];
+      override readonly capabilities = capabilities;
+      readonly receivedResponses: AgentPermissionResponse[] = [];
       private readonly pending = new Map<
         string,
-        {
-          request: AgentPermissionRequest;
-          resolve: (response: AgentPermissionResponse) => void;
-        }
+        { request: AgentPermissionRequest; resolve: (response: AgentPermissionResponse) => void }
       >();
+
+      constructor(config: AgentSessionConfig) {
+        super(config);
+        // Held but never announced. Answering one lets the turn go on to ask again.
+        for (const [index, scripted] of pendingAtOpen.entries()) {
+          const request = { ...scripted, id: `restored-${index}`, provider: this.provider };
+          const askAgain = () => {
+            const next = { ...request, id: `next-${index}` };
+            this.pending.set(next.id, { request: next, resolve: () => {} });
+            this.pushEvent({
+              type: "permission_requested",
+              provider: this.provider,
+              request: next,
+            });
+          };
+          this.pending.set(request.id, { request, resolve: askAgain });
+        }
+      }
 
       override getPendingPermissions(): AgentPermissionRequest[] {
         return Array.from(this.pending.values(), (entry) => entry.request);
@@ -18576,7 +18600,7 @@ describe("unattended Hub execution permission auto-deny", () => {
           throw new Error(`No pending permission '${requestId}'`);
         }
         this.pending.delete(requestId);
-        this.receivedResponses.push({ requestId, response });
+        this.receivedResponses.push(response);
         this.pushEvent({
           type: "permission_resolved",
           provider: this.provider,
@@ -18587,19 +18611,17 @@ describe("unattended Hub execution permission auto-deny", () => {
       }
 
       override async startTurn(prompt: string): Promise<{ turnId: string }> {
-        const turnId = `turn-${Math.random().toString(36).slice(2, 8)}`;
-        const requestId = `perm-${turnId}`;
+        const scripted: ScriptedRequest = JSON.parse(prompt);
+        const turnId = `turn-${randomUUID()}`;
+        const request: AgentPermissionRequest = {
+          ...scripted,
+          id: `perm-${turnId}`,
+          provider: this.provider,
+        };
         setTimeout(async () => {
           this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-          const request: AgentPermissionRequest = {
-            id: requestId,
-            provider: this.provider,
-            kind: "tool",
-            name: "Bash",
-            input: { command: prompt },
-          };
           const response = await new Promise<AgentPermissionResponse>((resolve) => {
-            this.pending.set(requestId, { request, resolve });
+            this.pending.set(request.id, { request, resolve });
             this.pushEvent({
               type: "permission_requested",
               provider: this.provider,
@@ -18611,13 +18633,7 @@ describe("unattended Hub execution permission auto-deny", () => {
             type: "timeline",
             provider: this.provider,
             turnId,
-            item: {
-              type: "assistant_message",
-              text:
-                response.behavior === "deny"
-                  ? `Rewrote command after denial: ${response.message ?? ""}`
-                  : "Command approved and executed.",
-            },
+            item: { type: "assistant_message", text: response.behavior },
           });
           this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
         }, 0);
@@ -18626,14 +18642,14 @@ describe("unattended Hub execution permission auto-deny", () => {
     }
 
     class ScriptedPermissionClient extends TestAgentClient {
+      override readonly capabilities = capabilities;
+
       override async createSession(
         config: AgentSessionConfig,
         launchContext?: { agentId?: string },
       ): Promise<AgentSession> {
         const session = new ScriptedPermissionSession(config);
-        if (launchContext?.agentId) {
-          sessions.set(launchContext.agentId, session);
-        }
+        if (launchContext?.agentId) sessions.set(launchContext.agentId, session);
         return session;
       }
     }
@@ -18647,12 +18663,66 @@ describe("unattended Hub execution permission auto-deny", () => {
       },
     });
 
+    async function createAgent(
+      toolPolicy?: AgentSessionConfig["toolPolicy"],
+      labels?: Record<string, string>,
+    ) {
+      return manager.createAgent(
+        { provider: "codex", cwd: workdir, mcpServers: testMcp, toolPolicy },
+        undefined,
+        { workspaceId: undefined, labels },
+      );
+    }
+
+    /** Runs a turn the policy answers, and reports what clients could have seen of the prompt. */
+    async function runAnswered(agentId: string, request: ScriptedRequest) {
+      const permissionEvents: string[] = [];
+      let showedPending = false;
+      const unsubscribe = manager.subscribe(
+        (event) => {
+          if (event.type === "agent_state" && event.agent.pendingPermissions.size > 0) {
+            showedPending = true;
+          }
+          if (event.type === "agent_stream" && event.event.type.startsWith("permission_")) {
+            permissionEvents.push(event.event.type);
+          }
+        },
+        { agentId, replayState: false },
+      );
+      const result = await manager.runAgent(agentId, JSON.stringify(request));
+      await manager.flush();
+      unsubscribe();
+      return {
+        outcome: result.finalText,
+        response: sessions.get(agentId)?.receivedResponses.at(-1),
+        permissionEvents,
+        showedPending,
+        permissionAttention: attentionReasons.filter(
+          (entry) => entry.agentId === agentId && entry.reason === "permission",
+        ),
+      };
+    }
+
+    /** Runs a turn that waits for a person, answers it, and returns what the person saw. */
+    async function runPrompted(agentId: string, request: ScriptedRequest) {
+      const run = manager.runAgent(agentId, JSON.stringify(request));
+      const wait = await manager.waitForAgentEvent(agentId, { waitForActive: true });
+      const pending = manager.getAgent(agentId)?.pendingPermissions.size;
+      await manager.respondToPermission(agentId, wait.permission!.id, { behavior: "allow" });
+      await run;
+      return { permission: wait.permission, pending };
+    }
+
     return {
-      workdir,
-      storage,
       manager,
-      sessions,
-      attentionReasons,
+      createAgent,
+      runAnswered,
+      runPrompted,
+      /** Sessions opened from now on already hold this request. */
+      openWithPending(request: ScriptedRequest) {
+        pendingAtOpen.push(request);
+      },
+      responses: (agentId: string) => sessions.get(agentId)?.receivedResponses,
       async cleanup() {
         await manager.flush();
         await storage.flush();
@@ -18661,142 +18731,168 @@ describe("unattended Hub execution permission auto-deny", () => {
     };
   }
 
-  test("auto-denies permission requests on a root Hub-dispatched agent and lets the turn complete", async () => {
+  const unseen = { permissionEvents: [], showedPending: false, permissionAttention: [] };
+
+  test.each(["claude", "codex", "opencode", "pi"])(
+    "creates a %s agent with both kinds of approval",
+    async (provider) => {
+      const workdir = mkdtempSync(join(tmpdir(), "agent-manager-tool-policy-create-"));
+      const definition = buildProviderRegistry(logger)[provider];
+      const manager = new AgentManager({
+        clients: { [provider]: new TestAgentClient(provider) },
+        providerDefinitions: { [provider]: definition },
+        logger,
+      });
+      const toolPolicy = {
+        preapproved: [{ kind: "mcp" as const, server: "paseo", tool: "speak" }, bash],
+        unmatched: "deny" as const,
+      };
+      try {
+        const agent = await manager.createAgent({ provider, cwd: workdir, toolPolicy }, undefined, {
+          workspaceId: undefined,
+        });
+
+        expect(agent.config.toolPolicy).toEqual(toolPolicy);
+        await manager.closeAgent(agent.id);
+      } finally {
+        rmSync(workdir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.each([
+    ["an MCP tool", { kind: "mcp", server: "test_mcp", tool: "echo_ping" } as const, echoPing],
+    ["a native tool", { kind: "tool", name: "Bash" } as const, bash],
+  ])("approves a preapproved %s without showing a prompt", async (_label, grant, request) => {
     const h = createPermissionPromptHarness();
     try {
-      const hubRoot = await h.manager.createAgent(
-        { provider: "codex", cwd: h.workdir, modeId: "bypassPermissions" },
-        undefined,
-        {
-          workspaceId: undefined,
-          owner: { kind: "daemon", daemonId: "hub-daemon-1", executionId: "exec-root-1" },
-        },
-      );
+      const agent = await h.createAgent({ preapproved: [grant] });
 
-      const observedEvents: AgentManagerEvent[] = [];
-      const unsubscribe = h.manager.subscribe((event) => observedEvents.push(event), {
-        agentId: hubRoot.id,
-        replayState: false,
-      });
+      const run = await h.runAnswered(agent.id, request);
 
-      const result = await h.manager.runAgent(hubRoot.id, "rm -rf ./*");
-      unsubscribe();
-
-      expect(result.canceled).toBe(false);
-      expect(result.finalText).toContain("Rewrote command after denial:");
-      expect(result.finalText).toContain("no person present");
-      const session = h.sessions.get(hubRoot.id)!;
-      expect(session.receivedResponses).toEqual([
-        {
-          requestId: expect.any(String),
-          response: {
-            behavior: "deny",
-            message: expect.stringContaining("no person present"),
-          },
-        },
-      ]);
-      expect(h.manager.getAgent(hubRoot.id)?.pendingPermissions.size).toBe(0);
-      expect(
-        observedEvents.some(
-          (event) => event.type === "agent_stream" && event.event.type === "permission_requested",
-        ),
-      ).toBe(false);
-      expect(
-        observedEvents.some(
-          (event) => event.type === "agent_state" && event.agent.pendingPermissions.size > 0,
-        ),
-      ).toBe(false);
-      expect(h.attentionReasons.filter((entry) => entry.reason === "permission")).toEqual([]);
+      expect(run).toEqual({ ...unseen, outcome: "allow", response: { behavior: "allow" } });
     } finally {
       await h.cleanup();
     }
   });
 
-  test("auto-denies permission requests on descendant subagents of a Hub-dispatched agent, including when the root is closed", async () => {
+  test.each([
+    ["a tool the policy does not list", bash],
+    [
+      "the same tool on another MCP server",
+      { ...echoPing, mcp: { server: "other", tool: "echo_ping" } },
+    ],
+    ["an MCP tool whose native name is listed as a plain tool", echoPing],
+    ["a question", question],
+  ])("leaves %s to a person by default", async (_label, request) => {
     const h = createPermissionPromptHarness();
     try {
-      const hubRoot = await h.manager.createAgent(
-        { provider: "codex", cwd: h.workdir, modeId: "bypassPermissions" },
-        undefined,
-        {
-          workspaceId: undefined,
-          owner: { kind: "daemon", daemonId: "hub-daemon-1", executionId: "exec-tree-1" },
-        },
-      );
-      const child = await h.manager.createAgent(
-        { provider: "codex", cwd: h.workdir, modeId: "bypassPermissions" },
-        undefined,
-        {
-          workspaceId: undefined,
-          labels: { [PARENT_AGENT_ID_LABEL]: hubRoot.id },
-        },
-      );
-      const grandchild = await h.manager.createAgent(
-        { provider: "codex", cwd: h.workdir, modeId: "bypassPermissions" },
-        undefined,
-        {
-          workspaceId: undefined,
-          labels: { [PARENT_AGENT_ID_LABEL]: child.id },
-        },
-      );
+      const agent = await h.createAgent({
+        preapproved: [
+          { kind: "mcp", server: "test_mcp", tool: "other_tool" },
+          { kind: "tool", name: "mcp__test_mcp__echo_ping" },
+        ],
+      });
 
-      // Direct child auto-denies while Hub root is live.
-      const childResult = await h.manager.runAgent(child.id, "rm -rf ./*");
-      expect(childResult.finalText).toContain("no person present");
-      expect(h.sessions.get(child.id)?.receivedResponses).toHaveLength(1);
-      expect(h.manager.getAgent(child.id)?.pendingPermissions.size).toBe(0);
+      const prompted = await h.runPrompted(agent.id, request);
 
-      // Even if the Hub root runtime is closed (persisted only in storage), nested descendants still auto-deny.
-      await h.manager.closeAgent(hubRoot.id);
-      const grandchildResult = await h.manager.runAgent(grandchild.id, "rm -rf ./*");
-      expect(grandchildResult.finalText).toContain("no person present");
-      expect(h.sessions.get(grandchild.id)?.receivedResponses).toHaveLength(1);
-      expect(h.manager.getAgent(grandchild.id)?.pendingPermissions.size).toBe(0);
-      expect(h.attentionReasons.filter((entry) => entry.reason === "permission")).toEqual([]);
+      expect(prompted.permission).toMatchObject(request);
+      expect(prompted.pending).toBe(1);
     } finally {
       await h.cleanup();
     }
   });
 
-  test("leaves permission requests pending for interactive user agents and their subagents", async () => {
+  test.each([
+    ["denies it and the next one when unmatched is deny", "deny" as const, ["deny", "deny"], 0],
+    ["leaves it to a person by default", "ask" as const, [], 1],
+  ])(
+    "for a request already pending when the session opens, %s",
+    async (_label, unmatched, answers, stillPending) => {
+      const h = createPermissionPromptHarness();
+      try {
+        h.openWithPending(bash);
+
+        const agent = await h.createAgent({ preapproved: [], unmatched });
+
+        expect(h.responses(agent.id)?.map((response) => response.behavior)).toEqual(answers);
+        expect(h.manager.getAgent(agent.id)?.pendingPermissions.size).toBe(stillPending);
+      } finally {
+        await h.cleanup();
+      }
+    },
+  );
+
+  test.each([
+    ["a tool permission", bash],
+    ["a question", question],
+  ])("denies %s the policy does not cover when unmatched is deny", async (_label, request) => {
     const h = createPermissionPromptHarness();
     try {
-      const userRoot = await h.manager.createAgent(
-        { provider: "codex", cwd: h.workdir },
-        undefined,
-        { workspaceId: undefined },
-      );
-      const userChild = await h.manager.createAgent(
-        { provider: "codex", cwd: h.workdir },
-        undefined,
-        {
-          workspaceId: undefined,
-          labels: { [PARENT_AGENT_ID_LABEL]: userRoot.id },
-        },
-      );
+      const agent = await h.createAgent({ preapproved: [], unmatched: "deny" });
 
-      const rootRun = h.manager.runAgent(userRoot.id, "rm -rf ./*");
-      const rootWait = await h.manager.waitForAgentEvent(userRoot.id, { waitForActive: true });
-      expect(rootWait.permission).toMatchObject({ kind: "tool", name: "Bash" });
-      expect(h.sessions.get(userRoot.id)?.receivedResponses).toEqual([]);
-      expect(h.manager.getAgent(userRoot.id)?.pendingPermissions.size).toBe(1);
-      expect(h.attentionReasons).toContainEqual({ agentId: userRoot.id, reason: "permission" });
+      const run = await h.runAnswered(agent.id, request);
 
-      await h.manager.respondToPermission(userRoot.id, rootWait.permission!.id, {
-        behavior: "allow",
+      expect(run).toEqual({
+        ...unseen,
+        outcome: "deny",
+        response: { behavior: "deny", message: expect.stringContaining("no person") },
       });
-      expect((await rootRun).finalText).toBe("Command approved and executed.");
+    } finally {
+      await h.cleanup();
+    }
+  });
 
-      const childRun = h.manager.runAgent(userChild.id, "rm -rf ./*");
-      const childWait = await h.manager.waitForAgentEvent(userChild.id, { waitForActive: true });
-      expect(childWait.permission).toMatchObject({ kind: "tool", name: "Bash" });
-      expect(h.sessions.get(userChild.id)?.receivedResponses).toEqual([]);
-      expect(h.manager.getAgent(userChild.id)?.pendingPermissions.size).toBe(1);
+  test.each([
+    ["the policy's own message", "Skip it.", "Skip it."],
+    ["the default message when the policy's is blank", "  ", expect.stringContaining("no person")],
+  ])("denies with %s", async (_label, denyMessage, message) => {
+    const h = createPermissionPromptHarness();
+    try {
+      const agent = await h.createAgent({ preapproved: [], unmatched: "deny", denyMessage });
 
-      await h.manager.respondToPermission(userChild.id, childWait.permission!.id, {
-        behavior: "allow",
+      const run = await h.runAnswered(agent.id, bash);
+
+      expect(run.response).toEqual({ behavior: "deny", message });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("a subagent of an agent that denies unmatched requests denies them too", async () => {
+    const h = createPermissionPromptHarness();
+    try {
+      const root = await h.createAgent({
+        preapproved: [{ kind: "tool", name: "Bash" }],
+        unmatched: "deny",
+        denyMessage: "Skip it.",
       });
-      expect((await childRun).finalText).toBe("Command approved and executed.");
+      const child = await h.createAgent(undefined, { [PARENT_AGENT_ID_LABEL]: root.id });
+      await h.manager.closeAgent(root.id);
+      const grandchild = await h.createAgent(
+        { preapproved: [], unmatched: "ask" },
+        { [PARENT_AGENT_ID_LABEL]: child.id },
+      );
+
+      // Only the refusal is inherited; the parent's approvals are its own.
+      for (const agent of [child, grandchild]) {
+        const run = await h.runAnswered(agent.id, bash);
+        expect(run.response).toEqual({ behavior: "deny", message: "Skip it." });
+      }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("a subagent of an agent without a refusal still asks a person", async () => {
+    const h = createPermissionPromptHarness();
+    try {
+      const root = await h.createAgent({ preapproved: [{ kind: "tool", name: "Bash" }] });
+      const child = await h.createAgent(undefined, { [PARENT_AGENT_ID_LABEL]: root.id });
+
+      const prompted = await h.runPrompted(child.id, bash);
+
+      expect(prompted.pending).toBe(1);
     } finally {
       await h.cleanup();
     }

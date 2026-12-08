@@ -483,9 +483,7 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
     }
   }
   if (config.toolPolicy) {
-    serializable.toolPolicy = {
-      preapproved: config.toolPolicy.preapproved.map((grant) => ({ ...grant })),
-    };
+    serializable.toolPolicy = structuredClone(config.toolPolicy);
   }
   if (config.systemPrompt) {
     serializable.systemPrompt = config.systemPrompt;

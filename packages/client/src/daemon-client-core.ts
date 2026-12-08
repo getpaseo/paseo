@@ -3924,6 +3924,18 @@ export class DaemonClientCore {
     }
   }
 
+  // An older host drops `unmatched` and leaves the agent waiting for someone, so refuse to send it.
+  // COMPAT(toolPolicyEvaluation): added in v0.21.0, remove after 2027-06-08.
+  private requireToolPolicyEvaluation(policy: AgentSessionConfig["toolPolicy"]): void {
+    const needsEvaluation =
+      policy?.unmatched !== undefined ||
+      policy?.denyMessage !== undefined ||
+      policy?.preapproved.some((ref) => ref.kind === "tool");
+    if (needsEvaluation && this.lastServerInfoMessage?.features?.toolPolicyEvaluation !== true) {
+      throw new Error("Update the host to use this tool policy.");
+    }
+  }
+
   // Background workspaces are gated once at the transport boundary.
   private requireBackgroundWorkspaces(): void {
     if (this.lastServerInfoMessage?.features?.backgroundWorkspaces !== true) {
@@ -3955,6 +3967,7 @@ export class DaemonClientCore {
     if (options.background !== undefined) this.requireBackgroundCreation(options);
     if (options.metadata !== undefined) this.requireEntityMetadata();
     const config = resolveAgentConfig(options);
+    this.requireToolPolicyEvaluation(config.toolPolicy);
     const result = await this.creations.createAgent({
       ...options,
       config: this.carriesLegacyOptions(config)
@@ -4354,6 +4367,7 @@ export class DaemonClientCore {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
   ): Promise<AgentSnapshotPayload> {
+    this.requireToolPolicyEvaluation(overrides?.toolPolicy);
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "resume_agent_request",
@@ -6191,6 +6205,7 @@ export class DaemonClientCore {
     if (input.metadata !== undefined || input.agent?.metadata !== undefined)
       this.requireEntityMetadata();
     let agentConfig = input.agent ? resolveAgentConfig(input.agent) : undefined;
+    this.requireToolPolicyEvaluation(agentConfig?.toolPolicy);
     if (agentConfig && this.carriesLegacyOptions(agentConfig)) {
       agentConfig = await this.routeLegacyCreateConfig(agentConfig);
     }
