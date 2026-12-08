@@ -45,6 +45,14 @@ Browser web keeps Cmd+Shift+Arrow outside text fields because browsers reserve
 Cmd+Option+Left/Right for switching tabs. Inside text fields, Cmd+Shift+Arrow
 continues to select text.
 
+When a platform gains a separate binding, `fallbackOverrideId` can inherit the
+previous id's saved shortcut or unassignment until the new binding has its own
+choice. The web pane-focus bindings use this to preserve existing macOS users'
+settings. A new override, including an unassignment, takes precedence over the
+fallback without changing it. Reset in Settings stores `DEFAULT_COMBO` for such
+a binding: this selects its guarded shipped default instead of reviving the old
+override. Reset all removes both choices. No storage migration is needed.
+
 Among bindings that match the same key in the same context, a user-set binding wins over a default, then the earliest registered wins. If its action declines, the registry tries the next matching binding. A chord's first step is reserved only while the chord's action can run. On every step, a key continues a chord only when the chord ranks ahead of every runnable binding that the key completes. A plugin's default `Mod+K J` therefore leaves Ctrl+K to the Command Center until the user sets that chord, and a saved `Ctrl+G J K` continues past a default `Ctrl+G J`.
 
 Settings → Shortcuts asks the registry about every captured combo with `checkCapture` (`canFire`, `conflicts`). A combo that can never fire for that binding is refused with a reason and cannot be saved: an unmodified or Shift-only printable key on a binding whose `when` only holds while typing, such as mode cycle on `Shift+M`. A combo that shares a key press with another binding is saved and shown on both rows as "Also used by …", and the user-set binding runs. The shipped defaults share no key press, so a fresh install shows no warning.

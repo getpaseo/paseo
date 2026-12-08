@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
+import { DEFAULT_COMBO } from "@/keyboard/shortcut-override-store";
 import { usePluginShortcutSections } from "@/plugins/shortcuts";
 import { useInstalledPlugins } from "@/plugins/registry";
 import {
@@ -513,8 +514,16 @@ export function KeyboardShortcutsSection() {
     [clearOverride],
   );
   const handleRemoveOverride = useCallback(
-    (bindingId: string) => void removeOverride(bindingId),
-    [removeOverride],
+    (bindingId: string) => {
+      // Removing a web override would inherit the old desktop value again.
+      // Persist the default choice instead, leaving the desktop choice alone.
+      if (registry.getBinding(bindingId)?.fallbackOverrideId) {
+        void setOverride(bindingId, DEFAULT_COMBO);
+      } else {
+        void removeOverride(bindingId);
+      }
+    },
+    [registry, setOverride, removeOverride],
   );
 
   if (!hardwareKeyboardPresent) return null;
@@ -537,9 +546,11 @@ export function KeyboardShortcutsSection() {
             <View style={settingsStyles.card}>
               {section.rows.map(function (row, index) {
                 const bindingId = row.binding.id;
-                // `in`, not a truthiness check: an unassigned shortcut stores
-                // null, and Reset has to stay available to undo it.
-                const hasOverride = bindingId in overrides;
+                // Include inherited choices and unassignments, while a default
+                // marker needs no reset. Keep invalid stored values removable.
+                const hasOverride =
+                  row.binding.isOverridden ||
+                  (bindingId in overrides && overrides[bindingId] !== DEFAULT_COMBO);
                 const captureNotice =
                   captureCheck === null
                     ? null

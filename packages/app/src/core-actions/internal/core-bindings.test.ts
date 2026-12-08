@@ -9,7 +9,11 @@ import {
   type KeyboardShortcutInput,
 } from "@/keyboard";
 import { keyboardEventToComboString } from "@/keyboard/shortcut-string";
-import { UNASSIGNED_COMBO, type ShortcutOverrides } from "@/keyboard/shortcut-override-store";
+import {
+  DEFAULT_COMBO,
+  UNASSIGNED_COMBO,
+  type ShortcutOverrides,
+} from "@/keyboard/shortcut-override-store";
 import { formatShortcut } from "@/utils/format-shortcut";
 import { createRecordingCoreRegistries } from "../testing";
 import { buildShortcutSections, type ShortcutSection } from "./sections";
@@ -761,29 +765,139 @@ describe("keyboard-shortcuts", () => {
     );
 
     it.each(paneDirections)(
-      "keeps the new web $direction binding independent of desktop customizations",
+      "inherits saved $direction shortcuts on desktop and web without retaining either default",
+      ({ direction, key }) => {
+        const overrides = { [`workspace-pane-focus-${direction}-cmd-shift-${direction}`]: "Alt+H" };
+        const action = `paseo/workspace.pane.focus.${direction}`;
+        for (const usesDesktopBindings of [true, false]) {
+          const platform = { isMac: true, usesDesktopBindings };
+          for (const focusScope of ["message-input", "editable", "terminal", "other"] as const) {
+            const context = { ...platform, focusScope };
+            expect(
+              resolveShortcut({
+                event: { key: "˙", code: "KeyH", altKey: true },
+                context,
+                overrides,
+              }).match?.action,
+            ).toBe(action);
+            for (const modifiers of [{ altKey: true }, { shiftKey: true }]) {
+              expect(
+                resolveShortcut({
+                  event: { key, code: key, metaKey: true, ...modifiers },
+                  context,
+                  overrides,
+                }).match,
+              ).toBeNull();
+            }
+          }
+          expect(displayKeys(action, overrides, platform)).toEqual([["alt", "H"]]);
+          const chord = findRow(sectionsFor(platform, overrides), action)?.chord;
+          expect(chord).toEqual([["alt", "H"]]);
+          expect(formatShortcut(chord?.[0] ?? [], "mac")).toBe("⌥H");
+        }
+      },
+    );
+
+    it.each(paneDirections)(
+      "inherits saved $direction unassignments on desktop and web",
+      ({ direction, key }) => {
+        const id = `workspace-pane-focus-${direction}-cmd-shift-${direction}`;
+        const action = `paseo/workspace.pane.focus.${direction}`;
+        for (const value of [UNASSIGNED_COMBO, ""]) {
+          const overrides = { [id]: value };
+          for (const usesDesktopBindings of [true, false]) {
+            const platform = { isMac: true, usesDesktopBindings };
+            for (const modifiers of [{ altKey: true }, { shiftKey: true }]) {
+              expect(
+                resolveShortcut({
+                  event: { key, code: key, metaKey: true, ...modifiers },
+                  context: platform,
+                  overrides,
+                }).match,
+              ).toBeNull();
+            }
+            expect(displayKeys(action, overrides, platform)).toBeNull();
+            expect(findRow(sectionsFor(platform, overrides), action)?.chord).toBeNull();
+          }
+        }
+      },
+    );
+
+    it.each(paneDirections)(
+      "lets a new web $direction choice take precedence without changing the desktop choice",
+      ({ direction }) => {
+        const id = `workspace-pane-focus-${direction}-cmd-shift-${direction}`;
+        const action = `paseo/workspace.pane.focus.${direction}`;
+        const desktop = { isMac: true, usesDesktopBindings: true };
+        const web = { isMac: true, usesDesktopBindings: false };
+        for (const oldValue of ["Alt+H", UNASSIGNED_COMBO]) {
+          const overrides = { [id]: oldValue, [`${id}-mac-web`]: "Alt+J" };
+          expect(
+            resolveShortcut({
+              event: { key: "∆", code: "KeyJ", altKey: true },
+              context: { ...web, focusScope: "message-input" },
+              overrides,
+            }).match?.action,
+          ).toBe(action);
+          expect(
+            resolveShortcut({
+              event: { key: "˙", code: "KeyH", altKey: true },
+              context: web,
+              overrides,
+            }).match,
+          ).toBeNull();
+          expect(displayKeys(action, overrides, web)).toEqual([["alt", "J"]]);
+          expect(findRow(sectionsFor(web, overrides), action)?.chord).toEqual([["alt", "J"]]);
+          expect(displayKeys(action, overrides, desktop)).toEqual(
+            oldValue === null ? null : [["alt", "H"]],
+          );
+        }
+      },
+    );
+
+    it.each(paneDirections)(
+      "keeps an explicit web $direction unassignment ahead of the legacy shortcut",
+      ({ direction, key }) => {
+        const id = `workspace-pane-focus-${direction}-cmd-shift-${direction}`;
+        const action = `paseo/workspace.pane.focus.${direction}`;
+        for (const value of [UNASSIGNED_COMBO, ""]) {
+          const overrides = { [id]: "Alt+H", [`${id}-mac-web`]: value };
+          const web = { isMac: true, usesDesktopBindings: false };
+          for (const event of [
+            { key: "˙", code: "KeyH", altKey: true },
+            { key, code: key, metaKey: true, shiftKey: true },
+          ]) {
+            expect(resolveShortcut({ event, context: web, overrides }).match).toBeNull();
+          }
+          expect(displayKeys(action, overrides, web)).toBeNull();
+          expect(findRow(sectionsFor(web, overrides), action)?.chord).toBeNull();
+        }
+      },
+    );
+
+    it.each(paneDirections)(
+      "resets web $direction to its guarded default without reviving or deleting the old choice",
       ({ direction, key, label }) => {
-        const overrides = {
-          [`workspace-pane-focus-${direction}-cmd-shift-${direction}`]: "Cmd+Ctrl+F12",
-        };
-        const context = { isMac: true, usesDesktopBindings: false };
-        expect(
-          resolveShortcut({
-            event: { key: "F12", code: "F12", metaKey: true, ctrlKey: true },
-            context,
-            overrides,
-          }).match,
-        ).toBeNull();
-        expect(
-          resolveShortcut({
-            event: { key, code: key, metaKey: true, shiftKey: true },
-            context,
-            overrides,
-          }).match?.action,
-        ).toBe(`paseo/workspace.pane.focus.${direction}`);
-        expect(displayKeys(`paseo/workspace.pane.focus.${direction}`, overrides, context)).toEqual([
-          ["mod", "shift", label],
-        ]);
+        const id = `workspace-pane-focus-${direction}-cmd-shift-${direction}`;
+        const action = `paseo/workspace.pane.focus.${direction}`;
+        const web = { isMac: true, usesDesktopBindings: false };
+        for (const oldValue of ["Alt+H", UNASSIGNED_COMBO]) {
+          const overrides = { [id]: oldValue, [`${id}-mac-web`]: DEFAULT_COMBO };
+          const event = { key, code: key, metaKey: true, shiftKey: true };
+          expect(resolveShortcut({ event, context: web, overrides }).match?.action).toBe(action);
+          for (const focusScope of ["message-input", "editable"] as const) {
+            const result = resolveShortcut({ event, context: { ...web, focusScope }, overrides });
+            expect(result.match).toBeNull();
+            expect(result.preventDefault).toBe(false);
+          }
+          expect(displayKeys(action, overrides, web)).toEqual([["mod", "shift", label]]);
+          expect(findRow(sectionsFor(web, overrides), action)?.chord).toEqual([
+            ["mod", "shift", label],
+          ]);
+          expect(displayKeys(action, overrides, { ...web, usesDesktopBindings: true })).toEqual(
+            oldValue === null ? null : [["alt", "H"]],
+          );
+        }
       },
     );
   });

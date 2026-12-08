@@ -363,24 +363,28 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   // defaults and leave Cmd+Shift+Arrow to text selection inside inputs.
   {
     id: "workspace-pane-focus-left-cmd-shift-left-mac-web",
+    fallbackOverrideId: "workspace-pane-focus-left-cmd-shift-left",
     actionId: "paseo/workspace.pane.focus.left",
     combo: "Cmd+Shift+ArrowLeft",
     when: { mac: true, desktop: false, commandCenter: false, editable: false },
   },
   {
     id: "workspace-pane-focus-right-cmd-shift-right-mac-web",
+    fallbackOverrideId: "workspace-pane-focus-right-cmd-shift-right",
     actionId: "paseo/workspace.pane.focus.right",
     combo: "Cmd+Shift+ArrowRight",
     when: { mac: true, desktop: false, commandCenter: false, editable: false },
   },
   {
     id: "workspace-pane-focus-up-cmd-shift-up-mac-web",
+    fallbackOverrideId: "workspace-pane-focus-up-cmd-shift-up",
     actionId: "paseo/workspace.pane.focus.up",
     combo: "Cmd+Shift+ArrowUp",
     when: { mac: true, desktop: false, commandCenter: false, editable: false },
   },
   {
     id: "workspace-pane-focus-down-cmd-shift-down-mac-web",
+    fallbackOverrideId: "workspace-pane-focus-down-cmd-shift-down",
     actionId: "paseo/workspace.pane.focus.down",
     combo: "Cmd+Shift+ArrowDown",
     when: { mac: true, desktop: false, commandCenter: false, editable: false },

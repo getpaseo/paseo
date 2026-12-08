@@ -1,5 +1,9 @@
 import type { ActionRegistry, ActionScopeStore } from "@/actions";
-import { UNASSIGNED_COMBO, type ShortcutOverrides } from "../shortcut-override-store";
+import {
+  DEFAULT_COMBO,
+  UNASSIGNED_COMBO,
+  type ShortcutOverrides,
+} from "../shortcut-override-store";
 import {
   chordStringToShortcutKeys,
   isModifierKeyCode,
@@ -30,6 +34,8 @@ export interface KeybindingInput {
   id: string;
   actionId: string;
   combo: string;
+  /** Read this older id's override only until this binding has its own choice. */
+  fallbackOverrideId?: string;
   when?: When;
   /** Opaque registrant. Core registers with none (`null`). */
   owner?: string | null;
@@ -51,6 +57,7 @@ export interface EffectiveKeybinding {
   readonly owner: string | null;
   readonly combo: string;
   readonly defaultCombo: string;
+  readonly fallbackOverrideId?: string;
   readonly parsedChord: readonly KeyCombo[];
   readonly when?: When;
   readonly preventDefault: boolean;
@@ -262,6 +269,7 @@ function buildEffective(
     owner: stored.owner,
     combo: resolved.combo,
     defaultCombo: input.combo,
+    ...(input.fallbackOverrideId ? { fallbackOverrideId: input.fallbackOverrideId } : {}),
     parsedChord: resolved.parsedChord,
     ...(resolved.when !== undefined ? { when: resolved.when } : {}),
     preventDefault: input.preventDefault ?? true,
@@ -277,7 +285,11 @@ function resolveEffective(
   overrides: ShortcutOverrides,
 ): EffectiveKeybinding {
   const { input, defaultChord } = stored;
-  const override = overrides[input.id];
+  // An explicit value (including null or the default marker) shadows the old
+  // id. Reading the fallback never copies or changes the user's saved choices.
+  const override = Object.prototype.hasOwnProperty.call(overrides, input.id)
+    ? overrides[input.id]
+    : overrides[input.fallbackOverrideId ?? input.id];
   if (override === UNASSIGNED_COMBO || override === "") {
     return buildEffective(stored, {
       combo: "",
@@ -286,7 +298,7 @@ function resolveEffective(
       isOverridden: true,
     });
   }
-  if (typeof override === "string") {
+  if (typeof override === "string" && override !== DEFAULT_COMBO) {
     try {
       const parsedChord = parseChord(override, input.repeat);
       return buildEffective(stored, {

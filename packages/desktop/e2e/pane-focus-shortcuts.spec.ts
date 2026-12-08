@@ -69,13 +69,26 @@ for (const { split, forward, backward } of [
     }
     await second.fill("Keep native text selection");
     await page.keyboard.press("Meta+ArrowRight");
+    await second.evaluate((input) => {
+      input.addEventListener("keydown", function observeSelection(event) {
+        if (event.key !== "ArrowLeft" || !event.metaKey || !event.shiftKey) return;
+        input.dataset.selectionDefaultPrevented = String(event.defaultPrevented);
+        input.removeEventListener("keydown", observeSelection);
+      });
+    });
     await page.keyboard.press("Meta+Shift+ArrowLeft");
+    await expect(second).toHaveAttribute("data-selection-default-prevented", "false");
     await expect(second).toBeFocused();
-    await expect
-      .poll(() =>
-        second.evaluate((input: HTMLTextAreaElement) => input.selectionEnd - input.selectionStart),
-      )
-      .toBeGreaterThan(0);
+    // Linux Chromium delivers the key but does not implement macOS selection.
+    if (process.platform === "darwin") {
+      await expect
+        .poll(() =>
+          second.evaluate(
+            (input: HTMLTextAreaElement) => input.selectionEnd - input.selectionStart,
+          ),
+        )
+        .toBeGreaterThan(0);
+    }
     await page.screenshot({
       path: testInfo.outputPath("pane-focus-selection.png"),
       animations: "disabled",
