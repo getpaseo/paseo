@@ -2332,10 +2332,10 @@ function createToolCatalog(
       },
     },
     async ({ agentId }) => {
-      await closeAgentCommand({ agentManager }, agentId);
+      const success = await closeAgentCommand({ agentManager }, agentId);
       return {
         content: [],
-        structuredContent: ensureValidJson({ success: true }),
+        structuredContent: ensureValidJson({ success }),
       };
     },
   );

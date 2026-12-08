@@ -6,6 +6,7 @@ import type { StoredAgentRecord } from "./agent-storage.js";
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
+  closeAgentCommand,
   detachAgentCommand,
   setAgentModeCommand,
   updateAgentCommand,
@@ -99,9 +100,10 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     return archived;
   }
 
-  async closeAgent(agentId: string): Promise<void> {
+  async closeAgent(agentId: string): Promise<boolean> {
+    if (!this.liveAgents.delete(agentId)) return false;
     this.closedAgentIds.push(agentId);
-    this.liveAgents.delete(agentId);
+    return true;
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -339,6 +341,16 @@ describe("agent lifecycle commands", () => {
       previousParentAgentId: null,
       record: storedAgent("agent-1"),
     });
+  });
+
+  test("reports whether kill_agent actually closed a live runtime", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    manager.liveAgents.set("agent-1", managedAgent("agent-1", "idle"));
+
+    await expect(closeAgentCommand({ agentManager: manager }, "agent-1")).resolves.toBe(true);
+    await expect(closeAgentCommand({ agentManager: manager }, "missing")).resolves.toBe(false);
+    expect(manager.closedAgentIds).toEqual(["agent-1"]);
   });
 
   test("sets an agent mode and returns the accepted mode", async () => {

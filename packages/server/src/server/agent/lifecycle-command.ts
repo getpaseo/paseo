@@ -17,7 +17,7 @@ export interface LifecycleAgentManager {
   clearAgentAttention(agentId: string): Promise<void>;
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord>;
-  closeAgent(agentId: string): Promise<void>;
+  closeAgent(agentId: string): Promise<boolean>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
     record: StoredAgentRecord;
@@ -148,11 +148,12 @@ export async function archiveAgentCommand(
   };
 }
 
+/** True when a live runtime was closed; false when nothing was live to close. */
 export async function closeAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
   agentId: string,
-): Promise<void> {
-  await dependencies.agentManager.closeAgent(agentId);
+): Promise<boolean> {
+  return dependencies.agentManager.closeAgent(agentId);
 }
 
 export interface UpdateAgentResult {
