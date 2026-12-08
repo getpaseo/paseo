@@ -114,8 +114,12 @@ export function SidebarArchivedGroup({
 
 const styles = StyleSheet.create((theme) => ({
   // The list's horizontal inset, so the rows line up with the ones above; the header reaches
-  // back through it to draw its rule edge to edge.
+  // back through it to draw its rule edge to edge. A sidebar too short for even one row clips
+  // the dock at its space rather than letting it draw over the footer.
   dock: {
     paddingHorizontal: theme.spacing[2],
+    flexShrink: 1,
+    minHeight: 0,
+    overflow: "hidden",
   },
 }));
