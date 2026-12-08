@@ -793,9 +793,12 @@ export class PluginService {
     let consecutiveTimeouts = 0;
     await this.builtinPlugins.load(async (plugin) => {
       if (consecutiveTimeouts >= MAX_CONSECUTIVE_BUILTIN_COMPILE_TIMEOUTS) {
-        const reason = `Skipped after ${consecutiveTimeouts} consecutive plugin compilation timeouts`;
-        this.logger.warn({ pluginId: plugin.id, consecutiveTimeouts }, reason);
-        this.runtime.recordLog?.(plugin.id, "stderr", `[paseo] Plugin skipped: ${reason}`);
+        const reason = `${consecutiveTimeouts} consecutive plugin compilation timeouts`;
+        this.logger.warn(
+          { pluginId: plugin.id, consecutiveTimeouts },
+          `Skipped built-in plugin after ${reason}`,
+        );
+        this.runtime.recordLog?.(plugin.id, "stderr", `[paseo] Plugin skipped after ${reason}`);
         return;
       }
       consecutiveTimeouts = await this.startBuiltinPluginWithRetry(plugin, consecutiveTimeouts);

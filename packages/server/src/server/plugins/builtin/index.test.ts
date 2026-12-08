@@ -336,7 +336,7 @@ test("skips remaining built-in compiles after two consecutive timeouts and recor
     expect(service.getLogs(skippedId).map(({ stream, message }) => ({ stream, message }))).toEqual([
       {
         stream: "stderr",
-        message: "[paseo] Plugin skipped: Skipped after 2 consecutive plugin compilation timeouts",
+        message: "[paseo] Plugin skipped after 2 consecutive plugin compilation timeouts",
       },
     ]);
   }
