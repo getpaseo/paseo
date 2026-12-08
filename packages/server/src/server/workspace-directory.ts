@@ -1688,21 +1688,17 @@ async function sortObservationPass(
   shift: number,
   counts: Uint32Array,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<void> {
   counts.fill(0);
-  const first = (keys[0]! >>> shift) & 0xffff;
-  let varies = false;
   for (let start = 0; start < order.length; start += OBSERVATION_SORT_BATCH_SIZE) {
     const end = Math.min(order.length, start + OBSERVATION_SORT_BATCH_SIZE);
     for (let index = start; index < end; index++) {
       const digit = (keys[index]! >>> shift) & 0xffff;
       counts[digit]!++;
-      varies ||= digit !== first;
     }
     await setImmediate();
     signal?.throwIfAborted();
   }
-  if (!varies) return false;
 
   let offset = 0;
   for (let digit = 0; digit < counts.length; digit++) {
@@ -1720,7 +1716,6 @@ async function sortObservationPass(
     await setImmediate();
     signal?.throwIfAborted();
   }
-  return true;
 }
 
 /** Stable radix passes keep large observer priorities off the synchronous sort path. */
@@ -1736,6 +1731,9 @@ export async function prepareWorkspaceObservationTargets<
   const priority = new Uint16Array(length);
   let order = new Uint32Array(length);
   let next = new Uint32Array(length);
+  let variedHigh = 0;
+  let variedLow = 0;
+  let variedPriority = 0;
   for (let start = 0; start < length; start += OBSERVATION_SORT_BATCH_SIZE) {
     const end = Math.min(length, start + OBSERVATION_SORT_BATCH_SIZE);
     for (let index = start; index < end; index++) {
@@ -1750,6 +1748,9 @@ export async function prepareWorkspaceObservationTargets<
         : DONE_BUCKET_PRIORITY;
       priority[index] =
         (Number(Boolean(target.background)) * 2 + Number(!target.pinnedAt)) * 256 + bucket;
+      variedHigh |= highWord[index]! ^ highWord[0]!;
+      variedLow |= lowWord[index]! ^ lowWord[0]!;
+      variedPriority |= priority[index]! ^ priority[0]!;
       order[index] = index;
     }
     await setImmediate();
@@ -1757,16 +1758,16 @@ export async function prepareWorkspaceObservationTargets<
   }
 
   const counts = new Uint32Array(1 << 16);
-  for (const [keys, shift] of [
-    [lowWord, 0],
-    [lowWord, 16],
-    [highWord, 0],
-    [highWord, 16],
-    [priority, 0],
+  for (const [keys, varied, shift] of [
+    [lowWord, variedLow, 0],
+    [lowWord, variedLow, 16],
+    [highWord, variedHigh, 0],
+    [highWord, variedHigh, 16],
+    [priority, variedPriority, 0],
   ] as const) {
-    if (await sortObservationPass(order, next, keys, shift, counts, signal)) {
-      [order, next] = [next, order];
-    }
+    if (((varied >>> shift) & 0xffff) === 0) continue;
+    await sortObservationPass(order, next, keys, shift, counts, signal);
+    [order, next] = [next, order];
   }
   const result: T[] = [];
   for (let start = 0; start < length; start += OBSERVATION_SORT_BATCH_SIZE) {
