@@ -136,10 +136,11 @@ const SidebarNewWorkspaceRow = memo(function SidebarNewWorkspaceRow({
 function SidebarHistoryRow({ onBeforeNavigate }: SidebarNavRowProps) {
   const { t } = useTranslation();
   const pathname = usePathname();
+  const sessionsRoute = buildSessionsRoute();
   const handlePress = useCallback(() => {
     onBeforeNavigate?.();
-    router.push(buildSessionsRoute());
-  }, [onBeforeNavigate]);
+    if (pathname !== sessionsRoute) router.push(sessionsRoute);
+  }, [onBeforeNavigate, pathname, sessionsRoute]);
 
   return (
     <SidebarHeaderRow

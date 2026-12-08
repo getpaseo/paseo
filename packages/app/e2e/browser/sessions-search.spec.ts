@@ -147,6 +147,24 @@ test.describe("History search", () => {
     await tempRepo?.cleanup();
   });
 
+  test("keeps the current search when reselecting History", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await resetSeededPageState(page);
+    await openSessions(page);
+    const query = `${NONCE} billing`;
+    await search(page, query);
+    await expectVisibleTitles(page, [TITLES.billing]);
+
+    const entries = await page.evaluate(() => history.length);
+    await page.getByTestId("sidebar-sessions").click();
+    await page.evaluate(() => new Promise<number>(requestAnimationFrame));
+    await page.evaluate(() => new Promise<number>(requestAnimationFrame));
+
+    await expect(page.getByTestId("sessions-search-input")).toHaveValue(query);
+    await expectVisibleTitles(page, [TITLES.billing]);
+    expect(await page.evaluate(() => history.length)).toBe(entries);
+  });
+
   for (const viewport of [
     { width: 1440, height: 1000 },
     { width: 390, height: 844 },
