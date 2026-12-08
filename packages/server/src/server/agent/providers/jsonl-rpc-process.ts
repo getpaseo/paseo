@@ -70,6 +70,9 @@ function spawnJsonlRpcProcess(launch: JsonlRpcLaunch): ChildProcessWithoutNullSt
     cwd: launch.cwd,
     envOverlay: launch.env,
     stdio: ["pipe", "pipe", "pipe"],
+    // A provider launcher can exit on SIGTERM before its tool processes do.
+    // Owning the process group lets close() kill those orphans too.
+    detached: process.platform !== "win32",
   });
   assertChildWithPipes(child);
   return child;
@@ -77,6 +80,7 @@ function spawnJsonlRpcProcess(launch: JsonlRpcLaunch): ChildProcessWithoutNullSt
 
 export class JsonlRpcProcess {
   private readonly child: ChildProcessWithoutNullStreams;
+  private readonly ownsProcessGroup: boolean;
   private readonly diagnosticName: string;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly messageSubscribers = new Set<(message: Record<string, unknown>) => void>();
@@ -108,6 +112,7 @@ export class JsonlRpcProcess {
         );
       },
     });
+    this.ownsProcessGroup = options.spawn === undefined && process.platform !== "win32";
     this.child = (options.spawn ?? spawnJsonlRpcProcess)(options.launch);
     this.child.stdout.on("data", (chunk) => {
       this.handleStdoutChunk(chunk);
@@ -251,6 +256,7 @@ export class JsonlRpcProcess {
       // Ignore cleanup races.
     }
     const result = await terminateWithTreeKill(this.child, {
+      ownsProcessGroup: this.ownsProcessGroup,
       gracefulTimeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: FORCE_SHUTDOWN_TIMEOUT_MS,
       onForceSignal: () => {

@@ -1,8 +1,9 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { readFile } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import pino from "pino";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { JsonlRpcProcess, type JsonlRpcExit } from "./jsonl-rpc-process.js";
 
@@ -62,6 +63,26 @@ process.stdout.write(JSON.stringify({ type: "stdin_closed" }) + "\n");
 setInterval(() => {}, 1_000);
 `;
 
+const TOOL_CHILD_SOURCE = String.raw`
+const { spawn } = require("node:child_process");
+const tool = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1_000);'], { stdio: ["ignore", "pipe", "ignore"] });
+const ready = new Promise((resolve) => tool.stdout.once("data", resolve));
+const readline = require("node:readline");
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  const request = JSON.parse(line);
+  if (request.type !== "tool_pid") return;
+  await ready;
+  process.stdout.write(JSON.stringify({
+    type: "response", command: request.type, id: request.id, success: true, data: tool.pid,
+  }) + "\n");
+});
+`;
+
+async function isRunningOnLinux(pid: number): Promise<boolean> {
+  const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
+  return stat !== undefined && stat[stat.lastIndexOf(")") + 2] !== "Z";
+}
+
 interface InMemoryChildProcess extends ChildProcessWithoutNullStreams {
   stdin: PassThrough;
   stdout: PassThrough;
@@ -114,6 +135,24 @@ function nextExit(transport: JsonlRpcProcess): Promise<JsonlRpcExit> {
 }
 
 describe("JsonlRpcProcess", () => {
+  test.skipIf(process.platform !== "linux")(
+    "close ends a tool process that ignores SIGTERM",
+    async () => {
+      const transport = startProcess({ source: TOOL_CHILD_SOURCE });
+      let toolPid: number | undefined;
+      try {
+        toolPid = Number(await transport.request({ type: "tool_pid" }, 5_000));
+        await transport.close();
+        const pid = toolPid;
+        await vi.waitFor(async () => expect(await isRunningOnLinux(pid)).toBe(false));
+      } finally {
+        if (toolPid && (await isRunningOnLinux(toolPid))) process.kill(toolPid, "SIGKILL");
+        await transport.close();
+      }
+    },
+  );
+
+
   test("spawns a resolved command and correlates concurrent requests", async () => {
     const transport = startProcess();
 
