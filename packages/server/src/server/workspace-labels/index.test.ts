@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   createPersistedWorkspaceRecord,
@@ -9,6 +9,25 @@ import {
 } from "../workspace-registry.js";
 import { createWorkspaceLabelService, type WorkspaceLabelService } from "./index.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
+import { WorkspaceLabelSequence } from "./internal/sequence.js";
+
+test("reads the label catalog only when the cursor requires a snapshot", async () => {
+  const sequence = new WorkspaceLabelSequence();
+  const read = vi.fn(async () => []);
+  const initial = await sequence.synchronize(read);
+  sequence.publish({ kind: "upsert", label: { name: "Urgent", color: "red" } });
+  const delta = await sequence.synchronize(read, {
+    generation: initial.sync.generation,
+    afterSeq: initial.sync.headSeq,
+  });
+  expect(delta.sync.mode).toBe("changes");
+  expect(delta.labels).toEqual([{ name: "Urgent", color: "red" }]);
+  expect(read).toHaveBeenCalledTimes(1);
+
+  const stale = await sequence.synchronize(read, { generation: "stale", afterSeq: 0 });
+  expect(stale.sync.mode).toBe("snapshot");
+  expect(read).toHaveBeenCalledTimes(2);
+});
 
 function transactionPhase(transaction: unknown): string | undefined {
   return typeof transaction === "object" && transaction !== null && "phase" in transaction

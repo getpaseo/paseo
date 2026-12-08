@@ -52,10 +52,10 @@ export class WorkspaceLabelSequence {
     }
   }
 
-  synchronize(
-    catalog: readonly WorkspaceLabelDefinition[],
+  async synchronize(
+    readSnapshot: () => Promise<WorkspaceLabelDefinition[]>,
     cursor?: WorkspaceLabelCursor,
-  ): WorkspaceLabelSync {
+  ): Promise<WorkspaceLabelSync> {
     const oldestSeq = this.journal[0]?.seq ?? this.headSeq + 1;
     const canCatchUp =
       cursor?.generation === this.generation &&
@@ -63,7 +63,7 @@ export class WorkspaceLabelSequence {
       cursor.afterSeq >= oldestSeq - 1;
     if (!canCatchUp) {
       return {
-        labels: catalog.map((label) => ({ ...label })),
+        labels: await readSnapshot(),
         sync: {
           mode: "snapshot",
           generation: this.generation,
