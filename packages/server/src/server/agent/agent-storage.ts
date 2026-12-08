@@ -197,6 +197,20 @@ function mergeStoredAgentSnapshot(
   return record;
 }
 
+function workspaceIdsForSparseIndex(
+  requested: Iterable<string>,
+  index: ReadonlyMap<string, unknown>,
+): Iterable<string> {
+  if (!(requested instanceof Set) || requested.size <= index.size * 4) return requested;
+  let match: string | undefined;
+  for (const id of index.keys()) {
+    if (!requested.has(id)) continue;
+    if (match !== undefined) return requested;
+    match = id;
+  }
+  return match === undefined ? [] : [match];
+}
+
 export class AgentStorage {
   private cache: Map<string, StoredAgentRecord> = new Map();
   private pathById: Map<string, string> = new Map();
@@ -243,8 +257,11 @@ export class AgentStorage {
   ): Promise<StoredAgentRecord[]> {
     await this.load();
     const records: StoredAgentRecord[] = [];
-    for (const workspaceId of new Set(workspaceIds)) {
-      for (const id of this.idsByWorkspace.get(workspaceId) ?? []) {
+    const requested = workspaceIds instanceof Set ? workspaceIds : new Set(workspaceIds);
+    for (const workspaceId of workspaceIdsForSparseIndex(requested, this.idsByWorkspace)) {
+      const ids = this.idsByWorkspace.get(workspaceId);
+      if (!ids) continue;
+      for (const id of ids) {
         const record = this.cache.get(id)!;
         if (options?.includeArchived || !record.archivedAt) records.push(record);
       }
@@ -260,7 +277,10 @@ export class AgentStorage {
     const times = new Map<string, string>();
     const excluded = new Set(options?.excludeAgentIds);
     const affected = new Set(Array.from(excluded, (id) => this.workspaceById.get(id)));
-    for (const id of workspaceIds ?? this.promptTimes.keys()) {
+    const ids = workspaceIds
+      ? workspaceIdsForSparseIndex(workspaceIds, this.promptTimes)
+      : this.promptTimes.keys();
+    for (const id of ids) {
       let at = this.promptTimes.get(id);
       if (affected.has(id)) {
         at = undefined;
