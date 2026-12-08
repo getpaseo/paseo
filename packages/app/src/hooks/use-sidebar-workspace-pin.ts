@@ -2,8 +2,13 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
 import { useToast } from "@/contexts/toast-context";
-import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { planPinnedSidebarReorder, type PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
+import type {
+  SidebarWorkspaceEntry,
+  SidebarWorkspacePlacement,
+} from "@/hooks/use-sidebar-workspaces-list";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 
 // Everything the pin toggle actually needs. Kept narrower than SidebarWorkspaceEntry so the
 // global keyboard handler can build one from the active route selection without a sidebar row.
@@ -56,5 +61,37 @@ export function useSidebarWorkspacePinController(): ToggleSidebarWorkspacePin {
       mutate({ workspace, pinned: workspace.pinnedAt == null });
     },
     [mutate],
+  );
+}
+
+export function usePinnedWorkspaceReorder(pins: PinnedSidebarGroups) {
+  const { t } = useTranslation();
+  const toast = useToast();
+
+  return useCallback(
+    (reordered: SidebarWorkspacePlacement[], movedKey: string) => {
+      const { getPinnedWorkspaceOrder, setPinnedWorkspaceOrder } = useSidebarOrderStore.getState();
+      const plan = planPinnedSidebarReorder({
+        current: pins,
+        reordered,
+        localOrder: getPinnedWorkspaceOrder(),
+        movedKey,
+        now: new Date().toISOString(),
+      });
+      if (plan.localOrder) setPinnedWorkspaceOrder(plan.localOrder);
+      for (const [serverId, keysByWorkspaceId] of plan.keysByHost) {
+        const client = getHostRuntimeStore().getClient(serverId);
+        if (!client) {
+          toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
+          continue;
+        }
+        void client.setWorkspacePinnedSortKeys(keysByWorkspaceId).catch((error) => {
+          toast.error(
+            error instanceof Error ? error.message : t("sidebar.workspace.toasts.hostDisconnected"),
+          );
+        });
+      }
+    },
+    [pins, t, toast],
   );
 }

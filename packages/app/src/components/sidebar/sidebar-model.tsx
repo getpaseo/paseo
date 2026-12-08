@@ -151,12 +151,14 @@ export function SidebarModelProvider({
     list.projects,
     visibleWorkspaceKeys,
   ]);
-  const pinnedKeys = usePinnedSidebarKeys(filteredProjects);
+  const { keys: pinnedKeys, syncedHostIds } = usePinnedSidebarKeys(list.projects);
   const projectionInput = useMemo(
     () => ({
       projects: filteredProjects,
+      allProjects: list.projects,
       pinnedKeys,
       pinnedWorkspaceOrder,
+      syncedHostIds,
       workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
       projectNamesByViewKey: list.projectNamesByViewKey,
       groupMode,
@@ -170,10 +172,12 @@ export function SidebarModelProvider({
       collapsedWorkspaceGroupKeys,
       groupMode,
       list.projectNamesByViewKey,
+      list.projects,
       filteredProjects,
       pinnedCollapsed,
       pinnedKeys,
       pinnedWorkspaceOrder,
+      syncedHostIds,
       filteredWorkspaceEntriesByKey,
       t,
     ],

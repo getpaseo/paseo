@@ -70,12 +70,16 @@ function projectionInput(options?: {
 }) {
   const pinned = makeWorkspace("pinned", "running");
   const unpinned = makeWorkspace("unpinned", "needs_input");
+  const projects = [makeProject([pinned.placement, unpinned.placement])];
   return {
-    projects: [makeProject([pinned.placement, unpinned.placement])],
+    projects,
+    allProjects: projects,
     pinnedKeys: {
       pinnedWorkspaceKeys: [pinned.placement.workspaceKey],
+      pinnedSortKeyByKey: {},
       pinnedAtByKey: { [pinned.placement.workspaceKey]: "2026-07-12T12:00:00.000Z" },
     },
+    syncedHostIds: new Set<string>(),
     pinnedWorkspaceOrder: [],
     workspaceEntriesByKey: new Map([
       [pinned.entry.workspaceKey, pinned.entry],
@@ -97,10 +101,15 @@ function projectionInput(options?: {
 function twoProjectInput(groupMode: "project" | "status") {
   const first = makeWorkspace("first", "running", ["Urgent"], "project");
   const second = makeWorkspace("second", "needs_input", ["Backend"], "other-project");
+  const projects = [
+    makeProject([first.placement]),
+    makeProject([second.placement], "other-project"),
+  ];
   return {
     ...projectionInput({ groupMode }),
-    projects: [makeProject([first.placement]), makeProject([second.placement], "other-project")],
-    pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+    projects,
+    allProjects: projects,
+    pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {}, pinnedSortKeyByKey: {} },
     workspaceEntriesByKey: new Map([
       [first.entry.workspaceKey, first.entry],
       [second.entry.workspaceKey, second.entry],

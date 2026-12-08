@@ -1,3 +1,4 @@
+import { WorkspacePinSortKeySchema } from "@getpaseo/protocol/workspace-pin-sort-key";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
@@ -358,6 +359,7 @@ const StoredWorkspaceSchema = z.strictObject({
   name: z.string(),
   title: z.string().nullable(),
   pinnedAt: z.string().nullable(),
+  pinnedSortKey: WorkspacePinSortKeySchema.optional(),
   // Optional because entries written before labels existed have none. A cached workspace that
   // dropped them painted its row without its chips and stayed that way: the directory cursor is
   // current on reconnect, so the daemon has nothing newer to send back.
@@ -858,6 +860,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     name: workspace.name,
     title: workspace.title ?? null,
     pinnedAt: workspace.pinnedAt ?? null,
+    pinnedSortKey: workspace.pinnedSortKey,
     labels: workspace.labels,
     metadata: workspace.metadata ?? {},
     status: workspace.status,
