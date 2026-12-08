@@ -361,6 +361,7 @@ export class AgentDirectory {
     const times = new Map(
       await this.deps.storage.lastUserMessageAtByWorkspace(requested, {
         excludeAgentIds: live.map((agent) => agent.id),
+        workspaceOrder: "storage",
       }),
     );
     for (const agent of live) {
