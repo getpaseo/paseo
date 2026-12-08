@@ -227,16 +227,44 @@ describe("selectArchivedGroup", () => {
 });
 
 describe("recordRowHeight", () => {
-  it("forgets rows no longer rendered once a row's height changes", () => {
-    const twoLineRow = ROW_HEIGHTS.touch + 16;
+  const twoLineRow = ROW_HEIGHTS.touch + 16;
+  const oneLineRow = ROW_HEIGHTS.touch;
+  // The first three rows are rendered; the other four were measured before the sidebar shortened.
+  const rendered = LATEST.slice(0, 3).map((row) => row.key);
+
+  function measuredTall() {
     let heights: ReadonlyMap<string, number> = new Map();
-    for (const row of LATEST) heights = recordRowHeight(heights, row.key, twoLineRow);
+    for (const row of LATEST) {
+      heights = recordRowHeight(heights, { workspaceKey: row.key, height: twoLineRow }, rendered);
+    }
+    return heights;
+  }
 
-    // Turning off the line under each title shrinks the rows still rendered; the hidden ones
-    // never report again.
-    heights = recordRowHeight(heights, LATEST[0].key, ROW_HEIGHTS.touch);
-    heights = recordRowHeight(heights, LATEST[1].key, ROW_HEIGHTS.touch);
+  it("forgets rows no longer rendered once a row's height changes", () => {
+    let heights = measuredTall();
 
-    expect([...heights.values()]).toEqual([ROW_HEIGHTS.touch, ROW_HEIGHTS.touch]);
+    // Turning off the line under each title shrinks the rendered rows; hidden rows never report.
+    for (const key of rendered) {
+      heights = recordRowHeight(heights, { workspaceKey: key, height: oneLineRow }, rendered);
+    }
+
+    expect(heights).toEqual(new Map(rendered.map((key) => [key, oneLineRow])));
+  });
+
+  it("keeps a rendered row that did not change when another one shrinks", () => {
+    let heights = measuredTall();
+
+    // The first row keeps its branch line, so it stays tall and does not report again.
+    for (const key of rendered.slice(1)) {
+      heights = recordRowHeight(heights, { workspaceKey: key, height: oneLineRow }, rendered);
+    }
+
+    expect(heights).toEqual(
+      new Map([
+        [rendered[0], twoLineRow],
+        [rendered[1], oneLineRow],
+        [rendered[2], oneLineRow],
+      ]),
+    );
   });
 });

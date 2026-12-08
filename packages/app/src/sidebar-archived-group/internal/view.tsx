@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Archive from "lucide-react-native/icons/archive";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -68,6 +68,8 @@ export function SidebarArchivedGroup({
       }),
     [expanded, hasMore, open, selection, sizing, space, tallestRow.height, workspaces],
   );
+  const { trackRendered } = tallestRow;
+  useLayoutEffect(() => trackRendered(group?.rows ?? []), [group, trackRendered]);
   const projects = useRowProjects(group?.rows);
   const handleShowMore = useCallback(() => {
     onNavigate?.();
@@ -121,19 +123,25 @@ export function SidebarArchivedGroup({
 
 /**
  * The tallest of the archived rows as last rendered. A host, project or branch line under a
- * title makes a row taller than one line, and the group fits fewer of them.
+ * title makes a row taller than one line, and the group fits fewer of them. Rows the group no
+ * longer renders keep their height until the rows' layout changes.
  */
 function useTallestRow(latest: readonly ArchivedWorkspace[], open: ArchivedWorkspace | null) {
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  // Which rows render depends on the tallest height, so it is known only after the group is laid out.
+  const rendered = useRef<readonly string[]>([]);
   const measure = useCallback((workspaceKey: string, height: number) => {
-    setHeights((previous) => recordRowHeight(previous, workspaceKey, height));
+    setHeights((previous) => recordRowHeight(previous, { workspaceKey, height }, rendered.current));
+  }, []);
+  const trackRendered = useCallback((rows: readonly ArchivedWorkspace[]) => {
+    rendered.current = rows.map((row) => row.key);
   }, []);
   const height = useMemo(() => {
     const rows = open ? [...latest, open] : latest;
     const measured = rows.flatMap((row) => heights.get(row.key) ?? []);
     return measured.length > 0 ? Math.max(...measured) : null;
   }, [heights, latest, open]);
-  return { height, measure };
+  return { height, measure, trackRendered };
 }
 
 const styles = StyleSheet.create((theme) => ({

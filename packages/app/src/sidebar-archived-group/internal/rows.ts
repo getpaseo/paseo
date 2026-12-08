@@ -90,19 +90,23 @@ function rowsThatFit(input: {
 }
 
 /**
- * The rows' rendered heights once `workspaceKey` measured `height`. A row whose height changed
- * means every row's layout changed (sizing, or the lines under a title), so the others' heights
- * are stale, including those of rows no longer rendered, which will never report again.
+ * The rows' heights once one has been measured. A row whose height changed means the rows'
+ * layout changed (sizing, or the lines under a title). A rendered row that did not change keeps
+ * its height, since it will not report again; a row no longer rendered is forgotten, since its
+ * height is stale, and it is measured afresh when it renders again.
  */
 export function recordRowHeight(
   heights: ReadonlyMap<string, number>,
-  workspaceKey: string,
-  height: number,
+  measured: { workspaceKey: string; height: number },
+  rendered: readonly string[],
 ): ReadonlyMap<string, number> {
-  const previous = heights.get(workspaceKey);
-  if (previous === height) return heights;
-  if (previous === undefined) return new Map(heights).set(workspaceKey, height);
-  return new Map([[workspaceKey, height]]);
+  const previous = heights.get(measured.workspaceKey);
+  if (previous === measured.height) return heights;
+  const kept =
+    previous === undefined
+      ? heights
+      : new Map([...heights].filter(([key]) => rendered.includes(key)));
+  return new Map(kept).set(measured.workspaceKey, measured.height);
 }
 
 function groupItems(rows: number, withShowAll: boolean): SidebarItemKind[] {
