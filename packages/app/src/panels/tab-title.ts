@@ -1,3 +1,4 @@
+import { getProviderSubagentDescriptor } from "@/subagents/provider-index";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
 import { queryClient } from "@/data/query-client";
 import { useBrowserStore } from "@/desktop/browser/store";
@@ -43,9 +44,10 @@ export function readTabTitle({ serverId, workspaceId, target }: TabTitleInput): 
       return readAgentTitle(serverId, target.agentId);
     case "provider_subagent":
       return providerSubagentTabLabel(
-        useProviderSubagentStore
-          .getState()
-          .descriptors.get(providerSubagentKey(serverId, target.parentAgentId, target.subagentId)),
+        getProviderSubagentDescriptor(
+          useProviderSubagentStore.getState().descriptors,
+          providerSubagentKey(serverId, target.parentAgentId, target.subagentId),
+        ),
       );
     case "terminal":
       return readTerminalTitle(serverId, workspaceId, target.terminalId);

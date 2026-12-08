@@ -1,38 +1,37 @@
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 
-type DescriptorMap = ReadonlyMap<string, ProviderSubagentDescriptorPayload>;
-const indexes = new WeakMap<DescriptorMap, Map<string, string[]>>();
+type DescriptorBucket = ReadonlyMap<string, ProviderSubagentDescriptorPayload>;
+export type ProviderDescriptors = ReadonlyMap<string, DescriptorBucket>;
 
-export function providerSubagentKeysForParent(
-  descriptors: DescriptorMap,
-  parentPrefix: string,
-): readonly string[] {
-  const index = indexes.get(descriptors) ?? new Map<string, string[]>();
-  const existing = index.get(parentPrefix);
-  if (existing) return existing;
-
-  const keys: string[] = [];
-  for (const key of descriptors.keys()) {
-    if (key.startsWith(parentPrefix)) keys.push(key);
-  }
-  index.set(parentPrefix, keys);
-  indexes.set(descriptors, index);
-  return keys;
+export function getProviderSubagentDescriptor(
+  descriptors: ProviderDescriptors,
+  key: string,
+): ProviderSubagentDescriptorPayload | undefined {
+  const separator = key.indexOf("\0", key.indexOf("\0") + 1);
+  return descriptors.get(key.slice(0, separator + 1))?.get(key);
 }
 
-/** Only the affected parent's membership needs to be rebuilt after a change. */
-export function inheritProviderSubagentIndex(
-  previous: DescriptorMap,
-  next: DescriptorMap,
-  changedParent?: string,
-): void {
-  const index = indexes.get(previous);
-  if (!index) return;
-  if (changedParent !== undefined) {
-    const remaining = new Map(index);
-    remaining.delete(changedParent);
-    indexes.set(next, remaining);
-  } else {
-    indexes.set(next, index);
-  }
+export function replaceProviderDescriptorBucket(
+  descriptors: ProviderDescriptors,
+  prefix: string,
+  bucket: DescriptorBucket,
+): ProviderDescriptors {
+  const next = new Map(descriptors);
+  if (bucket.size > 0) next.set(prefix, bucket);
+  else next.delete(prefix);
+  return next;
+}
+
+export function updateProviderDescriptor(
+  descriptors: ProviderDescriptors,
+  prefix: string,
+  key: string,
+  descriptor?: ProviderSubagentDescriptorPayload,
+): ProviderDescriptors {
+  const previous = descriptors.get(prefix);
+  if (previous?.get(key) === descriptor) return descriptors;
+  const bucket = new Map(previous);
+  if (descriptor) bucket.set(key, descriptor);
+  else bucket.delete(key);
+  return replaceProviderDescriptorBucket(descriptors, prefix, bucket);
 }

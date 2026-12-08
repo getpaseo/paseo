@@ -1,3 +1,4 @@
+import { getProviderSubagentDescriptor } from "@/subagents/provider-index";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -90,7 +91,8 @@ function useProviderSubagentDescriptor(
   context: { serverId: string },
 ): PanelDescriptor {
   const descriptor = useProviderSubagentStore((state) =>
-    state.descriptors.get(
+    getProviderSubagentDescriptor(
+      state.descriptors,
       providerSubagentKey(context.serverId, target.parentAgentId, target.subagentId),
     ),
   );
@@ -122,7 +124,7 @@ function ProviderSubagentPanel() {
   const streamId = `provider:${encodeURIComponent(target.parentAgentId)}:${encodeURIComponent(target.subagentId)}`;
   const { descriptor, timeline } = useProviderSubagentStore(
     useShallow((state) => ({
-      descriptor: state.descriptors.get(key) ?? null,
+      descriptor: getProviderSubagentDescriptor(state.descriptors, key) ?? null,
       timeline: state.timelines.get(key) ?? null,
     })),
   );
