@@ -183,6 +183,22 @@ function copyNodePty(
   }
 }
 
+function cleanupAbandonedAttempts(root: string, keyPrefix: string): void {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (!entry.name.startsWith(keyPrefix) || !CURRENT_RUNTIME_DIRECTORY.test(entry.name)) {
+      continue;
+    }
+    const directory = path.join(root, entry.name);
+    if (isCompleteRuntime(directory)) continue;
+    try {
+      rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // Leave locked abandoned attempts for a later prepare or prune once stale.
+    }
+  }
+}
+
 function isCompleteRuntime(directory: string): boolean {
   return existsSync(path.join(directory, RUNTIME_MARKER));
 }
@@ -207,6 +223,7 @@ export function prepareTerminalWorkerRuntime(
   const keyPrefix = runtimeKeyPrefix(input);
   const existing = findCompleteRuntime(root, keyPrefix);
   if (existing) return runtimeEntry(root, existing);
+  cleanupAbandonedAttempts(root, keyPrefix);
 
   const name = `${keyPrefix}${randomBytes(4).toString("hex")}`;
   const directory = path.join(root, name);
