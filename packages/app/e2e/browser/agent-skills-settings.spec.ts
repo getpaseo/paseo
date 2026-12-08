@@ -108,7 +108,7 @@ test.describe("Host agent skills", () => {
     });
     await openAgentSkillsSettings(page, skills);
     await openSkillSelection(page);
-    await expect(page.getByRole("checkbox", { name: "paseo-loop", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("switch", { name: "paseo-loop", exact: true })).toHaveCount(0);
 
     const dismissedWarning = answerNextRemovalWarning(page, "dismiss");
     await saveSkillSelection(page);
