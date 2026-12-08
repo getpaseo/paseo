@@ -89,14 +89,18 @@ function makeInstalledPlugin(input: {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    chatFooterItems: [],
     notificationOpenHandlers: input.handlers ?? [],
   };
 }

@@ -1,14 +1,15 @@
 import { useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Terminal } from "lucide-react-native";
+import Terminal from "lucide-react-native/icons/terminal";
 import { Text, View } from "react-native";
 import invariant from "tiny-invariant";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
-import { TerminalPane } from "@/components/terminal-pane";
 import { openUrlInWorkspaceBrowser } from "@/desktop/browser/open-url-in-workspace";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+import { createLazyPanel } from "@/panels/lazy-panel";
+import { PanelLoading } from "@/panels/panel-loading";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { terminalTabLabel } from "@/panels/tab-labels";
 import { queryClient } from "@/data/query-client";
@@ -18,6 +19,13 @@ import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory, useWorkspaceFields } from "@/stores/session-store-hooks";
+
+// The pane pulls in xterm, so it loads the first time a terminal tab renders instead of
+// shipping in the entry bundle.
+const TerminalPane = createLazyPanel(
+  async () => (await import("@/components/terminal-pane")).TerminalPane,
+  <PanelLoading testID="terminal-panel-loading" />,
+);
 
 type ListTerminalsPayload = ListTerminalsResponse["payload"];
 

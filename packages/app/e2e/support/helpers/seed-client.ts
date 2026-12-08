@@ -83,7 +83,13 @@ export interface SeedDaemonClient {
     workspace: SeedWorkspaceDescriptor | null;
     error: string | null;
   }>;
-  archiveWorkspace(workspaceId: string): Promise<{ error: string | null }>;
+  archiveWorkspace(
+    workspaceId: string,
+  ): Promise<{ archivedAt: string | null; error: string | null }>;
+  listArchivedWorkspaces(options: {
+    limit: number;
+    includeBackground?: boolean;
+  }): Promise<{ workspaces: { projectId: string }[] }>;
   /**
    * Force the daemon to recompute its git snapshot and diff for a checkout,
    * mirroring the UI's manual refresh. Tests use this to make an out-of-band
@@ -188,7 +194,12 @@ export interface SeedDaemonClient {
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   refreshAgent(agentId: string): Promise<unknown>;
   fetchAgent(options: { agentId: string }): Promise<{
-    agent: { id: string; archivedAt?: string | null; pendingPermissions: Array<{ id: string }> };
+    agent: {
+      id: string;
+      status: string;
+      archivedAt?: string | null;
+      pendingPermissions: Array<{ id: string }>;
+    };
   } | null>;
   getLastServerInfoMessage(): {
     features?: {

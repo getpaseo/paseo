@@ -71,9 +71,11 @@ my-plugin/
 | 旧根入口中的 `plugin.addWorkspacePanel(panel)`                                                | `index.client.tsx` 中的 `client.addWorkspacePanel(panel)`                                                                                          |
 | 带有 `context: "agent"` 的 Agent 面板                                                         | `index.client.tsx` 中的 `client.addAgentPanel(panel)`；省略 `context`                                                                              |
 | 旧根入口中的 `plugin.addCommandCenterItem(item)`                                              | `index.client.tsx` 中的 `client.addCommandCenterItem(item)`                                                                                        |
+| 新的键盘快捷键贡献                                                                            | `index.client.tsx` 中的 `client.addAction(action)` 和 `client.addKeybinding(binding)`；见[操作和键盘快捷键](reference#actions)                     |
 | 旧根入口中的 `plugin.addClientSlashCommand(command)`                                          | `index.client.tsx` 中的 `client.addSlashCommand(command)`                                                                                          |
 | 旧根入口中的 `plugin.addClientSide(fn)`                                                       | 删除这层包装，把 `fn` 的函数体移入默认的客户端入口函数                                                                                             |
 | 旧客户端回调中的 `client.addComposerPill(pill)`                                               | `index.client.tsx` 或被导入的 `client/` 函数中的 `client.addComposerPill(pill)`                                                                    |
+| 新的声明式 Composer 标签贡献                                                                  | `index.client.tsx` 中的 `client.addComposerPillItem({ id, title, Component })`；见 [Composer 标签](reference#composer-pills)                       |
 | 新的编辑器项贡献                                                                              | `index.client.tsx` 中的 `client.addComposerItem(item)`;见[编辑器项](reference#composer-items)                                                      |
 | 新的“新建工作区”项贡献                                                                        | `index.client.tsx` 中的 `client.addNewWorkspaceItem(item)`;见[新建工作区项](reference#new-workspace-items)                                         |
 | 新的标题栏贡献                                                                                | `client.addHeaderButton({ id, workspaceId, button })`                                                                                              |
@@ -82,6 +84,7 @@ my-plugin/
 | 旧根入口中的 `plugin.addTheme(theme)`                                                         | `index.client.tsx` 中的 `client.addTheme(theme)`                                                                                                   |
 | 旧根入口中的 `plugin.addTimelineTransformer(transformer)`                                     | `index.client.tsx` 中的 `client.addTimelineTransformer(transformer)`                                                                               |
 | 旧根入口中的 `plugin.addTimelineRenderer(renderer)`                                           | `index.client.tsx` 中的 `client.addTimelineRenderer(renderer)`                                                                                     |
+| 新的聊天底部栏项贡献                                                                          | `index.client.tsx` 中的 `client.addChatFooterItem({ id, Component })`；见[聊天底部栏项](reference#chat-footer-items)                               |
 | shared 文件中的 `import { defineRpc, defineAttachmentSource } from "@getpaseo/plugin/server"` | `import { defineRpc, defineAttachmentSource } from "@getpaseo/plugin"`                                                                             |
 | 处理函数参数类型 `ZodOutput<typeof contract.input>`                                           | 来自 `@getpaseo/plugin` 的 `RpcInput<typeof contract>`；返回类型使用 `RpcOutput`                                                                   |
 
@@ -189,7 +192,7 @@ const items = turn.entries.filter((entry) => entry.turnId === event.turnId).map(
 ### v0.18 中的 openPanel {#openpanel-in-v018}
 
 `openPanel` 已弃用，在 2027-05-01 之后移除前仍然可用。请通过[工作区布局](./reference.md#workspace-layout)句柄打开面板，
-并在这样做时将 `requirements.paseo` 声明为 `>=0.18.3`。
+并在这样做时将 `requirements.paseo` 声明为 `>=0.19.0`。
 
 `openPanel` 还会显示该工作区，而句柄只做编排。在界面或工作区以外的其他位置，请在 `open` 之后调用 `navigation.openWorkspace`。
 

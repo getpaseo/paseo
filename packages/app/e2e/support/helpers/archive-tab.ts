@@ -219,6 +219,12 @@ export async function expectWorkspaceArchiveOutcome(
   await expectWorkspaceTabVisible(page, input.survivingAgentId);
 }
 
+export async function selectWorkspaceAgentTab(page: Page, agentId: string): Promise<void> {
+  const tab = page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+}
+
 export async function closeActiveAgentWithShortcut(page: Page, agentId: string): Promise<void> {
   await page.keyboard.press("Alt+Shift+w");
   await expectWorkspaceTabHidden(page, agentId);

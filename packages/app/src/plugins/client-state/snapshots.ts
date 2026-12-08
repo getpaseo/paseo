@@ -116,6 +116,7 @@ const indicatorLabelKeys = {
   needs_input: "sidebar.statusBucket.needsInput",
   failed: "sidebar.statusBucket.failed",
   running: "sidebar.statusBucket.working",
+  waiting: "sidebar.statusBucket.waiting",
   attention: "sidebar.statusBucket.readyToReview",
   done: "sidebar.statusBucket.done",
 } as const;

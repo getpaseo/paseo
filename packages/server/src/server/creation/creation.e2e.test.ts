@@ -4,7 +4,7 @@ import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { WebSocket } from "ws";
 import { SessionInboundMessageSchema, WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -12,9 +12,14 @@ import pino from "pino";
 import photon from "@silvia-odwyer/photon-node";
 import type { CreationSnapshot, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 import { readImageDimensions } from "../agent/image-dimensions.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
-import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import {
+  LaunchWrapUnsupportedError,
+  ProviderOptionsValidationError,
+} from "../agent/provider-options.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 function createCreationDaemon(options: Parameters<typeof createTestPaseoDaemon>[0] = {}) {
@@ -483,6 +488,64 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
   },
 );
 
+test.each(["workspace.create", "agent.create"] as const)(
+  "%s names a workspace from an inline screenshot",
+  async (route) => {
+    const root = await mkdtemp(join(tmpdir(), "creation-image-title-"));
+    const cwd = join(root, "project");
+    await mkdir(cwd);
+    try {
+      const daemon = await createCreationDaemon({
+        paseoHomeRoot: root,
+        staticDir: cwd,
+        cleanup: false,
+        isDev: true,
+        agentClients: { mock: new MockLoadTestAgentClient() },
+      });
+      const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+      try {
+        await client.connect();
+        await client.patchDaemonConfig({
+          metadataGeneration: { providers: [{ provider: "mock", model: "ten-second-stream" }] },
+        });
+        const agent = {
+          provider: "mock",
+          cwd,
+          model: "ten-second-stream",
+          initialPrompt: "",
+          images: [
+            {
+              mimeType: "image/png",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+            },
+          ],
+        };
+        const workspaceId =
+          route === "workspace.create"
+            ? (await client.createWorkspace({ source: { kind: "directory", path: cwd }, agent }))
+                .workspace?.id
+            : (await client.createAgent(agent)).workspaceId;
+        expect(workspaceId).toBeTruthy();
+        await expect
+          .poll(
+            async () => {
+              const { entries } = await client.fetchWorkspaces();
+              return entries.find((workspace) => workspace.id === workspaceId)?.title;
+            },
+            { timeout: 5000 },
+          )
+          .toBe("1 image attachment");
+      } finally {
+        await client.close();
+        await daemon.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  20_000,
+);
+
 test("creation clamps image attachments before provider dispatch and later turns stay usable", async () => {
   const directory = await mkdtemp(join(tmpdir(), "creation-image-clamp-"));
   const prompts: AgentPromptInput[] = [];
@@ -719,3 +782,99 @@ test("Hub-shaped keyed agent worktree creation uses workspace setup and preserve
     await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }, 60000);
+
+type AgentCreationRpc = "create_agent_request" | "agent.create.request";
+
+const agentCreationRpcs = [
+  { type: "create_agent_request", idempotencyKey: undefined },
+  { type: "create_agent_request", idempotencyKey: "keyed" },
+  { type: "agent.create.request", idempotencyKey: "keyed" },
+] as const satisfies ReadonlyArray<{ type: AgentCreationRpc; idempotencyKey?: string }>;
+
+function createdAgentProvider(message: SessionOutboundMessage): string {
+  if (message.type === "status" && message.payload.status === "agent_created")
+    return message.payload.agent.provider;
+  if (message.type === "agent.create.response" && message.payload.creation?.agent)
+    return message.payload.creation.agent.provider;
+  throw new Error(`Expected a created agent, got ${JSON.stringify(message)}`);
+}
+
+function failedCreationErrorCode(message: SessionOutboundMessage): string | undefined {
+  if (message.type === "status" && message.payload.status === "agent_create_failed")
+    return message.payload.errorCode;
+  if (message.type === "agent.create.response" && message.payload.creation?.phase === "failed")
+    return message.payload.creation.errorCode;
+  throw new Error(`Expected a failed agent creation, got ${JSON.stringify(message)}`);
+}
+
+test.each(agentCreationRpcs)(
+  "$type (idempotencyKey=$idempotencyKey) creates a Pi agent with a tool policy",
+  async ({ type, idempotencyKey }) => {
+    const directory = await mkdtemp(join(tmpdir(), "creation-tool-policy-"));
+    const daemon = await createCreationDaemon({
+      agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
+    });
+    const peer = await connectCreationPeer(daemon.port);
+    try {
+      const result = await peer.request({
+        type,
+        requestId: "tool-policy",
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        config: {
+          provider: "pi",
+          cwd: directory,
+          toolPolicy: { preapproved: [{ kind: "tool", name: "bash" }], unmatched: "deny" },
+        },
+      });
+      expect(createdAgentProvider(result)).toBe("pi");
+    } finally {
+      peer.close();
+      await daemon.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  60000,
+);
+
+const providerFailures = [
+  {
+    thrown: () =>
+      new ProviderOptionsValidationError("codex", [{ path: ["effort"], message: "Invalid" }]),
+    errorCode: "provider_options_invalid",
+  },
+  { thrown: () => new LaunchWrapUnsupportedError("codex"), errorCode: "launch_wrap_unsupported" },
+  { thrown: () => new Error("Provider crashed"), errorCode: "unknown" },
+];
+
+test.each(
+  agentCreationRpcs.flatMap(({ type, idempotencyKey }) =>
+    providerFailures.map(({ thrown, errorCode }) => ({ type, idempotencyKey, thrown, errorCode })),
+  ),
+)(
+  "$type (idempotencyKey=$idempotencyKey) reports $errorCode when the provider throws",
+  async ({ type, idempotencyKey, thrown, errorCode }) => {
+    const directory = await mkdtemp(join(tmpdir(), "creation-provider-error-"));
+    const daemon = await createCreationDaemon({
+      agentClients: createTestAgentClients({
+        beforeCreateSession: async (config) => {
+          if (!config.internal) throw thrown();
+        },
+      }),
+    });
+    const peer = await connectCreationPeer(daemon.port);
+    try {
+      const result = await peer.request({
+        type,
+        requestId: "provider-error",
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        config: { provider: "codex", cwd: directory },
+      });
+      expect(failedCreationErrorCode(result)).toBe(errorCode);
+    } finally {
+      peer.close();
+      await daemon.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  60000,
+);

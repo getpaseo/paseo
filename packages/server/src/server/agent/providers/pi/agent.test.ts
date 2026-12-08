@@ -16,7 +16,7 @@ import path from "node:path";
 import pino from "pino";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PiProviderOptionsSchema, PiRpcAgentClient, PiRpcAgentSession } from "./agent.js";
@@ -210,6 +210,36 @@ async function createSession(
   const events = new SessionEvents(session);
   return { pi, session, events };
 }
+
+test("puts the MCP server and tool on a live proxy call's timeline row", async () => {
+  const pi = new FakePi();
+  const session = await createClient(pi).createSession(
+    createConfig({ mcpServers: { test_mcp: { type: "stdio", command: "node" } } }),
+    { approveProjectResources: true },
+  );
+  onTestFinished(() => session.close());
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+
+  pi.latestSession().emit({
+    type: "tool_execution_start",
+    toolCallId: "tool-1",
+    toolName: "mcp",
+    args: { tool: "test_mcp_echo_ping" },
+  });
+
+  await vi.waitFor(() =>
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          name: "test_mcp.echo_ping",
+          mcp: { server: "test_mcp", tool: "echo_ping" },
+        }),
+      }),
+    ),
+  );
+});
 
 test("forwards launch-context env to the Pi process launch", async () => {
   const pi = new FakePi();
@@ -552,6 +582,174 @@ describe("PiRpcAgentSession", () => {
     });
     await expect(session.close()).resolves.toBeUndefined();
   });
+  test("answers a Pi select with selectedActionId when it names an offered label", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Allow bash?",
+      options: ["Yes", "No"],
+    });
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([{ id: "ui-1", response: { value: "Yes" } }]);
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
+  test("answers a Pi confirm approved by selectedActionId as confirmed", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "confirm",
+      title: "Authorize",
+      message: "Run it?",
+    });
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "ui-1", response: { confirmed: true } },
+    ]);
+  });
+
+  test("rejects an undeliverable Pi allow and keeps the request pending for a corrected retry", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Allow bash?",
+      options: ["Yes", "No"],
+    });
+
+    await expect(
+      session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Sure" }),
+    ).rejects.toThrow(/"Yes", "No"/);
+    await expect(session.respondToPermission("ui-1", { behavior: "allow" })).rejects.toThrow(
+      /must name the option/,
+    );
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+
+    await session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" });
+    expect(fakeSession.extensionUiResponses).toEqual([{ id: "ui-1", response: { value: "Yes" } }]);
+  });
+
+  test("never answers a free-text Pi input with a generic selectedActionId", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "input",
+      title: "Name?",
+    });
+
+    await expect(
+      session.respondToPermission("ui-1", { behavior: "allow", selectedActionId: "Yes" }),
+    ).rejects.toThrow(/updatedInput\.answers/);
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+  });
+
+  test("prefers updatedInput.answers over selectedActionId and maps a confirm No", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Pick",
+      options: ["A", "B"],
+    });
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-2",
+      method: "confirm",
+      title: "Authorize",
+    });
+
+    await session.respondToPermission("ui-1", {
+      behavior: "allow",
+      selectedActionId: "A",
+      updatedInput: { answers: { Response: "B" } },
+    });
+    await session.respondToPermission("ui-2", { behavior: "allow", selectedActionId: "No" });
+
+    expect(fakeSession.extensionUiResponses).toEqual([
+      { id: "ui-1", response: { value: "B" } },
+      { id: "ui-2", response: { confirmed: false } },
+    ]);
+  });
+
+  test("quotes and caps what a rejected Pi allow echoes back", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+    const options = Array.from({ length: 25 }, (_, index) => `Option ${index}`);
+    options[0] = "Yes', 'No\u001b[31m";
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "Pick",
+      options,
+    });
+
+    const error = await session
+      .respondToPermission("ui-1", { behavior: "allow", selectedActionId: "x".repeat(500) })
+      .catch((caught: unknown) => caught as Error);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain("\"Yes', 'No\\u001b[31m\"");
+    expect(message).not.toContain("\u001b");
+    expect(message).toContain("and 5 more");
+    expect(message).not.toContain("x".repeat(100));
+    expect(message).toContain(`--input '{"answers":{"Response":"<answer>"}}'`);
+  });
+
+  test("caps each echoed option label length in a rejected Pi allow error", async () => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+
+    await session.startTurn("ask");
+    fakeSession.emit({
+      type: "extension_ui_request",
+      id: "ui-long-label",
+      method: "select",
+      title: "Pick",
+      options: ["y".repeat(500), "Short"],
+    });
+
+    const error = await session
+      .respondToPermission("ui-long-label", { behavior: "allow" })
+      .catch((caught: unknown) => caught as Error);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain(`"${"y".repeat(80)}"...`);
+    expect(message).not.toContain("y".repeat(100));
+    expect(message).toContain('"Short"');
+  });
+
   test("bridges Pi RPC select extension UI requests through question permissions", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
@@ -4614,6 +4812,24 @@ describe("Pi catalog model labels", () => {
       label: "Qwen3 IQ3_S (tail skip: on, 52/56)",
     },
     {
+      name: "keeps a colon inside a bracketed model annotation",
+      model: {
+        provider: "amd-tokenlab",
+        id: "Qwen3.8-27B",
+        name: "Qwen3.8-27B [CI: 68.1]",
+      },
+      label: "Qwen3.8-27B [CI: 68.1]",
+    },
+    {
+      name: "drops a vendor prefix that carries a bracketed tag",
+      model: {
+        provider: "openrouter",
+        id: "tokenlab/Qwen3.8-27B",
+        name: "[free] TokenLab: Qwen3.8-27B",
+      },
+      label: "Qwen3.8-27B",
+    },
+    {
       name: "drops the vendor prefix from an upstream model name",
       model: { provider: "openrouter", id: "openai/gpt-5.5", name: "OpenAI: GPT-5.5" },
       label: "GPT-5.5",
@@ -4672,6 +4888,16 @@ test("pi runtime safety protects queued replies and runtime-owned activity", asy
   expect(await session.canStopRuntime!()).toBe(true);
   native.getStateError = new Error("Unable to prove idle");
   await expect(session.canStopRuntime!()).rejects.toThrow("Unable to prove idle");
+});
+
+test("pi runtime safety lets idle cleanup collect a runtime whose process exited", async () => {
+  const runtime = new FakePi();
+  const session = await createClient(runtime).createSession(createConfig());
+  onTestFinished(() => session.close());
+  const native = runtime.latestSession();
+  native.getStateError = new Error("Pi RPC process is closed");
+  native.emit({ type: "process_exit", error: "Pi exited" });
+  expect(await session.canStopRuntime!()).toBe(true);
 });
 
 test("reserves the Pi turn while an image prompt is materialized", async () => {

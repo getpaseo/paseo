@@ -7,6 +7,7 @@ import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-cli
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { getServerId } from "../support/helpers/server-id";
 import { expectWorkspaceAbsentFromSidebar } from "../support/helpers/sidebar";
+import { expectOpenRowShownOnce } from "../support/helpers/sidebar-sections";
 
 async function isWorkspaceListed(seeded: SeededWorkspace): Promise<boolean> {
   const result = await seeded.client.fetchWorkspaces();
@@ -89,7 +90,8 @@ test.describe("Command center archive for a non-Git workspace", () => {
         .getByTestId(`sidebar-project-row-${projectEquivalenceViewKey(seeded.projectKey)}`)
         .first()
         .click();
-      await expect(workspaceRow).toHaveCount(0, { timeout: 10_000 });
+      // A folded project keeps the open workspace's row in view.
+      await expectOpenRowShownOnce(page, seeded.workspaceId);
 
       const panel = await openCommandCenter(page);
       await panel.getByTestId("command-center-input").fill("archive");

@@ -1097,3 +1097,134 @@ async function openCompactUsageWithClock(page: Page, now: Date) {
 async function advanceUsageClock(page: Page, milliseconds: number) {
   await page.clock.fastForward(milliseconds);
 }
+
+test("transient rate-limit backoff stays calm until explicitly refreshed, and sustained backoff shows Error", async ({
+  page,
+}) => {
+  const now = Date.now();
+  const twelveMinutesAgo = new Date(now - 12 * 60_000).toISOString();
+  const tenMinutesFromNow = new Date(now + 10 * 60_000 + 30_000).toISOString();
+  const fiveDaysFromNow = new Date(now + 5 * 24 * 60 * 60_000).toISOString();
+  const [claudeTemplate] = claudeAndCodexReports();
+
+  const availableSnapshot: Extract<UsageReport, { status: "available" }> = {
+    status: "available",
+    planLabel: "Max 20x",
+    windows: [
+      {
+        id: "weekly",
+        label: "Weekly",
+        shortLabel: "wk",
+        summary: true,
+        usedPct: 34,
+        remainingPct: 66,
+        durationSeconds: 7 * 86_400,
+        resetsAt: fiveDaysFromNow,
+        tone: "ok",
+      },
+      {
+        id: "weekly_model_fable",
+        label: "Weekly · Fable",
+        shortLabel: "wk Fable",
+        usedPct: 29,
+        remainingPct: 71,
+        durationSeconds: 7 * 86_400,
+        resetsAt: fiveDaysFromNow,
+        tone: "ok",
+      },
+    ],
+    details: [{ id: "extra_usage", label: "Extra usage", value: "Disabled" }],
+  };
+
+  let mode: "deferred" | "sustained" = "deferred";
+  const makeEntry = (fetchedAt: string): UsageReportEntry =>
+    mode === "deferred"
+      ? {
+          id: "claude:default",
+          account: { label: "dev@example.com" },
+          fetchedAt,
+          successfulAt: twelveMinutesAgo,
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          icon: claudeTemplate!.icon,
+          refreshDeferred: {
+            reason: "Rate limited by Claude.",
+            retryAt: tenMinutesFromNow,
+          },
+          report: availableSnapshot,
+        }
+      : {
+          id: "claude:default",
+          account: { label: "dev@example.com" },
+          fetchedAt,
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          icon: claudeTemplate!.icon,
+          report: {
+            status: "error",
+            error: "Rate limited by Claude.",
+            retryAt: tenMinutesFromNow,
+          },
+          lastSuccessful: {
+            fetchedAt: twelveMinutesAgo,
+            report: availableSnapshot,
+          },
+          loginErrors: [
+            {
+              harness: "Claude",
+              report: {
+                status: "error",
+                error: "Rate limited by Claude.",
+                retryAt: tenMinutesFromNow,
+              },
+            },
+          ],
+        };
+
+  let seq = 0;
+  await installUsageReportsFixture(page, {
+    lists: [
+      () => {
+        seq += 1;
+        return [makeEntry(new Date(now + seq * 1_000).toISOString())];
+      },
+    ],
+  });
+
+  await gotoAppShell(page);
+  // Sidebar stays calm with no red alert triangle during transient backoff.
+  await expectPinnedUsage(page, ["34% wk"]);
+  await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
+
+  // Usage card stays calm: no Error badge, no red banner, no inline notice yet.
+  await openUsageFromItem(page);
+  const card = usageModal(page).getByTestId("usage-report-claude:default");
+  await expect(card).toBeVisible();
+  await expect(card.getByText("Error", { exact: true })).toHaveCount(0);
+  await expect(card.getByTestId("usage-login-error")).toHaveCount(0);
+  await expect(card.getByTestId("usage-notice")).toHaveCount(0);
+
+  // Hovering Refresh shows freshness + muted retry countdown.
+  const refreshButton = card.getByRole("button", { name: "Refresh Claude", exact: true });
+  await refreshButton.hover();
+  await expect(page.getByTestId("usage-freshness-tooltip")).toHaveText(
+    /^Updated 1[23]m ago · Retrying in (9|10)m$/,
+  );
+
+  // Clicking Refresh during cooldown shows subtle muted inline notice, still without red error chrome.
+  await refreshButton.click();
+  await expect(card.getByTestId("usage-notice")).toHaveText(/^Rate limited · retrying in (9|10)m$/);
+  await expect(card.getByText("Error", { exact: true })).toHaveCount(0);
+  await expect(card.getByTestId("usage-login-error")).toHaveCount(0);
+
+  // Once sustained (>30m), server promotes to error -> red Error badge, red banner, and sidebar alert.
+  mode = "sustained";
+  await refreshButton.click();
+  await expect(card.getByText("Error", { exact: true })).toBeVisible();
+  await expect(card.getByTestId("usage-login-error")).toHaveText(
+    /^Claude: Rate limited by Claude\. Retrying in (9|10)m$/,
+  );
+  await expect(card.getByTestId("usage-notice")).toHaveCount(0);
+  await closeUsage(page);
+  await expect(usageItem(page).getByTestId("sidebar-usage-error")).toBeVisible();
+});

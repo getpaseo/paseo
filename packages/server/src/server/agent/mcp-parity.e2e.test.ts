@@ -694,9 +694,6 @@ describe("Suite A: Core Fixes", () => {
     let agentId: string | null = null;
     try {
       agentId = await createTopLevelAgent({ settings: { features: { test_feature: true } } });
-      const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
-
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
       expectAgentFeatureValue(snapshot, "test_feature", true);
@@ -712,9 +709,6 @@ describe("Suite A: Core Fixes", () => {
         provider: "claude/claude-test-model",
         settings: { features: { test_feature: true } },
       });
-      const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
-
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
       expectAgentFeatureValue(snapshot, "test_feature", true);
@@ -732,9 +726,6 @@ describe("Suite A: Core Fixes", () => {
         settings: { features: { test_feature: true } },
       });
       expect(updated.success).toBe(true);
-      const internalSnapshot = daemonHandle.daemon.agentManager.getAgent(agentId);
-      expect(internalSnapshot?.config.featureValues).toEqual({ test_feature: true });
-
       const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
       const snapshot = z.record(z.string(), z.unknown()).parse(status.snapshot);
       expectAgentFeatureValue(snapshot, "test_feature", true);
@@ -1347,13 +1338,26 @@ describe("Suite E: Workspace Tools", () => {
       expect(recordArr(listedBefore.workspaces)).toContainEqual(
         expect.objectContaining({
           workspaceId,
-          title: "Metadata flow",
-          metadata: {
-            issues: ["https://github.com/getpaseo/paseo/issues/10"],
-            body: "Initial body",
-          },
+          name: "Metadata flow",
+          hasMetadata: true,
         }),
       );
+      const listedBeforeRow = recordArr(listedBefore.workspaces).find(
+        (entry) => entry.workspaceId === workspaceId,
+      );
+      expect(listedBeforeRow).not.toHaveProperty("metadata");
+
+      const inspectedBefore = await callToolStructured(topLevelClient, "inspect_workspace", {
+        workspaceId,
+      });
+      expect(inspectedBefore).toMatchObject({
+        workspaceId,
+        title: "Metadata flow",
+        metadata: {
+          issues: ["https://github.com/getpaseo/paseo/issues/10"],
+          body: "Initial body",
+        },
+      });
 
       const child = await callToolStructured(topLevelClient, "create_agent", {
         workspaceId,
@@ -1388,17 +1392,24 @@ describe("Suite E: Workspace Tools", () => {
         },
       });
 
+      const inspectedScoped = await callToolStructured(scoped, "inspect_workspace", {});
+      expect(inspectedScoped).toMatchObject({
+        workspaceId,
+        title: "Metadata flow",
+        metadata: {
+          issues: [
+            "https://github.com/getpaseo/paseo/issues/10",
+            "https://github.com/getpaseo/paseo/issues/20",
+          ],
+          notes: "Added second issue",
+        },
+      });
+
       const listedAfter = await callToolStructured(topLevelClient, "list_workspaces", {});
       expect(recordArr(listedAfter.workspaces)).toContainEqual(
         expect.objectContaining({
           workspaceId,
-          metadata: {
-            issues: [
-              "https://github.com/getpaseo/paseo/issues/10",
-              "https://github.com/getpaseo/paseo/issues/20",
-            ],
-            notes: "Added second issue",
-          },
+          hasMetadata: true,
         }),
       );
 

@@ -271,6 +271,53 @@ describe("AgentDirectoryReplica", () => {
     store.clearSession(serverId);
   });
 
+  it("ignores a lagging running snapshot for a turn already closed by stream_close", () => {
+    const serverId = "agent-replica-stale-running-snapshot";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
+    replica.commitSnapshot(
+      [
+        entry({
+          ...payload("running"),
+          status: "running",
+          activeTurn: { turnId: "turn-1", startedAt: "2026-07-17T00:01:00.000Z" },
+        }),
+      ],
+      [],
+    );
+
+    replica.applyTurnLiveness("agent", { type: "stream_close", turnId: "turn-1" });
+    expect(selectAgentTurnPresentation(store.getSession(serverId), "agent").isActive).toBe(false);
+
+    // An empty directory catch-up re-projects the unchanged idle agent as activeTurn: null;
+    // it must preserve the closed turn marker so a lagging running delta still cannot re-open it.
+    replica.commitChanges([], [], []);
+
+    replica.applyDelta({
+      kind: "upsert",
+      agent: {
+        ...payload("stale usage update"),
+        status: "running",
+        activeTurn: { turnId: "turn-1", startedAt: "2026-07-17T00:01:00.000Z" },
+      },
+      project: entry(payload("project")).project,
+    });
+    expect(selectAgentTurnPresentation(store.getSession(serverId), "agent").isActive).toBe(false);
+
+    replica.applyDelta({
+      kind: "upsert",
+      agent: { ...payload("idle"), status: "idle", activeTurn: null },
+      project: entry(payload("project")).project,
+    });
+    expect(selectAgentTurnPresentation(store.getSession(serverId), "agent").isActive).toBe(false);
+    expect(store.getSession(serverId)?.agents.get("agent")?.turn).toMatchObject({
+      phase: "idle",
+      cancellationRequestId: null,
+    });
+    store.clearSession(serverId);
+  });
+
   it("preserves an unchanged running agent's turn identity during catch-up", () => {
     const serverId = "agent-replica-catch-up";
     const store = useSessionStore.getState();

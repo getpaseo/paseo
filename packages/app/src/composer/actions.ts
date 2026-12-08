@@ -1,5 +1,5 @@
 import type { SelectedFile } from "@/attachments/selected-file";
-import { prepareImageAttachmentsForSend } from "@/attachments/service";
+import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
 import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
@@ -189,12 +189,11 @@ export interface CancelComposerAgentInput {
   client: ComposerCancelClient | null;
   agentId: string;
   isAgentRunning: boolean;
-  isCancellingAgent: boolean;
   isConnected: boolean;
 }
 
 export function cancelComposerAgent(input: CancelComposerAgentInput): Promise<void> | null {
-  if (!input.isAgentRunning || input.isCancellingAgent) return null;
+  if (!input.isAgentRunning) return null;
   if (!input.isConnected || !input.client) return null;
   try {
     return Promise.resolve(input.client.cancelAgent(input.agentId));
@@ -217,6 +216,7 @@ export interface DispatchComposerAgentMessageInput {
   currentModel?: string | null;
   stagedProviderSwitch?: StagedProviderSwitch | null;
   onProviderSwitchCommitted?: (agent: AgentSnapshotPayload | undefined) => void | Promise<void>;
+  onProviderSwitchQueued?: () => void;
 }
 
 function buildPendingProviderSwitch(
@@ -240,6 +240,15 @@ function buildPendingProviderSwitch(
     toModel: input.stagedProviderSwitch.model,
     timestamp,
   });
+}
+
+function isQueuedDeliveryResult(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    "deliveryStatus" in result &&
+    result.deliveryStatus === "queued"
+  );
 }
 
 export async function dispatchComposerAgentMessage(
@@ -281,16 +290,25 @@ export async function dispatchComposerAgentMessage(
         ...(imagePayload.images ? { images: imagePayload.images } : {}),
         attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
       });
+      if (isQueuedDeliveryResult(result)) {
+        input.submission.reject(input.agentId, clientMessageId);
+        input.onProviderSwitchQueued?.();
+        return;
+      }
       input.submission.accept(input.agentId, clientMessageId);
       await input.onProviderSwitchCommitted?.(result.agent);
       return;
     }
-    await input.client.sendAgentMessage(input.agentId, input.text, {
+    const result = await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       ...(imagePayload.images ? { images: imagePayload.images } : {}),
       attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
     });
+    if (isQueuedDeliveryResult(result)) {
+      input.submission.reject(input.agentId, clientMessageId);
+      return;
+    }
     input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {
     input.submission.reject(input.agentId, clientMessageId);
@@ -305,8 +323,10 @@ async function prepareImagePayload(
   input: Pick<DispatchComposerAgentMessageInput, "client" | "uploadImages">,
   images: AttachmentMetadata[],
 ) {
-  if (input.uploadImages) return { attachments: await input.uploadImages(images) };
-  return await prepareImageAttachmentsForSend({ client: input.client, images });
+  return await withRetainedAttachments(images, async () => {
+    if (input.uploadImages) return { attachments: await input.uploadImages(images) };
+    return await prepareImageAttachmentsForSend({ client: input.client, images });
+  });
 }
 
 /** Images the host already holds render as images, the way its timeline echo does. */

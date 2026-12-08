@@ -3,7 +3,7 @@ title: Hub activity
 description: Inspect trigger runs, distinguish filtered events from unrouted ones, and debug a trigger that did not run.
 nav: Activity
 order: 75
-category: Hub
+category: Operations
 ---
 
 # Hub activity
