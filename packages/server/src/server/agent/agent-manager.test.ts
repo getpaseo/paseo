@@ -45,6 +45,7 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
 } from "./agent-messages/index.js";
+import { writeUploadedImage } from "../file-upload/index.js";
 import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import {
@@ -17751,6 +17752,112 @@ test.each(["turn_completed", "turn_failed", "turn_canceled"] as const)(
     }
   },
 );
+
+test("a batched queued message keeps its own images and a later text-only message gets none", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-batched-images-"));
+  const paseoHome = mkdtempSync(join(tmpdir(), "agent-batched-images-home-"));
+  onTestFinished(() => {
+    rmSync(workdir, { recursive: true, force: true });
+    rmSync(paseoHome, { recursive: true, force: true });
+  });
+  const session = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  onTestFinished(() => manager.closeAgent(agent.id));
+  let tick = () => {};
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    paseoHome,
+    isRunning: (id) => manager.hasInFlightRun(id),
+    subscribe: (notify) =>
+      manager.subscribe(
+        (event) => {
+          if (event.type === "agent_state") notify(event.agent.id);
+        },
+        { replayState: false },
+      ),
+    schedule: (_delay, callback) => {
+      tick = callback;
+      return () => {};
+    },
+    // The same mapping the daemon's websocket server uses for a batched delivery.
+    dispatch: async (request) =>
+      (
+        await startAgentRun(manager, agent.id, request.prompt, logger, {
+          idleOnly: request.idleOnly,
+          runOptions: {
+            clientMessageId: request.messageIds[0],
+            ...(request.uploadedImages.length > 0
+              ? { uploadedImages: request.uploadedImages }
+              : {}),
+          },
+        })
+      ).disposition,
+    onError: (error) => {
+      throw error;
+    },
+  });
+  onTestFinished(() => delivery.close());
+  const image = await writeUploadedImage({
+    paseoHome,
+    type: "image",
+    data: "Zmlyc3Q=",
+    mimeType: "image/png",
+  });
+
+  const providerStarted = new Promise<void>((resolve) => {
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "turn_started") {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+  await startAgentRun(manager, agent.id, "original", logger);
+  await manager.waitForAgentRunStart(agent.id);
+  const withImage = await delivery.enqueue({
+    recipientId: agent.id,
+    messageId: "message-a",
+    text: "Please inspect this image.",
+    attachments: [image],
+  });
+  const textOnly = await delivery.enqueue({
+    recipientId: agent.id,
+    messageId: "message-b",
+    text: "Also keep the answer brief.",
+  });
+  tick();
+  await providerStarted;
+  session.pushEvent({
+    type: "turn_completed",
+    provider: "codex",
+    turnId: "active-turn-1",
+  });
+  await Promise.all([withImage.dispatched, textOnly.dispatched]);
+  await manager.flush();
+
+  const rows = (await manager.getTimelineRows(agent.id)).flatMap(({ item }) =>
+    item.type === "user_message" && item.clientMessageId?.startsWith("message-")
+      ? [
+          {
+            id: item.clientMessageId,
+            images: item.images?.map((entry) => entry.id) ?? [],
+          },
+        ]
+      : [],
+  );
+  expect(rows).toEqual([
+    { id: "message-a", images: [image.id] },
+    { id: "message-b", images: [] },
+  ]);
+});
 
 test("an idle-only prompt waits for idle and checks admission before handoff", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-queued-mode-"));
