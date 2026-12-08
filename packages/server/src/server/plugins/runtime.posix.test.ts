@@ -122,6 +122,7 @@ function createTestRuntime(
   return new PluginRuntime(logger, version, {
     ...dependencies,
     sessionHost: dependencies.sessionHost ?? {
+      sendPluginNotification: () => ({ status: "delivered" }),
       async attachPluginSocket(_pluginId, socket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         socket.on("message", (data) => {
@@ -175,6 +176,7 @@ function createTrackedSessionHost() {
       });
     },
     host: {
+      sendPluginNotification: () => ({ status: "delivered" as const }),
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         active.add(socket);

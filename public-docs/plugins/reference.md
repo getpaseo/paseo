@@ -1076,17 +1076,17 @@ export default function contribute(server: PluginServerContext) {
 
 ### Send input and limits
 
-| Field   | Required | Limit / behavior                                                                                                  |
-| ------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `title` | Yes      | Non-empty string after trimming; truncated to 160 characters if longer.                                           |
-| `body`  | Yes      | Trimmed string; truncated to 500 characters if longer.                                                            |
-| `key`   | No       | Trimmed string, 1–128 characters. An identical key in the same scope within 60 seconds returns `deduplicated`.    |
-| `open`  | No       | Declarative tap target (IDs up to 256 chars, serialized up to 1,024 UTF-8 bytes) used when no handler handles it. |
-| `data`  | No       | Plain JSON object up to 1,024 UTF-8 bytes when serialized, passed to `client.onNotificationOpen`.                 |
+| Field   | Required | Limit / behavior                                                                                                        |
+| ------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `title` | Yes      | Non-empty string after trimming; truncated to 160 characters if longer.                                                 |
+| `body`  | Yes      | Trimmed string; truncated to 500 characters if longer.                                                                  |
+| `key`   | No       | Trimmed string, 1–128 characters. A key already `sent` in the same scope in the last 60 seconds returns `deduplicated`. |
+| `open`  | No       | Declarative tap target (IDs up to 256 chars, serialized up to 1,024 UTF-8 bytes) used when no handler handles it.       |
+| `data`  | No       | Plain JSON object up to 1,024 UTF-8 bytes when serialized, passed to `client.onNotificationOpen`.                       |
 
 Declarative `open` targets require no client entry:
 
-- `{ type: "agent", agentId: string }` opens and focuses the agent. When an active visible client is already focused on that agent, Paseo suppresses the notification.
+- `{ type: "agent", agentId: string }` opens and focuses the agent. When the user is already looking at that agent, Paseo [suppresses the notification](#suppressed-notifications).
 - `{ type: "workspace", workspaceId: string }` opens the workspace.
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` opens your plugin's screen with URL params.
 
@@ -1094,11 +1094,21 @@ Deduplication and rate limits apply per scope. A notification with an `agent` ta
 
 `server.notifications.send()` resolves to one of:
 
-- `{ status: "sent", notificationId: string }` when accepted by the daemon for delivery (even if muted on a user's device).
+- `{ status: "sent", notificationId: string }` when accepted by the daemon for delivery. It does not confirm receipt: a user can have it muted, or have no device to receive it.
+- `{ status: "suppressed", reason: "focused" }` when the user is already looking at the agent in `open`.
 - `{ status: "deduplicated" }` when `key` matched a notification sent in the same scope within the last 60 seconds.
 - `{ status: "rate_limited" }` when the scope exceeds its token bucket (burst of 10, refilling 1 every 6 seconds), or an agent-targeted notification exceeds the shared ceiling.
 
 Invalid fields, an empty `title`, or `open`/`data` larger than 1,024 UTF-8 bytes reject the returned promise. Users can mute all plugin notifications or mute individual plugins in **Settings → Notifications**.
+
+### Suppressed notifications {#suppressed-notifications}
+
+Paseo suppresses a notification only when `open.type` is `"agent"` and a desktop or web app meets all of these:
+
+- It is visible and focused on that agent.
+- The user was active in it in the last 3 minutes.
+
+The iOS and Android apps do not count. A suppressed notification raises no system notification and sends no push. It counts against the rate limit and does not use up `key`, so the same send is delivered after the user looks away. Paseo does not retry it for you.
 
 ### Handle notification taps on the client
 

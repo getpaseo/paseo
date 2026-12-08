@@ -19,16 +19,24 @@ function createTestDispatcher(initialNowMs = 1_000_000) {
   let nowMs = initialNowMs;
   let nextId = 0;
   const delivered: ValidatedPluginNotification[] = [];
+  let watchedAgentId: string | null = null;
   const dispatcher = new PluginNotificationDispatcher({
     now: () => nowMs,
     createId: () => `notif-${++nextId}`,
     deliver: (notification) => {
+      if (notification.open?.type === "agent" && notification.open.agentId === watchedAgentId) {
+        return { status: "suppressed", reason: "focused" };
+      }
       delivered.push(notification);
+      return { status: "delivered" };
     },
   });
   return {
     dispatcher,
     delivered,
+    watchAgent: (agentId: string | null) => {
+      watchedAgentId = agentId;
+    },
     advanceTime: (deltaMs: number) => {
       nowMs += deltaMs;
     },
@@ -241,6 +249,56 @@ describe("PluginNotificationDispatcher", () => {
     await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
       status: "deduplicated",
     });
+  });
+
+  it("reports a focus-suppressed send and leaves its key free for the next send", async () => {
+    const { dispatcher, delivered, watchAgent } = createTestDispatcher();
+
+    watchAgent("agent-1");
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "suppressed",
+      reason: "focused",
+    });
+    expect(delivered).toEqual([]);
+
+    watchAgent(null);
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toMatchObject({
+      status: "sent",
+    });
+    expect(delivered).toHaveLength(1);
+
+    // The delivered send owns the key, even once the user is looking again.
+    watchAgent("agent-1");
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "deduplicated",
+    });
+  });
+
+  it("rate limits sends about a focused agent", async () => {
+    const { dispatcher, watchAgent } = createTestDispatcher();
+
+    watchAgent("agent-1");
+    for (let i = 0; i < PLUGIN_NOTIFICATION_BURST_CAPACITY; i++) {
+      await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+        status: "suppressed",
+        reason: "focused",
+      });
+    }
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "rate_limited",
+    });
+  });
+
+  it("delivers one of two concurrent sends with the same key", async () => {
+    const { dispatcher, delivered } = createTestDispatcher();
+
+    const results = await Promise.all([
+      dispatcher.dispatch("plugin-a", aboutAgent("agent-1")),
+      dispatcher.dispatch("plugin-a", aboutAgent("agent-1")),
+    ]);
+
+    expect(results.map((result) => result.status)).toEqual(["sent", "deduplicated"]);
+    expect(delivered).toHaveLength(1);
   });
 
   it("keeps a noisy agent from spending another agent's or the plugin's rate limit", async () => {

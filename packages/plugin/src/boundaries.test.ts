@@ -1047,6 +1047,12 @@ describe("plugin notifications SDK boundary", () => {
           const id: string = result.notificationId;
           void id;
         }
+        if (result.status === "suppressed") {
+          const reason: "focused" = result.reason;
+          void reason;
+          // @ts-expect-error a suppressed notification has no notificationId
+          void result.notificationId;
+        }
         await server.notifications.send({
           title: "Agent ready",
           body: "Done",
