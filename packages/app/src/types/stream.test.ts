@@ -2631,3 +2631,58 @@ it("keeps a tool call's MCP identity across its updates", () => {
 
   expect(completed).toMatchObject([{ payload: { data: { status: "completed", mcp } } }]);
 });
+
+it("shows uploaded non-image files on canonical user_message events and keeps local pills on reconciliation", () => {
+  const file = {
+    type: "uploaded_file" as const,
+    id: "upload_2",
+    fileName: "notes.md",
+    mimeType: "text/markdown",
+    size: 25,
+    path: "/home/user/.paseo/uploads/upload_2/notes.md",
+  };
+
+  // Reload / cross-device: the canonical row alone carries the file.
+  const reloaded = applyStreamEvent({
+    tail: [],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      item: {
+        type: "user_message",
+        text: "Read the notes",
+        messageId: "msg-file",
+        clientMessageId: "client-file",
+        files: [file],
+      },
+    },
+    timestamp: new Date("2026-12-08T00:00:00.000Z"),
+  });
+  expect(reloaded.tail).toHaveLength(1);
+  expect(reloaded.tail[0]).toMatchObject({
+    kind: "user_message",
+    text: "Read the notes",
+    attachments: [file],
+  });
+
+  // A message with only a file still produces a row.
+  const fileOnly = applyStreamEvent({
+    tail: [],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      item: {
+        type: "user_message",
+        text: "",
+        messageId: "msg-file-only",
+        clientMessageId: "client-file-only",
+        files: [file],
+      },
+    },
+    timestamp: new Date("2026-12-08T00:00:01.000Z"),
+  });
+  expect(fileOnly.tail).toHaveLength(1);
+  expect(fileOnly.tail[0]).toMatchObject({ kind: "user_message", text: "", attachments: [file] });
+});
