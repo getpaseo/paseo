@@ -1680,6 +1680,8 @@ export const FetchAgentHistoryRequestMessageSchema = z.object({
   // every row (hosts with `server_info.features.archivedAgentsFilter`).
   // Matching rows follow the requested sort and cursor pagination.
   search: z.string().optional(),
+  // New requests replace in-flight requests in this group on the same connection.
+  searchGroup: z.string().min(1).max(128).optional(),
   sort: z
     .array(
       z.object({

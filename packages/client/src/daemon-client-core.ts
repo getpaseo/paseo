@@ -1118,6 +1118,7 @@ type FetchAgentHistoryRequest = Extract<
 >;
 export type FetchAgentHistoryOptions = Omit<FetchAgentHistoryRequest, "type" | "requestId"> & {
   requestId?: string;
+  signal?: AbortSignal;
 };
 export type FetchAgentHistoryEntry = FetchAgentHistoryPayload["entries"][number];
 export type FetchAgentHistoryPageInfo = FetchAgentHistoryPayload["pageInfo"];
@@ -2702,11 +2703,13 @@ export class DaemonClientCore {
     requestId: string;
     message: SessionInboundMessage;
     timeout?: number;
+    signal?: AbortSignal;
     select: (msg: SessionOutboundMessage) => T | null;
     options?: { skipQueue?: boolean };
     /** Sends the request in another form, such as a binary frame; defaults to `message`. */
     transmit?: () => Promise<void>;
   }): Promise<T> {
+    params.signal?.throwIfAborted();
     const wire = this.owned.prepareRequest(params.message);
     const timeout = params.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS;
     const { promise, cancel } = this.waitForWithCancel<RpcWaitResult<T>>(
@@ -2735,6 +2738,11 @@ export class DaemonClientCore {
 
     // The response deadline still applies while the transport waits for drain.
     void promise.catch(() => undefined);
+    const abort = () => {
+      const reason = params.signal?.reason;
+      cancel(reason instanceof Error ? reason : new DOMException("Request aborted", "AbortError"));
+    };
+    params.signal?.addEventListener("abort", abort, { once: true });
     try {
       const sent = params.transmit
         ? params.transmit()
@@ -2747,6 +2755,7 @@ export class DaemonClientCore {
       cancel(err);
       throw err;
     } finally {
+      params.signal?.removeEventListener("abort", abort);
       await wire.finish();
     }
   }
@@ -3318,12 +3327,14 @@ export class DaemonClientCore {
       requestId: resolvedRequestId,
       ...(options?.filter ? { filter: options.filter } : {}),
       ...(options?.search ? { search: options.search } : {}),
+      ...(options?.searchGroup ? { searchGroup: options.searchGroup } : {}),
       ...(options?.sort ? { sort: options.sort } : {}),
       ...(options?.page ? { page: options.page } : {}),
     });
     return this.sendRequest({
       requestId: resolvedRequestId,
       message,
+      signal: options?.signal,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "fetch_agent_history_response") {
