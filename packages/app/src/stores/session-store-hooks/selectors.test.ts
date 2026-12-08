@@ -661,6 +661,7 @@ it("applies manual order only when requested without mutating the automatic base
     "h:b",
     "h:a",
   ]);
+  expect(composeWorkspaceStructure(input).projects).toBe(input.structure.projects);
 });
 
 describe("workspaces with no project", () => {
