@@ -59,21 +59,26 @@ function expectDiagnosticResolvedPath(diagnostic: string, expectedPath: string):
   expect(diagnostic).toContain(`Resolved path: ${expectedPath}`);
 }
 
+async function writeExecutable(directory: string, name: string, body: string): Promise<string> {
+  if (process.platform === "win32") {
+    const executablePath = path.join(directory, `${name}.cmd`);
+    await writeFile(executablePath, `@echo off\r\n${body}\r\n`);
+    return executablePath;
+  }
+  const executablePath = path.join(directory, name);
+  await writeFile(executablePath, `#!/bin/sh\n${body}\n`);
+  await chmod(executablePath, 0o755);
+  return executablePath;
+}
+
 async function withExecutableOnProviderPath(
   name: string,
   run: (fixture: { env: Record<string, string>; executablePath: string }) => Promise<void>,
+  body = "echo 0.1",
 ): Promise<void> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-path-"));
   try {
-    let executablePath: string;
-    if (process.platform === "win32") {
-      executablePath = path.join(directory, `${name}.cmd`);
-      await writeFile(executablePath, "@echo off\r\necho 0.1\r\n");
-    } else {
-      executablePath = path.join(directory, name);
-      await writeFile(executablePath, "#!/bin/sh\necho 0.1\n");
-      await chmod(executablePath, 0o755);
-    }
+    const executablePath = await writeExecutable(directory, name, body);
     const env = {
       PATH: [directory, process.env.PATH].filter(Boolean).join(path.delimiter),
     };
@@ -157,6 +162,24 @@ describe("ACP provider launch resolution", () => {
       const { diagnostic } = await client.getDiagnostic();
       expectDiagnosticResolvedPath(diagnostic, executablePath);
     });
+  });
+
+  test("runs the Copilot version check with the provider's PATH", async () => {
+    await withExecutableOnProviderPath(
+      "copilot",
+      async ({ env, executablePath }) => {
+        await writeExecutable(path.dirname(executablePath), "paseo-fixture-helper", "echo 9.8.7");
+        const client = new CopilotACPAgentClient({
+          logger: createTestLogger(),
+          runtimeSettings: { env },
+        });
+
+        const { diagnostic } = await client.getDiagnostic();
+
+        expect(diagnostic).toContain("Version: 9.8.7");
+      },
+      "paseo-fixture-helper",
+    );
   });
 
   test("launches a Copilot command override with only its own arguments", async () => {
