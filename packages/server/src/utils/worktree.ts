@@ -6,7 +6,6 @@ import net from "node:net";
 import { createHash } from "node:crypto";
 import stripAnsi from "strip-ansi";
 import pLimit from "p-limit";
-import { execCommand } from "@getpaseo/plugin/server";
 import {
   buildStringCommandShellInvocation,
   createStringCommandShellEnv,
@@ -45,6 +44,7 @@ import {
   resolveRemoteBranchBaseRef,
 } from "./worktree-base-ref.js";
 import { spawnProcess } from "./spawn.js";
+import { OutputTail } from "./output-tail.js";
 import { applyLaunchWrap } from "./launch-wrap.js";
 import { resolvePaseoHome } from "../server/paseo-home.js";
 import { createExternalProcessEnv } from "../server/paseo-env.js";
@@ -209,6 +209,10 @@ function lifecycleCommandInvocation(
   return { shell: launch.command, args: launch.args };
 }
 
+// A lifecycle command's output ends up in its result and, on failure, in the error message and
+// stack. The daemon logs all three, so each stream retains only this much.
+const MAX_LIFECYCLE_COMMAND_OUTPUT_CHARS_PER_STREAM = 64 * 1024;
+
 export class WorktreeSetupError extends Error {
   readonly results: WorktreeSetupCommandResult[];
 
@@ -226,7 +230,6 @@ export type WorktreeTeardownCommandResult = WorktreeSetupCommandResult;
 // (DEFAULT_SESSION_RPC_TIMEOUT_MS in the client). A teardown that runs to this limit, or to a longer
 // one, answers after the app has reported the archive as failed.
 const DEFAULT_WORKTREE_TEARDOWN_TIMEOUT_MS = 60_000;
-const MAX_WORKTREE_TEARDOWN_OUTPUT_CHARS_PER_STREAM = 1024 * 1024;
 
 export class WorktreeTeardownError extends Error {
   readonly results: WorktreeTeardownCommandResult[];
@@ -514,41 +517,7 @@ export function processCarriageReturns(text: string): string {
   return output.join("");
 }
 
-async function execSetupCommand(
-  command: string,
-  options: { cwd: string; env: NodeJS.ProcessEnv; wrap: PreparedWorktreeLifecycleCommand["wrap"] },
-): Promise<WorktreeSetupCommandResult> {
-  const startedAt = Date.now();
-  const shellInvocation = lifecycleCommandInvocation(command, options.wrap);
-  try {
-    // execCommand starts a Windows `.cmd` or `.bat` wrap through cmd.exe; anything else has no shell.
-    const { stdout, stderr } = await execCommand(shellInvocation.shell, shellInvocation.args, {
-      cwd: options.cwd,
-      env: options.env,
-      shell: false,
-    });
-    return {
-      command,
-      cwd: options.cwd,
-      stdout: stdout ?? "",
-      stderr: stderr ?? "",
-      exitCode: 0,
-      durationMs: Date.now() - startedAt,
-    };
-  } catch (error) {
-    const execErr = error as { stdout?: string; stderr?: string; code?: unknown } | undefined;
-    return {
-      command,
-      cwd: options.cwd,
-      stdout: execErr?.stdout ?? "",
-      stderr: execErr?.stderr ?? (error instanceof Error ? error.message : String(error)),
-      exitCode: typeof execErr?.code === "number" ? execErr.code : null,
-      durationMs: Date.now() - startedAt,
-    };
-  }
-}
-
-async function execSetupCommandStreamed(options: {
+async function execLifecycleCommand(options: {
   command: string;
   wrap: PreparedWorktreeLifecycleCommand["wrap"];
   cwd: string;
@@ -556,14 +525,14 @@ async function execSetupCommandStreamed(options: {
   index: number;
   total: number;
   signal?: AbortSignal;
-  maxOutputCharsPerStream?: number;
   onEvent?: (event: WorktreeSetupCommandProgressEvent) => void;
 }): Promise<WorktreeSetupCommandResult> {
   return new Promise((resolvePromise) => {
     const startedAt = Date.now();
-    const outputChunks: Record<"stdout" | "stderr", string[]> = { stdout: [], stderr: [] };
-    const outputLimit = options.maxOutputCharsPerStream ?? Infinity;
-    const remainingOutputChars = { stdout: outputLimit, stderr: outputLimit };
+    const output = {
+      stdout: new OutputTail(MAX_LIFECYCLE_COMMAND_OUTPUT_CHARS_PER_STREAM),
+      stderr: new OutputTail(MAX_LIFECYCLE_COMMAND_OUTPUT_CHARS_PER_STREAM),
+    };
     let settled = false;
     let termination: Promise<unknown> | null = null;
 
@@ -572,11 +541,7 @@ async function execSetupCommandStreamed(options: {
       if (!text) {
         return;
       }
-      const retainedText = text.slice(0, remainingOutputChars[stream]);
-      if (retainedText) {
-        outputChunks[stream].push(retainedText);
-        remainingOutputChars[stream] -= retainedText.length;
-      }
+      output[stream].append(text);
       options.onEvent?.({
         type: "output",
         index: options.index,
@@ -603,8 +568,8 @@ async function execSetupCommandStreamed(options: {
       const result: WorktreeSetupCommandResult = {
         command: options.command,
         cwd: options.cwd,
-        stdout: outputChunks.stdout.join(""),
-        stderr: outputChunks.stderr.join(""),
+        stdout: output.stdout.toString(),
+        stderr: output.stderr.toString(),
         exitCode,
         durationMs: Date.now() - startedAt,
       };
@@ -791,22 +756,16 @@ export async function runWorktreeSetupCommands(options: {
     const setupEnv = createStringCommandShellEnv(
       createExternalProcessEnv(process.env, prepared.env),
     );
-    const result = options.onEvent
-      ? await execSetupCommandStreamed({
-          command: cmd,
-          wrap: prepared.wrap,
-          cwd: options.worktreePath,
-          env: setupEnv,
-          index: index + 1,
-          total: setupCommands.length,
-          signal: options.signal,
-          onEvent: options.onEvent,
-        })
-      : await execSetupCommand(cmd, {
-          cwd: options.worktreePath,
-          env: setupEnv,
-          wrap: prepared.wrap,
-        });
+    const result = await execLifecycleCommand({
+      command: cmd,
+      wrap: prepared.wrap,
+      cwd: options.worktreePath,
+      env: setupEnv,
+      index: index + 1,
+      total: setupCommands.length,
+      signal: options.signal,
+      onEvent: options.onEvent,
+    });
     results.push(result);
 
     if (result.exitCode !== 0) {
@@ -923,7 +882,7 @@ export async function runWorktreeTeardownCommands(options: {
         results,
       );
     }
-    const result = await execSetupCommandStreamed({
+    const result = await execLifecycleCommand({
       command: cmd,
       wrap: prepared.wrap,
       cwd: teardownCwd,
@@ -931,7 +890,6 @@ export async function runWorktreeTeardownCommands(options: {
       index: index + 1,
       total: teardownCommands.length,
       signal: deadline,
-      maxOutputCharsPerStream: MAX_WORKTREE_TEARDOWN_OUTPUT_CHARS_PER_STREAM,
     });
     results.push(result);
 
