@@ -1565,7 +1565,8 @@ export const FetchAgentsRequestMessageSchema = z.object({
   sort: z
     .array(
       z.object({
-        key: z.enum(["status_priority", "created_at", "updated_at", "title"]),
+        // `archived_at` needs `server_info.features.archivedAgentsFilter`.
+        key: z.enum(["status_priority", "created_at", "updated_at", "title", "archived_at"]),
         direction: z.enum(["asc", "desc"]),
       }),
     )
@@ -1667,7 +1668,8 @@ export const FetchAgentHistoryRequestMessageSchema = z.object({
   sort: z
     .array(
       z.object({
-        key: z.enum(["status_priority", "created_at", "updated_at", "title"]),
+        // `archived_at` needs `server_info.features.archivedAgentsFilter`.
+        key: z.enum(["status_priority", "created_at", "updated_at", "title", "archived_at"]),
         direction: z.enum(["asc", "desc"]),
       }),
     )

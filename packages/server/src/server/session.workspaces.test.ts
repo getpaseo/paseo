@@ -3178,20 +3178,27 @@ test("fetch_agent_history_request lists a workspace's archived agents and search
   ];
   session.workspaceRegistry.get = async (workspaceId) =>
     workspaceId === otherWorkspace.workspaceId ? otherWorkspace : workspace;
-  const agent = (id: string, workspaceId: string, archivedAt: string | null, title: string) => ({
-    ...makeAgent({
-      id,
-      cwd,
-      workspaceId,
-      status: "idle",
-      updatedAt: archivedAt ?? "2026-03-05T12:00:00.000Z",
-    }),
+  const agent = (
+    id: string,
+    workspaceId: string,
+    archivedAt: string | null,
+    title: string,
+    updatedAt = archivedAt ?? "2026-03-05T12:00:00.000Z",
+  ) => ({
+    ...makeAgent({ id, cwd, workspaceId, status: "idle", updatedAt }),
     title,
     archivedAt,
   });
   session.listAgentPayloads = async () => [
     agent("active", "ws-archived-only", null, "Fix relay reconnect"),
-    agent("archived-older", "ws-archived-only", "2026-03-02T12:00:00.000Z", "Fix relay handshake"),
+    // Written to after it was archived, so its update time is later than the newer archive.
+    agent(
+      "archived-earlier",
+      "ws-archived-only",
+      "2026-03-02T12:00:00.000Z",
+      "Fix relay handshake",
+      "2026-03-06T12:00:00.000Z",
+    ),
     agent("archived-newer", "ws-archived-only", "2026-03-03T12:00:00.000Z", "Polish sidebar"),
     agent("archived-elsewhere", "ws-other", "2026-03-04T12:00:00.000Z", "Fix relay timeout"),
   ];
@@ -3200,14 +3207,14 @@ test("fetch_agent_history_request lists a workspace's archived agents and search
     type: "fetch_agent_history_request",
     requestId: "req-archived-only",
     filter: { workspaceId: "ws-archived-only", archivedOnly: true },
-    sort: [{ key: "updated_at", direction: "desc" }],
+    sort: [{ key: "archived_at", direction: "desc" }],
     page: { limit: 25 },
   });
 
   const response = filterByType(emitted, "fetch_agent_history_response")[0];
   expect(response.payload.entries.map((entry) => entry.agent.id)).toEqual([
     "archived-newer",
-    "archived-older",
+    "archived-earlier",
   ]);
 
   await session.handleMessage({
@@ -3217,8 +3224,8 @@ test("fetch_agent_history_request lists a workspace's archived agents and search
   });
   const directory = filterByType(emitted, "fetch_agents_response")[0];
   expect(directory.payload.entries.map((entry) => entry.agent.id).sort()).toEqual([
+    "archived-earlier",
     "archived-newer",
-    "archived-older",
   ]);
 
   // Within one workspace its name, branch and project match every row, so only titles are searched.
@@ -3228,7 +3235,7 @@ test("fetch_agent_history_request lists a workspace's archived agents and search
       requestId,
       filter: { workspaceId: "ws-archived-only", archivedOnly: true },
       search: query,
-      sort: [{ key: "updated_at", direction: "desc" }],
+      sort: [{ key: "archived_at", direction: "desc" }],
       page: { limit: 25 },
     });
     const found = filterByType(emitted, "fetch_agent_history_response").find(
@@ -3236,7 +3243,7 @@ test("fetch_agent_history_request lists a workspace's archived agents and search
     );
     return found?.payload.entries.map((entry) => entry.agent.id);
   };
-  expect(await search("req-title", "relay")).toEqual(["archived-older"]);
+  expect(await search("req-title", "relay")).toEqual(["archived-earlier"]);
   expect(await search("req-workspace-name", "archived-only")).toEqual([]);
 });
 
@@ -3295,7 +3302,7 @@ test("fetch_agent_history_request pages a workspace's archived agents without th
       type: "fetch_agent_history_request",
       requestId,
       filter: { workspaceId: workspace.workspaceId, archivedOnly: true, excludeSubagents: true },
-      sort: [{ key: "updated_at", direction: "desc" }],
+      sort: [{ key: "archived_at", direction: "desc" }],
       page: cursor ? { limit: 2, cursor } : { limit: 2 },
     });
     const response = filterByType(emitted, "fetch_agent_history_response").find(

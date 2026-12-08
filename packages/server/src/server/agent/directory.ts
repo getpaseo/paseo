@@ -42,6 +42,7 @@ export const FETCH_AGENTS_SORT_KEYS = [
   "created_at",
   "updated_at",
   "title",
+  "archived_at",
 ] as const;
 
 export type FetchAgentsSortKey = (typeof FETCH_AGENTS_SORT_KEYS)[number];
@@ -69,6 +70,8 @@ export function createFetchAgentsPager(): SortablePager<AgentSnapshotPayload, Fe
           return Date.parse(agent.updatedAt);
         case "title":
           return agent.title?.toLocaleLowerCase() ?? "";
+        case "archived_at":
+          return agent.archivedAt ? Date.parse(agent.archivedAt) : 0;
       }
     },
   });

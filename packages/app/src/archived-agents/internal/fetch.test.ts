@@ -100,13 +100,13 @@ describe("fetchArchivedAgentsPage", () => {
       {
         filter: { workspaceId: "ws-1", archivedOnly: true, excludeSubagents: true },
         search: "login",
-        sort: [{ key: "updated_at", direction: "desc" }],
+        sort: [{ key: "archived_at", direction: "desc" }],
         page: { limit: 1 },
       },
       {
         filter: { workspaceId: "ws-1", archivedOnly: true, excludeSubagents: true },
         search: "login",
-        sort: [{ key: "updated_at", direction: "desc" }],
+        sort: [{ key: "archived_at", direction: "desc" }],
         page: { limit: 1, cursor: "c1" },
       },
     ]);
