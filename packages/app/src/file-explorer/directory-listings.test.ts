@@ -1,3 +1,4 @@
+import { WorkspaceExplorerCache } from "./workspace-cache";
 import { describe, expect, it } from "vitest";
 import type { AgentFileExplorerState, ExplorerDirectory } from "@/stores/session-store";
 import {
@@ -15,7 +16,7 @@ import {
 
 describe("updateExplorerWorkspaceEntry", () => {
   it("retains the host snapshot for an unchanged workspace and registers an uncached one", () => {
-    const empty = new Map<string, AgentFileExplorerState>();
+    const empty = new WorkspaceExplorerCache();
     const initialized = updateExplorerWorkspaceEntry(empty, "active", (state) => state);
     expect(initialized).not.toBe(empty);
     expect(initialized.get("active")?.currentPath).toBe(".");
@@ -27,6 +28,30 @@ describe("updateExplorerWorkspaceEntry", () => {
     expect(changed).not.toBe(initialized);
     expect(changed.get("active")?.selectedEntryPath).toBe("docs/index.md");
     expect(initialized.get("active")?.selectedEntryPath).toBeNull();
+  });
+
+  it("retains distinct entries that have the same workspace hash", () => {
+    // These strings collide under the cache's FNV-1a hash.
+    const first = updateExplorerWorkspaceEntry(
+      new WorkspaceExplorerCache(),
+      "costarring",
+      (state) => ({
+        ...state,
+        selectedEntryPath: "first",
+      }),
+    );
+    const both = updateExplorerWorkspaceEntry(first, "liquid", (state) => ({
+      ...state,
+      selectedEntryPath: "second",
+    }));
+    const updated = updateExplorerWorkspaceEntry(both, "costarring", (state) => ({
+      ...state,
+      selectedEntryPath: "updated",
+    }));
+    expect(first.get("liquid")).toBeUndefined();
+    expect(both.get("costarring")?.selectedEntryPath).toBe("first");
+    expect(updated.get("costarring")?.selectedEntryPath).toBe("updated");
+    expect(updated.get("liquid")).toBe(both.get("liquid"));
   });
 });
 
