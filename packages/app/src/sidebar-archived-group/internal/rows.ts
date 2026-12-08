@@ -2,6 +2,7 @@ import type { ArchivedWorkspace } from "@/archived-workspaces";
 import { selectCollapsedRow } from "@/components/sidebar/sidebar-group-visibility";
 import { sidebarSectionHeight, type SidebarItemKind } from "@/components/sidebar/sidebar-metrics";
 import type { ControlSizing } from "@/components/ui/control-geometry";
+import { ROW_HEIGHTS } from "@/styles/density";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 
 /** Rows the group shows before "Show all" takes over. */
@@ -18,7 +19,9 @@ export interface ArchivedGroup {
  * container, and takes the last row of an open group when it is older than the rows above it.
  *
  * Open, the group takes at most half of `space`, the height it shares with the list above it,
- * so a short sidebar shows fewer rows and "Show all" offers the rest. It never scrolls.
+ * so a short sidebar shows fewer rows and "Show all" offers the rest. It never scrolls. A row
+ * counts as `rowHeight` once one has been measured: a host, project or branch line under the
+ * title makes it taller than a one-line row.
  */
 export function selectArchivedGroup(input: {
   /** Latest archive first. */
@@ -30,6 +33,8 @@ export function selectArchivedGroup(input: {
   /** Null until the sidebar has been measured. */
   space: number | null;
   sizing: ControlSizing;
+  /** The tallest rendered row; null until a row has been measured. */
+  rowHeight: number | null;
 }): ArchivedGroup | null {
   const { latest, open } = input;
   if (latest.length === 0 && !open) return null;
@@ -40,7 +45,13 @@ export function selectArchivedGroup(input: {
   }
 
   const maxHeight = input.space === null ? null : input.space / 2;
-  const fit = (withShowAll: boolean) => rowsThatFit(maxHeight, input.sizing, withShowAll);
+  const fit = (withShowAll: boolean) =>
+    rowsThatFit({
+      maxHeight,
+      sizing: input.sizing,
+      rowHeight: input.rowHeight,
+      withShowAll,
+    });
   const everything = arrange(input, fit(false));
   return everything.showMore ? arrange(input, fit(true)) : everything;
 }
@@ -60,10 +71,20 @@ function arrange(
 }
 
 /** The most rows, up to the limit and at least one, whose group fits in `maxHeight`. */
-function rowsThatFit(maxHeight: number | null, sizing: ControlSizing, withShowAll: boolean) {
+function rowsThatFit(input: {
+  maxHeight: number | null;
+  sizing: ControlSizing;
+  rowHeight: number | null;
+  withShowAll: boolean;
+}) {
+  const { maxHeight, sizing } = input;
   if (maxHeight === null) return ARCHIVED_GROUP_LIMIT;
+  // Section padding is set by a one-line row; a taller row only adds its own extra height.
+  const extraPerRow = Math.max(0, (input.rowHeight ?? 0) - ROW_HEIGHTS[sizing]);
   for (let count = ARCHIVED_GROUP_LIMIT; count > 1; count--) {
-    if (sidebarSectionHeight(groupItems(count, withShowAll), sizing) <= maxHeight) return count;
+    const height =
+      sidebarSectionHeight(groupItems(count, input.withShowAll), sizing) + count * extraPerRow;
+    if (height <= maxHeight) return count;
   }
   return 1;
 }

@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { SIDEBAR_CONTENT_END_INSET, SIDEBAR_ITEM_GAP } from "@/components/sidebar/sidebar-metrics";
 import { useTranslation } from "react-i18next";
-import { View, type PressableStateCallbackType } from "react-native";
+import { View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
@@ -179,12 +179,15 @@ export function ArchivedRow({
   hostBadge,
   selected,
   onNavigate,
+  onMeasure,
 }: {
   workspace: ArchivedWorkspace;
   project: RowProject | undefined;
   hostBadge: HostBadgeModel | null;
   selected: boolean;
   onNavigate?: () => void;
+  /** Receives the row's rendered height, without the gap under it. */
+  onMeasure: (workspaceKey: string, height: number) => void;
 }) {
   const { t } = useTranslation();
   const {
@@ -198,6 +201,10 @@ export function ArchivedRow({
 
   const handlePointerEnter = useCallback(() => setPointerInside(true), []);
   const handlePointerLeave = useCallback(() => setPointerInside(false), []);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => onMeasure(workspace.key, event.nativeEvent.layout.height),
+    [onMeasure, workspace.key],
+  );
   const handlePress = useCallback(() => {
     onNavigate?.();
     openArchivedWorkspace(workspace);
@@ -223,7 +230,12 @@ export function ArchivedRow({
   const accessibilityLabel = `${rowLabel}, ${t("agentList.badges.archived")}`;
 
   return (
-    <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+    <View
+      style={styles.slot}
+      onLayout={handleLayout}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+    >
       <ContextMenu open={contextMenuOpen} onOpenChange={setContextMenuOpen}>
         <ContextMenuTrigger
           enabledOnMobile={false}
@@ -273,9 +285,12 @@ export function ArchivedRow({
 
 // Kept in step with `workspaceRow` in sidebar-workspace-list.tsx.
 const styles = StyleSheet.create((theme) => ({
+  // The gap sits outside the measured box, so a measure is the row's own height.
+  slot: {
+    marginBottom: SIDEBAR_ITEM_GAP,
+  },
   row: {
     minHeight: density.rowHeight,
-    marginBottom: SIDEBAR_ITEM_GAP,
     paddingVertical: theme.spacing[2],
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,

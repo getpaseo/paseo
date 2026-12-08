@@ -1,9 +1,13 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import Archive from "lucide-react-native/icons/archive";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useArchivedWorkspace, useArchivedWorkspaces } from "@/archived-workspaces";
+import {
+  useArchivedWorkspace,
+  useArchivedWorkspaces,
+  type ArchivedWorkspace,
+} from "@/archived-workspaces";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import { SidebarGroupLink } from "@/components/sidebar/sidebar-group-link";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
@@ -49,6 +53,7 @@ export function SidebarArchivedGroup({
   const expanded = useSidebarCollapsedSectionsStore((state) => state.expandedArchived);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleArchivedExpanded);
   const sizing = controlSizingForLayout(useIsCompactFormFactor());
+  const tallestRow = useTallestRow(workspaces, open);
   const group = useMemo(
     () =>
       selectArchivedGroup({
@@ -59,8 +64,9 @@ export function SidebarArchivedGroup({
         selection,
         space,
         sizing,
+        rowHeight: tallestRow.height,
       }),
-    [expanded, hasMore, open, selection, sizing, space, workspaces],
+    [expanded, hasMore, open, selection, sizing, space, tallestRow.height, workspaces],
   );
   const projects = useRowProjects(group?.rows);
   const handleShowMore = useCallback(() => {
@@ -97,6 +103,7 @@ export function SidebarArchivedGroup({
                 selection.workspaceId === workspace.workspaceId
               }
               onNavigate={onNavigate}
+              onMeasure={tallestRow.measure}
             />
           ))}
           {group.showMore ? (
@@ -110,6 +117,27 @@ export function SidebarArchivedGroup({
       ) : null}
     </View>
   );
+}
+
+/**
+ * The tallest of the archived rows as last rendered. A host, project or branch line under a
+ * title makes a row taller than one line, and the group fits fewer of them.
+ */
+function useTallestRow(latest: readonly ArchivedWorkspace[], open: ArchivedWorkspace | null) {
+  const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const measure = useCallback((workspaceKey: string, height: number) => {
+    setHeights((previous) =>
+      previous.get(workspaceKey) === height
+        ? previous
+        : new Map(previous).set(workspaceKey, height),
+    );
+  }, []);
+  const height = useMemo(() => {
+    const rows = open ? [...latest, open] : latest;
+    const measured = rows.flatMap((row) => heights.get(row.key) ?? []);
+    return measured.length > 0 ? Math.max(...measured) : null;
+  }, [heights, latest, open]);
+  return { height, measure };
 }
 
 const styles = StyleSheet.create((theme) => ({

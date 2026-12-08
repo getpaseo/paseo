@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ArchivedWorkspace } from "@/archived-workspaces";
 import { sidebarSectionHeight } from "@/components/sidebar/sidebar-metrics";
+import { ROW_HEIGHTS } from "@/styles/density";
 import { ARCHIVED_GROUP_LIMIT, selectArchivedGroup } from "./rows";
 
 function archived(workspaceId: string): ArchivedWorkspace {
@@ -18,7 +19,7 @@ function archived(workspaceId: string): ArchivedWorkspace {
 }
 
 /** Room for every row the group can show. */
-const ON_A_TALL_SIDEBAR = { space: 2000, sizing: "pointer" } as const;
+const ON_A_TALL_SIDEBAR = { space: 2000, sizing: "pointer", rowHeight: null } as const;
 
 const LATEST = ["1", "2", "3", "4", "5", "6", "7"].map(archived);
 
@@ -150,6 +151,7 @@ describe("selectArchivedGroup", () => {
         selection: null,
         space: spaceFor(["row", "row", "row", "link"]),
         sizing: "touch",
+        rowHeight: null,
       });
 
       expect(names(group)).toEqual(["1", "2", "3"]);
@@ -165,6 +167,7 @@ describe("selectArchivedGroup", () => {
         selection: null,
         space: spaceFor(["row", "row", "row", "row"]),
         sizing: "touch",
+        rowHeight: null,
       });
 
       expect(names(group)).toEqual(["1", "2", "3", "4"]);
@@ -180,9 +183,28 @@ describe("selectArchivedGroup", () => {
         selection: null,
         space: spaceFor(["row", "row", "row", "link"]),
         sizing: "touch",
+        rowHeight: null,
       });
 
       expect(names(group)).toEqual(["1", "2", "older"]);
+      expect(group?.showMore).toBe(true);
+    });
+
+    it("fits fewer rows when the rendered rows are taller than one line", () => {
+      // A row with a host, project or branch line under its title.
+      const twoLineRow = ROW_HEIGHTS.touch + 16;
+      const group = selectArchivedGroup({
+        latest: LATEST,
+        hasMore: true,
+        open: null,
+        expanded: true,
+        selection: null,
+        space: spaceFor(["row", "row", "row", "link"]),
+        sizing: "touch",
+        rowHeight: twoLineRow,
+      });
+
+      expect(names(group)).toEqual(["1", "2"]);
       expect(group?.showMore).toBe(true);
     });
 
@@ -195,6 +217,7 @@ describe("selectArchivedGroup", () => {
         selection: null,
         space: 0,
         sizing: "touch",
+        rowHeight: null,
       });
 
       expect(names(group)).toEqual(["1"]);
