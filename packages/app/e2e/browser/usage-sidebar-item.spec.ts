@@ -21,6 +21,7 @@ import {
   claudeAndCodexReports,
   closeUsage,
   closeUsageFromBackdrop,
+  dragSidebarOuterEdgeTo,
   closeUsageOptions,
   expectNoUsageItem,
   expectPinnedUsage,
@@ -646,16 +647,7 @@ test("sidebar usage falls back to period shorthands before dropping all labels",
 
   await expectPinnedUsage(page, ["6% wk", "20% 5h", "100% 5h", "14% wk", "22% wk", "97% wk"]);
 
-  const handle = page.getByTestId("left-sidebar-resize-handle");
-  const dragSidebarTo = async (targetX: number) => {
-    const box = (await handle.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(targetX, box.y + box.height / 2, { steps: 10 });
-    await page.mouse.up();
-  };
-
-  await dragSidebarTo(600);
+  await dragSidebarOuterEdgeTo(page, 600);
   await expectPinnedUsage(page, [
     "6% Gemini wk",
     "20% Gemini 5h",
@@ -665,7 +657,7 @@ test("sidebar usage falls back to period shorthands before dropping all labels",
     "97% wk",
   ]);
 
-  await dragSidebarTo(300);
+  await dragSidebarOuterEdgeTo(page, 300);
   await expectPinnedUsage(page, ["6%", "20%", "100%", "14%", "22%", "97%"]);
 });
 
