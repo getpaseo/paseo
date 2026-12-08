@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -93,6 +93,72 @@ describe("open-project-routing", () => {
         isDefaultApp: false,
       }),
     ).toBe(firstFolder);
+  });
+
+  it("opens the first folder on warm second-instance multi-folder drops with Chromium switches", () => {
+    const firstFolder = createTempDir();
+    const secondFolder = createTempDir();
+
+    expect(
+      parseOpenProjectPathFromArgv({
+        argv: [
+          "C:\\Program Files\\Paseo\\Paseo.exe",
+          "--allow-file-access-from-files",
+          "--secure-schemes=paseo",
+          "--fetch-schemes=paseo",
+          "--standard-schemes=paseo",
+          firstFolder,
+          secondFolder,
+        ],
+        isDefaultApp: false,
+        isSecondInstance: true,
+      }),
+    ).toBe(firstFolder);
+  });
+
+  it.each([
+    { order: "file before folder", build: (file: string, folder: string) => [file, folder] },
+    { order: "folder before file", build: (file: string, folder: string) => [folder, file] },
+  ])("opens the folder on mixed folder and file drops ($order)", ({ build }) => {
+    const parent = createTempDir();
+    const filePath = path.join(parent, "readme.txt");
+    writeFileSync(filePath, "probe");
+    const folderPath = createTempDir();
+
+    expect(
+      parseOpenProjectPathFromArgv({
+        argv: ["Paseo.exe", ...build(filePath, folderPath)],
+        isDefaultApp: false,
+      }),
+    ).toBe(folderPath);
+
+    expect(
+      parseOpenProjectPathFromArgv({
+        argv: [
+          "Paseo.exe",
+          "--allow-file-access-from-files",
+          "--secure-schemes=paseo",
+          "--fetch-schemes=paseo",
+          "--standard-schemes=paseo",
+          ...build(filePath, folderPath),
+        ],
+        isDefaultApp: false,
+        isSecondInstance: true,
+      }),
+    ).toBe(folderPath);
+  });
+
+  it("returns null when only a file is dropped", () => {
+    const parent = createTempDir();
+    const filePath = path.join(parent, "readme.txt");
+    writeFileSync(filePath, "probe");
+
+    expect(
+      parseOpenProjectPathFromArgv({
+        argv: ["Paseo.exe", filePath],
+        isDefaultApp: false,
+      }),
+    ).toBeNull();
   });
 
   it("keeps CLI help with repeated directory-valued --home options in CLI mode", () => {
