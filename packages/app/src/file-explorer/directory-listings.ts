@@ -6,9 +6,58 @@ export type DirectoryListingResult =
   | null
   | typeof DIRECTORY_LISTING_INVALIDATED;
 
+const REFRESH_CONCURRENCY = 8;
+
 type UpdateExplorerState = (
   update: (state: AgentFileExplorerState) => AgentFileExplorerState,
 ) => AgentFileExplorerState | null;
+
+export async function reloadExplorerDirectoryBatch({
+  paths,
+  getState,
+  updateState,
+  listDirectory,
+  fallbackError,
+}: {
+  paths: readonly string[];
+  getState: () => AgentFileExplorerState | undefined;
+  updateState: UpdateExplorerState;
+  listDirectory: (path: string) => Promise<ExplorerDirectory>;
+  fallbackError: string;
+}): Promise<void> {
+  const initial = getState();
+  if (!initial || paths.length === 0) return;
+  const generation = initial.listingGeneration;
+  const loaded = new Map<string, ExplorerDirectory>();
+  let lastError: string | null = null;
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(REFRESH_CONCURRENCY, paths.length) }, load));
+  if (getState()?.listingGeneration !== generation) return;
+  updateState((state) => {
+    if (state.listingGeneration !== generation) return state;
+    let directories = state.directories;
+    for (const [path, listing] of loaded) {
+      if (state.directories.get(path) === initial.directories.get(path)) {
+        if (directories === state.directories) directories = new Map(directories);
+        directories.set(path, listing);
+      }
+    }
+    return { ...state, directories, lastError };
+  });
+
+  async function load() {
+    while (next < paths.length && getState()?.listingGeneration === generation) {
+      const path = paths[next++]!;
+      try {
+        const listing = await listDirectory(path);
+        loaded.set(listing.path, listing);
+        lastError = null;
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : fallbackError;
+      }
+    }
+  }
+}
 
 function pushHistory(history: string[], path: string): string[] {
   const normalizedHistory = history.length === 0 ? ["."] : history;
