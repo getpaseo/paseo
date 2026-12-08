@@ -6530,7 +6530,7 @@ export class AgentManager {
       }
 
       await this.refreshSessionState(managed, { emit: false });
-      await this.answerPendingWithToolPolicy(managed);
+      const heldRequests = this.holdToolPolicyRequests(managed);
       this.assertAgentRegistrationActive(managed);
       managed.lifecycle = "idle";
       // Stamping now over a restored timestamp rewrote the workspace's "last used" in the
@@ -6543,6 +6543,10 @@ export class AgentManager {
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: false });
       this.subscribeToSession(managed);
+      for (const request of heldRequests) {
+        const { provider } = request;
+        this.enqueueSessionEvent(managed.id, { type: "permission_requested", provider, request });
+      }
       await this.drainSessionEvents(managed.id);
       this.assertAgentRegistrationActive(managed);
       return { ...managed };
@@ -7732,14 +7736,18 @@ export class AgentManager {
     }
   }
 
-  /** A request raised while the session opened never arrives as an event. */
-  private async answerPendingWithToolPolicy(agent: ActiveManagedAgent): Promise<void> {
-    if (this.historySessions.has(agent.session)) return;
-    for (const request of Array.from(agent.pendingPermissions.values())) {
-      if (await this.answerWithToolPolicy(agent, request)) {
-        agent.pendingPermissions.delete(request.id);
-      }
-    }
+  /**
+   * A request raised while the session opened never arrives as an event. Takes the ones the tool
+   * policy covers off the pending list, to be delivered once the manager is listening: answering
+   * earlier would let the turn ask again with nobody there to hear it.
+   */
+  private holdToolPolicyRequests(agent: ActiveManagedAgent): AgentPermissionRequest[] {
+    if (this.historySessions.has(agent.session)) return [];
+    const held = Array.from(agent.pendingPermissions.values()).filter(
+      (request) => answerFromToolPolicy(agent.config.toolPolicy, request) !== null,
+    );
+    for (const request of held) agent.pendingPermissions.delete(request.id);
+    return held;
   }
 
   private async withInheritedToolPolicy(

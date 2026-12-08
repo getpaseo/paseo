@@ -18567,12 +18567,25 @@ describe("tool policy", () => {
       private readonly pending = new Map<
         string,
         { request: AgentPermissionRequest; resolve: (response: AgentPermissionResponse) => void }
-      >(
-        pendingAtOpen.map((scripted, index) => {
-          const request = { ...scripted, id: `restored-${index}`, provider: "codex" };
-          return [request.id, { request, resolve: () => {} }];
-        }),
-      );
+      >();
+
+      constructor(config: AgentSessionConfig) {
+        super(config);
+        // Held but never announced. Answering one lets the turn go on to ask again.
+        for (const [index, scripted] of pendingAtOpen.entries()) {
+          const request = { ...scripted, id: `restored-${index}`, provider: this.provider };
+          const askAgain = () => {
+            const next = { ...request, id: `next-${index}` };
+            this.pending.set(next.id, { request: next, resolve: () => {} });
+            this.pushEvent({
+              type: "permission_requested",
+              provider: this.provider,
+              request: next,
+            });
+          };
+          this.pending.set(request.id, { request, resolve: askAgain });
+        }
+      }
 
       override getPendingPermissions(): AgentPermissionRequest[] {
         return Array.from(this.pending.values(), (entry) => entry.request);
@@ -18705,7 +18718,7 @@ describe("tool policy", () => {
       createAgent,
       runAnswered,
       runPrompted,
-      /** Sessions opened from now on already hold this request, and never announce it. */
+      /** Sessions opened from now on already hold this request. */
       openWithPending(request: ScriptedRequest) {
         pendingAtOpen.push(request);
       },
@@ -18791,7 +18804,7 @@ describe("tool policy", () => {
   });
 
   test.each([
-    ["denies it when unmatched is deny", "deny" as const, ["deny"], 0],
+    ["denies it and the next one when unmatched is deny", "deny" as const, ["deny", "deny"], 0],
     ["leaves it to a person by default", "ask" as const, [], 1],
   ])(
     "for a request already pending when the session opens, %s",
