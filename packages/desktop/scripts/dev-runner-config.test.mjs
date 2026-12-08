@@ -10,15 +10,18 @@ import {
 } from "./dev-runner-config.mjs";
 
 describe("desktop dev process ownership", () => {
-  test("makes the signal-handling runner the workspace terminal process", () => {
+  test("runs the signal-handling runner in the process the workspace shell starts", () => {
     const paseoConfig = JSON.parse(
       readFileSync(new URL("../../../paseo.json", import.meta.url), "utf8"),
     );
+    const serviceScript = readFileSync(
+      new URL("../../../scripts/dev-service.mjs", import.meta.url),
+      "utf8",
+    );
     const devScript = readFileSync(new URL("./dev.mjs", import.meta.url), "utf8");
 
-    expect(paseoConfig.scripts.desktop.command).toContain(
-      "exec node ./packages/desktop/scripts/dev.mjs",
-    );
+    expect(paseoConfig.scripts.desktop.command).toBe("node ./scripts/dev-service.mjs desktop");
+    expect(serviceScript).toContain("await import(launcher.href)");
     expect(devScript).toContain('await import("./dev-runner.mjs")');
   });
 

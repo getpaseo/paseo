@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { configureDevHome, resolveDevDaemonEndpoint } from "./dev-home.mjs";
+import { configureDevHome, resolveDevDaemonEndpoint, workspaceServiceEnv } from "./dev-home.mjs";
 
 function inTempDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "dev-home-"));
@@ -47,4 +47,45 @@ test("clients reach a wildcard or loopback daemon through localhost", () => {
     resolveDevDaemonEndpoint({ PASEO_DEV_DAEMON_ENDPOINT: "example.test:1" }),
     "example.test:1",
   );
+});
+
+const managedHome = (root) => ({
+  PASEO_DEV_MANAGED_HOME: "1",
+  PASEO_DEV_ROOT: root,
+  PASEO_HOME: join(root, ".dev", "paseo-home"),
+});
+
+test("workspace services keep dev state in their worktree and use the ports Paseo assigned", () => {
+  const daemon = { PASEO_WORKTREE_PATH: "/worktree", PASEO_PORT: "7100" };
+  assert.deepEqual(workspaceServiceEnv("daemon", daemon, "/elsewhere"), {
+    ...managedHome("/worktree"),
+    PASEO_SKIP_DEV_SERVER_BUILD: "1",
+    PASEO_LISTEN: "0.0.0.0:7100",
+  });
+
+  const app = {
+    PASEO_WORKTREE_PATH: "/worktree",
+    PASEO_SERVICE_DAEMON_PORT: "7100",
+    PASEO_PORT: "7200",
+  };
+  assert.deepEqual(workspaceServiceEnv("app", app, "/elsewhere"), {
+    ...managedHome("/worktree"),
+    PASEO_LISTEN: "0.0.0.0:7100",
+    PASEO_DEV_DAEMON_ENDPOINT: "localhost:7100",
+    EXPO_PORT: "7200",
+  });
+});
+
+test("a workspace service without Paseo's variables uses its directory and the default dev ports", () => {
+  assert.deepEqual(workspaceServiceEnv("daemon", {}, "/checkout"), {
+    ...managedHome("/checkout"),
+    PASEO_SKIP_DEV_SERVER_BUILD: "1",
+    PASEO_LISTEN: "0.0.0.0:6768",
+  });
+  assert.deepEqual(workspaceServiceEnv("desktop", {}, "/checkout"), {
+    ...managedHome("/checkout"),
+    PASEO_LISTEN: "0.0.0.0:6768",
+    PASEO_DEV_DAEMON_ENDPOINT: "localhost:6768",
+    EXPO_PORT: "",
+  });
 });

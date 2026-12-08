@@ -426,16 +426,19 @@ Windows. They inherit the daemon environment plus Paseo's lifecycle variables;
 login and interactive shell startup files are not loaded, and Bash's `BASH_ENV`
 hook is unset. ACP single-string terminal commands use the same non-login Bash
 behavior on macOS/Linux, but preserve their existing `cmd.exe /c` string semantics
-on Windows. Service scripts are separate:
-they launch in a terminal and receive the service environment described below.
+on Windows. Service scripts are separate: Paseo types them into a terminal
+running the default shell (`$SHELL` on macOS/Linux, `cmd.exe` on Windows), and
+they receive the service environment described below.
 
-Because the shell differs per platform, a lifecycle command that must run
-everywhere cannot use POSIX-only syntax — `VAR=1 cmd` env prefixes, `$VAR`
-expansion, `cp`/`rm`, or a `./scripts/*.sh` entrypoint all fail under PowerShell,
-and `bash` is not guaranteed to exist on Windows. Put that logic in a Node script
-that reads what it needs from `process.env` and invoke it as
-`node ./scripts/<name>.mjs`. This repo's own setup does exactly that in
-`scripts/seed-worktree-dev-state.mjs` and `scripts/seed-ios-native-cache.mjs`.
+Because the shell differs per platform, a lifecycle or service command that must
+run everywhere cannot use POSIX-only syntax — `VAR=1 cmd` env prefixes, `$VAR` or
+`${VAR:-default}` expansion, `exec`, `cp`/`rm`, or a `./scripts/*.sh` entrypoint
+all fail under PowerShell or `cmd.exe`, and `bash` is not guaranteed to exist on
+Windows. Put that logic in a Node script that reads what it needs from
+`process.env` and invoke it as `node ./scripts/<name>.mjs`. This repo's own setup
+does exactly that in `scripts/seed-worktree-dev-state.mjs` and
+`scripts/seed-ios-native-cache.mjs`, and its `daemon`, `app`, and `desktop`
+services in `scripts/dev-service.mjs`.
 
 ```json
 {

@@ -6,7 +6,8 @@ import { seedPaseoHome } from "./seed-dev-home.mjs";
 
 export const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
-export const DEFAULT_DEV_LISTEN = "127.0.0.1:6768";
+const DEFAULT_DEV_PORT = "6768";
+export const DEFAULT_DEV_LISTEN = `127.0.0.1:${DEFAULT_DEV_PORT}`;
 
 export function gitOutput(args, cwd) {
   try {
@@ -58,6 +59,31 @@ function readJson(path) {
   } catch {
     return {};
   }
+}
+
+// The variables the paseo.json `daemon`, `app` and `desktop` services start with. Paseo types a
+// service command into the platform's default shell, so they are set here instead of in it.
+export function workspaceServiceEnv(service, env, cwd) {
+  const root = env.PASEO_WORKTREE_PATH || cwd;
+  const home = {
+    PASEO_DEV_MANAGED_HOME: "1",
+    PASEO_DEV_ROOT: root,
+    PASEO_HOME: join(root, ".dev", "paseo-home"),
+  };
+  if (service === "daemon") {
+    return {
+      ...home,
+      PASEO_SKIP_DEV_SERVER_BUILD: "1",
+      PASEO_LISTEN: `0.0.0.0:${env.PASEO_PORT || DEFAULT_DEV_PORT}`,
+    };
+  }
+  const daemonPort = env.PASEO_SERVICE_DAEMON_PORT || DEFAULT_DEV_PORT;
+  return {
+    ...home,
+    PASEO_LISTEN: `0.0.0.0:${daemonPort}`,
+    PASEO_DEV_DAEMON_ENDPOINT: `localhost:${daemonPort}`,
+    EXPO_PORT: env.PASEO_PORT || "",
+  };
 }
 
 export function resolveDevDaemonEndpoint(env) {
