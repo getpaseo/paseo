@@ -192,6 +192,8 @@ function isCodexAlreadyUnarchivedError(error: unknown, threadId: string): boolea
 const TURN_START_TIMEOUT_MS = 90 * 1000;
 const INTERRUPT_TIMEOUT_MS = 2_000;
 const INTERRUPT_EXIT_TIMEOUT_MS = 6_000;
+// Leave time for the manager to observe settlement before its 15-second timeout.
+const INTERRUPT_BUDGET_MS = 14_000;
 // `turn/interrupt` ends a turn but leaves the shell commands it started running.
 // Each terminate is bounded by the first constant. A turn start waits for the
 // interrupted turn's commands to end, at most the interrupt's own bound plus one
@@ -5791,12 +5793,14 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async interruptForegroundTurn(): Promise<void> {
+    const deadline = performance.now() + INTERRUPT_BUDGET_MS;
+    const remaining = () => Math.max(0, deadline - performance.now());
     const pendingStart = this.pendingForegroundStart;
     if (pendingStart) {
       pendingStart.cancelRequested = true;
       await withTimeout(
         pendingStart.promise,
-        INTERRUPT_TIMEOUT_MS,
+        remaining(),
         "Cannot interrupt Codex while turn admission is pending",
       );
     }
@@ -5829,15 +5833,17 @@ export class CodexAppServerAgentSession implements AgentSession {
           settled,
           this.requestForegroundInterrupt(client, threadId, stillOwnsTurn, settled),
         ]),
-        INTERRUPT_TIMEOUT_MS,
+        Math.min(INTERRUPT_TIMEOUT_MS, remaining()),
         "Codex turn did not settle after interrupt",
       );
     } catch (error) {
       if (!stillOwnsTurn() || this.closed) return;
+      const exitTimeout = Math.min(INTERRUPT_EXIT_TIMEOUT_MS, remaining());
+      if (exitTimeout === 0) throw error;
       this.logger.debug({ err: error, threadId }, "Retiring Codex app-server after interrupt");
       await withTimeout(
         client.dispose({ force: true }),
-        INTERRUPT_EXIT_TIMEOUT_MS,
+        exitTimeout,
         "Codex app-server did not report exit within the interrupt budget",
       );
       if (this.closed || this.client !== client) return;

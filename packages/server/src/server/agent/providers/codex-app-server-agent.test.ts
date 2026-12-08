@@ -6597,12 +6597,14 @@ describe("Codex app-server provider", () => {
 
     try {
       await appServer.waitForRequest("thread/start");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       let interruptSettled = false;
-      const interruptPromise = session.interrupt().then(() => {
+      const interruptPromise = session.interrupt().finally(() => {
         interruptSettled = true;
-        return undefined;
       });
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Keep the rejection observed while advancing past the interrupt RPC grace.
+      void interruptPromise.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(3_000);
       expect(interruptSettled).toBe(false);
 
       threadStart.resolve({ thread: { id: "thread-1" } });
@@ -6613,6 +6615,7 @@ describe("Codex app-server provider", () => {
       );
       appServer.assertNoErrors();
     } finally {
+      vi.useRealTimers();
       threadStart.resolve({ thread: { id: "thread-1" } });
       const nativeStart = await appServer.waitForTurnStart().catch(() => null);
       if (nativeStart) {
