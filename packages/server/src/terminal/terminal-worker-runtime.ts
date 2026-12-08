@@ -260,11 +260,11 @@ const TRANSIENT_REMOVE_ERRORS = new Set<string>(
 const TRANSIENT_REMOVE_WINDOW_MS = 3_000;
 const TRANSIENT_REMOVE_PAUSE_MS = 100;
 
-async function removeCopy(directory: string): Promise<void> {
+async function removeWithRetry(target: string, recursive: boolean): Promise<void> {
   const deadline = Date.now() + TRANSIENT_REMOVE_WINDOW_MS;
   for (;;) {
     try {
-      await rm(directory, { recursive: true, force: true });
+      await rm(target, { recursive, force: true });
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -272,6 +272,13 @@ async function removeCopy(directory: string): Promise<void> {
       await delay(TRANSIENT_REMOVE_PAUSE_MS);
     }
   }
+}
+
+async function removeCopy(directory: string): Promise<void> {
+  // Unpublish first: if a handle blocks deleting the marker, leave the rest of the copy intact
+  // so a later start cannot see the marker and reuse a half-deleted directory.
+  await removeWithRetry(path.join(directory, RUNTIME_MARKER), false);
+  await removeWithRetry(directory, true);
 }
 
 export interface PruneTerminalWorkerRuntimesResult {

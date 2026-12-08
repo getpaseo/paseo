@@ -388,6 +388,28 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(copy.scriptPath)).toBe(true);
   });
 
+  it.runIf(isPlatform("win32"))(
+    "leaves a finished copy intact when its marker cannot be deleted",
+    async () => {
+      const home = makeDir("tw-runtime-home-");
+      const copy = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        ...makeSources(),
+      });
+      const directory = path.dirname(copy.scriptPath);
+      const marker = path.join(directory, "paseo-terminal-worker-runtime.json");
+      heldFiles.push(openSync(marker, WINDOWS_EXCLUSIVE_OPEN));
+
+      const result = await pruneTerminalWorkerRuntimes(home);
+
+      expect(result.removed).toEqual([]);
+      expect(result.failed.map((entry) => entry.directory)).toEqual([directory]);
+      expect(existsSync(marker)).toBe(true);
+      expect(existsSync(copy.scriptPath)).toBe(true);
+    },
+  );
+
   // On Linux and macOS, EACCES on a copy means the daemon user cannot delete it (a copy left by a
   // daemon that ran under sudo, say), so the delete fails at once. This copy turns deletable again
   // after a moment: a delete that waited for it would remove it. chmod cannot stop root from
