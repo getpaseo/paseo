@@ -108,14 +108,32 @@ function subscribeToNothing() {
 /**
  * Keeps the shared extent current: where the rows end, how tall the visible area is, and how far
  * it is scrolled. Native lists report the scroll when it settles; their container owns `onScroll`.
+ * A list that shrinks under its scroll position, or one scrolled to a group it reveals, reports
+ * no scroll at all, so the offset is capped at the furthest the content can scroll and a reveal
+ * records where it scrolled.
  */
 function useRowsPastBottomReporter() {
   const rowsPastBottom = useContext(RowsPastBottomContext);
-  const extent = useRef({ rowsEnd: 0, viewport: 0, scrolled: 0 });
+  const extent = useRef({ rowsEnd: 0, viewport: 0, content: 0, scrolled: 0 });
   const report = useCallback(() => {
-    const { rowsEnd, viewport, scrolled } = extent.current;
-    rowsPastBottom?.set(rowsEnd - scrolled - viewport);
+    const { rowsEnd, viewport, content, scrolled } = extent.current;
+    const offset = Math.min(scrolled, Math.max(0, content - viewport));
+    rowsPastBottom?.set(rowsEnd - offset - viewport);
   }, [rowsPastBottom]);
+  const scrolledTo = useCallback(
+    (offset: number) => {
+      extent.current.scrolled = offset;
+      report();
+    },
+    [report],
+  );
+  const onContentSizeChange = useCallback(
+    (_width: number, height: number) => {
+      extent.current.content = height;
+      report();
+    },
+    [report],
+  );
   const onViewportLayout = useCallback(
     (event: LayoutChangeEvent) => {
       extent.current.viewport = event.nativeEvent.layout.height;
@@ -131,13 +149,11 @@ function useRowsPastBottomReporter() {
     [report],
   );
   const onScroll = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      extent.current.scrolled = event.nativeEvent.contentOffset.y;
-      report();
-    },
-    [report],
+    (event: NativeSyntheticEvent<NativeScrollEvent>) =>
+      scrolledTo(event.nativeEvent.contentOffset.y),
+    [scrolledTo],
   );
-  return { onViewportLayout, onRowsLayout, onScroll };
+  return { onViewportLayout, onRowsLayout, onContentSizeChange, onScroll, scrolledTo };
 }
 
 /** The scrolling body of the sidebar list. */
@@ -154,21 +170,26 @@ export function SidebarListScroll({
   const contentRef = useRef<View>(null);
   const scrollRef = useRef<ScrollView>(null);
   const extent = useRowsPastBottomReporter();
+  const { scrolledTo } = extent;
 
-  const reveal = useCallback(async (block: View) => {
-    const [viewport, content, group] = await Promise.all([
-      measure(viewportRef.current),
-      measure(contentRef.current),
-      measure(block),
-    ]);
-    if (!viewport || !content || !group) return;
-    // Scroll until the group's end is in view, but never so far that its header leaves the top.
-    const hidden = group.y + group.height - (viewport.y + viewport.height);
-    const distance = Math.min(hidden, group.y - viewport.y);
-    if (distance <= 0) return;
-    const offset = viewport.y - content.y;
-    scrollRef.current?.scrollTo({ y: offset + distance, animated: true });
-  }, []);
+  const reveal = useCallback(
+    async (block: View) => {
+      const [viewport, content, group] = await Promise.all([
+        measure(viewportRef.current),
+        measure(contentRef.current),
+        measure(block),
+      ]);
+      if (!viewport || !content || !group) return;
+      // Scroll until the group's end is in view, but never so far that its header leaves the top.
+      const hidden = group.y + group.height - (viewport.y + viewport.height);
+      const distance = Math.min(hidden, group.y - viewport.y);
+      if (distance <= 0) return;
+      const offset = viewport.y - content.y;
+      scrollRef.current?.scrollTo({ y: offset + distance, animated: true });
+      scrolledTo(offset + distance);
+    },
+    [scrolledTo],
+  );
 
   const content = (
     <View ref={contentRef} style={FILL} collapsable={false}>
@@ -197,6 +218,7 @@ export function SidebarListScroll({
           style={styles.viewport}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          onContentSizeChange={extent.onContentSizeChange}
           onScrollEndDrag={extent.onScroll}
           onMomentumScrollEnd={extent.onScroll}
           testID={testID}
@@ -209,6 +231,7 @@ export function SidebarListScroll({
           style={styles.viewport}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          onContentSizeChange={extent.onContentSizeChange}
           onScroll={extent.onScroll}
           scrollEventThrottle={16}
           testID={testID}
