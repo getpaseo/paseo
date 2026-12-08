@@ -114,9 +114,14 @@ export function ResizeHandle({
           pointerCaptureElement.releasePointerCapture(pointerId);
         }
         resetWindowHorizontalScroll();
+        window.removeEventListener("scroll", handleWindowScroll);
         window.removeEventListener("pointermove", handlePointerMove);
         window.removeEventListener("pointerup", handlePointerUp);
         window.removeEventListener("pointercancel", handlePointerUp);
+      }
+
+      function handleWindowScroll() {
+        resetWindowHorizontalScroll();
       }
 
       function handlePointerMove(moveEvent: PointerEvent) {
@@ -130,7 +135,6 @@ export function ResizeHandle({
         }
 
         moveEvent.preventDefault();
-        resetWindowHorizontalScroll();
         const pointerCurrent = direction === "horizontal" ? moveEvent.clientX : moveEvent.clientY;
         const deltaRatio =
           (pointerCurrent - pointerState.pointerStart) / pointerState.containerSize;
@@ -147,6 +151,7 @@ export function ResizeHandle({
         cleanup();
       }
 
+      window.addEventListener("scroll", handleWindowScroll, { passive: true });
       window.addEventListener("pointermove", handlePointerMove);
       window.addEventListener("pointerup", handlePointerUp);
       window.addEventListener("pointercancel", handlePointerUp);

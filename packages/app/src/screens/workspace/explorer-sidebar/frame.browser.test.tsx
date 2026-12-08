@@ -182,7 +182,21 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     // 6. Drag wider (-80px) -> persists 560px and preserves across switching back to Files
     const secondRect = separator!.getBoundingClientRect();
     const secondX = secondRect.left + secondRect.width / 2;
-    await dragHandle(secondX, secondX - 80, startY);
+    // Programmatic overflow simulates Chrome scrolling the document during a drag.
+    const overflow = document.createElement("div");
+    overflow.style.cssText = "position: absolute; left: 0; width: 200vw; height: 1px";
+    document.body.appendChild(overflow);
+    try {
+      await mouse("mouseMoved", secondX, startY, 0);
+      await mouse("mousePressed", secondX, startY);
+      window.scrollTo(80, 0);
+      expect(window.scrollX).toBe(80);
+      await expect.poll(() => window.scrollX).toBe(0);
+      await mouse("mouseMoved", secondX - 80, startY);
+    } finally {
+      await mouse("mouseReleased", secondX - 80, startY);
+      overflow.remove();
+    }
     await expect.poll(dockWidth).toBe(560);
     await expect
       .poll(() => useWorkspaceLayoutStore.getState().explorerSidebarWidthByWorkspace["srv:ws"])
