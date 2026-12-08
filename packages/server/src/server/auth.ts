@@ -6,12 +6,17 @@ import { matchesLocalCredential } from "./local-credential.js";
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
 export const DAEMON_PASSWORD_MAX_UTF8_BYTES = 72;
 
+export interface DaemonPasswordVerification {
+  ok: boolean;
+  throttled: boolean;
+}
+
 export interface DaemonAuthConfig {
   password?: string;
   managedByEnv?: boolean;
   passwordStore?: DaemonPasswordStore;
   getPasswordHash?: () => string | undefined;
-  verifyPassword?: (token: string) => Promise<{ ok: boolean; throttled: boolean }>;
+  verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
   localCredential?: () => string | null;
 }
 
@@ -52,7 +57,7 @@ export function resolveDaemonPasswordHash(auth: DaemonAuthConfig | undefined): s
 export async function verifyDaemonPasswordToken(
   auth: DaemonAuthConfig | undefined,
   token: string | null,
-): Promise<{ ok: boolean; throttled: boolean }> {
+): Promise<DaemonPasswordVerification> {
   const password = resolveDaemonPasswordHash(auth);
   if (!password) {
     return { ok: true, throttled: false };
@@ -169,6 +174,15 @@ export type AgentMcpCaller =
   | { kind: "throttled" }
   | { kind: "unauthorized" };
 
+export interface ResolveAgentMcpCallerInput {
+  authorizationHeader: string | undefined;
+  queryCallerAgentId: string | undefined;
+  resolveAgentToken: (token: string) => string | null;
+  localCredential: string | null;
+  passwordHash: string | undefined;
+  verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
+}
+
 /**
  * Resolves the authenticated caller for `/mcp/agents`, which is exempt from the
  * global daemon-password middleware and enforces its own auth boundary. Fails
@@ -182,14 +196,9 @@ export type AgentMcpCaller =
  * 3. Configured daemon password -> owner caller (or `throttled` under rate limit).
  * 4. Anything else -> `unauthorized`.
  */
-export async function resolveAgentMcpCaller(input: {
-  authorizationHeader: string | undefined;
-  queryCallerAgentId: string | undefined;
-  resolveAgentToken: (token: string) => string | null;
-  localCredential: string | null;
-  passwordHash: string | undefined;
-  verifyPassword?: (token: string) => Promise<{ ok: boolean; throttled: boolean }>;
-}): Promise<AgentMcpCaller> {
+export async function resolveAgentMcpCaller(
+  input: ResolveAgentMcpCallerInput,
+): Promise<AgentMcpCaller> {
   const token = extractHttpBearerToken(input.authorizationHeader);
   if (token === null) {
     return { kind: "unauthorized" };
