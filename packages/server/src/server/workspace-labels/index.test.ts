@@ -151,6 +151,24 @@ describe("workspace labels", () => {
     expect(updates).toEqual([]);
   });
 
+  test("retains the first legacy definition for a normalized label name", async () => {
+    await writeJsonFileAtomic(join(paseoHome, "projects", "workspace-labels.json"), [
+      { name: "Review", color: "red" },
+      { name: "review", color: "sky" },
+    ]);
+    const request = {
+      workspaceId: "wks_one",
+      label: { name: "review", color: "emerald" },
+      assigned: true,
+    } as const;
+    expect((await labels.setAssignment(request)).label).toEqual({ name: "Review", color: "red" });
+    await labels.update({ name: "review", color: "violet" });
+    expect((await labels.setAssignment(request)).label).toEqual({
+      name: "Review",
+      color: "violet",
+    });
+  });
+
   test("compacts name cycles and a chained edit-delete into coherent catch-up changes", async () => {
     await labels.setAssignment({
       workspaceId: "wks_one",
