@@ -925,11 +925,12 @@ interface SteerEventBarrier {
   events: AgentStreamEvent[];
 }
 
-const BUSY_STATUSES: Set<AgentLifecycleStatus> = new Set(["initializing", "running"]);
+const STARTING_OR_RUNNING: Set<AgentLifecycleStatus> = new Set(["initializing", "running"]);
 const AgentIdSchema = z.guid();
 
-function isAgentBusy(status: AgentLifecycleStatus): boolean {
-  return BUSY_STATUSES.has(status);
+// Not the protocol's isAgentBusy, which also counts what the agent waits on after its turn.
+function isStartingOrRunning(status: AgentLifecycleStatus): boolean {
+  return STARTING_OR_RUNNING.has(status);
 }
 
 function isTurnTerminalEvent(event: AgentStreamEvent): boolean {
@@ -6116,7 +6117,7 @@ export class AgentManager {
     }
 
     const initialStatus = snapshot.lifecycle;
-    const initialBusy = isAgentBusy(initialStatus) || hasForegroundTurn;
+    const initialBusy = isStartingOrRunning(initialStatus) || hasForegroundTurn;
     const waitForActive = options?.waitForActive ?? false;
     if (!waitForActive && !initialBusy) {
       return {
@@ -6147,7 +6148,7 @@ export class AgentManager {
 
       let currentStatus: AgentLifecycleStatus = initialStatus;
       let hasStarted =
-        isAgentBusy(initialStatus) ||
+        isStartingOrRunning(initialStatus) ||
         Boolean(snapshot.activeForegroundTurnId) ||
         pendingForegroundRun?.start.status === "started";
       let terminalStatusOverride: AgentLifecycleStatus | null = null;
@@ -6221,7 +6222,7 @@ export class AgentManager {
               finish(pending);
               return;
             }
-            if (isAgentBusy(event.agent.lifecycle)) {
+            if (isStartingOrRunning(event.agent.lifecycle)) {
               hasStarted = true;
               return;
             }
