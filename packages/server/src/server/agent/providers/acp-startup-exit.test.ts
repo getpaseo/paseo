@@ -33,6 +33,10 @@ class RecordingSpawner {
     options?: SpawnProcessOptions;
   }> = [];
 
+  get launchedArgs(): string[][] {
+    return this.calls.map((call) => call.args);
+  }
+
   readonly spawn: ACPProcessSpawner = (command, args, options) => {
     this.calls.push({ command, args, options });
     throw new SpawnInterceptedError();
@@ -153,6 +157,59 @@ describe("ACP provider launch resolution", () => {
       const { diagnostic } = await client.getDiagnostic();
       expectDiagnosticResolvedPath(diagnostic, executablePath);
     });
+  });
+
+  test("launches a Copilot command override with only its own arguments", async () => {
+    const spawner = new RecordingSpawner();
+    const client = new CopilotACPAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: {
+        command: { mode: "replace", argv: [process.execPath, "--custom-acp"] },
+      },
+      spawnProcess: spawner.spawn,
+    });
+
+    await expect(client.listImportableSessions()).rejects.toThrow(SpawnInterceptedError);
+    await expect(client.createSession({ provider: "copilot", cwd: process.cwd() })).rejects.toThrow(
+      SpawnInterceptedError,
+    );
+
+    expect(spawner.launchedArgs).toEqual([["--custom-acp"], ["--custom-acp"]]);
+  });
+
+  test("keeps --acp after arguments appended to the default Copilot command", async () => {
+    await withExecutableOnProviderPath("copilot", async ({ env }) => {
+      const spawner = new RecordingSpawner();
+      const client = new CopilotACPAgentClient({
+        logger: createTestLogger(),
+        runtimeSettings: { command: { mode: "append", args: ["--extra"] }, env },
+        spawnProcess: spawner.spawn,
+      });
+
+      await expect(client.listImportableSessions()).rejects.toThrow(SpawnInterceptedError);
+      await expect(
+        client.createSession({ provider: "copilot", cwd: process.cwd() }),
+      ).rejects.toThrow(SpawnInterceptedError);
+
+      expect(spawner.launchedArgs).toEqual([
+        ["--extra", "--acp"],
+        ["--extra", "--acp"],
+      ]);
+    });
+  });
+
+  test("names a missing Copilot override command, not the default one", async () => {
+    const spawner = new RecordingSpawner();
+    const client = new CopilotACPAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { command: { mode: "replace", argv: ["paseo-missing-copilot-cli"] } },
+      spawnProcess: spawner.spawn,
+    });
+
+    await expect(client.createSession({ provider: "copilot", cwd: process.cwd() })).rejects.toThrow(
+      /^copilot command 'paseo-missing-copilot-cli' not found$/,
+    );
+    expect(spawner.calls).toEqual([]);
   });
 });
 

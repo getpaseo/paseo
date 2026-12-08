@@ -133,7 +133,9 @@ import {
   createProviderEnv,
   createProviderEnvSpec,
   resolveProviderLaunch,
+  type ProviderCommand,
   type ProviderRuntimeSettings,
+  type ResolvedProviderLaunch,
 } from "../provider-launch-config.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
@@ -271,6 +273,17 @@ function toACPRequestError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
   }
   return new ACPRequestError(error);
+}
+
+async function resolveACPLaunch(
+  commandConfig: ProviderCommand | undefined,
+  [defaultBinary, ...defaultArgs]: [string, ...string[]],
+): Promise<ResolvedProviderLaunch> {
+  const launch = await resolveProviderLaunch({ commandConfig, defaultBinary });
+  if (launch.source === "override") {
+    return launch;
+  }
+  return { ...launch, args: [...launch.args, ...defaultArgs] };
 }
 
 function resolveTerminalCommand(
@@ -1595,17 +1608,10 @@ export class ACPAgentClient implements AgentClient {
     let command: string;
     let args: string[];
     try {
-      const prefix = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
-        defaultBinary: this.defaultCommand[0],
-      });
-      const resolvedArgs =
-        prefix.source === "override"
-          ? prefix.args
-          : [...prefix.args, ...this.defaultCommand.slice(1)];
+      const launch = await resolveACPLaunch(this.runtimeSettings?.command, this.defaultCommand);
       const availability = await checkProviderLaunchAvailable(
         {
-          ...prefix,
+          ...launch,
           env,
         },
         undefined,
@@ -1613,8 +1619,8 @@ export class ACPAgentClient implements AgentClient {
       );
       command = availability.resolvedPath
         ? path.resolve(availability.resolvedPath)
-        : `unresolved:${prefix.command}`;
-      args = resolvedArgs;
+        : `unresolved:${launch.command}`;
+      args = launch.args;
     } catch {
       command = `unresolved:${this.defaultCommand[0]}`;
       args = this.defaultCommand.slice(1);
@@ -2018,24 +2024,21 @@ export class ACPAgentClient implements AgentClient {
   }
 
   protected async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
-    const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: this.defaultCommand[0],
-    });
+    const launch = await resolveACPLaunch(this.runtimeSettings?.command, this.defaultCommand);
     const availability = await checkProviderLaunchAvailable({
-      ...prefix,
+      ...launch,
       env: createProviderEnv({ runtimeSettings: this.runtimeSettings }),
     });
     if (!availability.available) {
-      const message = `${this.provider} command '${prefix.command}' not found`;
-      if (prefix.source === "override") {
+      const message = `${this.provider} command '${launch.command}' not found`;
+      if (launch.source === "override") {
         throw new Error(message);
       }
-      throw await defaultProviderExecutableError(prefix.command, message);
+      throw await defaultProviderExecutableError(launch.command, message);
     }
     return {
-      command: availability.resolvedPath ?? prefix.command,
-      args: [...prefix.args, ...this.defaultCommand.slice(1)],
+      command: availability.resolvedPath ?? launch.command,
+      args: launch.args,
     };
   }
 
@@ -3549,24 +3552,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
-    const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: this.defaultCommand[0],
-    });
+    const launch = await resolveACPLaunch(this.runtimeSettings?.command, this.defaultCommand);
     const availability = await checkProviderLaunchAvailable({
-      ...prefix,
+      ...launch,
       env: createProviderEnv({
         runtimeSettings: this.runtimeSettings,
         overlays: [this.launchEnv],
       }),
     });
     if (!availability.available) {
-      throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
+      throw new Error(`${this.provider} command '${launch.command}' not found`);
     }
 
-    const command = availability.resolvedPath ?? prefix.command;
-    const args = [...prefix.args, ...this.defaultCommand.slice(1)];
-    const child = this.spawnChildProcess(command, args, {
+    const command = availability.resolvedPath ?? launch.command;
+    const child = this.spawnChildProcess(command, launch.args, {
       wrap: this.wrap,
       cwd: await this.resolveProcessCwd(),
       ...createProviderEnvSpec({
