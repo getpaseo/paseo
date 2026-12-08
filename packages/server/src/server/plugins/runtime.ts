@@ -46,7 +46,11 @@ import {
   type ProviderInput,
 } from "@getpaseo/plugin/server/provider";
 import type { PluginLogEntry } from "@getpaseo/protocol/messages";
-import { compileDirectoryPlugin } from "./compiler.js";
+import {
+  type CompileStallBreaker,
+  PluginCompileSkippedError,
+  compileDirectoryPlugin,
+} from "./compiler.js";
 import type { PluginRequirements } from "@getpaseo/protocol/messages";
 import type {
   PluginProcessMessage,
@@ -222,6 +226,7 @@ interface PluginRuntimeDependencies {
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
+  compileDirectory?: typeof compileDirectoryPlugin;
 }
 
 interface PluginLogTail {
@@ -350,6 +355,11 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function describeLoadFailure(error: unknown): string {
+  if (error instanceof PluginCompileSkippedError) return `[paseo] ${error.message}`;
+  return `[paseo] Plugin failed to load: ${describeError(error)}`;
+}
+
 function jsonTransportValue<Value>(value: Value): Value {
   const encoded = JSON.stringify(value);
   if (encoded === undefined) throw new Error("Provider value is not JSON-serializable");
@@ -398,6 +408,7 @@ export class PluginRuntime {
   private readonly logTails = new Map<string, PluginLogTail>();
   private readonly logger: pino.Logger;
   private readonly spawnChild: () => PluginChild;
+  private readonly compileDirectory: typeof compileDirectoryPlugin;
   private sessionHost: PluginPaseoSessionHost | null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
   private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
@@ -412,6 +423,7 @@ export class PluginRuntime {
   ) {
     this.logger = logger.child({ module: "plugins" });
     this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
+    this.compileDirectory = dependencies.compileDirectory ?? compileDirectoryPlugin;
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
       deliver: (notification) => this.requireSessionHost().sendPluginNotification(notification),
@@ -450,19 +462,19 @@ export class PluginRuntime {
     pluginId: string,
     configuredPath: string,
     canPublish: () => boolean = () => true,
+    breaker?: CompileStallBreaker,
   ): Promise<void> {
     if (this.plugins.has(pluginId)) throw new Error(`Plugin is already running: ${pluginId}`);
     this.appendLog(pluginId, "stdout", "[paseo] Loading plugin");
-    const loaded = await this.loadDirectoryPlugin(pluginId, configuredPath, canPublish).catch(
-      (error) => {
-        this.appendLog(
-          pluginId,
-          "stderr",
-          `[paseo] Plugin failed to load: ${describeError(error)}`,
-        );
-        throw error;
-      },
-    );
+    const loaded = await this.loadDirectoryPlugin(
+      pluginId,
+      configuredPath,
+      canPublish,
+      breaker,
+    ).catch((error) => {
+      this.appendLog(pluginId, "stderr", describeLoadFailure(error));
+      throw error;
+    });
     if (!canPublish()) {
       await this.stopPlugin(loaded);
       throw new Error(`Plugin start cancelled: ${pluginId}`);
@@ -471,12 +483,15 @@ export class PluginRuntime {
     this.appendLog(pluginId, "stdout", "[paseo] Plugin ready");
   }
 
-  async startBuiltinPlugin(input: { id: string; directory: string }): Promise<void> {
+  async startBuiltinPlugin(
+    input: { id: string; directory: string },
+    breaker?: CompileStallBreaker,
+  ): Promise<void> {
     if (this.plugins.has(input.id)) throw new Error(`Plugin is already running: ${input.id}`);
     this.appendLog(input.id, "stdout", "[paseo] Loading plugin");
     const directory = path.resolve(input.directory);
     try {
-      const bundles = await compileDirectoryPlugin(directory, this.daemonVersion, input.id);
+      const bundles = await this.compileDirectory(directory, this.daemonVersion, input.id, breaker);
       const { manifest } = bundles;
       if (!bundles.serverBundle)
         throw new Error(`Built-in plugin ${input.id} needs a server entry`);
@@ -491,13 +506,13 @@ export class PluginRuntime {
       this.plugins.set(input.id, loaded);
       this.appendLog(input.id, "stdout", "[paseo] Plugin ready");
     } catch (error) {
-      this.appendLog(input.id, "stderr", `[paseo] Plugin failed to load: ${describeError(error)}`);
+      this.appendLog(input.id, "stderr", describeLoadFailure(error));
       throw error;
     }
   }
 
   async validatePlugin(configuredPath: string): Promise<void> {
-    await compileDirectoryPlugin(path.resolve(configuredPath), this.daemonVersion);
+    await this.compileDirectory(path.resolve(configuredPath), this.daemonVersion);
   }
 
   async stopPluginById(pluginId: string): Promise<boolean> {
@@ -1207,9 +1222,10 @@ export class PluginRuntime {
     pluginId: string,
     configuredPath: string,
     canPublish: () => boolean,
+    breaker?: CompileStallBreaker,
   ): Promise<LoadedPlugin> {
     const directory = path.resolve(configuredPath);
-    const bundles = await compileDirectoryPlugin(directory, this.daemonVersion);
+    const bundles = await this.compileDirectory(directory, this.daemonVersion, undefined, breaker);
     const { manifest } = bundles;
     if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
     const serverBundle = bundles.serverBundle;

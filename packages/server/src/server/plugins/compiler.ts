@@ -33,6 +33,7 @@ interface TaskResult {
 const IDLE_TIMEOUT_MS = 1_000;
 const COMPILE_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 5_000;
+const MAX_CONSECUTIVE_COMPILE_TIMEOUTS = 2;
 
 export class PluginCompileTimeoutError extends Error {
   readonly timeoutMs: number;
@@ -41,6 +42,38 @@ export class PluginCompileTimeoutError extends Error {
     super(`Plugin compilation timed out after ${timeoutMs / 1_000} seconds`);
     this.name = "PluginCompileTimeoutError";
     this.timeoutMs = timeoutMs;
+  }
+}
+
+export class PluginCompileSkippedError extends Error {
+  constructor() {
+    super(
+      `Plugin skipped after ${MAX_CONSECUTIVE_COMPILE_TIMEOUTS} consecutive plugin compilation timeouts`,
+    );
+    this.name = "PluginCompileSkippedError";
+  }
+}
+
+/** Stops a batch of compiles once the shared compiler has stalled. */
+export class CompileStallBreaker {
+  private consecutiveTimeouts = 0;
+
+  get stalled(): boolean {
+    return this.consecutiveTimeouts >= MAX_CONSECUTIVE_COMPILE_TIMEOUTS;
+  }
+
+  // Call inside the compile queue: compiles queued before the stall was known must see it.
+  async guard<T>(compile: () => Promise<T>): Promise<T> {
+    if (this.stalled) throw new PluginCompileSkippedError();
+    try {
+      const result = await compile();
+      this.consecutiveTimeouts = 0;
+      return result;
+    } catch (error) {
+      this.consecutiveTimeouts =
+        error instanceof PluginCompileTimeoutError ? this.consecutiveTimeouts + 1 : 0;
+      throw error;
+    }
   }
 }
 
@@ -96,27 +129,34 @@ export class PluginCompiler {
   run<T extends CompilerTask>(
     task: T,
     onLog?: (data: Record<string, unknown>, message: string) => void,
+    breaker?: CompileStallBreaker,
   ): Promise<TaskResult[T["kind"]]> {
-    return this.queue(async () => {
-      if (this.idleTimer) clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-      await this.stopping;
-      const worker = this.worker ?? this.startWorker();
-      worker.child.ref();
-      worker.child.channel?.ref();
-      try {
-        return await this.request<T>(worker, task, onLog);
-      } finally {
-        if (this.worker === worker) {
-          worker.child.unref();
-          worker.child.channel?.unref();
-          this.idleTimer = setTimeout(() => this.stopWorker(worker), IDLE_TIMEOUT_MS);
-          this.idleTimer.unref();
-        } else {
-          await this.stopping;
-        }
+    const execute = () => this.execute(task, onLog);
+    return this.queue(() => (breaker ? breaker.guard(execute) : execute()));
+  }
+
+  private async execute<T extends CompilerTask>(
+    task: T,
+    onLog?: (data: Record<string, unknown>, message: string) => void,
+  ): Promise<TaskResult[T["kind"]]> {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    await this.stopping;
+    const worker = this.worker ?? this.startWorker();
+    worker.child.ref();
+    worker.child.channel?.ref();
+    try {
+      return await this.request<T>(worker, task, onLog);
+    } finally {
+      if (this.worker === worker) {
+        worker.child.unref();
+        worker.child.channel?.unref();
+        this.idleTimer = setTimeout(() => this.stopWorker(worker), IDLE_TIMEOUT_MS);
+        this.idleTimer.unref();
+      } else {
+        await this.stopping;
       }
-    });
+    }
   }
 
   private startWorker(): CompilerProcess {
@@ -238,14 +278,20 @@ const compiler = new PluginCompiler();
 export function runCompilerTask<T extends CompilerTask>(
   task: T,
   onLog?: (data: Record<string, unknown>, message: string) => void,
+  breaker?: CompileStallBreaker,
 ): Promise<TaskResult[T["kind"]]> {
-  return compiler.run(task, onLog);
+  return compiler.run(task, onLog, breaker);
 }
 
 export function compilePlugin(entries: Parameters<typeof build.compilePlugin>[0]) {
   return runCompilerTask({ kind: "entries", entries });
 }
 
-export function compileDirectoryPlugin(directory: string, version: string, builtinId?: string) {
-  return runCompilerTask({ kind: "directory", directory, version, builtinId });
+export function compileDirectoryPlugin(
+  directory: string,
+  version: string,
+  builtinId?: string,
+  breaker?: CompileStallBreaker,
+) {
+  return runCompilerTask({ kind: "directory", directory, version, builtinId }, undefined, breaker);
 }
