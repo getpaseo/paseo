@@ -338,6 +338,14 @@ export const ar: TranslationResources = {
       unarchiving: "جارٍ إلغاء الأرشفة...",
     },
   },
+  archivedAgents: {
+    title: "الوكلاء المؤرشفون",
+    placeholder: "ابحث في الوكلاء المؤرشفين...",
+    empty: "لا يوجد وكلاء مؤرشفون",
+    showAll: "عرض الكل",
+    loading: "جارٍ التحميل...",
+    loadFailed: "تعذّر تحميل الوكلاء المؤرشفين: {{message}}",
+  },
   agentList: {
     fallbackTitle: "جلسة جديدة",
     badges: {
@@ -1313,6 +1321,7 @@ export const ar: TranslationResources = {
         created: "تاريخ الإنشاء",
         manual: "يدوي",
         lastPrompt: "آخر طلب",
+        status: "الحالة",
         statusChange: "تغيّر الحالة",
         updateHost: "حدّث المضيفين لترتيب مساحات العمل",
       },

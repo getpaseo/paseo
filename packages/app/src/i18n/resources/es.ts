@@ -343,6 +343,14 @@ export const es: TranslationResources = {
       unarchiving: "Desarchivando...",
     },
   },
+  archivedAgents: {
+    title: "Agentes archivados",
+    placeholder: "Buscar agentes archivados...",
+    empty: "No hay agentes archivados",
+    showAll: "Mostrar todos",
+    loading: "Cargando...",
+    loadFailed: "No se pudieron cargar los agentes archivados: {{message}}",
+  },
   agentList: {
     fallbackTitle: "Nueva sesión",
     badges: {
@@ -1349,6 +1357,7 @@ export const es: TranslationResources = {
         created: "Creación",
         manual: "Manual",
         lastPrompt: "Último prompt",
+        status: "Estado",
         statusChange: "Cambio de estado",
         updateHost: "Actualiza los hosts para ordenar los espacios de trabajo",
       },

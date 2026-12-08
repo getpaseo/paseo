@@ -342,6 +342,14 @@ export const ptBR: TranslationResources = {
       unarchiving: "Desarquivando...",
     },
   },
+  archivedAgents: {
+    title: "Agentes arquivados",
+    placeholder: "Buscar agentes arquivados...",
+    empty: "Nenhum agente arquivado",
+    showAll: "Mostrar todos",
+    loading: "Carregando...",
+    loadFailed: "Não foi possível carregar os agentes arquivados: {{message}}",
+  },
   agentList: {
     fallbackTitle: "Nova sessão",
     badges: {
@@ -1339,6 +1347,7 @@ export const ptBR: TranslationResources = {
         created: "Criação",
         manual: "Manual",
         lastPrompt: "Último prompt",
+        status: "Status",
         statusChange: "Mudança de status",
         updateHost: "Atualize os hosts para ordenar os espaços de trabalho",
       },

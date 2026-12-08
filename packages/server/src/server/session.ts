@@ -6554,7 +6554,12 @@ export class Session {
         ) {
           continue;
         }
-        if (search && !matchesAgentHistoryQuery(search, entry)) continue;
+        if (
+          search &&
+          !matchesAgentHistoryQuery(search, entry, { oneWorkspace: Boolean(filter?.workspaceId) })
+        ) {
+          continue;
+        }
         matchedEntries.push(entry);
         if (matchedEntries.length > limit) {
           break;
@@ -6617,6 +6622,9 @@ export class Session {
   private resolveFetchAgentsFilter(
     request: AgentDirectoryRequestMessage,
   ): AgentUpdatesFilter | undefined {
+    if (request.filter?.archivedOnly) {
+      return { ...request.filter, includeArchived: true };
+    }
     if (
       request.type === "fetch_agent_history_request" &&
       request.filter?.includeArchived === undefined
@@ -6655,6 +6663,8 @@ export class Session {
           requiresAttention: filter?.requiresAttention,
           thinkingOptionId: filter?.thinkingOptionId,
           includeArchived: filter?.includeArchived,
+          archivedOnly: filter?.archivedOnly,
+          excludeSubagents: filter?.excludeSubagents,
           includeBackground: backgroundVisibility,
           activePlacementsByWorkspaceId,
           requireProjectPlacement: true,

@@ -291,7 +291,7 @@ export async function selectSidebarStatusGrouping(page: Page): Promise<void> {
 }
 
 export type SidebarGrouping = "project" | "status" | "none";
-export type SidebarSortChoice = "manual" | "created" | "lastPrompt" | "statusChange";
+export type SidebarSortChoice = "manual" | "created" | "lastPrompt" | "status" | "statusChange";
 
 export async function selectSidebarGrouping(page: Page, grouping: SidebarGrouping): Promise<void> {
   await openSidebarDisplayPage(page, "sidebar-display-grouping");

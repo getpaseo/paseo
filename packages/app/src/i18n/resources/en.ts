@@ -337,6 +337,14 @@ export const en = {
       unarchiving: "Unarchiving...",
     },
   },
+  archivedAgents: {
+    title: "Archived agents",
+    placeholder: "Search archived agents...",
+    empty: "No archived agents",
+    showAll: "Show all",
+    loading: "Loading...",
+    loadFailed: "Could not load archived agents: {{message}}",
+  },
   agentList: {
     fallbackTitle: "New session",
     badges: {
@@ -1324,6 +1332,7 @@ export const en = {
         created: "Created",
         manual: "Manual",
         lastPrompt: "Last prompt",
+        status: "Status",
         statusChange: "Status change",
         updateHost: "Update hosts to sort workspaces",
       },
