@@ -30,8 +30,12 @@ async function pressWorkspaceRow(rows: Locator) {
     .locator("stop")
     .nth(1);
   const hoverScrimColor = await solidScrimStop.getAttribute("stop-color");
+  // The press repaints the row: its scrim takes the pressed colour, or goes when the pressed row
+  // stops showing hover (seen on CI after the press opened the row).
+  const rowPaint = async () =>
+    (await solidScrimStop.count()) === 0 ? "no scrim" : solidScrimStop.getAttribute("stop-color");
   await rows.page().mouse.down();
-  await expect.poll(() => solidScrimStop.getAttribute("stop-color")).not.toBe(hoverScrimColor);
+  await expect.poll(rowPaint).not.toBe(hoverScrimColor);
 }
 
 async function quickDragFirstRowAfterSecond(
