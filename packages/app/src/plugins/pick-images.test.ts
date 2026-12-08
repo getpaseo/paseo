@@ -88,4 +88,18 @@ describe("createPickImages", () => {
 
     await expect(pickImages()).rejects.toThrow("Plugin has stopped");
   });
+
+  it("rejects when the plugin stops while the picker is open and the user cancels", async () => {
+    const lifetime = new AbortController();
+    const pickImages = createPickImages({
+      pick: async () => {
+        lifetime.abort();
+        return null;
+      },
+      readBase64: readPickedImageBase64,
+      signal: lifetime.signal,
+    });
+
+    await expect(pickImages()).rejects.toThrow("Plugin has stopped");
+  });
 });

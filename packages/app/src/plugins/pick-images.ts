@@ -15,6 +15,7 @@ export function createPickImages(deps: PickImagesDeps) {
   return async (): Promise<PluginPickedImage[]> => {
     if (deps.signal.aborted) throw new Error("Plugin has stopped");
     const picked = await deps.pick();
+    if (deps.signal.aborted) throw new Error("Plugin has stopped");
     if (!picked?.length) return [];
     const images = await Promise.all(
       picked.map(async (image) => ({
