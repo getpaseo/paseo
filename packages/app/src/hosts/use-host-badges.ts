@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useHosts } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { useLocalDaemonServerId, useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import {
   readHostBadgeMachineKinds,
@@ -27,7 +27,7 @@ export function useHostBadges({
   const hosts = useHosts();
   const badgeHosts = useMemo(() => {
     if (!enabled) return NO_HOSTS;
-    return serverIds ? hosts.filter((host) => serverIds.has(host.serverId)) : hosts;
+    return serverIds ? getHostRuntimeStore().getScopedHosts(serverIds) : hosts;
   }, [enabled, hosts, serverIds]);
   const localServerId = useLocalDaemonServerId();
   const localDaemon = useLocalDaemonServerIdState();
