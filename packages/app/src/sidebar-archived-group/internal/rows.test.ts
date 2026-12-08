@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ArchivedWorkspace } from "@/archived-workspaces";
 import { sidebarSectionHeight } from "@/components/sidebar/sidebar-metrics";
 import { ROW_HEIGHTS } from "@/styles/density";
-import { ARCHIVED_GROUP_LIMIT, selectArchivedGroup } from "./rows";
+import { ARCHIVED_GROUP_LIMIT, recordRowHeight, selectArchivedGroup } from "./rows";
 
 function archived(workspaceId: string): ArchivedWorkspace {
   return {
@@ -223,5 +223,20 @@ describe("selectArchivedGroup", () => {
       expect(names(group)).toEqual(["1"]);
       expect(group?.showMore).toBe(true);
     });
+  });
+});
+
+describe("recordRowHeight", () => {
+  it("forgets rows no longer rendered once a row's height changes", () => {
+    const twoLineRow = ROW_HEIGHTS.touch + 16;
+    let heights: ReadonlyMap<string, number> = new Map();
+    for (const row of LATEST) heights = recordRowHeight(heights, row.key, twoLineRow);
+
+    // Turning off the line under each title shrinks the rows still rendered; the hidden ones
+    // never report again.
+    heights = recordRowHeight(heights, LATEST[0].key, ROW_HEIGHTS.touch);
+    heights = recordRowHeight(heights, LATEST[1].key, ROW_HEIGHTS.touch);
+
+    expect([...heights.values()]).toEqual([ROW_HEIGHTS.touch, ROW_HEIGHTS.touch]);
   });
 });

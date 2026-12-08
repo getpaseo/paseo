@@ -89,6 +89,22 @@ function rowsThatFit(input: {
   return 1;
 }
 
+/**
+ * The rows' rendered heights once `workspaceKey` measured `height`. A row whose height changed
+ * means every row's layout changed (sizing, or the lines under a title), so the others' heights
+ * are stale, including those of rows no longer rendered, which will never report again.
+ */
+export function recordRowHeight(
+  heights: ReadonlyMap<string, number>,
+  workspaceKey: string,
+  height: number,
+): ReadonlyMap<string, number> {
+  const previous = heights.get(workspaceKey);
+  if (previous === height) return heights;
+  if (previous === undefined) return new Map(heights).set(workspaceKey, height);
+  return new Map([[workspaceKey, height]]);
+}
+
 function groupItems(rows: number, withShowAll: boolean): SidebarItemKind[] {
   const items: SidebarItemKind[] = Array.from({ length: rows }, () => "row");
   return withShowAll ? [...items, "link"] : items;

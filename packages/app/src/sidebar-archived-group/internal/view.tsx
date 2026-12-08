@@ -22,7 +22,7 @@ import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspac
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { ArchivedRow } from "./row";
-import { ARCHIVED_GROUP_LIMIT, selectArchivedGroup } from "./rows";
+import { ARCHIVED_GROUP_LIMIT, recordRowHeight, selectArchivedGroup } from "./rows";
 import { useRowProjects } from "./use-row-projects";
 
 /**
@@ -126,11 +126,7 @@ export function SidebarArchivedGroup({
 function useTallestRow(latest: readonly ArchivedWorkspace[], open: ArchivedWorkspace | null) {
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
   const measure = useCallback((workspaceKey: string, height: number) => {
-    setHeights((previous) =>
-      previous.get(workspaceKey) === height
-        ? previous
-        : new Map(previous).set(workspaceKey, height),
-    );
+    setHeights((previous) => recordRowHeight(previous, workspaceKey, height));
   }, []);
   const height = useMemo(() => {
     const rows = open ? [...latest, open] : latest;
