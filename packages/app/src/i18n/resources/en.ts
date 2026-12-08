@@ -419,6 +419,17 @@ export const en = {
       otherPlaceholder: "Other...",
     },
     waitingOnAgents: "Waiting on agents",
+    agentSchedules: {
+      title: "Schedules",
+      pillOne: "1 schedule",
+      pillMany: "{{count}} schedules",
+      next: "next {{time}}",
+      paused: "Paused",
+      runNow: "Run now",
+      pause: "Pause",
+      resume: "Resume",
+      manage: "Manage schedules",
+    },
     backgroundWork: {
       heartbeat: "Heartbeat",
       pillOne: "1 background task",

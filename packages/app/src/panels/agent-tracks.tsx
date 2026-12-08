@@ -10,6 +10,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
 import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
+import { AgentSchedulesTrack } from "@/schedules/agent-schedules-track";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
   useArchiveFinishedSubagents,
@@ -57,7 +58,9 @@ export const AgentTracks = memo(function AgentTracks({
   const backgroundWorkCount = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return agent?.backgroundWork?.count ?? 0;
+    // Heartbeats are listed by the Schedules pill, so count only the work that runs.
+    const work = agent?.backgroundWork;
+    return work?.runningCount ?? work?.count ?? 0;
   });
   // The same turn state the tab reads, so a follow-up being sent turns both marks to running.
   const backgroundWorkBucket = useSessionStore((state) => {
@@ -66,7 +69,8 @@ export const AgentTracks = memo(function AgentTracks({
     const turnRunning =
       selectAgentTurnPresentation(session, agentId).isActive ||
       isAgentTurnRunning({ status: agent?.status });
-    return !turnRunning && agent && isAgentBusy(agent) ? "waiting" : "running";
+    if (turnRunning) return "running";
+    return agent && isAgentBusy(agent) ? "waiting" : null;
   });
   const backgroundModel = useMemo(
     () => createHostBackgroundWorkModel(serverId, agentId),
@@ -138,6 +142,7 @@ export const AgentTracks = memo(function AgentTracks({
         count={backgroundWorkCount}
         bucket={backgroundWorkBucket}
       />
+      <AgentSchedulesTrack serverId={serverId} agentId={agentId} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList tasks={tasks} />
       <SubagentsTrack

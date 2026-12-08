@@ -420,6 +420,17 @@ export const ar: TranslationResources = {
       otherPlaceholder: "آخر...",
     },
     waitingOnAgents: "في انتظار الوكلاء",
+    agentSchedules: {
+      title: "الجداول",
+      pillOne: "جدول واحد",
+      pillMany: "{{count}} جداول",
+      next: "التالي {{time}}",
+      paused: "متوقف مؤقتًا",
+      runNow: "شغّل الآن",
+      pause: "إيقاف مؤقت",
+      resume: "استئناف",
+      manage: "إدارة الجداول",
+    },
     backgroundWork: {
       heartbeat: "نبضة دورية",
       pillOne: "مهمة واحدة في الخلفية",

@@ -425,6 +425,17 @@ export const ja: TranslationResources = {
       otherPlaceholder: "その他...",
     },
     waitingOnAgents: "エージェントを待機中",
+    agentSchedules: {
+      title: "スケジュール",
+      pillOne: "スケジュール 1 件",
+      pillMany: "スケジュール {{count}} 件",
+      next: "次回 {{time}}",
+      paused: "一時停止中",
+      runNow: "今すぐ実行",
+      pause: "一時停止",
+      resume: "再開",
+      manage: "スケジュールを管理",
+    },
     backgroundWork: {
       heartbeat: "ハートビート",
       pillOne: "バックグラウンドタスク1件",

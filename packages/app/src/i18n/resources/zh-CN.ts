@@ -420,6 +420,17 @@ export const zhCN: TranslationResources = {
       otherPlaceholder: "其他...",
     },
     waitingOnAgents: "正在等待 Agent",
+    agentSchedules: {
+      title: "计划",
+      pillOne: "1 个计划",
+      pillMany: "{{count}} 个计划",
+      next: "下次 {{time}}",
+      paused: "已暂停",
+      runNow: "立即运行",
+      pause: "暂停",
+      resume: "继续",
+      manage: "管理计划",
+    },
     backgroundWork: {
       heartbeat: "心跳",
       pillOne: "1 个后台任务",

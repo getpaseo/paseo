@@ -187,6 +187,13 @@ export interface SeedDaemonClient {
   listAgentBackgroundWork(
     agentId: string,
   ): Promise<import("@getpaseo/client").PaseoAgentBackgroundWorkItem[]>;
+  scheduleCreate(options: {
+    prompt: string;
+    name?: string | null;
+    cadence: { type: "cron"; expression: string; timezone?: string };
+    target: { type: "agent"; agentId: string };
+  }): Promise<{ schedule: { id: string } | null; error: string | null }>;
+  scheduleDelete(options: { id: string }): Promise<unknown>;
   waitForFinish(
     agentId: string,
     timeout?: number,

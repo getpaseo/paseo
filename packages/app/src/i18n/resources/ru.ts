@@ -424,6 +424,17 @@ export const ru: TranslationResources = {
       otherPlaceholder: "Другой ответ...",
     },
     waitingOnAgents: "Ожидает агентов",
+    agentSchedules: {
+      title: "Расписания",
+      pillOne: "1 расписание",
+      pillMany: "Расписаний: {{count}}",
+      next: "следующий запуск {{time}}",
+      paused: "Приостановлено",
+      runNow: "Запустить сейчас",
+      pause: "Приостановить",
+      resume: "Возобновить",
+      manage: "Управлять расписаниями",
+    },
     backgroundWork: {
       heartbeat: "Периодический сигнал",
       pillOne: "1 фоновая задача",

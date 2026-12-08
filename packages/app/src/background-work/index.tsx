@@ -10,6 +10,10 @@ import { createHostBackgroundWorkModel } from "./host";
 import { backgroundWorkText } from "./presentation";
 export { createHostBackgroundWorkModel } from "./host";
 
+function isHeartbeat(item: { kind: string }): boolean {
+  return item.kind === "heartbeat";
+}
+
 function kindKey(kind: string): "shell" | "monitor" | "heartbeat" | "other" {
   if (kind === "shell" || kind === "monitor" || kind === "heartbeat") return kind;
   return "other";
@@ -22,8 +26,11 @@ export function BackgroundWorkTrack({
 }: {
   model: ReturnType<typeof createHostBackgroundWorkModel>;
   count: number;
-  /** `running` while the agent's turn runs; `waiting` once only its background work is alive. */
-  bucket: "running" | "waiting";
+  /**
+   * `running` while the agent's turn runs; `waiting` once only its counted background work is
+   * alive; `null` when nothing listed is running.
+   */
+  bucket: "running" | "waiting" | null;
 }) {
   const { t } = useTranslation();
   const { items, status, stops } = useSyncExternalStore(
@@ -31,12 +38,16 @@ export function BackgroundWorkTrack({
     model.getSnapshot,
     model.getSnapshot,
   );
+  // Heartbeats are the agent's schedules, listed by the Schedules pill instead: the agent is not
+  // doing them between runs.
+  const listed = items?.filter((item) => !isHeartbeat(item));
   const missing = Object.values(stops ?? {}).filter(
     (entry) => !items?.some((item) => item.stopToken === entry.item.stopToken),
   );
-  const rows = [...(items ?? []), ...missing.map((entry) => entry.item)];
-  if (count === 0 && rows.length === 0) return null;
-  const visibleCount = items?.length || count;
+  const rows = [...(listed ?? []), ...missing.map((entry) => entry.item)];
+  // Until the list loads, `count` stands in for it.
+  const visibleCount = listed ? listed.length || rows.length : count;
+  if (visibleCount === 0 && rows.length === 0) return null;
   return (
     <ComposerTrackPill
       testID="background-work"

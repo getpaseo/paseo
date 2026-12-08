@@ -421,6 +421,17 @@ export const ko: TranslationResources = {
       otherPlaceholder: "기타...",
     },
     waitingOnAgents: "에이전트 대기 중",
+    agentSchedules: {
+      title: "일정",
+      pillOne: "일정 1개",
+      pillMany: "일정 {{count}}개",
+      next: "다음 {{time}}",
+      paused: "일시 중지됨",
+      runNow: "지금 실행",
+      pause: "일시 중지",
+      resume: "재개",
+      manage: "일정 관리",
+    },
     backgroundWork: {
       heartbeat: "하트비트",
       pillOne: "백그라운드 작업 1개",

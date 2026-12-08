@@ -425,6 +425,17 @@ export const fr: TranslationResources = {
       otherPlaceholder: "Autre…",
     },
     waitingOnAgents: "En attente d’agents",
+    agentSchedules: {
+      title: "Planifications",
+      pillOne: "1 planification",
+      pillMany: "{{count}} planifications",
+      next: "prochaine {{time}}",
+      paused: "En pause",
+      runNow: "Exécuter maintenant",
+      pause: "Suspendre",
+      resume: "Reprendre",
+      manage: "Gérer les planifications",
+    },
     backgroundWork: {
       heartbeat: "Battement périodique",
       pillOne: "1 tâche en arrière-plan",

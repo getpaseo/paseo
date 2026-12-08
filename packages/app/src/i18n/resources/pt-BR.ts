@@ -424,6 +424,17 @@ export const ptBR: TranslationResources = {
       otherPlaceholder: "Outro...",
     },
     waitingOnAgents: "Aguardando agentes",
+    agentSchedules: {
+      title: "Agendamentos",
+      pillOne: "1 agendamento",
+      pillMany: "{{count}} agendamentos",
+      next: "próximo {{time}}",
+      paused: "Pausado",
+      runNow: "Executar agora",
+      pause: "Pausar",
+      resume: "Retomar",
+      manage: "Gerenciar agendamentos",
+    },
     backgroundWork: {
       heartbeat: "Batimento",
       pillOne: "1 tarefa em segundo plano",
