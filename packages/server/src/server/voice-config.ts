@@ -71,11 +71,11 @@ export function buildVoiceModeToolPolicy(base: ToolPolicy | undefined): ToolPoli
 
 export function stripVoiceModeToolPolicy(existing: ToolPolicy | undefined): ToolPolicy | undefined {
   if (!existing) return undefined;
-  const preapproved = existing.preapproved.filter(
-    (ref) => !VOICE_SPEAK_TOOLS.some((speak) => isDeepStrictEqual(speak, ref)),
-  );
-  if (preapproved.length === 0 && !existing.unmatched && !existing.denyMessage) return undefined;
-  return { ...existing, preapproved };
+  // Voice appends its approvals as one block. A caller's own speak approval is not part of it.
+  const kept = existing.preapproved.length - VOICE_SPEAK_TOOLS.length;
+  if (!isDeepStrictEqual(existing.preapproved.slice(kept), VOICE_SPEAK_TOOLS)) return existing;
+  if (kept === 0 && !existing.unmatched && !existing.denyMessage) return undefined;
+  return { ...existing, preapproved: existing.preapproved.slice(0, kept) };
 }
 
 export function wrapSpokenInput(text: string): string {

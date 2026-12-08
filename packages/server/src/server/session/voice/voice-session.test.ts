@@ -8,6 +8,8 @@ import { VoiceSession, type VoiceSessionHost } from "./voice-session.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentPermissionRequest, AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import { answerFromToolPolicy } from "../../agent/tool-policy.js";
+import { buildVoiceModeToolPolicy } from "../../voice-config.js";
+import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type {
   SpeechToTextProvider,
@@ -418,15 +420,23 @@ describe("VoiceSession streaming transcription", () => {
     expect(order).toEqual(["unregister-speak", "unregister-ctx", `reload:${VOICE_AGENT_ID}`]);
   });
 
-  test("preapproves the speak tool while voice mode is on, then restores the agent's policy", async () => {
+  const ownPolicy: ToolPolicy = {
+    // The caller's own speak approval has to survive voice mode.
+    preapproved: [
+      { kind: "mcp", server: "paseo", tool: "speak" },
+      { kind: "tool", name: "Read" },
+    ],
+    unmatched: "deny",
+  };
+
+  test.each([
+    ["its own policy", ownPolicy],
+    ["a policy left over from an unfinished voice session", buildVoiceModeToolPolicy(ownPolicy)],
+  ])("preapproves speak during voice mode and restores an agent with %s", async (_, stored) => {
     const reloads: Array<Partial<AgentSessionConfig> | undefined> = [];
     const { voiceSession, host } = createVoiceSession();
-    const ownPolicy = {
-      preapproved: [{ kind: "tool" as const, name: "Read" }],
-      unmatched: "deny" as const,
-    };
     host.loadAgent = async (agentId) =>
-      ({ id: agentId, config: { toolPolicy: ownPolicy } }) as unknown as ManagedAgent;
+      ({ id: agentId, config: { toolPolicy: stored } }) as unknown as ManagedAgent;
     host.reloadAgentSession = async (agentId, overrides) => {
       reloads.push(overrides);
       return { id: agentId } as unknown as ManagedAgent;
