@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
@@ -801,7 +801,13 @@ describe("mergeWorkspaces", () => {
     store.mergeWorkspaces("test-server", [workspace]);
     const first = getTestSessionReferences();
 
-    store.mergeWorkspaces("test-server", [{ ...workspace, scripts: [...workspace.scripts] }]);
+    const iterate = vi.spyOn(first.workspaces, Symbol.iterator);
+    try {
+      store.mergeWorkspaces("test-server", [{ ...workspace, scripts: [...workspace.scripts] }]);
+      expect(iterate).not.toHaveBeenCalled();
+    } finally {
+      iterate.mockRestore();
+    }
     const second = getTestSessionReferences();
 
     expect(second.sessions).toBe(first.sessions);
