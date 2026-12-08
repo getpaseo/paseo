@@ -7,8 +7,8 @@ import type { Theme } from "@/styles/theme";
 
 /**
  * How something archived is marked, wherever it appears: a result in a list carries
- * `ArchivedBadge`, a sidebar row carries `ArchivedGlyph` where a live row shows its status and
- * recedes at rest, and a screen about one archived workspace leads with `ArchivedGlyph`.
+ * `ArchivedBadge`, and a screen about one archived workspace leads with `ArchivedGlyph`. A
+ * sidebar row sits under the Archived header, so it carries no mark and only recedes at rest.
  */
 
 const ThemedArchive = withUnistyles(Archive);

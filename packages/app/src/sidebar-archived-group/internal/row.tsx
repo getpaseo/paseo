@@ -62,7 +62,7 @@ function triggerStyle({ hovered = false }: PressableStateCallbackType & { hovere
   return [styles.trigger, hovered && styles.triggerHovered];
 }
 
-/** An archived workspace row has no status: the archive mark takes its place. */
+/** An archived workspace row has no status; it recedes instead. */
 function toRowSubject(
   workspace: ArchivedWorkspace,
   projectViewKey: string,

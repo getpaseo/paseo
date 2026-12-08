@@ -3,12 +3,9 @@ import { useTranslation } from "react-i18next";
 import { Text, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { bySizing, mapLayout } from "@/components/ui/control-geometry";
+import { bySizing } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { isWeb } from "@/constants/platform";
-import { densityIconBox } from "@/styles/density";
-
-const LINK_PADDING = 6;
 
 function linkStyle({
   hovered = false,
@@ -19,8 +16,9 @@ function linkStyle({
 
 /**
  * A small text link at the end of a sidebar group: "Show 3 more", "Show less", "New workspace",
- * "Show all". It is not a row, so it never reads as one more workspace or as a group. Its text
- * sits on the rows' title rail; the hover fill grows out from the text.
+ * "Show all". It spans a row's width and starts on the rail where a row's icon and the section
+ * titles start, so its hover and press area matches a row's. Shorter than a row, with small
+ * muted text, so it never reads as one more workspace or as a group.
  */
 export function SidebarGroupLink({
   label,
@@ -81,21 +79,16 @@ export function SidebarShowMoreLink({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // A workspace row's horizontal box, spacing and corner, so the link sits in the rows' rhythm.
   link: {
-    alignSelf: "flex-start",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
     height: bySizing({ touch: 36, pointer: 24 }),
-    // A row's padding, leading icon and gap put its title here; the link's own padding is
-    // taken back so its text, not its fill, lands on that rail.
-    marginLeft: mapLayout(
-      densityIconBox("md"),
-      (icon) => theme.spacing[2] + icon + theme.spacing[2] - LINK_PADDING,
-    ),
-    marginBottom: theme.spacing[1],
-    paddingHorizontal: LINK_PADDING,
-    borderRadius: theme.borderRadius.md,
+    marginBottom: theme.spacing[0.5],
+    paddingLeft: theme.spacing[2],
+    paddingRight: theme.spacing[3],
+    borderRadius: theme.borderRadius.lg,
     userSelect: "none",
   },
   linkHovered: {

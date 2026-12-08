@@ -2,7 +2,7 @@ import { ActivityIndicator, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
-import { ArchivedGlyph, archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
+import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox, densityIconProps } from "@/styles/density";
@@ -34,9 +34,6 @@ const STATUS_BADGE_SIZE = 12;
 // centered on the corner it reads as hanging off the icon rather than sitting on it, and the
 // sidebar row has no padding there to absorb the overhang.
 const STATUS_BADGE_OFFSET = -4;
-// Even, like the glyphs below, and heavier than the default so it holds up this small.
-const ARCHIVED_GLYPH_SIZE = 10;
-const ARCHIVED_GLYPH_STROKE = 2.5;
 // Both glyphs must be EVEN. A centered glyph of size N sits at a (12 - N) / 2 offset — fractional
 // for odd N, which the browser snaps to a device-pixel boundary and renders visibly off-center (an
 // odd size measured 1.5 device px right and down at 3x, ~3px of asymmetry between opposite gaps).
@@ -121,7 +118,7 @@ export function ProjectStatusIndicator({
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
   loading?: boolean;
-  /** Takes the status badge's corner: an archived workspace has no status. */
+  /** An archived workspace has no status: no badge, and the icon recedes with the row. */
   archived?: boolean;
   testID?: string;
 }) {
@@ -152,7 +149,6 @@ export function ProjectStatusIndicator({
             projectViewKey={projectViewKey}
           />
         </View>
-        {archived ? <ProjectArchivedBadge backdrop={backdrop} /> : null}
         {archived || badgeContent === null || badgeBucket === null ? null : (
           <ProjectStatusBadge
             content={badgeContent}
@@ -161,20 +157,6 @@ export function ProjectStatusIndicator({
           />
         )}
       </View>
-    </View>
-  );
-}
-
-function ProjectArchivedBadge({ backdrop }: { backdrop: SidebarSurfaceBackdrop }) {
-  const { t } = useTranslation();
-  return (
-    <View
-      role="img"
-      accessibilityLabel={t("agentList.badges.archived")}
-      style={[styles.statusBadge, getStatusBadgeBackdropStyle(backdrop)]}
-      testID="project-archived-badge"
-    >
-      <ArchivedGlyph size={ARCHIVED_GLYPH_SIZE} strokeWidth={ARCHIVED_GLYPH_STROKE} />
     </View>
   );
 }
