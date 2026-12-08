@@ -1373,6 +1373,7 @@ export const ptBR: TranslationResources = {
         created: "Criação",
         manual: "Manual",
         lastPrompt: "Último prompt",
+        status: "Status",
         statusChange: "Mudança de status",
         updateHost: "Atualize os hosts para ordenar os espaços de trabalho",
       },

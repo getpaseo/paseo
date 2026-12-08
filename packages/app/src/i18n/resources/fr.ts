@@ -1376,6 +1376,7 @@ export const fr: TranslationResources = {
         created: "Création",
         manual: "Manuel",
         lastPrompt: "Dernier prompt",
+        status: "Statut",
         statusChange: "Changement de statut",
         updateHost: "Mettez les hôtes à jour pour trier les espaces de travail",
       },

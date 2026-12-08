@@ -3,9 +3,17 @@ import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 
 /**
  * The stored Sort value. One field serves every grouping, and each grouping offers some of its
- * values: Manual only makes sense under project headers, Status change only without them.
+ * values: Manual only makes sense under project headers, Status and Status change only without them.
  */
-export type SidebarSort = WorkspaceSort | "statusChange";
+export type SidebarSort = WorkspaceSort | "status" | "statusChange";
+
+export const SIDEBAR_SORTS = [
+  "manual",
+  "created",
+  "lastPrompt",
+  "status",
+  "statusChange",
+] as const satisfies readonly SidebarSort[];
 
 export type UngroupedSort = Exclude<SidebarSort, "manual">;
 
@@ -17,6 +25,7 @@ const PROJECT_SORTS = [
 const UNGROUPED_SORTS = [
   "created",
   "lastPrompt",
+  "status",
   "statusChange",
 ] as const satisfies readonly UngroupedSort[];
 
@@ -55,7 +64,7 @@ export function resolveSidebarSort(
 
 /**
  * Created and Last prompt read times that only hosts from v0.13.0 send, so they cannot order a
- * list on an older host. Manual and Status change need nothing newer.
+ * list on an older host. Manual, Status, and Status change need nothing newer.
  */
 export function sortNeedsHostSortTimes(sort: SidebarSort): boolean {
   return sort === "created" || sort === "lastPrompt";

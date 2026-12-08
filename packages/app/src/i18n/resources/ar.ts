@@ -1347,6 +1347,7 @@ export const ar: TranslationResources = {
         created: "تاريخ الإنشاء",
         manual: "يدوي",
         lastPrompt: "آخر طلب",
+        status: "الحالة",
         statusChange: "تغيّر الحالة",
         updateHost: "حدّث المضيفين لترتيب مساحات العمل",
       },

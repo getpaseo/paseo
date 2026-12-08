@@ -162,6 +162,86 @@ describe("sortUngroupedWorkspaces", () => {
     ]);
   });
 
+  it("orders by status bucket order first, and within each status by most recent status change", () => {
+    const rows = [
+      ws({
+        workspaceKey: "srv:done-newest",
+        statusBucket: "done",
+        statusEnteredAt: d("2026-03-10T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:waiting",
+        statusBucket: "waiting",
+        statusEnteredAt: d("2026-03-09T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:running-older",
+        statusBucket: "running",
+        statusEnteredAt: d("2026-03-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:running-newer",
+        statusBucket: "running",
+        statusEnteredAt: d("2026-03-05T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:attention",
+        statusBucket: "attention",
+        statusEnteredAt: d("2026-03-02T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:failed",
+        statusBucket: "failed",
+        statusEnteredAt: d("2026-03-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:needs-input",
+        statusBucket: "needs_input",
+        statusEnteredAt: d("2026-03-01T00:00:00Z"),
+      }),
+      ws({ workspaceKey: "srv:done-null", statusBucket: "done", statusEnteredAt: null }),
+    ];
+
+    expect(keys(sortUngroupedWorkspaces(rows, "status", projectNames))).toEqual([
+      "srv:needs-input",
+      "srv:failed",
+      "srv:attention",
+      "srv:running-newer",
+      "srv:running-older",
+      "srv:waiting",
+      "srv:done-newest",
+      "srv:done-null",
+    ]);
+  });
+
+  it("moves a row up when its status becomes more urgent and down when resolved", () => {
+    const idle = ws({
+      workspaceKey: "srv:a",
+      statusBucket: "done",
+      statusEnteredAt: d("2026-03-05T00:00:00Z"),
+    });
+    const running = ws({
+      workspaceKey: "srv:b",
+      statusBucket: "running",
+      statusEnteredAt: d("2026-03-01T00:00:00Z"),
+    });
+
+    expect(keys(sortUngroupedWorkspaces([idle, running], "status", projectNames))).toEqual([
+      "srv:b",
+      "srv:a",
+    ]);
+
+    const escalated = ws({
+      ...idle,
+      statusBucket: "needs_input",
+      statusEnteredAt: d("2026-03-06T00:00:00Z"),
+    });
+    expect(keys(sortUngroupedWorkspaces([escalated, running], "status", projectNames))).toEqual([
+      "srv:a",
+      "srv:b",
+    ]);
+  });
+
   it("breaks ties by workspace key so the order is stable", () => {
     const same = d("2026-03-01T00:00:00Z");
     const rows = [
