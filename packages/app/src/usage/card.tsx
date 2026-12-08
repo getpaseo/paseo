@@ -26,6 +26,7 @@ import {
   formatUsageAccountName,
 } from "./format";
 import { resolveUsageReport, type UsageRefresh } from "./model";
+import { canPinBalance } from "./pinned";
 import { useReportRefresh } from "./queries";
 import { UsageSourceIcon } from "./source-icon";
 import type { UsageBalance, UsageReport, UsageReportEntry, UsageWindow } from "./types";
@@ -338,7 +339,7 @@ function CardBalanceBar({
     <UsageBalanceBar
       balance={balance}
       retained={retained}
-      pinnable={pinnable}
+      pinnable={pinnable && canPinBalance(balance)}
       pinned={display.isPinned(pin)}
       onTogglePin={toggle}
       pinLabel={`${t("providerUsage.pin")} ${entry.sourceLabel} ${formatProviderUsageLabel(balance.id, balance.label, t)}`}

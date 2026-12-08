@@ -47,30 +47,52 @@ export interface ResolvedBalance {
   usedPct: number | null;
 }
 
-/** A balance as its card row reads it: used of the limit, else what is left, else what was used. */
+/**
+ * Which amounts a balance reads as: used of its limit, else what is left, else what was used. The
+ * card row and the sidebar each format these, so they always agree on what a balance shows.
+ */
+export type BalanceAmount =
+  | { kind: "ofLimit"; used: number | null; limit: number }
+  | { kind: "remaining"; remaining: number }
+  | { kind: "used"; used: number };
+
+export function resolveBalanceAmount(balance: UsageBalance): BalanceAmount | null {
+  const { used, remaining, limit } = balance;
+  if (limit != null && limit > 0) {
+    const usedAmount = used ?? (remaining != null ? limit - remaining : null);
+    return { kind: "ofLimit", used: usedAmount, limit };
+  }
+  if (remaining != null) return { kind: "remaining", remaining };
+  if (used != null) return { kind: "used", used };
+  return null;
+}
+
+/** A balance as its card row reads it. */
 export function resolveBalance(
   balance: UsageBalance,
   t: TFunction = i18n.t,
   locale?: string,
 ): ResolvedBalance {
-  const { used, remaining, limit, unit } = balance;
-  const format = (value: number) => formatAmount(value, unit, locale);
-  if (limit != null && limit > 0) {
-    const usedAmount = used ?? (remaining != null ? limit - remaining : null);
-    const usedPct = usedAmount != null ? (usedAmount / limit) * 100 : null;
-    const usedText = usedAmount != null ? format(usedAmount) : "—";
-    return { amountText: `${usedText} / ${format(limit)}`, usedPct };
+  const amount = resolveBalanceAmount(balance);
+  const format = (value: number) => formatAmount(value, balance.unit, locale);
+  switch (amount?.kind) {
+    case "ofLimit": {
+      const usedText = amount.used != null ? format(amount.used) : "—";
+      return {
+        amountText: `${usedText} / ${format(amount.limit)}`,
+        usedPct: amount.used != null ? (amount.used / amount.limit) * 100 : null,
+      };
+    }
+    case "remaining":
+      return {
+        amountText: t("providerUsage.values.remaining", { amount: format(amount.remaining) }),
+        usedPct: null,
+      };
+    case "used":
+      return { amountText: format(amount.used), usedPct: null };
+    case undefined:
+      return { amountText: "—", usedPct: null };
   }
-  if (remaining != null) {
-    return {
-      amountText: t("providerUsage.values.remaining", { amount: format(remaining) }),
-      usedPct: null,
-    };
-  }
-  if (used != null) {
-    return { amountText: format(used), usedPct: null };
-  }
-  return { amountText: "—", usedPct: null };
 }
 
 /** The outcome of a user-requested usage refresh. */

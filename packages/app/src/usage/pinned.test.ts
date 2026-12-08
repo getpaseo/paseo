@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_USAGE_PREFERENCES, type UsagePreferences } from "./preferences";
 import {
+  canPinBalance,
   choosePinnedUsageLayout,
   resolvePinnedUsage,
   type PinnedUsageSource,
@@ -538,6 +539,23 @@ describe("pinned balances", () => {
         (item) => [item.key, item.valueText, item.shortLabel],
       ),
     ).toEqual([["cursor:default/balance/plan_usage", "$12.50", "Plan usage"]]);
+  });
+
+  it("lets a balance pin only when the sidebar has an amount to show for it", () => {
+    const balance = (amounts: Partial<UsageBalance>): UsageBalance => ({
+      id: "credits",
+      label: "Credits",
+      unit: "credits",
+      ...amounts,
+    });
+
+    expect(canPinBalance(balance({ used: 14, limit: 50 }))).toBe(true);
+    expect(canPinBalance(balance({ remaining: 36, limit: 50 }))).toBe(true);
+    expect(canPinBalance(balance({ remaining: 420 }))).toBe(true);
+    expect(canPinBalance(balance({ used: 3.2 }))).toBe(true);
+    // The card reads "— / 100": a limit with nothing used or left gives the sidebar nothing to show.
+    expect(canPinBalance(balance({ limit: 100 }))).toBe(false);
+    expect(canPinBalance(balance({}))).toBe(false);
   });
 
   it("leaves out a pinned balance with no amount to show", () => {

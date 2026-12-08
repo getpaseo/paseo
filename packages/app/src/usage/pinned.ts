@@ -7,7 +7,12 @@ import {
   formatShortAmount,
   formatUsageAccountName,
 } from "./format";
-import { displayPercent, resolveBalance, resolveUsageSnapshot } from "./model";
+import {
+  displayPercent,
+  resolveBalance,
+  resolveBalanceAmount,
+  resolveUsageSnapshot,
+} from "./model";
 import {
   effectiveUsagePins,
   sameUsagePin,
@@ -133,17 +138,28 @@ function pinnedWindow(
   };
 }
 
-/** What the sidebar shows of a balance, as its card row reads it but in a few characters. */
+/**
+ * What the sidebar shows of a balance, as its card row reads it but in a few characters. Null when
+ * the balance has no amount to show, such as a limit with nothing used or left.
+ */
 function shortBalanceText(balance: UsageBalance): string | null {
-  const { used, remaining, limit, unit } = balance;
-  const format = (value: number) => formatShortAmount(value, unit);
-  if (limit != null && limit > 0) {
-    const usedAmount = used ?? (remaining != null ? limit - remaining : null);
-    if (usedAmount != null) return `${format(usedAmount)}/${format(limit)}`;
+  const amount = resolveBalanceAmount(balance);
+  const format = (value: number) => formatShortAmount(value, balance.unit);
+  switch (amount?.kind) {
+    case "ofLimit":
+      return amount.used != null ? `${format(amount.used)}/${format(amount.limit)}` : null;
+    case "remaining":
+      return format(amount.remaining);
+    case "used":
+      return format(amount.used);
+    case undefined:
+      return null;
   }
-  if (remaining != null) return format(remaining);
-  if (used != null) return format(used);
-  return null;
+}
+
+/** Whether pinning the balance shows anything in the sidebar, so its card row offers the pin. */
+export function canPinBalance(balance: UsageBalance): boolean {
+  return shortBalanceText(balance) !== null;
 }
 
 function pinnedBalance(
