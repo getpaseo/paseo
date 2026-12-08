@@ -103,6 +103,7 @@ import {
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
   loadAgentHistory,
+  type AgentHistorySource,
 } from "./agent/agent-loading.js";
 import {
   sendPromptToAgent,
@@ -2595,7 +2596,13 @@ export class Session {
   }
 
   private async enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload> {
-    const storedRecord = await this.agentStorage.get(payload.id);
+    return this.withAgentRecord(payload, await this.agentStorage.get(payload.id));
+  }
+
+  private withAgentRecord(
+    payload: AgentSnapshotPayload,
+    storedRecord: StoredAgentRecord | null,
+  ): AgentSnapshotPayload {
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
@@ -2609,16 +2616,34 @@ export class Session {
   }
 
   /** The agent whose history a read serves, without opening its provider when it is stored. */
-  private async loadAgentHistoryPayload(agentId: string): Promise<AgentSnapshotPayload> {
-    const source = await loadAgentHistory(agentId, {
+  private resolveAgentHistorySource(agentId: string): Promise<AgentHistorySource> {
+    return loadAgentHistory(agentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
       logger: this.sessionLogger,
       purpose: "history",
     });
+  }
+
+  private async loadAgentHistoryPayload(agentId: string): Promise<AgentSnapshotPayload> {
+    const source = await this.resolveAgentHistorySource(agentId);
     return source.kind === "live"
       ? await this.buildAgentPayload(source.agent)
       : this.buildStoredAgentPayload(source.record);
+  }
+
+  private projectTimelineAgent(
+    agentId: string,
+    source: AgentHistorySource,
+    record: StoredAgentRecord | null,
+  ): AgentSnapshotPayload {
+    // Sample the live agent after the timeline and metadata reads. Usage can change
+    // without advancing updatedAt, so a snapshot taken earlier can undo a live update.
+    const live = this.agentManager.getAgent(agentId);
+    if (live) return this.withAgentRecord(toAgentPayload(live), record);
+    if (source.kind === "stored") return this.buildStoredAgentPayload(source.record);
+    if (record) return this.buildStoredAgentPayload(record);
+    return this.withAgentRecord(toAgentPayload(source.agent), null);
   }
 
   private buildStoredAgentPayload(
@@ -9274,7 +9299,11 @@ export class Session {
     const cursor = msg.cursor ? this.readWireCursor(msg.cursor, source) : undefined;
 
     try {
-      const agentPayload = await this.loadAgentHistoryPayload(msg.agentId);
+      const historySource = await this.resolveAgentHistorySource(msg.agentId);
+      const historyProvider =
+        historySource.kind === "live"
+          ? historySource.agent.provider
+          : historySource.record.provider;
 
       const fetchedControlTimeline = await this.agentManager.fetchTimeline(msg.agentId, {
         direction,
@@ -9282,6 +9311,11 @@ export class Session {
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
       });
+      const record =
+        historySource.kind === "stored"
+          ? historySource.record
+          : await this.agentStorage.get(msg.agentId);
+      const agentPayload = this.projectTimelineAgent(msg.agentId, historySource, record);
       const selectedTimeline = {
         timeline: fetchedControlTimeline,
         entries: fetchedControlTimeline.rows,
@@ -9328,7 +9362,7 @@ export class Session {
           entries: entries.map((entry) => {
             const payloadEntry = {
               // A row keeps the provider that wrote it; older rows have none.
-              provider: entry.provider ?? agentPayload.provider,
+              provider: entry.provider ?? historyProvider,
               item: entry.item,
               timestamp: entry.timestamp,
               seqStart: entry.seqStart,
