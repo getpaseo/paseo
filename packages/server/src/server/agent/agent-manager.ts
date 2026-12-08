@@ -2142,7 +2142,7 @@ export class AgentManager {
       if (!parent || parent.internal) continue;
       batch.push(
         this.providerSubagents
-          .list(parentId)
+          .list(parentId, running)
           .then((listed) =>
             listed.filter((child) => this.runningProviderSubagents.get(parentId)?.has(child.id)),
           ),

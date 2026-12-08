@@ -290,6 +290,10 @@ export class AgentTimeline {
     return this.run({ agentId }, () => this.backendFor({ agentId }).children(agentId));
   }
 
+  getChild(scope: TimelineScope): Promise<TimelineChild | null> {
+    return this.run(scope, () => this.backendFor(scope).child(scope));
+  }
+
   /**
    * Stores the descriptor `update` derives from the child's current one, creating the child when
    * absent. A retired child is left as it is and resolves null.

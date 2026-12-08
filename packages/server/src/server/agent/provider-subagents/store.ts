@@ -150,14 +150,22 @@ export class ProviderSubagentStore {
   }
 
   /** The parent's listed children, oldest first. Retired children are not listed. */
-  async list(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
+  async list(
+    parentAgentId: string,
+    ids?: ReadonlySet<string>,
+  ): Promise<ProviderSubagentDescriptor[]> {
+    if (ids?.size === 1) {
+      const child = await this.get(parentAgentId, ids.values().next().value!);
+      return child ? [child] : [];
+    }
     return (await this.timeline.listChildren(parentAgentId))
       .flatMap((child) => (!child.retired && child.descriptor ? [child.descriptor] : []))
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
   async get(parentAgentId: string, subagentId: string): Promise<ProviderSubagentDescriptor | null> {
-    return (await this.list(parentAgentId)).find((child) => child.id === subagentId) ?? null;
+    const child = await this.timeline.getChild(childScope(parentAgentId, subagentId));
+    return child && !child.retired ? child.descriptor : null;
   }
 
   fetchTimeline(
