@@ -4,6 +4,7 @@ import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/inte
 import { decodeWorkspaceIdFromPathSegment } from "@/utils/host-routes";
 import { connectDaemonClient, loadProtocolSchemas } from "./daemon-client-loader";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectWorkspaceHeader } from "./workspace-ui";
 import { withProjectOwnership } from "./project-ownership";
@@ -300,7 +301,7 @@ export async function expectNewWorkspaceDraft(page: Page, draft: string): Promis
 export async function selectNewWorkspaceHost(page: Page, hostLabel: string): Promise<void> {
   const trigger = page.getByTestId("host-picker-trigger");
   await trigger.click();
-  await page.getByRole("button", { name: hostLabel, exact: true }).click();
+  await page.getByRole("option", { name: hostLabel, exact: true }).click();
   await expect(trigger).toContainText(hostLabel);
 }
 
@@ -414,7 +415,7 @@ export async function searchAndSelectBranchInPicker(page: Page, name: string): P
 // Ref picker rows are named for a user: "main, origin branch" is the upstream copy and
 // "main, local branch, 2 commits ahead of origin main" is the local one.
 export function startingRefRow(page: Page, accessibleName: string) {
-  return page.getByRole("button", { name: accessibleName, exact: true });
+  return page.getByRole("option", { name: accessibleName, exact: true });
 }
 
 export async function expectStartingRefRows(page: Page, accessibleNames: string[]): Promise<void> {
@@ -555,12 +556,7 @@ export async function assertNewWorkspaceSidebarAndHeader(
 type WebSocketMessage = string | Buffer;
 
 function parseWebSocketJson(message: WebSocketMessage): unknown {
-  const rawMessage = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(rawMessage);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 export async function loadSessionMessageReaders() {

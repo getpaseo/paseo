@@ -1,4 +1,5 @@
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
+import { permissionRequestTitle } from "@/agent-stream/permission-title";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
   forwardRef,
@@ -26,7 +27,9 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useMutation } from "@tanstack/react-query";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { Check, ChevronDown, X } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import X from "lucide-react-native/icons/x";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import {
@@ -120,6 +123,8 @@ import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
+import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
+import { useInstalledPlugins } from "@/plugins/registry";
 
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
@@ -258,6 +263,8 @@ export interface AgentStreamViewProps {
   isAuthoritativeHistoryReady?: boolean;
   isInitialHistoryLoading?: boolean;
   revealInitialHistory?: boolean;
+  /** When supplied, the host pane owns the full-pane initial-fill loading overlay. */
+  onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   /** Tail space required by a transparent overlay rendered at the bottom edge. */
   bottomOverlayTailClearance?: number;
   /** Bottom offset required for controls floating above that overlay. */
@@ -357,6 +364,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       isAuthoritativeHistoryReady = true,
       isInitialHistoryLoading,
       revealInitialHistory,
+      onInitialHistoryVisibilityChange,
       bottomOverlayTailClearance = 0,
       bottomOverlayControlClearance,
       toast,
@@ -841,6 +849,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               itemId={item.id}
               onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
               toolName={data.name}
+              mcp={data.mcp}
               error={data.error}
               status={data.status}
               detail={data.detail}
@@ -1141,6 +1150,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           viewportRef,
         }),
     );
+    const insideChatFooter = useInsidePluginChatFooter();
+    const hasChatFooterItems = useInstalledPlugins().some(
+      (plugin) => plugin.serverId === resolvedServerId && plugin.chatFooterItems.length > 0,
+    );
+    const pluginFooters = useMemo(
+      () =>
+        !readOnly && !insideChatFooter && hasChatFooterItems ? (
+          <PluginChatFooterItems agentId={agentId} serverId={resolvedServerId} />
+        ) : null,
+      [readOnly, insideChatFooter, hasChatFooterItems, agentId, resolvedServerId],
+    );
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
       const existingTailSpacing =
         auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
@@ -1226,11 +1246,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     boundary,
                     renderers,
                     listEmptyComponent,
+                    pluginFooters,
                     viewportRef,
                     routeBottomAnchorRequest,
                     isAuthoritativeHistoryReady,
                     isInitialHistoryLoading,
                     revealInitialHistory,
+                    onInitialHistoryVisibilityChange,
                     onNearBottomChange: nearBottom.set,
                     onReadingPositionChange: handleReadingPositionChange,
                     onNearHistoryStart: loadOlder,
@@ -1384,6 +1406,9 @@ function agentStreamViewPropsEqual(
   if (left.revealInitialHistory !== right.revealInitialHistory) {
     reasons.push("revealInitialHistory");
   }
+  if (left.onInitialHistoryVisibilityChange !== right.onInitialHistoryVisibilityChange) {
+    reasons.push("onInitialHistoryVisibilityChange");
+  }
   if (left.bottomOverlayTailClearance !== right.bottomOverlayTailClearance) {
     reasons.push("bottomOverlayTailClearance");
   }
@@ -1439,7 +1464,7 @@ function ThoughtSlot({
       itemId={itemId}
       onInlineDetailsExpandedChangeByItemId={onInlineDetailsExpandedChangeByItemId}
       toolName="thinking"
-      args={revealedText}
+      args={revealedText.trimEnd()}
       status={status === "ready" ? "completed" : "executing"}
       isLastInSequence={isLastInSequence}
       defaultExpanded={defaultExpanded}
@@ -1542,7 +1567,7 @@ function PermissionRequestCard({
   const isPlanRequest = request.kind === "plan";
   const title = isPlanRequest
     ? t("agentStream.permission.plan")
-    : (request.title ?? request.name ?? t("agentStream.permission.required"));
+    : (permissionRequestTitle(request) ?? t("agentStream.permission.required"));
   const description = request.description ?? "";
   const resolvedToolCallDetail = useMemo(
     () =>

@@ -468,6 +468,43 @@ describe("ScheduleService", () => {
     expect((await service.inspect(created.id)).nextRunAt).toBe("2026-01-01T00:03:00.000Z");
   });
 
+  test("runs a sparse cron slot and the next due schedule on the same tick", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "done" }),
+    });
+    now = new Date("2030-03-31T23:58:00.000Z");
+    const target = { type: "new-agent", config: { provider: "claude", cwd: tempDir } } as const;
+    const sparse = await service.create({
+      prompt: "Run when April 1 falls on Monday",
+      cadence: { type: "cron", expression: "0 0 */31 4 1", timezone: "UTC" },
+      target,
+    });
+    now = new Date("2030-03-31T23:59:00.000Z");
+    const later = await service.create({
+      prompt: "Run every day at midnight",
+      cadence: { type: "cron", expression: "0 0 * * *", timezone: "UTC" },
+      target,
+    });
+
+    now = new Date("2030-04-01T00:00:00.000Z");
+    await service.tick();
+
+    expect(await service.inspect(sparse.id)).toMatchObject({
+      nextRunAt: "2041-04-01T00:00:00.000Z",
+      runs: [{ status: "succeeded", scheduledFor: now.toISOString() }],
+    });
+    expect(await service.inspect(later.id)).toMatchObject({
+      nextRunAt: "2030-04-02T00:00:00.000Z",
+      runs: [{ status: "succeeded", scheduledFor: now.toISOString() }],
+    });
+  });
+
   test("runs the final allowed cron slot without requiring another occurrence", async () => {
     let dispatches = 0;
     const service = createScheduleService({

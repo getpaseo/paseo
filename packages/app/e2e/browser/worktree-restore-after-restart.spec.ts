@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import {
-  restoreWorkspaceFromHistory,
+  unarchiveWorkspaceFromHistory,
   expectCommittedFileAfterReload,
 } from "../support/helpers/workspace-recovery";
 import { expect, type Page } from "@playwright/test";
@@ -148,7 +148,7 @@ test.describe("Worktree restore after daemon restart", () => {
     await expect(branchCell).toBeVisible({ timeout: 60_000 });
     await expect(branchCell).toHaveText(worktreeSlug, { timeout: 60_000 });
     await expect(workspaceCell).toHaveText(worktree.workspaceName, { timeout: 60_000 });
-    await restoreWorkspaceFromHistory(page, serverId, agent.id);
+    await unarchiveWorkspaceFromHistory(page, serverId, agent.id);
     await expectCommittedFileAfterReload(page, "restart-change.txt");
   });
 });

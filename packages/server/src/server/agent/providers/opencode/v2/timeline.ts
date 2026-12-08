@@ -6,7 +6,12 @@ import {
 import type { SessionMessageAssistantTool } from "@opencode/client";
 import { STRUCTURED_OUTPUT_TOOL } from "./structured-output.js";
 import type { SessionMessageInfo } from "@opencode/client";
-import type { AgentStreamEvent, AgentTimelineItem } from "../../../agent-sdk-types.js";
+import type {
+  AgentStreamEvent,
+  AgentTimelineItem,
+  McpToolIdentity,
+} from "../../../agent-sdk-types.js";
+import type { SessionMcp } from "./session-mcp.js";
 
 function textPartKey(messageID: string, part: "text" | "reasoning", ordinal: number): string {
   return `${messageID}:${part}:${ordinal}`;
@@ -34,7 +39,10 @@ export class V2Timeline {
     this.streams.set(textPartKey(part.assistantMessageID, part.type, part.ordinal), "");
   }
 
-  constructor(private readonly includeClientMessageId = true) {}
+  constructor(
+    private readonly includeClientMessageId = true,
+    private readonly mcp?: Pick<SessionMcp, "identify">,
+  ) {}
 
   delta(event: TextPartDelta): AgentStreamEvent | null {
     const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
@@ -49,11 +57,13 @@ export class V2Timeline {
     if (!text.startsWith(emitted))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, text);
-    const suffix = detachedSuffix(text, emitted.length);
-    const item: AgentTimelineItem =
-      event.type === "text"
-        ? { type: "assistant_message", text: suffix, messageId: event.assistantMessageID }
-        : { type: "reasoning", text: suffix };
+    const item = this.textItem({
+      messageID: event.assistantMessageID,
+      type: event.type,
+      ordinal: event.ordinal,
+      text,
+      previous: emitted,
+    });
     return { type: "timeline", provider: "opencode", item, timestamp: new Date().toISOString() };
   }
 
@@ -199,10 +209,35 @@ export class V2Timeline {
     if (!part.text.startsWith(previous))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, part.text);
-    const suffix = detachedSuffix(part.text, previous.length);
-    if (part.type === "text")
-      push({ type: "assistant_message", text: suffix, messageId: messageID });
-    else push({ type: "reasoning", text: suffix });
+    push(this.textItem({ messageID, type: part.type, ordinal, text: part.text, previous }));
+  }
+
+  private textItem({
+    messageID,
+    type,
+    ordinal,
+    text,
+    previous,
+  }: {
+    messageID: string;
+    type: "text" | "reasoning";
+    ordinal: number;
+    text: string;
+    previous: string;
+  }): AgentTimelineItem {
+    const suffix = detachedSuffix(text, previous.length);
+    if (type === "reasoning") return { type: "reasoning", text: suffix };
+
+    // Projection joins chunks with the same message ID. Separate OpenCode text parts
+    // once, at the first emitted chunk, so live output and history replay agree.
+    if (previous.length === 0) {
+      for (let earlier = ordinal - 1; earlier >= 0; earlier--) {
+        if (this.content.has(textPartKey(messageID, "text", earlier))) {
+          return { type: "assistant_message", text: `\n\n${suffix}`, messageId: messageID };
+        }
+      }
+    }
+    return { type: "assistant_message", text: suffix, messageId: messageID };
   }
 
   private async toolPart(
@@ -219,7 +254,7 @@ export class V2Timeline {
     if (serialized === this.content.get(key)) return;
     this.content.set(key, serialized);
     const { output, images } = splitToolContent(part.state);
-    const item = toolFromV2(part, output);
+    const item = toolFromV2(part, output, this.mcp?.identify(part.name));
     if (item) push(item);
     // Images follow their tool call as markdown, as Claude and Codex emit them,
     // so base64 never reaches the tool output.
@@ -289,10 +324,12 @@ function splitToolContent(state: SessionMessageAssistantTool["state"]): {
 function toolFromV2(
   tool: SessionMessageAssistantTool,
   output: string | undefined,
+  mcp: McpToolIdentity | undefined,
 ): AgentTimelineItem | null {
   const state = tool.state;
   return mapOpencodeToolCall({
     toolName: tool.name,
+    mcp,
     callId: tool.id,
     input: state.input,
     status: state.status === "error" ? "failed" : state.status,

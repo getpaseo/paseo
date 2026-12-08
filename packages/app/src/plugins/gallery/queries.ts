@@ -1,7 +1,8 @@
 import { useCallback, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { preloadMarkdownParser } from "@/components/markdown/parser-ready";
 import { usePluginList } from "@/plugins/plugin-list";
-import { useFetchQuery } from "@/data/query";
+import { fetchQueryOptions, useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { pluginUpdatesQueryKey } from "./operations";
@@ -35,22 +36,61 @@ export function usePluginDirectory(serverId: string) {
   return { supported, query };
 }
 
-/** One listing with its overview. */
-export function usePluginListing(serverId: string, listingId: string | undefined) {
-  const { client, ready } = useHostReady(serverId);
-  // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
-  const supported = useHostFeature(serverId, "pluginRegistry");
-  return useFetchQuery({
+function pluginListingQueryInput({
+  client,
+  serverId,
+  listingId,
+  enabled,
+}: {
+  client: ReturnType<typeof useHostRuntimeClient>;
+  serverId: string;
+  listingId: string | undefined;
+  enabled: boolean;
+}) {
+  return {
     queryKey: ["plugin-listing", serverId, listingId] as const,
     queryFn: () => {
       if (!client || !listingId) throw new Error("Plugin host is offline");
       return client.getRegistryPlugin(listingId);
     },
-    enabled: ready && supported && listingId !== undefined,
-    dataShape: "value",
+    enabled,
+    dataShape: "value" as const,
     staleTimeMs: DIRECTORY_STALE_MS,
     refetchOnMount: true,
-  });
+  };
+}
+
+/** One listing with its overview. */
+export function usePluginListing(serverId: string, listingId: string | undefined) {
+  const { client, ready } = useHostReady(serverId);
+  // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
+  const supported = useHostFeature(serverId, "pluginRegistry");
+  return useFetchQuery(
+    pluginListingQueryInput({
+      client,
+      serverId,
+      listingId,
+      enabled: ready && supported && listingId !== undefined,
+    }),
+  );
+}
+
+/** Prefetches a listing's overview and warms the Markdown parser before navigation commits. */
+export function usePrefetchPluginListing(serverId: string) {
+  const queryClient = useQueryClient();
+  const { client, ready } = useHostReady(serverId);
+  // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
+  const supported = useHostFeature(serverId, "pluginRegistry");
+  return useCallback(
+    (listingId: string | undefined) => {
+      preloadMarkdownParser();
+      if (!ready || !supported || !client || !listingId) return;
+      void queryClient.prefetchQuery(
+        fetchQueryOptions(pluginListingQueryInput({ client, serverId, listingId, enabled: true })),
+      );
+    },
+    [client, queryClient, ready, serverId, supported],
+  );
 }
 
 /** Installed plugins with a newer reviewed version, by plugin ID. */

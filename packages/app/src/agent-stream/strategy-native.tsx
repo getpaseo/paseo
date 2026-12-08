@@ -26,7 +26,6 @@ import {
 } from "@legendapp/list/react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { LoadingState } from "@/components/ui/loading-state";
 import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
@@ -123,15 +122,6 @@ function distanceFromEnd(input: {
   return Math.max(0, input.contentHeight - input.viewportHeight - input.offsetY);
 }
 const viewportStyle: ViewStyle = { flex: 1 };
-const initialFillStyle: ViewStyle = {
-  position: "absolute",
-  top: 0,
-  right: 0,
-  bottom: 0,
-  left: 0,
-  alignItems: "center",
-  justifyContent: "center",
-};
 
 function keyExtractor(item: { id: string }): string {
   return item.id;
@@ -151,14 +141,15 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     segments,
     historyRowRevision,
     liveHeadRowRevision,
-    boundary,
     renderers,
     listEmptyComponent,
+    pluginFooters,
     viewportRef,
     routeBottomAnchorRequest,
     isAuthoritativeHistoryReady,
     isInitialHistoryLoading,
     revealInitialHistory,
+    onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
@@ -265,6 +256,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     () => historyStartPagination.state.status === "settling",
   );
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
+  const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
+    onInitialHistoryVisibilityChange?.(visible);
+  });
+  useLayoutEffect(() => {
+    reportInitialHistoryVisibility(historyStartPaginationState.visible);
+  }, [historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -732,16 +729,16 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
   const liveAuxiliaryContent = useMemo(() => {
     const liveAuxiliary = renderLiveAuxiliary();
-    if (
-      liveRows.length === 0 &&
-      !liveAuxiliary &&
-      !boundary.hasMountedHistory &&
-      !boundary.hasVirtualizedHistory
-    ) {
-      return (listEmptyComponent ?? null) as ReactElement | null;
+    if (!pluginFooters && !liveAuxiliary) {
+      return undefined;
     }
-    return <View>{liveAuxiliary}</View>;
-  }, [boundary, listEmptyComponent, liveRows.length, renderLiveAuxiliary]);
+    return (
+      <View>
+        {pluginFooters}
+        {liveAuxiliary}
+      </View>
+    );
+  }, [pluginFooters, renderLiveAuxiliary]);
 
   const historyStartContent = useMemo(() => {
     const isLoadingOperation = isHistoryStartLoadingOperation(historyStartPaginationState);
@@ -782,7 +779,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         testID="agent-chat-scroll"
         nativeID="agent-chat-scroll-native-virtualized"
         ListHeaderComponent={historyStartContent}
-        ListFooterComponent={liveAuxiliaryContent ?? undefined}
+        ListEmptyComponent={(listEmptyComponent ?? undefined) as ReactElement | undefined}
+        ListFooterComponent={liveAuxiliaryContent}
         contentContainerStyle={listContentContainerStyle}
         automaticallyAdjustContentInsets={false}
         automaticallyAdjustsScrollIndicatorInsets={false}
@@ -795,11 +793,16 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         onMomentumScrollBegin={handleMomentumScrollBegin}
         onMomentumScrollEnd={handleMomentumScrollEnd}
         scrollEventThrottle={16}
+        keyboardDismissMode={scrollKeyboardDismiss.keyboardDismissMode}
+        keyboardShouldPersistTaps={scrollKeyboardDismiss.keyboardShouldPersistTaps}
         onContentSizeChange={handleContentSizeChange}
         onItemSizeChanged={handleItemSizeChanged}
         onReady={handleListPlaced}
         maintainVisibleContentPosition={maintainVisibleContentPosition}
         renderScrollComponent={renderScrollComponent}
+        // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
+        // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList
+        // still reuses off-screen container slots (`normalCandidates`) while keying by itemKey.
         recycleItems={false}
         alignItemsAtEnd
         initialScrollAtEnd
@@ -810,11 +813,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       />
       {canExpandDrawDistance ? (
         <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
-      ) : null}
-      {!historyStartPaginationState.visible ? (
-        <View pointerEvents="none" style={initialFillStyle}>
-          <LoadingState testID="agent-initial-fill" title={t("agentPanel.states.loadingHistory")} />
-        </View>
       ) : null}
     </View>
   );

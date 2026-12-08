@@ -1,8 +1,13 @@
 {
   "name": "@getpaseo/client",
-  "version": "0.18.2",
+  "version": "0.20.2",
   "description": "Paseo client SDK package",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/client"
+  },
   "files": [
     "dist",
     "!dist/**/*.map",
@@ -57,10 +62,10 @@
     "measure:diff-materialization": "tsx scripts/measure-diff-materialization.ts"
   },
   "dependencies": {
-    "@getpaseo/protocol": "0.18.2",
-    "@getpaseo/relay": "0.18.2",
-    "ws": "^8.20.0",
-    "zod": "^4.4.3"
+    "@getpaseo/protocol": "0.20.2",
+    "@getpaseo/relay": "0.20.2",
+    "ws": "8.20.0",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "^20.9.0",

@@ -34,7 +34,7 @@ Workspace archive runs lifecycle teardown from the exact `cwd` but removes only 
 `worktreeRoot` after its last active reference disappears. Worktree recovery recreates that backing
 checkout from `mainRepoRoot`, then restores the relative path from `worktreeRoot` to `cwd`.
 
-Paseo persists most stores as JSON files, and agent timelines in the [daemon database](#daemon-database). JSON data is validated at runtime with Zod schemas. Most JSON stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. JSON stores have no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
+Paseo persists most stores as JSON files, and agent timelines and agent message queues in the [daemon database](#daemon-database). JSON data is validated at runtime with Zod schemas. Most JSON stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. JSON stores have no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
 
 All server-side stores live under `$PASEO_HOME` (defaults to `~/.paseo`).
 
@@ -185,7 +185,7 @@ Terminal activity contributes to the workspace status bucket **per `workspaceId`
 ## Daemon database
 
 `$PASEO_HOME/paseo.db` is one SQLite file that the daemon opens at startup with `node:sqlite`
-(`packages/server/src/server/database/`). Agent timelines are its only store today. Each store is a
+(`packages/server/src/server/database/`). Agent timelines and agent message queues live here. Each store is a
 `SchemaModule`: its own table-name prefix and an append-only list of migrations.
 
 - **Migrations.** Startup runs every module's pending migrations in one transaction, so a failed
@@ -219,6 +219,13 @@ of a streamed assistant or reasoning message is stored as one chunk per source e
 row, so a chunk never rewrites the message. An earlier file store rewrote the whole transcript on
 every update. See [owned history](timeline-sync.md#owned-history).
 
+### Agent message queues
+
+`AgentMessageQueueStore` stores undelivered per-recipient messages in `agent_message_queue_items`
+and monotonic per-recipient sequence counters in `agent_message_queue_recipients`. Message text and
+structured payloads are stored as JSON strings so NUL bytes and lone surrogates round-trip through
+`node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
+
 ---
 
 ## 2. Daemon Configuration
@@ -249,7 +256,8 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     listen: "127.0.0.1:6767",
     hostnames: true | string[],   // legacy alias `allowedHosts` is migrated on load
     trustedProxies: true | string[], // defaults to ["loopback"]; Express proxy names/CIDRs
-    mcp: { enabled: boolean, injectIntoAgents: boolean },
+    tools: { enabled: boolean, groups: { orchestration, schedules, changeRequests, browser: boolean } },
+    mcp: { enabled: boolean, injectIntoAgents: boolean }, // legacy, read only when `tools` is absent
     git: { maxProcessesPerSecond: number, maxProcessConcurrency: number },
     appendSystemPrompt: string,    // appended to supported provider system/developer prompts
     terminalProfiles: TerminalProfile[],  // named shell commands; omitted means DEFAULT_TERMINAL_PROFILES
@@ -351,12 +359,14 @@ Each entry may include a Paseo-tool policy:
 Absent `paseoTools`, or absent fields within it, means Paseo tools are enabled and all tools are
 allowed. `enabled: false` disables the provider's Paseo catalog; `disabledTools` lists exact tool
 IDs to omit. The policy covers the core and browser catalog, not the voice-only `speak` tool.
-Browser tools also require `daemon.browserTools.enabled` and a connected browser host.
+Browser tools also require `daemon.tools.groups.browser` and a connected browser host.
 This policy controls the catalog presented to an agent. It is not an authorization boundary for
 agents that can access the host through a shell.
 
-`daemon.mcp.injectIntoAgents` is the global override. When it is `false`, no provider receives
-Paseo tools; otherwise the provider policy applies. Provider and global policy are resolved when a
+`daemon.tools` is the global override. When `enabled` is `false`, no provider receives Paseo or
+plugin tools; otherwise each group in `daemon.tools.groups` and then the provider policy applies.
+When `daemon.tools` is absent, the daemon reads the legacy `daemon.mcp.injectIntoAgents` and
+`daemon.browserTools.enabled` fields. Provider and global policy are resolved when a
 session is created, resumed, imported, or reloaded, so configuration changes affect the next
 session rather than an already-running one.
 

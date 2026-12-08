@@ -23,6 +23,7 @@ import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useUsageSetting } from "./setting";
 import { usageCopy } from "./copy";
 import {
+  acknowledgeDeferredRefresh,
   applyPushedReport,
   markUsageRefreshFailure,
   nextUsagePollDelayMs,
@@ -97,12 +98,14 @@ async function streamReports(input: {
     { agentId, forceRefresh },
     (report) => {
       if (signal?.aborted) return;
+      const entry = forceRefresh ? acknowledgeDeferredRefresh(report) : report;
       queryClient.setQueryData<UsageReportEntry[]>(queryKey, (current) =>
-        upsertReport(current, report),
+        upsertReport(current, entry),
       );
     },
   );
-  return settleReports(queryClient.getQueryData<UsageReportEntry[]>(queryKey), reports);
+  const normalized = forceRefresh ? reports.map(acknowledgeDeferredRefresh) : reports;
+  return settleReports(queryClient.getQueryData<UsageReportEntry[]>(queryKey), normalized);
 }
 
 async function listReports(
@@ -367,8 +370,9 @@ export function useReportRefresh(
     mutationKey: [...queryKey, "refresh", entry.id],
     mutationFn: (attempted: UsageReportEntry) => getReport(serverId, attempted.id, true, agentId),
     onSuccess: (report, attempted) => {
+      const next = report ? acknowledgeDeferredRefresh(report) : null;
       queryClient.setQueryData<UsageReportEntry[]>(queryKey, (reports) =>
-        reports ? replaceReport(reports, attempted.id, report) : reports,
+        reports ? replaceReport(reports, attempted.id, next) : reports,
       );
     },
     onError: (_error, attempted) => recordUsageRefreshFailure(queryClient, queryKey, [attempted]),

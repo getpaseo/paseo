@@ -21,7 +21,7 @@
 import assert from "node:assert";
 import { getAvailablePort } from "./helpers/network.ts";
 import { $ } from "zx";
-import { mkdtemp, rm, mkdir } from "fs/promises";
+import { mkdtemp, rm, mkdir, realpath, writeFile } from "fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { runPaseoCli, startTestDaemon, type TestDaemonContext } from "./helpers/test-daemon.ts";
@@ -181,7 +181,7 @@ const git = promisify(execFile);
 let daemon: TestDaemonContext | undefined;
 try {
   await mkdir(repo);
-  await git("git", ["init", repo]);
+  await git("git", ["init", "-b", "main", repo]);
   await git("git", [
     "-C",
     repo,
@@ -195,8 +195,37 @@ try {
     "Initial commit",
   ]);
 
+  const home = join(await realpath(fixtureDir), "home");
+  await mkdir(home);
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({ version: 1, worktrees: { root: home + "-worktrees" } }),
+  );
   // With an explicit endpoint, relative paths resolve from the daemon cwd.
-  daemon = await startTestDaemon({ cwd: repo });
+  daemon = await startTestDaemon({ cwd: repo, paseoHome: home, workDir: repo });
+
+  const created = await runPaseoCli(
+    daemon,
+    [
+      "worktree",
+      "create",
+      "--cwd",
+      "./repository",
+      "--mode",
+      "branch-off",
+      "--new-branch",
+      "topic",
+      "--base",
+      "main",
+      "--json",
+    ],
+    { cwd: fixtureDir },
+  );
+  assert.strictEqual(created.exitCode, 0, created.stderr);
+  const { worktreePath } = JSON.parse(created.stdout);
+  const source = await git("git", ["-C", repo, "rev-parse", "HEAD"]);
+  const checkout = await git("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
+  assert.strictEqual(checkout.stdout, source.stdout);
 
   for (const args of [
     ["worktree", "ls", "--json"],
@@ -210,7 +239,10 @@ try {
       env: { FORCE_COLOR: undefined },
     });
     assert.strictEqual(result.exitCode, 0, result.stderr);
-    assert.deepStrictEqual(JSON.parse(result.stdout), []);
+    assert.deepStrictEqual(
+      JSON.parse(result.stdout).map((row: { cwd: string }) => row.cwd),
+      [worktreePath],
+    );
   }
 
   for (const args of [

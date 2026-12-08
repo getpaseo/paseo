@@ -16,6 +16,30 @@ describe("network tunnel protocol messages", () => {
     ).toBe(true);
   });
 
+  it("accepts server_info with and without optional features.routedNetworkTunnel", () => {
+    const serverInfo = (features?: Record<string, boolean>) => ({
+      type: "session",
+      message: {
+        type: "status",
+        payload: { status: "server_info", serverId: "srv_1", ...(features ? { features } : {}) },
+      },
+    });
+    for (const message of [serverInfo(), serverInfo({ routedNetworkTunnel: true })]) {
+      expect(validateWSOutboundMessage(message)).toEqual({
+        success: true,
+        data: message,
+        skipped: [],
+      });
+    }
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "srv_1",
+        features: { routedNetworkTunnel: true },
+      }).features?.routedNetworkTunnel,
+    ).toBe(true);
+  });
+
   it("validates network.tunnel.create_ticket.request and .response via zod-aot", () => {
     expect(
       WSInboundMessageSchema.parse({

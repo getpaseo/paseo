@@ -13,6 +13,7 @@ import { assertComposerIdle } from "./rewind-flow";
 import { getServerId } from "./server-id";
 import { archiveWorkspaceFromSidebar, expectWorkspaceAbsentFromSidebar } from "./sidebar";
 import { createTempGitRepo } from "./workspace";
+import { createWsTextFrameDecoder } from "./ws-frames";
 import { waitForSidebarHydration } from "./workspace-ui";
 import type { SeedDaemonClient } from "./seed-client";
 
@@ -51,8 +52,16 @@ function recordTimelineWire(page: Page): string[] {
         wire.push(JSON.stringify({ at: Date.now(), direction, message }));
       }
     };
-    socket.on("framesent", ({ payload }) => recordFrame("sent", payload.toString()));
-    socket.on("framereceived", ({ payload }) => recordFrame("received", payload.toString()));
+    const decodeSent = createWsTextFrameDecoder();
+    const decodeReceived = createWsTextFrameDecoder();
+    socket.on("framesent", ({ payload }) => {
+      const text = decodeSent(payload);
+      if (text !== null) recordFrame("sent", text);
+    });
+    socket.on("framereceived", ({ payload }) => {
+      const text = decodeReceived(payload);
+      if (text !== null) recordFrame("received", text);
+    });
   });
   return wire;
 }
@@ -153,11 +162,11 @@ async function createCodexRestoreJourney(page: Page, client: SeedDaemonClient, i
       const row = page.getByTestId(`agent-row-${getServerId()}-${created().agentId}`);
       await expect(row).toContainText("Archived");
       await row.click();
-      await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("workspace-archived-name")).toBeVisible();
     },
     async restoreWorkspace() {
-      await page.getByRole("button", { name: "Restore", exact: true }).click();
-      await expect(page.getByText("Workspace archived", { exact: true })).toHaveCount(0, {
+      await page.getByTestId("workspace-recovery-action").click();
+      await expect(page.getByTestId("workspace-archived-name")).toHaveCount(0, {
         timeout: 60_000,
       });
     },

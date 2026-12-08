@@ -21,8 +21,14 @@ export interface UsageSource {
   id: string;
   label: string;
   icon?: string;
+  /** Provider whose resolved launch this source owns and may receive during discovery. */
+  provider?: string;
   /** Provider IDs associated with this source, used for default visibility and scoped host discovery. */
   providers?: readonly string[];
+  /** "manual" fetches only on an explicit refresh; absent means "automatic". */
+  refresh?: "automatic" | "manual";
+  /** Per-source cache TTL for automatic fetches, in milliseconds; absent uses the registry default. */
+  cacheTtlMs?: number;
   discover(scope: UsageScope): Promise<unknown>;
   fetch(input: unknown): Promise<unknown>;
 }
@@ -37,6 +43,18 @@ interface KnownReport {
   source: UsageSource;
   logins: [Login, ...Login[]];
   label?: string;
+}
+
+interface AgentScopeReports {
+  sessionIdentity: string;
+  reports: Map<string, KnownReport>;
+}
+
+interface TargetScope {
+  at: number;
+  usedAt: number;
+  reports: Map<string, KnownReport>;
+  listeners: Set<(discoveredReports?: ReadonlyMap<string, UsageReport>) => void>;
 }
 
 export interface AgentUsageLookup {
@@ -55,10 +73,21 @@ interface DiscoverOptions {
   scope: UsageScope;
   /** When set, dispatch ONLY to usage sources whose declared `providers` includes this ID. */
   matchProvider?: string;
+  /** When set, dispatch ONLY to usage sources that own this provider (`source.provider`). */
+  ownerProvider?: string;
+  /** When true with `matchProvider`, skip sources that already received an `ownerProvider` scope. */
+  excludeOwner?: boolean;
   /** Names logins discovered in this scope; defaults to the account's harness or source label. */
   harness?: string;
   /** This scope's last result; a source whose discovery fails keeps its accounts from it. */
   previous?: ReadonlyMap<string, KnownReport>;
+  /** Request-scoped collector for reports already returned by discovery; never persisted. */
+  discoveredReports?: Map<string, UsageReport>;
+  onSource?: (
+    source: UsageSource,
+    reports: Map<string, KnownReport>,
+    discoveredReports: ReadonlyMap<string, UsageReport>,
+  ) => void;
 }
 
 interface PresentReportOptions {
@@ -74,18 +103,23 @@ interface MergeReportsOptions {
 /** Usage an agent's provider saw while working, in a usage source's canonical shapes. */
 export interface UsageObservation {
   sourceId: string;
-  /** Empty when usage moved by an unknown amount: the account's report is refetched instead. */
   windows: UsageWindow[];
   balances?: UsageBalance[];
   planLabel?: string;
 }
 
 // A failed fetch is retried sooner than a successful one is refreshed, doubling up to the TTL.
-// A source that was told to wait (Claude's 429 Retry-After) answers from its own wait until then,
-// so these retries never reach the vendor early.
+// A failure with `retryAt` is not retried before then.
 const ERROR_RETRY_MS = 30_000;
-// Refetches an observation asks for, at most this often per report.
-const OBSERVED_REFETCH_INTERVAL_MS = 60_000;
+// A scheduled vendor backoff (retryAt) with a cached snapshot stays calm for this long before
+// promoting to a user-visible error.
+const TRANSIENT_BACKOFF_GRACE_MS = 30 * 60_000;
+
+interface BackoffState {
+  startedAt: number;
+  retryAt: number;
+  outcome: Pick<UsageReportEntry, "report" | "loginErrors">;
+}
 
 export interface ListUsageReportsOptions {
   forceRefresh?: boolean;
@@ -94,32 +128,41 @@ export interface ListUsageReportsOptions {
   onReport?: (report: UsageReportEntry) => void;
 }
 
+export type TargetUsageReport =
+  | { id: string; status: "pending"; sourceId: string; sourceLabel: string; account?: string }
+  | { id: string; status: "ready"; entry: UsageReportEntry; stale: boolean };
+
 /**
  * Groups discovered logins by account and caches their usage for five minutes (failures for
- * less). Usage an agent observes while working is merged into the cached report of its account
- * and announced to subscribers.
+ * less, or until the `retryAt` the source gave). Usage an agent observes while working is merged
+ * into the cached report of its account and announced to subscribers; it never fetches. A manual
+ * source is fetched only by `forceRefresh`, and its result answers every other request until the
+ * next one.
  */
 export class UsageSourceRegistry {
   private readonly sources = new Map<string, UsageSource>();
   private readonly known = new Map<string, KnownReport>();
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
-  private readonly byAgent = new Map<string, Map<string, KnownReport>>();
-  private readonly cache = new Map<string, { at: number; entry: UsageReportEntry }>();
+  private readonly byAgent = new Map<string, AgentScopeReports>();
+  private readonly discoveryReportedSources = new Set<string>();
+  private readonly byTarget = new Map<string, TargetScope>();
+  private readonly targetDiscovery = new Map<string, Promise<Map<string, KnownReport>>>();
+  private readonly cache = new Map<
+    string,
+    { at: number; staleAt: number; entry: UsageReportEntry }
+  >();
   private readonly successful = new Map<string, NonNullable<UsageReportEntry["lastSuccessful"]>>();
   private readonly pending = new Map<string, Promise<UsageReportEntry>>();
   private readonly failures = new Map<string, number>();
+  private readonly backoff = new Map<string, BackoffState>();
+  private readonly backoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly listeners = new Set<(entry: UsageReportEntry) => void>();
   // Agents whose account was resolved only to place an observation. Kept apart from `byAgent`,
   // which also decides the host list, so working does not add an agent's account to it.
   private readonly observedAgents = new Map<
     string,
-    { sessionKey: string; reports: Promise<Map<string, KnownReport>> }
-  >();
-  private readonly observedRefetchAt = new Map<string, number>();
-  private readonly observedRefetchTimers = new Map<
-    string,
-    { timer: ReturnType<typeof setTimeout>; known: KnownReport }
+    Map<string, { sessionKey: string; reports: Promise<Map<string, KnownReport>> }>
   >();
 
   constructor(
@@ -133,26 +176,27 @@ export class UsageSourceRegistry {
   register(source: UsageSource): void {
     if (this.sources.has(source.id)) throw new Error(`Duplicate usage source: ${source.id}`);
     this.sources.set(source.id, source);
+    this.byTarget.clear();
+    this.targetDiscovery.clear();
   }
 
   unregister(id: string): void {
     const prefix = `${id}:`;
     this.sources.delete(id);
+    this.discoveryReportedSources.delete(id);
     deletePrefixed(this.defaults, prefix);
     for (const reports of this.defaultsByScope.values()) deletePrefixed(reports, prefix);
-    for (const reports of this.byAgent.values()) deletePrefixed(reports, prefix);
+    for (const agent of this.byAgent.values()) deletePrefixed(agent.reports, prefix);
     deletePrefixed(this.known, prefix);
     deletePrefixed(this.cache, prefix);
     deletePrefixed(this.successful, prefix);
     deletePrefixed(this.pending, prefix);
     deletePrefixed(this.failures, prefix);
-    deletePrefixed(this.observedRefetchAt, prefix);
-    for (const [key, entry] of this.observedRefetchTimers) {
-      if (!key.startsWith(prefix)) continue;
-      clearTimeout(entry.timer);
-      this.observedRefetchTimers.delete(key);
-    }
+    deletePrefixed(this.backoff, prefix);
+    this.clearPrefixedBackoffTimers(prefix);
     this.observedAgents.clear();
+    this.byTarget.clear();
+    this.targetDiscovery.clear();
   }
 
   /** Called with each report the registry updates on its own, outside any list request. */
@@ -165,108 +209,179 @@ export class UsageSourceRegistry {
    * Merges usage an agent observed into the cached reports of the account it runs under, and
    * announces each one changed. Windows the observation does not name (per-model weekly limits)
    * keep their fetched values, and the cache keeps its fetch time, so the next refresh still
-   * fetches them. With no values, or no successful report to merge into, the report is refetched
-   * instead, at most once a minute. With no app listening, only reports a client already listed
-   * take the observation: nothing is discovered or fetched, so a busy host doesn't spend the
-   * vendor's rate limit in the background.
+   * fetches them. An observation carries data only: it never fetches, so an agent's work never
+   * spends the vendor's rate limit. With no successful report to merge into, it changes nothing.
+   * With no app listening, only reports a client already listed take the observation.
    */
   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
-    const listening = this.listeners.size > 0;
-    const reports = listening
-      ? await this.observedReports(agentId)
-      : (this.byAgent.get(agentId) ?? new Map<string, KnownReport>());
-    const hasData =
-      observation.windows.length > 0 ||
-      (observation.balances?.length ?? 0) > 0 ||
-      observation.planLabel !== undefined;
+    if (!observationHasData(observation) || !this.hasMergeableCache(observation.sourceId)) return;
+    const reports =
+      this.listeners.size > 0 || this.byTarget.size > 0
+        ? await this.observedReports(agentId, observation.sourceId)
+        : (this.byAgent.get(agentId)?.reports ?? new Map<string, KnownReport>());
     for (const [id, report] of reports) {
       if (
-        report.source.id !== observation.sourceId ||
-        this.sources.get(report.source.id) !== report.source
+        report.source.id === observation.sourceId &&
+        this.sources.get(report.source.id) === report.source
       )
-        continue;
-      if (hasData && this.mergeObservation(id, observation)) continue;
-      if (listening) this.refetchObserved(id, this.known.get(id) ?? report);
+        this.mergeObservation(id, observation);
     }
   }
 
-  private async observedReports(agentId: string): Promise<Map<string, KnownReport>> {
-    const listed = this.byAgent.get(agentId);
+  private hasMergeableCache(sourceId: string): boolean {
+    for (const [cacheKey, cached] of this.cache) {
+      if (cached.entry.sourceId !== sourceId) continue;
+      if (
+        cached.entry.report.status === "available" ||
+        (cached.entry.report.status === "error" &&
+          (cached.entry.lastSuccessful !== undefined || this.successful.has(cacheKey)))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async observedReports(
+    agentId: string,
+    sourceId: string,
+  ): Promise<Map<string, KnownReport>> {
+    const listed = this.byAgent.get(agentId)?.reports;
     if (listed) return listed;
     const session = this.agents.usageSession(agentId);
     if (!session) {
       this.observedAgents.delete(agentId);
       return new Map();
     }
-    const observed = this.observedAgents.get(agentId);
+    let bySource = this.observedAgents.get(agentId);
+    const observed = bySource?.get(sourceId);
     if (observed?.sessionKey === session.sessionKey) return observed.reports;
-    const reports = this.discover({
+    const source = this.sources.get(sourceId);
+    if (!source) return new Map();
+    const reports = this.discoverSource(source, {
       scope: {
         kind: "session",
         provider: session.provider,
         model: session.model,
         env: session.env,
         launch: session.launch,
+        offline: true,
       },
     });
-    this.observedAgents.set(agentId, { sessionKey: session.sessionKey, reports });
-    return reports;
-  }
-
-  /** Whether any cached report of the account took the observed values. */
-  private mergeObservation(id: string, observation: UsageObservation): boolean {
-    let merged = false;
-    for (const [cacheKey, cached] of this.cache) {
-      const { entry } = cached;
-      if (entry.id !== id || entry.report.status !== "available") continue;
-      const report = mergeObservedReport(entry.report, observation);
-      if (!report) continue;
-      const at = new Date(this.now()).toISOString();
-      const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
-      this.cache.set(cacheKey, { at: cached.at, entry: next });
-      this.successful.set(cacheKey, { fetchedAt: at, report });
-      this.announce(next);
-      merged = true;
+    const entry = { sessionKey: session.sessionKey, reports };
+    if (!bySource) {
+      bySource = new Map();
+      this.observedAgents.set(agentId, bySource);
     }
-    return merged;
-  }
-
-  private refetchObserved(id: string, known: KnownReport): void {
-    const last = this.observedRefetchAt.get(id);
-    const now = this.now();
-    const remaining = last === undefined ? 0 : OBSERVED_REFETCH_INTERVAL_MS - (now - last);
-    if (remaining > 0) {
-      const existing = this.observedRefetchTimers.get(id);
-      if (existing) {
-        existing.known = known;
-        return;
+    bySource.set(sourceId, entry);
+    try {
+      const resolved = await reports;
+      // Retry empty offline discovery results (e.g. rotated token before next online discovery)
+      // instead of caching the miss for the rest of the agent session.
+      if (resolved.size === 0 && bySource.get(sourceId) === entry) {
+        bySource.delete(sourceId);
       }
-      const pending = {
-        known,
-        timer: setTimeout(() => {
-          this.observedRefetchTimers.delete(id);
-          if (
-            this.listeners.size === 0 ||
-            this.sources.get(pending.known.source.id) !== pending.known.source
-          ) {
-            return;
-          }
-          this.refetchObserved(id, this.known.get(id) ?? pending.known);
-        }, remaining),
-      };
-      pending.timer.unref?.();
-      this.observedRefetchTimers.set(id, pending);
-      return;
+      return resolved;
+    } catch (error) {
+      if (bySource.get(sourceId) === entry) bySource.delete(sourceId);
+      throw error;
     }
-    const existing = this.observedRefetchTimers.get(id);
-    if (existing) {
-      clearTimeout(existing.timer);
-      this.observedRefetchTimers.delete(id);
+  }
+
+  private mergeObservation(id: string, observation: UsageObservation): void {
+    const now = this.now();
+    for (const [cacheKey, rawCached] of this.cache) {
+      if (rawCached.entry.id !== id) continue;
+      const cached = this.promoteCachedIfGraceElapsed(cacheKey, rawCached, now);
+      const { entry } = cached;
+      if (entry.report.status === "available") {
+        const report = mergeObservedReport(entry.report, observation);
+        if (!report) continue;
+        const at = new Date(now).toISOString();
+        const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
+        this.cache.set(cacheKey, { ...cached, entry: next });
+        this.successful.set(cacheKey, { fetchedAt: at, report });
+        this.announce(next);
+      } else if (entry.report.status === "error") {
+        const prior = entry.lastSuccessful ?? this.successful.get(cacheKey);
+        if (!prior) continue;
+        const report = mergeObservedReport(prior.report, observation);
+        if (!report) continue;
+        const at = new Date(now).toISOString();
+        const lastSuccessful = { fetchedAt: at, report };
+        const next: UsageReportEntry = { ...entry, fetchedAt: at, lastSuccessful };
+        this.cache.set(cacheKey, { ...cached, entry: next });
+        this.successful.set(cacheKey, lastSuccessful);
+        if (!this.hasHealthyCacheForId(id, cacheKey)) this.announce(next);
+      }
     }
-    this.observedRefetchAt.set(id, now);
-    void this.fetchId(id, known, true)
-      .then((entry) => this.announce(presentReport({ entry, known })))
-      .catch((error) => this.logger.warn({ err: error }, "Observed usage refetch failed"));
+  }
+
+  private hasHealthyCacheForId(id: string, excludeCacheKey: string): boolean {
+    for (const [key, cached] of this.cache) {
+      if (key === excludeCacheKey || cached.entry.id !== id) continue;
+      if (cached.entry.report.status === "available" && !cached.entry.refreshDeferred) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private promoteCachedIfGraceElapsed(
+    cacheKey: string,
+    cached: { at: number; staleAt: number; entry: UsageReportEntry },
+    now: number,
+  ): { at: number; staleAt: number; entry: UsageReportEntry } {
+    if (this.pending.has(cacheKey)) return cached;
+    if (cached.entry.report.status !== "available" || !cached.entry.refreshDeferred) return cached;
+    const activeBackoff = this.backoff.get(cacheKey);
+    if (!activeBackoff || now < activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS) return cached;
+    this.clearBackoffTimer(cacheKey);
+    const { refreshDeferred: _deferred, successfulAt: _successfulAt, ...base } = cached.entry;
+    const promoted: UsageReportEntry = {
+      ...base,
+      fetchedAt: new Date(now).toISOString(),
+      ...activeBackoff.outcome,
+      lastSuccessful: this.successful.get(cacheKey),
+    };
+    const nextCached = { at: now, staleAt: activeBackoff.retryAt, entry: promoted };
+    this.cache.set(cacheKey, nextCached);
+    return nextCached;
+  }
+
+  private clearBackoffTimer(cacheKey: string): void {
+    const timer = this.backoffTimers.get(cacheKey);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.backoffTimers.delete(cacheKey);
+  }
+
+  private clearPrefixedBackoffTimers(prefix: string): void {
+    for (const key of this.backoffTimers.keys()) {
+      if (key.startsWith(prefix)) this.clearBackoffTimer(key);
+    }
+  }
+
+  private syncBackoffTimer(cacheKey: string, entry: UsageReportEntry): void {
+    this.clearBackoffTimer(cacheKey);
+    if (entry.report.status !== "available" || !entry.refreshDeferred) return;
+    const activeBackoff = this.backoff.get(cacheKey);
+    if (!activeBackoff) return;
+    const graceExpiresAt = activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS;
+    const delay = Math.max(0, graceExpiresAt - this.now());
+    const timer = setTimeout(() => {
+      this.backoffTimers.delete(cacheKey);
+      if (this.pending.has(cacheKey)) return;
+      const cached = this.cache.get(cacheKey);
+      if (!cached) return;
+      const now = this.now();
+      const updated = this.promoteCachedIfGraceElapsed(cacheKey, cached, now);
+      if (updated !== cached && !this.hasHealthyCacheForId(updated.entry.id, cacheKey)) {
+        this.announce(updated.entry);
+      }
+    }, delay);
+    timer.unref?.();
+    this.backoffTimers.set(cacheKey, timer);
   }
 
   private announce(entry: UsageReportEntry): void {
@@ -283,39 +398,48 @@ export class UsageSourceRegistry {
     if (options.agentId !== undefined && options.reportIds !== undefined)
       throw new Error("agentId and reportIds cannot be combined");
     this.pruneAgents();
-    let ids: string[];
-    let reports = this.known;
-    if (options.agentId !== undefined) {
-      if (!this.agents.hasAgent(options.agentId))
-        throw new Error(`Unknown agent: ${options.agentId}`);
-      reports = await this.discoverAgent(options.agentId);
-      this.mergeKnown();
-      ids = [...reports.keys()];
-    } else if (options.reportIds !== undefined) {
-      ids = options.reportIds;
-    } else {
-      const [defaults] = await Promise.all([
-        this.discoverHost(),
-        ...[...this.byAgent.keys()].map((agentId) => this.discoverAgent(agentId)),
-      ]);
-      this.defaults = defaults;
-      this.mergeKnown();
-      ids = [...this.known.keys()];
-    }
-    const uniqueIds = [...new Set(ids)];
     const checkProvider =
       options.agentId === undefined
         ? this.createProviderActivityChecker(options.forceRefresh)
         : undefined;
+    if (options.reportIds !== undefined) {
+      const reports = new Map(this.known);
+      for (const target of this.byTarget.values()) {
+        for (const [id, report] of target.reports) {
+          if (!reports.has(id)) reports.set(id, report);
+        }
+      }
+      return this.fetchReportEntries(
+        [...new Set(options.reportIds)],
+        reports,
+        options,
+        checkProvider,
+      );
+    }
+    if (options.agentId !== undefined) {
+      if (!this.agents.hasAgent(options.agentId))
+        throw new Error(`Unknown agent: ${options.agentId}`);
+      return this.listAgentReports(options.agentId, options);
+    }
+    return this.listHostReports(options, checkProvider);
+  }
+
+  private fetchReportEntries(
+    ids: readonly string[],
+    reports: ReadonlyMap<string, KnownReport>,
+    options: ListUsageReportsOptions,
+    checkProvider: ((provider: string) => Promise<boolean>) | undefined,
+    discoveredReports?: ReadonlyMap<string, UsageReport>,
+  ): Promise<UsageReportEntry[]> {
     return Promise.all(
-      uniqueIds.flatMap((id) => {
+      ids.flatMap((id) => {
         const known = reports.get(id);
         if (!known) return [];
         // Resolve each report's provider hint alongside its fetch so a slow provider probe
         // never blocks unrelated reports from fetching or streaming.
         return [
           Promise.all([
-            this.fetchId(id, known, options.forceRefresh),
+            this.fetchId(id, known, options.forceRefresh, discoveredReports),
             this.resolveDefaultEnabled(known, checkProvider),
           ]).then(([entry, defaultEnabled]) => {
             const presented = presentReport({ entry, known });
@@ -329,6 +453,386 @@ export class UsageSourceRegistry {
     );
   }
 
+  private async listAgentReports(
+    agentId: string,
+    options: ListUsageReportsOptions,
+  ): Promise<UsageReportEntry[]> {
+    const session = this.agents.usageSession(agentId);
+    if (!session) {
+      this.byAgent.delete(agentId);
+      this.mergeKnown();
+      return [];
+    }
+    const existing = this.byAgent.get(agentId);
+    const previous =
+      existing?.sessionIdentity === agentSessionIdentity(session) ? existing.reports : undefined;
+    const sources = [...this.sources.values()];
+    const perSource = await Promise.all(
+      sources.map(async (source) => {
+        const discoveredReports = new Map<string, UsageReport>();
+        const reports = await this.discoverSource(source, {
+          scope: {
+            kind: "session",
+            provider: session.provider,
+            model: session.model,
+            env: session.env,
+            launch: session.launch,
+          },
+          previous,
+          discoveredReports,
+        });
+        if (this.sources.get(source.id) !== source || !this.sessionMatches(agentId, session)) {
+          return [];
+        }
+        this.writeAgentSourceReports(agentId, session, source.id, reports);
+        this.mergeSourceKnown(source.id);
+        return this.fetchReportEntries(
+          [...reports.keys()],
+          reports,
+          options,
+          undefined,
+          discoveredReports,
+        );
+      }),
+    );
+    if (!this.sessionMatches(agentId, session)) {
+      this.clearStaleAgentSession(agentId, session);
+      this.mergeKnown();
+      return [];
+    }
+    this.mergeKnown();
+    return perSource.flat();
+  }
+
+  private async listHostReports(
+    options: ListUsageReportsOptions,
+    checkProvider: ((provider: string) => Promise<boolean>) | undefined,
+  ): Promise<UsageReportEntry[]> {
+    const hostScopes = this.uniqueHostScopes();
+    const previousScopes = new Map(this.defaultsByScope);
+    const activeAgents: Array<{
+      agentId: string;
+      session: AgentUsageSession;
+      previous: Map<string, KnownReport> | undefined;
+    }> = [];
+    for (const agentId of this.byAgent.keys()) {
+      const session = this.agents.usageSession(agentId);
+      if (!session) {
+        this.byAgent.delete(agentId);
+        continue;
+      }
+      const existing = this.byAgent.get(agentId);
+      const previous =
+        existing?.sessionIdentity === agentSessionIdentity(session) ? existing.reports : undefined;
+      activeAgents.push({ agentId, session, previous });
+    }
+
+    // Start discovery in scope order (preserving dispatch ordering across sources) while
+    // settling and streaming each source independently so a slow or hung CLI source
+    // (e.g. a stalled OMP command) never delays already-discovered reports from other sources.
+    const sources = [...this.sources.values()];
+    const scopeTasksBySource = new Map<
+      string,
+      Array<Promise<readonly [string, Map<string, KnownReport>]>>
+    >();
+    const agentTasksBySource = new Map<
+      string,
+      Array<
+        Promise<{
+          agentId: string;
+          session: AgentUsageSession;
+          reports: Map<string, KnownReport>;
+        }>
+      >
+    >();
+    const discoveredBySource = new Map<string, Map<string, UsageReport>>();
+    for (const source of sources) {
+      scopeTasksBySource.set(source.id, []);
+      agentTasksBySource.set(source.id, []);
+      discoveredBySource.set(source.id, new Map());
+    }
+    for (const [key, entry] of hostScopes) {
+      for (const source of sources) {
+        if (!this.matchesDiscoveryTarget(source, entry)) continue;
+        const discoveredReports = discoveredBySource.get(source.id)!;
+        scopeTasksBySource.get(source.id)!.push(
+          this.discoverSource(source, {
+            ...entry,
+            previous: previousScopes.get(key),
+            discoveredReports,
+          }).then((reports) => [key, reports] as const),
+        );
+      }
+    }
+    for (const { agentId, session, previous } of activeAgents) {
+      for (const source of sources) {
+        const discoveredReports = discoveredBySource.get(source.id)!;
+        agentTasksBySource.get(source.id)!.push(
+          this.discoverSource(source, {
+            scope: {
+              kind: "session",
+              provider: session.provider,
+              model: session.model,
+              env: session.env,
+              launch: session.launch,
+            },
+            previous,
+            discoveredReports,
+          }).then((reports) => ({ agentId, session, reports })),
+        );
+      }
+    }
+
+    const perSource = await Promise.all(
+      sources.map(async (source) => {
+        const discoveredReports = discoveredBySource.get(source.id)!;
+        const [scopeResults, agentResults] = await Promise.all([
+          Promise.all(scopeTasksBySource.get(source.id)!),
+          Promise.all(agentTasksBySource.get(source.id)!),
+        ]);
+        if (this.sources.get(source.id) !== source) return [];
+
+        const prefix = `${source.id}:`;
+        const sourceDefaults = new Map<string, KnownReport>();
+        for (const [key, reports] of scopeResults) {
+          let stored = this.defaultsByScope.get(key);
+          if (!stored) {
+            stored = new Map();
+            this.defaultsByScope.set(key, stored);
+          }
+          replacePrefixed(stored, prefix, reports);
+          mergeReports({ into: sourceDefaults, reports });
+        }
+        for (const [key, stored] of this.defaultsByScope) {
+          if (!hostScopes.has(key)) deletePrefixed(stored, prefix);
+        }
+        replacePrefixed(this.defaults, prefix, sourceDefaults);
+
+        for (const { agentId, session, reports } of agentResults) {
+          if (!this.sessionMatches(agentId, session)) continue;
+          this.writeAgentSourceReports(agentId, session, source.id, reports);
+        }
+
+        const sourceKnown = this.mergeSourceKnown(source.id);
+        return this.fetchReportEntries(
+          [...sourceKnown.keys()],
+          sourceKnown,
+          options,
+          checkProvider,
+          discoveredReports,
+        );
+      }),
+    );
+
+    for (const key of previousScopes.keys()) {
+      if (!hostScopes.has(key)) this.defaultsByScope.delete(key);
+    }
+    const defaults = new Map<string, KnownReport>();
+    for (const key of hostScopes.keys()) {
+      const scoped = this.defaultsByScope.get(key);
+      if (scoped) mergeReports({ into: defaults, reports: scoped });
+    }
+    this.defaults = defaults;
+    for (const { agentId, session } of activeAgents) {
+      if (!this.sessionMatches(agentId, session)) {
+        this.clearStaleAgentSession(agentId, session);
+      }
+    }
+    this.mergeKnown();
+    return perSource.flat();
+  }
+
+  /** Resolve launch scopes without adding their accounts to the host usage list. */
+  async resolveTargetReports(
+    scopes: readonly (
+      | Extract<UsageScope, { kind: "session" }>
+      | null
+      | Promise<Extract<UsageScope, { kind: "session" }> | null>
+    )[],
+    { maxWaitMs }: { maxWaitMs: number },
+  ): Promise<TargetUsageReport[][]> {
+    const result: TargetUsageReport[][] = scopes.map(() => []);
+    const tasks = new Map<string, Promise<TargetUsageReport[]>>();
+    const keys: (string | undefined)[] = scopes.map(() => undefined);
+    const latest = new Map<string, TargetUsageReport[]>();
+    const work = scopes.map(async (input, index) => {
+      const scope = await input;
+      if (!scope) return;
+      const key = canonicalJson(scope);
+      keys[index] = key;
+      let task = tasks.get(key);
+      if (!task) {
+        task = this.resolveScopeReports(key, scope, (reports) => {
+          latest.set(key, reports);
+          for (const [i, candidate] of keys.entries()) {
+            if (candidate === key) result[i] = reports;
+          }
+        });
+        tasks.set(key, task);
+      }
+      result[index] = latest.get(key) ?? [];
+      result[index] = await task;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finished = Promise.all(work).then(() => {
+      this.pruneTargets(new Set(keys.filter((key) => key !== undefined)));
+      return undefined;
+    });
+    await Promise.race([
+      finished,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, maxWaitMs));
+      }),
+    ]);
+    clearTimeout(timer);
+    const best = new Map<string, TargetUsageReport>();
+    for (const reports of result)
+      for (const report of reports) {
+        const previous = best.get(report.id);
+        if (!previous || compareTargetReports(report, previous) > 0) best.set(report.id, report);
+      }
+    return result.map((reports) => reports.map((report) => best.get(report.id)!));
+  }
+
+  private async resolveScopeReports(
+    key: string,
+    scope: Extract<UsageScope, { kind: "session" }>,
+    publish: (reports: TargetUsageReport[]) => void,
+  ): Promise<TargetUsageReport[]> {
+    let target = this.byTarget.get(key);
+    if (!target) {
+      target = {
+        at: Number.NEGATIVE_INFINITY,
+        usedAt: this.now(),
+        reports: new Map(),
+        listeners: new Set(),
+      };
+      this.byTarget.set(key, target);
+    }
+    target.usedAt = this.now();
+    const current = target;
+    const hadReports = current.reports.size > 0;
+    let output: TargetUsageReport[] = [];
+    const pending = new Map<string, Promise<void>>();
+    const update = (discoveredReports?: ReadonlyMap<string, UsageReport>) => {
+      output = [];
+      for (const [id, known] of current.reports) {
+        if (this.sources.get(known.source.id) !== known.source) continue;
+        const cacheKey = resultKey(id, known);
+        const rawExact = this.cache.get(cacheKey);
+        const exact = rawExact
+          ? this.promoteCachedIfGraceElapsed(cacheKey, rawExact, this.now())
+          : undefined;
+        const shared = [...this.cache.values()].find(
+          (cached) =>
+            cached.entry.id === id &&
+            cached.entry.report.status === "available" &&
+            this.now() < cached.staleAt,
+        );
+        const cached = exact && this.now() < exact.staleAt ? exact : (shared ?? exact);
+        const fresh = cached && this.now() < cached.staleAt;
+        if (cached)
+          output.push({
+            id,
+            status: "ready",
+            entry: presentReport({ entry: cached.entry, known }),
+            stale: !fresh,
+          });
+        else if (known.source.refresh === "manual") {
+          const entry = this.notFetched(id, known);
+          this.writeCache(cacheKey, entry, known.source);
+          output.push({
+            id,
+            status: "ready",
+            entry: presentReport({ entry, known }),
+            stale: false,
+          });
+        } else
+          output.push({
+            id,
+            status: "pending",
+            sourceId: known.source.id,
+            sourceLabel: known.source.label,
+            account: known.label,
+          });
+        if (!fresh && known.source.refresh !== "manual" && !pending.has(cacheKey)) {
+          const request = this.fetchId(id, known, false, discoveredReports).then((entry) => {
+            const position = output.findIndex((report) => report.id === id);
+            if (position >= 0) {
+              output[position] = {
+                id,
+                status: "ready",
+                entry: presentReport({ entry, known }),
+                stale: false,
+              };
+              publish(output.slice());
+            }
+            return undefined;
+          });
+          pending.set(cacheKey, request);
+        }
+      }
+      publish(output.slice());
+    };
+    current.listeners.add(update);
+    let detached = false;
+    try {
+      let discovery = this.targetDiscovery.get(key);
+      if (!discovery && this.now() - current.at >= 60_000) {
+        discovery = this.discover({
+          scope,
+          previous: new Map(current.reports),
+          onSource: (source, reports, sourceReports) => {
+            if (this.byTarget.get(key) !== current || this.sources.get(source.id) !== source)
+              return;
+            deletePrefixed(current.reports, `${source.id}:`);
+            for (const [id, report] of reports) current.reports.set(id, report);
+            for (const listener of current.listeners) listener(sourceReports);
+          },
+        }).then((reports) => {
+          if (this.targetDiscovery.get(key) === discovery) {
+            current.at = this.now();
+            this.targetDiscovery.delete(key);
+          }
+          return reports;
+        });
+        this.targetDiscovery.set(key, discovery);
+      }
+      update();
+      if (discovery && hadReports) {
+        detached = true;
+        void discovery
+          .then(() => Promise.all(pending.values()))
+          .catch((err) => this.logger.warn({ err }, "Target usage discovery failed"))
+          .finally(() => current.listeners.delete(update));
+        await Promise.all(pending.values());
+        return output;
+      }
+      if (discovery) await discovery;
+      await Promise.all(pending.values());
+      return output;
+    } finally {
+      if (!detached) current.listeners.delete(update);
+    }
+  }
+
+  private pruneTargets(currentKeys: ReadonlySet<string>): void {
+    let removed = false;
+    for (const [key, target] of this.byTarget) {
+      if (
+        currentKeys.has(key) ||
+        this.now() - target.usedAt < this.ttlMs ||
+        this.targetDiscovery.has(key)
+      )
+        continue;
+      if ([...target.reports].some(([id, report]) => this.pending.has(resultKey(id, report))))
+        continue;
+      this.byTarget.delete(key);
+      removed = true;
+    }
+    if (removed) this.mergeKnown();
+  }
+
   private configuredProviderScopes(): DiscoverOptions[] {
     const scopes: DiscoverOptions[] = [];
     for (const {
@@ -339,21 +843,42 @@ export class UsageSourceRegistry {
       launch,
     } of this.agents.providerEnvironments?.() ?? []) {
       const sanitizedEnv = selectProviderUsageEnv({ provider, env, configuredEnvKeys, launch });
+      if (provider === "omp") {
+        // OMP usage executes the configured CLI with its provider environment (e.g. auth broker
+        // or custom binary/profile). Dispatch this launch ONLY to the owning OMP usage source;
+        // non-owner sources still receive only the sanitized locator env below.
+        scopes.push({
+          scope: {
+            kind: "session",
+            provider,
+            env: sanitizedEnv ?? {},
+            launch: {
+              command: launch?.command ?? provider,
+              args: launch?.args ?? [],
+              env,
+            },
+          },
+          ownerProvider: provider,
+          harness: label,
+        });
+      }
       if (!sanitizedEnv) continue;
       scopes.push({
         scope: { kind: "session", provider, env: sanitizedEnv },
         matchProvider: provider,
+        ...(provider === "omp" ? { excludeOwner: true } : {}),
         harness: label,
       });
     }
     return scopes;
   }
 
-  private async discoverHost(): Promise<Map<string, KnownReport>> {
+  private uniqueHostScopes(): Map<string, DiscoverOptions> {
     // A configured provider's own locator env can name a login the daemon's default env doesn't,
     // so discover it before any of its agents run. The host's global logins come first in each
     // account's fallback order. Configured-provider scopes are dispatched ONLY to sources whose
-    // declared `providers` includes that provider's base ID and carry ONLY allowlisted locator vars.
+    // declared `providers` includes that provider's base ID and carry ONLY allowlisted locator vars,
+    // except CLI-owned launch scopes which go ONLY to the trusted owning source (`source.provider`).
     const scopes: DiscoverOptions[] = [
       { scope: { kind: "global" } },
       ...this.configuredProviderScopes(),
@@ -362,22 +887,14 @@ export class UsageSourceRegistry {
     // and keeps its own last result across transient discovery failures.
     const unique = new Map<string, DiscoverOptions>();
     for (const entry of scopes) {
-      const key = canonicalJson(entry.scope);
+      const key = canonicalJson({
+        scope: entry.scope,
+        ...(entry.ownerProvider ? { ownerProvider: entry.ownerProvider } : {}),
+        ...(entry.excludeOwner ? { excludeOwner: true } : {}),
+      });
       if (!unique.has(key)) unique.set(key, entry);
     }
-    const previous = this.defaultsByScope;
-    const settled = await Promise.all(
-      [...unique].map(
-        async ([key, entry]) =>
-          [key, await this.discover({ ...entry, previous: previous.get(key) })] as const,
-      ),
-    );
-    this.defaultsByScope = new Map(settled);
-    const defaults = new Map<string, KnownReport>();
-    for (const scoped of this.defaultsByScope.values()) {
-      mergeReports({ into: defaults, reports: scoped });
-    }
-    return defaults;
+    return unique;
   }
 
   private hintedProviders(known: KnownReport): string[] {
@@ -426,39 +943,61 @@ export class UsageSourceRegistry {
     this.mergeKnown();
   }
 
-  private async discoverAgent(agentId: string): Promise<Map<string, KnownReport>> {
-    const session = this.agents.usageSession(agentId);
-    if (!session) {
-      this.byAgent.delete(agentId);
-      return new Map();
-    }
-    const previous = this.byAgent.get(agentId);
-    const reports = await this.discover({
-      scope: {
-        kind: "session",
-        provider: session.provider,
-        model: session.model,
-        env: session.env,
-        launch: session.launch,
-      },
-    });
+  private sessionMatches(agentId: string, session: AgentUsageSession): boolean {
     const current = this.agents.usageSession(agentId);
-    if (
-      current?.sessionKey !== session.sessionKey ||
-      current.provider !== session.provider ||
-      current.model !== session.model
-    ) {
-      if (this.byAgent.get(agentId) === previous) this.byAgent.delete(agentId);
-      return new Map();
-    }
+    return (
+      current?.sessionKey === session.sessionKey &&
+      current.provider === session.provider &&
+      current.model === session.model
+    );
+  }
 
-    this.byAgent.set(agentId, reports);
-    return reports;
+  private writeAgentSourceReports(
+    agentId: string,
+    session: AgentUsageSession,
+    sourceId: string,
+    reports: ReadonlyMap<string, KnownReport>,
+  ): void {
+    const identity = agentSessionIdentity(session);
+    let entry = this.byAgent.get(agentId);
+    if (!entry || entry.sessionIdentity !== identity) {
+      entry = { sessionIdentity: identity, reports: new Map() };
+      this.byAgent.set(agentId, entry);
+    }
+    replacePrefixed(entry.reports, `${sourceId}:`, reports);
+  }
+
+  private clearStaleAgentSession(agentId: string, session: AgentUsageSession): void {
+    const entry = this.byAgent.get(agentId);
+    if (entry?.sessionIdentity === agentSessionIdentity(session)) {
+      this.byAgent.delete(agentId);
+    }
+  }
+
+  private mergeSourceKnown(sourceId: string): Map<string, KnownReport> {
+    const prefix = `${sourceId}:`;
+    const merged = new Map<string, KnownReport>();
+    for (const reports of [
+      this.defaults,
+      ...[...this.byAgent.values()].map((agent) => agent.reports),
+    ]) {
+      mergeReports({
+        into: merged,
+        reports: [...reports].filter(
+          ([id, report]) => id.startsWith(prefix) && this.sources.get(sourceId) === report.source,
+        ),
+      });
+    }
+    replacePrefixed(this.known, prefix, merged);
+    return merged;
   }
 
   private mergeKnown(): void {
     this.known.clear();
-    for (const reports of [this.defaults, ...this.byAgent.values()]) {
+    for (const reports of [
+      this.defaults,
+      ...[...this.byAgent.values()].map((agent) => agent.reports),
+    ]) {
       mergeReports({
         into: this.known,
         reports: [...reports].filter(
@@ -471,64 +1010,159 @@ export class UsageSourceRegistry {
     for (const key of this.successful.keys()) if (!active.has(key)) this.successful.delete(key);
     for (const key of this.cache.keys()) if (!active.has(key)) this.cache.delete(key);
     for (const key of this.failures.keys()) if (!active.has(key)) this.failures.delete(key);
+    for (const key of this.backoff.keys()) {
+      if (!active.has(key)) {
+        this.backoff.delete(key);
+        this.clearBackoffTimer(key);
+      }
+    }
   }
 
   private activeCacheKeys(): Set<string> {
     return new Set(
-      [this.known, this.defaults, ...this.byAgent.values()].flatMap((reports) =>
-        [...reports].map(([id, report]) => cacheIdentity(id, report)),
-      ),
+      [
+        this.known,
+        this.defaults,
+        ...[...this.byAgent.values()].map((agent) => agent.reports),
+        ...[...this.byTarget.values()].map((target) => target.reports),
+      ].flatMap((reports) => [...reports].map(([id, report]) => resultKey(id, report))),
     );
+  }
+
+  private matchesDiscoveryTarget(
+    source: UsageSource,
+    {
+      ownerProvider,
+      matchProvider,
+      excludeOwner,
+    }: Pick<DiscoverOptions, "ownerProvider" | "matchProvider" | "excludeOwner">,
+  ): boolean {
+    if (ownerProvider) return source.provider === ownerProvider;
+    if (matchProvider) {
+      return Boolean(
+        source.providers?.includes(matchProvider) &&
+        !(excludeOwner && source.provider === matchProvider),
+      );
+    }
+    return true;
+  }
+
+  private preserveFailedDiscovery(
+    source: UsageSource,
+    previous: ReadonlyMap<string, KnownReport>,
+    errorMessage: string,
+    sourceReports: Map<string, UsageReport>,
+    discoveredReports?: Map<string, UsageReport>,
+  ): Map<string, KnownReport> {
+    const preserved = new Map<string, KnownReport>();
+    for (const [id, report] of previous) {
+      if (report.source !== source) continue;
+      preserved.set(id, report);
+      // Sources whose discovery already executes the quota command should not immediately
+      // run the same failing/stalled command a second time during the fetch stage.
+      if (this.discoveryReportedSources.has(source.id)) {
+        const failed: UsageReport = { status: "error", error: errorMessage };
+        for (const login of report.logins) {
+          const reportKey = loginReportKey(source.id, login.input);
+          sourceReports.set(reportKey, failed);
+          discoveredReports?.set(reportKey, failed);
+        }
+      }
+    }
+    return preserved;
+  }
+
+  private async discoverSource(
+    source: UsageSource,
+    {
+      scope,
+      harness,
+      previous = new Map(),
+      discoveredReports,
+      onSource,
+    }: Pick<DiscoverOptions, "scope" | "harness" | "previous" | "discoveredReports" | "onSource">,
+  ): Promise<Map<string, KnownReport>> {
+    const reports = new Map<string, KnownReport>();
+    const sourceReports = new Map<string, UsageReport>();
+    const sourceScope =
+      scope.kind === "session" && scope.launch && source.provider !== scope.provider
+        ? {
+            kind: "session" as const,
+            provider: scope.provider,
+            model: scope.model,
+            env: scope.env,
+            ...(scope.offline ? { offline: true } : {}),
+          }
+        : scope;
+    try {
+      const accounts = z
+        .array(
+          z.object({
+            key: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
+            label: z.string().optional(),
+            harness: z.string().min(1).optional(),
+            provider: z.string().min(1).optional(),
+            input: z.json(),
+            report: UsageReportSchema.optional(),
+          }),
+        )
+        .parse(await source.discover(sourceScope));
+      for (const account of accounts) {
+        const id = `${source.id}:${account.key}`;
+        const known = reports.get(id);
+        // COMPAT(usageLoginHarness): added in v0.11.0, remove after 2027-04-05 once plugin floor >= v0.11.0.
+        const login: Login = {
+          input: account.input,
+          harness: harness ?? account.harness ?? source.label,
+          ...(account.provider ? { provider: account.provider } : {}),
+        };
+        if (account.report !== undefined) {
+          this.discoveryReportedSources.add(source.id);
+          const reportKey = loginReportKey(source.id, account.input);
+          sourceReports.set(reportKey, account.report);
+          discoveredReports?.set(reportKey, account.report);
+        }
+        if (known) {
+          if (!known.logins.some((existing) => sameLogin(existing, login)))
+            known.logins.push(login);
+        } else reports.set(id, { source, logins: [login], label: account.label });
+      }
+    } catch (error) {
+      this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
+      const message = error instanceof Error ? error.message : String(error);
+      // A failed store read does not confirm removal. Agent session discovery has no previous
+      // mapping because a resumed agent may use a different launch environment.
+      for (const [id, report] of this.preserveFailedDiscovery(
+        source,
+        previous,
+        message,
+        sourceReports,
+        discoveredReports,
+      )) {
+        reports.set(id, report);
+      }
+    }
+    onSource?.(source, reports, sourceReports);
+    return reports;
   }
 
   private async discover({
     scope,
     matchProvider,
+    ownerProvider,
+    excludeOwner,
     harness,
     previous = new Map(),
+    discoveredReports,
+    onSource,
   }: DiscoverOptions): Promise<Map<string, KnownReport>> {
-    const targets = matchProvider
-      ? [...this.sources.values()].filter((source) => source.providers?.includes(matchProvider))
-      : [...this.sources.values()];
+    const targets = [...this.sources.values()].filter((source) =>
+      this.matchesDiscoveryTarget(source, { ownerProvider, matchProvider, excludeOwner }),
+    );
     const discovered = await Promise.all(
-      targets.map(async (source) => {
-        const reports = new Map<string, KnownReport>();
-        try {
-          const accounts = z
-            .array(
-              z.object({
-                key: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
-                label: z.string().optional(),
-                harness: z.string().min(1).optional(),
-                provider: z.string().min(1).optional(),
-                input: z.json(),
-              }),
-            )
-            .parse(await source.discover(scope));
-          for (const account of accounts) {
-            const id = `${source.id}:${account.key}`;
-            const known = reports.get(id);
-            // COMPAT(usageLoginHarness): added in v0.11.0, remove after 2027-04-05 once plugin floor >= v0.11.0.
-            const login: Login = {
-              input: account.input,
-              harness: harness ?? account.harness ?? source.label,
-              ...(account.provider ? { provider: account.provider } : {}),
-            };
-            if (known) {
-              if (!known.logins.some((existing) => sameLogin(existing, login)))
-                known.logins.push(login);
-            } else reports.set(id, { source, logins: [login], label: account.label });
-          }
-        } catch (error) {
-          this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
-          // A failed store read does not confirm removal. Agent session discovery has no previous
-          // mapping because a resumed agent may use a different launch environment.
-          for (const [id, report] of previous) {
-            if (report.source === source) reports.set(id, report);
-          }
-        }
-        return reports;
-      }),
+      targets.map((source) =>
+        this.discoverSource(source, { scope, harness, previous, discoveredReports, onSource }),
+      ),
     );
     const merged = new Map<string, KnownReport>();
     for (const reports of discovered) {
@@ -547,61 +1181,139 @@ export class UsageSourceRegistry {
             reports[0]!.fetchedAt,
           )
         : new Date(this.now()).toISOString(),
-      providers: reports.map((entry) => ({
-        providerId: entry.sourceId,
-        displayName: entry.account.label
-          ? `${entry.sourceLabel} (${entry.account.label})`
-          : entry.sourceLabel,
-        status: entry.report.status,
-        planLabel: entry.report.status === "available" ? (entry.report.planLabel ?? null) : null,
-        windows: entry.report.status === "available" ? entry.report.windows : [],
-        balances: entry.report.status === "available" ? (entry.report.balances ?? []) : [],
-        details: entry.report.status === "available" ? (entry.report.details ?? []) : [],
-        error: legacyError(entry.report, this.now()),
-      })),
+      providers: reports.flatMap((entry) => {
+        // COMPAT(providerUsageList): the legacy list has no status for a report nobody fetched.
+        if (entry.report.status === "not_fetched") return [];
+        return [
+          {
+            providerId: entry.sourceId,
+            displayName: entry.account.label
+              ? `${entry.sourceLabel} (${entry.account.label})`
+              : entry.sourceLabel,
+            status: entry.report.status,
+            planLabel:
+              entry.report.status === "available" ? (entry.report.planLabel ?? null) : null,
+            windows: entry.report.status === "available" ? entry.report.windows : [],
+            balances: entry.report.status === "available" ? (entry.report.balances ?? []) : [],
+            details: entry.report.status === "available" ? (entry.report.details ?? []) : [],
+            error: legacyError(entry.report, this.now()),
+          },
+        ];
+      }),
     };
   }
 
-  private fetchId(id: string, known: KnownReport, forceRefresh = false): Promise<UsageReportEntry> {
-    // Account identity groups cards; the ordered login set identifies a fetch result.
-    const cacheKey = cacheIdentity(id, known);
+  private fetchId(
+    id: string,
+    known: KnownReport,
+    forceRefresh = false,
+    discoveredReports?: ReadonlyMap<string, UsageReport>,
+  ): Promise<UsageReportEntry> {
+    const cacheKey = resultKey(id, known);
     const cached = this.cache.get(cacheKey);
-    if (!forceRefresh && cached && this.now() - cached.at < this.freshFor(cacheKey, cached.entry))
+    if (!forceRefresh && cached && this.now() < cached.staleAt)
       return Promise.resolve(cached.entry);
     const pending = this.pending.get(cacheKey);
     if (pending) return pending;
-    const request = (async () => {
-      const fetchedAt = new Date(this.now()).toISOString();
-      const outcome = await this.fetchWithFallback(known);
-      const completedAt = new Date(this.now()).toISOString();
-      const entry: UsageReportEntry = {
+    if (!forceRefresh && known.source.refresh === "manual")
+      return Promise.resolve(this.notFetched(id, known));
+    const activeBackoff = this.backoff.get(cacheKey);
+    const nowMs = this.now();
+    if (
+      !forceRefresh &&
+      activeBackoff &&
+      nowMs < activeBackoff.retryAt &&
+      nowMs >= activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS
+    ) {
+      const promoted: UsageReportEntry = {
         id,
         sourceId: known.source.id,
         sourceLabel: known.source.label,
         icon: known.source.icon,
         account: { label: known.label },
-        fetchedAt,
-        ...outcome,
+        fetchedAt: new Date(nowMs).toISOString(),
+        ...activeBackoff.outcome,
+        lastSuccessful: this.successful.get(cacheKey),
       };
-      if (entry.report.status === "available") {
-        entry.successfulAt = completedAt;
-      } else {
-        entry.lastSuccessful = this.successful.get(cacheKey);
+      if (
+        this.sources.get(known.source.id) === known.source &&
+        this.activeCacheKeys().has(cacheKey)
+      ) {
+        this.clearBackoffTimer(cacheKey);
+        this.cache.set(cacheKey, { at: nowMs, staleAt: activeBackoff.retryAt, entry: promoted });
+      }
+      return Promise.resolve(promoted);
+    }
+    const request = (async () => {
+      const fetchedAt = new Date(this.now()).toISOString();
+      const outcome = await this.fetchWithFallback(known, discoveredReports);
+      const completedMs = this.now();
+      const completedAt = new Date(completedMs).toISOString();
+      const scheduled =
+        known.source.refresh === "manual" ? null : scheduledBackoff(outcome, completedMs);
+      const priorSuccessful = this.successful.get(cacheKey);
+      const priorBackoff = this.backoff.get(cacheKey);
+      const backoffStartedAt = scheduled ? (priorBackoff?.startedAt ?? completedMs) : undefined;
+      const transient =
+        scheduled !== null &&
+        priorSuccessful !== undefined &&
+        backoffStartedAt !== undefined &&
+        completedMs - backoffStartedAt < TRANSIENT_BACKOFF_GRACE_MS;
+
+      const entry: UsageReportEntry = transient
+        ? {
+            id,
+            sourceId: known.source.id,
+            sourceLabel: known.source.label,
+            icon: known.source.icon,
+            account: { label: known.label },
+            fetchedAt,
+            successfulAt: priorSuccessful.fetchedAt,
+            refreshDeferred: {
+              reason: scheduled.reason,
+              retryAt: new Date(scheduled.retryAt).toISOString(),
+            },
+            report: priorSuccessful.report,
+          }
+        : {
+            id,
+            sourceId: known.source.id,
+            sourceLabel: known.source.label,
+            icon: known.source.icon,
+            account: { label: known.label },
+            fetchedAt,
+            ...outcome,
+          };
+      if (!transient) {
+        if (entry.report.status === "available") {
+          entry.successfulAt = completedAt;
+        } else {
+          entry.lastSuccessful = priorSuccessful;
+        }
       }
       if (
         this.sources.get(known.source.id) === known.source &&
         this.activeCacheKeys().has(cacheKey)
       ) {
-        if (entry.report.status === "available") {
+        if (!transient && entry.report.status === "available") {
           this.successful.set(cacheKey, {
             fetchedAt: completedAt,
             report: entry.report,
           });
         }
-        if (entry.report.status === "error")
+        if (scheduled && backoffStartedAt !== undefined) {
+          this.backoff.set(cacheKey, {
+            startedAt: backoffStartedAt,
+            retryAt: scheduled.retryAt,
+            outcome,
+          });
+        } else {
+          this.backoff.delete(cacheKey);
+        }
+        if (outcome.report.status === "error")
           this.failures.set(cacheKey, (this.failures.get(cacheKey) ?? 0) + 1);
         else this.failures.delete(cacheKey);
-        this.writeCache(cacheKey, entry);
+        this.writeCache(cacheKey, entry, known.source);
       }
       return entry;
     })();
@@ -612,19 +1324,65 @@ export class UsageSourceRegistry {
     return request;
   }
 
-  /** How long a cached entry answers: the TTL, or a backoff from 30s after consecutive errors. */
-  private freshFor(cacheKey: string, entry: UsageReportEntry): number {
-    if (entry.report.status !== "error") return this.ttlMs;
-    const failures = Math.max(1, this.failures.get(cacheKey) ?? 1);
-    return Math.min(this.ttlMs, ERROR_RETRY_MS * 2 ** (failures - 1));
+  /** A manual source's report before the user first refreshes it. */
+  private notFetched(id: string, known: KnownReport): UsageReportEntry {
+    return {
+      id,
+      sourceId: known.source.id,
+      sourceLabel: known.source.label,
+      icon: known.source.icon,
+      account: { label: known.label },
+      fetchedAt: new Date(this.now()).toISOString(),
+      report: { status: "not_fetched" },
+    };
   }
 
-  private writeCache(id: string, entry: UsageReportEntry): void {
-    const at = this.now();
-    for (const [cachedId, cached] of this.cache) {
-      if (at - cached.at >= this.ttlMs) this.cache.delete(cachedId);
+  private sourceTtlMs(source: UsageSource): number {
+    return source.cacheTtlMs !== undefined &&
+      Number.isFinite(source.cacheTtlMs) &&
+      source.cacheTtlMs > 0
+      ? source.cacheTtlMs
+      : this.ttlMs;
+  }
+
+  /**
+   * How long a cached entry answers: the source TTL, or a backoff from 30s after consecutive
+   * errors, extended to an error's `retryAt`. A transiently deferred report re-evaluates at the
+   * earlier of `retryAt` and the end of the 30-minute grace window so it promotes to `error`
+   * without an extra vendor request. With several failed logins, the first one that may succeed
+   * decides. A manual source's entry answers until the next explicit refresh.
+   */
+  private freshFor(cacheKey: string, entry: UsageReportEntry, source: UsageSource): number {
+    if (source.refresh === "manual") return Number.POSITIVE_INFINITY;
+    const ttlMs = this.sourceTtlMs(source);
+    if (entry.report.status === "available" && entry.refreshDeferred) {
+      const now = this.now();
+      const activeBackoff = this.backoff.get(cacheKey);
+      const retryAt = Date.parse(entry.refreshDeferred.retryAt);
+      const graceExpiresAt = activeBackoff
+        ? activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS
+        : retryAt;
+      const nextCheck = Math.min(retryAt, graceExpiresAt);
+      return Number.isFinite(nextCheck) ? Math.max(0, nextCheck - now) : ttlMs;
     }
-    this.cache.set(id, { at, entry });
+    if (entry.report.status !== "error") return ttlMs;
+    const failures = Math.max(1, this.failures.get(cacheKey) ?? 1);
+    const backoff = Math.min(ttlMs, ERROR_RETRY_MS * 2 ** (failures - 1));
+    const now = this.now();
+    const reports = entry.loginErrors?.map((login) => login.report) ?? [entry.report];
+    return Math.min(
+      ...reports.map((report) => {
+        if (report.status !== "error") return ttlMs;
+        const retryAt = report.retryAt === undefined ? Number.NaN : Date.parse(report.retryAt);
+        return Number.isNaN(retryAt) ? backoff : Math.max(backoff, retryAt - now);
+      }),
+    );
+  }
+
+  private writeCache(id: string, entry: UsageReportEntry, source: UsageSource): void {
+    const at = this.now();
+    this.cache.set(id, { at, staleAt: at + this.freshFor(id, entry, source), entry });
+    this.syncBackoffTimer(id, entry);
   }
 
   private async fetchBeforeDeadline(source: UsageSource, input: unknown): Promise<UsageReport> {
@@ -644,12 +1402,16 @@ export class UsageSourceRegistry {
 
   private async fetchWithFallback(
     known: KnownReport,
+    discoveredReports?: ReadonlyMap<string, UsageReport>,
   ): Promise<Pick<UsageReportEntry, "report" | "loginErrors">> {
     // Start each login within the same deadline window, then prefer discovery order.
     // Sequential deadlines can exceed the client's RPC timeout before all errors arrive.
-    const attempts = known.logins.map((login) =>
-      this.fetchBeforeDeadline(known.source, login.input),
-    );
+    const attempts = known.logins.map((login) => {
+      const discovered = discoveredReports?.get(loginReportKey(known.source.id, login.input));
+      return discovered
+        ? Promise.resolve(discovered)
+        : this.fetchBeforeDeadline(known.source, login.input);
+    });
     const loginErrors: NonNullable<UsageReportEntry["loginErrors"]> = [];
     for (const [index, login] of known.logins.entries()) {
       const report = await attempts[index]!;
@@ -669,6 +1431,61 @@ export class UsageSourceRegistry {
       return { status: "error", error: error instanceof Error ? error.message : String(error) };
     }
   }
+}
+
+function observationHasData(observation: UsageObservation): boolean {
+  return (
+    observation.windows.some((window) => window.usedPct != null) ||
+    Boolean(observation.balances?.length) ||
+    observation.planLabel !== undefined
+  );
+}
+
+/**
+ * Returns the earliest scheduled retry when every failed login returned a future `retryAt`.
+ * Mixed outcomes (e.g. one rate-limited login and one HTTP 500 login) are not pure vendor
+ * backoffs and keep normal error semantics.
+ */
+function scheduledBackoff(
+  outcome: Pick<UsageReportEntry, "report" | "loginErrors">,
+  now: number,
+): { reason: string; retryAt: number } | null {
+  if (outcome.report.status !== "error") return null;
+  const reports = outcome.loginErrors?.map((login) => login.report) ?? [outcome.report];
+  if (reports.length === 0) return null;
+  let earliest = Number.POSITIVE_INFINITY;
+  let reason = outcome.report.error;
+  for (const report of reports) {
+    if (report.status !== "error" || report.retryAt === undefined) return null;
+    const at = Date.parse(report.retryAt);
+    if (!Number.isFinite(at) || at <= now) return null;
+    if (at < earliest) {
+      earliest = at;
+      reason = report.error;
+    }
+  }
+  return Number.isFinite(earliest) ? { reason, retryAt: earliest } : null;
+}
+
+function compareTargetReports(a: TargetUsageReport, b: TargetUsageReport): number {
+  const rank = (report: TargetUsageReport): number => {
+    if (report.status === "pending") return 0;
+    switch (report.entry.report.status) {
+      case "available":
+        return report.stale ? 4 : 5;
+      case "error":
+        return report.entry.lastSuccessful ? 3 : 1;
+      case "unavailable":
+        return 2;
+      case "not_fetched":
+        return 1;
+    }
+  };
+  const difference = rank(a) - rank(b);
+  if (difference) return difference;
+  const timeA = a.status === "ready" ? (a.entry.successfulAt ?? a.entry.fetchedAt) : "";
+  const timeB = b.status === "ready" ? (b.entry.successfulAt ?? b.entry.fetchedAt) : "";
+  return timeA.localeCompare(timeB) || canonicalJson(a).localeCompare(canonicalJson(b));
 }
 
 // The legacy RPC has only an error string; the current app owns its own presentation.
@@ -718,6 +1535,15 @@ function deletePrefixed(map: Map<string, unknown>, prefix: string): void {
   for (const key of map.keys()) {
     if (key.startsWith(prefix)) map.delete(key);
   }
+}
+
+function replacePrefixed<T>(
+  map: Map<string, T>,
+  prefix: string,
+  entries: ReadonlyMap<string, T>,
+): void {
+  deletePrefixed(map, prefix);
+  for (const [key, value] of entries) map.set(key, value);
 }
 
 /** The report with observed windows/balances/plan merged, or null when nothing matched. */
@@ -770,12 +1596,28 @@ function sameLogin(a: Login, b: Login): boolean {
   return canonicalJson(a.input) === canonicalJson(b.input);
 }
 
+function loginReportKey(sourceId: string, input: unknown): string {
+  return `${sourceId}:${canonicalJson(input)}`;
+}
+
+function agentSessionIdentity(session: AgentUsageSession): string {
+  return `${session.sessionKey}\0${session.provider}\0${session.model ?? ""}`;
+}
+
 function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, nested) =>
     nested !== null && typeof nested === "object" && !Array.isArray(nested)
       ? Object.fromEntries(Object.entries(nested).sort(([a], [b]) => a.localeCompare(b)))
       : nested,
   );
+}
+
+// Account identity groups cards; the ordered login set identifies a fetch result. A manual
+// result belongs to the account: the user refreshed that card, and agents that join or leave the
+// account change its logins without making the result stale.
+function resultKey(id: string, known: KnownReport): string {
+  if (known.source.refresh === "manual") return id;
+  return cacheIdentity(id, known);
 }
 
 function cacheIdentity(id: string, known: KnownReport): string {
@@ -791,6 +1633,7 @@ function presentReport({ entry, known }: PresentReportOptions): UsageReportEntry
     sourceLabel: known.source.label,
     icon: known.source.icon,
     account: { label: known.label },
+    ...(known.source.refresh === "manual" ? { refresh: "manual" as const } : {}),
     ...(entry.loginErrors
       ? {
           // Errors are emitted only when every ordered login failed, so positions match inputs.
