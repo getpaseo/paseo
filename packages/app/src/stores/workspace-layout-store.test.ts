@@ -5303,6 +5303,20 @@ describe("compact workspace sheet", () => {
       target: { kind: "agent", agentId: "child" },
       intent: "reveal",
     });
+    const active = new Set(["root", "child"]);
+    const iterate = vi.spyOn(active, Symbol.iterator);
+    store.getState().reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: false,
+      activeAgentIds: active,
+      canonicalActiveAgentIds: active,
+      autoOpenAgentIds: [],
+      standaloneTerminalIds: [],
+    });
+    expect(topSheet(store)).toBeDefined();
+    expect(iterate).not.toHaveBeenCalled();
+    iterate.mockRestore();
+
     const snapshot = {
       terminalsHydrated: false,
       activeAgentIds: ["root"],

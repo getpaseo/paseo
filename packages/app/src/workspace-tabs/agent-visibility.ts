@@ -5,6 +5,7 @@ import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 
 export interface WorkspaceAgentVisibility {
   activeAgentIds: Set<string>;
+  activeAgentIdsAreCanonical?: boolean;
   autoOpenAgentIds: Set<string>;
   foreignAgentIds: Set<string>;
 }
@@ -29,6 +30,7 @@ export function deriveWorkspaceAgentVisibility(input: {
   const autoOpenAgentIds = new Set<string>();
   const foreignAgentIds = new Set<string>();
   const localAgents: Agent[] = [];
+  let activeAgentIdsAreCanonical = true;
   for (const agent of sessionAgents?.values() ?? []) {
     const ownerId = normalizeWorkspaceOpaqueId(agent.workspaceId);
     if (ownerId !== workspaceId) {
@@ -46,6 +48,7 @@ export function deriveWorkspaceAgentVisibility(input: {
   for (const agent of localAgents) {
     // A background agent stays active so a tab opened by id isn't pruned, but never auto-opens.
     activeAgentIds.add(agent.id);
+    activeAgentIdsAreCanonical &&= normalizeWorkspaceOpaqueId(agent.id) === agent.id;
     if (shouldAutoOpenAgent({ agent, sessionAgents, agentDetails })) {
       autoOpenAgentIds.add(agent.id);
     }
@@ -56,10 +59,10 @@ export function deriveWorkspaceAgentVisibility(input: {
       const ownerId = normalizeWorkspaceOpaqueId(agent?.workspaceId);
       if (ownerId && ownerId !== workspaceId) foreignAgentIds.add(agentId);
     }
-    return { activeAgentIds, autoOpenAgentIds, foreignAgentIds };
+    return { activeAgentIds, activeAgentIdsAreCanonical, autoOpenAgentIds, foreignAgentIds };
   }
   addForeignAgentDetails(foreignAgentIds, sessionAgents, agentDetails, workspaceId);
-  return { activeAgentIds, autoOpenAgentIds, foreignAgentIds };
+  return { activeAgentIds, activeAgentIdsAreCanonical, autoOpenAgentIds, foreignAgentIds };
 }
 
 function addForeignAgentDetails(
@@ -159,6 +162,9 @@ export function buildWorkspaceTabSnapshot(input: {
     agentsHydrated: input.agentsHydrated,
     terminalsHydrated: input.terminalsHydrated,
     activeAgentIds: input.agentVisibility.activeAgentIds,
+    ...(input.agentVisibility.activeAgentIdsAreCanonical
+      ? { canonicalActiveAgentIds: input.agentVisibility.activeAgentIds }
+      : {}),
     autoOpenAgentIds: input.agentVisibility.autoOpenAgentIds,
     foreignAgentIds: input.agentVisibility.foreignAgentIds,
     knownTerminalIds: input.knownTerminalIds,
