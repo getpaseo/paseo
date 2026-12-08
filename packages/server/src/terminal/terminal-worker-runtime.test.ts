@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -28,7 +30,34 @@ import {
 
 const temporaryDirs: string[] = [];
 
+// Antivirus opens a file as soon as it is written. The copy is synchronous, so a scanner in another
+// process could not do that on cue: this runs one right after each real write.
+const scanner = vi.hoisted(() => ({ onWrite: (_file: string): void => {} }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
+      fs.writeFileSync(...args);
+      scanner.onWrite(String(args[0]));
+    },
+  };
+});
+
+const heldFiles: number[] = [];
+// libuv's UV_FS_O_EXLOCK: a Windows handle that does not let anyone else delete the file.
+const WINDOWS_EXCLUSIVE_OPEN = 0x10000000;
+
+function holdFilesWrittenUnder(directory: string, flags: string | number): void {
+  scanner.onWrite = (file) => {
+    if (file.startsWith(directory)) heldFiles.push(openSync(file, flags));
+  };
+}
+
 afterEach(() => {
+  scanner.onWrite = () => {};
+  for (const file of heldFiles.splice(0)) closeSync(file);
   for (const dir of temporaryDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -149,6 +178,37 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(path.join(directory, "terminal-worker.mjs"))).toBe(true);
   });
 
+  // Windows will not rename a directory while any file inside it is open.
+  it("finishes while a virus scanner holds every file it has written", () => {
+    const home = makeDir("tw-runtime-home-");
+    const sources = makeSources();
+    holdFilesWrittenUnder(home, "r");
+
+    const entry = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...sources,
+    });
+
+    expect(heldFiles.length).toBeGreaterThan(0);
+    expect(existsSync(entry.scriptPath)).toBe(true);
+    expect(readdirSync(terminalWorkerDirectory(home))).toEqual([entry.runtime]);
+  });
+
+  it.runIf(isPlatform("win32"))(
+    "reports why the copy failed when the unfinished copy is locked too",
+    () => {
+      const home = makeDir("tw-runtime-home-");
+      const sources = makeSources();
+      rmSync(path.join(sources.nodePtyDirectory, "prebuilds"), { recursive: true });
+      holdFilesWrittenUnder(home, WINDOWS_EXCLUSIVE_OPEN);
+
+      expect(() =>
+        prepareTerminalWorkerRuntime({ paseoHome: home, paseoVersion: "1.0.0", ...sources }),
+      ).toThrow(/has no native build/);
+    },
+  );
+
   it("fails before copying anything when node-pty has no native build for this platform", () => {
     const home = makeDir("tw-runtime-home-");
     const sources = makeSources();
@@ -181,6 +241,21 @@ describe("terminal worker runtime copy", () => {
     expect(result.removed).toEqual([path.join(terminalWorkerDirectory(home), unused.runtime!)]);
     expect(existsSync(path.dirname(used.scriptPath))).toBe(true);
     expect(existsSync(socketDirectory)).toBe(true);
+  });
+
+  it("removes copies that earlier runs left unfinished", async () => {
+    const home = makeDir("tw-runtime-home-");
+    const root = terminalWorkerDirectory(home);
+    // A daemon stopped mid-copy, and the temporary directory an older daemon failed to rename.
+    const unfinished = [
+      path.join(root, ".tmp-0.18.2-1895aba18b2b-6f1c2d9e-0b7a-4c1d-9f3e-2a8b5c4d7e10"),
+      path.join(root, "1.0.0-0123456789ab"),
+    ];
+    for (const directory of unfinished) mkdirSync(directory, { recursive: true });
+
+    const result = await pruneTerminalWorkerRuntimes(home);
+
+    expect(result.removed.sort()).toEqual(unfinished);
   });
 
   it("removes nothing while a record cannot be read", async () => {

@@ -1,17 +1,16 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { access, readdir, rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -28,9 +27,13 @@ import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-w
 // daemon start. Dev runs (.ts source) launch from source and copy nothing.
 
 export const TERMINAL_WORKER_BUNDLE_NAME = "terminal-worker.mjs";
-// Written last into a finished copy; a directory without it is an interrupted copy.
+// Written last into a finished copy; a directory without it is an interrupted copy. The marker, not a
+// rename into place, is what publishes a copy: Windows will not rename a directory while a virus
+// scanner holds a file in it.
 const RUNTIME_MARKER = "paseo-terminal-worker-runtime.json";
-const TEMP_PREFIX = ".tmp-";
+// How runtimeName() ends. The .tmp-<name>-<uuid> directories that older daemons staged copies in
+// end the same way, so pruning takes those too.
+const RUNTIME_DIRECTORY = /-[0-9a-f]{12}$/;
 
 export class TerminalWorkerRuntimeError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -164,28 +167,29 @@ export function prepareTerminalWorkerRuntime(input: {
   };
   if (isCompleteRuntime(directory)) return entry;
 
-  // An interrupted copy left behind: no worker can be running from it.
-  rmSync(directory, { recursive: true, force: true });
-  const temporary = path.join(root, `${TEMP_PREFIX}${name}-${randomUUID()}`);
   try {
-    mkdirSync(temporary, { recursive: true });
+    // An interrupted copy left behind: no worker can be running from it.
+    rmSync(directory, { recursive: true, force: true });
+    mkdirSync(directory);
     copyTree(
       path.join(input.bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME),
-      path.join(temporary, TERMINAL_WORKER_BUNDLE_NAME),
+      path.join(directory, TERMINAL_WORKER_BUNDLE_NAME),
     );
     copyTree(
       path.join(input.bundleDirectory, "shell-integration"),
-      path.join(temporary, "shell-integration"),
+      path.join(directory, "shell-integration"),
     );
-    copyNodePty(input.nodePtyDirectory, path.join(temporary, "node_modules", "node-pty"));
+    copyNodePty(input.nodePtyDirectory, path.join(directory, "node_modules", "node-pty"));
     writeFileSync(
-      path.join(temporary, RUNTIME_MARKER),
+      path.join(directory, RUNTIME_MARKER),
       `${JSON.stringify({ paseoVersion: input.paseoVersion, copiedAt: new Date().toISOString() })}\n`,
     );
-    renameSync(temporary, directory);
   } catch (error) {
-    rmSync(temporary, { recursive: true, force: true });
-    if (isCompleteRuntime(directory)) return entry;
+    try {
+      rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // Report why the copy failed, not this. The next attempt or prune removes the directory.
+    }
     throw new TerminalWorkerRuntimeError(
       `Cannot copy the terminal worker into ${directory}: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
@@ -251,19 +255,8 @@ export async function pruneTerminalWorkerRuntimes(
     throw error;
   }
   for (const name of names) {
-    if (inUse.has(name)) continue;
+    if (inUse.has(name) || !RUNTIME_DIRECTORY.test(name)) continue;
     const directory = path.join(root, name);
-    if (
-      !name.startsWith(TEMP_PREFIX) &&
-      !(await access(path.join(directory, RUNTIME_MARKER)).then(
-        () => true,
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-          throw error;
-        },
-      ))
-    )
-      continue;
     try {
       await removeCopy(directory);
       result.removed.push(directory);
