@@ -14,9 +14,19 @@ export const MAX_PLUGIN_NOTIFICATION_DATA_BYTES = 1024;
 export const PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS = 60_000;
 export const PLUGIN_NOTIFICATION_BURST_CAPACITY = 10;
 export const PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS = 6_000;
-export const MAX_AGENT_NOTIFICATION_SCOPES_PER_PLUGIN = 512;
+export const PLUGIN_NOTIFICATION_CEILING_BURST_CAPACITY = 60;
+export const PLUGIN_NOTIFICATION_CEILING_REFILL_INTERVAL_MS = 1_000;
 
 const PLUGIN_SCOPE = "plugin";
+const SCOPE_LIMIT: TokenBucketLimit = {
+  capacity: PLUGIN_NOTIFICATION_BURST_CAPACITY,
+  refillIntervalMs: PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS,
+};
+// Shared by all of a plugin's agent scopes, so that varying `agentId` cannot evade the rate limit.
+const AGENT_CEILING_LIMIT: TokenBucketLimit = {
+  capacity: PLUGIN_NOTIFICATION_CEILING_BURST_CAPACITY,
+  refillIntervalMs: PLUGIN_NOTIFICATION_CEILING_REFILL_INTERVAL_MS,
+};
 // After this long without a send, a scope's keys have expired and its bucket is full again, so
 // forgetting it changes no result.
 const SCOPE_IDLE_MS = Math.max(
@@ -214,26 +224,45 @@ export function validatePluginNotificationSendInput(
   };
 }
 
-/** The dedup window and token bucket shared by one agent's, or the plugin's own, notifications. */
-interface NotificationScope {
+interface TokenBucketLimit {
+  capacity: number;
+  refillIntervalMs: number;
+}
+
+interface TokenBucket {
+  readonly limit: TokenBucketLimit;
   tokens: number;
   lastRefillMs: number;
+}
+
+/** The dedup window and token bucket shared by one agent's, or the plugin's own, notifications. */
+interface NotificationScope {
+  readonly bucket: TokenBucket;
   lastSentMs: number;
   /** Dedup key to expiry time. The token bucket bounds how many are live at once. */
   readonly keys: Map<string, number>;
+}
+
+interface PluginNotificationState {
+  /** Bounded: only delivered sends add a scope, and the buckets limit how many of those occur. */
+  readonly scopes: Map<string, NotificationScope>;
+  readonly agentCeiling: TokenBucket;
 }
 
 function notificationScopeId(open: PluginNotificationOpenTarget | undefined): string {
   return open?.type === "agent" ? `agent:${open.agentId}` : PLUGIN_SCOPE;
 }
 
+function createBucket(limit: TokenBucketLimit, nowMs: number): TokenBucket {
+  return { limit, tokens: limit.capacity, lastRefillMs: nowMs };
+}
+
 function createScope(nowMs: number): NotificationScope {
-  return {
-    tokens: PLUGIN_NOTIFICATION_BURST_CAPACITY,
-    lastRefillMs: nowMs,
-    lastSentMs: nowMs,
-    keys: new Map(),
-  };
+  return { bucket: createBucket(SCOPE_LIMIT, nowMs), lastSentMs: nowMs, keys: new Map() };
+}
+
+function createPluginState(nowMs: number): PluginNotificationState {
+  return { scopes: new Map(), agentCeiling: createBucket(AGENT_CEILING_LIMIT, nowMs) };
 }
 
 function evictExpiredKeys(keys: Map<string, number>, nowMs: number): void {
@@ -244,16 +273,24 @@ function evictExpiredKeys(keys: Map<string, number>, nowMs: number): void {
   }
 }
 
-function tryConsumeToken(scope: NotificationScope, nowMs: number): boolean {
-  const elapsedMs = Math.max(0, nowMs - scope.lastRefillMs);
-  const refilled = elapsedMs / PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS;
-  scope.tokens = Math.min(PLUGIN_NOTIFICATION_BURST_CAPACITY, scope.tokens + refilled);
-  scope.lastRefillMs = nowMs;
+function refill(bucket: TokenBucket, nowMs: number): void {
+  const elapsedMs = Math.max(0, nowMs - bucket.lastRefillMs);
+  const refilled = elapsedMs / bucket.limit.refillIntervalMs;
+  bucket.tokens = Math.min(bucket.limit.capacity, bucket.tokens + refilled);
+  bucket.lastRefillMs = nowMs;
+}
 
-  if (scope.tokens < 1) {
+/** Takes one token from every bucket, or none when any of them is empty. */
+function tryConsumeToken(buckets: TokenBucket[], nowMs: number): boolean {
+  for (const bucket of buckets) {
+    refill(bucket, nowMs);
+  }
+  if (buckets.some((bucket) => bucket.tokens < 1)) {
     return false;
   }
-  scope.tokens -= 1;
+  for (const bucket of buckets) {
+    bucket.tokens -= 1;
+  }
   return true;
 }
 
@@ -265,22 +302,8 @@ function forgetIdleScopes(scopes: Map<string, NotificationScope>, nowMs: number)
   }
 }
 
-/** `scopes` iterates from least to most recently sent. The plugin's own scope is never dropped. */
-function forgetOverflowingAgentScope(scopes: Map<string, NotificationScope>): void {
-  const agentScopeCount = scopes.size - (scopes.has(PLUGIN_SCOPE) ? 1 : 0);
-  if (agentScopeCount <= MAX_AGENT_NOTIFICATION_SCOPES_PER_PLUGIN) {
-    return;
-  }
-  for (const scopeId of scopes.keys()) {
-    if (scopeId !== PLUGIN_SCOPE) {
-      scopes.delete(scopeId);
-      return;
-    }
-  }
-}
-
 export class PluginNotificationDispatcher {
-  private readonly scopesByPlugin = new Map<string, Map<string, NotificationScope>>();
+  private readonly stateByPlugin = new Map<string, PluginNotificationState>();
   private readonly now: () => number;
   private readonly createId: () => string;
   private readonly deliver: (notification: ValidatedPluginNotification) => void | Promise<void>;
@@ -316,16 +339,16 @@ export class PluginNotificationDispatcher {
   }
 
   clearPlugin(pluginId: string): void {
-    this.scopesByPlugin.delete(pluginId);
+    this.stateByPlugin.delete(pluginId);
   }
 
   clearAll(): void {
-    this.scopesByPlugin.clear();
+    this.stateByPlugin.clear();
   }
 
   /** How many scopes currently hold dedup or rate-limit state for a plugin. */
   trackedScopeCount(pluginId: string): number {
-    return this.scopesByPlugin.get(pluginId)?.size ?? 0;
+    return this.stateByPlugin.get(pluginId)?.scopes.size ?? 0;
   }
 
   /** Records the send against its scope, or says why it must not be delivered. */
@@ -334,10 +357,10 @@ export class PluginNotificationDispatcher {
     input: NormalizedPluginNotificationInput,
   ): "deduplicated" | "rate_limited" | null {
     const nowMs = this.now();
-    const scopes = this.scopesByPlugin.get(pluginId) ?? new Map<string, NotificationScope>();
-    forgetIdleScopes(scopes, nowMs);
+    const state = this.stateByPlugin.get(pluginId) ?? createPluginState(nowMs);
+    forgetIdleScopes(state.scopes, nowMs);
     const scopeId = notificationScopeId(input.open);
-    const scope = scopes.get(scopeId) ?? createScope(nowMs);
+    const scope = state.scopes.get(scopeId) ?? createScope(nowMs);
 
     if (input.key !== undefined) {
       evictExpiredKeys(scope.keys, nowMs);
@@ -345,7 +368,8 @@ export class PluginNotificationDispatcher {
         return "deduplicated";
       }
     }
-    if (!tryConsumeToken(scope, nowMs)) {
+    const buckets = scopeId === PLUGIN_SCOPE ? [scope.bucket] : [scope.bucket, state.agentCeiling];
+    if (!tryConsumeToken(buckets, nowMs)) {
       return "rate_limited";
     }
     if (input.key !== undefined) {
@@ -353,10 +377,8 @@ export class PluginNotificationDispatcher {
     }
 
     scope.lastSentMs = nowMs;
-    scopes.delete(scopeId);
-    scopes.set(scopeId, scope);
-    forgetOverflowingAgentScope(scopes);
-    this.scopesByPlugin.set(pluginId, scopes);
+    state.scopes.set(scopeId, scope);
+    this.stateByPlugin.set(pluginId, state);
     return null;
   }
 }

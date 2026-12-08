@@ -593,10 +593,11 @@ and `body` (<= 500 chars), validates `key` (<= 128 chars), `open` (IDs <= 256 ch
 6 seconds).
 
 Deduplication and the bucket are scoped to `(pluginId, agent)` when `open.type === "agent"` and to
-the plugin otherwise, so one agent cannot suppress or starve another's notifications. This means a
-plugin has no total rate limit across agents. A scope with no send for 60 seconds is forgotten,
-which changes no result, and at most 512 agent scopes are tracked per plugin. Stopping a plugin
-clears all of its scopes.
+the plugin otherwise, so one agent cannot suppress or starve another's notifications. All agent
+sends from a plugin also draw on one ceiling (burst 60, refill 1 per second), because `agentId` is
+not checked against real agents. A send takes a token from both buckets or from neither. A scope
+with no send for 60 seconds is forgotten, which changes no result, and the ceiling keeps the number
+of tracked scopes small. Stopping a plugin clears all of this state.
 
 `WebSocketServer.sendPluginNotification` stamps the runtime `pluginId`, `serverId`, and
 `notificationId`, runs `computeNotificationPlan` (using `open.agentId` as the focus target when
