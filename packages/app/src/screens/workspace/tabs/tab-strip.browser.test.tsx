@@ -100,6 +100,21 @@ describe("TabStrip", () => {
     expect(isCloseShown("a")).toBe(false);
   });
 
+  it("renders only the affected tabs when the active tab changes in a shared drag scope", async () => {
+    const ids = ["a", "b", "c"];
+    const tabs = ids.map((id) => createTestTabStripItem(id, false).tab);
+    const withActive = (activeId: string) =>
+      tabs.map((tab) => ({ tab, isActive: tab.tabId === activeId, isClosing: false }));
+    const resolvePresentation = vi.fn(resolveTestPresentation);
+    const overrides = { externalDndContext: true, resolvePresentation };
+    await renderStrip(ids, { ...overrides, tabs: withActive("c") });
+
+    resolvePresentation.mockClear();
+    await renderStrip(ids, { ...overrides, tabs: withActive("b") });
+    await expect.element(chip("b")).toHaveAttribute("aria-selected", "true");
+    expect(resolvePresentation.mock.calls.map(([tab]) => tab.tabId)).toEqual(["b", "c"]);
+  });
+
   it("caps long titles at 160px, shrinks mixed titles within a fitting pane, and scrolls below the minimum fit boundary", async () => {
     const resolvePresentation = createTestTabPresentationResolver({
       short: "Hi",
