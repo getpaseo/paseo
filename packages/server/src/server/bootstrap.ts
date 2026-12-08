@@ -420,6 +420,7 @@ export interface PaseoDaemonConfig {
   downloadTokenTtlMs?: number;
   agentProviderSettings?: AgentProviderRuntimeSettingsMap;
   idleRuntimeCleanup?: boolean;
+  separateQueuedHumanPrompts?: boolean;
   resumeOnStartup?: boolean;
   resumePrompt?: string;
   providerCatalogRefreshTimeoutMs?: number;
@@ -2046,6 +2047,7 @@ async function assemblePaseoDaemon({
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                separateQueuedHumanPrompts: config.separateQueuedHumanPrompts,
               },
               workspaceAutoName,
               workspaceRuntimeStore,

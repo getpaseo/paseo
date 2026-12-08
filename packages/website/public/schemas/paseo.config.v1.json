@@ -565,6 +565,10 @@
         "idleRuntimeCleanup": {
           "type": "boolean"
         },
+        "separateQueuedHumanPrompts": {
+          "description": "Deliver each queued human prompt in its own turn. Default: false.",
+          "type": "boolean"
+        },
         "resumeOnStartup": {
           "type": "boolean"
         },

@@ -256,6 +256,7 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
+  separateQueuedHumanPrompts?: boolean;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -905,6 +906,7 @@ export class VoiceAssistantWebSocketServer {
     this.agentStorage = agentStorage;
     this.agentMessages = createAgentMessageDelivery({
       store: resolveAgentMessageQueueStore(agentMessageQueueStore),
+      separateQueuedHumanPrompts: wsConfig.separateQueuedHumanPrompts,
       paseoHome,
       recipientStatus: async (agentId) => {
         const record = await agentStorage.get(agentId);

@@ -97,6 +97,18 @@ Agent providers, both the first-class ones Paseo ships with and custom entries y
 
 See [Providers](/docs/providers) for the mental model and [Supported providers](/docs/supported-providers) for the full list of agents Paseo can launch. For pointing Claude at Anthropic-compatible endpoints (Z.AI, Alibaba/Qwen), multiple profiles, custom binaries, ACP agents, and the `additionalModels` merge behavior, see [Custom providers](/docs/custom-providers). The full field reference lives on GitHub at [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md).
 
+## Queued prompts
+
+By default, the daemon can send compatible queued prompts together when an agent finishes a turn.
+To give each queued human prompt its own turn on this host, set:
+
+```sh
+paseo daemon config set agents.separateQueuedHumanPrompts true
+```
+
+Restart the daemon to apply this setting. Agent messages can still batch with one another in queue
+order. **Send now** still releases the selected prompt and earlier compatible entries together.
+
 ## Idle runtimes
 
 Paseo releases resumable idle agent processes after one hour when its daemon baseline allows

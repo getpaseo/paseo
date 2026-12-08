@@ -82,6 +82,17 @@ describe("server config", () => {
     expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(false);
   });
 
+  test("separate queued human prompts are opt-in", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-queue-"));
+    roots.push(paseoHome);
+    expect(loadConfig(paseoHome, { env: {} }).separateQueuedHumanPrompts).toBe(false);
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ agents: { separateQueuedHumanPrompts: true } }),
+    );
+    expect(loadConfig(paseoHome, { env: {} }).separateQueuedHumanPrompts).toBe(true);
+  });
+
   test("loads the provider catalog refresh timeout", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-provider-timeout-"));
     roots.push(paseoHome);
