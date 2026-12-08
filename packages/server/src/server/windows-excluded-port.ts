@@ -7,6 +7,11 @@ import { formatHostForHttpUrl } from "./listeners.js";
 
 type IpFamily = "ipv4" | "ipv6";
 
+interface PortRange {
+  start: number;
+  end: number;
+}
+
 interface ExcludedPortDiagnosticInput {
   error: unknown;
   platform?: NodeJS.Platform;
@@ -16,7 +21,7 @@ interface ExcludedPortDiagnosticInput {
 const execFileAsync = promisify(execFile);
 const ExcludedPortCandidateSchema = z.object({
   syscall: z.literal("listen"),
-  code: z.enum(["EACCES", "EADDRINUSE"]),
+  code: z.literal("EACCES"),
   address: z.string(),
   port: z.int().min(1).max(65535),
 });
@@ -29,13 +34,21 @@ async function readExcludedTcpRanges(family: IpFamily): Promise<string> {
   return stdout;
 }
 
-function findExcludedRange(output: string, port: number): string | null {
-  for (const [, first, last] of output.matchAll(
-    /^[^\S\r\n]*(\d+)[ \t]+(\d+)[ \t]*\*?[ \t]*\r?$/gm,
-  )) {
-    if (Number(first) <= port && port <= Number(last)) return `${first}–${last}`;
+// Ignore "*" rows: administered exclusions permit binding; only non-star ranges fail with EACCES.
+function findExcludedRange(output: string, port: number): PortRange | null {
+  for (const [, first, last] of output.matchAll(/^[^\S\r\n]*(\d+)[ \t]+(\d+)[ \t]*\r?$/gm)) {
+    const start = Number(first);
+    const end = Number(last);
+    if (start <= port && port <= end) return { start, end };
   }
   return null;
+}
+
+function familiesToCheck(address: string): IpFamily[] {
+  const version = isIP(address);
+  if (version === 4) return ["ipv4"];
+  if (version === 6) return address === "::" ? ["ipv6", "ipv4"] : ["ipv6"];
+  return [];
 }
 
 export async function describeWindowsExcludedPort({
@@ -48,16 +61,22 @@ export async function describeWindowsExcludedPort({
   if (!candidate.success) return null;
 
   const { address, port } = candidate.data;
-  const version = isIP(address);
-  if (!version) return null;
-  const family = version === 4 ? "ipv4" : "ipv6";
-  const output = await readRanges(family).catch(() => "");
-  const range = findExcludedRange(output, port);
+  const families = familiesToCheck(address);
+  if (families.length === 0) return null;
+
+  let range: PortRange | null = null;
+  for (const family of families) {
+    const output = await readRanges(family).catch(() => "");
+    range = findExcludedRange(output, port);
+    if (range) break;
+  }
   if (!range) return null;
 
   const endpoint = `${formatHostForHttpUrl(address)}:${port}`;
+  const exclusion =
+    range.start === range.end ? `port ${range.start}` : `range ${range.start}–${range.end}`;
   return (
-    `Cannot listen on ${endpoint} (Windows excluded TCP range ${range}). Choose a free port outside the excluded ranges. ` +
+    `Cannot listen on ${endpoint} (Windows excluded TCP ${exclusion}). Choose a free port outside the excluded ranges. ` +
     "Change daemon.listen in config.json or with paseo daemon config set daemon.listen <host>:<port>. For paseo daemon run, set PASEO_LISTEN."
   );
 }

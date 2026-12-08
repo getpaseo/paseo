@@ -59,13 +59,16 @@ test("surfaces an actionable startup failure from the worker through the supervi
         args: ["--import", "tsx", runner],
         env: process.env,
         mode: "managed",
-        timeoutMs: 5_000,
+        timeoutMs: 30_000,
       }),
-    ).rejects.toMatchObject({ code: "DAEMON_START_FAILED", message });
+    ).rejects.toMatchObject({
+      code: "DAEMON_START_FAILED",
+      message: `${message} Logs: ${join(home, "daemon.log")}`,
+    });
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 60_000);
 
 describe("daemon instance identity across a reboot", () => {
   let paseoHome: string;

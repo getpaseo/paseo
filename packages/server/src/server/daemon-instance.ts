@@ -279,8 +279,10 @@ export async function startDaemonInstance(input: {
         onAcquired(instance);
       }
       if (exit) {
-        if (startupError) throw new DaemonInstanceError("DAEMON_START_FAILED", startupError);
         const logPath = daemonLogPath(input.home);
+        if (startupError) {
+          throw new DaemonInstanceError("DAEMON_START_FAILED", `${startupError} Logs: ${logPath}`);
+        }
         const log = await readFile(logPath, "utf8").catch(() => "");
         throw new DaemonInstanceError(
           "DAEMON_START_FAILED",
