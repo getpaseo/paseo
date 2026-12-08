@@ -33,6 +33,8 @@ function plugin(input: {
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
@@ -49,6 +51,7 @@ function plugin(input: {
     ],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    chatFooterItems: [],
   };
 }
 

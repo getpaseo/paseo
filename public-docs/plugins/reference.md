@@ -1,9 +1,9 @@
 ---
 title: Plugin reference
 description: Local plugin files, client and server runtimes, platform limits, contributions, RPCs, lifecycle, hosts, and CLI commands.
-nav: Reference
-order: 50
-category: Plugins
+nav: API reference
+order: 48
+category: Reference
 ---
 
 # Plugin reference
@@ -18,11 +18,11 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - a [sidebar view](/docs/plugins/sidebar-views) that replaces the sidebar list, and [badges](#workspace-row-badge-items) on workspace rows;
 - workspace and agent panels opened as workspace tabs, and the [layout](#workspace-layout) of those tabs;
 - [file panels](#file-panels) for viewing or editing matching files;
-- global, workspace, and agent actions in the Command Center;
+- global, workspace, and agent actions in the Command Center, with [keyboard shortcuts](#actions);
 - slash commands, [controls](#composer-items), pills, and searchable external resources in the message composer;
 - [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
-- transformed and daemon-pushed agent timeline rows;
+- transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
 - schema-validated RPC handlers and event streams running beside the daemon;
 - [hooks](/docs/plugins/hooks) that change or observe workspace, worktree, and agent operations;
@@ -65,7 +65,11 @@ my-plugin/
   shared/greeting.ts
   package.json
   tsconfig.json
+  .gitignore
 ```
+
+Pass `--server-only` to omit `index.client.tsx`, `client/`, `shared/`, and React dependencies when
+the plugin runs only on the daemon.
 
 The required root manifest is `paseo-plugin.json`:
 
@@ -77,21 +81,24 @@ The required root manifest is `paseo-plugin.json`:
 }
 ```
 
-| Field          | Required | Behavior                                                                                                                                            |
-| -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`           | Yes      | Default installation ID.                                                                                                                            |
-| `name`         | No       | Non-empty display name for the registry, the website, your row in **Settings → Plugins**, and your settings header. Without it, Paseo shows the ID. |
-| `icon`         | No       | Relative path to a PNG inside the plugin package.                                                                                                   |
-| `media`        | No       | Array of image or video paths inside the package, or HTTPS URLs. An empty array is valid.                                                           |
-| `description`  | No       | Non-empty summary shown below the plugin name in **Settings → Plugins**.                                                                            |
-| `translations` | No       | Listing text in other languages, read by the registry and ignored by Paseo. See [other languages](/docs/plugins/publishing#other-languages).        |
-| `requirements` | No       | Supported Paseo versions, described below.                                                                                                          |
-| `build`        | No       | Preparation commands, described in the CLI reference.                                                                                               |
+| Field          | Required | Behavior                                                                                                                                                                        |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`           | Yes      | Default installation ID.                                                                                                                                                        |
+| `name`         | No       | Non-empty display name for the registry, the website, your row in **Settings → Plugins**, and your settings header. Without it, Paseo shows the ID.                             |
+| `icon`         | No       | Relative path to a PNG inside the plugin package.                                                                                                                               |
+| `media`        | No       | Array of default (English) image or video paths inside the package, or HTTPS URLs. Capture screenshots in English (**Settings → Language → English**). An empty array is valid. |
+| `description`  | No       | Non-empty summary shown below the plugin name in **Settings → Plugins**.                                                                                                        |
+| `translations` | No       | Localized `name`, `description`, and `media` in other languages, read by the registry and ignored by Paseo. See [other languages](/docs/plugins/publishing#other-languages).    |
+| `requirements` | No       | Supported Paseo versions, described below.                                                                                                                                      |
+| `build`        | No       | Preparation commands, described in the CLI reference.                                                                                                                           |
 
 Paths are relative to `paseo-plugin.json`, use forward slashes, and cannot contain `..`
 segments. Registry listings for visual plugins require an interface image even though `media` is
-optional in the runtime manifest. See [icons and screenshots](/docs/plugins/publishing#icons-and-screenshots)
-for accepted formats and listing requirements.
+optional in the runtime manifest. Capture default `media` in English (**Settings → Language →
+English**), and put localized screenshots in `translations.<locale>.media`. See
+[icons and screenshots](/docs/plugins/publishing#icons-and-screenshots) and
+[other languages](/docs/plugins/publishing#other-languages) for accepted formats, before/after
+examples, and listing rules.
 Paseo validates the references without opening local assets or fetching URLs.
 
 Unknown top-level fields are ignored. Known fields still validate, and unknown keys inside
@@ -357,21 +364,23 @@ export async function openDocumentation() {
 
 Call the function directly from a user interaction so the browser permits a new tab.
 
-| Platform      | External links                     | `navigation.openBrowser`                         |
-| ------------- | ---------------------------------- | ------------------------------------------------ |
-| Electron      | System browser                     | Available; creates a local workspace browser tab |
-| Browser web   | New tab with `noopener,noreferrer` | `undefined`                                      |
-| iOS / Android | OS URL handler                     | `undefined`                                      |
+| Platform      | External links                                                     | `navigation.openBrowser`                         |
+| ------------- | ------------------------------------------------------------------ | ------------------------------------------------ |
+| Electron      | System browser for HTTP(S); consent prompt for custom app schemes  | Available; creates a local workspace browser tab |
+| Browser web   | New tab with `noopener,noreferrer`; browser handles custom schemes | `undefined`                                      |
+| iOS / Android | OS URL handler for HTTP(S); consent sheet for custom app schemes   | `undefined`                                      |
+
+Navigable `paseo://` links (such as `paseo://h/<serverId>/agent/<agentId>`) navigate inside Paseo on every platform instead of bouncing out to the OS.
 
 #### ExternalLink props
 
-| Prop                            | Required | Behavior / default                                     |
-| ------------------------------- | -------- | ------------------------------------------------------ |
-| `href: string`                  | Yes      | Absolute HTTP(S) destination                           |
-| `children: ReactNode`           | Yes      | Link text or inline React Native content               |
-| `accessibilityLabel: string`    | No       | Overrides the accessible name derived from the content |
-| `testID: string`                | No       | Test identifier; unset by default                      |
-| `onError(error: unknown): void` | No       | Receives opening errors; defaults to logging them      |
+| Prop                            | Required | Behavior / default                                                         |
+| ------------------------------- | -------- | -------------------------------------------------------------------------- |
+| `href: string`                  | Yes      | Destination URL (HTTP(S), custom app scheme, or navigable `paseo://` link) |
+| `children: ReactNode`           | Yes      | Link text or inline React Native content                                   |
+| `accessibilityLabel: string`    | No       | Overrides the accessible name derived from the content                     |
+| `testID: string`                | No       | Test identifier; unset by default                                          |
+| `onError(error: unknown): void` | No       | Receives opening errors; defaults to logging them                          |
 
 #### Open a workspace browser
 
@@ -419,14 +428,14 @@ for remote workspaces; `localhost` URLs refer to that desktop.
 
 #### Errors and refusal
 
-| Condition                                                             | Result                                                                         |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| External URL is malformed or uses a non-HTTP(S) scheme                | Ignored; `openExternalUrl` resolves without opening anything                   |
-| OS opener fails                                                       | `openExternalUrl` rejects; `ExternalLink` calls `onError` or logs the error    |
-| Browser blocks a new external tab                                     | Cannot be distinguished from a successful `noopener` open                      |
-| In-app browser URL is malformed or uses a non-HTTP(S) scheme          | Throws `Only absolute HTTP(S) URLs are supported.` before creating a tab       |
-| In-app browser workspace ID is empty                                  | Throws `workspaceId is required.` before creating a tab                        |
-| Target host/workspace is unknown or its workspace list has not loaded | Throws `Workspace is unavailable on the requested host.` before creating a tab |
+| Condition                                                                 | Result                                                                         |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| External URL is malformed, uses a blocked scheme, or user cancels consent | Ignored; `openExternalUrl` resolves without opening anything                   |
+| OS opener fails                                                           | `openExternalUrl` rejects; `ExternalLink` calls `onError` or logs the error    |
+| Browser blocks a new external tab                                         | Cannot be distinguished from a successful `noopener` open                      |
+| In-app browser URL is malformed or uses a non-HTTP(S) scheme              | Throws `Only absolute HTTP(S) URLs are supported.` before creating a tab       |
+| In-app browser workspace ID is empty                                      | Throws `workspaceId is required.` before creating a tab                        |
+| Target host/workspace is unknown or its workspace list has not loaded     | Throws `Workspace is unavailable on the requested host.` before creating a tab |
 
 Use the [settings API](#settings-screens) for typed host-scoped persistence across clients.
 Use `openSettings` and `openScreen` for your own registered contributions, and the
@@ -480,6 +489,14 @@ directly in the agent. `toolCall.content` holds the call's ACP `content` blocks,
 `context.previous` is the call as Paseo last presented it, after every transformer. Both are absent
 on older SDK versions, and `previous` is absent on a call's first update. See
 [Adapt an ACP agent](/docs/plugins/providers#adapt-an-acp-agent) for the standard tool cards.
+
+`toolCall.mcp` is `{ server, tool }` for an MCP call, and Paseo copies it to the timeline row and
+the permission request. Paseo fills it when the call's `name` is `mcp__server__tool`,
+`mcp_server_tool`, or `server.tool` for a server in `context.mcpServerNames`. If your agent spells
+MCP calls another way, set `mcp` in `toolCall`, using `parseMcpToolName(name, serverNames)` from
+`@getpaseo/plugin/server/acp` for those three spellings. Leave `mcp` unset when you would have to
+guess the server. A provider built without ACP sets `mcp` on its own `tool_call` items and
+permission requests.
 
 Use `config(state, context)` to return the configuration snapshot that Paseo displays.
 Paseo calls this synchronous hook for initial, notification, and committed configuration snapshots.
@@ -754,6 +771,11 @@ window IDs across all accounts, so users must select the corrected window again.
 effective selection for cards, the sidebar, and toggles. The first edit snapshots those defaults;
 an explicit empty selection stays empty.
 
+Report every number the user may want to watch, such as credits or spend, as a balance, not a
+detail. Users can pin balances to the sidebar beside windows, keyed by source and balance ID the
+same way; details are text and never pin. Give a balance a `shortLabel` as you would a window,
+such as `"cr"`, or `""` when its unit already names it, as a dollar amount does.
+
 Re-read the selected store in `fetch()` so the CLI's token rotations take effect. If you discover
 a specific account, pass its identity in the input and verify it before returning usage.
 Throw if the store disappears or the login changes accounts. The next discovery updates the card.
@@ -809,7 +831,8 @@ metadata or JWT claims. Pi and OMP logins remain discoverable when expired. OMP 
 
 `usage.list_reports` discovers accounts for the requested agent. A host-wide request discovers
 the defaults and revisits the agents whose usage Paseo has already queried. A request with report
-IDs fetches known reports using their existing discovery inputs. Reports are cached for five minutes.
+IDs fetches known reports using their existing discovery inputs. Reports are cached for five minutes
+by default; automatic sources can set `cacheTtlMs` to choose a different cache window.
 Set `forceRefresh` to bypass that cache. Entries carry `id`, `account.label`, and `fetchedAt`.
 Failed accounts also carry optional
 `loginErrors` entries with `harness` and each login's failed `report`. Clients gate the feature
@@ -1030,7 +1053,7 @@ Cleanup can be async. Release timers, watchers, sockets, and other resources cre
 
 ## Notifications {#notifications}
 
-**Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher to notify the user on their active desktop/web client or via mobile push when away.
+**Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher—or `notifications.send()` from an [agent tool](/docs/plugins/hooks#attach-tools-to-agents) via `AgentToolContext`—to notify the user on their active desktop/web client or via mobile push when away.
 
 ```ts
 // index.server.ts
@@ -1053,27 +1076,39 @@ export default function contribute(server: PluginServerContext) {
 
 ### Send input and limits
 
-| Field   | Required | Limit / behavior                                                                                                  |
-| ------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `title` | Yes      | Non-empty string after trimming; truncated to 160 characters if longer.                                           |
-| `body`  | Yes      | Trimmed string; truncated to 500 characters if longer.                                                            |
-| `key`   | No       | Trimmed string, 1–128 characters. An identical key from the same plugin within 60 seconds returns `deduplicated`. |
-| `open`  | No       | Declarative tap target (IDs up to 256 chars, serialized up to 1,024 UTF-8 bytes) used when no handler handles it. |
-| `data`  | No       | Plain JSON object up to 1,024 UTF-8 bytes when serialized, passed to `client.onNotificationOpen`.                 |
+| Field   | Required | Limit / behavior                                                                                                        |
+| ------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `title` | Yes      | Non-empty string after trimming; truncated to 160 characters if longer.                                                 |
+| `body`  | Yes      | Trimmed string; truncated to 500 characters if longer.                                                                  |
+| `key`   | No       | Trimmed string, 1–128 characters. A key already `sent` in the same scope in the last 60 seconds returns `deduplicated`. |
+| `open`  | No       | Declarative tap target (IDs up to 256 chars, serialized up to 1,024 UTF-8 bytes) used when no handler handles it.       |
+| `data`  | No       | Plain JSON object up to 1,024 UTF-8 bytes when serialized, passed to `client.onNotificationOpen`.                       |
 
 Declarative `open` targets require no client entry:
 
-- `{ type: "agent", agentId: string }` opens and focuses the agent. When an active visible client is already focused on that agent, Paseo suppresses the notification.
+- `{ type: "agent", agentId: string }` opens and focuses the agent. When the user is already looking at that agent, Paseo [suppresses the notification](#suppressed-notifications).
 - `{ type: "workspace", workspaceId: string }` opens the workspace.
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` opens your plugin's screen with URL params.
 
+Deduplication and rate limits apply per scope. A notification with an `agent` target counts against that agent. Every other notification counts against your plugin. Two agents can send the same `key`, and one agent's burst does not limit another. All of your agent-targeted notifications also share a ceiling: a burst of 60, refilling 1 every second.
+
 `server.notifications.send()` resolves to one of:
 
-- `{ status: "sent", notificationId: string }` when accepted by the daemon for delivery (even if muted on a user's device).
-- `{ status: "deduplicated" }` when `key` matched a notification sent by your plugin within the last 60 seconds.
-- `{ status: "rate_limited" }` when your plugin exceeds its per-plugin token bucket (burst of 10, refilling 1 every 6 seconds).
+- `{ status: "sent", notificationId: string }` when accepted by the daemon for delivery. It does not confirm receipt: a user can have it muted, or have no device to receive it.
+- `{ status: "suppressed", reason: "focused" }` when the user is already looking at the agent in `open`.
+- `{ status: "deduplicated" }` when `key` matched a notification sent in the same scope within the last 60 seconds.
+- `{ status: "rate_limited" }` when the scope exceeds its token bucket (burst of 10, refilling 1 every 6 seconds), or an agent-targeted notification exceeds the shared ceiling.
 
 Invalid fields, an empty `title`, or `open`/`data` larger than 1,024 UTF-8 bytes reject the returned promise. Users can mute all plugin notifications or mute individual plugins in **Settings → Notifications**.
+
+### Suppressed notifications {#suppressed-notifications}
+
+Paseo suppresses a notification only when `open.type` is `"agent"` and a desktop or web app meets all of these:
+
+- It is visible and focused on that agent.
+- The user was active in it in the last 3 minutes.
+
+The iOS and Android apps do not count. A suppressed notification raises no system notification and sends no push. It counts against the rate limit and does not use up `key`, so the same send is delivered after the user looks away. Paseo does not retry it for you.
 
 ### Handle notification taps on the client
 
@@ -1102,7 +1137,7 @@ The handler receives `PluginCommandCapabilities` (`paseo`, `rpc`, `openScreen`, 
 
 ## Lifecycle hooks
 
-Register async handlers with `server.addHook(name, handler)`. See [Hooks](/docs/plugins/hooks) for names, payloads, ordering, errors, and complete examples.
+Register async handlers with `server.addHook(name, handler)`. `agent.open.before` passes read-only `request.capabilities` (`tools`, `disabledTools`, `appendSystemPrompt`, `mcpServers`) so plugins can check effective delivery before attaching tools or instructions, and `defineAgentTool` handlers receive `{ agent, paseo, notifications, signal }` (`AgentToolContext`). See [Hooks](/docs/plugins/hooks) for names, payloads, ordering, errors, and complete examples.
 
 ## Sidebar views
 
@@ -1228,6 +1263,13 @@ of its items, else the first host.
 `Content` receives `theme`, `host`, `layout`, `close()`, and `openScreen(input)`. Opening a screen
 closes the popover.
 
+Popovers hand your component a raw bounded canvas with no host scroll wrapper or outer padding
+(`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at
+80% screen height with host bottom safe-area clearance on compact layouts). Supply your own
+padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from
+`@getpaseo/plugin/client/ui` (for example `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`)
+so one layout works identically in desktop popovers and mobile bottom sheets.
+
 Render the item with the sidebar kit from `@getpaseo/plugin/client/ui`:
 
 | Component          | Props and behavior                                                                                                                                                                                                                                                                                 |
@@ -1245,7 +1287,7 @@ import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
   return (
-    <Pressable onPress={() => openScreen({ screenId: "sync" })}>
+    <Pressable style={{ padding: 12 }} onPress={() => openScreen({ screenId: "sync" })}>
       <Text style={{ color: theme.colors.foreground }}>Open sync history</Text>
     </Pressable>
   );
@@ -1352,7 +1394,7 @@ the workspace:
 | `tone`               | `"muted"` (default), `"success"`, `"warning"`, `"danger"`, or `"info"`.        |
 | `accessibilityLabel` | Defaults to `label`, then the item's `title`.                                  |
 
-The line adds no separator around your badges, and returning `null` leaves no gap. Render as many
+The line spaces your badges like its own items, and returning `null` leaves no gap. Render as many
 badges as you like. Every row
 renders the component, so share one query across rows instead of fetching per workspace: the
 plugin's React Query client is shared by all of its components on a host.
@@ -1579,10 +1621,12 @@ would fight Paseo's gestures. They accept React Native props and refs.
   a sideways swipe that starts on the list scrolls the list. On a phone it does not open or close
   the side panels, and in a sheet it does not drag the sheet. A `react-native` horizontal scroller
   can lose the swipe to a panel on iOS and Android.
-- **Every scroller in a modal.** In a compact sheet, the list shares the sheet's drag, as described
-  below.
+- **Every scroller in a modal or popover.** In a compact sheet, the list shares the sheet's drag, as described
+  below. Popovers have no host scroll wrapper, so wrap scrollable popover bodies in `<ScrollView>` or
+  `<FlatList>` (`style={{ flex: 1 }}` inside a `<View style={{ flex: 1, minHeight: 0 }}>` container);
+  they render ordinary scrollers in desktop popovers and sheet-aware scrollers in compact bottom sheets.
 
-A vertical scroller outside a modal behaves the same from either import. Do not import bottom-sheet
+A vertical scroller outside a modal or popover behaves the same from either import. Do not import bottom-sheet
 or gesture libraries directly.
 
 Use one vertical scroll owner: either the default modal body, or your own list with
@@ -1764,6 +1808,79 @@ when rendering across hosts, such as in a sidebar view.
 | `color`    | `string` | No       | Icon color and SVG `currentColor`. Use a plugin theme token. |
 
 Unknown providers render Paseo's standard provider fallback.
+
+## Chat footer items {#chat-footer-items}
+
+`client.addChatFooterItem({ id, Component })` registers a per-agent component at the bottom of each interactive scrolling chat on the plugin's host and returns a cleanup function. Use it for live per-agent status, follow-up prompts, or action cards that scroll with the conversation instead of staying pinned above the composer.
+
+`Component` receives `PluginChatFooterItemProps`:
+
+| Field                     | Meaning                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                      |
+| `agentId`                 | The conversation's agent ID.                                                    |
+| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
+
+The host gives each item a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Supply your own spacing and styling, or return `null` when there is nothing to show (returning `null` keeps empty-chat prompts intact).
+
+Plugin footer items render in registration order before Paseo's turn status row, pending permission cards, and composer bottom clearance, so Paseo's own approvals stay closest to the composer. Each item renders in its own error boundary; a throw in one item does not break other plugins or the transcript. Interactive agent tabs, sheets, and `<AgentChat />` embeds render footer items, while read-only subagent views omit them.
+
+Read reactive state inside the component with `useAgent(agentId, selector)` or plugin RPCs and subscriptions. Apps older than this API have no `addChatFooterItem`, so check `if (!client.addChatFooterItem) return () => {};` (or return your earlier cleanups) before calling it. Do not use `typeof client.addChatFooterItem === "function"` with an `else` branch, because `addChatFooterItem` is required on `PluginClientContext` and TypeScript narrows that `else` branch to `never`:
+
+```tsx
+import {
+  useAgent,
+  type PluginChatFooterItemProps,
+  type PluginClientContext,
+  type PluginScreenProps,
+} from "@getpaseo/plugin/client";
+import { Pressable, Text, View } from "react-native";
+
+function DetailsScreen({ theme, params }: PluginScreenProps) {
+  return (
+    <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+      <Text style={{ color: theme.colors.foreground }}>Agent {params.agentId ?? "unknown"}</Text>
+    </View>
+  );
+}
+
+function AgentFooter({ agentId, theme, openScreen }: PluginChatFooterItemProps) {
+  const status = useAgent(agentId, (agent) => agent.status);
+  if (status !== "running") return null;
+
+  return (
+    <View
+      style={{
+        marginTop: 8,
+        padding: 12,
+        borderRadius: 8,
+        backgroundColor: theme.colors.surface1,
+      }}
+    >
+      <Pressable onPress={() => openScreen({ screenId: "details", params: { agentId } })}>
+        <Text style={{ color: theme.colors.foreground }}>Agent is running. View details</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  const stopScreen = client.addScreen({
+    id: "details",
+    title: "Agent details",
+    Component: DetailsScreen,
+  });
+  if (!client.addChatFooterItem) return stopScreen;
+  const stopFooter = client.addChatFooterItem({
+    id: "run-status",
+    Component: AgentFooter,
+  });
+  return () => {
+    stopFooter();
+    stopScreen();
+  };
+}
+```
 
 ## Timeline items
 
@@ -2177,15 +2294,16 @@ export default function contribute(client: PluginClientContext) {
 
 `addWorkspacePanel` and `addAgentPanel` fields:
 
-| Field       | Required | Meaning                                                                                                                        |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `id`        | Yes      | Plugin-local panel ID.                                                                                                         |
-| `title`     | Yes      | Workspace-tab title.                                                                                                           |
-| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                                                                     |
-| `locations` | No       | `workspace` and/or `explorer`. Defaults to `workspace`.                                                                        |
-| `params`    | No       | Zod schema validating flat `string \| number \| undefined` caller inputs (`agentId` is added by the host for `addAgentPanel`). |
-| `identity`  | No       | `(params) => string` coalescing key. Tabs with the same key reuse one tab; omit for one tab per workspace (or per `agentId`).  |
-| `Component` | Yes      | React Native component receiving `PluginWorkspacePanelProps<Params>` or `PluginAgentPanelProps<ExtraParams>`.                  |
+| Field       | Required | Meaning                                                                                                                                         |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Yes      | Plugin-local panel ID.                                                                                                                          |
+| `title`     | Yes      | Workspace-tab title.                                                                                                                            |
+| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                                                                                      |
+| `locations` | No       | `workspace` and/or `explorer`. Defaults to `workspace`.                                                                                         |
+| `minWidth`  | No       | Positive finite minimum width in px when shown in desktop Explorer. Ignored on mobile overlays and capped so the main workspace keeps >= 360px. |
+| `params`    | No       | Zod schema validating flat `string \| number \| undefined` caller inputs (`agentId` is added by the host for `addAgentPanel`).                  |
+| `identity`  | No       | `(params) => string` coalescing key. Tabs with the same key reuse one tab; omit for one tab per workspace (or per `agentId`).                   |
+| `Component` | Yes      | React Native component receiving `PluginWorkspacePanelProps<Params>` or `PluginAgentPanelProps<ExtraParams>`.                                   |
 
 Every panel receives `PluginPanelProps<Params>` with `theme`, `host`, `layout`, `navigation`,
 `openScreen`, `workspaceId`, read-only `params`, `revision`, and `tab`:
@@ -2231,6 +2349,8 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 Import `useTabState` from `@getpaseo/plugin/client` and `z` from `zod`. The setter replaces the
 entire JSON value. State survives tab restoration and app reloads.
 
+`tab` is a new object when the value of `tab.state` changes, so a component that reads `tab.state` renders again after a write that changes it. Writing a value equal to the current primitive state does not. `tab.setModified`, `tab.setTitle`, and `tab.setState` never change, so you can destructure them (`const { setTitle } = tab`) and list them as effect dependencies without re-running the effect on a state write.
+
 The unified props, `addAgentPanel`, and `useTabState` require Paseo 0.13.0 or later.
 
 **Deprecated until removal after 2027-04-23:** the 0.12 panel `context` and flat `agentId` props,
@@ -2244,23 +2364,23 @@ Both hooks return `null` when the record is unavailable. Otherwise they run sync
 
 Workspace snapshot fields:
 
-| Field                | Type                                                              |
-| -------------------- | ----------------------------------------------------------------- |
-| `id`                 | `string`                                                          |
-| `projectId`          | `string`                                                          |
-| `projectDisplayName` | `string`                                                          |
-| `projectRootPath`    | `string`                                                          |
-| `directory`          | `string`                                                          |
-| `projectKind`        | `"git" \| "non_git" \| "directory"`                               |
-| `kind`               | `"directory" \| "local_checkout" \| "checkout" \| "worktree"`     |
-| `name`               | `string`                                                          |
-| `title`              | `string \| null`                                                  |
-| `status`             | `"needs_input" \| "failed" \| "running" \| "attention" \| "done"` |
-| `statusEnteredAt`    | ISO timestamp or `null`                                           |
-| `archivingAt`        | ISO timestamp or `null`                                           |
-| `diffStat`           | `{ additions: number; deletions: number } \| null`                |
-| `parentWorkspace`    | `WorkspaceRef \| null`                                            |
-| `metadata`           | `Readonly<Record<string, JsonValue>>`                             |
+| Field                | Type                                                                           |
+| -------------------- | ------------------------------------------------------------------------------ |
+| `id`                 | `string`                                                                       |
+| `projectId`          | `string`                                                                       |
+| `projectDisplayName` | `string`                                                                       |
+| `projectRootPath`    | `string`                                                                       |
+| `directory`          | `string`                                                                       |
+| `projectKind`        | `"git" \| "non_git" \| "directory"`                                            |
+| `kind`               | `"directory" \| "local_checkout" \| "checkout" \| "worktree"`                  |
+| `name`               | `string`                                                                       |
+| `title`              | `string \| null`                                                               |
+| `status`             | `"needs_input" \| "failed" \| "running" \| "waiting" \| "attention" \| "done"` |
+| `statusEnteredAt`    | ISO timestamp or `null`                                                        |
+| `archivingAt`        | ISO timestamp or `null`                                                        |
+| `diffStat`           | `{ additions: number; deletions: number } \| null`                             |
+| `parentWorkspace`    | `WorkspaceRef \| null`                                                         |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                                          |
 
 Agent snapshot fields:
 
@@ -2521,13 +2641,14 @@ export default function contribute(client: PluginClientContext) {
 `addFilePanel` takes a `PluginFilePanelContribution` and returns an idempotent cleanup function.
 Paseo also removes the registration when the client entry is unloaded.
 
-| Field       | Required | Meaning                                                                                 |
-| ----------- | -------- | --------------------------------------------------------------------------------------- |
-| `id`        | Yes      | Plugin-local ID matching `^[a-z][a-z0-9-]*$`.                                           |
-| `title`     | Yes      | Non-empty label in the picker, the Open with menu, and Settings → Chat & panes → Files. |
-| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                              |
-| `files`     | Yes      | `{ extensions: readonly string[]; filenames?: readonly string[] }`.                     |
-| `Component` | Yes      | Component receiving `PluginFilePanelProps`.                                             |
+| Field       | Required | Meaning                                                                                                                                         |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Yes      | Plugin-local ID matching `^[a-z][a-z0-9-]*$`.                                                                                                   |
+| `title`     | Yes      | Non-empty label in the picker, the Open with menu, and Settings → Chat & panes → Files.                                                         |
+| `icon`      | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons).                                                                                      |
+| `files`     | Yes      | `{ extensions: readonly string[]; filenames?: readonly string[] }`.                                                                             |
+| `minWidth`  | No       | Positive finite minimum width in px when shown in desktop Explorer. Ignored on mobile overlays and capped so the main workspace keeps >= 360px. |
+| `Component` | Yes      | Component receiving `PluginFilePanelProps`.                                                                                                     |
 
 Extensions have no leading dot and match without case sensitivity. Filenames match the exact
 basename, including case. Selectors contain no paths, globs, or wildcards. Use `extensions: []`
@@ -2684,6 +2805,55 @@ Complete directory examples:
 - [PDF panel](https://github.com/getpaseo/paseo/tree/main/plugin-examples/pdf-panel): `useFileUrl` with `Loading` and `DocumentFrame`.
 - [Markdown panel](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-panel): a bundled CodeMirror editor that reads once, saves with `writeText`, and resolves conflicts, with read-only native text.
 
+## HtmlFrame {#htmlframe}
+
+Import `HtmlFrame` from `@getpaseo/plugin/client/ui` to run agent-written or third-party HTML in an
+isolated frame on every platform. It is for any surface, not only file panels.
+
+```tsx
+import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
+
+const ref = useRef<HtmlFrameHandle>(null);
+<HtmlFrame
+  ref={ref}
+  html={html}
+  csp={{ resourceDomains: ["https://cdn.jsdelivr.net/npm/"] }}
+  onMessage={(message) => console.log(message)}
+/>;
+```
+
+| Prop                  | Meaning                                                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `html`                | A document or a fragment. Paseo puts a doctype, the policy, a viewport and a bootstrap script before it.                                 |
+| `csp.resourceDomains` | Origins for scripts, styles, images, fonts and media: `https://host[:port][/path/]`, optional leading `*.`.                              |
+| `csp.connectDomains`  | Origins for fetch, XHR, WebSocket and EventSource: `https://…` or `wss://…`. Default none.                                               |
+| `autoHeight`          | `{ min, max }` in px (default `{ min: 80, max: 1400 }`), or `false` to use `height`. Use `fill` or a fixed `height` for `100vh` layouts. |
+| `height`, `fill`      | A fixed height (when `autoHeight` is omitted or `false`, or starting height with `autoHeight`), or fill the parent (`flex: 1`).          |
+| `scrollEnabled`       | Scroll inside the frame. Default off when auto-sizing (on if the content outgrows `max`), on otherwise.                                  |
+| `active`              | `false` unmounts the frame on web and native and keeps a placeholder of the last height.                                                 |
+| `onContentHeight`     | Receives `{ height }` in px, before clamping.                                                                                            |
+| `onMessage`           | Every JSON value the page posts with `window.parent.postMessage(value, "*")`.                                                            |
+| `onError`             | Receives a discriminated `HtmlFrameErrorEvent` (`type`: `"csp"`, `"script"`, `"message"`, `"navigation"`, or `"load"`) with `message`.   |
+| `onLoad`, `testID`    | Load callback and test identifier.                                                                                                       |
+
+`ref.postMessage(value)` delivers a JSON value to the page as a `message` event whose `source` is
+`window.parent`. Both directions allow 4 MB per message. A message posted before the page loads is
+held until it has, but the page may register its listener later, so have the page announce itself
+first.
+
+The page cannot use storage, cookies, popups, forms, downloads or navigation, and has no network
+beyond the `csp` origins. It sees `document.documentElement.dataset.paseoPlatform` set to `"ios"`,
+`"android"` or `"web"`. Only `https` and `wss` origins are accepted; wildcard-only, scheme-only,
+`http`, IP-address and quoted entries are dropped and reported through `onError` (`type: "csp"`). A
+page that navigates itself cannot be stopped before the request on web: on web the frame is replaced
+with an empty page, queued messages are dropped, and `onError` reports `type: "navigation"`; on
+native the navigation is refused. Anything the page can read inside the frame, it can send to an
+origin in `connectDomains`, so list only origins the user approved.
+
+**Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
+(`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
+`requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
+
 ## Command Center items
 
 Open the Command Center with **⌘K** on macOS or **Ctrl+K** on Windows and Linux, then search for the item title.
@@ -2716,14 +2886,15 @@ client.addCommandCenterItem({
 
 `addCommandCenterItem` fields:
 
-| Field      | Required | Meaning                                                    |
-| ---------- | -------- | ---------------------------------------------------------- |
-| `id`       | Yes      | Plugin-local item ID.                                      |
-| `title`    | Yes      | Search result title.                                       |
-| `icon`     | Yes      | Lucide name, `{ svg }`, or component. See [Icons](#icons). |
-| `keywords` | No       | Additional Command Center search terms.                    |
-| `context`  | Yes      | `global`, `workspace`, or `agent`.                         |
-| `onSelect` | Yes      | Client-side callback for the matching context.             |
+| Field      | Required         | Meaning                                                                                                                           |
+| ---------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`       | Yes              | Plugin-local item ID.                                                                                                             |
+| `action`   | No               | The ID of one of the plugin's [actions](#actions). The row takes its title, icon, and context from the action and shows its keys. |
+| `title`    | Without `action` | Search result title.                                                                                                              |
+| `icon`     | Without `action` | Lucide name, `{ svg }`, or component. See [Icons](#icons).                                                                        |
+| `keywords` | No               | Additional Command Center search terms.                                                                                           |
+| `context`  | Without `action` | `global`, `workspace`, or `agent`.                                                                                                |
+| `onSelect` | Without `action` | Client-side callback for the matching context.                                                                                    |
 
 Global items appear on the installation's selected host. Workspace items appear only when that host has an active cached workspace. Agent items appear only when the focused workspace tab is an agent or an agent-context plugin panel whose cached record belongs to that workspace. Missing context removes the item rather than calling the plugin to discover it.
 
@@ -2744,6 +2915,158 @@ Unknown screen and panel IDs fail visibly. Use `paseo` for normal workspace, age
 **Deprecated until removal after 2027-05-01:** `openPanel(id, options?)`, on the command contexts and
 on `client`, continues to work. Open the panel through the [workspace layout](#workspace-layout) as
 the [migration guide](/docs/plugins/migration#openpanel-in-v018) shows.
+
+## Actions and keyboard shortcuts {#actions}
+
+An action is something the user can do with keys or from the Command Center. Add it with
+`addAction`, give it keys with `addKeybinding`, and handle it in a mounted component with
+`useActionHandler`. Settings → Shortcuts lists the plugin's actions under the plugin's name, and
+the user can change their keys there. Requires a Paseo app newer than 0.19.2. Set
+[`requirements.app`](#requirements) to `>0.19.2`.
+
+```tsx
+import {
+  type PluginClientContext,
+  useActionHandler,
+  useActionScope,
+} from "@getpaseo/plugin/client";
+import { Shortcut } from "@getpaseo/plugin/client/ui";
+
+export default function contribute(client: PluginClientContext) {
+  client.addAction({
+    id: "open",
+    title: "Open Inbox",
+    icon: "Inbox",
+    context: "global",
+    run: ({ openScreen }) => openScreen({ screenId: "inbox" }),
+  });
+  client.addAction({ id: "decision.next", title: "Next decision", context: "global" });
+  client.addAction({ id: "decision.submit", title: "Submit decision", context: "global" });
+
+  client.addKeybinding({ action: "open", combo: "Mod+Shift+I" });
+  client.addKeybinding({ action: "decision.next", combo: "J", when: { scope: "list" } });
+  client.addKeybinding({
+    action: "decision.submit",
+    combo: "Mod+Enter",
+    when: { scope: "decision" },
+  });
+
+  client.addCommandCenterItem({ id: "open-inbox", action: "open", keywords: ["decisions"] });
+  return () => {};
+}
+
+function DecisionPanel() {
+  const [submitted, setSubmitted] = useState(false);
+  useActionScope("decision");
+  useActionHandler("decision.submit", () => setSubmitted(true), { enabled: !submitted });
+  return (
+    <Pressable onPress={() => setSubmitted(true)}>
+      <Text>Submit decision</Text>
+      <Shortcut action="decision.submit" />
+    </Pressable>
+  );
+}
+
+function DecisionList({ decisions, active }: { decisions: string[]; active: boolean }) {
+  const [index, setIndex] = useState(0);
+  const list = useActionScope("list", { active });
+  useActionHandler("decision.next", () => setIndex((current) => (current + 1) % decisions.length), {
+    scope: list,
+  });
+  return <Text>{decisions[index]}</Text>;
+}
+```
+
+The [shortcuts example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/shortcuts)
+has a screen with two lists and a search field, a popover with its own list, and a panel that
+opens in two panes.
+
+### Add an action
+
+`addAction` fields:
+
+| Field     | Required | Meaning                                                                                                                                           |
+| --------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`      | Yes      | Plugin-local ID: lowercase words joined by dots, such as `open` or `decision.next`. Keep it across versions.                                      |
+| `title`   | Yes      | The action's name in Settings → Shortcuts and on its Command Center rows. Accepts [runtime translations](#runtime-translations).                  |
+| `icon`    | No       | Lucide name, `{ svg }`, or component, shown on its Command Center rows. See [Icons](#icons).                                                      |
+| `context` | Yes      | `global`, `workspace`, or `agent`. It decides which command context `run` receives, as for [Command Center items](#command-center-items).         |
+| `run`     | No       | Runs when the user triggers the action and no mounted handler takes it. Without `run`, the action does something only while a handler is mounted. |
+
+A global action runs on one installation of the plugin. Paseo uses the installation on the active
+host. If that host does not have the plugin, Paseo uses the host where the user last used the
+plugin, then the first online host. A workspace or agent action runs only on the active host, and
+only when that host has an active workspace or a focused agent.
+
+A plugin installed on two hosts shows each action once in Settings → Shortcuts. When one host
+goes offline, the action runs on the other.
+
+### Bind keys
+
+`addKeybinding` fields:
+
+| Field        | Required | Meaning                                                                                                                                                                                       |
+| ------------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`     | Yes      | The ID of an action this plugin added.                                                                                                                                                        |
+| `combo`      | Yes      | The keys, such as `Mod+Shift+I`, `J`, or `G I` for G then I. `Mod` is Cmd on macOS and Ctrl on Windows and Linux.                                                                             |
+| `id`         | No       | The ID that Settings saves the user's keys under. The first binding of an action defaults to the action's ID. A second binding of the same action must pass its own. Keep it across versions. |
+| `when.scope` | No       | The keys work only while a mounted component has this scope active. See [Handle an action](#handle-an-action).                                                                                |
+
+The modifiers are `Mod`, `Cmd`, `Ctrl`, `Alt`, and `Shift`, joined to the key with `+`. A combo
+without `Mod`, `Cmd`, `Ctrl`, or `Alt` does nothing while the user types in a text field or a
+terminal, or while the Command Center is open. The key types its letter instead.
+
+### Handle an action
+
+Import `useActionScope` and `useActionHandler` from `@getpaseo/plugin/client`.
+
+`useActionScope(name, { active })` activates a scope while the component is mounted and `active`
+is `true`. `active` defaults to `true`. It returns a handle for `useActionHandler`.
+
+`useActionHandler(action, handler, { enabled, scope })` lets the component take the action:
+
+- `handler` receives `{ action }`. It takes the action when it returns nothing or a promise.
+- Return `{ handled: false }`, synchronously, to leave the action to the next handler, and then
+  to `run`.
+- `enabled: false` leaves the action to the next handler.
+- `scope` ties the handler to a scope from `useActionScope`, so it runs only while that scope is
+  active. Without it, the handler belongs to the screen, panel, or popover that the component is
+  in. Pass `null` to keep the handler off.
+
+Scopes and handlers in a screen, panel, or popover are active only while it is:
+
+- a screen while it is the open route;
+- a panel while its pane is focused;
+- a popover while it is open.
+
+Sidebar items and views, settings screens, composer pills, and timeline items are not screens,
+panels, or popovers, and Paseo activates no scope for them. Handle actions in a screen, panel, or
+popover, or give the action a `run`.
+
+When several active handlers can take an action, the handler of the most recently activated scope
+runs. A popover opened over a screen therefore takes the keys while it is open, and the screen gets
+them back when it closes. Two lists on one screen each activate the same scope name, and only the
+list whose `active` is `true` takes the keys. Pass each list's scope to its handler as `scope`, as
+`DecisionList` does above.
+
+A dialog, a menu, or the Command Center hides the scopes and handlers beneath it while it is open,
+and the action's `run` still runs. Scopes that a component activates inside a [Modal](#modal) stay
+active.
+
+An action ID that the plugin did not add throws at render.
+
+### Show the keys
+
+`<Shortcut action="decision.submit" />` from `@getpaseo/plugin/client/ui` draws the action's keys
+as Paseo draws its own shortcut badges. It shows the user's keys after they change them in
+Settings. It renders nothing when the action has no keys, or when the device has no hardware
+keyboard.
+
+### Run an action from the Command Center
+
+`addCommandCenterItem({ id, action, keywords })` adds a Command Center row that runs one of the
+plugin's actions. The row takes its title, icon, and context from the action and shows its keys.
+An item with `action` has no `title`, `icon`, `context`, or `onSelect`.
 
 ## Slash commands
 
@@ -3094,7 +3417,7 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
 | `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
 
-`Content` receives `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`). Opening a screen closes the popover.
+`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to the release that adds them: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). This release is not yet assigned. Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
 
 Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
 
@@ -3110,15 +3433,17 @@ Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when t
 import type {
   PluginClientContext,
   PluginComposerPillItemProps,
-  PluginPopoverProps,
+  PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
 import { ComposerPill } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 
-function ReviewSummary({ theme }: PluginPopoverProps) {
+function ReviewSummary({ theme, workspaceId, agentId }: PluginComposerPillPopoverProps) {
   return (
-    <View>
-      <Text style={{ color: theme.colors.foreground }}>2 checks passing</Text>
+    <View style={{ padding: 12 }}>
+      <Text style={{ color: theme.colors.foreground }}>
+        2 checks passing for {agentId} in {workspaceId}
+      </Text>
     </View>
   );
 }
@@ -3268,8 +3593,13 @@ Render a React Native icon or indicator within the supplied size. Paseo bounds t
 owns all pointer interaction. The icon component can use plugin hooks.
 
 `PluginButtonContentProps` contains `theme`, `host`, `layout`, the target context, and `close()`.
-Render the body only; Paseo owns anchoring, scrolling, padding, and sheet presentation. Content can
-use `usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
+Paseo owns anchoring, bounds (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on desktop; 80% max
+sheet height with bottom safe-area clearance on compact layouts), and sheet presentation, and hands
+your component a raw bounded canvas with no host scroll wrapper or outer padding. Supply your own
+padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from `@getpaseo/plugin/client/ui`
+(`Header` + `<ScrollView style={{ flex: 1 }}>` + `Footer` inside `<View style={{ flex: 1, minHeight: 0 }}>`)
+so one layout works identically in desktop popovers and mobile bottom sheets. Content can use
+`usePaseo`, `useRpc`, `useWorkspace`, `useAgent`, and the installation's React Query cache.
 
 The target context is one of:
 
@@ -3358,6 +3688,8 @@ function PullRequestAction({ theme }: PluginSurfaceProps) {
 The returned API covers projects, workspaces, agents, terminals, providers, and daemon config. See the [SDK API reference](/docs/sdk/reference) for its methods. Connection lifecycle methods are intentionally absent because Paseo owns the connection.
 
 To run a helper the user shouldn't see, such as a classifier or summarizer, create it as a [background agent](/docs/sdk/agents#run-a-helper-as-a-background-agent) in an existing workspace.
+
+To wake or message an agent without interrupting an active turn, call `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`. Without `activeTurnBehavior`, non-agent callers such as plugins default to `"interrupt"`. Older hosts without non-agent queue support reject `{ activeTurnBehavior: "queue" }` with an update-host error even when the agent is idle.
 
 ### Discover hosts and target another host
 
@@ -3526,12 +3858,12 @@ export const diffWatch = defineSubscription({
 });
 ```
 
-Handle it in `index.server.ts`. The handler receives `push` and an abort `signal` next to `paseo`:
+Handle it in `index.server.ts`. The handler receives `push` and an abort `signal` next to `paseo`, and can return a cleanup function:
 
 ```ts
-server.handle(diffWatch, ({ cwd, from }, { push, signal }) => {
+server.handle(diffWatch, ({ cwd, from }, { push }) => {
   const watcher = watchChanges(cwd, from, (files) => void push({ type: "changes", files }));
-  signal.addEventListener("abort", () => watcher.close(), { once: true });
+  return () => watcher.close();
 });
 ```
 
@@ -3558,12 +3890,16 @@ load.
 
 ### Handler lifetime
 
-| The handler...                                | Result                                                       |
-| --------------------------------------------- | ------------------------------------------------------------ |
-| Throws synchronously, or the input is invalid | The subscribe call fails with the error. No events are sent. |
-| Returns nothing                               | The subscription stays open until the client releases it.    |
-| Returns a promise that resolves               | The subscription closes.                                     |
-| Returns a promise that rejects                | The subscription closes with the error.                      |
+| The handler...                                        | Result                                                                                                                                                            |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Throws synchronously, or the input is invalid         | The subscribe call fails with the error. No events are sent.                                                                                                      |
+| Returns nothing                                       | The subscription stays open until the client releases it.                                                                                                         |
+| Returns a cleanup function                            | The subscription stays open until `signal` aborts, then runs the cleanup once.                                                                                    |
+| Returns a promise that resolves to a cleanup function | The subscription stays open until `signal` aborts, then runs the cleanup once. If `signal` already aborted while setup was running, the cleanup runs immediately. |
+| Returns a promise that resolves to `undefined`        | The subscription closes.                                                                                                                                          |
+| Returns a promise that rejects                        | The subscription closes with the error.                                                                                                                           |
+
+An `async` handler returning `undefined` closes the subscription on resolve, so a handler that performs async setup and should stay open must return its cleanup function instead of `undefined`. Cleanup runs at most once, and errors thrown or rejected by cleanup are logged without crashing the plugin process.
 
 `signal` aborts when the client releases the subscription, unmounts the hook, changes its input,
 disconnects, or the plugin stops. Pushes after the abort are dropped. `push` validates the event
@@ -3897,6 +4233,7 @@ deletes its managed files; removing a directory plugin keeps your source directo
 
 ```bash
 paseo plugin init /absolute/path/to/plugin
+paseo plugin init /absolute/path/to/plugin --server-only
 paseo plugin install /absolute/path/to/plugin
 paseo plugin install /absolute/path/to/plugin --id another-runtime-id
 paseo plugin add owner/slug

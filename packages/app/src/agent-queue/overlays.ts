@@ -65,25 +65,37 @@ export function optimisticRemoveAgentQueueItem(
   });
 }
 
-/** Marks a promoted row dispatching and clears any paused banner while the host dispatches it. */
+/**
+ * Marks the promoted row dispatching while keeping `meta.held` steady until the host dispatches or
+ * settles it, so clicking Send now never drops the paused banner before the prompt lands.
+ */
 export function optimisticPromoteAgentQueueItem(
   client: Pick<SyncClient, "sync">,
   agentId: string,
   messageId: string,
 ): SyncOptimisticHandle {
+  let heldWhilePromoting: boolean | null = null;
   return client.sync(AgentQueueCollection, { agentId }).optimistic({
     apply: (state) => {
       if (!state) return state;
+      if (heldWhilePromoting === null) {
+        heldWhilePromoting = state.meta.held;
+      }
       const existing = state.byId.get(messageId);
-      if (!existing) return state;
-      if (existing.state === "dispatching" && !state.meta.held) return state;
+      const nextHeld = heldWhilePromoting ? true : state.meta.held;
+      if (!existing) {
+        return state.meta.held === nextHeld
+          ? state
+          : buildQueueState(new Map(state.byId), { held: nextHeld });
+      }
+      if (existing.state === "dispatching" && state.meta.held === nextHeld) return state;
       const byId = new Map(state.byId);
-      byId.set(messageId, { ...existing, state: "dispatching", held: false });
-      return buildQueueState(byId, { held: false });
+      byId.set(messageId, { ...existing, state: "dispatching" });
+      return buildQueueState(byId, { held: nextHeld });
     },
     settled: (authoritative) => {
       const item = authoritative.byId.get(messageId);
-      return !item || item.state === "dispatching";
+      return !item || item.state === "dispatching" || !authoritative.meta.held;
     },
   });
 }

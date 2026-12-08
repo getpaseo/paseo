@@ -1,6 +1,15 @@
+import {
+  resolveBaseRefBranch,
+  resolveBaseRefInput,
+  resolveCheckoutBase,
+  resolveRepositoryDefaultBranch,
+  resolveTrackedBaseRef,
+  type BaseBranch,
+  type CheckoutBaseBranch,
+} from "./worktree-base-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import { randomUUID } from "node:crypto";
-import { resolve, dirname, basename } from "path";
+import { resolve, dirname, basename, isAbsolute } from "path";
 import {
   open as openFile,
   readFile,
@@ -882,6 +891,9 @@ export interface CheckoutStatusGitNonPaseo {
   baseRef: string | null;
   baseRefExact?: string | null;
   comparisonBaseRef?: string | null;
+  // What a worktree created from this repository starts from when no base is named.
+  defaultBaseRef: string | null;
+  baseRefBranch: CheckoutBaseBranch | null;
   aheadBehind: AheadBehind | null;
   // Remote-tracking ref for currentBranch, e.g. "refs/remotes/origin/main". Null when the
   // branch has no upstream or git could not resolve it. aheadOfOrigin/behindOfOrigin are
@@ -912,6 +924,8 @@ export interface CheckoutStatusGitPaseo {
   baseRef: string;
   baseRefExact?: string | null;
   comparisonBaseRef?: string | null;
+  defaultBaseRef: string | null;
+  baseRefBranch: CheckoutBaseBranch | null;
   aheadBehind: AheadBehind | null;
   upstreamRef: string | null;
   aheadOfOrigin: number | null;
@@ -977,6 +991,8 @@ export type CheckoutSnapshotFacts =
       paseoWorktree: PaseoWorktreeForCwd;
       storedBaseRef: string | null;
       resolvedBaseRef: string | null;
+      defaultBaseRef: string | null;
+      baseRefBranch: CheckoutBaseBranch | null;
       mainRepoRoot: string | null;
       comparisonBaseRef: string | null;
       branchRemoteName: string | null;
@@ -1359,24 +1375,11 @@ export async function setCheckoutBaseBranch(input: {
   await requireGitRepo(input.cwd);
   const ownership = await getPaseoWorktreeForCwd(input.cwd, { context: input.context });
   if (!ownership.isPaseoOwnedWorktree) throw new Error("Workspace is not a Paseo worktree");
-  const requested = input.baseRef.trim();
-  const qualified = requested.startsWith("refs/");
-  const candidates = qualified
-    ? [requested]
-    : [`refs/heads/${requested}`, `refs/remotes/${requested}`, `refs/remotes/origin/${requested}`];
-  for (const candidate of candidates) {
-    if (!isQualifiedBranchRef(candidate) || candidate.endsWith("/HEAD")) continue;
-    const valid = await runGitCommand(["check-ref-format", candidate], {
-      cwd: input.cwd,
-      acceptExitCodes: [0, 1],
-    });
-    if (valid.exitCode !== 0 || !(await doesGitRefExist(input.cwd, candidate))) continue;
-    const worktreeRoot = await getWorktreeRoot(input.cwd);
-    if (!worktreeRoot) throw new NotGitRepoError(input.cwd);
-    await setPaseoWorktreeBaseRef({ worktreeRoot, baseRef: candidate });
-    return candidate;
-  }
-  throw new Error(`Base branch not found: ${requested}`);
+  const candidate = await resolveBaseRefInput(input.cwd, input.baseRef);
+  const worktreeRoot = await getWorktreeRoot(input.cwd);
+  if (!worktreeRoot) throw new NotGitRepoError(input.cwd);
+  await setPaseoWorktreeBaseRef({ worktreeRoot, baseRef: candidate });
+  return candidate;
 }
 
 async function getResolvedBaseRefForCwd(
@@ -1392,7 +1395,10 @@ async function getResolvedBaseRefForCwd(
 
 interface BaseRefResolution {
   storedBaseRef: string | null;
+  /** The base's name: the stored base, or the default branch's name when none is stored. */
   resolvedBaseRef: string | null;
+  /** The exact ref the default branch name stands for, when no base is stored. */
+  defaultBaseRef: string | null;
 }
 
 async function resolveBaseRefForCwd(
@@ -1403,13 +1409,30 @@ async function resolveBaseRefForCwd(
     return {
       storedBaseRef: context.facts.storedBaseRef,
       resolvedBaseRef: context.facts.resolvedBaseRef,
+      defaultBaseRef: context.facts.defaultBaseRef,
     };
   }
   const storedBaseRef = await getStoredBaseRefForCwd(cwd, context);
-  return {
-    storedBaseRef,
-    resolvedBaseRef: storedBaseRef ?? (await resolveBaseRef(cwd, context)),
-  };
+  if (storedBaseRef) {
+    return { storedBaseRef, resolvedBaseRef: storedBaseRef, defaultBaseRef: null };
+  }
+  const { defaultBaseRef, baseRef } = await resolveCheckoutBase(
+    cwd,
+    { storedBaseRef: null, currentBranch: null },
+    getRunGitCommand(context),
+  );
+  return { storedBaseRef: null, resolvedBaseRef: baseRef, defaultBaseRef };
+}
+
+// With no stored base, the base is the default ref the checkout selected, and callers echo it by
+// its display name. Resolving that name again can pick another remote, so comparisons and
+// updates use the selected ref. Merging into the base and opening a PR target the branch name.
+function exactComparisonBaseRef(resolution: BaseRefResolution, baseRef: string): string {
+  return resolution.storedBaseRef === null &&
+    resolution.defaultBaseRef !== null &&
+    baseRef === resolution.resolvedBaseRef
+    ? resolution.defaultBaseRef
+    : baseRef;
 }
 
 // The worktree stores the exact ref it was cut from ("refs/remotes/upstream/main") while
@@ -1441,6 +1464,13 @@ function resolveOperationBaseRef(input: {
     });
   }
   return input.storedBaseRef ?? input.requestedBaseRef ?? input.resolvedBaseRef;
+}
+
+// Updating from origin's default keeps merging whichever of local and origin's branch is further
+// ahead. A default on another remote is the branch the comparison measures, so it merges that.
+function updateBaseRef(resolution: BaseRefResolution, baseRef: string): string {
+  const exact = exactComparisonBaseRef(resolution, baseRef);
+  return exact === `refs/remotes/origin/${branchNameFromRef(exact)}` ? baseRef : exact;
 }
 
 // Untracked files count whatever `status.showUntrackedFiles` says: archive warns from this before
@@ -1679,72 +1709,6 @@ async function abortGitPullConflictState(cwd: string): Promise<void> {
   }
 }
 
-export async function resolveRepositoryDefaultBranch(
-  repoRoot: string,
-  context?: CheckoutContext,
-): Promise<string | null> {
-  try {
-    const { stdout } = await getRunGitCommand(context)(
-      ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-      {
-        cwd: repoRoot,
-        envOverlay: READ_ONLY_GIT_ENV,
-      },
-    );
-    const ref = stdout.trim();
-    if (ref) {
-      // Prefer a local branch name (e.g. "main") over the remote-tracking ref (e.g. "origin/main")
-      // so that status/diff/merge all operate against the same base ref.
-      const remoteShort = ref.replace(/^refs\/remotes\//, "");
-      const localName = remoteShort.startsWith("origin/")
-        ? remoteShort.slice("origin/".length)
-        : remoteShort;
-      try {
-        await getRunGitCommand(context)(
-          ["show-ref", "--verify", "--quiet", `refs/heads/${localName}`],
-          {
-            cwd: repoRoot,
-            envOverlay: READ_ONLY_GIT_ENV,
-          },
-        );
-        return localName;
-      } catch {
-        await getRunGitCommand(context)(["show-ref", "--verify", "--quiet", ref], {
-          cwd: repoRoot,
-          envOverlay: READ_ONLY_GIT_ENV,
-        });
-        return remoteShort;
-      }
-    }
-  } catch {
-    // A stale origin/HEAD must fall through to the available local branches.
-  }
-
-  const { stdout } = await getRunGitCommand(context)(
-    ["branch", "--list", "--format=%(refname:short)", "main", "master"],
-    { cwd: repoRoot, envOverlay: READ_ONLY_GIT_ENV },
-  );
-  const branches = new Set(
-    stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0),
-  );
-
-  if (branches.has("main")) {
-    return "main";
-  }
-  if (branches.has("master")) {
-    return "master";
-  }
-
-  return null;
-}
-
-async function resolveBaseRef(repoRoot: string, context?: CheckoutContext): Promise<string | null> {
-  return resolveRepositoryDefaultBranch(repoRoot, context);
-}
-
 interface ComparisonBaseRefName {
   localName: string;
   originRef: string;
@@ -1755,13 +1719,19 @@ function normalizeComparisonBaseRefName(input: string): ComparisonBaseRefName {
   return { localName, originRef: `origin/${localName}` };
 }
 
-function resolveMergeTargetBranch(baseRef: string): string {
-  const remotePrefix = "refs/remotes/";
-  const originPrefix = `${remotePrefix}origin/`;
-  if (baseRef.startsWith(remotePrefix) && !baseRef.startsWith(originPrefix)) {
+// Tags and commits stand for no branch. Legacy metadata and callers name a branch bare.
+async function resolveBaseBranch(cwd: string, baseRef: string): Promise<BaseBranch | null> {
+  if (isExactCommitBaseRef(baseRef)) return null;
+  if (isQualifiedBranchRef(baseRef)) return resolveBaseRefBranch(cwd, baseRef);
+  return { remote: null, branch: branchNameFromRef(baseRef) };
+}
+
+async function resolveMergeTargetBranch(cwd: string, baseRef: string): Promise<string> {
+  const target = await resolveBaseBranch(cwd, baseRef);
+  if (!target || (target.remote !== null && target.remote !== "origin")) {
     throw new Error(`No local merge target is recorded for base ref ${baseRef}`);
   }
-  return branchNameFromRef(baseRef);
+  return target.branch;
 }
 
 async function doesGitRefExist(
@@ -1780,6 +1750,10 @@ async function doesGitRefExist(
 
 function isQualifiedBranchRef(ref: string): boolean {
   return ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/");
+}
+
+function isExactCommitBaseRef(ref: string): boolean {
+  return ref.startsWith("refs/tags/") || /^[0-9a-f]{40,64}$/i.test(ref);
 }
 
 async function resolveCommitComparisonRef(
@@ -1805,6 +1779,7 @@ async function resolveBestComparisonBaseRef(
   baseRef: string,
   context?: CheckoutContext,
 ): Promise<string> {
+  if (isExactCommitBaseRef(baseRef)) return resolveCommitComparisonRef(cwd, baseRef, context);
   // A fully qualified branch ref names the exact commit stream to compare against. Bare names
   // keep going through the local-vs-origin heuristic below for legacy worktree metadata.
   if (isQualifiedBranchRef(baseRef)) {
@@ -1814,11 +1789,14 @@ async function resolveBestComparisonBaseRef(
     throw new Error(`Base ref not found: ${baseRef}`);
   }
   const normalized = normalizeComparisonBaseRefName(baseRef);
-  const [hasLocal, hasOrigin] = await Promise.all([
+  const [tracked, hasLocal, hasOrigin] = await Promise.all([
+    resolveBareBaseTrackedRef(cwd, baseRef, context),
     doesGitRefExist(cwd, `refs/heads/${normalized.localName}`, context),
     doesGitRefExist(cwd, `refs/remotes/origin/${normalized.localName}`, context),
   ]);
-
+  if (tracked) {
+    return tracked;
+  }
   if (hasOrigin) {
     return normalized.originRef;
   }
@@ -1826,7 +1804,35 @@ async function resolveBestComparisonBaseRef(
     return normalized.localName;
   }
 
-  return resolveCommitComparisonRef(cwd, baseRef, context);
+  return resolveUnmatchedBareBaseRef(cwd, baseRef, context);
+}
+
+// A bare name stands for the remote branch its local branch tracks, as it does when a worktree
+// is created, so a fork's `main` tracking `upstream/main` compares against and updates from
+// upstream rather than origin. A short `origin/main` names its remote and keeps it.
+async function resolveBareBaseTrackedRef(
+  cwd: string,
+  baseRef: string,
+  context?: CheckoutContext,
+): Promise<string | null> {
+  const branch = branchNameFromRef(baseRef);
+  if (branch !== baseRef.trim()) return null;
+  const tracked = await resolveTrackedBaseRef(cwd, branch, getRunGitCommand(context));
+  return tracked && (await doesGitRefExist(cwd, tracked, context)) ? tracked : null;
+}
+
+// A bare name with no local or origin branch resolves the way a new worktree base does, so a
+// checkout whose only remote is not origin compares against that remote's branch.
+async function resolveUnmatchedBareBaseRef(
+  cwd: string,
+  baseRef: string,
+  context?: CheckoutContext,
+): Promise<string> {
+  return resolveCommitComparisonRef(
+    cwd,
+    await resolveBaseRefInput(cwd, baseRef, getRunGitCommand(context)),
+    context,
+  );
 }
 
 async function resolveQualifiedComparisonBaseRef(
@@ -1840,6 +1846,7 @@ async function resolveQualifiedComparisonBaseRef(
 }
 
 async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<string> {
+  if (isExactCommitBaseRef(baseRef)) return resolveCommitComparisonRef(cwd, baseRef);
   if (isQualifiedBranchRef(baseRef)) {
     if (await doesGitRefExist(cwd, baseRef)) {
       return baseRef;
@@ -1847,10 +1854,15 @@ async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<st
     throw new Error(`Base ref not found: ${baseRef}`);
   }
   const normalizedBaseRef = branchNameFromRef(baseRef);
-  const [hasLocal, hasOrigin] = await Promise.all([
+  const [tracked, hasLocal, hasOrigin] = await Promise.all([
+    resolveBareBaseTrackedRef(cwd, baseRef),
     doesGitRefExist(cwd, `refs/heads/${normalizedBaseRef}`),
     doesGitRefExist(cwd, `refs/remotes/origin/${normalizedBaseRef}`),
   ]);
+  // Origin keeps the local-vs-origin choice below; another remote is the base the user tracks.
+  if (tracked && tracked !== `refs/remotes/origin/${normalizedBaseRef}`) {
+    return tracked;
+  }
 
   if (hasLocal && !hasOrigin) {
     return normalizedBaseRef;
@@ -1859,7 +1871,7 @@ async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<st
     return `origin/${normalizedBaseRef}`;
   }
   if (!hasLocal && !hasOrigin) {
-    return resolveCommitComparisonRef(cwd, baseRef);
+    return resolveUnmatchedBareBaseRef(cwd, baseRef);
   }
 
   const { stdout } = await runGitCommand(
@@ -2326,23 +2338,27 @@ async function collectCheckoutSnapshotFacts(
     ? await readPaseoWorktreeMetadata(inspected.paseoWorktree.worktreeRoot)
     : null;
   const storedBaseRef = storedBaseRefFromMetadata(paseoWorktreeMetadata);
-  const resolvedBaseRef = storedBaseRef ?? (await resolveBaseRef(cwd, context));
+  const {
+    defaultBaseRef,
+    baseRef: resolvedBaseRef,
+    baseRefBranch,
+  } = await resolveCheckoutBase(
+    cwd,
+    { storedBaseRef, currentBranch: inspected.currentBranch },
+    getRunGitCommand(context),
+  );
   const mainRepoRoot = await getMainRepoRootFromCommonDir(
     cwd,
     inspected.gitCommonDir,
     context,
   ).catch(() => null);
-  let comparisonBaseRef: string | null = null;
-  if (
-    resolvedBaseRef &&
-    inspected.currentBranch &&
-    (isQualifiedBranchRef(resolvedBaseRef) ||
-      branchNameFromRef(resolvedBaseRef) !== inspected.currentBranch)
-  ) {
-    comparisonBaseRef = await resolveBestComparisonBaseRef(cwd, resolvedBaseRef, context).catch(
-      () => null,
-    );
-  }
+  const comparisonBaseRef = resolvedBaseRef
+    ? await resolveBestComparisonBaseRef(
+        cwd,
+        exactComparisonBaseRef({ storedBaseRef, resolvedBaseRef, defaultBaseRef }, resolvedBaseRef),
+        context,
+      ).catch(() => null)
+    : null;
 
   let branchRemoteName: string | null = null;
   let branchMergeRef: string | null = null;
@@ -2400,6 +2416,8 @@ async function collectCheckoutSnapshotFacts(
     paseoWorktree: inspected.paseoWorktree,
     storedBaseRef,
     resolvedBaseRef,
+    defaultBaseRef,
+    baseRefBranch,
     mainRepoRoot,
     comparisonBaseRef,
     branchRemoteName,
@@ -2587,7 +2605,7 @@ export async function getCheckoutIdentity(
     paseoWorktree.isPaseoOwnedWorktree &&
     Boolean(
       storedBaseRefFromMetadata(await readPaseoWorktreeMetadata(worktreeRoot)) ??
-      (await resolveBaseRef(cwd, context)),
+      (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context))),
     );
   const isLinkedCheckout = mainRepoRoot !== null && !areEquivalentPaths(mainRepoRoot, worktreeRoot);
   let reportedMainRepoRoot: string | null = null;
@@ -2658,6 +2676,8 @@ export async function getCheckoutStatus(
       baseRef: displayBaseRef ?? baseRef,
       baseRefExact: baseRef,
       comparisonBaseRef,
+      defaultBaseRef: facts.defaultBaseRef,
+      baseRefBranch: facts.baseRefBranch,
       aheadBehind,
       ...upstream,
       ...remotes,
@@ -2676,6 +2696,8 @@ export async function getCheckoutStatus(
     baseRef: displayBaseRef,
     baseRefExact: baseRef,
     comparisonBaseRef,
+    defaultBaseRef: facts.defaultBaseRef,
+    baseRefBranch: facts.baseRefBranch,
     aheadBehind,
     ...upstream,
     ...remotes,
@@ -2874,7 +2896,7 @@ export async function listCheckoutCommits({
     // Saved worktree metadata can outlive a renamed or deleted base branch.
     comparisonBaseRef = await tryResolveCheckoutCommitsBaseRef(
       cwd,
-      await resolveBaseRef(cwd),
+      await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context)),
       currentBranch,
     );
   }
@@ -3211,6 +3233,15 @@ async function resolveShortstatComparisonRef(input: {
     }
   }
 
+  // On the base branch, count against the remote branch Changes compares with.
+  const selected = facts?.isGit ? facts.comparisonBaseRef : null;
+  if (
+    selected &&
+    branchNameFromRef(selected) === currentBranch &&
+    (selected.startsWith("refs/remotes/") || selected.startsWith("origin/"))
+  ) {
+    return selected;
+  }
   const hasOrigin = await doesGitRefExist(cwd, `refs/remotes/origin/${currentBranch}`, context);
   return hasOrigin ? `origin/${currentBranch}` : null;
 }
@@ -3351,8 +3382,10 @@ export async function getCheckoutRefDerivedState(
   if (upstreamMoved && currentBranch && upstreamRef) {
     const normalizedUpstream = normalizeRemoteTrackingRef(upstreamRef);
     const normalizedComparison = comparisonRef ? normalizeRemoteTrackingRef(comparisonRef) : null;
+    // The base count is null on the base branch itself, so it can only stand in for the
+    // upstream count when the refresh produced one.
     const upstreamAheadBehind =
-      baseMoved && normalizedComparison === normalizedUpstream
+      baseMoved && aheadBehind && normalizedComparison === normalizedUpstream
         ? aheadBehind
         : await getAheadBehindForComparisonRef(cwd, upstreamRef, currentBranch, context);
     upstreamStatus = upstreamAheadBehind
@@ -3769,16 +3802,16 @@ export async function resolveCheckoutDiffBase(
   context?: CheckoutContext,
 ): Promise<string | null> {
   if (compare.mode === "uncommitted") return "HEAD";
-  const { storedBaseRef, resolvedBaseRef } = await resolveBaseRefForCwd(cwd, context);
+  const resolution = await resolveBaseRefForCwd(cwd, context);
   const baseRef = resolveOperationBaseRef({
-    storedBaseRef,
-    resolvedBaseRef,
+    storedBaseRef: resolution.storedBaseRef,
+    resolvedBaseRef: resolution.resolvedBaseRef,
     requestedBaseRef: compare.baseRef,
   });
   if (!baseRef) {
     return null;
   }
-  return resolveBestComparisonBaseRef(cwd, baseRef);
+  return resolveBestComparisonBaseRef(cwd, exactComparisonBaseRef(resolution, baseRef));
 }
 
 // Git's working-tree diff ignores files absent from the index, even when they
@@ -4161,7 +4194,7 @@ export async function mergeToBase(
   if (!currentBranch) {
     throw new Error("Unable to determine current branch for merge");
   }
-  const normalizedBaseRef = resolveMergeTargetBranch(baseRef);
+  const normalizedBaseRef = await resolveMergeTargetBranch(cwd, baseRef);
   const currentWorktreeRoot = (await getWorktreeRoot(cwd, context)) ?? cwd;
   if (normalizedBaseRef === currentBranch) {
     throw new Error("Cannot merge a branch into itself");
@@ -4225,10 +4258,10 @@ export async function mergeFromBase(
     throw new Error("Unable to determine current branch for merge");
   }
 
-  const { storedBaseRef, resolvedBaseRef } = await resolveBaseRefForCwd(cwd, context);
+  const resolution = await resolveBaseRefForCwd(cwd, context);
   const baseRef = resolveOperationBaseRef({
-    storedBaseRef,
-    resolvedBaseRef,
+    storedBaseRef: resolution.storedBaseRef,
+    resolvedBaseRef: resolution.resolvedBaseRef,
     requestedBaseRef: options.baseRef,
   });
   if (!baseRef) {
@@ -4246,7 +4279,7 @@ export async function mergeFromBase(
     }
   }
 
-  const bestBaseRef = await resolveMostAheadBaseRef(cwd, baseRef);
+  const bestBaseRef = await resolveMostAheadBaseRef(cwd, updateBaseRef(resolution, baseRef));
   if (bestBaseRef === currentBranch) {
     return;
   }
@@ -4813,6 +4846,15 @@ async function submodulePrPushConfig(
   return { config, hooks };
 }
 
+function approvedPushOperand(destination: string): string {
+  // Git interprets a colon before the first slash as a transport, including
+  // scp-style addresses and remote helpers. Prefix relative filesystem
+  // paths to distinguish them from configured remote names.
+  if (isAbsolute(destination) || /^[^/:]+:/.test(destination)) return destination;
+  if (destination.startsWith("./") || destination.startsWith("../")) return destination;
+  return `./${destination}`;
+}
+
 async function pushApprovedPullRequest(
   cwd: string,
   destination: string,
@@ -4823,7 +4865,7 @@ async function pushApprovedPullRequest(
   // A literal URL keeps the parent's SHA refspec out of recursive child pushes.
   const target = originSettings.has("vcs")
     ? `${originSettings.get("vcs")}::${destination}`
-    : destination;
+    : approvedPushOperand(destination);
   const receivePack = originSettings.get("receivepack");
   const push = async (overrides: Array<[string, string]>, hooks: ApprovedPrePushHook[]) => {
     const config: Array<[string, string]> = [
@@ -5039,7 +5081,10 @@ export async function createPullRequest(
   if (!base) {
     throw new Error("Unable to determine base branch for PR");
   }
-  const normalizedBase = branchNameFromRef(base);
+  const target = await resolveBaseBranch(cwd, base);
+  if (!target) {
+    throw new Error(`No target branch is recorded for base ref ${base}`);
+  }
 
   // Approved workflows pin both the transport and API repository before any
   // hook can change origin. Legacy callers still let the adapter resolve it.
@@ -5075,7 +5120,7 @@ export async function createPullRequest(
     body: options.body,
     draft: options.draft,
     head,
-    base: normalizedBase,
+    base: target.branch,
   });
   forgeService.invalidate({ cwd });
   return result;

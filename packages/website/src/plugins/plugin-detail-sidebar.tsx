@@ -88,7 +88,7 @@ export function PluginActionsMenu({ plugin }: { plugin: PluginDetail }) {
   const customLinks = pluginSafeLinks(plugin);
 
   const itemClass =
-    "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-[13px] text-foreground/90 transition-colors hover:bg-white/[0.07] hover:text-foreground";
+    "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-[13px] text-foreground/90 transition-colors hover:bg-surface-hover hover:text-foreground";
 
   return (
     <div ref={containerRef} className="relative flex-shrink-0">
@@ -100,8 +100,8 @@ export function PluginActionsMenu({ plugin }: { plugin: PluginDetail }) {
         aria-label={t("plugins.detail.actions.more")}
         className={`flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
           open
-            ? "border-white/25 bg-white/[0.09] text-foreground"
-            : "border-white/12 bg-black/30 text-muted-foreground hover:border-white/20 hover:bg-white/10 hover:text-foreground"
+            ? "border-hairline-strong bg-surface-active text-foreground"
+            : "border-hairline bg-surface-subtle text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground"
         }`}
       >
         <MoreHorizontal className="h-4 w-4" aria-hidden />
@@ -110,7 +110,7 @@ export function PluginActionsMenu({ plugin }: { plugin: PluginDetail }) {
       {open ? (
         <div
           role="menu"
-          className="absolute right-0 z-30 mt-1.5 w-56 rounded-xl border border-white/[0.14] bg-[#171f1d] p-1.5 shadow-2xl sm:left-0 sm:right-auto"
+          className="absolute right-0 z-30 mt-1.5 w-56 rounded-xl border border-hairline-strong bg-popover p-1.5 shadow-[0_14px_36px_-8px_var(--color-popover-shadow)] sm:left-0 sm:right-auto"
         >
           <p className="px-2.5 pt-1 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-extra-muted-foreground">
             {t("plugins.detail.actions.pluginGroup")}
@@ -145,7 +145,7 @@ export function PluginActionsMenu({ plugin }: { plugin: PluginDetail }) {
 
           {customLinks.length > 0 ? (
             <>
-              <div className="my-1.5 border-t border-white/[0.08]" />
+              <div className="my-1.5 border-t border-hairline" />
               <p className="px-2.5 pt-0.5 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-extra-muted-foreground">
                 {t("plugins.detail.actions.authorLinksGroup")}
               </p>
@@ -222,7 +222,7 @@ function SidebarDetailsCard({ plugin, now }: { plugin: PluginDetail; now: string
     .filter((slug): slug is NonNullable<typeof slug> => slug !== null);
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-card p-4">
+    <div className="rounded-xl border border-hairline bg-card p-4">
       <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-extra-muted-foreground">
         {t("plugins.detail.details.title")}
       </h2>
@@ -264,12 +264,12 @@ function SidebarDetailsCard({ plugin, now }: { plugin: PluginDetail; now: string
       </dl>
 
       {categories.length > 0 ? (
-        <div className="mt-3.5 flex flex-wrap gap-1.5 border-t border-white/[0.08] pt-3">
+        <div className="mt-3.5 flex flex-wrap gap-1.5 border-t border-hairline pt-3">
           {categories.map((category) => (
             <a
               key={category}
               href={localize(categoryHref(category))}
-              className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:border-white/20 hover:text-foreground"
+              className="rounded-full border border-hairline bg-surface-subtle px-2.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground"
             >
               {t(`plugins.categories.${category}.label`)}
             </a>
@@ -294,7 +294,7 @@ function SidebarAuthorCard({
   const fundingLinks = pluginFundingLinks(plugin);
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-card p-4">
+    <div className="rounded-xl border border-hairline bg-card p-4">
       <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-extra-muted-foreground">
         {t("plugins.detail.author.title")}
       </h2>
@@ -311,14 +311,14 @@ function SidebarAuthorCard({
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
         <PluginContentLink
           href={authorGitHubUrl(author)}
-          className="text-muted-foreground underline decoration-white/20 underline-offset-2 transition-colors hover:text-foreground"
+          className="text-muted-foreground underline decoration-hairline-strong underline-offset-2 transition-colors hover:text-foreground"
         >
           GitHub
         </PluginContentLink>
         {authorNpm ? (
           <PluginContentLink
             href={authorNpm}
-            className="text-muted-foreground underline decoration-white/20 underline-offset-2 transition-colors hover:text-foreground"
+            className="text-muted-foreground underline decoration-hairline-strong underline-offset-2 transition-colors hover:text-foreground"
           >
             npm
           </PluginContentLink>
@@ -326,14 +326,14 @@ function SidebarAuthorCard({
         {author.website ? (
           <PluginContentLink
             href={author.website}
-            className="text-muted-foreground underline decoration-white/20 underline-offset-2 transition-colors hover:text-foreground"
+            className="text-muted-foreground underline decoration-hairline-strong underline-offset-2 transition-colors hover:text-foreground"
           >
             {displayHost(author.website)}
           </PluginContentLink>
         ) : null}
         <Link
           to={localize(pluginOwnerHref(author.username))}
-          className="text-muted-foreground underline decoration-white/20 underline-offset-2 transition-colors hover:text-foreground"
+          className="text-muted-foreground underline decoration-hairline-strong underline-offset-2 transition-colors hover:text-foreground"
         >
           {t("plugins.detail.author.morePlugins", { count: authorPluginCount })} →
         </Link>

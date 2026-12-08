@@ -40,7 +40,7 @@ wire record     = (u16 BE ciphertextLength || ciphertext)+
 
 The receiver rejects a record whose metadata disagrees between chunks, whose non-final chunks are not full, whose byte total differs from `totalLength`, or that has zero chunks, trailing bytes, reserved flags, or an invalid kind. Partial plaintext never reaches the application. Transport AD is empty, as the Noise spec writes it; framing authenticity comes from the metadata being inside the ciphertext. `packages/relay/src/protected-records.ts` owns this.
 
-Frame kind is preserved on the wire the same way as legacy: text records are base64 WebSocket text, binary records are WebSocket binary when `binaryCiphertext` was negotiated.
+When `binaryCiphertext` is negotiated, both text and binary records travel as WebSocket binary frames, because the authenticated `kind` byte inside the record carries the frame kind. Base64 WebSocket text records remain accepted on receive for older peers and when `binaryCiphertext` is not negotiated.
 
 ## Retries and failures
 

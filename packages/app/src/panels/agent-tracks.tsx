@@ -1,4 +1,5 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import { isAgentBusy, isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
 import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
 import type { View } from "react-native";
 import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
@@ -9,7 +10,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
 import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
-import { useSessionStore } from "@/stores/session-store";
+import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
   useArchiveFinishedSubagents,
   useArchiveSubagent,
@@ -57,6 +58,15 @@ export const AgentTracks = memo(function AgentTracks({
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
     return agent?.backgroundWork?.count ?? 0;
+  });
+  // The same turn state the tab reads, so a follow-up being sent turns both marks to running.
+  const backgroundWorkBucket = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    const turnRunning =
+      selectAgentTurnPresentation(session, agentId).isActive ||
+      isAgentTurnRunning({ status: agent?.status });
+    return !turnRunning && agent && isAgentBusy(agent) ? "waiting" : "running";
   });
   const backgroundModel = useMemo(
     () => createHostBackgroundWorkModel(serverId, agentId),
@@ -123,7 +133,11 @@ export const AgentTracks = memo(function AgentTracks({
 
   return (
     <ComposerTrackBar trackViewportRef={trackViewportRef}>
-      <BackgroundWorkTrack model={backgroundModel} count={backgroundWorkCount} />
+      <BackgroundWorkTrack
+        model={backgroundModel}
+        count={backgroundWorkCount}
+        bucket={backgroundWorkBucket}
+      />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList tasks={tasks} />
       <SubagentsTrack

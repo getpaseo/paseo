@@ -79,6 +79,55 @@ it.each(["branch-tag-collision", "equals-in-url"])(
   },
 );
 
+it.each(["publish", "destinations/publish"])(
+  "pushes to the relative path %s rather than a same-named remote",
+  async (path) => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-relative-push-"));
+    try {
+      const { repo } = initializeRepo(root, "parent");
+      const { remote: other } = initializeRepo(root, "other");
+      const destination = join(repo, path);
+      git(repo, "init", "--bare", destination);
+      git(repo, "config", "remote.origin.pushurl", path);
+      git(repo, "remote", "add", path, other);
+      git(repo, "switch", "-c", "feature");
+      git(repo, "commit", "--allow-empty", "-m", "Approved");
+      const approved = await capturePrCheckoutState(repo, "main");
+      expect(approved.pushUrls).toEqual([path]);
+      git(repo, "commit", "--allow-empty", "-m", "Not approved");
+
+      await createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        {
+          ...createGitHubService(),
+          createPullRequest: async () => ({ url: "https://example.com/pull/1", number: 1 }),
+        },
+      );
+      expect(
+        git(
+          root,
+          "--git-dir",
+          destination,
+          "for-each-ref",
+          "--format=%(objectname)",
+          "refs/heads/feature",
+        ),
+      ).toBe(approved.headSha);
+      expect(git(root, "--git-dir", other, "for-each-ref", "refs/heads/feature")).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 it("rejects a push-only rewrite of an explicitly approved push URL without publishing", async () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-rewrite-"));
   try {

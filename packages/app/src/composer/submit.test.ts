@@ -1,4 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
+import {
+  garbageCollectAttachments,
+  persistAttachmentFromBytes,
+  readAttachmentBytes,
+} from "@/attachments/service";
+import { __setAttachmentStoreForTests } from "@/attachments/store";
+import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
+import type { UserComposerAttachment } from "@/attachments/types";
 import { submitAgentInput } from "./submit";
 
 function createDeferredPromise<T>() {
@@ -332,5 +341,134 @@ describe("submitAgentInput", () => {
       attachments: [],
     });
     expect(clearDraft).toHaveBeenCalledWith("sent");
+  });
+
+  it("keeps queued image files on disk when draft clearing schedules GC and restores them intact if queueing fails", async () => {
+    const fileSystem = createTestAttachmentFileSystem();
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "attachments",
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => attachment.storageKey,
+    });
+    __setAttachmentStoreForTests(store);
+
+    try {
+      const first = await persistAttachmentFromBytes({
+        id: "queued-1",
+        bytes: new Uint8Array([10, 20]),
+        mimeType: "image/png",
+      });
+      const second = await persistAttachmentFromBytes({
+        id: "queued-2",
+        bytes: new Uint8Array([30, 40]),
+        mimeType: "image/png",
+      });
+
+      let draftAttachments: UserComposerAttachment[] = [
+        { kind: "image", metadata: first },
+        { kind: "image", metadata: second },
+      ];
+      let revision = 0;
+      const pendingGcs: Promise<void>[] = [];
+      const runScheduledGc = async () => {
+        await Promise.resolve();
+        const referencedIds = new Set<string>();
+        for (const entry of draftAttachments) {
+          if (entry.kind === "image") {
+            referencedIds.add(entry.metadata.id);
+          }
+        }
+        await garbageCollectAttachments({ referencedIds });
+      };
+      const scheduleGc = () => {
+        pendingGcs.push(runScheduledGc());
+      };
+
+      const result = await submitAgentInput<UserComposerAttachment>({
+        message: "queued follow-up",
+        attachments: draftAttachments,
+        isAgentRunning: true,
+        canSubmit: true,
+        queueMessage: async ({ attachments }) => {
+          // Yield to let the microtask GC triggered by setAttachments([]) run before reads.
+          await Promise.all(pendingGcs);
+          for (const attachment of attachments) {
+            if (attachment.kind === "image") {
+              await readAttachmentBytes(attachment.metadata);
+            }
+          }
+          throw new Error("Host disconnected");
+        },
+        submitMessage: vi.fn(),
+        getDraftRevision: () => revision,
+        clearDraft: vi.fn(),
+        setUserInput: vi.fn(),
+        setAttachments: (next) => {
+          draftAttachments = next;
+          revision += 1;
+          scheduleGc();
+        },
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      });
+
+      await Promise.all(pendingGcs);
+
+      expect(result).toBe("failed");
+      expect(draftAttachments).toHaveLength(2);
+      await expect(readAttachmentBytes(first)).resolves.toEqual(new Uint8Array([10, 20]));
+      await expect(readAttachmentBytes(second)).resolves.toEqual(new Uint8Array([30, 40]));
+    } finally {
+      __setAttachmentStoreForTests(null);
+    }
+  });
+
+  it("releases queued image holds after a successful queue submission so unreferenced files can be collected", async () => {
+    const fileSystem = createTestAttachmentFileSystem();
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "attachments",
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => attachment.storageKey,
+    });
+    __setAttachmentStoreForTests(store);
+
+    try {
+      const image = await persistAttachmentFromBytes({
+        id: "queued-success",
+        bytes: new Uint8Array([7, 8, 9]),
+        mimeType: "image/png",
+      });
+      let draftAttachments: UserComposerAttachment[] = [{ kind: "image", metadata: image }];
+      let revision = 0;
+
+      const result = await submitAgentInput<UserComposerAttachment>({
+        message: "queued ok",
+        attachments: draftAttachments,
+        isAgentRunning: true,
+        canSubmit: true,
+        queueMessage: async () => {
+          await garbageCollectAttachments({ referencedIds: new Set() });
+          await expect(readAttachmentBytes(image)).resolves.toEqual(new Uint8Array([7, 8, 9]));
+        },
+        submitMessage: vi.fn(),
+        getDraftRevision: () => revision,
+        clearDraft: vi.fn(),
+        setUserInput: vi.fn(),
+        setAttachments: (next) => {
+          draftAttachments = next;
+          revision += 1;
+        },
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      });
+
+      expect(result).toBe("queued");
+      await garbageCollectAttachments({ referencedIds: new Set() });
+      expect(fileSystem.files.size).toBe(0);
+    } finally {
+      __setAttachmentStoreForTests(null);
+    }
   });
 });

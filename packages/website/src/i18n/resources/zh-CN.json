@@ -20,6 +20,14 @@
       "zh-CN": "简体中文"
     }
   },
+  "theme": {
+    "label": "主题",
+    "toggle": "切换配色主题",
+    "switchToLight": "切换到浅色主题",
+    "switchToDark": "切换到深色主题",
+    "light": "浅色",
+    "dark": "深色"
+  },
   "nav": {
     "plugins": "插件",
     "blog": "博客",
@@ -28,7 +36,13 @@
     "download": "下载",
     "sponsor": "赞助",
     "hub": "Hub",
-    "githubStars": "GitHub，{{stars}} 颗星"
+    "githubStars": "GitHub，{{stars}} 颗星",
+    "primaryLabel": "主导航",
+    "menu": "菜单",
+    "openMenu": "打开导航菜单",
+    "closeMenu": "关闭导航菜单",
+    "preferences": "偏好设置",
+    "community": "社区"
   },
   "footer": {
     "product": "产品",
@@ -58,9 +72,33 @@
     "viewOnGitHub": "在 GitHub 上查看",
     "openMenu": "打开菜单",
     "closeMenu": "关闭菜单",
+    "browseDocs": "文档导航",
+    "closeDocsMenu": "关闭文档导航",
     "notFound": "文档不存在。",
     "notFoundTitle": "页面不存在 - Paseo 文档",
     "pageTitle": "{{title}} - Paseo 文档",
+    "copyPage": "复制页面",
+    "copyOptions": "更多复制选项",
+    "productSwitcher": "产品：{{product}}",
+    "productMenu": "产品",
+    "products": {
+      "core": {
+        "name": "核心",
+        "description": "应用、daemon 和 CLI"
+      },
+      "hub": {
+        "name": "Hub",
+        "description": "由事件触发的 Agent"
+      },
+      "plugins": {
+        "name": "插件",
+        "description": "扩展应用"
+      },
+      "sdk": {
+        "name": "TypeScript SDK",
+        "description": "用代码驱动 Paseo"
+      }
+    },
     "categories": {
       "Getting started": "快速上手",
       "Workspaces": "工作区",
@@ -69,10 +107,11 @@
       "Browser": "浏览器",
       "Schedules": "定时任务",
       "Configuration": "配置",
-      "Plugins": "插件",
-      "TypeScript SDK": "TypeScript SDK",
-      "Hub": "Hub",
-      "Troubleshooting": "故障排查"
+      "Troubleshooting": "故障排查",
+      "Triggers": "触发器",
+      "Operations": "运维",
+      "Guides": "指南",
+      "Reference": "参考"
     }
   },
   "agentPages": {
@@ -550,6 +589,7 @@
     "title": "赞助 Paseo",
     "sponsors": "赞助商",
     "becomeSponsor": "成为赞助商",
+    "spotOpen": "还有 1 个名额",
     "maintainer": "维护者 <maintainer>Mo</maintainer>",
     "note": {
       "independent": "Paseo 是一个独立项目，每天有数万名开发者在使用。",

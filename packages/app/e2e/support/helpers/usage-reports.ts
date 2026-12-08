@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 export interface UsageListRequest {
   forceRefresh: boolean;
@@ -52,12 +53,7 @@ export type UsageListResponse =
 type WebSocketMessage = string | Buffer;
 
 function parseJson(message: WebSocketMessage): unknown {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 function getSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {

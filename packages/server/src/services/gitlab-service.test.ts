@@ -12,6 +12,7 @@ import {
   type GlabCommandResult,
   type GlabCommandRunner,
 } from "./gitlab-service.js";
+import { toCheckoutError } from "../server/checkout-git-utils.js";
 
 type Responder = (args: string[]) => GlabCommandResult | Promise<GlabCommandResult>;
 
@@ -620,6 +621,55 @@ describe("createGitLabService", () => {
     });
     expect(calls[0]).toContain("--repo");
     expect(calls[0]).toContain("https://approved.example/team/project.git");
+  });
+
+  it("keeps HTTP userinfo out of approved creation arguments and checkout errors", async () => {
+    const repositoryUrl = "https://sentinel-user:sentinel-token@approved.example/team/project.git";
+    const { service, calls } = makeService(() => {
+      throw Object.assign(new Error("remote unavailable"), {
+        code: 1,
+        stderr: `Could not contact ${repositoryUrl}`,
+      });
+    });
+    const failure = await service
+      .createPullRequest({
+        cwd: "/repo",
+        title: "Approved",
+        head: "feature",
+        base: "main",
+        repositoryUrl,
+      })
+      .catch((error: unknown) => error);
+    // Assert booleans so a failed test doesn't echo the credential-bearing text.
+    const containsUserinfo = (value: string) =>
+      value.includes("sentinel-user") || value.includes("sentinel-token");
+    expect(calls.flat().some(containsUserinfo)).toBe(false);
+    expect(calls[0]?.includes("https://approved.example/team/project.git")).toBe(true);
+    expect(failure instanceof GlabCommandError).toBe(true);
+    if (!(failure instanceof GlabCommandError)) return;
+    expect(containsUserinfo(toCheckoutError(failure).message)).toBe(false);
+    expect(containsUserinfo(failure.stderr)).toBe(false);
+  });
+
+  it("parses a legacy merge request URL without the /-/ segment from glab output", async () => {
+    const { service } = makeService(() =>
+      ok(
+        "Creating merge request for release/v0.4.0 into main\n" +
+          "http://gitlab.example.test/group/project/merge_requests/42\n",
+      ),
+    );
+    const result = await service.createPullRequest({
+      cwd: "/repo",
+      repo: "group/project",
+      title: "Ship it",
+      head: "release/v0.4.0",
+      base: "main",
+      body: "Body",
+    });
+    expect(result).toEqual({
+      url: "http://gitlab.example.test/group/project/merge_requests/42",
+      number: 42,
+    });
   });
 
   it("merges with the requested strategy when GitLab reports the MR as mergeable", async () => {

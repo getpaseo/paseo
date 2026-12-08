@@ -1474,6 +1474,12 @@ describe("Gitea-family ChangeRequestSource polling", () => {
         expect(current[0]?.seenActivity).toContain("inline:901");
       });
       await vi.advanceTimersByTimeAsync(32_000);
+      await vi.waitFor(async () => {
+        const current = JSON.parse(
+          await readFile(join(home, "change-request-watches.json"), "utf8"),
+        ) as Array<{ pendingDigest?: unknown }>;
+        expect(current[0]?.pendingDigest).toBeUndefined();
+      });
       expect(harness.turns).toHaveLength(1);
       expect(harness.turns[0]!.prompt).toContain("Checks passed on sha-approval.");
       expect(harness.turns[0]!.prompt).toContain(`${prUrl}#pullrequestreview-88`);

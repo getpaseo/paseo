@@ -609,3 +609,254 @@ test("reused Explorer panels and keyed workspace panels deliver params, identity
     await example.cleanup();
   }
 });
+
+const MIN_WIDTH_ENTRY = `import type {
+  PluginAgentPanelProps,
+  PluginClientContext,
+  PluginFilePanelProps,
+  PluginWorkspacePanelProps,
+} from "@getpaseo/plugin/client";
+import { Text, View } from "react-native";
+
+function WideWorkspacePanel({ theme }: PluginWorkspacePanelProps) {
+  return (
+    <View style={{ flex: 1, padding: 16, backgroundColor: theme.colors.surface0 }}>
+      <Text style={{ color: theme.colors.foreground }}>Wide workspace panel content</Text>
+    </View>
+  );
+}
+
+function WideAgentPanel({ theme, params }: PluginAgentPanelProps) {
+  return (
+    <View style={{ flex: 1, padding: 16, backgroundColor: theme.colors.surface0 }}>
+      <Text style={{ color: theme.colors.foreground }}>{\`Wide agent panel \${params.agentId}\`}</Text>
+    </View>
+  );
+}
+
+function WideSpecFilePanel({ theme, file }: PluginFilePanelProps) {
+  return (
+    <View style={{ flex: 1, padding: 16, backgroundColor: theme.colors.surface0 }}>
+      <Text style={{ color: theme.colors.foreground }}>{\`Wide spec file \${file.name}\`}</Text>
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  client.addWorkspacePanel({
+    id: "wide-board",
+    title: "Wide board",
+    icon: "PanelsTopLeft",
+    locations: ["explorer"],
+    minWidth: 480,
+    Component: WideWorkspacePanel,
+  });
+  client.addAgentPanel({
+    id: "wide-review",
+    title: "Wide review",
+    icon: "Scan",
+    locations: ["explorer"],
+    minWidth: 520,
+    Component: WideAgentPanel,
+  });
+  client.addFilePanel({
+    id: "wide-spec",
+    title: "Wide spec",
+    icon: "FileText",
+    files: { extensions: ["specfile"] },
+    minWidth: 600,
+    Component: WideSpecFilePanel,
+  });
+
+  client.addCommandCenterItem({
+    id: "open-wide-board",
+    title: "Open wide board",
+    icon: "PanelsTopLeft",
+    context: "workspace",
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "wide-board" }, { placement: { type: "explorer" } });
+    },
+  });
+  client.addCommandCenterItem({
+    id: "open-wide-review",
+    title: "Open wide review",
+    icon: "Scan",
+    context: "agent",
+    onSelect({ workspaceLayout, agent }) {
+      workspaceLayout.open(
+        { panelId: "wide-review", params: { agentId: agent.id } },
+        { placement: { type: "explorer" } },
+      );
+    },
+  });
+  client.addCommandCenterItem({
+    id: "open-wide-spec",
+    title: "Open wide spec",
+    icon: "FileText",
+    context: "workspace",
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open(
+        { panelId: "paseo/file", params: { path: "sample.specfile" } },
+        { placement: { type: "explorer" } },
+      );
+    },
+  });
+  return () => {};
+}
+`;
+
+async function expectExplorerWidth(page: Page, expected: number): Promise<void> {
+  await expect
+    .poll(async () => (await explorer(page).boundingBox())?.width)
+    .toBeCloseTo(expected, 0);
+}
+
+async function expectExplorerWidthAtMost(page: Page, max: number): Promise<void> {
+  await expect
+    .poll(async () => (await explorer(page).boundingBox())?.width)
+    .toBeLessThanOrEqual(max);
+}
+
+async function dragExplorerHandle(page: Page, deltaX: number): Promise<void> {
+  const handle = page
+    .getByTestId("workspace-explorer-sidebar-resize-handle")
+    .getByRole("separator");
+  const bounds = await handle.boundingBox();
+  if (!bounds) throw new Error("Explorer resize handle is missing");
+  const startX = bounds.x + bounds.width / 2;
+  const startY = bounds.y + Math.min(100, bounds.height / 2);
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + deltaX, startY, { steps: 10 });
+  await page.mouse.up();
+}
+
+test("plugin panel minWidth widens desktop Explorer non-destructively, respects body minimum, and is ignored on compact", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const example = await copyPluginExample("workspace-layout");
+  await writeFile(path.join(example.directory, "index.client.tsx"), MIN_WIDTH_ENTRY);
+  const workspace = await seedMockAgentWorkspace({
+    repoPrefix: "plugin-min-width-",
+    title: AGENT_TITLE,
+    repo: {
+      files: [...REPO_FILES, { path: "sample.specfile", content: "spec v1\n" }],
+    },
+  });
+  try {
+    await withPluginInstalled(example.directory, async () => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await openAgentRoute(page, workspace);
+      await approveClientPluginsInUi(page, ["workspace-layout"]);
+
+      await test.step("workspace panel minWidth: 480 widens Explorer and restores 320px on Files", async () => {
+        await runCommand(page, "Open wide board");
+        await expect(
+          explorer(page).getByText("Wide workspace panel content", { exact: true }),
+        ).toBeVisible();
+        await expectExplorerWidth(page, 480);
+
+        await explorer(page)
+          .getByRole("button", { name: "Browse workspace files", exact: true })
+          .click();
+        await expectExplorerWidth(page, 320);
+      });
+
+      await test.step("agent panel minWidth: 520 and file panel minWidth: 600 widen Explorer and restore 320px", async () => {
+        await runCommand(page, "Open wide review");
+        await expect(
+          explorer(page).getByText(`Wide agent panel ${workspace.agentId}`, { exact: true }),
+        ).toBeVisible();
+        await expectExplorerWidth(page, 520);
+
+        await explorer(page)
+          .getByRole("button", { name: "Browse workspace files", exact: true })
+          .click();
+        await expectExplorerWidth(page, 320);
+
+        await runCommand(page, "Open wide spec");
+        await page.getByRole("button", { name: "Use", exact: true }).click();
+        await expect(
+          explorer(page).getByText("Wide spec file sample.specfile", { exact: true }),
+        ).toBeVisible();
+        await expectExplorerWidth(page, 600);
+
+        await explorer(page)
+          .getByRole("button", { name: "Browse workspace files", exact: true })
+          .click();
+        await expectExplorerWidth(page, 320);
+      });
+
+      await test.step("live drag clamps at minWidth and preserves dragged wider width across tabs", async () => {
+        await runCommand(page, "Open wide board");
+        await expectExplorerWidth(page, 480);
+
+        // Drag narrower -> clamps at 480 and does not overwrite default 320 on Files.
+        await dragExplorerHandle(page, 120);
+        await expectExplorerWidth(page, 480);
+        await explorer(page)
+          .getByRole("button", { name: "Browse workspace files", exact: true })
+          .click();
+        await expectExplorerWidth(page, 320);
+
+        // Drag wider to 560 -> persists 560 across Files, and minWidth: 600 still widens to 600.
+        await runCommand(page, "Open wide board");
+        await expectExplorerWidth(page, 480);
+        await dragExplorerHandle(page, -80);
+        await expectExplorerWidth(page, 560);
+        await explorer(page)
+          .getByRole("button", { name: "Browse workspace files", exact: true })
+          .click();
+        await expectExplorerWidth(page, 560);
+        await explorer(page)
+          .getByTestId("workspace-tabs-row")
+          .getByRole("button", { name: "sample.specfile", exact: true })
+          .click();
+        await expectExplorerWidth(page, 600);
+        await explorer(page)
+          .getByRole("button", { name: "Browse workspace files", exact: true })
+          .click();
+        await expectExplorerWidth(page, 560);
+      });
+
+      await test.step("narrow desktop viewport keeps at least 360px for the workspace body", async () => {
+        await explorer(page)
+          .getByTestId("workspace-tabs-row")
+          .getByRole("button", { name: "sample.specfile", exact: true })
+          .click();
+        await expectExplorerWidth(page, 600);
+
+        await page.setViewportSize({ width: 750, height: 900 });
+        await expectExplorerWidthAtMost(page, 390);
+        const mainBox = await mainPanes(page).first().boundingBox();
+        expect(mainBox?.width ?? 0).toBeGreaterThanOrEqual(360);
+      });
+
+      await test.step("compact/mobile viewport ignores minWidth and renders full-width Explorer overlay", async () => {
+        await page.setViewportSize(COMPACT);
+        await expect(page.getByTestId("compact-shell")).toBeVisible();
+        await expectMobileExplorerHidden(page);
+        await page
+          .getByTestId("workspace-explorer-toggle")
+          .filter({ visible: true })
+          .first()
+          .click();
+        await expectMobileExplorerVisible(page);
+        await explorer(page)
+          .getByTestId("workspace-tabs-row")
+          .getByRole("button", { name: "Wide board", exact: true })
+          .click();
+        await expect(
+          explorer(page).getByText("Wide workspace panel content", { exact: true }),
+        ).toBeVisible();
+        await expectExplorerWidth(page, COMPACT.width);
+        await closeMobileExplorer(page);
+        await expectMobileExplorerHidden(page);
+      });
+    });
+  } finally {
+    await workspace.cleanup();
+    await example.cleanup();
+  }
+});

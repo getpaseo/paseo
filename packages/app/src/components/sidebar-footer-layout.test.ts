@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveSidebarFooterLayout,
   SIDEBAR_FOOTER_ACTIONS,
+  sidebarFooterActions,
 } from "@/components/sidebar-footer-layout";
 import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 
@@ -85,5 +86,20 @@ describe("sidebar footer layout", () => {
     for (const controlSize of [TOUCH, POINTER]) {
       expect(layout(0, controlSize)).toEqual({ inline: [], overflow: [] });
     }
+  });
+});
+
+describe("sidebar footer actions", () => {
+  it("leaves Usage off the icon line while the sidebar Usage item opens it", () => {
+    expect(sidebarFooterActions({ usageItemShown: true })).toEqual([
+      "add-project",
+      "hosts",
+      "help",
+      "settings",
+    ]);
+  });
+
+  it("keeps the Usage icon when the sidebar Usage item is off", () => {
+    expect(sidebarFooterActions({ usageItemShown: false })).toEqual(SIDEBAR_FOOTER_ACTIONS);
   });
 });

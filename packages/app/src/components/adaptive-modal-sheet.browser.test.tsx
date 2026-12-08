@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { RotateCw, Settings } from "lucide-react-native";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Settings from "lucide-react-native/icons/settings";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   InlineHeaderView,

@@ -1,0 +1,477 @@
+import React, { act, useState } from "react";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { RetainedPanel } from "@/components/retained-panel";
+import type { ToastApi } from "@/components/toast-host";
+import { ToastApiProvider } from "@/contexts/toast-context";
+import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
+import { ChangesSurface } from "@/git/diff-pane";
+import {
+  checkoutCommitFileDiffQueryKey,
+  checkoutCommitsQueryKey,
+  checkoutDiffQueryKey,
+  checkoutStatusQueryKey,
+} from "@/git/query-keys";
+import {
+  resetWorkingDiffComparisons,
+  selectWorkingDiffComparison,
+} from "@/git/working-diff-comparison";
+import { commitDiffPanelRegistration } from "@/panels/diff-panel";
+import { defaultChangesState, type ChangesState } from "@/panels/changes/state";
+import { PaneFocusProvider, PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import {
+  addReviewDraftComment,
+  buildReviewDraftKey,
+  getReviewDraftComments,
+  resetReviewDraftStore,
+} from "@/review";
+import { useSessionStore } from "@/stores/session-store";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const SAMPLE_FILE: ParsedDiffFile = {
+  path: "src/app.ts",
+  isNew: false,
+  isDeleted: false,
+  additions: 1,
+  deletions: 1,
+  hunks: [
+    {
+      oldStart: 1,
+      oldCount: 2,
+      newStart: 1,
+      newCount: 2,
+      lines: [
+        { type: "header", content: "@@ -1,2 +1,2 @@" },
+        { type: "context", content: "const a = 1;" },
+        { type: "remove", content: "const b = 2;" },
+        { type: "add", content: "const b = 3;" },
+      ],
+    },
+  ],
+};
+
+const SECOND_FILE: ParsedDiffFile = {
+  path: "src/second.ts",
+  isNew: false,
+  isDeleted: false,
+  additions: 12,
+  deletions: 0,
+  hunks: [
+    {
+      oldStart: 1,
+      oldCount: 1,
+      newStart: 1,
+      newCount: 13,
+      lines: [
+        { type: "header", content: "@@ -1,1 +1,13 @@" },
+        { type: "context", content: "export const start = 0;" },
+        ...Array.from({ length: 12 }, (_, idx) => ({
+          type: "add" as const,
+          content: `export const line_${idx} = ${idx};`,
+        })),
+      ],
+    },
+  ],
+};
+
+const TALL_SAMPLE_FILE: ParsedDiffFile = {
+  ...SAMPLE_FILE,
+  hunks: [
+    {
+      oldStart: 1,
+      oldCount: 1,
+      newStart: 1,
+      newCount: 41,
+      lines: [
+        { type: "header", content: "@@ -1,1 +1,41 @@" },
+        { type: "add", content: `export const wide_line = "${"x".repeat(220)}";` },
+        ...Array.from({ length: 40 }, (_, idx) => ({
+          type: "add" as const,
+          content: `export const row_${idx} = ${idx};`,
+        })),
+      ],
+    },
+  ],
+};
+
+const SILENT_TOASTS: ToastApi = {
+  show: () => () => {},
+  copied: () => {},
+  error: () => {},
+};
+
+const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
+const BOTTOM_CLEARANCE_INSETS = { top: 0, right: 0, bottom: 80, left: 0 };
+
+const COMMIT_PANE_CONTEXT: PaneContextValue = {
+  serverId: "srv-1",
+  workspaceId: "ws-1",
+  host: "main",
+  tabId: "commit-tab",
+  target: { kind: "commit_diff", sha: "abc1234" },
+  openTab: () => {},
+  openPreferredTarget: () => {},
+  closeCurrentTab: () => {},
+  retargetCurrentTab: () => {},
+  setCurrentTabState: () => {},
+  openFileInWorkspace: () => {},
+  openImportSheet: () => {},
+};
+
+const FOCUSED_PANE = {
+  isWorkspaceFocused: true,
+  isPaneFocused: true,
+  isInteractive: true,
+  focusPane: () => {},
+};
+
+function TestProviders({
+  queryClient,
+  withBottomClearance = false,
+  children,
+}: {
+  queryClient: QueryClient;
+  withBottomClearance?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <SafeAreaInsetsContext.Provider
+      value={withBottomClearance ? BOTTOM_CLEARANCE_INSETS : ZERO_INSETS}
+    >
+      <QueryClientProvider client={queryClient}>
+        <ToastApiProvider api={SILENT_TOASTS}>
+          <DiffDocumentWorkspaceCacheProvider>{children}</DiffDocumentWorkspaceCacheProvider>
+        </ToastApiProvider>
+      </QueryClientProvider>
+    </SafeAreaInsetsContext.Provider>
+  );
+}
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  resetReviewDraftStore();
+  resetWorkingDiffComparisons();
+  useSessionStore.setState((state) => ({ ...state, sessions: {} }));
+  selectWorkingDiffComparison({
+    serverId: "srv-1",
+    workspaceId: "ws-1",
+    cwd: "/repo",
+    comparison: "uncommitted",
+  });
+  container = document.createElement("div");
+  container.style.cssText = "width: 900px; height: 700px; display: flex; flex-direction: column;";
+  document.body.appendChild(container);
+  root = createRegistriesRoot(container);
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+  resetReviewDraftStore();
+  resetWorkingDiffComparisons();
+  useSessionStore.setState((state) => ({ ...state, sessions: {} }));
+  vi.unstubAllGlobals();
+});
+
+function seedWorkingDiffQueryClient(files: ParsedDiffFile[] = [SAMPLE_FILE]) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  queryClient.setQueryData(checkoutStatusQueryKey("srv-1", "/repo"), {
+    requestId: "status-1",
+    cwd: "/repo",
+    isGit: true,
+    hasRemote: false,
+    currentBranch: "main",
+    baseRef: "origin/main",
+    comparisonBaseRef: "origin/main",
+    remoteUrl: null,
+    error: null,
+  });
+  queryClient.setQueryData(
+    checkoutDiffQueryKey("srv-1", "/repo", "uncommitted", undefined, false),
+    {
+      requestId: "diff-1",
+      cwd: "/repo",
+      files,
+      error: null,
+    },
+  );
+  return queryClient;
+}
+
+describe("inactive DiffDocument unmounting", () => {
+  it("unmounts DiffDocument when its RetainedPanel becomes inactive while preserving collapse and review draft state", async () => {
+    const queryClient = seedWorkingDiffQueryClient();
+    const reviewDraftKey = buildReviewDraftKey({
+      serverId: "srv-1",
+      workspaceId: "ws-1",
+      cwd: "/repo",
+      mode: "uncommitted",
+      baseRef: "origin/main",
+      ignoreWhitespace: false,
+    });
+    addReviewDraftComment({
+      key: reviewDraftKey,
+      comment: {
+        filePath: "src/app.ts",
+        side: "new",
+        lineNumber: 2,
+        body: "Keep this draft comment across panel switch",
+      },
+    });
+
+    function Host({ active }: { active: boolean }) {
+      const [changesState, setChangesState] = useState<ChangesState>(() => ({
+        ...defaultChangesState,
+        collapsedFilePaths: ["src/app.ts"],
+      }));
+      return (
+        <TestProviders queryClient={queryClient}>
+          <RetainedPanel active={active}>
+            <ChangesSurface
+              serverId="srv-1"
+              workspaceId="ws-1"
+              cwd="/repo"
+              presentation="diff"
+              state={changesState}
+              onStateChange={setChangesState}
+            />
+          </RetainedPanel>
+        </TestProviders>
+      );
+    }
+
+    act(() => root?.render(<Host active />));
+    await expect
+      .poll(() => container?.querySelector('[data-testid="git-diff-canvas-root"]') !== null)
+      .toBe(true);
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-file-0"]') !== null)
+      .toBe(true);
+
+    await act(async () => {
+      root?.render(<Host active={false} />);
+    });
+    expect(container?.querySelector('[data-testid="git-diff-canvas-root"]')).toBeNull();
+    expect(container?.querySelector('[data-testid="diff-file-0"]')).toBeNull();
+    expect(getReviewDraftComments(reviewDraftKey)).toHaveLength(1);
+    expect(getReviewDraftComments(reviewDraftKey)?.[0]?.body).toBe(
+      "Keep this draft comment across panel switch",
+    );
+
+    await act(async () => {
+      root?.render(<Host active />);
+    });
+    await expect
+      .poll(() => container?.querySelector('[data-testid="git-diff-canvas-root"]') !== null)
+      .toBe(true);
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-file-0"]') !== null)
+      .toBe(true);
+    expect(getReviewDraftComments(reviewDraftKey)).toHaveLength(1);
+  });
+
+  it("unmounts CommitDiffPanel DiffDocument when its RetainedPanel becomes inactive", async () => {
+    useSessionStore.setState((state) => ({
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "srv-1": {
+          serverInfo: {
+            features: {
+              commitsList: true,
+              commitBaseClassification: true,
+            },
+          },
+          workspaces: new Map([
+            [
+              "ws-1",
+              {
+                id: "ws-1",
+                workspaceDirectory: "/repo",
+              },
+            ],
+          ]),
+        } as unknown as (typeof state.sessions)[string],
+      },
+    }));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(checkoutCommitsQueryKey("srv-1", "/repo"), {
+      baseRef: "origin/main",
+      commits: [
+        {
+          sha: "abc1234",
+          shortSha: "abc1234",
+          subject: "Initial commit",
+          authorName: "Test",
+          authorEmail: "test@example.com",
+          authoredAt: "2026-01-01T00:00:00Z",
+          isOnBase: false,
+          files: [
+            {
+              path: "src/app.ts",
+              oldPath: null,
+              status: "modified",
+              additions: 1,
+              deletions: 1,
+            },
+          ],
+        },
+      ],
+    });
+    queryClient.setQueryData(
+      checkoutCommitFileDiffQueryKey("srv-1", "/repo", "abc1234", "src/app.ts"),
+      {
+        requestId: "commit-file-1",
+        cwd: "/repo",
+        sha: "abc1234",
+        path: "src/app.ts",
+        file: SAMPLE_FILE,
+        error: null,
+      },
+    );
+
+    const CommitDiffPanel = commitDiffPanelRegistration.component;
+
+    function Host({ active }: { active: boolean }) {
+      return (
+        <TestProviders queryClient={queryClient}>
+          <PaneProvider value={COMMIT_PANE_CONTEXT}>
+            <PaneFocusProvider value={FOCUSED_PANE}>
+              <RetainedPanel active={active}>
+                <CommitDiffPanel />
+              </RetainedPanel>
+            </PaneFocusProvider>
+          </PaneProvider>
+        </TestProviders>
+      );
+    }
+
+    act(() => root?.render(<Host active />));
+    await expect
+      .poll(() => container?.querySelector('[data-testid="git-diff-canvas-root"]') !== null)
+      .toBe(true);
+
+    await act(async () => {
+      root?.render(<Host active={false} />);
+    });
+    expect(container?.querySelector('[data-testid="git-diff-canvas-root"]')).toBeNull();
+
+    await act(async () => {
+      root?.render(<Host active />);
+    });
+    await expect
+      .poll(() => container?.querySelector('[data-testid="git-diff-canvas-root"]') !== null)
+      .toBe(true);
+  });
+
+  it("preserves vertical (including bottom inset), horizontal, and consumed focusPath across unmount/remount", async () => {
+    const queryClient = seedWorkingDiffQueryClient([TALL_SAMPLE_FILE, SECOND_FILE]);
+    let latestState: ChangesState = {
+      ...defaultChangesState,
+      collapsedFilePaths: ["src/second.ts"],
+    };
+
+    function Host({ active, collapsed }: { active: boolean; collapsed: string[] }) {
+      const [changesState, setChangesState] = useState<ChangesState>(() => ({
+        ...defaultChangesState,
+        collapsedFilePaths: collapsed,
+      }));
+      latestState = changesState;
+      return (
+        <TestProviders queryClient={queryClient} withBottomClearance>
+          <RetainedPanel active={active}>
+            <ChangesSurface
+              serverId="srv-1"
+              workspaceId="ws-1"
+              cwd="/repo"
+              presentation="diff"
+              focusPath="src/second.ts"
+              focusRequestId={42}
+              state={changesState}
+              onStateChange={setChangesState}
+            />
+          </RetainedPanel>
+        </TestProviders>
+      );
+    }
+
+    act(() => root?.render(<Host active collapsed={["src/second.ts"]} />));
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-file-1"]') !== null)
+      .toBe(true);
+    // Consuming focusPath expands the previously collapsed focused file once.
+    await expect.poll(() => latestState.collapsedFilePaths).toEqual([]);
+
+    // Expand via focusPath, collapse the file via header click, then scroll vertically to bottom
+    // inset clearance and horizontally inside the wide file.
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-file-1-toggle"]') !== null)
+      .toBe(true);
+    await page.getByTestId("diff-file-1-toggle").click({ position: { x: 40, y: 14 } });
+    await expect.poll(() => latestState.collapsedFilePaths).toEqual(["src/second.ts"]);
+
+    const scroller = container?.querySelector<HTMLDivElement>('[data-testid="git-diff-scroll"]');
+    expect(scroller).not.toBeNull();
+    await expect
+      .poll(() => (scroller?.scrollHeight ?? 0) > (scroller?.clientHeight ?? 0))
+      .toBe(true);
+    const maxBottomScroll = scroller!.scrollHeight - scroller!.clientHeight;
+    expect(maxBottomScroll).toBeGreaterThan(80);
+    act(() => {
+      scroller!.scrollTop = maxBottomScroll;
+      scroller!.dispatchEvent(new Event("scroll"));
+    });
+    await expect.poll(() => scroller?.scrollTop ?? 0).toBe(maxBottomScroll);
+
+    const hScroller = container?.querySelector<HTMLDivElement>(
+      '[data-testid="diff-file-0-horizontal-scroll"]',
+    );
+    expect(hScroller).not.toBeNull();
+    await expect
+      .poll(() => (hScroller?.scrollWidth ?? 0) > (hScroller?.clientWidth ?? 0))
+      .toBe(true);
+    act(() => {
+      hScroller!.scrollLeft = 140;
+      hScroller!.dispatchEvent(new Event("scroll"));
+    });
+    await expect.poll(() => hScroller?.scrollLeft ?? 0).toBe(140);
+
+    // Switch away (unmounts DiffDocument), then return.
+    await act(async () => {
+      root?.render(<Host active={false} collapsed={latestState.collapsedFilePaths} />);
+    });
+    expect(container?.querySelector('[data-testid="git-diff-canvas-root"]')).toBeNull();
+
+    await act(async () => {
+      root?.render(<Host active collapsed={latestState.collapsedFilePaths} />);
+    });
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-file-1"]') !== null)
+      .toBe(true);
+    const restoredScroller = container?.querySelector<HTMLDivElement>(
+      '[data-testid="git-diff-scroll"]',
+    );
+    await expect.poll(() => restoredScroller?.scrollTop ?? 0).toBe(maxBottomScroll);
+    const restoredHScroller = container?.querySelector<HTMLDivElement>(
+      '[data-testid="diff-file-0-horizontal-scroll"]',
+    );
+    await expect.poll(() => restoredHScroller?.scrollLeft ?? 0).toBe(140);
+    // Consumed focusPath must not re-expand src/second.ts on remount.
+    expect(latestState.collapsedFilePaths).toEqual(["src/second.ts"]);
+  });
+});
