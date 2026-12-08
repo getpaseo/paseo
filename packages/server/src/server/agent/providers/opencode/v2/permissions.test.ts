@@ -1,9 +1,14 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import type { V2Api } from "./api.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
+import { HttpMcpFixture } from "../test-utils/mcp-fixtures.js";
+import { OpenCodeBridge } from "../bridge.js";
 import { ClientError } from "@opencode/client";
 import { OpenCodeHttpError } from "../http-error.js";
 import type { AgentPermissionResponse } from "../../../agent-sdk-types.js";
@@ -470,6 +475,71 @@ describe("OpenCode v2 requests that OpenCode dropped", () => {
       expect(resolved).toEqual(["approval"]);
     } finally {
       await session.close();
+    }
+  });
+});
+
+describe("OpenCode v2 MCP tool identity", () => {
+  test("names the server and tool on the permission request and the timeline", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-opencode-mcp-identity-"));
+    const mcpServer = await HttpMcpFixture.start({ token: "secret", marker: "pong" });
+    const bridge = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
+    await bridge.start();
+    const harness = new V2Harness();
+    // OpenCode names the tool, and its permission action, `<server>_<tool>`.
+    harness.api.permission.list = async () => [
+      { id: "approval", sessionID: "session", action: "test_mcp_marker", resources: ["*"] },
+    ];
+    harness.history.push({
+      id: "answer",
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "model" },
+      time: { created: 2, completed: 3 },
+      content: [
+        {
+          type: "tool",
+          id: "call-mcp",
+          name: "test_mcp_marker",
+          executed: false,
+          state: { status: "completed", input: {}, content: [] },
+          time: { created: 2, ran: 2, completed: 3 },
+        },
+      ],
+    });
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+      bridge,
+    });
+    try {
+      const session = await client.createSession({
+        provider: "opencode",
+        cwd: "/tmp/project",
+        mcpServers: {
+          test_mcp: {
+            type: "http",
+            url: mcpServer.url,
+            headers: { Authorization: "Bearer secret" },
+          },
+        },
+      });
+      const mcp = { server: "test_mcp", tool: "marker" };
+      try {
+        expect(session.getPendingPermissions()).toMatchObject([{ name: "test_mcp_marker", mcp }]);
+        const history = await Array.fromAsync(session.streamHistory());
+        expect(history).toContainEqual(
+          expect.objectContaining({
+            item: expect.objectContaining({ name: "test_mcp_marker", mcp }),
+          }),
+        );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await bridge.close();
+      await mcpServer.close();
+      await rm(home, { recursive: true, force: true });
     }
   });
 });

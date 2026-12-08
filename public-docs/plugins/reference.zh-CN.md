@@ -385,6 +385,12 @@ Promise 返回 JSON 值，或以 Agent 的 JSON-RPC 错误拒绝。
 `context.previous` 是 Paseo 上一次展示的调用（经过所有转换器之后）。旧版 SDK 中两者都不存在；调用的第一次更新没有 `previous`。
 标准工具卡片见[适配 ACP Agent](/zh-CN/docs/plugins/providers#adapt-an-acp-agent)。
 
+MCP 调用的 `toolCall.mcp` 为 `{ server, tool }`，Paseo 会把它复制到时间线条目和权限请求上。
+当调用的 `name` 是 `mcp__server__tool`、`mcp_server_tool` 或 `server.tool`，且服务器在
+`context.mcpServerNames` 中时，Paseo 会自动填写。如果 Agent 使用其他写法，请在 `toolCall` 中设置 `mcp`；
+这三种写法可以用 `@getpaseo/plugin/server/acp` 的 `parseMcpToolName(name, serverNames)` 解析。
+如果只能猜测服务器，就不要设置 `mcp`。不基于 ACP 的 Provider 需要在自己的 `tool_call` 条目和权限请求上设置 `mcp`。
+
 使用 `config(state, context)` 返回 Paseo 显示的配置快照。
 Paseo 在会话就绪、收到配置通知或提交配置更改时调用此同步钩子。
 使用 `configure` 向 Agent 发送更改。

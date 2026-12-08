@@ -2917,6 +2917,44 @@ describe("Codex app-server provider", () => {
     await session.close();
   });
 
+  test("asks to run an MCP tool by its server and tool", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    await session.connect();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+    try {
+      const permissionRequested = waitForNextPermission(session);
+      appServer.requestMcpElicitation({
+        threadId: "thread-1",
+        turnId: "turn-1",
+        serverName: "test_mcp",
+        message: 'Allow the test_mcp MCP server to run tool "echo_ping"?',
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "echo_ping" },
+      });
+      const { request } = await permissionRequested;
+      expect(request).toMatchObject({ name: "test_mcp.echo_ping", kind: "tool", mcp });
+
+      await session.respondToPermission(request.id, { behavior: "deny" });
+
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({ name: "test_mcp.echo_ping", mcp, status: "failed" }),
+        }),
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
   test("initializes Codex app-server without making Paseo the request originator", async () => {
     let initializeParams: unknown;
     const appServer = createFakeCodexAppServer({
@@ -8754,6 +8792,7 @@ describe("Codex app-server provider", () => {
             type: "tool_call",
             callId: "mcp-browser-screenshot",
             name: "paseo.browser_screenshot",
+            mcp: { server: "paseo", tool: "browser_screenshot" },
             status: "completed",
             error: null,
             detail: {

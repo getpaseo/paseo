@@ -486,6 +486,14 @@ directly in the agent. `toolCall.content` holds the call's ACP `content` blocks,
 on older SDK versions, and `previous` is absent on a call's first update. See
 [Adapt an ACP agent](/docs/plugins/providers#adapt-an-acp-agent) for the standard tool cards.
 
+`toolCall.mcp` is `{ server, tool }` for an MCP call, and Paseo copies it to the timeline row and
+the permission request. Paseo fills it when the call's `name` is `mcp__server__tool`,
+`mcp_server_tool`, or `server.tool` for a server in `context.mcpServerNames`. If your agent spells
+MCP calls another way, set `mcp` in `toolCall`, using `parseMcpToolName(name, serverNames)` from
+`@getpaseo/plugin/server/acp` for those three spellings. Leave `mcp` unset when you would have to
+guess the server. A provider built without ACP sets `mcp` on its own `tool_call` items and
+permission requests.
+
 Use `config(state, context)` to return the configuration snapshot that Paseo displays.
 Paseo calls this synchronous hook for initial, notification, and committed configuration snapshots.
 Use `configure` to send changes to the agent.
