@@ -780,10 +780,6 @@ function TabChip({
 }) {
   const { closeButtonTestId, contextMenuTestId, menuEntries } = resolvedTab;
   const { t } = useTranslation();
-  const openWith = useFilePanelOpenWithMenu(
-    { serverId, workspaceId, tabId: tab.tabId },
-    contextMenuTestId,
-  );
   const middleClickRef = useMiddleClickClose(
     useCallback(() => void onCloseTab(tab.tabId), [onCloseTab, tab.tabId]),
   );
@@ -984,33 +980,76 @@ function TabChip({
           </View>
         ) : null}
 
-        <ContextMenuContent
-          align="start"
-          minWidth={DROPDOWN_WIDTH}
-          pages={openWith.pages}
-          testID={contextMenuTestId}
-        >
-          {tabMenuEntries.map((entry) => {
-            if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
-            if (entry.kind === "file-actions") {
-              return (
-                <FileTabMenu
-                  key={entry.key}
-                  serverId={serverId}
-                  workspaceId={workspaceId}
-                  tab={tab}
-                  testIDBase={contextMenuTestId}
-                />
-              );
-            }
-            if (entry.kind === "file-panel-open-with") {
-              return <Fragment key={entry.key}>{openWith.trigger}</Fragment>;
-            }
-            return <TabContextMenuItem key={entry.key} entry={entry} />;
-          })}
-        </ContextMenuContent>
+        {tab.target.kind === "file" ? (
+          <DesktopFileTabMenu
+            serverId={serverId}
+            workspaceId={workspaceId}
+            tab={tab}
+            testId={contextMenuTestId}
+            entries={tabMenuEntries}
+          />
+        ) : (
+          renderDesktopTabMenu({
+            serverId,
+            workspaceId,
+            tab,
+            testId: contextMenuTestId,
+            entries: tabMenuEntries,
+          })
+        )}
       </ContextMenu>
     </View>
+  );
+}
+
+interface DesktopTabMenuProps {
+  serverId: string;
+  workspaceId: string;
+  tab: WorkspaceTabDescriptor;
+  testId: string;
+  entries: readonly WorkspaceTabMenuEntry[];
+}
+
+function DesktopFileTabMenu(props: DesktopTabMenuProps) {
+  const { serverId, workspaceId, tab, testId } = props;
+  const openWith = useFilePanelOpenWithMenu({ serverId, workspaceId, tabId: tab.tabId }, testId);
+  return renderDesktopTabMenu({ ...props, openWith });
+}
+
+function renderDesktopTabMenu({
+  serverId,
+  workspaceId,
+  tab,
+  testId,
+  entries,
+  openWith,
+}: DesktopTabMenuProps & { openWith?: ReturnType<typeof useFilePanelOpenWithMenu> }) {
+  return (
+    <ContextMenuContent
+      align="start"
+      minWidth={DROPDOWN_WIDTH}
+      pages={openWith?.pages}
+      testID={testId}
+    >
+      {entries.map((entry) => {
+        if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
+        if (entry.kind === "file-actions") {
+          return (
+            <FileTabMenu
+              key={entry.key}
+              serverId={serverId}
+              workspaceId={workspaceId}
+              tab={tab}
+              testIDBase={testId}
+            />
+          );
+        }
+        if (entry.kind === "file-panel-open-with") {
+          return <Fragment key={entry.key}>{openWith?.trigger}</Fragment>;
+        }
+        return <TabContextMenuItem key={entry.key} entry={entry} />;
+      })}
+    </ContextMenuContent>
   );
 }
 
