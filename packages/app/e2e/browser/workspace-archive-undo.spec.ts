@@ -166,12 +166,13 @@ test.describe("Workspace archive undo", () => {
     await archiveFromRowButton(page, worktree.workspaceId);
 
     // The archive brings the Archived group, docked above the footer. The toast is anchored to
-    // the list's bottom edge, which is the group's top.
+    // the list's bottom edge, which is the group's top: its bar, while it is closed and shows no
+    // row.
     await expect(page.getByTestId("sidebar-archived-section-header")).toBeVisible();
     const [toastBox, footerBox, archivedBox] = await Promise.all([
       page.getByTestId("workspace-archived-toast").boundingBox(),
       page.getByTestId("sidebar-footer").boundingBox(),
-      page.getByTestId("sidebar-archived-group").boundingBox(),
+      page.getByTestId("sidebar-archived-section-header").boundingBox(),
     ]);
     if (!toastBox || !footerBox || !archivedBox)
       throw new Error("Toast or its anchor is not laid out");

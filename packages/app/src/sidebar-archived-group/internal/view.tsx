@@ -129,7 +129,6 @@ export function SidebarArchivedGroup({
       <View style={reservedStyle} />
       <View style={styles.overlay} pointerEvents="box-none">
         <View style={styles.aboveDock} pointerEvents="box-none">
-          {group ? <CutOffFade cover={expanded ? travel : 0} /> : null}
           {children}
         </View>
         {group ? (
@@ -191,52 +190,55 @@ function ArchivedDock({
           testID="sidebar-archived-section-header"
         />
       </View>
-      {hasBody ? (
-        <View style={revealStyles.clip} pointerEvents="box-none">
-          <RevealSheet
-            phase={sheet.phase}
-            from={sheet.from}
-            travel={sheet.travel}
-            onClosed={sheet.onClosed}
-          >
-            <SidebarSectionBody
-              first={shown.rows.length > 0 ? "row" : "link"}
-              last={shown.showMore ? "link" : "row"}
-              opens="up"
-            >
-              {shown.rows.map((workspace) => (
-                <ArchivedRow
-                  key={workspace.key}
-                  workspace={workspace}
-                  project={projects.get(workspace.key)}
-                  hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
-                  selected={
-                    selection?.serverId === workspace.serverId &&
-                    selection.workspaceId === workspace.workspaceId
-                  }
-                  onNavigate={onNavigate}
-                  onMeasure={onMeasure}
-                />
-              ))}
-              {shown.showMore ? (
-                <SidebarGroupLink
-                  label={t("sidebar.archived.showAll")}
-                  onPress={onShowMore}
-                  testID="sidebar-archived-show-more"
-                />
-              ) : null}
-            </SidebarSectionBody>
-          </RevealSheet>
-        </View>
-      ) : null}
+      <View style={revealStyles.clip} pointerEvents="box-none">
+        <RevealSheet
+          phase={sheet.phase}
+          from={sheet.from}
+          travel={sheet.travel}
+          onClosed={sheet.onClosed}
+        >
+          {hasBody ? (
+            <View style={styles.sheet} testID="sidebar-archived-rows">
+              <SidebarSectionBody
+                first={shown.rows.length > 0 ? "row" : "link"}
+                last={shown.showMore ? "link" : "row"}
+                opens="up"
+              >
+                {shown.rows.map((workspace) => (
+                  <ArchivedRow
+                    key={workspace.key}
+                    workspace={workspace}
+                    project={projects.get(workspace.key)}
+                    hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
+                    selected={
+                      selection?.serverId === workspace.serverId &&
+                      selection.workspaceId === workspace.workspaceId
+                    }
+                    onNavigate={onNavigate}
+                    onMeasure={onMeasure}
+                  />
+                ))}
+                {shown.showMore ? (
+                  <SidebarGroupLink
+                    label={t("sidebar.archived.showAll")}
+                    onPress={onShowMore}
+                    testID="sidebar-archived-show-more"
+                  />
+                ) : null}
+              </SidebarSectionBody>
+            </View>
+          ) : null}
+        </RevealSheet>
+      </View>
     </View>
   );
 }
 
 /**
  * Dissolves the list's last visible rows into Archived's top edge when rows run on out of sight
- * under it, so a row cut by the edge reads as more to come. `cover` is how far the open group
- * reaches above the list's bottom.
+ * under it, so a row cut by the edge reads as more to come. `cover` is how far the rows reach
+ * above the list's bottom while they are up, opening or closing. It rides the rows' slide, so it
+ * stays on the edge in every frame.
  */
 function CutOffFade({ cover }: { cover: number }) {
   const cutOff = useSidebarListRowsCutOff(cover);
@@ -246,7 +248,7 @@ function CutOffFade({ cover }: { cover: number }) {
       edge="bottom"
       solidFraction={0}
       backdrop="surfaceSidebar"
-      style={styles.fade}
+      style={revealStyles.fill}
       testID="sidebar-list-cut-off-fade"
     />
   );
@@ -301,7 +303,8 @@ function useSheet(group: ArchivedGroup, expanded: boolean, travel: number) {
  * The rows, sliding from `from` (pixels below their place) to theirs, or away from it while
  * closing. A press during a slide turns the rows around from where they are. They lay out in
  * place from the first frame, so an opening row takes presses at once; a closing one takes none
- * and is hidden from screen readers.
+ * and is hidden from screen readers. The list's fade sits in a band on the rows' top edge and
+ * slides with them; with no rows it sits on the header.
  */
 function RevealSheet({
   phase,
@@ -345,7 +348,10 @@ function RevealSheet({
       pointerEvents={closing ? "none" : "box-none"}
       aria-hidden={closing}
     >
-      <View style={styles.sheet}>{children}</View>
+      <View style={styles.edgeBand} pointerEvents="none">
+        <CutOffFade cover={travel} />
+      </View>
+      {children}
     </Animated.View>
   );
 }
@@ -385,16 +391,11 @@ const styles = StyleSheet.create((theme) => ({
     bottom: 0,
     left: 0,
   },
+  // Over the dock, so toasts paint over the band the fade takes above the dock's edge.
   aboveDock: {
     flex: 1,
     minHeight: 0,
-  },
-  fade: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: theme.spacing[6],
+    zIndex: 1,
   },
   // It covers the list's bottom while open. A sidebar too short for even one row clips the dock
   // at its space rather than letting it draw over the footer. The dock itself is clear, so the
@@ -402,11 +403,19 @@ const styles = StyleSheet.create((theme) => ({
   //
   // The header comes first in reading order, so a screen reader and Tab reach the group's name
   // before its rows, and the reversed column draws it at the bottom, under the rows.
+  //
+  // The dock reaches one fade band above its edge, over the list, so the fade on the rows' top
+  // edge is inside it. The list keeps its room and the edge stays where it was.
   dock: {
     flexDirection: "column-reverse",
     flexShrink: 1,
     minHeight: 0,
     overflow: "hidden",
+    marginTop: -theme.spacing[6],
+  },
+  // Clear, so the list shows through where no fade is painted.
+  edgeBand: {
+    height: theme.spacing[6],
   },
   // The list's horizontal inset, so the rows line up with the ones above; the header reaches back
   // through it to draw its rule edge to edge.
@@ -430,5 +439,12 @@ const revealStyles = RNStyleSheet.create({
     overflow: "hidden",
     flexShrink: 1,
     minHeight: 0,
+  },
+  fill: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
 });

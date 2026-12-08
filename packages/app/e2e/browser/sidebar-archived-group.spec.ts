@@ -27,6 +27,7 @@ import {
   archiveInOrder,
   expectArchivedGroup,
   expectArchivedGroupInReach,
+  expectFadeOnArchivedEdge,
   expectUnarchiving,
   expectArchivedList,
   expectRowsMarkedArchivedOnlyForScreenReaders,
@@ -38,6 +39,7 @@ import {
   listCutOffFade,
   liveListScrollOffset,
   pointAtArchivedHeader,
+  recordArchivedEdge,
   refuseFirstUnarchiveAndHoldSecond,
   liveRow,
   scrollLiveList,
@@ -372,6 +374,14 @@ test.describe("Sidebar Archived group", () => {
       await expect(listCutOffFade(page)).toBeAttached();
       await scrollLiveList(page, "end");
       await expect(listCutOffFade(page)).toHaveCount(0);
+    });
+
+    await test.step("the fade rides Archived's top edge while it opens and closes over rows", async () => {
+      await scrollLiveList(page, "top");
+      const pointer = await pointAtArchivedHeader(page);
+      expectFadeOnArchivedEdge(await recordArchivedEdge(page, pointer, 2), "always");
+      await scrollLiveList(page, "end");
+      expectFadeOnArchivedEdge(await recordArchivedEdge(page, pointer, 2), "while-rows-are-up");
     });
 
     await test.step("Archived opens and closes under one pointer, and leaves the list where it was", async () => {
