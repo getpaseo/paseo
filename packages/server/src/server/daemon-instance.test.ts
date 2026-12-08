@@ -1,8 +1,11 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { fork, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { readDaemonInstance, startDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
@@ -66,6 +69,72 @@ test("surfaces an actionable startup failure from the worker through the supervi
       message: `${message} Logs: ${join(home, "daemon.log")}`,
     });
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("omits startupError from the fatal log line on non-excluded listen failures", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-worker-eaddrinuse-"));
+  const blocker = createServer();
+  let worker: ChildProcess | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      blocker.once("error", reject);
+      blocker.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = blocker.address();
+    if (!address || typeof address === "string") throw new Error("Failed to bind ephemeral port");
+
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+    );
+    worker = fork(
+      fileURLToPath(new URL("./daemon-worker.ts", import.meta.url)),
+      ["--no-relay", "--no-web-ui", "--no-mcp"],
+      {
+        execArgv: ["--import", "tsx"],
+        silent: true,
+        env: {
+          ...env,
+          HOME: home,
+          USERPROFILE: home,
+          PASEO_HOME: home,
+          PASEO_LISTEN: `127.0.0.1:${address.port}`,
+          PASEO_RELAY_ENABLED: "false",
+          PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
+        },
+      },
+    );
+    let stdout = "";
+    const ipcMessages: unknown[] = [];
+    worker.stdout?.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    worker.stderr?.resume();
+    worker.on("message", (msg) => {
+      ipcMessages.push(msg);
+    });
+    const [exitCode] = (await once(worker, "exit")) as [number | null, NodeJS.Signals | null];
+    expect(exitCode).toBe(1);
+    expect(ipcMessages).toEqual([]);
+
+    const fatalLine = stdout
+      .split(/\r?\n/)
+      .map((line) => {
+        try {
+          return JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .find((entry) => entry?.msg === "Daemon failed to start listening");
+
+    expect(fatalLine).toBeDefined();
+    expect(fatalLine).toMatchObject({ err: { code: "EADDRINUSE" } });
+    expect("startupError" in (fatalLine ?? {})).toBe(false);
+  } finally {
+    if (worker && worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
     await rm(home, { recursive: true, force: true });
   }
 }, 60_000);

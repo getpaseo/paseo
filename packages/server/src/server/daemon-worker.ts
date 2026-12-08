@@ -371,8 +371,10 @@ async function main() {
     const message = await describeWindowsExcludedPort({ error: err });
     if (message) {
       sendSupervisorLifecycleMessage({ type: "paseo:startup-error", message });
+      logger.fatal({ err, startupError: message }, "Daemon failed to start listening");
+    } else {
+      logger.fatal({ err }, "Daemon failed to start listening");
     }
-    logger.fatal({ err, startupError: message }, "Daemon failed to start listening");
     throw err;
   }
 
