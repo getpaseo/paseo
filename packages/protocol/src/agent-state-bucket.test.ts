@@ -4,6 +4,7 @@ import {
   getAgentStatusPriority,
   getWorkspaceStateBucketPriority,
   isAgentBusy,
+  isAgentRunning,
   isAgentTurnRunning,
 } from "./agent-state-bucket.js";
 
@@ -175,6 +176,23 @@ describe("agent busy predicates", () => {
       false,
     );
     expect(isAgentBusy({ status: "idle" })).toBe(false);
+  });
+});
+
+// Published in @getpaseo/protocol 0.20.x; outside importers keep that answer.
+describe("isAgentRunning", () => {
+  it.each([
+    [{ status: "running" }, true],
+    [{ status: "idle", backgroundWork: { count: 1 } }, true],
+    [{ status: "idle", backgroundWork: { count: 2, runningCount: 1 } }, true],
+    [{ status: "idle", backgroundWork: { count: 1, runningCount: 0 } }, false],
+    [{ status: "idle" }, false],
+    [{ status: "initializing" }, false],
+    [{ status: null }, false],
+    // Awaited agents arrived after 0.20.x and never made this true.
+    [{ status: "idle", waitingOn: 2 }, false],
+  ] as const)("answers %j as 0.20.x did", (input, running) => {
+    expect(isAgentRunning(input)).toBe(running);
   });
 });
 
