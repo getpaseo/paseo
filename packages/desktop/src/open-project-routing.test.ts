@@ -32,19 +32,20 @@ describe("open-project-routing", () => {
     ).toBe(projectPath);
   });
 
-  it.each(["command-first", "home-first"])(
-    "keeps workspace create with an existing --path in CLI mode (%s)",
-    (order) => {
-      const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
-      onTestFinished(() => rmdirSync(projectPath));
-      const createArgs = ["workspace", "create", "--isolation", "local", "--path", projectPath];
-      const args = order === "home-first" ? ["--home", projectPath, ...createArgs] : createArgs;
-
-      expect(
-        parseOpenProjectPathFromArgv({ argv: ["Paseo", ...args], isDefaultApp: false }),
-      ).toBeNull();
+  const createArgs = ["workspace", "create", "--isolation", "local", "--path"];
+  it.each([
+    { order: "command first", buildArgs: (directory: string) => [...createArgs, directory] },
+    {
+      order: "home first",
+      buildArgs: (directory: string) => ["--home", directory, ...createArgs, directory],
     },
-  );
+  ])("keeps workspace create with an existing --path in CLI mode ($order)", ({ buildArgs }) => {
+    const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+    onTestFinished(() => rmdirSync(projectPath));
+    const argv = ["Paseo", ...buildArgs(projectPath)];
+
+    expect(parseOpenProjectPathFromArgv({ argv, isDefaultApp: false })).toBeNull();
+  });
 
   it("does not treat flags as project paths", () => {
     const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
@@ -66,14 +67,29 @@ describe("open-project-routing", () => {
     ).toBeNull();
   });
 
-  it("returns the path from an explicit --open-project flag for backward compatibility", () => {
-    const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+  it("opens the first folder when multiple folders are dropped onto the executable", () => {
+    const firstFolder = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+    onTestFinished(() => rmdirSync(firstFolder));
+    const secondFolder = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+    onTestFinished(() => rmdirSync(secondFolder));
 
     expect(
       parseOpenProjectPathFromArgv({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", "--open-project", projectPath],
+        argv: ["Paseo.exe", firstFolder, secondFolder],
         isDefaultApp: false,
       }),
-    ).toBe(projectPath);
+    ).toBe(firstFolder);
+  });
+
+  it("keeps CLI help with repeated directory-valued --home options in CLI mode", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+    onTestFinished(() => rmdirSync(home));
+
+    expect(
+      parseOpenProjectPathFromArgv({
+        argv: ["Paseo.exe", "--home", home, "--home", home, "--help"],
+        isDefaultApp: false,
+      }),
+    ).toBeNull();
   });
 });

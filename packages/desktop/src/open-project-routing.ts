@@ -17,13 +17,15 @@ export function parseOpenProjectPathFromArgv(input: {
   argv: string[];
   isDefaultApp: boolean;
 }): string | null {
-  const [projectPath, otherPositionalArg] = input.argv
-    .slice(input.isDefaultApp ? 2 : 1)
-    .filter((arg) => !arg.startsWith("-"));
+  const args = input.argv.slice(input.isDefaultApp ? 2 : 1);
+  const positionalArgs = args.filter((arg) => !arg.startsWith("-"));
+  const [projectPath] = positionalArgs;
 
-  if (projectPath === undefined || otherPositionalArg !== undefined) {
+  if (projectPath === undefined) {
     return null;
   }
 
-  return isExistingDirectoryAbsolutePath(projectPath) ? projectPath : null;
+  // A CLI invocation can have multiple directory-valued options, such as repeated --home.
+  const candidates = positionalArgs.length === 1 ? positionalArgs : args;
+  return candidates.every(isExistingDirectoryAbsolutePath) ? projectPath : null;
 }
