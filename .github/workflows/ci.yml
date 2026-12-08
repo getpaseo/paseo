@@ -405,6 +405,12 @@ jobs:
             src/server/workspace-git-service.observation.integration.test.ts \
             --bail=1
 
+      - name: Verify Git process cleanup on macOS
+        run: |
+          npm run test:unit --workspace=@getpaseo/server -- \
+            src/utils/run-git-command.posix.test.ts \
+            src/utils/run-git-command.windows-shell.test.ts --bail=1
+
       - name: Verify path casing on macOS
         run: |
           npm run test:unit --workspace=@getpaseo/server -- \

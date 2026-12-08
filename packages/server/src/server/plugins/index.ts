@@ -853,6 +853,7 @@ export class PluginService {
           label: source.label,
           icon: source.icon,
           refresh: source.refresh,
+          cacheTtlMs: source.cacheTtlMs,
           provider: ownsProviderLaunch ? source.provider : undefined,
           providers: source.providers ?? (source.provider ? [source.provider] : undefined),
           discover: async (scope) => {
@@ -868,6 +869,7 @@ export class PluginService {
                     provider: scope.provider,
                     model: scope.model,
                     env: scope.env,
+                    ...(scope.offline ? { offline: true } : {}),
                   }
                 : scope;
             const result = await this.runtime.discoverUsage(

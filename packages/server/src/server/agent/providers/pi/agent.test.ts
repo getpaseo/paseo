@@ -16,7 +16,7 @@ import path from "node:path";
 import pino from "pino";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PiProviderOptionsSchema, PiRpcAgentClient, PiRpcAgentSession } from "./agent.js";
@@ -210,6 +210,36 @@ async function createSession(
   const events = new SessionEvents(session);
   return { pi, session, events };
 }
+
+test("puts the MCP server and tool on a live proxy call's timeline row", async () => {
+  const pi = new FakePi();
+  const session = await createClient(pi).createSession(
+    createConfig({ mcpServers: { test_mcp: { type: "stdio", command: "node" } } }),
+    { approveProjectResources: true },
+  );
+  onTestFinished(() => session.close());
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+
+  pi.latestSession().emit({
+    type: "tool_execution_start",
+    toolCallId: "tool-1",
+    toolName: "mcp",
+    args: { tool: "test_mcp_echo_ping" },
+  });
+
+  await vi.waitFor(() =>
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          name: "test_mcp.echo_ping",
+          mcp: { server: "test_mcp", tool: "echo_ping" },
+        }),
+      }),
+    ),
+  );
+});
 
 test("forwards launch-context env to the Pi process launch", async () => {
   const pi = new FakePi();
@@ -4858,6 +4888,16 @@ test("pi runtime safety protects queued replies and runtime-owned activity", asy
   expect(await session.canStopRuntime!()).toBe(true);
   native.getStateError = new Error("Unable to prove idle");
   await expect(session.canStopRuntime!()).rejects.toThrow("Unable to prove idle");
+});
+
+test("pi runtime safety lets idle cleanup collect a runtime whose process exited", async () => {
+  const runtime = new FakePi();
+  const session = await createClient(runtime).createSession(createConfig());
+  onTestFinished(() => session.close());
+  const native = runtime.latestSession();
+  native.getStateError = new Error("Pi RPC process is closed");
+  native.emit({ type: "process_exit", error: "Pi exited" });
+  expect(await session.canStopRuntime!()).toBe(true);
 });
 
 test("reserves the Pi turn while an image prompt is materialized", async () => {

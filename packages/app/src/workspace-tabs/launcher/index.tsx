@@ -61,7 +61,7 @@ export interface WorkspaceTabLaunchItem {
 }
 
 export interface WorkspaceTabLaunchGroup {
-  id: "tabs" | "plugin-panels" | "terminal-profiles";
+  id: "tabs" | "terminal-profiles";
   label: string | null;
   items: readonly WorkspaceTabLaunchItem[];
   accessory?: { id: string; label: string; run: () => void };
@@ -209,10 +209,9 @@ export function useWorkspaceTabLaunchCatalog(input: {
     });
 
     const profiles = resolveTerminalProfiles(config?.terminalProfiles);
-    const groups: WorkspaceTabLaunchGroup[] = [{ id: "tabs", label: null, items: tabItems }];
-    if (pluginItems.length > 0) {
-      groups.push({ id: "plugin-panels", label: null, items: pluginItems });
-    }
+    const groups: WorkspaceTabLaunchGroup[] = [
+      { id: "tabs", label: null, items: [...tabItems, ...pluginItems] },
+    ];
     if (profiles.length > 0) {
       groups.push({
         id: "terminal-profiles",

@@ -311,7 +311,7 @@ export function SubagentsTrack() {
         <motion.div
           initial={ROSTER_CLOSED}
           animate={ROSTER_OPEN}
-          className="mb-[6px] w-fit min-w-[280px] origin-bottom-left rounded-[11px] border border-mock-border-accent bg-mock-surface1 py-[4px] shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
+          className="mb-[6px] w-fit min-w-[280px] origin-bottom-left rounded-[11px] border border-mock-border-accent bg-mock-surface1 py-[4px] shadow-[0_8px_24px_var(--color-popover-shadow)]"
         >
           {DELEGATED_TASKS.map((task) => (
             <SubagentRow key={task.id} task={task} />

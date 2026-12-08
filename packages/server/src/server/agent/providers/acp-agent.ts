@@ -1,4 +1,5 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import {
   createBoundedNdJsonStream,
   type ProviderStreamLimitError,
@@ -84,6 +85,7 @@ import {
   type AgentMode,
   type AgentModelDefinition,
   type AgentPermissionRequest,
+  type McpToolIdentity,
   type AgentPermissionRequestKind,
   type AgentPermissionResponse,
   type AgentPersistenceHandle,
@@ -489,7 +491,7 @@ interface ACPAgentClientOptions {
   clientCapabilities?: ACPClientCapabilities;
   clientCapabilityMeta?: ACPClientCapabilityMeta;
   modeIdTransformer?: (modeId: string) => string | null;
-  toolSnapshotTransformer?: (snapshot: ACPToolSnapshot) => ACPToolSnapshot;
+  toolSnapshotTransformer?: ACPToolSnapshotTransformer;
   providerModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPProviderModeWriteResult>;
@@ -523,7 +525,7 @@ interface ACPAgentSessionOptions {
   clientCapabilities?: ACPClientCapabilities;
   clientCapabilityMeta?: ACPClientCapabilityMeta;
   modeIdTransformer?: (modeId: string) => string | null;
-  toolSnapshotTransformer?: (snapshot: ACPToolSnapshot) => ACPToolSnapshot;
+  toolSnapshotTransformer?: ACPToolSnapshotTransformer;
   providerModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPProviderModeWriteResult>;
@@ -642,9 +644,17 @@ class ACPImportHistoryCollector {
   }
 }
 
+export type ACPToolSnapshotTransformer = (
+  snapshot: ACPToolSnapshot,
+  context: { mcpServerNames: readonly string[] },
+) => ACPToolSnapshot;
+
 export interface ACPToolSnapshot {
   toolCallId: string;
   title: string;
+  /** The agent's own tool name, when it sends one. */
+  name?: string;
+  mcp?: McpToolIdentity;
   kind?: ToolKind | null;
   status?: ToolCallStatus | null;
   content?: ToolCallContent[] | null;
@@ -1078,7 +1088,7 @@ export class ACPAgentClient implements AgentClient {
   private readonly clientCapabilities?: ACPClientCapabilities;
   private readonly clientCapabilityMeta?: ACPClientCapabilityMeta;
   private readonly modeIdTransformer?: (modeId: string) => string | null;
-  private readonly toolSnapshotTransformer?: (snapshot: ACPToolSnapshot) => ACPToolSnapshot;
+  private readonly toolSnapshotTransformer?: ACPToolSnapshotTransformer;
   private readonly providerModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPProviderModeWriteResult>;
@@ -2047,7 +2057,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly clientCapabilities?: ACPClientCapabilities;
   private readonly clientCapabilityMeta?: ACPClientCapabilityMeta;
   private readonly modeIdTransformer?: (modeId: string) => string | null;
-  private readonly toolSnapshotTransformer?: (snapshot: ACPToolSnapshot) => ACPToolSnapshot;
+  private readonly toolSnapshotTransformer?: ACPToolSnapshotTransformer;
   private readonly providerModeWriter?: (
     context: ACPProviderModeWriterContext,
   ) => Promise<ACPProviderModeWriteResult>;
@@ -3262,12 +3272,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
     const requestId = randomUUID();
-    let toolSnapshot =
+    const toolSnapshot = this.transformToolSnapshot(
       this.toolCalls.get(params.toolCall.toolCallId) ??
-      mergeToolSnapshot(params.toolCall.toolCallId, params.toolCall);
-    if (this.toolSnapshotTransformer) {
-      toolSnapshot = this.toolSnapshotTransformer(toolSnapshot);
-    }
+        mergeToolSnapshot({
+          toolCallId: params.toolCall.toolCallId,
+          update: params.toolCall,
+          mcpServerNames: this.mcpServerNames(),
+        }),
+    );
     const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
@@ -3633,6 +3645,17 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
   }
 
+  private mcpServerNames(): string[] {
+    return Object.keys(this.config.mcpServers ?? {});
+  }
+
+  private transformToolSnapshot(snapshot: ACPToolSnapshot): ACPToolSnapshot {
+    return (
+      this.toolSnapshotTransformer?.(snapshot, { mcpServerNames: this.mcpServerNames() }) ??
+      snapshot
+    );
+  }
+
   private acpMcpServers(): McpServer[] {
     if (!this.baseCapabilities.supportsMcpServers) {
       return [];
@@ -3925,10 +3948,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     update: ToolCall | ToolCallUpdate,
     previous: ACPToolSnapshot | undefined,
   ): AgentStreamEvent[] {
-    let snapshot = mergeToolSnapshot(toolCallId, update, previous);
-    if (this.toolSnapshotTransformer) {
-      snapshot = this.toolSnapshotTransformer(snapshot);
-    }
+    const snapshot = this.transformToolSnapshot(
+      mergeToolSnapshot({
+        toolCallId,
+        update,
+        previous,
+        mcpServerNames: this.mcpServerNames(),
+      }),
+    );
     this.toolCalls.set(toolCallId, snapshot);
     if (update.status === "completed" || update.status === "failed") {
       this.cancelPendingPermissions((pending) => pending.toolCallId === toolCallId);
@@ -4524,13 +4551,43 @@ function coalesceDefined<T>(next: T | undefined, previous: T | undefined, fallba
   return fallback;
 }
 
-function mergeToolSnapshot(
-  toolCallId: string,
-  update: ToolCall | ToolCallUpdate,
-  previous?: ACPToolSnapshot,
-): ACPToolSnapshot {
+// The typed `name` arrived after this SDK version; the other key is Zed's earlier convention.
+const ACPToolNameSchema = z.union([
+  z.object({ name: z.string().min(1) }).transform((update) => update.name),
+  z
+    .object({ _meta: z.object({ tool_name: z.string().min(1) }) })
+    .transform((update) => update._meta.tool_name),
+]);
+
+/** Later updates often omit the name, so a call keeps the one it was first given. */
+function readToolIdentity({
+  update,
+  previous,
+  mcpServerNames,
+}: {
+  update: ToolCall | ToolCallUpdate;
+  previous?: ACPToolSnapshot;
+  mcpServerNames: readonly string[];
+}): Pick<ACPToolSnapshot, "name" | "mcp"> {
+  const name = ACPToolNameSchema.safeParse(update).data ?? previous?.name;
+  const mcp = (name ? parseMcpToolName(name, mcpServerNames) : undefined) ?? previous?.mcp;
+  return { ...(name ? { name } : {}), ...(mcp ? { mcp } : {}) };
+}
+
+function mergeToolSnapshot({
+  toolCallId,
+  update,
+  previous,
+  mcpServerNames,
+}: {
+  toolCallId: string;
+  update: ToolCall | ToolCallUpdate;
+  previous?: ACPToolSnapshot;
+  mcpServerNames: readonly string[];
+}): ACPToolSnapshot {
   return {
     toolCallId,
+    ...readToolIdentity({ update, previous, mcpServerNames }),
     title: update.title ?? previous?.title ?? toolCallId,
     kind: update.kind ?? previous?.kind ?? null,
     status: update.status ?? previous?.status ?? null,
@@ -4561,6 +4618,7 @@ function mapToolSnapshotToTimeline(
     type: "tool_call" as const,
     callId: snapshot.toolCallId,
     name: snapshot.kind ?? snapshot.title,
+    ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     detail,
     metadata: {
       kind: snapshot.kind ?? undefined,
@@ -4866,6 +4924,7 @@ function mapPermissionRequest(
     id: requestId,
     provider,
     name: snapshot.kind ?? snapshot.title,
+    ...(snapshot.mcp ? { mcp: snapshot.mcp } : {}),
     kind,
     title: params.toolCall.title ?? snapshot.title,
     detail: chooserText

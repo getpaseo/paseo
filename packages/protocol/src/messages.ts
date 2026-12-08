@@ -659,11 +659,17 @@ export const AgentPermissionResponseSchema: z.ZodType<AgentPermissionResponse> =
     }),
   ]);
 
+const McpToolIdentitySchema = z.object({
+  server: z.string(),
+  tool: z.string(),
+});
+
 export const AgentPermissionRequestPayloadSchema: z.ZodType<AgentPermissionRequest, unknown> =
   z.object({
     id: z.string(),
     provider: AgentProviderSchema,
     name: z.string(),
+    mcp: McpToolIdentitySchema.optional(),
     kind: z.enum(["tool", "plan", "question", "mode", "other"]),
     title: z.string().optional(),
     description: z.string().optional(),
@@ -816,6 +822,7 @@ const ToolCallBasePayloadSchema = z.object({
   type: z.literal("tool_call"),
   callId: z.string(),
   name: z.string(),
+  mcp: McpToolIdentitySchema.optional(),
   detail: ToolCallDetailPayloadSchema,
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
@@ -7534,6 +7541,8 @@ export const ProviderUsageWindowSchema = z.object({
 export const ProviderUsageBalanceSchema = z.object({
   id: z.string(),
   label: z.string(),
+  /** Like a window's `shortLabel`: names the balance where space is tight, e.g. "cr". */
+  shortLabel: z.string().optional(),
   used: z.number().nullable().optional(),
   remaining: z.number().nullable().optional(),
   limit: z.number().nullable().optional(),
@@ -7635,6 +7644,16 @@ export const UsageReportEntrySchema = z.object({
   report: UsageEntryReportSchema,
   // Successful completion time; fetchedAt remains the attempt timestamp for ordering.
   successfulAt: z.string().optional(),
+  /**
+   * Present while an automatic refresh is transiently deferred (e.g. a vendor rate limit within
+   * the grace window) and `report` continues to serve the last successful snapshot.
+   */
+  refreshDeferred: z
+    .object({
+      reason: z.string(),
+      retryAt: z.iso.datetime(),
+    })
+    .optional(),
   lastSuccessful: z
     .object({ fetchedAt: z.string(), report: AvailableUsageReportSchema })
     .optional(),

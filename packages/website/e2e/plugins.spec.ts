@@ -1,5 +1,13 @@
 import securityPlugin from "./overview.fixture.json" with { type: "json" };
-import { expect, test, waitForHydration, type Page, type Locator } from "./fixtures";
+import {
+  copiedText,
+  expect,
+  recordClipboard,
+  test,
+  waitForHydration,
+  type Page,
+  type Locator,
+} from "./fixtures";
 import registry from "./registry.fixture.json" with { type: "json" };
 import { CATEGORIES } from "../src/plugins/categories";
 import copy from "../src/i18n/resources/en.json" with { type: "json" };
@@ -16,22 +24,8 @@ function pluginCards(page: Page, section: string): Locator {
     .filter({ hasNotText: /^See all$/ });
 }
 
-test("browses from the directory into a category, a plugin, and its author", async ({
-  page,
-  context,
-}) => {
-  // WebKit has no clipboard permission to grant; record what the page writes instead.
-  await context.addInitScript(() => {
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: {
-        writeText: (text: string) => {
-          (window as unknown as { __copied?: string }).__copied = text;
-          return Promise.resolve();
-        },
-      },
-    });
-  });
+test("browses from the directory into a category, a plugin, and its author", async ({ page }) => {
+  await recordClipboard(page);
   await openPlugins(page);
   await waitForHydration(page);
 
@@ -50,9 +44,7 @@ test("browses from the directory into a category, a plugin, and its author", asy
     page.getByRole("heading", { level: 2, name: "Behavior", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Copy to clipboard" }).click();
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __copied?: string }).__copied))
-    .toBe("paseo plugin add omercnet/fresh-worktrees");
+  await expect.poll(() => copiedText(page)).toBe("paseo plugin add omercnet/fresh-worktrees");
   await expect(page.getByRole("link", { name: "Git", exact: true })).toHaveAttribute(
     "href",
     "/plugins/category/git",

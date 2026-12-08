@@ -1,9 +1,9 @@
 ---
 title: Plugin reference
 description: Local plugin files, client and server runtimes, platform limits, contributions, RPCs, lifecycle, hosts, and CLI commands.
-nav: Reference
-order: 50
-category: Plugins
+nav: API reference
+order: 48
+category: Reference
 ---
 
 # Plugin reference
@@ -486,6 +486,14 @@ directly in the agent. `toolCall.content` holds the call's ACP `content` blocks,
 on older SDK versions, and `previous` is absent on a call's first update. See
 [Adapt an ACP agent](/docs/plugins/providers#adapt-an-acp-agent) for the standard tool cards.
 
+`toolCall.mcp` is `{ server, tool }` for an MCP call, and Paseo copies it to the timeline row and
+the permission request. Paseo fills it when the call's `name` is `mcp__server__tool`,
+`mcp_server_tool`, or `server.tool` for a server in `context.mcpServerNames`. If your agent spells
+MCP calls another way, set `mcp` in `toolCall`, using `parseMcpToolName(name, serverNames)` from
+`@getpaseo/plugin/server/acp` for those three spellings. Leave `mcp` unset when you would have to
+guess the server. A provider built without ACP sets `mcp` on its own `tool_call` items and
+permission requests.
+
 Use `config(state, context)` to return the configuration snapshot that Paseo displays.
 Paseo calls this synchronous hook for initial, notification, and committed configuration snapshots.
 Use `configure` to send changes to the agent.
@@ -759,6 +767,11 @@ window IDs across all accounts, so users must select the corrected window again.
 effective selection for cards, the sidebar, and toggles. The first edit snapshots those defaults;
 an explicit empty selection stays empty.
 
+Report every number the user may want to watch, such as credits or spend, as a balance, not a
+detail. Users can pin balances to the sidebar beside windows, keyed by source and balance ID the
+same way; details are text and never pin. Give a balance a `shortLabel` as you would a window,
+such as `"cr"`, or `""` when its unit already names it, as a dollar amount does.
+
 Re-read the selected store in `fetch()` so the CLI's token rotations take effect. If you discover
 a specific account, pass its identity in the input and verify it before returning usage.
 Throw if the store disappears or the login changes accounts. The next discovery updates the card.
@@ -814,7 +827,8 @@ metadata or JWT claims. Pi and OMP logins remain discoverable when expired. OMP 
 
 `usage.list_reports` discovers accounts for the requested agent. A host-wide request discovers
 the defaults and revisits the agents whose usage Paseo has already queried. A request with report
-IDs fetches known reports using their existing discovery inputs. Reports are cached for five minutes.
+IDs fetches known reports using their existing discovery inputs. Reports are cached for five minutes
+by default; automatic sources can set `cacheTtlMs` to choose a different cache window.
 Set `forceRefresh` to bypass that cache. Entries carry `id`, `account.label`, and `fetchedAt`.
 Failed accounts also carry optional
 `loginErrors` entries with `harness` and each login's failed `report`. Clients gate the feature

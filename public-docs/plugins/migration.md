@@ -2,8 +2,8 @@
 title: Migrate a plugin to runtime entries
 description: Mechanical migration from a mixed plugin entry to explicit client and server entries.
 nav: Migration
-order: 48
-category: Plugins
+order: 50
+category: Reference
 ---
 
 # Migrate a plugin to runtime entries
