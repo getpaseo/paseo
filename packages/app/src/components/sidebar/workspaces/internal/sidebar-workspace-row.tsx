@@ -324,9 +324,10 @@ function SidebarWorkspaceRowInner({
     onPressIn: interaction.handlePressIn,
   });
 
-  const serviceSummary = showsServiceStatus
-    ? selectWorkspaceServiceSummary(workspace.scripts)
-    : null;
+  const serviceSummary = useMemo(
+    () => (showsServiceStatus ? selectWorkspaceServiceSummary(workspace.scripts) : null),
+    [showsServiceStatus, workspace.scripts],
+  );
   const rowSelected = isSelectionMode ? isBulkSelected : selected;
   const accessibilityState = useMemo(
     () => (isSelectionMode ? { checked: isBulkSelected } : { selected }),
