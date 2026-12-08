@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
 import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
 import type {
   ProviderInstallationLaunch,
   ProviderLaunch,
+  ProviderMode,
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
@@ -38,7 +40,49 @@ const builtInCommands = new Set([
   "boost",
 ]);
 
+type NativeModeMetadata = Pick<ProviderMode, "permissionTier" | "icon" | "isUnattended">;
+
+// ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.
+// As of agy 1.5.25, plan only adds planning instructions: it asks before edits and commands like
+// default does and runs them once approved, so it is "safe" rather than the read-only "planning".
+// auto is "dangerous" because it writes files outside the workspace without asking, while staying
+// attended (isUnattended: false) with neutral display color so warning color remains reserved for
+// unattended full-access.
+const nativeModeMetadata = new Map<string, NativeModeMetadata>([
+  ["default", { permissionTier: "safe", icon: "Shield" }],
+  ["plan", { permissionTier: "safe", icon: "ShieldEllipsis" }],
+  ["accept-edits", { permissionTier: "moderate", icon: "ShieldPlus" }],
+  ["auto", { permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" }],
+]);
+
+const fullAccessMode = {
+  id: "full-access",
+  label: "Full access",
+  description: "Approve tool requests without asking.",
+  icon: "ShieldOff",
+  colorTier: "dangerous",
+  permissionTier: "dangerous",
+} as const;
+
+const modeMetadataFingerprint = createHash("sha256")
+  .update(JSON.stringify([[...nativeModeMetadata.entries()], fullAccessMode]))
+  .digest("hex")
+  .slice(0, 12);
+
+function decorateModes(modes: readonly ProviderMode[]): ProviderMode[] {
+  return modes.map((mode) => {
+    const metadata = nativeModeMetadata.get(mode.id);
+    return metadata ? { ...mode, ...metadata } : mode;
+  });
+}
+
 const antigravity: AcpTransformer = {
+  discover(catalog) {
+    return { ...catalog, modes: decorateModes(catalog.modes) };
+  },
+  config(state) {
+    return { ...state, modes: decorateModes(state.modes) };
+  },
   command(command) {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
@@ -219,13 +263,7 @@ export function createAntigravityProvider(): ProviderRegistration {
         },
       },
       autoAcceptMode: {
-        mode: {
-          id: "full-access",
-          label: "Full access",
-          description: "Approve tool requests without asking.",
-          icon: "ShieldOff",
-          colorTier: "dangerous",
-        },
+        mode: fullAccessMode,
         nativeMode: "default",
         default: true,
       },
@@ -234,6 +272,12 @@ export function createAntigravityProvider(): ProviderRegistration {
   });
   return {
     ...provider,
+    // An on-demand catalog is reused across Paseo upgrades with its modes as first discovered, so
+    // fold the mode metadata table into the cache key to invalidate stale catalogs automatically.
+    async getCatalogCacheKey(options) {
+      const key = await provider.getCatalogCacheKey?.(options);
+      return key && `mode-metadata:${modeMetadataFingerprint}:${key}`;
+    },
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
     // agy documents no update command and no release source, so there is nothing to check or run.
     installation: {

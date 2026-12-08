@@ -424,6 +424,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentWaitingOn: () => 0,
       subscribe: vi.fn(() => () => {}),
       ...options.agentManager,
     }),
@@ -7315,22 +7316,15 @@ describe("agent.queue RPCs and live updates in Session", () => {
         activeTurnBehavior: "queue",
       });
 
-      await session.handleMessage({
+      const promoteOk = session.handleMessage({
         type: "agent.queue.promote.request",
         requestId: "promote-ok",
         agentId: "agent-1",
         messageId: "m-1",
         activeTurnBehavior: "steer",
       });
-      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
-        requestId: "promote-ok",
-        agentId: "agent-1",
-        messageId: "m-1",
-        promoted: true,
-        reason: null,
-        error: null,
-      });
       await expect.poll(() => dispatchedBehaviors).toEqual(["steer"]);
+      expect(findByType(messages, "agent.queue.promote.response")).toBeUndefined();
 
       messages.length = 0;
       await session.handleMessage({
@@ -7366,7 +7360,18 @@ describe("agent.queue RPCs and live updates in Session", () => {
         error: null,
       });
 
+      messages.length = 0;
       inFlight.resolve("turn_started");
+      await promoteOk;
+      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
+        requestId: "promote-ok",
+        agentId: "agent-1",
+        messageId: "m-1",
+        promoted: true,
+        dispatchedIds: ["m-1"],
+        reason: null,
+        error: null,
+      });
       await expect.poll(async () => (await agentMessages.list("agent-1")).items.length).toBe(0);
     } finally {
       inFlight.resolve("turn_started");
@@ -7743,6 +7748,91 @@ describe("session agent_update and agent_stream ordering", () => {
       ]);
     } finally {
       await session.cleanup();
+    }
+  });
+
+  test("agent-originated send_agent_message defaults omitted activeTurnBehavior to steer for modern clients and keeps explicit queue", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-agent-default-steer-"));
+    const dispatched: Array<{ activeTurnBehavior: string; idleOnly: boolean }> = [];
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => true,
+      canSteer: () => true,
+      dispatch: async (request) => {
+        dispatched.push({
+          activeTurnBehavior: request.activeTurnBehavior,
+          idleOnly: request.idleOnly,
+        });
+        return "steered";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      messageReceipts: new MessageReceipts(receiptDir),
+      paseoHome: receiptDir,
+      agentManager: {
+        getAgent: (id: string) =>
+          ({
+            id,
+            status: "running",
+            config: { title: id === "sender-1" ? "Sender" : null },
+          }) as never,
+      },
+      agentStorage: {
+        get: async (id: string) =>
+          ({ id, title: id === "sender-1" ? "Sender" : null, lastUserMessageAt: null }) as never,
+      },
+    });
+    session.updateClientCapabilities({ agent_active_turn_behaviors: true });
+
+    try {
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-default",
+        agentId: "agent-1",
+        sourceAgentId: "sender-1",
+        text: "Steer by default",
+        messageId: "msg-steer-default",
+      });
+      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+        payload: {
+          requestId: "req-default",
+          accepted: true,
+          deliveryStatus: "queued",
+          activeTurnBehavior: "steer",
+        },
+      });
+      await expect.poll(() => dispatched.length).toBe(1);
+      expect(dispatched[0]).toEqual({ activeTurnBehavior: "steer", idleOnly: false });
+
+      messages.length = 0;
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "req-explicit-queue",
+        agentId: "agent-1",
+        sourceAgentId: "sender-1",
+        text: "Wait explicitly",
+        messageId: "msg-explicit-queue",
+        activeTurnBehavior: "queue",
+      });
+      expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+        payload: {
+          requestId: "req-explicit-queue",
+          accepted: true,
+          deliveryStatus: "queued",
+          activeTurnBehavior: "queue",
+        },
+      });
+    } finally {
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
     }
   });
 });

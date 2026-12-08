@@ -5,9 +5,9 @@ import { resolveWorkspaceRouteState, type WorkspaceRouteState } from "./workspac
 import {
   areAutoOpenAgentTabsReconciled,
   canSyncVisibleAgents,
-  nextPostRestoreHandoff,
-  resolvePostRestoreDisplayedRouteState,
-} from "./use-post-restore-handoff";
+  nextPostUnarchiveHandoff,
+  resolvePostUnarchiveDisplayedRouteState,
+} from "./use-post-unarchive-handoff";
 
 function createWorkspaceDescriptor(): WorkspaceDescriptor {
   return {
@@ -31,19 +31,26 @@ function createWorkspaceDescriptor(): WorkspaceDescriptor {
 
 function resolve(input: {
   workspace?: WorkspaceDescriptor | null;
-  connectionStatus?: "online" | "offline" | "connecting" | "idle";
+  connectionStatus?: "online" | "offline" | "connecting" | "idle" | "error";
+  helloRejection?: { reason: string; accepts: readonly string[]; message?: string } | null;
   hasHydratedWorkspaces?: boolean;
   hasRestoredCachedDirectory?: boolean;
+  isLookingUpArchive?: boolean;
   recovery?: WorkspaceRecoveryModel;
 }) {
   return resolveWorkspaceRouteState({
     hostName: "Laptop",
     connectionStatus: input.connectionStatus ?? "online",
-    lastError: input.connectionStatus === "offline" ? "transport closed" : null,
+    lastError:
+      input.connectionStatus === "offline" || input.connectionStatus === "error"
+        ? "transport closed"
+        : null,
+    helloRejection: input.helloRejection ?? null,
     workspace: input.workspace ?? null,
     hasHydratedWorkspaces: input.hasHydratedWorkspaces ?? true,
     hasRestoredCachedDirectory: input.hasRestoredCachedDirectory ?? true,
     recovery: input.recovery ?? { kind: "checking" },
+    isLookingUpArchive: input.isLookingUpArchive ?? false,
   });
 }
 
@@ -67,6 +74,31 @@ describe("resolveWorkspaceRouteState", () => {
       hostName: "Laptop",
       connectionStatus: "offline",
       lastError: "transport closed",
+      helloRejection: null,
+    });
+  });
+
+  it("carries helloRejection on reconnecting cached workspaces and unreachable routes", () => {
+    const rejection = { reason: "incorrect_password", accepts: ["password"] };
+    expect(
+      resolve({
+        workspace: createWorkspaceDescriptor(),
+        connectionStatus: "error",
+        helloRejection: rejection,
+      }),
+    ).toEqual({
+      kind: "reconnecting",
+      hostName: "Laptop",
+      connectionStatus: "error",
+      lastError: "transport closed",
+      helloRejection: rejection,
+    });
+    expect(resolve({ connectionStatus: "error", helloRejection: rejection })).toEqual({
+      kind: "unreachable",
+      hostName: "Laptop",
+      connectionStatus: "error",
+      lastError: "transport closed",
+      helloRejection: rejection,
     });
   });
 
@@ -104,6 +136,7 @@ describe("resolveWorkspaceRouteState", () => {
       hostName: "Laptop",
       connectionStatus: "offline",
       lastError: "transport closed",
+      helloRejection: null,
     });
   });
 
@@ -114,6 +147,14 @@ describe("resolveWorkspaceRouteState", () => {
       waitingFor: "workspace",
     });
     expect(resolve({ recovery: { kind: "checking" } })).toEqual({
+      kind: "loading",
+      hostName: "Laptop",
+      waitingFor: "workspace",
+    });
+  });
+
+  it("does not call a workspace missing while its host is asked whether it is archived", () => {
+    expect(resolve({ recovery: { kind: "idle" }, isLookingUpArchive: true })).toEqual({
       kind: "loading",
       hostName: "Laptop",
       waitingFor: "workspace",
@@ -131,17 +172,17 @@ describe("resolveWorkspaceRouteState", () => {
     });
   });
 
-  it("renders the authoritative archived-workspace state through ready, restoring, and failed phases", () => {
+  it("renders the authoritative archived-workspace state through ready, unarchiving, and failed phases", () => {
     expect(resolve({ recovery: recoverable })).toEqual({
       kind: "archived",
       hostName: "Laptop",
       recovery: recoverable,
     });
 
-    const restoring = { ...recoverable, phase: "restoring" as const };
-    expect(resolve({ recovery: restoring })).toMatchObject({
+    const unarchiving = { ...recoverable, phase: "unarchiving" as const };
+    expect(resolve({ recovery: unarchiving })).toMatchObject({
       kind: "archived",
-      recovery: { phase: "restoring" },
+      recovery: { phase: "unarchiving" },
     });
 
     const failed = {
@@ -188,18 +229,18 @@ describe("resolveWorkspaceRouteState", () => {
     ).toEqual({
       kind: "recoveryUnavailable",
       hostName: "Laptop",
-      message: "Update Paseo to recover this workspace.",
+      message: "Update Paseo to unarchive this workspace.",
     });
   });
 
   it("keeps loading visible when the descriptor arrives, then uses it as the success transition", () => {
-    const restoring = { ...recoverable, phase: "restoring" as const };
+    const unarchiving = { ...recoverable, phase: "unarchiving" as const };
     expect(
       resolve({
         workspace: createWorkspaceDescriptor(),
-        recovery: restoring,
+        recovery: unarchiving,
       }),
-    ).toEqual({ kind: "archived", hostName: "Laptop", recovery: restoring });
+    ).toEqual({ kind: "archived", hostName: "Laptop", recovery: unarchiving });
 
     expect(
       resolve({
@@ -229,23 +270,23 @@ describe("resolveWorkspaceRouteState", () => {
   });
 });
 
-describe("post-restore handoff state machine", () => {
+describe("post-unarchive handoff state machine", () => {
   const scopeKey = "srv_1:workspace-1";
-  const restoringState: Extract<WorkspaceRouteState, { kind: "archived" }> = {
+  const unarchivingState: Extract<WorkspaceRouteState, { kind: "archived" }> = {
     kind: "archived",
     hostName: "Laptop",
-    recovery: { ...recoverable, phase: "restoring" },
+    recovery: { ...recoverable, phase: "unarchiving" },
   };
 
-  it("holds Restoring across archived->ready until tabs reconcile and focused timeline syncs", () => {
-    const captured = nextPostRestoreHandoff({
+  it("holds Unarchiving across archived->ready until tabs reconcile and focused timeline syncs", () => {
+    const captured = nextPostUnarchiveHandoff({
       current: null,
       scopeKey,
-      routeState: restoringState,
+      routeState: unarchivingState,
     });
-    expect(captured).toEqual({ scopeKey, archivedState: restoringState });
+    expect(captured).toEqual({ scopeKey, archivedState: unarchivingState });
 
-    const duringReady = nextPostRestoreHandoff({
+    const duringReady = nextPostUnarchiveHandoff({
       current: captured,
       scopeKey,
       routeState: { kind: "ready" },
@@ -253,7 +294,7 @@ describe("post-restore handoff state machine", () => {
     expect(duringReady).toBe(captured);
 
     // Waiting on tabs to reconcile.
-    const waitingTabs = resolvePostRestoreDisplayedRouteState({
+    const waitingTabs = resolvePostUnarchiveDisplayedRouteState({
       handoff: duringReady,
       scopeKey,
       hasActiveWorkspace: true,
@@ -267,13 +308,13 @@ describe("post-restore handoff state machine", () => {
       isRevealHeld: false,
       routeState: { kind: "ready" },
     });
-    expect(waitingTabs.displayedRouteState).toBe(restoringState);
+    expect(waitingTabs.displayedRouteState).toBe(unarchivingState);
     expect(waitingTabs.isWaitingForHandoffReveal).toBe(true);
     expect(waitingTabs.isHandoffReadyToMount).toBe(false);
     expect(waitingTabs.isHandoffReadyToRelease).toBe(false);
 
     // Tabs reconciled, waiting on visible agent panes (including split panes) to sync.
-    const waitingTimeline = resolvePostRestoreDisplayedRouteState({
+    const waitingTimeline = resolvePostUnarchiveDisplayedRouteState({
       handoff: duringReady,
       scopeKey,
       hasActiveWorkspace: true,
@@ -287,12 +328,12 @@ describe("post-restore handoff state machine", () => {
       isRevealHeld: false,
       routeState: { kind: "ready" },
     });
-    expect(waitingTimeline.displayedRouteState).toBe(restoringState);
+    expect(waitingTimeline.displayedRouteState).toBe(unarchivingState);
     expect(waitingTimeline.isHandoffReadyToMount).toBe(false);
     expect(waitingTimeline.isHandoffReadyToRelease).toBe(false);
 
     // Tail synced, but follow-up catch-up still checking -> keep holding so "Updating..." never flashes.
-    const waitingCatchUp = resolvePostRestoreDisplayedRouteState({
+    const waitingCatchUp = resolvePostUnarchiveDisplayedRouteState({
       handoff: duringReady,
       scopeKey,
       hasActiveWorkspace: true,
@@ -306,12 +347,12 @@ describe("post-restore handoff state machine", () => {
       isRevealHeld: false,
       routeState: { kind: "ready" },
     });
-    expect(waitingCatchUp.displayedRouteState).toBe(restoringState);
+    expect(waitingCatchUp.displayedRouteState).toBe(unarchivingState);
     expect(waitingCatchUp.isHandoffReadyToMount).toBe(false);
     expect(waitingCatchUp.isHandoffReadyToRelease).toBe(false);
 
     // Underfilled multi-page history loading older rows -> stay mounted behind overlay without releasing.
-    const waitingOlderFill = resolvePostRestoreDisplayedRouteState({
+    const waitingOlderFill = resolvePostUnarchiveDisplayedRouteState({
       handoff: duringReady,
       scopeKey,
       hasActiveWorkspace: true,
@@ -329,7 +370,7 @@ describe("post-restore handoff state machine", () => {
     expect(waitingOlderFill.isHandoffReadyToRelease).toBe(false);
 
     // Timeline synced, catch-up ready, and not loading older -> ready to release after settle rAFs.
-    const revealed = resolvePostRestoreDisplayedRouteState({
+    const revealed = resolvePostUnarchiveDisplayedRouteState({
       handoff: duringReady,
       scopeKey,
       hasActiveWorkspace: true,
@@ -343,13 +384,13 @@ describe("post-restore handoff state machine", () => {
       isRevealHeld: false,
       routeState: { kind: "ready" },
     });
-    expect(revealed.displayedRouteState).toBe(restoringState);
+    expect(revealed.displayedRouteState).toBe(unarchivingState);
     expect(revealed.isWaitingForHandoffReveal).toBe(true);
     expect(revealed.isHandoffReadyToMount).toBe(true);
     expect(revealed.isHandoffReadyToRelease).toBe(true);
 
     // Once handoff is cleared, routeState is returned directly.
-    const cleared = resolvePostRestoreDisplayedRouteState({
+    const cleared = resolvePostUnarchiveDisplayedRouteState({
       handoff: null,
       scopeKey,
       hasActiveWorkspace: true,
@@ -367,7 +408,7 @@ describe("post-restore handoff state machine", () => {
     expect(cleared.isWaitingForHandoffReveal).toBe(false);
 
     // Catch-up error also marks handoff ready to release immediately so the error callout is shown.
-    const errored = resolvePostRestoreDisplayedRouteState({
+    const errored = resolvePostUnarchiveDisplayedRouteState({
       handoff: duringReady,
       scopeKey,
       hasActiveWorkspace: true,
@@ -384,8 +425,12 @@ describe("post-restore handoff state machine", () => {
     expect(errored.isHandoffReadyToRelease).toBe(true);
   });
 
-  it("keeps Restoring up while on-screen workspace chrome holds the reveal", () => {
-    const handoff = nextPostRestoreHandoff({ current: null, scopeKey, routeState: restoringState });
+  it("keeps Unarchiving up while on-screen workspace chrome holds the reveal", () => {
+    const handoff = nextPostUnarchiveHandoff({
+      current: null,
+      scopeKey,
+      routeState: unarchivingState,
+    });
     const settled = {
       handoff,
       scopeKey,
@@ -401,22 +446,22 @@ describe("post-restore handoff state machine", () => {
     };
 
     // A tab row mounted behind the gate has not measured its tabs yet.
-    const held = resolvePostRestoreDisplayedRouteState({ ...settled, isRevealHeld: true });
-    expect(held.displayedRouteState).toBe(restoringState);
+    const held = resolvePostUnarchiveDisplayedRouteState({ ...settled, isRevealHeld: true });
+    expect(held.displayedRouteState).toBe(unarchivingState);
     expect(held.isHandoffReadyToMount).toBe(true);
     expect(held.isHandoffReadyToRelease).toBe(false);
 
-    const released = resolvePostRestoreDisplayedRouteState({ ...settled, isRevealHeld: false });
+    const released = resolvePostUnarchiveDisplayedRouteState({ ...settled, isRevealHeld: false });
     expect(released.isHandoffReadyToRelease).toBe(true);
   });
 
   it("marks handoff ready to release immediately when the workspace only has non-auto-open agents", () => {
-    const captured = nextPostRestoreHandoff({
+    const captured = nextPostUnarchiveHandoff({
       current: null,
       scopeKey,
-      routeState: restoringState,
+      routeState: unarchivingState,
     });
-    const resolved = resolvePostRestoreDisplayedRouteState({
+    const resolved = resolvePostUnarchiveDisplayedRouteState({
       handoff: captured,
       scopeKey,
       hasActiveWorkspace: true,
@@ -461,11 +506,11 @@ describe("post-restore handoff state machine", () => {
     ).toBe(true);
   });
 
-  it("resets handoff on disconnect, failure, non-restoring archived states, or workspace switch", () => {
-    const captured = nextPostRestoreHandoff({
+  it("resets handoff on disconnect, failure, non-unarchiving archived states, or workspace switch", () => {
+    const captured = nextPostUnarchiveHandoff({
       current: null,
       scopeKey,
-      routeState: restoringState,
+      routeState: unarchivingState,
     });
 
     const resetCases: WorkspaceRouteState[] = [
@@ -474,8 +519,15 @@ describe("post-restore handoff state machine", () => {
         hostName: "Laptop",
         connectionStatus: "offline",
         lastError: "closed",
+        helloRejection: null,
       },
-      { kind: "unreachable", hostName: "Laptop", connectionStatus: "offline", lastError: "closed" },
+      {
+        kind: "unreachable",
+        hostName: "Laptop",
+        connectionStatus: "offline",
+        lastError: "closed",
+        helloRejection: null,
+      },
       { kind: "loading", hostName: "Laptop", waitingFor: "workspace" },
       { kind: "missing", hostName: "Laptop" },
       { kind: "recoveryUnavailable", hostName: "Laptop", message: "missing" },
@@ -489,13 +541,13 @@ describe("post-restore handoff state machine", () => {
     ];
     for (const nextState of resetCases) {
       expect(
-        nextPostRestoreHandoff({ current: captured, scopeKey, routeState: nextState }),
+        nextPostUnarchiveHandoff({ current: captured, scopeKey, routeState: nextState }),
       ).toBeNull();
     }
 
     // Switching workspaces also resets.
     expect(
-      nextPostRestoreHandoff({
+      nextPostUnarchiveHandoff({
         current: captured,
         scopeKey: "srv_1:workspace-2",
         routeState: { kind: "ready" },

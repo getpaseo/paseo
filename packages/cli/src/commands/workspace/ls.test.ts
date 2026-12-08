@@ -51,6 +51,16 @@ describe("workspace ls", () => {
     getLastServerInfoMessage.mockReturnValue({ features: { workspaceLabels: true } });
   });
 
+  it("prints workspace status, including waiting, with default visibility", async () => {
+    fetchWorkspaces.mockResolvedValue(page([workspace("ws-1", { status: "waiting" })]));
+
+    const output = await list();
+
+    expect(output).toMatch(/STATUS/);
+    expect(output).toMatch(/waiting/);
+    expect(fetchWorkspaces).toHaveBeenCalledExactlyOnceWith({ page: { limit: 200 } });
+  });
+
   it("matches any supplied label across pages and preserves the background option", async () => {
     fetchWorkspaces
       .mockResolvedValueOnce(page([workspace("unlabeled")], "next"))

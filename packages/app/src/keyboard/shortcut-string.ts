@@ -200,10 +200,22 @@ const DISPLAY_KEY_ALIASES: Record<string, string> = {
   Escape: "Esc",
 };
 
+/** Keys that are themselves a shifted character, so their Shift goes without saying. */
+const SHIFTED_CHARACTERS: ReadonlySet<string> = new Set(
+  Object.entries(KEY_MAP).flatMap(([name, mapping]) =>
+    mapping.key !== undefined &&
+    Object.values(KEY_MAP).some((other) => other.shiftedKey === mapping.key)
+      ? [name]
+      : [],
+  ),
+);
+
 export function comboStringToShortcutKeys(comboString: string): ShortcutKey[] {
   const parts = comboString.split("+");
+  const impliesShift = SHIFTED_CHARACTERS.has(parts.at(-1) ?? "");
   const keys: ShortcutKey[] = [];
   for (const part of parts) {
+    if (part === "Shift" && impliesShift) continue;
     switch (part) {
       case "Cmd":
         keys.push("mod");
@@ -255,6 +267,22 @@ export function heldModifiersFromEvent(
  */
 export function isModifierKeyCode(code: string): boolean {
   return MODIFIER_CODES.has(code);
+}
+
+/**
+ * Unmodified or Shift-only combos on character/digit/space keys would type
+ * into a focused text control, so bindings using them require `editable: false`.
+ * Non-printable keys (`Enter`, `Tab`, `Escape`, `Backspace`, arrows, `F1`-`F12`)
+ * and modified combos (`Cmd`, `Ctrl`, `Alt`, `Mod`) are excluded.
+ */
+export function isPrintableKeyCombo(combo: KeyCombo): boolean {
+  if (combo.mod || combo.meta || combo.ctrl || combo.alt) {
+    return false;
+  }
+  if (combo.code === "Digit") {
+    return true;
+  }
+  return combo.key !== undefined && combo.key.length === 1;
 }
 
 export function keyboardEventToComboString(

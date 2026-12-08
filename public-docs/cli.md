@@ -266,6 +266,7 @@ Create and manage trusted plugins on a daemon:
 
 ```bash
 paseo plugin init ./plugin
+paseo plugin init ./plugin --server-only
 paseo plugin install ./plugin
 paseo plugin add owner/slug
 paseo plugin add git:owner/repository
@@ -441,6 +442,8 @@ Every daemon-connected CLI command accepts global `--home` or `--host`, before o
 | Neither                                    | Default local home, `~/.paseo`                         |
 
 Local-only `start`, `daemon run`, `config`, `onboard`, and `set-password` reject explicit `--host` and ignore `PASEO_HOST`. Endpoint operations retain TCP, Unix socket, Windows pipe, SSH, and pairing-offer transports. A host-side CLI controlling a container needs `--host` or `PASEO_HOST`.
+
+Relay pairing connections allow up to 90 seconds for the initial handshake.
 
 ## Hub
 

@@ -41,6 +41,9 @@ import {
   connectDirectHost,
   connectDirectHostExpectingPassword,
   pasteIntoDirectHost,
+  pasteClipboardIntoDirectField,
+  pasteIntoMiddleOfDirectHost,
+  typeDirectHostCharacters,
   fillDirectHostPromptPassword,
   openCompactSettings,
   expectCompactSettingsList,
@@ -56,6 +59,7 @@ import {
   fillDirectHostUri,
   expectDirectHostFormValues,
   expectDirectHostSslEnabled,
+  expectDirectHostSslDisabled,
   fillDirectHostAddress,
   toggleDirectHostSsl,
   expectDirectHostUriValue,
@@ -76,6 +80,7 @@ import {
   activateSidebarHostSettingsWithKeyboard,
   bindCommandCenterToEnter,
 } from "../support/helpers/settings";
+import { expectHostsSettingsOpen, manageHostsButton } from "../support/helpers/hosts";
 import { getServerId } from "../support/helpers/server-id";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
@@ -108,24 +113,25 @@ test.describe("Settings sidebar scroll position", () => {
     await expectSettingsSidebarScrollOffset(page, 0);
   });
 
-  test("updates appearance without losing the detail scroll or form edits", async ({ page }) => {
+  test("updates typography and normalizes font sizes in one Appearance visit", async ({ page }) => {
     await gotoAppShell(page);
     await openSettings(page);
     await openSettingsSection(page, "appearance");
-    const { offset, keywordColor } = await revealSettingsSyntaxTheme(page);
-    await changeSettingsSyntaxTheme(page, "Dracula");
-    await expectSettingsDetailScrollOffset(page, offset);
-    await expectSettingsSyntaxColorChanged(page, keywordColor);
-    await changeSettingsTypography(page);
-  });
 
-  test("shows normalized font sizes after committing out-of-range and empty values", async ({
-    page,
-  }) => {
-    await gotoAppShell(page);
-    await openSettings(page);
-    await openSettingsSection(page, "appearance");
-    await normalizeSettingsFontSizes(page);
+    await test.step("change the syntax theme without losing the detail scroll", async () => {
+      const { offset, keywordColor } = await revealSettingsSyntaxTheme(page);
+      await changeSettingsSyntaxTheme(page, "Dracula");
+      await expectSettingsDetailScrollOffset(page, offset);
+      await expectSettingsSyntaxColorChanged(page, keywordColor);
+    });
+
+    await test.step("apply valid font edits to Settings and the preview", async () => {
+      await changeSettingsTypography(page);
+    });
+
+    await test.step("normalize out-of-range and empty font sizes on commit", async () => {
+      await normalizeSettingsFontSizes(page);
+    });
   });
 
   test("keeps the sidebar context through interface font changes", async ({ page }) => {
@@ -370,6 +376,110 @@ test.describe("Settings sidebar navigation", () => {
       await expectDirectConnectionMode(page, "URI");
       await expectDirectHostUriValue(page, link);
       await expectDirectFormModeDisabled(page);
+    });
+  });
+
+  test("direct connection form smart-fills on paste without disrupting manual typing", async ({
+    page,
+  }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+    await expectDirectConnectionMode(page, "Form");
+
+    await test.step("pasting localhost:port splits Host and Port", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "localhost:6768");
+      await expectDirectHostFormValues(page, { host: "localhost", port: "6768", password: "" });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("pasting an https URI populates Host, Port, and Use SSL", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "https://myhost.ts.net:7443/");
+      await expectDirectHostFormValues(page, { host: "myhost.ts.net", port: "7443", password: "" });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("pasting a full Paseo URI populates Host, Port, Use SSL, and Password", async () => {
+      await pasteClipboardIntoDirectField(
+        page,
+        "Host",
+        "tcp://100.91.42.18:6769?ssl=false&password=my%20secret",
+      );
+      await expectDirectHostFormValues(page, {
+        host: "100.91.42.18",
+        port: "6769",
+        password: "my secret",
+      });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("pasting https without a port defaults Port to 443", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "https://tunnel.example.test");
+      await expectDirectHostFormValues(page, {
+        host: "tunnel.example.test",
+        port: "443",
+        password: "my secret",
+      });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("typing bare IPv6 and pasting into the middle of Host stay literal", async () => {
+      await typeDirectHostCharacters(page, "2001:1234::1");
+      await expectDirectHostFormValues(page, {
+        host: "2001:1234::1",
+        port: "443",
+        password: "my secret",
+      });
+
+      await pasteIntoMiddleOfDirectHost(page, "example.com", 2, "sub:9000");
+      await expectDirectHostFormValues(page, {
+        host: "exsub:9000ample.com",
+        port: "443",
+        password: "my secret",
+      });
+    });
+
+    await test.step("pasting a tcp URI without password clears a previous host password", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "tcp://second.example.test:7443");
+      await expectDirectHostFormValues(page, {
+        host: "second.example.test",
+        port: "7443",
+        password: "",
+      });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("clicking Use SSL after typing an https URL keeps SSL enabled", async () => {
+      await expectDirectHostSslDisabled(page);
+      await typeDirectHostCharacters(page, "https://typed.example.test:7443");
+      await toggleDirectHostSsl(page);
+      await expectDirectHostFormValues(page, {
+        host: "typed.example.test",
+        port: "7443",
+        password: "",
+      });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("pasting a host:port into Port fills Host and Port", async () => {
+      await pasteClipboardIntoDirectField(page, "Port", "hetzner.tail8a2f.ts.net:6768");
+      await expectDirectHostFormValues(page, {
+        host: "hetzner.tail8a2f.ts.net",
+        port: "6768",
+        password: "",
+      });
+    });
+
+    await test.step("pasting a live daemon address connects cleanly", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", `http://127.0.0.1:${getE2EDaemonPort()}/`);
+      await expectDirectHostFormValues(page, {
+        host: "127.0.0.1",
+        port: String(getE2EDaemonPort()),
+        password: "",
+      });
+      await expectDirectHostSslDisabled(page);
+      await connectDirectHost(page);
     });
   });
 
@@ -640,6 +750,18 @@ test.describe("Settings — compact master-detail", () => {
 
     await goBackInSettings(page);
     await expectAppRoute(page, workspaceRoute);
+
+    await test.step("the picker's cog opens Hosts and backs through the same way", async () => {
+      await page.getByTestId("sidebar-hosts-trigger").click();
+      await manageHostsButton(page).click();
+      await expectHostsSettingsOpen(page);
+
+      await goBackInSettings(page);
+      await expectCompactSettingsList(page);
+
+      await goBackInSettings(page);
+      await expectAppRoute(page, workspaceRoute);
+    });
   });
 
   test("switching the host picker on the settings list scopes host rows without navigating", async ({
@@ -695,15 +817,15 @@ test.describe("Settings — compact master-detail", () => {
 
 async function measureDockedNavigation(page: import("@playwright/test").Page, width: number) {
   await page.setViewportSize({ width, height: 951 });
-  const history = page.getByRole("button", { name: /^History/ }).filter({ visible: true });
+  const schedules = page.getByRole("button", { name: /^Schedules/ }).filter({ visible: true });
   const settings = page
     .getByRole("button", { name: "Settings", exact: true })
     .filter({ visible: true });
-  await expect(history).toBeVisible();
+  await expect(schedules).toBeVisible();
   await expect(settings).toBeVisible();
   return {
     width,
-    history: await history.evaluate((el) => el.getBoundingClientRect().height),
+    schedules: await schedules.evaluate((el) => el.getBoundingClientRect().height),
     settings: await settings.evaluate((el) => el.getBoundingClientRect().height),
   };
 }
@@ -726,8 +848,8 @@ async function expectConsistentDockedNavigation(page: import("@playwright/test")
   for (const width of [600, 669, 719, 720]) {
     const narrow = await measureDockedNavigation(page, width);
     expect
-      .soft(narrow.history, `History keeps its wide-layout density at ${width}`)
-      .toBeCloseTo(wide.history, 0);
+      .soft(narrow.schedules, `Schedules keeps its wide-layout density at ${width}`)
+      .toBeCloseTo(wide.schedules, 0);
     expect
       .soft(narrow.settings, `Settings keeps its wide-layout density at ${width}`)
       .toBeCloseTo(wide.settings, 0);

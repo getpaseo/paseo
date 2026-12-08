@@ -29,7 +29,7 @@ import {
   resolveVisibleFileSections,
 } from "./header-layout";
 import { hitTestDiffBodyPoint } from "./native-hit-testing";
-import { retainDiffViewport } from "./viewport";
+import { maxDiffScrollTop, retainDiffViewport } from "./viewport";
 import { HorizontalScroll } from "./horizontal-scroll.native";
 import {
   horizontalOffsetForPath,
@@ -88,13 +88,42 @@ export function DiffSurface(props: DiffSurfaceProps) {
     models: ReturnType<typeof buildDiffDocumentModel>[];
   } | null>(null);
   const consumedFocusRef = useRef<string | null>(null);
-  const scrollTop = useSharedValue(0);
+  const externalScrollStateRef = props.scrollStateRef;
+  const pendingScrollRestoreRef = useRef<number | null>(
+    externalScrollStateRef && externalScrollStateRef.current.verticalOffset > 0
+      ? externalScrollStateRef.current.verticalOffset
+      : null,
+  );
+  const scrollTop = useSharedValue(externalScrollStateRef?.current.verticalOffset ?? 0);
+  const syncScrollOffset = useCallback(
+    (nextTop: number) => {
+      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = nextTop;
+    },
+    [externalScrollStateRef],
+  );
+  const syncHorizontalOffsets = useCallback(
+    (nextOffsets: DiffHorizontalOffsets) => {
+      if (externalScrollStateRef) externalScrollStateRef.current.horizontalOffsets = nextOffsets;
+    },
+    [externalScrollStateRef],
+  );
   const { shift: keyboardShift } = useKeyboardShift();
   const keyboardSpacerStyle = useAnimatedStyle(
     () => ({ height: keyboardShift.value }),
     [keyboardShift],
   );
-  const horizontalOffsets = useSharedValue<DiffHorizontalOffsets>({});
+  const horizontalOffsets = useSharedValue<DiffHorizontalOffsets>(
+    externalScrollStateRef?.current.horizontalOffsets ?? {},
+  );
+  useAnimatedReaction(
+    () => horizontalOffsets.value,
+    (next, previous) => {
+      if (next !== previous) {
+        scheduleOnRN(syncHorizontalOffsets, next);
+      }
+    },
+    [syncHorizontalOffsets],
+  );
   const family = props.displayPreferences.monoFontFamily.trim() || SYSTEM_MONO;
   const typography = useMemo<DiffTypography>(
     () => ({
@@ -220,29 +249,44 @@ export function DiffSurface(props: DiffSurfaceProps) {
 
   const scrollHandler = useAnimatedScrollHandler((event) => {
     scrollTop.value = event.contentOffset.y;
+    scheduleOnRN(syncScrollOffset, event.contentOffset.y);
   });
 
   const layout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
     setViewport((current) => retainDiffViewport(current, { width, height }));
   }, []);
+  const contentInsetBottom = props.contentInsetBottom ?? 0;
   useLayoutEffect(() => {
     const previous = previousModelRef.current;
-    if (previous && previous !== model) {
+    const pendingRestore = pendingScrollRestoreRef.current;
+    if (pendingRestore !== null && model.height > 0 && viewport.width > 0) {
+      const target = Math.min(
+        pendingRestore,
+        maxDiffScrollTop(model.height, viewport.height, contentInsetBottom),
+      );
+      scrollTop.value = target;
+      scrollRef.current?.scrollTo({ y: target, animated: false });
+      syncScrollOffset(target);
+      pendingScrollRestoreRef.current = null;
+    } else if (previous && previous !== model) {
       const nextScrollTop = resolveRelayoutScrollTop(previous, model, scrollTop.value);
       if (shouldApplyRelayoutScroll(scrollTop.value, nextScrollTop)) {
         scrollTop.value = nextScrollTop;
         scrollRef.current?.scrollTo({ y: nextScrollTop, animated: false });
+        syncScrollOffset(nextScrollTop);
       }
     }
     previousModelRef.current = model;
-  }, [model, scrollTop]);
+  }, [contentInsetBottom, model, scrollTop, syncScrollOffset, viewport.height, viewport.width]);
   useLayoutEffect(() => {
-    horizontalOffsets.value = retainHorizontalOffsetsForPaths(
+    const retained = retainHorizontalOffsetsForPaths(
       horizontalOffsets.value,
-      model.files.map((file) => file.path),
+      props.files.map((file) => file.path),
     );
-  }, [horizontalOffsets, model.files]);
+    horizontalOffsets.value = retained;
+    syncHorizontalOffsets(retained);
+  }, [horizontalOffsets, props.files, syncHorizontalOffsets]);
 
   const mode = props.mode;
   const collapsedFilePaths = props.collapsedFilePaths;
@@ -256,12 +300,14 @@ export function DiffSurface(props: DiffSurfaceProps) {
     if (collapsedFilePaths.has(focusPath)) onToggleFile(focusPath);
     const file = model.files.find((entry) => entry.path === focusPath);
     if (file) {
+      pendingScrollRestoreRef.current = null;
       scrollTop.value = file.top;
       scrollRef.current?.scrollTo({ y: file.top, animated: false });
+      syncScrollOffset(file.top);
       consumedFocusRef.current = requestKey;
+      mode.onFocusConsumed?.(requestKey);
     }
-  }, [collapsedFilePaths, mode, model.files, onToggleFile, scrollTop]);
-  const contentInsetBottom = props.contentInsetBottom ?? 0;
+  }, [collapsedFilePaths, mode, model.files, onToggleFile, scrollTop, syncScrollOffset]);
   const contentStyle = useMemo(
     () => ({
       minHeight: Math.max(model.height, viewport.height) + contentInsetBottom,

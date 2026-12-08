@@ -398,6 +398,20 @@ describe("ReplicaCache", () => {
     expect(restored.workspaces.get(workspace.id)?.forgeWeb).toEqual(forgeWeb);
   });
 
+  it("preserves a waiting workspace status across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory();
+    const workspace = normalizeWorkspaceDescriptor({ ...workspacePayload(), status: "waiting" });
+    baseline.workspaces.set(workspace.id, workspace);
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+    const reader = createCache(storage);
+    expect((await reader.readDirectory(SERVER_ID)).workspaces.get(workspace.id)?.status).toBe(
+      "waiting",
+    );
+  });
+
   it("preserves workspace sorting timestamps across cache reopen", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
@@ -1436,6 +1450,7 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
           error: null,
           detail: { type: "plain_text", text: "Done" },
           metadata: { intent: "Deliver result" },
+          mcp: { server: "paseo", tool: "send_agent_message" },
           agentMessage: {
             event: "finished",
             sender: { id: "remote::worker", title: "Reviewer" },
@@ -1539,6 +1554,43 @@ it("retains workspace metadata across replica-cache reload and invalidates pre-m
   const row = storage.rows.get(key)!;
   const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
   delete legacyPayload.metadata;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
+it("retains a workspace's waiting count across reload and invalidates rows written without it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const waiting = normalizeWorkspaceDescriptor({
+    ...workspacePayload(),
+    status: "waiting",
+    waitingOn: 3,
+  });
+  baseline.workspaces.set(waiting.id, waiting);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.workspaces.get(waiting.id)?.waitingOn).toBe(3);
+
+  // A row written before the count was stored would restore as "waiting on nothing" and the
+  // cursor would stay current, so it must invalidate the workspace cursor instead.
+  const key = `${SERVER_ID}:workspace:${waiting.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.waitingOn;
   storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
 
   const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);

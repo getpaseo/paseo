@@ -8,6 +8,23 @@ function expectMapped<T>(item: T | null): T {
 }
 
 describe("codex tool-call mapper", () => {
+  it.each([
+    { server: "test_mcp", tool: "echo_ping", mcp: { server: "test_mcp", tool: "echo_ping" } },
+    { server: "paseo", tool: "speak", mcp: { server: "paseo", tool: "speak" } },
+    { server: undefined, tool: "echo_ping", mcp: undefined },
+  ])("keeps the MCP identity of $tool from server $server", ({ server, tool, mcp }) => {
+    const item = mapCodexToolCallFromThreadItem({
+      type: "mcpToolCall",
+      id: "codex-mcp-1",
+      status: "completed",
+      server,
+      tool,
+      arguments: {},
+    });
+
+    expect(expectMapped(item).mcp).toEqual(mcp);
+  });
+
   it("maps commandExecution start into running canonical call", () => {
     const item = expectMapped(
       mapCodexToolCallFromThreadItem({
@@ -148,6 +165,55 @@ describe("codex tool-call mapper", () => {
       output: '214  export type AgentPermissionRequestKind = "tool";',
       exitCode: 0,
     });
+  });
+
+  it.each([1, 127])("reports command exit code %i without changing failed status", (exitCode) => {
+    const item = expectMapped(
+      mapCodexToolCallFromThreadItem({
+        type: "commandExecution",
+        id: "failed-search",
+        status: "failed",
+        command: "rg missing existing.txt",
+        aggregatedOutput: "diagnostic output",
+        exitCode,
+      }),
+    );
+
+    expect(item).toMatchObject({
+      status: "failed",
+      error: { message: `Command exited with code ${exitCode}` },
+      detail: {
+        type: "shell",
+        command: "rg missing existing.txt",
+        output: "diagnostic output",
+        exitCode,
+      },
+    });
+  });
+
+  it.each([-1, null])("keeps generic failure for an invocation failure: %s", (exitCode) => {
+    expect(
+      mapCodexToolCallFromThreadItem({
+        type: "commandExecution",
+        id: "invocation-failure",
+        status: "failed",
+        command: "pwd",
+        exitCode,
+      }),
+    ).toMatchObject({ status: "failed", error: { message: "Tool call failed" } });
+  });
+
+  it("preserves an explicit command error even with an exit code", () => {
+    expect(
+      mapCodexToolCallFromThreadItem({
+        type: "commandExecution",
+        id: "invocation-failure",
+        status: "failed",
+        command: "pwd",
+        exitCode: 1,
+        error: { message: "Invocation denied", code: "DENIED" },
+      }),
+    ).toMatchObject({ status: "failed", error: { message: "Invocation denied", code: "DENIED" } });
   });
 
   it("maps running known tool variants with detail for early summaries", () => {
@@ -819,6 +885,7 @@ describe("codex tool-call mapper", () => {
       type: "tool_call",
       callId: "codex-call-3",
       name: "custom.run",
+      mcp: { server: "custom", tool: "run" },
       status: "failed",
       error: { message: "boom" },
       detail: {
@@ -1099,6 +1166,7 @@ describe("codex tool-call mapper", () => {
       type: "tool_call",
       callId: "codex-browser-screenshot",
       name: "paseo.browser_screenshot",
+      mcp: { server: "paseo", tool: "browser_screenshot" },
       status: "completed",
       error: null,
       detail: {

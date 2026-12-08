@@ -160,18 +160,38 @@ export async function terminateProcess(
   child: ChildProcess,
   signal: NodeJS.Signals = "SIGKILL",
 ): Promise<void> {
-  if (process.platform !== "win32") {
+  return terminateProcessWith(child, signal);
+}
+
+export async function terminateProcessWith(
+  child: Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "kill">,
+  signal: NodeJS.Signals = "SIGKILL",
+  deps: { platform?: NodeJS.Platform; exec?: typeof execCommand } = {},
+): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if ((deps.platform ?? process.platform) !== "win32") {
     child.kill(signal);
     return;
   }
   if (child.pid === undefined) return;
-  try {
-    await execCommand("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-      shell: false,
-      timeout: 5000,
-    });
-  } catch (error) {
-    // The process can finish between its close check and taskkill.
-    if (!(error instanceof Error && "code" in error && error.code === 128)) throw error;
+  await terminateWindowsTree(child.pid, deps.exec ?? execCommand);
+}
+
+async function terminateWindowsTree(pid: number, exec: typeof execCommand): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await exec("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+        shell: false,
+        timeout: 5000,
+      });
+      return;
+    } catch (error) {
+      if (error instanceof Error && "killed" in error && error.killed === true) throw error;
+      if (error instanceof Error && "code" in error && error.code === 128) return;
+      // A child can exit during tree enumeration. Retry taskkill rather than killing only
+      // the launcher: its descendants may still own the provider session.
+      if (!(error instanceof Error && "code" in error && error.code === 1) || attempt === 2)
+        throw error;
+    }
   }
 }

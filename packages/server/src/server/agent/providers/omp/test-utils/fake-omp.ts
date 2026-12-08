@@ -20,7 +20,7 @@ import type {
   OmpThinkingLevel,
 } from "../rpc-types.js";
 import { buildOmpLaunch } from "../runtime.js";
-import { OMP_BACKGROUND_WORK_STATUS_KEY } from "../background-work-extension.js";
+import { OMP_BACKGROUND_WORK_STATUS_KEY } from "../integration-extension.js";
 
 type FakeOmpSubagentSubscriptionLevel = "off" | "progress" | "events";
 type FakeOmpSubagentStatus = "pending" | "running" | "completed" | "failed" | "aborted";

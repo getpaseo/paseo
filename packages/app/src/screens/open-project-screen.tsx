@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 import { View, Text, Pressable, ScrollView } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useRouter } from "expo-router";
-import { FolderOpen, Inbox, Plug, Smartphone } from "lucide-react-native";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Inbox from "lucide-react-native/icons/inbox";
+import Plug from "lucide-react-native/icons/plug";
+import Smartphone from "lucide-react-native/icons/smartphone";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
 import { CommunityLinks } from "@/components/community-links";
 import { MenuHeader } from "@/components/headers/menu-header";
@@ -21,7 +24,6 @@ import {
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { PairDeviceModal } from "@/devices";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
-import { WINDOW_CONTENT_DATASET } from "@/components/desktop/titlebar-drag-region";
 
 export function OpenProjectScreen() {
   const { t } = useTranslation();
@@ -61,11 +63,7 @@ export function OpenProjectScreen() {
   return (
     <View style={styles.container}>
       <MenuHeader borderless />
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        dataSet={WINDOW_CONTENT_DATASET}
-      >
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
         <View style={styles.content}>
           <View style={styles.logo}>
             <PaseoLogo size={52} />
