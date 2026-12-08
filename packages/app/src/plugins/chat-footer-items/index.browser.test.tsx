@@ -104,6 +104,7 @@ function makePlugin(
     chatFooterItems,
     timelineTransformers: [],
     timelineRenderers: [],
+    timelineFooters: [],
     notificationOpenHandlers: [],
     ...overrides,
   };

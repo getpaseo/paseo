@@ -32,9 +32,7 @@ class FakePluginRegistry implements PluginNotificationOpenRegistry {
 
   install(plugin: InstalledPlugin): void {
     this.plugins = [
-      ...this.plugins.filter(
-        (p) => !(p.serverId === plugin.serverId && p.id === plugin.id),
-      ),
+      ...this.plugins.filter((p) => !(p.serverId === plugin.serverId && p.id === plugin.id)),
       plugin,
     ];
     this.notify();
@@ -113,8 +111,7 @@ function createHarness(registry = new FakePluginRegistry()) {
   const workspaces: Array<{ serverId: string; workspaceId: string }> = [];
   const routes: string[] = [];
   const focusedHosts: string[] = [];
-  const errors: Array<{ error: unknown; serverId: string; pluginId: string }> =
-    [];
+  const errors: Array<{ error: unknown; serverId: string; pluginId: string }> = [];
 
   return {
     registry,
@@ -197,9 +194,7 @@ describe("openPluginNotification", () => {
         data: { buildId: 42 },
       },
     ]);
-    expect(harness.routes).toEqual([
-      "/h/srv-1/plugin/ci-alerts/surface/report?param.buildId=42",
-    ]);
+    expect(harness.routes).toEqual(["/h/srv-1/plugin/ci-alerts/surface/report?param.buildId=42"]);
     expect(harness.workspaces).toEqual([]);
   });
 
@@ -243,9 +238,7 @@ describe("openPluginNotification", () => {
     harness.registry.setCatalogStatus("srv-1", "ready");
 
     await pending;
-    expect(harness.agents).toEqual([
-      { serverId: "srv-1", agentId: "agent-99" },
-    ]);
+    expect(harness.agents).toEqual([{ serverId: "srv-1", agentId: "agent-99" }]);
     expect(harness.focusedHosts).toEqual(["srv-1"]);
   });
 
@@ -277,9 +270,7 @@ describe("openPluginNotification", () => {
       notificationId: "n-workspace",
       open: { type: "workspace", workspaceId: "ws-1" },
     });
-    expect(harness.workspaces).toEqual([
-      { serverId: "srv-1", workspaceId: "ws-1" },
-    ]);
+    expect(harness.workspaces).toEqual([{ serverId: "srv-1", workspaceId: "ws-1" }]);
 
     await harness.dispatch({
       kind: "plugin",
@@ -335,9 +326,7 @@ describe("openPluginNotification", () => {
     });
 
     expect(harness.errors).toHaveLength(1);
-    expect(harness.routes).toEqual([
-      "/h/srv-1/plugin/buggy-plugin/surface/main",
-    ]);
+    expect(harness.routes).toEqual(["/h/srv-1/plugin/buggy-plugin/surface/main"]);
   });
 
   it("falls back to declarative open when every registered onNotificationOpen handler throws", async () => {
@@ -364,8 +353,6 @@ describe("openPluginNotification", () => {
     });
 
     expect(harness.errors).toHaveLength(1);
-    expect(harness.agents).toEqual([
-      { serverId: "srv-1", agentId: "agent-fallback" },
-    ]);
+    expect(harness.agents).toEqual([{ serverId: "srv-1", agentId: "agent-fallback" }]);
   });
 });
