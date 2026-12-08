@@ -4,6 +4,7 @@ import { registerPluginTools } from "./plugin-tools.js";
 import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
+import { TOP_LEVEL_QUEUED_PROMPT_GUIDANCE } from "../agent-messages/guidance.js";
 import {
   createHostResolver,
   HostOperationRejectedError,
@@ -2273,9 +2274,7 @@ function createToolCatalog(
         void receipt.dispatched.catch(() => {
           rejectNotification();
         });
-        const guidance = callerAgentId
-          ? receipt.guidance
-          : "Accepted into the queue. Ordinary prompts wait for an active turn to end. Some provider commands can run alongside an active turn. A separate steer or interrupt sends its own prompt and leaves this prompt queued.";
+        const guidance = callerAgentId ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
         return {
           content: [],
           structuredContent: {
