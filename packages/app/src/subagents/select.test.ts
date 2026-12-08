@@ -146,6 +146,52 @@ describe("selectSubagentsForParent", () => {
     ).toBe("Codex worker · 4.2k tokens");
   });
 
+  it("reuses provider parent membership across descriptor updates", () => {
+    const store = useProviderSubagentStore.getState();
+    const subagent = {
+      id: "provider-child",
+      parentAgentId: "parent-a",
+      provider: "codex" as const,
+      title: "Provider child",
+      description: null,
+      status: "running" as const,
+      createdAt: "2026-03-08T10:01:00.000Z",
+      updatedAt: "2026-03-08T10:02:00.000Z",
+      toolCallId: null,
+    };
+    const params = { serverId: SERVER_ID, parentAgentId: "parent-a" };
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent });
+    const select = () =>
+      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), params, true);
+    expect(select().map(({ status }) => status)).toEqual(["running"]);
+
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...subagent, status: "completed" },
+    });
+    const enumerate = vi.spyOn(useProviderSubagentStore.getState().descriptors, "keys");
+    expect(select().map(({ status }) => status)).toEqual(["completed"]);
+    expect(enumerate).not.toHaveBeenCalled();
+
+    const previous = useProviderSubagentStore.getState();
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...subagent, id: "other", parentAgentId: "parent-b" },
+    });
+    const other = { ...params, parentAgentId: "parent-b" };
+    expect(selectProviderSubagentsForParent(previous, other, true)).toEqual([]);
+    expect(
+      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), other, true),
+    ).toHaveLength(1);
+
+    store.applyUpdate(SERVER_ID, {
+      kind: "remove",
+      parentAgentId: params.parentAgentId,
+      subagentId: subagent.id,
+    });
+    expect(select()).toEqual([]);
+  });
+
   it("hides locally dismissed provider children while retaining their descriptor", () => {
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {

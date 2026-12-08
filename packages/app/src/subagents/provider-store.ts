@@ -5,6 +5,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { create } from "zustand";
+import { inheritProviderSubagentIndex } from "./provider-index";
 import { applyStreamEvent } from "@/types/stream";
 import {
   processTimelineResponse,
@@ -216,6 +217,7 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
           timelines.set(key, settleTimeline(current, subagent));
         }
       }
+      inheritProviderSubagentIndex(state.descriptors, descriptors, prefix);
       return { descriptors, timelines, hiddenFromTrack };
     });
   },
@@ -231,6 +233,11 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
         const hiddenFromTrack = new Set(state.hiddenFromTrack);
         const previous = descriptors.get(key);
         descriptors.set(key, payload.subagent);
+        inheritProviderSubagentIndex(
+          state.descriptors,
+          descriptors,
+          previous ? undefined : parentPrefix(serverId, payload.subagent.parentAgentId),
+        );
         if (payload.subagent.status === "running") {
           hiddenFromTrack.delete(key);
         }
@@ -246,6 +253,11 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
         const key = providerSubagentKey(serverId, payload.parentAgentId, payload.subagentId);
         const descriptors = new Map(state.descriptors);
         descriptors.delete(key);
+        inheritProviderSubagentIndex(
+          state.descriptors,
+          descriptors,
+          parentPrefix(serverId, payload.parentAgentId),
+        );
         const timelines = new Map(state.timelines);
         timelines.delete(key);
         return { descriptors, timelines };
