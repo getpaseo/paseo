@@ -14,6 +14,23 @@ export interface HighlightSegment {
   marked: boolean;
 }
 
+function prepareHighlightTokens(query: string, typoTolerant: boolean, subsequence?: boolean) {
+  return tokenizeQuery(query).map((token) => ({
+    token,
+    options: { fuzzy: typoTolerant ? fuzzyPolicyForToken(token) : null, subsequence },
+  }));
+}
+
+// Keep only the most recently painted query. Result rows share the same token preparation.
+let highlightQuery:
+  | {
+      query: string;
+      typoTolerant: boolean;
+      subsequence: boolean | undefined;
+      tokens: ReturnType<typeof prepareHighlightTokens>;
+    }
+  | undefined;
+
 /**
  * Splits text into marked and unmarked runs. Ranges are clamped and skipped
  * rather than trusted: they arrive over the wire, and a stale one must not slice
@@ -51,23 +68,38 @@ export function findHighlightRanges(
   text: string,
   options: TextFieldsOptions = {},
 ): MatchRange[] {
-  const ranges = tokenizeQuery(query)
-    .flatMap((token) => {
-      const score = scoreMatch(token, text, {
-        fuzzy: options.typoTolerant ? fuzzyPolicyForToken(token) : null,
-        subsequence: options.subsequence,
-      });
-      return score ? matchRanges(token, text, score) : [];
-    })
-    .sort((left, right) => left.start - right.start);
-  const merged: MatchRange[] = [];
-  for (const range of ranges) {
-    const last = merged.at(-1);
-    if (last && range.start <= last.start + last.length) {
-      last.length = Math.max(last.length, range.start + range.length - last.start);
-    } else {
-      merged.push({ ...range });
+  const { typoTolerant = false, subsequence } = options;
+  if (
+    highlightQuery?.query !== query ||
+    highlightQuery.typoTolerant !== typoTolerant ||
+    highlightQuery.subsequence !== subsequence
+  ) {
+    highlightQuery = {
+      query,
+      typoTolerant,
+      subsequence,
+      tokens: prepareHighlightTokens(query, typoTolerant, subsequence),
+    };
+  }
+  const ranges: MatchRange[] = [];
+  for (const entry of highlightQuery.tokens) {
+    const score = scoreMatch(entry.token, text, entry.options);
+    if (score) {
+      for (const range of matchRanges(entry.token, text, score)) ranges.push(range);
     }
   }
-  return merged;
+  if (ranges.length < 2) return ranges;
+  ranges.sort((left, right) => left.start - right.start);
+  let count = 1;
+  for (let index = 1; index < ranges.length; index++) {
+    const range = ranges[index]!;
+    const last = ranges[count - 1]!;
+    if (range.start <= last.start + last.length) {
+      last.length = Math.max(last.length, range.start + range.length - last.start);
+    } else {
+      ranges[count++] = range;
+    }
+  }
+  ranges.length = count;
+  return ranges;
 }
