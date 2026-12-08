@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { basename, resolve } from "node:path";
 import type pino from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -942,9 +943,9 @@ export class WorkspaceDirectory {
       }));
   }
 
-  async listObservationTargets(): Promise<
-    Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">[]
-  > {
+  async listObservationTargets(
+    signal?: AbortSignal,
+  ): Promise<Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">[]> {
     const [workspaces, projects] = await Promise.all([
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
@@ -952,7 +953,8 @@ export class WorkspaceDirectory {
     const candidates = activeWorkspaceRecords(workspaces, projects).filter(
       (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
     );
-    return sortWorkspaceObservationTargets(candidates).map((workspace) => ({
+    const ordered = await prepareWorkspaceObservationTargets(candidates, signal);
+    return ordered.map((workspace) => ({
       id: workspace.workspaceId,
       workspaceDirectory: workspace.cwd,
       workspaceKind: workspace.kind,
@@ -1675,4 +1677,103 @@ export function sortWorkspaceObservationTargets<T extends WorkspaceObservationPr
       0,
   );
   return Array.from(order, (index) => targets[index]!);
+}
+
+const OBSERVATION_SORT_BATCH_SIZE = 32_768;
+
+async function sortObservationPass(
+  order: Uint32Array,
+  next: Uint32Array,
+  keys: Uint32Array | Uint16Array,
+  shift: number,
+  counts: Uint32Array,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  counts.fill(0);
+  const first = (keys[0]! >>> shift) & 0xffff;
+  let varies = false;
+  for (let start = 0; start < order.length; start += OBSERVATION_SORT_BATCH_SIZE) {
+    const end = Math.min(order.length, start + OBSERVATION_SORT_BATCH_SIZE);
+    for (let index = start; index < end; index++) {
+      const digit = (keys[index]! >>> shift) & 0xffff;
+      counts[digit]!++;
+      varies ||= digit !== first;
+    }
+    await setImmediate();
+    signal?.throwIfAborted();
+  }
+  if (!varies) return false;
+
+  let offset = 0;
+  for (let digit = 0; digit < counts.length; digit++) {
+    const size = counts[digit]!;
+    counts[digit] = offset;
+    offset += size;
+  }
+  for (let start = 0; start < order.length; start += OBSERVATION_SORT_BATCH_SIZE) {
+    const end = Math.min(order.length, start + OBSERVATION_SORT_BATCH_SIZE);
+    for (let index = start; index < end; index++) {
+      const position = order[index]!;
+      const digit = (keys[position]! >>> shift) & 0xffff;
+      next[counts[digit]!++] = position;
+    }
+    await setImmediate();
+    signal?.throwIfAborted();
+  }
+  return true;
+}
+
+/** Stable radix passes keep large observer priorities off the synchronous sort path. */
+export async function prepareWorkspaceObservationTargets<
+  T extends WorkspaceObservationPriorityInput,
+>(targets: T[], signal?: AbortSignal): Promise<T[]> {
+  signal?.throwIfAborted();
+  const length = targets.length;
+  if (length < OBSERVATION_SORT_BATCH_SIZE) return sortWorkspaceObservationTargets(targets);
+
+  const highWord = new Uint32Array(length);
+  const lowWord = new Uint32Array(length);
+  const priority = new Uint16Array(length);
+  let order = new Uint32Array(length);
+  let next = new Uint32Array(length);
+  for (let start = 0; start < length; start += OBSERVATION_SORT_BATCH_SIZE) {
+    const end = Math.min(length, start + OBSERVATION_SORT_BATCH_SIZE);
+    for (let index = start; index < end; index++) {
+      const target = targets[index]!;
+      const timestamp = latestWorkspaceActivityMs(target);
+      // Invert both words for descending timestamps. Missing dates sort last.
+      const hasTimestamp = Number.isFinite(timestamp);
+      highWord[index] = hasTimestamp ? ~(Math.floor(timestamp / 2 ** 32) ^ 0x80000000) : 0xffffffff;
+      lowWord[index] = hasTimestamp ? ~(timestamp >>> 0) : 0xffffffff;
+      const bucket = target.status
+        ? getWorkspaceStateBucketPriority(target.status)
+        : DONE_BUCKET_PRIORITY;
+      priority[index] =
+        (Number(Boolean(target.background)) * 2 + Number(!target.pinnedAt)) * 256 + bucket;
+      order[index] = index;
+    }
+    await setImmediate();
+    signal?.throwIfAborted();
+  }
+
+  const counts = new Uint32Array(1 << 16);
+  for (const [keys, shift] of [
+    [lowWord, 0],
+    [lowWord, 16],
+    [highWord, 0],
+    [highWord, 16],
+    [priority, 0],
+  ] as const) {
+    if (await sortObservationPass(order, next, keys, shift, counts, signal)) {
+      [order, next] = [next, order];
+    }
+  }
+  const result: T[] = [];
+  for (let start = 0; start < length; start += OBSERVATION_SORT_BATCH_SIZE) {
+    const end = Math.min(length, start + OBSERVATION_SORT_BATCH_SIZE);
+    for (let index = start; index < end; index++) result.push(targets[order[index]!]!);
+    await setImmediate();
+    signal?.throwIfAborted();
+  }
+  return result;
 }

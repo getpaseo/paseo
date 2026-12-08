@@ -18,6 +18,7 @@ import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "./messages.js";
 import {
   compareWorkspaceObservationPriority,
+  prepareWorkspaceObservationTargets,
   sortWorkspaceObservationTargets,
   WorkspaceDirectory,
 } from "./workspace-directory.js";
@@ -1128,6 +1129,26 @@ test("memoized workspace observation ordering preserves ties and invalid dates",
   expect(sortWorkspaceObservationTargets(targets.slice())).toEqual(
     targets.slice().sort(compareWorkspaceObservationPriority),
   );
+});
+
+test("cooperative observation ranking preserves signed dates and mixed priorities", async () => {
+  const targets = Array.from({ length: 35_000 }, (_, index) => ({
+    id: index,
+    status: index % 4 === 0 ? ("running" as const) : ("done" as const),
+    background: index % 11 === 0,
+    pinnedAt: index % 5 === 0 ? NOW : null,
+    updatedAt:
+      index % 7 === 0
+        ? "invalid"
+        : new Date((Math.imul(index, 2_654_435_761) | 0) * 3_000_000).toISOString(),
+  }));
+  const expected = targets.slice().sort(compareWorkspaceObservationPriority);
+  expect(await prepareWorkspaceObservationTargets(targets)).toEqual(expected);
+
+  const controller = new AbortController();
+  const ranking = prepareWorkspaceObservationTargets(targets, controller.signal);
+  controller.abort();
+  await expect(ranking).rejects.toMatchObject({ name: "AbortError" });
 });
 
 test("listObservationTargets orders non-background, pinned, and most recently updated workspaces first without hydrating app data", async () => {

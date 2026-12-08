@@ -309,7 +309,7 @@ import {
 } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
-  sortWorkspaceObservationTargets,
+  prepareWorkspaceObservationTargets,
   projectWorkspaceDescriptorRecord,
   resolveWorkspaceDescriptorName,
   resolveWorkspaceRootAgent,
@@ -997,6 +997,7 @@ export class Session {
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
   private readonly workspaceArchiveOperations: WorkspaceArchiveOperations;
   private readonly workspaceGitObserver: WorkspaceGitObserverService;
+  private workspaceObserverReconcile: AbortController | undefined;
   private readonly workspaceDirectory: WorkspaceDirectory;
   private readonly voiceSessions: VoiceSessions;
   private readonly checkoutSession: CheckoutSession;
@@ -8202,19 +8203,29 @@ export class Session {
   }
 
   private async reconcileWorkspaceGitObservers(): Promise<void> {
-    const all = this.wantsEvent("checkout_status_update")
-      ? await this.workspaceDirectory.listObservationTargets()
-      : [];
-    const targets: WorkspaceDescriptorPayload[] = [];
-    for (const subscription of this.workspaceUpdatesSubscriptions.values()) {
-      for (const update of subscription.lastEmittedByWorkspaceId.values()) {
-        if (update.kind === "upsert") targets.push(update.workspace);
+    this.workspaceObserverReconcile?.abort();
+    const run = new AbortController();
+    this.workspaceObserverReconcile = run;
+    try {
+      const all = this.wantsEvent("checkout_status_update")
+        ? await this.workspaceDirectory.listObservationTargets(run.signal)
+        : [];
+      const targets: WorkspaceDescriptorPayload[] = [];
+      for (const subscription of this.workspaceUpdatesSubscriptions.values()) {
+        for (const update of subscription.lastEmittedByWorkspaceId.values()) {
+          if (update.kind === "upsert") targets.push(update.workspace);
+        }
       }
+      const entries = await prepareWorkspaceObservationTargets(targets, run.signal);
+      run.signal.throwIfAborted();
+      this.workspaceGitObserver.reconcileObservers(
+        this.wantsEvent("checkout_status_update") ? [...entries, ...all] : entries,
+      );
+    } catch (error) {
+      if (!run.signal.aborted) throw error;
+    } finally {
+      if (this.workspaceObserverReconcile === run) this.workspaceObserverReconcile = undefined;
     }
-    const entries = sortWorkspaceObservationTargets(targets);
-    this.workspaceGitObserver.reconcileObservers(
-      this.wantsEvent("checkout_status_update") ? [...entries, ...all] : entries,
-    );
   }
 
   private seedWorkspaceSubscriptionSnapshot(
@@ -10883,6 +10894,7 @@ export class Session {
 
     this.checkoutSession.cleanup();
 
+    this.workspaceObserverReconcile?.abort();
     this.workspaceGitObserver.dispose();
   }
 }
