@@ -60,6 +60,7 @@ export interface FetchRefInput {
 }
 
 export class MissingCheckoutTargetError extends Error {
+  readonly code = "missing_checkout_target";
   readonly action = "checkout";
 
   constructor() {

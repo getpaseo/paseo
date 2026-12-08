@@ -3,7 +3,7 @@ title: GitHub for Hub
 description: Create the GitHub App your self-hosted Hub uses for repository access and event triggers.
 nav: GitHub App
 order: 78
-category: Hub
+category: Operations
 ---
 
 # GitHub for Hub
