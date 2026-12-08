@@ -233,6 +233,10 @@ export const ko: TranslationResources = {
       pasteImageFailed: "이미지를 붙여넣지 못했습니다.",
       fileTooLarge: "{{fileName}}이(가) 너무 큽니다 (최대 {{size}})",
     },
+    modelChange: {
+      switched: "{{model}}(으)로 전환됨",
+      defaultModel: "기본 모델로 전환됨",
+    },
     providerSwitch: {
       switchingNextMessage: "다음 메시지에서 {{provider}}(으)로 전환합니다",
       switchingAfterTurn: "이 턴이 끝난 후 {{provider}}(으)로 전환합니다",

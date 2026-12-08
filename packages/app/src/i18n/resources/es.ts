@@ -235,6 +235,10 @@ export const es: TranslationResources = {
       pasteImageFailed: "No se pudo pegar la imagen",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
+    modelChange: {
+      switched: "Se cambió a {{model}}",
+      defaultModel: "Se cambió al modelo predeterminado",
+    },
     providerSwitch: {
       switchingNextMessage: "Cambiando a {{provider}} en el próximo mensaje",
       switchingAfterTurn: "Se cambiará a {{provider}} después de este turno",

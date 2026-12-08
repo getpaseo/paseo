@@ -235,6 +235,10 @@ export const ja: TranslationResources = {
       pasteImageFailed: "画像を貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
     },
+    modelChange: {
+      switched: "{{model}} に切り替えました",
+      defaultModel: "デフォルトモデルに切り替えました",
+    },
     providerSwitch: {
       switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",
       switchingAfterTurn: "このターン終了後に {{provider}} に切り替えます",

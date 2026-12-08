@@ -233,6 +233,10 @@ export const zhCN: TranslationResources = {
       pasteImageFailed: "无法粘贴图片",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
+    modelChange: {
+      switched: "已切换到 {{model}}",
+      defaultModel: "已切换到默认模型",
+    },
     providerSwitch: {
       switchingNextMessage: "下一条消息将切换到 {{provider}}",
       switchingAfterTurn: "本轮结束后将切换到 {{provider}}",

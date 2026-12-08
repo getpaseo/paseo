@@ -234,6 +234,10 @@ export const ptBR: TranslationResources = {
       pasteImageFailed: "Falha ao colar a imagem",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
     },
+    modelChange: {
+      switched: "Alterado para {{model}}",
+      defaultModel: "Alterado para o modelo padrão",
+    },
     providerSwitch: {
       switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",
       switchingAfterTurn: "Trocará para {{provider}} após este turno",

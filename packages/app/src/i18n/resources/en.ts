@@ -231,6 +231,10 @@ export const en = {
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
+    modelChange: {
+      switched: "Switched to {{model}}",
+      defaultModel: "Switched to the default model",
+    },
     providerSwitch: {
       switchingNextMessage: "Switching to {{provider}} on next message",
       switchingAfterTurn: "Will switch to {{provider}} after this turn",

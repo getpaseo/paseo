@@ -165,6 +165,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     sourceType: z.enum(["error", "notification"]),
     level: z.enum(["info", "warning", "error"]),
     message: z.string(),
+    modelChange: z.strictObject({ model: z.string().nullable() }).optional(),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -563,6 +564,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         sourceType: item.sourceType,
         level: item.level,
         message: item.message,
+        ...(item.modelChange ? { modelChange: item.modelChange } : {}),
       };
     case "compaction":
       return {
@@ -695,6 +697,7 @@ function deserializeBuiltinTimelineItem(
         sourceType: item.sourceType,
         level: item.level,
         message: item.message,
+        ...(item.modelChange ? { modelChange: item.modelChange } : {}),
       };
     case "compaction":
       return {
@@ -706,31 +709,37 @@ function deserializeBuiltinTimelineItem(
       };
     case "provider_switch":
       return deserializeProviderSwitchItem(base, item);
-    case "tool_call": {
-      const tool = item.item;
-      if (tool.type !== "tool_call") {
-        throw new Error("Stored tool call contains a non-tool timeline item");
-      }
-      return {
-        ...base,
-        kind: item.kind,
-        ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
-        payload: {
-          source: "agent",
-          data: {
-            provider: item.provider,
-            callId: tool.callId,
-            name: tool.name,
-            status: tool.status,
-            error: tool.error,
-            detail: tool.detail,
-            ...(tool.metadata ? { metadata: tool.metadata } : {}),
-            ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
-          },
-        },
-      };
-    }
+    case "tool_call":
+      return deserializeToolCallItem(base, item);
   }
+}
+
+function deserializeToolCallItem(
+  base: { id: string; timestamp: Date; timelineCursor?: number; turnId?: string },
+  item: Extract<StoredTimelineItem, { kind: "tool_call" }>,
+): StreamItem {
+  const tool = item.item;
+  if (tool.type !== "tool_call") {
+    throw new Error("Stored tool call contains a non-tool timeline item");
+  }
+  return {
+    ...base,
+    kind: item.kind,
+    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+    payload: {
+      source: "agent",
+      data: {
+        provider: item.provider,
+        callId: tool.callId,
+        name: tool.name,
+        status: tool.status,
+        error: tool.error,
+        detail: tool.detail,
+        ...(tool.metadata ? { metadata: tool.metadata } : {}),
+        ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
+      },
+    },
+  };
 }
 
 function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"] {

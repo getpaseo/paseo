@@ -3878,8 +3878,13 @@ export class AgentManager {
           const normalizedModelId =
             typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
 
+          const previousModelId =
+            normalizedModelId === null
+              ? (agent.config.model ?? null)
+              : (agent.runtimeInfo?.model ?? agent.config.model ?? null);
           const selection = await agent.session.setModel?.(normalizedModelId);
           await this.drainSessionEvents(agentId);
+          this.agentStreamCoalescer.flushFor(agentId);
 
           // A reset clears the preference even when the provider retains its active model.
           let effectiveModelId = normalizedModelId;
@@ -3892,6 +3897,20 @@ export class AgentManager {
           this.refreshSessionPersistence(agent);
           this.touchUpdatedAt(agent);
           this.emitState(agent);
+          if (agent.session.setModel && previousModelId !== effectiveModelId) {
+            await this.recordAndDispatchTimelineItem(
+              agentId,
+              {
+                type: "notification",
+                level: "info",
+                message: effectiveModelId
+                  ? `Switched to ${effectiveModelId}`
+                  : "Switched to the default model",
+                modelChange: { model: effectiveModelId },
+              },
+              agent.provider,
+            );
+          }
         },
         options,
       ),

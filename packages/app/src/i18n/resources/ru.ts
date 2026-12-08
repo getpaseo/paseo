@@ -235,6 +235,10 @@ export const ru: TranslationResources = {
       pasteImageFailed: "Не удалось вставить изображение",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
     },
+    modelChange: {
+      switched: "Модель изменена на {{model}}",
+      defaultModel: "Выбрана модель по умолчанию",
+    },
     providerSwitch: {
       switchingNextMessage: "Переключение на {{provider}} в следующем сообщении",
       switchingAfterTurn: "Переключение на {{provider}} после этого хода",

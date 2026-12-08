@@ -236,6 +236,10 @@ export const fr: TranslationResources = {
       pasteImageFailed: "Impossible de coller l’image",
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
     },
+    modelChange: {
+      switched: "Modèle remplacé par {{model}}",
+      defaultModel: "Modèle par défaut sélectionné",
+    },
     providerSwitch: {
       switchingNextMessage: "Passage à {{provider}} au prochain message",
       switchingAfterTurn: "Passage à {{provider}} après ce tour",

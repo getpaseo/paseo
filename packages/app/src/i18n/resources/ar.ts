@@ -233,6 +233,10 @@ export const ar: TranslationResources = {
       pasteImageFailed: "تعذر لصق الصورة",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
+    modelChange: {
+      switched: "تم التبديل إلى {{model}}",
+      defaultModel: "تم التبديل إلى النموذج الافتراضي",
+    },
     providerSwitch: {
       switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",
       switchingAfterTurn: "سيتم التبديل إلى {{provider}} بعد هذا الدور",
