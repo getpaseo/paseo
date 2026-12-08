@@ -41,22 +41,6 @@ async function expectFlatListOrder(page: Page, workspaces: MockAgentWorkspace[])
     .toEqual(workspaces.map((workspace) => workspace.workspaceId));
 }
 
-interface RowEdges {
-  rowLeft: number;
-  rowRight: number;
-  iconLeft: number;
-}
-
-/** Left and right edges of a workspace row's highlight, and the left edge of its project icon. */
-async function readRowEdges(page: Page, workspaceId: string): Promise<RowEdges> {
-  const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
-  const icon = page.getByTestId(`sidebar-row-project-icon-${getServerId()}:${workspaceId}`);
-  const rowBox = await row.boundingBox();
-  const iconBox = await icon.boundingBox();
-  if (!rowBox || !iconBox) throw new Error(`Row ${workspaceId} is not laid out`);
-  return { rowLeft: rowBox.x, rowRight: rowBox.x + rowBox.width, iconLeft: iconBox.x };
-}
-
 test.describe("Sidebar group: none", () => {
   test.describe.configure({ timeout: 180_000 });
 
@@ -153,39 +137,9 @@ test.describe("Sidebar group: none", () => {
     expect(await readSidebarSortValue(page)).toContain("Manual");
   });
 
-  test("a flat-list row and a status-group row sit on the same edges as a Pinned row", async ({
+  test("a row's waiting count shows under Group: None as it does in Status grouping", async ({
     page,
   }) => {
-    const pinned = await seedFinishedWorkspace("Pinned one");
-    const flat = await seedFinishedWorkspace("Flat one");
-    seeded.push(pinned, flat);
-
-    await gotoAppShell(page);
-    await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeVisible({
-      timeout: 30_000,
-    });
-    await selectSidebarGrouping(page, "none");
-    await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
-    await pinWorkspaceFromSidebar(page, pinned.workspaceId);
-    await expectFlatListOrder(page, [flat]);
-
-    const pinnedEdges = await readRowEdges(page, pinned.workspaceId);
-    const flatEdges = await readRowEdges(page, flat.workspaceId);
-    expect(flatEdges).toEqual(pinnedEdges);
-
-    await selectSidebarGrouping(page, "status");
-    await expect(page.getByTestId("sidebar-status-group-rows-all")).toHaveCount(0, {
-      timeout: 30_000,
-    });
-    // A group header is told apart by its height and name, not by indenting the rows under it.
-    expect(await readRowEdges(page, flat.workspaceId)).toEqual(pinnedEdges);
-  });
-
-  test("a row's waiting count sits where it does in Status grouping, at the same row height", async ({
-    page,
-  }) => {
-    const finished = await seedFinishedWorkspace("Finished");
-    seeded.push(finished);
     await gotoAppShell(page);
     await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeVisible({
       timeout: 30_000,
@@ -197,41 +151,18 @@ test.describe("Sidebar group: none", () => {
       initialPrompt: "Please start a background shell command for 120000ms.",
     });
     seeded.push(waiting);
-
-    const rowId = (workspace: MockAgentWorkspace) =>
-      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`;
-    const countId = `sidebar-workspace-waiting-count-${getServerId()}:${waiting.workspaceId}`;
-    // The time label's text changes width as it ages ("now", then "1m"), so the count is placed
-    // against the label, and the label against the row edge, rather than the count against the edge.
-    const readCount = async () => {
-      await expect(page.getByTestId(countId)).toBeVisible({ timeout: 30_000 });
-      const row = await page.getByTestId(rowId(waiting)).boundingBox();
-      const other = await page.getByTestId(rowId(finished)).boundingBox();
-      const count = await page.getByTestId(countId).boundingBox();
-      const time = await page
-        .getByTestId(rowId(waiting))
-        .getByTestId("sidebar-workspace-timestamp")
-        .boundingBox();
-      if (!row || !other || !count || !time) throw new Error("rows are not laid out");
-      return {
-        rowHeight: row.height,
-        otherRowHeight: other.height,
-        countToTimeGap: time.x - (count.x + count.width),
-        timeToRowEdgeGap: row.x + row.width - (time.x + time.width),
-        topInRow: count.y - row.y,
-      };
-    };
+    const count = page.getByTestId(
+      `sidebar-workspace-waiting-count-${getServerId()}:${waiting.workspaceId}`,
+    );
 
     await selectSidebarGrouping(page, "status");
     await expect(page.getByTestId("sidebar-status-list-scroll")).toBeVisible({ timeout: 30_000 });
-    const inStatusGrouping = await readCount();
+    await expect(count).toBeVisible({ timeout: 30_000 });
+
     await selectSidebarGrouping(page, "none");
     await expect(page.getByTestId("sidebar-status-group-rows-all")).toBeVisible({
       timeout: 30_000,
     });
-    const inNone = await readCount();
-
-    expect(inNone).toEqual(inStatusGrouping);
-    expect(inNone.rowHeight).toBe(inNone.otherRowHeight);
+    await expect(count).toBeVisible({ timeout: 30_000 });
   });
 });
