@@ -1,7 +1,7 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { spawn as nodeSpawn } from "node:child_process";
 import { existsSync as nodeExistsSync, readdirSync as nodeReaddirSync } from "node:fs";
-import { access, readFile, stat } from "node:fs/promises";
+import { access, readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path, { posix, win32 } from "node:path";
 import { stripLinuxDesktopRuntimeEnv } from "@getpaseo/server/process";
@@ -45,6 +45,7 @@ const RUNTIME_CONTROL_ENV_KEYS = [
   "ELECTRON_NO_ATTACH_CONSOLE",
 ] as const;
 const EXECUTABLE_PROBE_BATCH_SIZE = 32;
+const WINDOWS_EXTENSIONS = [".exe", ".cmd", ".bat", ".com", ""];
 
 function createExternalProcessEnv(
   baseEnv: NodeJS.ProcessEnv,
@@ -105,7 +106,7 @@ async function resolveExecutable(
     }
 
     const tryWindowsExtensions = isWindows && !win32.extname(command);
-    const extensions = tryWindowsExtensions ? [".exe", ".cmd", ".bat", ".com", ""] : [""];
+    const extensions = tryWindowsExtensions ? WINDOWS_EXTENSIONS : [""];
     const paths = directories.flatMap((directory) =>
       extensions.map((extension) => `${directory}/${command}${extension}`),
     );
@@ -117,6 +118,67 @@ async function resolveExecutable(
     }
   }
   return null;
+}
+
+async function statWindowsCommand(candidate: string): Promise<boolean> {
+  try {
+    await stat(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readWindowsSearchPath(env: NodeJS.ProcessEnv) {
+  const pathValue = env.PATH ?? env.Path ?? env.path ?? "";
+  const directories = [...new Set(pathValue.split(";").filter(Boolean))];
+  const listings: { directory: string; names: Map<string, string> }[] = [];
+  for (let offset = 0; offset < directories.length; offset += EXECUTABLE_PROBE_BATCH_SIZE) {
+    const batch = directories.slice(offset, offset + EXECUTABLE_PROBE_BATCH_SIZE);
+    listings.push(
+      ...(await Promise.all(
+        batch.map(async (directory) => {
+          const entries = await readdir(directory).catch(() => []);
+          const names = new Map(entries.map((name) => [name.toLowerCase(), name]));
+          return { directory, names };
+        }),
+      )),
+    );
+  }
+  return listings;
+}
+
+function createWindowsCommandResolver(env: NodeJS.ProcessEnv) {
+  let searchPath: ReturnType<typeof readWindowsSearchPath> | undefined;
+  return async (commands: readonly string[]): Promise<string | null> => {
+    for (const command of commands) {
+      if (win32.isAbsolute(command)) {
+        if (await statWindowsCommand(command)) return command;
+        continue;
+      }
+      if (win32.basename(command) !== command) {
+        const executable = await resolveExecutable([command], {
+          env,
+          pathExists: statWindowsCommand,
+          platform: "win32",
+        });
+        if (executable !== null) return executable;
+        continue;
+      }
+
+      const extensions = win32.extname(command) ? [""] : WINDOWS_EXTENSIONS;
+      const candidates = extensions.map((extension) => (command + extension).toLowerCase());
+      for (const { directory, names } of await (searchPath ??= readWindowsSearchPath(env))) {
+        for (const candidate of candidates) {
+          const name = names.get(candidate);
+          if (name === undefined) continue;
+          const executable = `${directory}/${name}`;
+          if (await statWindowsCommand(executable)) return executable;
+        }
+      }
+    }
+    return null;
+  };
 }
 
 function isWindowsCommandScript(executable: string, platform: NodeJS.Platform): boolean {
@@ -167,6 +229,11 @@ export function createEditorTargetRuntime(
   const env = options.env ?? process.env;
   const pathExists = options.pathExists ?? nodeExistsSync;
   const commandPathExists = options.pathExists ?? executablePathExists;
+  const resolveCommand =
+    platform === "win32" && !options.pathExists
+      ? createWindowsCommandResolver(env)
+      : (commands: readonly string[]) =>
+          resolveExecutable(commands, { env, pathExists: commandPathExists, platform });
   const listDirectory = options.readDirectory ?? readDirectory;
   const spawn = options.spawn ?? spawnProcess;
   const openPath = options.openPath ?? ((targetPath) => shell.openPath(targetPath));
@@ -192,8 +259,7 @@ export function createEditorTargetRuntime(
     isAbsolutePath: (targetPath) => isAbsolutePath(targetPath, platform),
     listDirectory,
     expandHomePath: (targetPath) => expandHomePath(targetPath, homeDirectory),
-    resolveCommand: (commands) =>
-      resolveExecutable(commands, { env, pathExists: commandPathExists, platform }),
+    resolveCommand,
     async spawnDetached({ command, args }) {
       const commandScript = isWindowsCommandScript(command, platform);
       const launchCommand = commandScript ? escapeWindowsCmdValue(command) : command;

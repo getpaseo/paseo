@@ -1,5 +1,5 @@
 import type { SpawnOptions } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -46,8 +46,9 @@ describe("editor target runtime", () => {
       const second = path.join(root, "second");
       await mkdir(first);
       await mkdir(second);
-      await writeFile(path.join(first, "code.cmd"), "");
+      await writeFile(path.join(first, "CoDe.CmD"), "");
       await writeFile(path.join(first, "code.bat"), "");
+      await writeFile(path.join(first, "other.exe"), "");
       await writeFile(path.join(second, "code.exe"), "");
       const directories = [
         ...missingDirectories.slice(0, 64),
@@ -60,11 +61,24 @@ describe("editor target runtime", () => {
         env: { PATH: directories.join(";") },
       });
 
-      const lookup = runtime.resolveCommand(["code"]);
+      const lookup = runtime.resolveCommand(["code", "other"]);
       expect(await Promise.race([lookup, setImmediate("event loop turn")])).toBe("event loop turn");
-      expect(await lookup).toBe(`${first}/code.cmd`);
+      expect(await lookup).toBe(`${first}/CoDe.CmD`);
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("continues Windows command discovery after a dangling link", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "paseo-editor-path-"));
+    try {
+      await symlink(path.join(directory, "missing"), path.join(directory, "code.exe"), "junction");
+      await writeFile(path.join(directory, "code.cmd"), "");
+      const runtime = createEditorTargetRuntime({ platform: "win32", env: { PATH: directory } });
+
+      expect(await runtime.resolveCommand(["code"])).toBe(`${directory}/code.cmd`);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
