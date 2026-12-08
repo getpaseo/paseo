@@ -475,19 +475,25 @@ export class PluginRuntime {
     if (this.plugins.has(input.id)) throw new Error(`Plugin is already running: ${input.id}`);
     this.appendLog(input.id, "stdout", "[paseo] Loading plugin");
     const directory = path.resolve(input.directory);
-    const bundles = await compileDirectoryPlugin(directory, this.daemonVersion, input.id);
-    const { manifest } = bundles;
-    if (!bundles.serverBundle) throw new Error(`Built-in plugin ${input.id} needs a server entry`);
-    const loaded = await this.launchPlugin({
-      pluginId: input.id,
-      pluginDirectory: directory,
-      requirements: manifest.requirements,
-      child: new InternalPluginChild(evaluateBundle(bundles.serverBundle)),
-      bundle: "",
-      clientBundle: bundles.clientBundle ?? "",
-    });
-    this.plugins.set(input.id, loaded);
-    this.appendLog(input.id, "stdout", "[paseo] Plugin ready");
+    try {
+      const bundles = await compileDirectoryPlugin(directory, this.daemonVersion, input.id);
+      const { manifest } = bundles;
+      if (!bundles.serverBundle)
+        throw new Error(`Built-in plugin ${input.id} needs a server entry`);
+      const loaded = await this.launchPlugin({
+        pluginId: input.id,
+        pluginDirectory: directory,
+        requirements: manifest.requirements,
+        child: new InternalPluginChild(evaluateBundle(bundles.serverBundle)),
+        bundle: "",
+        clientBundle: bundles.clientBundle ?? "",
+      });
+      this.plugins.set(input.id, loaded);
+      this.appendLog(input.id, "stdout", "[paseo] Plugin ready");
+    } catch (error) {
+      this.appendLog(input.id, "stderr", `[paseo] Plugin failed to load: ${describeError(error)}`);
+      throw error;
+    }
   }
 
   async validatePlugin(configuredPath: string): Promise<void> {
@@ -789,6 +795,10 @@ export class PluginRuntime {
         message: entry.message,
       })) ?? []
     );
+  }
+
+  recordLog(pluginId: string, stream: PluginLogEntry["stream"], message: string): void {
+    this.appendLog(pluginId, stream, message);
   }
 
   clearLogs(pluginId: string): void {

@@ -3,8 +3,12 @@ import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import pino from "pino";
 import { afterEach, expect, test } from "vitest";
-import { compilePlugin } from "../compiler.js";
+import type { PluginLogEntry } from "@getpaseo/protocol/messages";
+import { DaemonConfigStore } from "../../daemon-config-store.js";
+import { PluginCompileTimeoutError, compilePlugin } from "../compiler.js";
+import { PluginService } from "../index.js";
 import { readPluginManifest } from "../manifest.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
@@ -178,3 +182,191 @@ test("directory, Git, and npm installs reject a reserved ID", async () => {
     await daemon.close();
   }
 }, 60_000);
+
+type TestPluginRuntime = NonNullable<
+  NonNullable<ConstructorParameters<typeof PluginService>[3]>["runtime"]
+>;
+
+async function createBuiltinServiceFixture(
+  ids: readonly string[],
+  onStart: (plugin: { id: string; directory: string }, attempt: number) => Promise<void>,
+) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-builtin-startup-"));
+  roots.push(root);
+  const logs = new Map<string, PluginLogEntry[]>();
+  const started: string[] = [];
+  const attemptsByPlugin = new Map<string, number>();
+  const attemptOrder: string[] = [];
+
+  const append = (pluginId: string, stream: PluginLogEntry["stream"], message: string) => {
+    const entries = logs.get(pluginId) ?? [];
+    entries.push({
+      sequence: entries.length + 1,
+      timestamp: "2026-12-08T00:00:00.000Z",
+      stream,
+      message,
+    });
+    logs.set(pluginId, entries);
+  };
+
+  const runtime: TestPluginRuntime = {
+    catalog: () => started.map((id) => ({ id, clientBundle: "", clientBundleHash: "" })),
+    invoke: async () => undefined,
+    startSubscription: () => {
+      throw new Error("No subscriptions in this test");
+    },
+    getLogs: (pluginId) => logs.get(pluginId) ?? [],
+    recordLog: append,
+    clearLogs: (pluginId) => {
+      logs.delete(pluginId);
+    },
+    getUsageSourceRegistrations: () => [],
+    fetchUsage: async () => undefined,
+    discoverUsage: async () => [],
+    connectProvider: () => {
+      throw new Error("No providers in this test");
+    },
+    startPlugin: async () => undefined,
+    startBuiltinPlugin: async (plugin) => {
+      const attempt = (attemptsByPlugin.get(plugin.id) ?? 0) + 1;
+      attemptsByPlugin.set(plugin.id, attempt);
+      attemptOrder.push(plugin.id);
+      append(plugin.id, "stdout", "[paseo] Loading plugin");
+      try {
+        await onStart(plugin, attempt);
+        started.push(plugin.id);
+        append(plugin.id, "stdout", "[paseo] Plugin ready");
+      } catch (error) {
+        append(
+          plugin.id,
+          "stderr",
+          `[paseo] Plugin failed to load: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        throw error;
+      }
+    },
+    stopPluginById: async () => false,
+    stopAll: async () => undefined,
+    subscribe: () => () => undefined,
+    bindPaseoSessionHost: () => undefined,
+  };
+
+  const store = new DaemonConfigStore(root, {
+    mcp: { injectIntoAgents: true },
+    browserTools: { enabled: false },
+    providers: {},
+    metadataGeneration: { providers: [] },
+    autoArchiveAfterMerge: false,
+    enableTerminalAgentHooks: false,
+    appendSystemPrompt: "",
+    pluginsEnabled: false,
+    plugins: {},
+  });
+
+  const service = new PluginService(pino({ level: "silent" }), store, "0.9.2", {
+    runtime,
+    builtinPlugins: new BuiltinPluginLoader(root, ids),
+  });
+
+  return { service, attemptOrder };
+}
+
+test("retries a built-in plugin once after a compilation timeout and loads remaining built-ins", async () => {
+  const { service, attemptOrder } = await createBuiltinServiceFixture(
+    ["first-builtin", "second-builtin"],
+    async (plugin, attempt) => {
+      if (plugin.id === "first-builtin" && attempt === 1) {
+        throw new PluginCompileTimeoutError(30_000);
+      }
+    },
+  );
+
+  await service.start();
+
+  expect(attemptOrder).toEqual(["first-builtin", "first-builtin", "second-builtin"]);
+  expect(service.catalog().map(({ id }) => id)).toEqual(["first-builtin", "second-builtin"]);
+  expect(
+    service.getLogs("first-builtin").map(({ stream, message }) => ({ stream, message })),
+  ).toEqual([
+    { stream: "stdout", message: "[paseo] Loading plugin" },
+    {
+      stream: "stderr",
+      message: "[paseo] Plugin failed to load: Plugin compilation timed out after 30 seconds",
+    },
+    {
+      stream: "stderr",
+      message: "[paseo] Retrying built-in plugin on a fresh compiler after compilation timeout",
+    },
+    { stream: "stdout", message: "[paseo] Loading plugin" },
+    { stream: "stdout", message: "[paseo] Plugin ready" },
+  ]);
+});
+
+test("skips remaining built-in compiles after two consecutive timeouts and records failure and skip logs", async () => {
+  const { service, attemptOrder } = await createBuiltinServiceFixture(
+    ["first-builtin", "second-builtin", "third-builtin"],
+    async () => {
+      throw new PluginCompileTimeoutError(30_000);
+    },
+  );
+
+  await service.start();
+
+  expect(attemptOrder).toEqual(["first-builtin", "first-builtin"]);
+  expect(service.catalog()).toEqual([]);
+  expect(
+    service.getLogs("first-builtin").map(({ stream, message }) => ({ stream, message })),
+  ).toEqual([
+    { stream: "stdout", message: "[paseo] Loading plugin" },
+    {
+      stream: "stderr",
+      message: "[paseo] Plugin failed to load: Plugin compilation timed out after 30 seconds",
+    },
+    {
+      stream: "stderr",
+      message: "[paseo] Retrying built-in plugin on a fresh compiler after compilation timeout",
+    },
+    { stream: "stdout", message: "[paseo] Loading plugin" },
+    {
+      stream: "stderr",
+      message: "[paseo] Plugin failed to load: Plugin compilation timed out after 30 seconds",
+    },
+  ]);
+  for (const skippedId of ["second-builtin", "third-builtin"]) {
+    expect(service.getLogs(skippedId).map(({ stream, message }) => ({ stream, message }))).toEqual([
+      {
+        stream: "stderr",
+        message: "[paseo] Plugin skipped: Skipped after 2 consecutive plugin compilation timeouts",
+      },
+    ]);
+  }
+});
+
+test("does not retry non-timeout built-in failures and resets consecutive timeout tracking", async () => {
+  const { service, attemptOrder } = await createBuiltinServiceFixture(
+    ["timeout-then-syntax", "non-timeout", "healthy"],
+    async (plugin, attempt) => {
+      if (plugin.id === "timeout-then-syntax") {
+        if (attempt === 1) throw new PluginCompileTimeoutError(30_000);
+        throw new Error("bad syntax");
+      }
+      if (plugin.id === "non-timeout") {
+        throw new Error("runtime boom");
+      }
+    },
+  );
+
+  await service.start();
+
+  expect(attemptOrder).toEqual([
+    "timeout-then-syntax",
+    "timeout-then-syntax",
+    "non-timeout",
+    "healthy",
+  ]);
+  expect(service.catalog().map(({ id }) => id)).toEqual(["healthy"]);
+  expect(service.getLogs("non-timeout").map(({ message }) => message)).toEqual([
+    "[paseo] Loading plugin",
+    "[paseo] Plugin failed to load: runtime boom",
+  ]);
+});

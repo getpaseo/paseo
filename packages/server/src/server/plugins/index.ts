@@ -24,6 +24,7 @@ import { type ManagedPluginCandidate, ManagedPluginSources } from "./managed-sou
 import { readPluginManifest } from "./manifest.js";
 import { expandTilde } from "../../utils/path.js";
 import { runPluginBuild } from "./preparation.js";
+import { PluginCompileTimeoutError } from "./compiler.js";
 import { PluginRuntime, type PluginWorktreeManagerRuntime } from "./runtime.js";
 import type { PluginRuntimeSubscription } from "./runtime-subscription.js";
 import { BuiltinPluginLoader, type BuiltinPlugin } from "./builtin/index.js";
@@ -44,6 +45,7 @@ import {
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 
 const BUILTIN_PROVIDER_ID_SET: ReadonlySet<string> = new Set(BUILTIN_PROVIDER_IDS);
+const MAX_CONSECUTIVE_BUILTIN_COMPILE_TIMEOUTS = 2;
 
 interface PluginRuntimePort {
   sessionAttachments?: PluginRuntime["sessionAttachments"];
@@ -62,6 +64,7 @@ interface PluginRuntimePort {
   invoke(pluginId: string, method: string, input: unknown): Promise<unknown>;
   startSubscription: PluginRuntime["startSubscription"];
   getLogs(pluginId: string): PluginLogEntry[];
+  recordLog?: PluginRuntime["recordLog"];
   clearLogs(pluginId: string): void;
   getProviderRegistrations?(pluginId: string): readonly PluginProviderMetadata[];
   getUsageSourceRegistrations(pluginId: string): readonly PluginUsageSourceMetadata[];
@@ -341,16 +344,7 @@ export class PluginService {
       this.logger.fatal({ requiredPlugins: enabledRequired }, message);
       throw new Error(message);
     }
-    await this.builtinPlugins.load(async (plugin) => {
-      try {
-        await this.runtime.startBuiltinPlugin?.(plugin);
-        await this.publishProviderRegistrations(plugin.id, plugin.directory);
-        this.publishUsageSources(plugin.id);
-        this.publishTunnelProviders(plugin.id);
-      } catch (error) {
-        this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
-      }
-    });
+    await this.loadBuiltinPlugins();
     if (config.pluginsEnabled === true) {
       let earlierPublished: Promise<unknown> = Promise.resolve();
       await Promise.all(
@@ -793,6 +787,55 @@ export class PluginService {
       await stopping;
       await this.stopAll();
     });
+  }
+
+  private async loadBuiltinPlugins(): Promise<void> {
+    let consecutiveTimeouts = 0;
+    await this.builtinPlugins.load(async (plugin) => {
+      if (consecutiveTimeouts >= MAX_CONSECUTIVE_BUILTIN_COMPILE_TIMEOUTS) {
+        const reason = `Skipped after ${consecutiveTimeouts} consecutive plugin compilation timeouts`;
+        this.logger.warn({ pluginId: plugin.id, consecutiveTimeouts }, reason);
+        this.runtime.recordLog?.(plugin.id, "stderr", `[paseo] Plugin skipped: ${reason}`);
+        return;
+      }
+      consecutiveTimeouts = await this.startBuiltinPluginWithRetry(plugin, consecutiveTimeouts);
+    });
+  }
+
+  private async startBuiltinPluginWithRetry(
+    plugin: BuiltinPlugin,
+    consecutiveTimeouts: number,
+  ): Promise<number> {
+    let timeouts = consecutiveTimeouts;
+    for (let retried = false; ; retried = true) {
+      try {
+        await this.runtime.startBuiltinPlugin?.(plugin);
+        await this.publishProviderRegistrations(plugin.id, plugin.directory);
+        this.publishUsageSources(plugin.id);
+        this.publishTunnelProviders(plugin.id);
+        return 0;
+      } catch (error) {
+        if (error instanceof PluginCompileTimeoutError) {
+          timeouts += 1;
+          if (!retried) {
+            this.logger.warn(
+              { err: error, pluginId: plugin.id },
+              "Built-in plugin compilation timed out; retrying once on a fresh compiler",
+            );
+            this.runtime.recordLog?.(
+              plugin.id,
+              "stderr",
+              "[paseo] Retrying built-in plugin on a fresh compiler after compilation timeout",
+            );
+            continue;
+          }
+        } else {
+          timeouts = 0;
+        }
+        this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
+        return timeouts;
+      }
+    }
   }
 
   private handleGlobalSwitch(enabled: boolean): void {
