@@ -204,7 +204,18 @@ test.describe("Sidebar Archived group", () => {
 
   test("Show more opens the command center's list of archived workspaces", async ({ page }) => {
     const repo = await seedCleanRepo("Still working");
-    const titles = Array.from({ length: 9 }, (_, index) => `Finished task ${index + 1}`);
+    // The search also matches the seeded repo's random name, so it looks for words that name cannot spell.
+    const titles = [
+      "Finished otter",
+      "Finished quokka",
+      "Finished wombat",
+      "Finished puffin",
+      "Finished gecko",
+      "Finished walrus",
+      "Finished jackal",
+      "Finished ferret",
+      "Finished toucan",
+    ];
     const ids: string[] = [];
     for (const title of titles) ids.push(await repo.addWorkspace(title));
     await archiveInOrder(repo.client, ids);
@@ -212,7 +223,7 @@ test.describe("Sidebar Archived group", () => {
 
     // Tall enough for the group's seven rows in half the sidebar.
     await page.setViewportSize({ width: 1280, height: 1000 });
-    await failArchiveSearch(page, "task 3");
+    await failArchiveSearch(page, "wombat");
     await gotoAppShell(page);
     await toggleArchivedGroup(page);
     await expectArchivedGroup(page, "open", latestFirst.slice(0, 7));
@@ -234,10 +245,10 @@ test.describe("Sidebar Archived group", () => {
     await expectArchivedList(panel, latestFirst);
     await expect(panel.getByText("Archived", { exact: true })).toHaveCount(latestFirst.length);
 
-    await panel.getByTestId("command-center-input").fill("task 2");
-    await expectArchivedList(panel, ["Finished task 2"]);
+    await panel.getByTestId("command-center-input").fill("quokka");
+    await expectArchivedList(panel, ["Finished quokka"]);
 
-    await panel.getByTestId("command-center-input").fill("task 3");
+    await panel.getByTestId("command-center-input").fill("wombat");
     await expect(panel.getByTestId("command-center-search-error")).toHaveText(
       "Error: Test archive search failure.",
       { timeout: 30_000 },
@@ -247,7 +258,7 @@ test.describe("Sidebar Archived group", () => {
     await test.step("main search says the same when the host cannot be asked", async () => {
       await page.keyboard.press("Escape");
       await openCommandCenter(page);
-      await panel.getByTestId("command-center-input").fill("task 3");
+      await panel.getByTestId("command-center-input").fill("wombat");
       await expect(panel.getByTestId("command-center-search-error")).toHaveText(
         "Error: Test archive search failure.",
         { timeout: 30_000 },
