@@ -7,4 +7,7 @@ export interface ExplorerFrameProps {
   isWorkspaceActive: boolean;
   minWidth?: number;
   surfaceColor?: string;
+  workspaceFill?: string;
+  borderColor?: string;
+  gripColor?: string;
 }
