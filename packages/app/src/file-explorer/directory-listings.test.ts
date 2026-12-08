@@ -10,7 +10,25 @@ import {
   DIRECTORY_LISTING_INVALIDATED,
   invalidateExplorerDirectoryListings,
   loadExplorerDirectory,
+  updateExplorerWorkspaceEntry,
 } from "./directory-listings";
+
+describe("updateExplorerWorkspaceEntry", () => {
+  it("retains the host snapshot for an unchanged workspace and registers an uncached one", () => {
+    const empty = new Map<string, AgentFileExplorerState>();
+    const initialized = updateExplorerWorkspaceEntry(empty, "active", (state) => state);
+    expect(initialized).not.toBe(empty);
+    expect(initialized.get("active")?.currentPath).toBe(".");
+    expect(updateExplorerWorkspaceEntry(initialized, "active", (state) => state)).toBe(initialized);
+    const changed = updateExplorerWorkspaceEntry(initialized, "active", (state) => ({
+      ...state,
+      selectedEntryPath: "docs/index.md",
+    }));
+    expect(changed).not.toBe(initialized);
+    expect(changed.get("active")?.selectedEntryPath).toBe("docs/index.md");
+    expect(initialized.get("active")?.selectedEntryPath).toBeNull();
+  });
+});
 
 function directory(path: string, names: string[]): ExplorerDirectory {
   return {
