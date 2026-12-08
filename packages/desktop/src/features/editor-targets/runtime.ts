@@ -50,13 +50,17 @@ const RUNTIME_CONTROL_ENV_KEYS = [
   "ELECTRON_RUN_AS_NODE",
   "ELECTRON_NO_ATTACH_CONSOLE",
 ] as const;
-const PATH_SCAN_BATCH_SIZE = 32;
 const WINDOWS_EXTENSIONS = [".exe", ".cmd", ".bat", ".com", ""];
 
 const defaultWindowsCommandFs: WindowsCommandFs = {
   readdir: (directory) => readdir(directory),
   stat: (candidate) => stat(candidate),
 };
+
+type WindowsDirectoryListing =
+  | { kind: "listed"; names: ReadonlySet<string> }
+  | { kind: "probe" }
+  | { kind: "missing" };
 
 function createExternalProcessEnv(
   baseEnv: NodeJS.ProcessEnv,
@@ -115,15 +119,10 @@ function getWindowsSearchDirectories(env: NodeJS.ProcessEnv): string[] {
   return [...new Set(pathValue.split(";").filter(Boolean))];
 }
 
-function indexDirectoryEntries(entries: readonly string[]): Map<string, string[]> {
-  const names = new Map<string, string[]>();
-  for (const name of entries) {
-    const key = name.toLowerCase();
-    const bucket = names.get(key);
-    if (bucket) bucket.push(name);
-    else names.set(key, [name]);
-  }
-  return names;
+function isDirectoryListDenied(error: unknown): boolean {
+  const code =
+    typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  return code === "EACCES" || code === "EPERM";
 }
 
 async function statWindowsCommand(candidate: string, fs: WindowsCommandFs): Promise<boolean> {
@@ -135,50 +134,44 @@ async function statWindowsCommand(candidate: string, fs: WindowsCommandFs): Prom
   }
 }
 
-async function readWindowsSearchPath(env: NodeJS.ProcessEnv, fs: WindowsCommandFs) {
-  const directories = getWindowsSearchDirectories(env);
-  const listings: { directory: string; names: Map<string, string[]> }[] = [];
-  for (let offset = 0; offset < directories.length; offset += PATH_SCAN_BATCH_SIZE) {
-    const batch = directories.slice(offset, offset + PATH_SCAN_BATCH_SIZE);
-    listings.push(
-      ...(await Promise.all(
-        batch.map(async (directory) => {
-          const entries = await fs.readdir(directory).catch(() => []);
-          return { directory, names: indexDirectoryEntries(entries) };
-        }),
-      )),
-    );
+async function readWindowsDirectory(
+  directory: string,
+  fs: WindowsCommandFs,
+): Promise<WindowsDirectoryListing> {
+  try {
+    const entries = await fs.readdir(directory);
+    return { kind: "listed", names: new Set(entries.map((name) => name.toLowerCase())) };
+  } catch (error) {
+    return isDirectoryListDenied(error) ? { kind: "probe" } : { kind: "missing" };
   }
-  return listings;
 }
 
-async function findMatchingWindowsEntry(
+async function findInWindowsDirectory(
   directory: string,
-  expectedName: string,
-  names: ReadonlyMap<string, readonly string[]>,
+  command: string,
+  extensions: readonly string[],
+  listing: WindowsDirectoryListing,
   fs: WindowsCommandFs,
 ): Promise<string | null> {
-  const matches = names.get(expectedName.toLowerCase());
-  if (!matches) return null;
-  if (matches.includes(expectedName)) {
-    const exact = `${directory}/${expectedName}`;
-    if (await statWindowsCommand(exact, fs)) return exact;
-  }
-  for (const name of matches) {
-    if (name === expectedName) continue;
-    const executable = `${directory}/${name}`;
-    if (await statWindowsCommand(executable, fs)) return executable;
+  if (listing.kind === "missing") return null;
+  for (const extension of extensions) {
+    const expectedName = `${command}${extension}`;
+    if (listing.kind === "listed" && !listing.names.has(expectedName.toLowerCase())) {
+      continue;
+    }
+    const candidate = `${directory}/${expectedName}`;
+    if (await statWindowsCommand(candidate, fs)) return candidate;
   }
   return null;
 }
 
 async function resolveRelativeWindowsCommand(
   command: string,
-  env: NodeJS.ProcessEnv,
+  directories: readonly string[],
+  extensions: readonly string[],
   fs: WindowsCommandFs,
 ): Promise<string | null> {
-  const extensions = win32.extname(command) ? [""] : WINDOWS_EXTENSIONS;
-  for (const directory of getWindowsSearchDirectories(env)) {
+  for (const directory of directories) {
     for (const extension of extensions) {
       const candidate = `${directory}/${command}${extension}`;
       if (await statWindowsCommand(candidate, fs)) return candidate;
@@ -188,30 +181,45 @@ async function resolveRelativeWindowsCommand(
 }
 
 function createWindowsCommandResolver(env: NodeJS.ProcessEnv, fs: WindowsCommandFs) {
-  let searchPath: ReturnType<typeof readWindowsSearchPath> | undefined;
+  const directories = getWindowsSearchDirectories(env);
+  const listings = new Map<string, Promise<WindowsDirectoryListing>>();
+  const getListing = (directory: string) => {
+    let listing = listings.get(directory);
+    if (!listing) {
+      listing = readWindowsDirectory(directory, fs);
+      listings.set(directory, listing);
+    }
+    return listing;
+  };
+
   return async (commands: readonly string[]): Promise<string | null> => {
     for (const command of commands) {
       if (win32.isAbsolute(command)) {
         if (await statWindowsCommand(command, fs)) return command;
         continue;
       }
+
+      const extensions = win32.extname(command) ? [""] : WINDOWS_EXTENSIONS;
       if (win32.basename(command) !== command) {
-        const executable = await resolveRelativeWindowsCommand(command, env, fs);
+        const executable = await resolveRelativeWindowsCommand(
+          command,
+          directories,
+          extensions,
+          fs,
+        );
         if (executable !== null) return executable;
         continue;
       }
 
-      const extensions = win32.extname(command) ? [""] : WINDOWS_EXTENSIONS;
-      for (const { directory, names } of await (searchPath ??= readWindowsSearchPath(env, fs))) {
-        for (const extension of extensions) {
-          const executable = await findMatchingWindowsEntry(
-            directory,
-            `${command}${extension}`,
-            names,
-            fs,
-          );
-          if (executable !== null) return executable;
-        }
+      for (const directory of directories) {
+        const executable = await findInWindowsDirectory(
+          directory,
+          command,
+          extensions,
+          await getListing(directory),
+          fs,
+        );
+        if (executable !== null) return executable;
       }
     }
     return null;
