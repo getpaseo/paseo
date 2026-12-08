@@ -39,9 +39,13 @@ const cases: ProviderSubagentCase[] = [
     provider: "codex",
     sentinel: "CODEX_CHILD_SENTINEL",
     expectedName: "Sentinel child",
-    providerConfig: { providerOptions: { features: { multi_agent_v2: true } } },
+    expectedSubtitle: /^Sentinel child · gpt-6\.1-terra · max$/,
+    providerConfig: {
+      model: "gpt-6.2-sol",
+      providerOptions: { features: { multi_agent_v2: true } },
+    },
     prompt:
-      'Use the native collaboration.spawn_agent tool exactly once with task_name "sentinel_child" and fork_turns "none". Ask it to reply with exactly CODEX_CHILD_SENTINEL and do nothing else. Wait for it with collaboration.wait_agent, then reply ROOT_DONE. Do not use Paseo tools.',
+      'Use the native collaboration.spawn_agent tool exactly once with task_name "sentinel_child", fork_turns "none", model "gpt-6.1-terra", and reasoning_effort "max". Ask it to reply with exactly CODEX_CHILD_SENTINEL and do nothing else. Wait for it with collaboration.wait_agent, then reply ROOT_DONE. Do not use Paseo tools.',
   },
   {
     provider: "opencode",
@@ -77,11 +81,15 @@ test.describe("real provider subagent timelines", () => {
         await sendMessage(handle, scenario.prompt);
         await openSubagentsTrack(page);
 
-        const rows = page.locator('[data-testid^="subagents-track-row-"]');
+        const rows = page.locator(
+          '[data-testid^="subagents-track-row-"]:not([data-testid^="subagents-track-row-facts-"])',
+        );
         await expect(rows).toHaveCount(1, { timeout: 60_000 });
         await expect(rows.first()).toContainText(scenario.expectedName);
         if (scenario.expectedSubtitle) {
-          await expect(rows.first()).toContainText(scenario.expectedSubtitle);
+          await expect(rows.first().getByTestId(/^subagents-track-row-facts-/)).toHaveText(
+            scenario.expectedSubtitle,
+          );
           const desktopTrackScreenshot = testInfo.outputPath(
             `${scenario.provider}-subagent-track-desktop.png`,
           );
