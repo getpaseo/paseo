@@ -350,6 +350,14 @@ export const ar: TranslationResources = {
       clearSearch: "مسح البحث",
     },
   },
+  archivedAgents: {
+    title: "الوكلاء المؤرشفون",
+    placeholder: "ابحث في الوكلاء المؤرشفين...",
+    empty: "لا يوجد وكلاء مؤرشفون",
+    showAll: "عرض الكل",
+    loading: "جارٍ التحميل...",
+    loadFailed: "تعذّر تحميل الوكلاء المؤرشفين: {{message}}",
+  },
   agentList: {
     fallbackTitle: "جلسة جديدة",
     dateSections: {
