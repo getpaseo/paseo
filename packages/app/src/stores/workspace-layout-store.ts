@@ -72,6 +72,8 @@ import {
 import { isSheetTabModified, resolveCompactSheetPolicy } from "@/workspace-tabs/compact-sheet";
 import { panelResourceKey, type CompactSheetPolicy } from "@/panels/panel-manifest";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { createWorkspaceLayoutOverflowStorage } from "@/storage/workspace-layout-overflow";
+import { isWeb } from "@/constants/platform";
 import { panelTargetSupportsHostForWorkspaceKey } from "@/plugins/workspace-panels/locations";
 import {
   syncPaneTabFocusHistory,
@@ -1140,6 +1142,13 @@ export function createWorkspaceLayoutStore(
   ids: WorkspaceLayoutIdSource = defaultWorkspaceLayoutIds,
   storage: StateStorage = AsyncStorage,
 ) {
+  const backing =
+    isWeb &&
+    storage === AsyncStorage &&
+    typeof window !== "undefined" &&
+    typeof indexedDB !== "undefined"
+      ? createWorkspaceLayoutOverflowStorage(() => window.localStorage, indexedDB)
+      : storage;
   return create<WorkspaceLayoutStore>()(
     persist(
       (set, get) => ({
@@ -2393,7 +2402,7 @@ export function createWorkspaceLayoutStore(
       {
         name: "workspace-layout-state",
         version: WORKSPACE_LAYOUT_PERSIST_VERSION,
-        storage: createValidatedPersistStorage(storage, WorkspaceLayoutPersistedStateSchema, {
+        storage: createValidatedPersistStorage(backing, WorkspaceLayoutPersistedStateSchema, {
           skipUnchanged: true,
         }),
         migrate: (persistedState, version) =>
