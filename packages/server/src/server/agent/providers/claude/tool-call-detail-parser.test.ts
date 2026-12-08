@@ -2,7 +2,15 @@ import { describe, expect, test } from "vitest";
 
 import { deriveClaudeToolDetail } from "./tool-call-detail-parser.js";
 
-function deriveRecordingInputReads(name: string, input: object, output: unknown): string[] {
+function deriveRecordingInputReads({
+  name,
+  input,
+  output,
+}: {
+  name: string;
+  input: object;
+  output: unknown;
+}): string[] {
   const reads: string[] = [];
   const recorded = new Proxy(input, {
     get(target, key, receiver) {
@@ -33,10 +41,14 @@ describe("deriveClaudeToolDetail", () => {
     ["with a result", { hits: 3 }],
     ["still awaiting its result", null],
   ])("tries no known tool's schema on an MCP tool %s", (_label, output) => {
-    expect(deriveRecordingInputReads("mcp__docs__search", { query: "zod" }, output)).toEqual([]);
+    expect(
+      deriveRecordingInputReads({ name: "mcp__docs__search", input: { query: "zod" }, output }),
+    ).toEqual([]);
   });
 
   test("reads the input of a tool a branch handles", () => {
-    expect(deriveRecordingInputReads("Bash", { command: "ls" }, null)).toContain("command");
+    expect(
+      deriveRecordingInputReads({ name: "Bash", input: { command: "ls" }, output: null }),
+    ).toContain("command");
   });
 });
