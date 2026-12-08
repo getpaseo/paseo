@@ -13,16 +13,25 @@ export async function toggleSidebarSection(page: Page, section: SidebarSection):
   await sectionHeader(page, section).click();
 }
 
+const SECTION_TITLES: Record<SidebarSection, string> = {
+  pinned: "Pinned",
+  workspaces: "Workspaces",
+};
+
+/** The section is open or closed, and a screen reader reads its header once, with that state. */
 export async function expectSidebarSection(
   page: Page,
   section: SidebarSection,
   state: "open" | "closed",
 ): Promise<void> {
-  await expect(sectionHeader(page, section)).toHaveAttribute(
-    "aria-expanded",
-    String(state === "open"),
-    { timeout: 30_000 },
-  );
+  const header = sectionHeader(page, section);
+  await expect(header).toHaveAttribute("aria-expanded", String(state === "open"), {
+    timeout: 30_000,
+  });
+  // The title is the toggle's name and is not read again beside it.
+  const title = SECTION_TITLES[section];
+  const announced = await header.locator("..").ariaSnapshot();
+  expect(announced.split(title).length - 1).toBe(1);
 }
 
 /** Folds or unfolds a project group by pressing its header, keyed by the seeded project key. */

@@ -79,11 +79,13 @@ export function SidebarSectionHeader({
       />
       <View style={styles.content} pointerEvents="box-none">
         {icon ? (
-          <View style={styles.iconSlot} pointerEvents="none">
+          <View style={styles.iconSlot} pointerEvents="none" aria-hidden>
             <DensityIcon icon={icon} size="sm" color={tone} />
           </View>
         ) : null}
+        {/* The toggle carries the title and state; a screen reader reads the header once. */}
         <Text
+          aria-hidden
           style={lit ? styles.titleLit : styles.title}
           numberOfLines={1}
           testID={`${testID}-title`}
@@ -91,7 +93,7 @@ export function SidebarSectionHeader({
           {title}
         </Text>
         {chevronVisible ? (
-          <View pointerEvents="none" testID={`${testID}-chevron`}>
+          <View pointerEvents="none" aria-hidden testID={`${testID}-chevron`}>
             <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={tone} />
           </View>
         ) : null}
