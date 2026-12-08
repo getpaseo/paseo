@@ -4922,6 +4922,29 @@ test("rejects an internal create before sending when the host predates internal 
   expect(mock.sent).toHaveLength(0);
 });
 
+test.each([
+  ["refusing unmatched requests", { preapproved: [], unmatched: "deny" as const }],
+  ["a native tool approval", { preapproved: [{ kind: "tool" as const, name: "Bash" }] }],
+])("a host that cannot evaluate tool policies is not sent %s", async (_label, toolPolicy) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+
+  await expect(
+    client.createAgent({ config: { provider: "codex", cwd: "/tmp/project", toolPolicy } }),
+  ).rejects.toThrow("Update the host to use this tool policy.");
+  expect(mock.sent).toHaveLength(0);
+});
+
 test("metadata needs a host that advertises entityMetadata and sends nothing to one that does not", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

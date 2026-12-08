@@ -40,7 +40,7 @@ run:
 
 在 Hub 控制台中创建或编辑触发器时，先选择 daemon 并输入工作目录。Hub 会向该 daemon 查询可用的 Provider、模型、执行模式和思考选项。
 
-只有被授予 `hub.execute` 的 daemon 会作为目标出现。Hub 支持你在 Paseo daemon 上配置的任意 Provider，包括 Claude Code、Codex、OpenCode、Pi，以及自定义或插件 Provider。当 Provider 支持工具预批准时，Hub 会自动预批准自身的 MCP 工具。
+只有被授予 `hub.execute` 的 daemon 会作为目标出现。Hub 支持你在 Paseo daemon 上配置的任意 Provider，包括 Claude Code、Codex、OpenCode、Pi，以及自定义或插件 Provider。无论使用哪个 Provider，Hub 都会预批准自身的 MCP 工具。
 
 修改 daemon 或工作目录会重新加载可用选项。如果已有触发器指定的模型、模式或思考选项不再由 daemon 报告，Hub 会将该值标记为不可用而不会覆盖它。你可以保留原值、改选当前可用值，或直接编辑 YAML。
 

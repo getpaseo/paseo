@@ -515,7 +515,7 @@ export class OpenCodeV2Session implements AgentSession {
     const previous = this.config.providerOptions;
     this.config.providerOptions = { ...previous, auto_accept: value };
     try {
-      if (value && !this.config.toolPolicy)
+      if (value)
         for (const request of this.permissions.list())
           if (request.kind !== "question")
             await this.respondToPermission(request.id, { behavior: "allow" });
