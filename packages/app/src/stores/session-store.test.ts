@@ -815,6 +815,21 @@ describe("mergeWorkspaces", () => {
     ]);
   });
 
+  it("clears a pending restore without replacing the map for an equal descriptor", () => {
+    const store = useSessionStore.getState();
+    initializeTestSession();
+    const workspace = createWorkspace({ id: "/repo/main" });
+    store.mergeWorkspaces("test-server", [workspace]);
+    store.setWorkspaceRestoreStatus("test-server", workspace.id, "restoring");
+    const before = getTestSessionReferences();
+
+    store.mergeWorkspaces("test-server", [{ ...workspace, scripts: [...workspace.scripts] }]);
+
+    const session = store.getSession("test-server");
+    expect(session?.restoringWorkspaces.has(workspace.id)).toBe(false);
+    expect(session?.workspaces).toBe(before.workspaces);
+  });
+
   it("preserves identity when merging content-equal workspace descriptors", () => {
     const store = useSessionStore.getState();
     initializeTestSession();
