@@ -1,7 +1,13 @@
 import { memo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { STATUS_RING_FRAME_SIZE, STATUS_WAITING_RING_SIZE } from "@/components/status-ring/geometry";
 import { StatusWaitingRing } from "@/components/status-ring/waiting";
+
+/** The gap a row's second line leaves between an icon and its text, such as a CI glyph and its state. */
+const ICON_TEXT_GAP = 3;
+/** The waiting ring is drawn this far inside its frame, which is sized for the running ring. */
+const RING_FRAME_INSET = (STATUS_RING_FRAME_SIZE - STATUS_WAITING_RING_SIZE) / 2;
 
 /**
  * How much a workspace's agents are waiting on, drawn as the waiting ring and the number, both
@@ -33,7 +39,9 @@ const styles = StyleSheet.create((theme) => ({
     height: 20,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1],
+    // Measured from the ring's ink, not its frame, so the number sits as close as text does to
+    // any other icon in the row.
+    gap: ICON_TEXT_GAP - RING_FRAME_INSET,
     flexShrink: 0,
   },
   number: {
