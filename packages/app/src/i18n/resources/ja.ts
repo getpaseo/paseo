@@ -105,6 +105,10 @@ export const ja: TranslationResources = {
       files: "ファイル",
       workspaces: "ワークスペース",
       recentWorkspaces: "最近のワークスペース",
+      archivedWorkspaces: "アーカイブ済みワークスペース",
+      archivedPlaceholder: "アーカイブを検索...",
+      archivedCut: "最新{{count}}件を表示中。入力してすべて検索。",
+      archivedMatchesCut: "最新{{count}}件の一致を表示中。さらに入力して絞り込み。",
       tabs: {
         all: "すべて",
         workspaces: "ワークスペース",
@@ -540,19 +544,14 @@ export const ja: TranslationResources = {
       hostOffline: "{{hostName}}はオフラインです",
       cannotReachHost: "{{hostName}}に到達できません",
       hostStatus: "ホストの状態: {{status}}",
-      needsHostUpgrade: "このワークスペースを復元するにはホストを更新してください",
+      needsHostUpgrade: "このワークスペースのアーカイブを解除するにはホストを更新してください",
       manageHost: "ホストを管理",
       recovery: {
-        archivedTitle: "ワークスペースはアーカイブ済みです",
-        restoreDescription:
-          "{{workspaceName}} を復元してエージェントに戻ります。worktree ではブランチ {{branch}} を使用します。",
-        restoreWithoutBranchDescription: "{{workspaceName}} を復元してエージェントに戻ります。",
-        unarchiveDescription:
-          "{{workspaceName}} はアーカイブされています。再度開くにはアーカイブを解除してください。",
-        restoreAction: "復元",
+        archived: "アーカイブ済み",
+        archivedAgo: "アーカイブ: {{time}}",
+        branch: "ブランチ",
         unarchiveAction: "アーカイブを解除",
-        restoringTitle: "ワークスペースを復元中",
-        restoringAction: "復元中...",
+        unarchivingAction: "アーカイブを解除中...",
         unavailableTitle: "ワークスペースを利用できません",
         checkFailedTitle: "ワークスペースを確認できませんでした",
       },
@@ -1361,12 +1360,14 @@ export const ja: TranslationResources = {
         created: "作成日時",
         manual: "手動",
         lastPrompt: "最後のプロンプト",
+        statusChange: "ステータス変更",
         updateHost: "ワークスペースを並べ替えるにはホストを更新してください",
       },
       grouping: {
         label: "グループ化",
         project: "プロジェクト",
         status: "ステータス",
+        none: "なし",
         labels: "ラベル",
       },
       titleSource: {
@@ -1406,6 +1407,12 @@ export const ja: TranslationResources = {
       description:
         "ワークスペースを表示するにはサイドバーのフィルターを変更またはクリアしてください。",
       clear: "フィルターをクリア",
+    },
+    archived: {
+      title: "アーカイブ済み",
+      unarchive: "アーカイブを解除",
+      unarchiving: "アーカイブを解除中",
+      showAll: "すべて表示",
     },
     pinned: {
       title: "固定済み",
@@ -1494,6 +1501,7 @@ export const ja: TranslationResources = {
         menu: "ワークスペースアクション",
         newWorkspace: "新しいワークスペース",
         showMore: "さらに表示",
+        showMoreCount: "さらに {{count}} 件表示",
         showLess: "表示を減らす",
         createWorkspaceFor: "{{projectName}}の新しいワークスペースを作成",
         copyPath: "パスをコピー",

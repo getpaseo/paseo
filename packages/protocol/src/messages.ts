@@ -1322,6 +1322,17 @@ export const WorkspaceRecoveryRestoreRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// Archived workspaces, latest archive first. `query` searches all of them by workspace name,
+// project, branch and agent title; `workspaceId` asks about one, however old its archive is.
+export const WorkspaceArchiveListRequestSchema = z.object({
+  type: z.literal("workspace.archive.list.request"),
+  requestId: z.string(),
+  limit: z.number().int().positive().max(200),
+  query: z.string().optional(),
+  workspaceId: z.string().optional(),
+  includeBackground: z.boolean().optional(),
+});
+
 // Undoes the latest archive of a workspace: cancels it if it is still running, otherwise
 // restores the workspace, then unarchives the agents that archive took down.
 export const WorkspaceArchiveUndoRequestSchema = z.object({
@@ -2687,6 +2698,27 @@ export const WorkspaceRecoveryRestoreResponseSchema = z.object({
   }),
 });
 
+export const ArchivedWorkspacePayloadSchema = z.object({
+  workspaceId: z.string(),
+  projectId: z.string(),
+  projectName: z.string(),
+  name: z.string(),
+  branch: z.string().nullable(),
+  archivedAt: z.string(),
+  // The agent used last, then the agents whose title matched the query.
+  agents: z.array(z.object({ id: z.string(), title: z.string().nullable(), provider: z.string() })),
+});
+
+export const WorkspaceArchiveListResponseSchema = z.object({
+  type: z.literal("workspace.archive.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    workspaces: z.array(ArchivedWorkspacePayloadSchema),
+    // The list was cut at `limit`.
+    hasMore: z.boolean(),
+  }),
+});
+
 export const WorkspaceArchiveUndoResponseSchema = z.object({
   type: z.literal("workspace.archive.undo.response"),
   payload: z.object({
@@ -3921,6 +3953,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceLabelDeleteInspectRequestSchema,
   WorkspaceRecoveryInspectRequestSchema,
   WorkspaceRecoveryRestoreRequestSchema,
+  WorkspaceArchiveListRequestSchema,
   WorkspaceArchiveUndoRequestSchema,
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
@@ -4458,6 +4491,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceRecovery: z.boolean().optional(),
         // COMPAT(workspaceArchiveUndo): added in v0.15.3, remove gate after 2027-05-06.
         workspaceArchiveUndo: z.boolean().optional(),
+        // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
+        workspaceArchiveList: z.boolean().optional(),
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: z.boolean().optional(),
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
@@ -8464,6 +8499,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceBaseBranchSetResponseSchema,
   WorkspaceRecoveryInspectResponseSchema,
   WorkspaceRecoveryRestoreResponseSchema,
+  WorkspaceArchiveListResponseSchema,
   WorkspaceArchiveUndoResponseSchema,
   WaitForFinishResponseMessageSchema,
   AgentPermissionRequestMessageSchema,
@@ -8698,6 +8734,8 @@ export type WorkspaceRecoveryInspectResponse = z.infer<
 export type WorkspaceRecoveryRestoreResponse = z.infer<
   typeof WorkspaceRecoveryRestoreResponseSchema
 >;
+export type ArchivedWorkspacePayload = z.infer<typeof ArchivedWorkspacePayloadSchema>;
+export type WorkspaceArchiveListResponse = z.infer<typeof WorkspaceArchiveListResponseSchema>;
 export type WorkspaceArchiveUndoResponse = z.infer<typeof WorkspaceArchiveUndoResponseSchema>;
 export type WorkspaceCreateRequest = z.infer<typeof WorkspaceCreateRequestSchema>;
 export type WorkspaceCreateResponse = z.infer<typeof WorkspaceCreateResponseSchema>;
@@ -8887,6 +8925,7 @@ export type WorkspaceMetadataUpdateResponse = z.infer<typeof WorkspaceMetadataUp
 export type WorkspaceBaseBranchSetRequest = z.infer<typeof WorkspaceBaseBranchSetRequestSchema>;
 export type WorkspaceRecoveryInspectRequest = z.infer<typeof WorkspaceRecoveryInspectRequestSchema>;
 export type WorkspaceRecoveryRestoreRequest = z.infer<typeof WorkspaceRecoveryRestoreRequestSchema>;
+export type WorkspaceArchiveListRequest = z.infer<typeof WorkspaceArchiveListRequestSchema>;
 export type WorkspaceArchiveUndoRequest = z.infer<typeof WorkspaceArchiveUndoRequestSchema>;
 export type SetAgentModeRequestMessage = z.infer<typeof SetAgentModeRequestMessageSchema>;
 export type SetAgentModelRequestMessage = z.infer<typeof SetAgentModelRequestMessageSchema>;

@@ -290,6 +290,38 @@ export async function selectSidebarStatusGrouping(page: Page): Promise<void> {
   await page.getByTestId("sidebar-grouping-status").click();
 }
 
+export type SidebarGrouping = "project" | "status" | "none";
+export type SidebarSortChoice = "manual" | "created" | "lastPrompt" | "statusChange";
+
+export async function selectSidebarGrouping(page: Page, grouping: SidebarGrouping): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-grouping");
+  await page.getByTestId(`sidebar-grouping-${grouping}`).click();
+}
+
+export async function selectSidebarSort(page: Page, sort: SidebarSortChoice): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-sort");
+  await page.getByTestId(`sidebar-sort-${sort}`).click();
+}
+
+/** The sorts the Sort page offers, in the order it lists them. */
+export async function listOfferedSidebarSorts(page: Page): Promise<string[]> {
+  await openSidebarDisplayPage(page, "sidebar-display-sort");
+  const ids = await page
+    .locator('[data-testid^="sidebar-sort-"]')
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid")));
+  await closeSidebarDisplayPreferences(page);
+  return ids.map((id) => (id ?? "").replace("sidebar-sort-", ""));
+}
+
+/** What the Sort row on the menu's first page currently reads, or null when there is no row. */
+export async function readSidebarSortValue(page: Page): Promise<string | null> {
+  await page.getByTestId("sidebar-display-preferences-menu").click();
+  const row = page.getByTestId("sidebar-display-sort");
+  const text = (await row.count()) === 0 ? null : await row.innerText();
+  await closeSidebarDisplayPreferences(page);
+  return text;
+}
+
 export async function openMobileAgentSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu" }).click();
 }

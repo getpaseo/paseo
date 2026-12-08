@@ -2,6 +2,7 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { openProjectContextMenu } from "../support/helpers/sidebar";
 import {
   addProjectFlowInput,
   addProjectFlowSubmit,
@@ -36,11 +37,7 @@ async function archiveWorkspaceFromSidebar(page: Page, workspaceId: string): Pro
 async function removeProjectFromSidebar(page: Page, projectViewKey: string): Promise<void> {
   const projectRow = page.getByTestId(`sidebar-project-row-${projectViewKey}`);
   await expect(projectRow).toBeVisible({ timeout: 30_000 });
-  await projectRow.hover();
-
-  const kebab = page.getByTestId(`sidebar-project-kebab-${projectViewKey}`);
-  await expect(kebab).toBeVisible({ timeout: 10_000 });
-  await kebab.click();
+  await openProjectContextMenu(page, projectViewKey);
 
   // Removing a project raises a browser confirm; accept it so the
   // user-confirmed removal proceeds deterministically.

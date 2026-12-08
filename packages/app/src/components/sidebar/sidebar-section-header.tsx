@@ -1,116 +1,199 @@
-import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { Pressable, Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
 import { DensityIcon } from "@/components/ui/density-icon";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_SECTION_HEADER_HEIGHT,
+  sectionBodyLead,
+  sectionBodyTail,
+  type SidebarItemKind,
+} from "@/components/sidebar/sidebar-metrics";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
-import { density } from "@/styles/density";
+import { densityIconBox } from "@/styles/density";
 
-/** A sidebar section label such as "Pinned" or "Workspaces". A section with `onToggle`
- * collapses from its title; children sit at the trailing edge as its actions. */
+/** The sidebar list pads its rows by this much; a header reaches back through it. */
+const LIST_INSET = 8;
+/** The header's title sits this far from the sidebar's edge: the rows' icon rail. */
+const EDGE_INSET = 16;
+
+/**
+ * The header of a sidebar section: Pinned, Workspaces and Archived. A rule runs edge to edge on
+ * top of it, the title and actions sit on the rows' outer rails, and the whole bar collapses or
+ * expands its section. Hover brightens the title and icon, and shows the chevron.
+ *
+ * `ruled={false}` is for the first section, where the nav separator already draws the line.
+ * `actions` sit on the right edge and take their own presses. The chevron follows the title and
+ * shows while the pointer is over the bar; touch has no hover, so there it always shows.
+ */
 export function SidebarSectionHeader({
   title,
   collapsed,
   onToggle,
-  testID,
-  children,
-}: {
-  title: string;
-  collapsed?: boolean;
-  onToggle?: () => void;
-  testID?: string;
-  children?: ReactNode;
-}) {
-  return (
-    <View style={styles.header}>
-      {onToggle ? (
-        <CollapsibleTitle
-          title={title}
-          collapsed={collapsed ?? false}
-          onToggle={onToggle}
-          testID={testID}
-        />
-      ) : (
-        <Text style={styles.title} testID={testID}>
-          {title}
-        </Text>
-      )}
-      {children ? <View style={styles.actions}>{children}</View> : null}
-    </View>
-  );
-}
-
-function CollapsibleTitle({
-  title,
-  collapsed,
-  onToggle,
+  icon,
+  ruled = true,
+  actions,
   testID,
 }: {
   title: string;
   collapsed: boolean;
   onToggle: () => void;
-  testID?: string;
+  icon?: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  ruled?: boolean;
+  actions?: ReactNode;
+  testID: string;
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
+  const [hovered, setHovered] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const handleHoverIn = useCallback(() => setHovered(true), []);
+  const handleHoverOut = useCallback(() => setHovered(false), []);
+  const handlePressIn = useCallback(() => setPressed(true), []);
+  const handlePressOut = useCallback(() => setPressed(false), []);
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
+  const lit = pressed || (hovered && !revealsWithoutHover);
+  const tone = lit ? "foreground" : "foregroundMuted";
 
+  const chevronVisible = hovered || revealsWithoutHover;
+
+  // The toggle fills the bar under the content, and the title, chevron and spacer let presses
+  // through, so a press anywhere that is not an action toggles the section. Hover is the
+  // toggle's own: an action's menu is a portal that React counts as inside the header, so a
+  // hover tracked on the outer view stays lit when that menu closes away from the pointer.
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={accessibilityState}
-      onPress={onToggle}
-      style={styles.toggle}
-      testID={testID}
-    >
-      {({ hovered }) => (
-        <>
-          <Text style={styles.title}>{title}</Text>
-          {hovered || revealsWithoutHover ? (
-            <DensityIcon
-              icon={collapsed ? ChevronRight : ChevronDown}
-              size="xs"
-              color="foregroundMuted"
-            />
-          ) : null}
-        </>
-      )}
-    </Pressable>
+    <View style={ruled ? styles.ruledHeader : styles.header}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        accessibilityState={accessibilityState}
+        aria-expanded={!collapsed}
+        onPress={onToggle}
+        onHoverIn={handleHoverIn}
+        onHoverOut={handleHoverOut}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        style={styles.toggle}
+        testID={testID}
+      />
+      <View style={styles.content} pointerEvents="box-none">
+        {icon ? (
+          <View style={styles.iconSlot} pointerEvents="none" aria-hidden>
+            <DensityIcon icon={icon} size="sm" color={tone} />
+          </View>
+        ) : null}
+        {/* The toggle carries the title and state; a screen reader reads the header once. */}
+        <Text
+          aria-hidden
+          style={lit ? styles.titleLit : styles.title}
+          numberOfLines={1}
+          testID={`${testID}-title`}
+        >
+          {title}
+        </Text>
+        {chevronVisible ? (
+          <View pointerEvents="none" aria-hidden testID={`${testID}-chevron`}>
+            <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={tone} />
+          </View>
+        ) : null}
+        <View style={styles.spacer} pointerEvents="none" />
+        {actions ? <View style={styles.actions}>{actions}</View> : null}
+      </View>
+    </View>
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
-  header: {
-    minHeight: density.rowHeight,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    // The title lands at spacing[2] to align with the rows' leading icons. Trailing actions
-    // are icon buttons whose painted glyph stops inside the SVG box, so 4px aligns the ink
-    // rather than the box to the row rail.
-    paddingLeft: theme.spacing[2],
-    paddingRight: 4,
+const styles = StyleSheet.create((theme) => {
+  const header = {
+    marginHorizontal: -LIST_INSET,
+    position: "relative",
     userSelect: "none",
-  },
-  // The toggle reaches back over the header's leading padding so the whole label edge is pressable.
-  toggle: {
-    alignSelf: "stretch",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    marginLeft: -theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
-  },
-  title: {
-    color: theme.colors.foregroundMuted,
+  } as const;
+  const title = {
     fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.normal,
-  },
-  actions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-  },
-}));
+    fontWeight: theme.fontWeight.medium,
+    lineHeight: 16,
+    minWidth: 0,
+    flexShrink: 1,
+    // Presses fall through to the toggle underneath.
+    pointerEvents: "none",
+  } as const;
+  return {
+    header,
+    ruledHeader: {
+      ...header,
+      borderTopWidth: 1,
+      borderTopColor: theme.colors.border,
+    },
+    toggle: {
+      position: "absolute",
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+    },
+    content: {
+      height: SIDEBAR_SECTION_HEADER_HEIGHT,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+      paddingLeft: EDGE_INSET,
+      // Ends where the rows' content ends, so the actions share their trailing rail.
+      paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
+    },
+    // The rows' leading slot, so an icon lands on their icon rail and the title on their title rail.
+    iconSlot: {
+      width: densityIconBox("md"),
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    title: {
+      ...title,
+      color: theme.colors.foregroundMuted,
+    },
+    titleLit: {
+      ...title,
+      color: theme.colors.foreground,
+    },
+    spacer: {
+      flex: 1,
+    },
+    actions: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[0.5],
+    },
+  };
+});
+
+/**
+ * What sits under a section header. It starts and ends by its first and last items' kinds, so
+ * the visible space from the bar to the first item, and from the last item to the next rule, is
+ * the same whatever those items are. A collapsed bar with nothing under it renders no body.
+ */
+export function SidebarSectionBody({
+  first,
+  last,
+  children,
+}: {
+  first: SidebarItemKind;
+  /** Omit when the items end themselves, as the Workspaces groups do. */
+  last?: SidebarItemKind;
+  children: ReactNode;
+}) {
+  return (
+    <View style={[bodyStyles[`lead-${first}`], last && bodyStyles[`tail-${last}`]]}>
+      {children}
+    </View>
+  );
+}
+
+const bodyStyles = StyleSheet.create({
+  "lead-row": { paddingTop: sectionBodyLead("row") },
+  "lead-groupHeader": { paddingTop: sectionBodyLead("groupHeader") },
+  "lead-link": { paddingTop: sectionBodyLead("link") },
+  "tail-row": { paddingBottom: sectionBodyTail("row") },
+  "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader") },
+  "tail-link": { paddingBottom: sectionBodyTail("link") },
+});

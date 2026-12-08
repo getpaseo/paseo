@@ -4,6 +4,7 @@ export const COMMAND_CENTER_FILES_SUBLIST_ID = "files";
 export const COMMAND_CENTER_MODELS_SUBLIST_ID = "models";
 export const COMMAND_CENTER_PROFILES_SUBLIST_ID = "profiles";
 export const COMMAND_CENTER_THEMES_SUBLIST_ID = "themes";
+export const COMMAND_CENTER_ARCHIVED_SUBLIST_ID = "archived-workspaces";
 
 export interface CommandCenterActiveSublist {
   id: string;
@@ -18,6 +19,8 @@ export interface CommandCenterActiveSublist {
 export interface ResolveCommandCenterSublistInput {
   activeSublist: CommandCenterActiveSublist | null;
   contributions: readonly CommandCenterContribution[];
+  /** Sub-lists Command Center owns itself: opened from elsewhere, with no row at root. */
+  builtIn?: readonly CommandCenterSublist[];
 }
 
 /**
@@ -30,6 +33,8 @@ export function resolveCommandCenterSublist(
 ): CommandCenterSublist | null {
   const { activeSublist } = input;
   if (!activeSublist) return null;
+  const owned = input.builtIn?.find((sublist) => sublist.id === activeSublist.id);
+  if (owned) return owned;
   for (const contribution of input.contributions) {
     if (contribution.sublist?.id === activeSublist.id) {
       return contribution.sublist;

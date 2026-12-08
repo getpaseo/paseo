@@ -38,6 +38,8 @@ function workspace(input: {
     archivingAt: null,
     statusEnteredAt: input.statusEnteredAt ?? null,
     waitingOn: 0,
+    createdAt: null,
+    lastUserMessageAt: null,
     diffStat: null,
     prHint: null,
     archiveHasUncommittedChanges: null,

@@ -105,6 +105,10 @@ export const ru: TranslationResources = {
       files: "Файлы",
       workspaces: "Рабочие пространства",
       recentWorkspaces: "Недавние рабочие пространства",
+      archivedWorkspaces: "Архивные рабочие пространства",
+      archivedPlaceholder: "Поиск в архиве...",
+      archivedCut: "Показаны последние {{count}}. Введите запрос.",
+      archivedMatchesCut: "Последние {{count}} совпадений. Уточните запрос.",
       tabs: {
         all: "Все",
         workspaces: "Рабочие пространства",
@@ -539,20 +543,14 @@ export const ru: TranslationResources = {
       hostOffline: "{{hostName}} не в сети",
       cannotReachHost: "Не удаётся связаться с {{hostName}}",
       hostStatus: "Статус хоста: {{status}}",
-      needsHostUpgrade: "Обновите хост, чтобы восстановить это рабочее пространство",
+      needsHostUpgrade: "Обновите хост, чтобы разархивировать это рабочее пространство",
       manageHost: "Управление хостом",
       recovery: {
-        archivedTitle: "Рабочая область в архиве",
-        restoreDescription:
-          "Восстановите «{{workspaceName}}», чтобы вернуться к его агентам. Worktree будет использовать ветку {{branch}}.",
-        restoreWithoutBranchDescription:
-          "Восстановите «{{workspaceName}}», чтобы вернуться к его агентам.",
-        unarchiveDescription:
-          "Рабочее пространство «{{workspaceName}}» находится в архиве. Разархивируйте его, чтобы снова открыть.",
-        restoreAction: "Восстановить",
+        archived: "В архиве",
+        archivedAgo: "В архиве: {{time}}",
+        branch: "Ветка",
         unarchiveAction: "Разархивировать",
-        restoringTitle: "Восстановление рабочего пространства",
-        restoringAction: "Восстановление...",
+        unarchivingAction: "Разархивирование...",
         unavailableTitle: "Рабочая область недоступна",
         checkFailedTitle: "Не удалось проверить рабочее пространство",
       },
@@ -1366,12 +1364,14 @@ export const ru: TranslationResources = {
         created: "Дата создания",
         manual: "Вручную",
         lastPrompt: "Последний запрос",
+        statusChange: "Смена статуса",
         updateHost: "Обновите хосты для сортировки рабочих пространств",
       },
       grouping: {
         label: "Группировка",
         project: "Проект",
         status: "Статус",
+        none: "Без группировки",
         labels: "Метки",
       },
       titleSource: {
@@ -1411,6 +1411,12 @@ export const ru: TranslationResources = {
       description:
         "Измените или очистите фильтры боковой панели, чтобы увидеть рабочие пространства.",
       clear: "Очистить фильтры",
+    },
+    archived: {
+      title: "Архив",
+      unarchive: "Разархивировать",
+      unarchiving: "Разархивирование",
+      showAll: "Показать все",
     },
     pinned: {
       title: "Закреплённые",
@@ -1499,6 +1505,7 @@ export const ru: TranslationResources = {
         menu: "Действия рабочего пространства",
         newWorkspace: "Новое рабочее пространство",
         showMore: "Показать ещё",
+        showMoreCount: "Показать ещё {{count}}",
         showLess: "Показать меньше",
         createWorkspaceFor: "Создать новое рабочее пространство для {{projectName}}",
         copyPath: "Копировать путь",

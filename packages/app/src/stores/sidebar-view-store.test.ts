@@ -250,6 +250,36 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("carries the ungrouped arrangement and its sort through the version migration", () => {
+    expect(
+      migrateSidebarViewState({ groupMode: "none", workspaceSort: "statusChange" }),
+    ).toMatchObject({ groupMode: "none", workspaceSort: "statusChange" });
+  });
+
+  it("keeps the arrangement a newer build saved alongside a field this build does not know", () => {
+    expect(
+      migrateSidebarViewState({
+        groupMode: "status",
+        workspaceSort: "manual",
+        hostFilters: ["host-a"],
+        fieldFromANewerBuild: true,
+      }),
+    ).toMatchObject({ groupMode: "status", workspaceSort: "manual", hostFilters: ["host-a"] });
+  });
+
+  it("keeps the stored sort when the grouping changes", () => {
+    const store = useSidebarViewStore.getState();
+    store.setWorkspaceSort("manual");
+
+    store.setGroupMode("none");
+    store.setGroupMode("project");
+
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      groupMode: "project",
+      workspaceSort: "manual",
+    });
+  });
+
   it("falls back to the legacy storage key when the new key is empty", async () => {
     const storage = createMemoryStorage({
       "sidebar-view": null,
