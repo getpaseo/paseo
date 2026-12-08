@@ -109,7 +109,7 @@ import {
 } from "~/components/mockup";
 import { FAQItem } from "~/components/faq-item";
 import { SiteFooter } from "~/components/site-footer";
-import { HomepageSponsorsSection } from "~/components/sponsorship";
+import { HomepageBackingSection, SponsorShowcase } from "~/components/sponsorship";
 import "~/styles.css";
 
 interface LandingPageProps {
@@ -159,6 +159,10 @@ export function LandingPage({
             <SocialProofWall />
           </ChapterBand>
 
+          <ChapterBand spacing="compact">
+            <SponsorShowcase />
+          </ChapterBand>
+
           {/* Chapter 2: The product (Providers, Deployment, Extensibility, Automation) */}
           <ChapterBand spacing="none">
             <div className="py-16 md:py-20">
@@ -183,14 +187,14 @@ export function LandingPage({
             <HubSection />
           </ChapterBand>
 
-          {/* Chapter 4: Open source philosophy and consolidated sponsorship */}
+          {/* Chapter 4: Open source philosophy and backing the project */}
           <ChapterBand spacing="none">
             <div className="py-16 md:py-20">
               <PhilosophySection />
             </div>
             <ChapterDivider />
             <div className="py-16 md:py-20">
-              <HomepageSponsorsSection />
+              <HomepageBackingSection />
             </div>
           </ChapterBand>
 

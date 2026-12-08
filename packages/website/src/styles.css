@@ -184,6 +184,8 @@
 
 .changelog-patches {
   display: grid;
+  /* Lets a long code line scroll inside its block instead of widening the page. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 2.5rem;
 }
 
