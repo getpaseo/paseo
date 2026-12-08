@@ -18,7 +18,6 @@ interface UseAutocompleteInput<
   options: readonly TOption[];
   query: string;
   onSelectOption: (option: TOption, event?: TKeyPressEvent) => void;
-  onEscape?: () => void;
   optionsPosition?: AutocompleteOptionsPosition;
 }
 
@@ -73,12 +72,6 @@ export function useAutocomplete<
         if (selectedOption) {
           input.onSelectOption(selectedOption, event);
         }
-        return true;
-      }
-
-      if (event.key === "Escape" && input.onEscape) {
-        event.preventDefault();
-        input.onEscape();
         return true;
       }
 

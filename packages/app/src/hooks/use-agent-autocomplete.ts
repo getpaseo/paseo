@@ -78,6 +78,7 @@ interface AgentAutocompleteResult {
   status: AutocompleteStatus | null;
   onSelectOption: (option: AutocompleteOption, input?: AgentAutocompleteInputSnapshot) => void;
   onKeyPress: (event: AgentAutocompleteKeyPressEvent) => boolean;
+  dismissSlashCommands: (() => void) | undefined;
 }
 
 interface AgentAutocompleteSnapshot {
@@ -492,6 +493,15 @@ function resolveCommandsEmptyText(args: {
   return args.t("agentAutocomplete.noCommands");
 }
 
+function useSlashCommandDismissal(draft: string) {
+  const [dismissedDraft, setDismissedDraft] = useState<string | null>(null);
+  if (dismissedDraft !== null && dismissedDraft !== draft) {
+    setDismissedDraft(null);
+  }
+  const dismiss = useCallback(() => setDismissedDraft(draft), [draft]);
+  return { isDismissed: dismissedDraft === draft, dismiss };
+}
+
 export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAutocompleteResult {
   const { t } = useTranslation();
   const {
@@ -515,7 +525,8 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       }),
     [cursorIndex, userInput],
   );
-  const showCommandAutocomplete = activeSlashCommand !== null;
+  const { isDismissed, dismiss: dismissSlashCommands } = useSlashCommandDismissal(userInput);
+  const showCommandAutocomplete = activeSlashCommand !== null && !isDismissed;
   const commandFilterQuery = activeSlashCommand?.query ?? "";
 
   const activeFileMention = useMemo(
@@ -776,10 +787,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     options,
     query: mode === "command" ? commandFilterQuery : fileFilterQuery,
     onSelectOption: selectOptionFromKeyPress,
-    onEscape:
-      mode === "command" && activeSlashCommand?.position === "start"
-        ? () => setUserInput("")
-        : undefined,
   });
 
   return {
@@ -789,5 +796,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     status,
     onSelectOption,
     onKeyPress,
+    dismissSlashCommands: isVisible && mode === "command" ? dismissSlashCommands : undefined,
   };
 }
