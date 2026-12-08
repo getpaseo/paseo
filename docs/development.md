@@ -25,7 +25,7 @@ In Paseo-managed worktrees, use the injected service environment rather than har
 
 ## Worktree scripts and `paseo.json`
 
-Lifecycle commands (`worktree.setup`, `worktree.teardown`) run in `bash` on macOS/Linux and PowerShell `-NoProfile` on Windows. Use `node ./scripts/<name>.mjs` instead of POSIX syntax or `.sh` scripts.
+Lifecycle commands (`worktree.setup`, `worktree.teardown`) run in `bash` on macOS/Linux and PowerShell `-NoProfile` on Windows, and service scripts run in the default shell (`cmd.exe` on Windows). Use `node ./scripts/<name>.mjs` instead of POSIX syntax (`VAR=1`, `${VAR:-default}`, `exec`) or `.sh` scripts; the `daemon`, `app`, and `desktop` services use `scripts/dev-service.mjs`.
 
 `portScript` executes directly without a shell, so point it at a binary or shebang script rather than an inline command or pipeline.
 
