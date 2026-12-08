@@ -5,6 +5,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 
+import type { SpawnProcessOptions } from "../../../utils/spawn.js";
+import type { ACPProcessSpawner } from "./acp-agent.js";
 import { CopilotACPAgentClient } from "./copilot-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -17,81 +19,139 @@ const failingCommand: [string, ...string[]] = [
   "process.stdin.once('data', () => { process.stderr.write('launcher failed: fixture startup error\\n'); process.exitCode = 1; process.stdin.destroy(); });",
 ];
 
-const answeringAgent = `
-  require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
-    const request = JSON.parse(line);
-    const result = request.method === 'initialize'
-      ? { protocolVersion: 1, agentCapabilities: {} }
-      : { sessionId: 'fixture', models: {
-          currentModelId: 'fixture-model',
-          availableModels: [{ modelId: 'fixture-model', name: 'Fixture model' }]
-        } };
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
-  });
-`;
+class SpawnInterceptedError extends Error {
+  constructor() {
+    super("spawn intercepted by test adapter");
+    this.name = "SpawnInterceptedError";
+  }
+}
 
-// An installed CLI that only the provider's PATH can find, as a `.cmd` shim on Windows.
-async function withAgentOnProviderPath(
+class RecordingSpawner {
+  readonly calls: Array<{
+    command: string;
+    args: string[];
+    options?: SpawnProcessOptions;
+  }> = [];
+
+  readonly spawn: ACPProcessSpawner = (command, args, options) => {
+    this.calls.push({ command, args, options });
+    throw new SpawnInterceptedError();
+  };
+}
+
+function expectPathsEqual(actual: string | undefined, expected: string): void {
+  if (process.platform === "win32") {
+    expect(actual?.toLowerCase()).toBe(expected.toLowerCase());
+    return;
+  }
+  expect(actual).toBe(expected);
+}
+
+function expectDiagnosticResolvedPath(diagnostic: string, expectedPath: string): void {
+  if (process.platform === "win32") {
+    expect(diagnostic.toLowerCase()).toContain(`resolved path: ${expectedPath.toLowerCase()}`);
+    return;
+  }
+  expect(diagnostic).toContain(`Resolved path: ${expectedPath}`);
+}
+
+async function withExecutableOnProviderPath(
   name: string,
-  run: (env: Record<string, string>) => Promise<void>,
+  run: (fixture: { env: Record<string, string>; executablePath: string }) => Promise<void>,
 ): Promise<void> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-path-"));
   try {
-    const script = path.join(directory, "agent.cjs");
-    await writeFile(
-      script,
-      `if (process.argv.includes('--version')) process.exit(0);${answeringAgent}`,
-    );
+    let executablePath: string;
     if (process.platform === "win32") {
-      await writeFile(
-        path.join(directory, `${name}.cmd`),
-        `@"${process.execPath}" "${script}" %*\r\n`,
-      );
+      executablePath = path.join(directory, `${name}.cmd`);
+      await writeFile(executablePath, "@echo off\r\necho 0.1\r\n");
     } else {
-      const shim = path.join(directory, name);
-      await writeFile(shim, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-      await chmod(shim, 0o755);
+      executablePath = path.join(directory, name);
+      await writeFile(executablePath, "#!/bin/sh\necho 0.1\n");
+      await chmod(executablePath, 0o755);
     }
-    await run({ PATH: `${directory}${path.delimiter}${process.env.PATH}` });
+    const env = {
+      PATH: [directory, process.env.PATH].filter(Boolean).join(path.delimiter),
+    };
+    await run({ env, executablePath });
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
 describe("ACP provider launch resolution", () => {
-  test("names a command that is not installed instead of starting a shell for it", async () => {
+  test("names a missing custom ACP command without spawning a process", async () => {
+    const spawner = new RecordingSpawner();
     const client = new GenericACPAgentClient({
       logger: createTestLogger(),
       providerId: "my-agent",
       command: ["paseo-missing-acp-cli", "acp"],
+      spawnProcess: spawner.spawn,
     });
     await expect(client.listImportableSessions()).rejects.toThrow(
       /^my-agent command 'paseo-missing-acp-cli' not found$/,
     );
+    await expect(client.createSession({ provider: "acp", cwd: process.cwd() })).rejects.toThrow(
+      /^acp command 'paseo-missing-acp-cli' not found$/,
+    );
+    expect(spawner.calls).toEqual([]);
   });
 
-  test("starts a custom ACP agent that is only on the provider's PATH", async () => {
-    await withAgentOnProviderPath("paseo-fixture-acp", async (env) => {
+  test("resolves a custom ACP command from the provider's PATH", async () => {
+    await withExecutableOnProviderPath("paseo-fixture-acp", async ({ env, executablePath }) => {
+      const spawner = new RecordingSpawner();
       const client = new GenericACPAgentClient({
         logger: createTestLogger(),
-        command: ["paseo-fixture-acp"],
+        providerId: "my-agent",
+        command: ["paseo-fixture-acp", "acp"],
         env,
+        spawnProcess: spawner.spawn,
       });
+
       await expect(client.isAvailable()).resolves.toBe(true);
-      const session = await client.createSession({ provider: "acp", cwd: process.cwd() });
-      await session.close();
+
+      await expect(client.listImportableSessions()).rejects.toThrow(SpawnInterceptedError);
+      expect(spawner.calls).toHaveLength(1);
+      expectPathsEqual(spawner.calls[0]?.command, executablePath);
+      expect(spawner.calls[0]?.args).toEqual(["acp"]);
+
+      await expect(client.createSession({ provider: "acp", cwd: process.cwd() })).rejects.toThrow(
+        SpawnInterceptedError,
+      );
+      expect(spawner.calls).toHaveLength(2);
+      expectPathsEqual(spawner.calls[1]?.command, executablePath);
+      expect(spawner.calls[1]?.args).toEqual(["acp"]);
+
+      const { diagnostic } = await client.getDiagnostic();
+      expectDiagnosticResolvedPath(diagnostic, executablePath);
     });
   });
 
-  test("starts a Copilot CLI that is only on the provider's PATH", async () => {
-    await withAgentOnProviderPath("copilot", async (env) => {
+  test("resolves Copilot from the provider's PATH", async () => {
+    await withExecutableOnProviderPath("copilot", async ({ env, executablePath }) => {
+      const spawner = new RecordingSpawner();
       const client = new CopilotACPAgentClient({
         logger: createTestLogger(),
         runtimeSettings: { env },
+        spawnProcess: spawner.spawn,
       });
+
       await expect(client.isAvailable()).resolves.toBe(true);
-      const session = await client.createSession({ provider: "copilot", cwd: process.cwd() });
-      await session.close();
+
+      await expect(client.listImportableSessions()).rejects.toThrow(SpawnInterceptedError);
+      expect(spawner.calls).toHaveLength(1);
+      expectPathsEqual(spawner.calls[0]?.command, executablePath);
+      expect(spawner.calls[0]?.args).toEqual(["--acp"]);
+
+      await expect(
+        client.createSession({ provider: "copilot", cwd: process.cwd() }),
+      ).rejects.toThrow(SpawnInterceptedError);
+      expect(spawner.calls).toHaveLength(2);
+      expectPathsEqual(spawner.calls[1]?.command, executablePath);
+      expect(spawner.calls[1]?.args).toEqual(["--acp"]);
+
+      const { diagnostic } = await client.getDiagnostic();
+      expectDiagnosticResolvedPath(diagnostic, executablePath);
     });
   });
 });
@@ -166,7 +226,22 @@ describe("ACP catalog startup failures", () => {
   test("a successful catalog probe still returns its models and closes cleanly", async () => {
     const client = new GenericACPAgentClient({
       logger: createTestLogger(),
-      command: [process.execPath, "-e", answeringAgent],
+      command: [
+        process.execPath,
+        "-e",
+        `
+        require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+          const request = JSON.parse(line);
+          const result = request.method === 'initialize'
+            ? { protocolVersion: 1, agentCapabilities: {} }
+            : { sessionId: 'fixture', models: {
+                currentModelId: 'fixture-model',
+                availableModels: [{ modelId: 'fixture-model', name: 'Fixture model' }]
+              } };
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+        });
+      `,
+      ],
     });
     const catalog = await client.fetchCatalog({
       scope: "workspace",
