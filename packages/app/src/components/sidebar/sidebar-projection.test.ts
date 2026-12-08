@@ -72,6 +72,7 @@ function projectionInput(options?: {
   groupMode?: "project" | "status" | "none";
   workspaceSort?: SidebarSort;
   pinnedCollapsed?: boolean;
+  workspacesCollapsed?: boolean;
 }) {
   const pinned = makeWorkspace("pinned", "running");
   const unpinned = makeWorkspace("unpinned", "needs_input");
@@ -91,7 +92,7 @@ function projectionInput(options?: {
     workspaceSort: options?.workspaceSort ?? ("created" as const),
     workspaceSortSupported: true,
     pinnedCollapsed: options?.pinnedCollapsed ?? false,
-    workspacesCollapsed: false,
+    workspacesCollapsed: options?.workspacesCollapsed ?? false,
     collapsedProjectKeys: new Set<string>(),
     collapsedWorkspaceGroupKeys: new Set<string>(),
     t: i18n.t,
@@ -185,6 +186,20 @@ describe("buildSidebarProjection", () => {
       { serverId: "srv", workspaceId: "unpinned" },
     ]);
   });
+  // The open workspace's row stays under a folded header, but like every row a fold hides, it
+  // takes no number: Cmd+1 to 9 walk the rows of open containers only.
+  for (const groupMode of ["project", "status", "none"] as const) {
+    it(`does not number any row under a folded Workspaces section in ${groupMode} grouping`, () => {
+      const projection = buildSidebarProjection(
+        projectionInput({ groupMode, workspacesCollapsed: true }),
+      );
+
+      expect(projection.shortcutModel.shortcutTargets).toEqual([
+        { serverId: "srv", workspaceId: "pinned" },
+      ]);
+    });
+  }
+
   describe("ungrouped", () => {
     function ungroupedInput(workspaceSort: SidebarSort) {
       const pinned = makeWorkspace("pinned", "running");

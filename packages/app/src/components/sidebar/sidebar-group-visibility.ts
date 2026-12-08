@@ -8,7 +8,10 @@ export interface SidebarGroupItem {
 
 export interface SidebarGroupVisibilityInput<T> {
   items: readonly T[];
+  /** "Show more" revealed the rows past the limit. */
   expanded: boolean;
+  /** The container is folded to its header. */
+  collapsed: boolean;
   policy: SidebarGroupVisibilityPolicy<T>;
   /** The workspace the group's rows highlight as selected. Null when no row can be selected. */
   selection: ActiveWorkspaceSelection | null;
@@ -16,8 +19,9 @@ export interface SidebarGroupVisibilityInput<T> {
 
 export interface SidebarGroupVisibility<T> {
   /**
-   * The open workspace when the collapsed limit would hide it. Rendered before `visibleItems`,
-   * out of group order, outside any drag list. Never also present in `visibleItems`.
+   * The open workspace when the limit or a collapsed header would hide it. Rendered before
+   * `visibleItems`, out of group order, outside any drag list. Never also present in
+   * `visibleItems`.
    */
   leadingItem: T | null;
   visibleItems: T[];
@@ -53,10 +57,30 @@ function isOpenWorkspace(
   );
 }
 
+/**
+ * The row a collapsed container keeps under its header: the open workspace's, when it is one of
+ * the container's, so you can still see where you are. Pinned, Workspaces, a project or status
+ * group and Archived all fold through here.
+ */
+export function selectCollapsedRow<T extends SidebarGroupItem>(
+  items: readonly T[],
+  selection: ActiveWorkspaceSelection | null,
+): T | null {
+  return items.find((item) => isOpenWorkspace(item, selection)) ?? null;
+}
+
 export function selectSidebarGroupVisibility<T extends SidebarGroupItem>(
   input: SidebarGroupVisibilityInput<T>,
 ): SidebarGroupVisibility<T> {
   const { items, expanded, policy, selection } = input;
+  if (input.collapsed) {
+    return {
+      leadingItem: selectCollapsedRow(items, selection),
+      visibleItems: [],
+      canToggle: false,
+      hiddenCount: 0,
+    };
+  }
   const limit = policy.kind === "pinned" ? 20 : 7;
   const baseline: T[] = [];
   let leadingItem: T | null = null;

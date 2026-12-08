@@ -41,8 +41,8 @@ export function SidebarArchivedGroup({
   const expanded = useSidebarCollapsedSectionsStore((state) => state.expandedArchived);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleArchivedExpanded);
   const group = useMemo(
-    () => selectArchivedGroup({ latest: workspaces, hasMore, open, expanded }),
-    [expanded, hasMore, open, workspaces],
+    () => selectArchivedGroup({ latest: workspaces, hasMore, open, expanded, selection }),
+    [expanded, hasMore, open, selection, workspaces],
   );
   const projects = useRowProjects(group?.rows);
   const handleShowMore = useCallback(() => {

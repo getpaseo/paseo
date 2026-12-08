@@ -24,9 +24,15 @@ function names(group: ReturnType<typeof selectArchivedGroup>) {
 
 describe("selectArchivedGroup", () => {
   it("is absent when nothing is archived", () => {
-    expect(selectArchivedGroup({ latest: [], hasMore: false, open: null, expanded: true })).toBe(
-      null,
-    );
+    expect(
+      selectArchivedGroup({
+        latest: [],
+        hasMore: false,
+        open: null,
+        expanded: true,
+        selection: null,
+      }),
+    ).toBe(null);
   });
 
   it("shows only its header while collapsed", () => {
@@ -35,6 +41,7 @@ describe("selectArchivedGroup", () => {
       hasMore: true,
       open: null,
       expanded: false,
+      selection: null,
     });
 
     expect(group).toEqual({ rows: [], showMore: false });
@@ -46,9 +53,22 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: LATEST[3],
       expanded: false,
+      selection: { serverId: "host", workspaceId: "4" },
     });
 
     expect(names(group)).toEqual(["4"]);
+  });
+
+  it("keeps an open workspace from the latest under the collapsed header before its lookup answers", () => {
+    const group = selectArchivedGroup({
+      latest: LATEST,
+      hasMore: false,
+      open: null,
+      expanded: false,
+      selection: { serverId: "host", workspaceId: "3" },
+    });
+
+    expect(names(group)).toEqual(["3"]);
   });
 
   it("shows seven rows and offers the rest", () => {
@@ -58,6 +78,7 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: null,
       expanded: true,
+      selection: null,
     });
 
     expect(names(group)).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
@@ -70,6 +91,7 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: null,
       expanded: true,
+      selection: null,
     });
 
     expect(group?.showMore).toBe(false);
@@ -81,6 +103,7 @@ describe("selectArchivedGroup", () => {
       hasMore: true,
       open: archived("older"),
       expanded: true,
+      selection: null,
     });
 
     expect(names(group)).toEqual(["1", "2", "3", "4", "5", "6", "older"]);
@@ -94,6 +117,7 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: archived("background"),
       expanded: true,
+      selection: null,
     });
 
     expect(group?.showMore).toBe(true);
