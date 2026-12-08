@@ -310,6 +310,7 @@ export const DEFAULT_ACP_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
+  supportsAppendSystemPrompt: false,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: false,
@@ -1113,7 +1114,10 @@ export class ACPAgentClient implements AgentClient {
     this.provider = options.provider;
     this.usageProvider = options.usageProvider;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
-    this.capabilities = options.capabilities ?? DEFAULT_ACP_CAPABILITIES;
+    this.capabilities = {
+      supportsAppendSystemPrompt: false,
+      ...(options.capabilities ?? DEFAULT_ACP_CAPABILITIES),
+    };
     this.logger = options.logger.child({
       module: "agent",
       provider: options.provider,

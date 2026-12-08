@@ -2286,6 +2286,7 @@ function agentCapabilities(capabilities: readonly string[]): AgentCapabilityFlag
     supportsDynamicModes: supports("session.configure"),
     supportsMcpServers: true,
     supportsNativePaseoTools: false,
+    supportsAppendSystemPrompt: true,
     supportsReasoningStream: true,
     supportsToolInvocations: true,
     supportsRewindConversation: supports("session.revert.conversation"),
