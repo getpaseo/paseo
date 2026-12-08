@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -2116,15 +2117,43 @@ export class AgentManager {
 
   /** The children each loaded public agent's current runtime reports running. */
   async listProviderSubagentActivity(): Promise<ProviderSubagentDescriptor[]> {
-    const publicParents = Array.from(this.agents.values()).filter((agent) => !agent.internal);
-    const children = await Promise.all(
-      publicParents.map(async (agent) => {
-        const listed = await this.providerSubagents.list(agent.id);
-        const running = this.runningProviderSubagents.get(agent.id);
-        return listed.filter((child) => running?.has(child.id));
-      }),
-    );
-    return children.flat();
+    if (this.runningProviderSubagents.size === 0) return [];
+    const batch: Promise<ProviderSubagentDescriptor[]>[] = [];
+    const result: ProviderSubagentDescriptor[] = [];
+    const flush = async () => {
+      for (const children of await Promise.all(batch)) {
+        for (const child of children) result.push(child);
+      }
+      batch.length = 0;
+    };
+    const batchSize = 128;
+    const runningParents = this.runningProviderSubagents;
+    const parents =
+      runningParents.size >= batchSize ? [...runningParents.keys()] : runningParents.keys();
+    let scanned = 0;
+    for (const parentId of parents) {
+      if (++scanned % 8_192 === 0) {
+        if (batch.length > 0) await flush();
+        await setImmediate();
+      }
+      const running = this.runningProviderSubagents.get(parentId);
+      if (!running?.size) continue;
+      const parent = this.agents.get(parentId);
+      if (!parent || parent.internal) continue;
+      batch.push(
+        this.providerSubagents
+          .list(parentId)
+          .then((listed) =>
+            listed.filter((child) => this.runningProviderSubagents.get(parentId)?.has(child.id)),
+          ),
+      );
+      if (batch.length === batchSize) {
+        await flush();
+        await setImmediate();
+      }
+    }
+    if (batch.length > 0) await flush();
+    return result;
   }
 
   async getProviderSubagent(
