@@ -1,6 +1,12 @@
 import { useLocation } from "@tanstack/react-router";
-import { ChevronDown, Languages } from "lucide-react";
+import { Languages } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import {
+  ghostControlClass,
+  MenuChevron,
+  MenuRowContent,
+  menuRowClass,
+} from "~/components/controls";
 import { Menu, MenuLink } from "~/components/menu";
 import {
   LANGUAGE_ABBREVIATIONS,
@@ -15,20 +21,34 @@ import {
 const FOCUS_CLASS =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text";
 
-/** `inline` sits among a header's links; `pill` is a boxed control of its own. */
+/**
+ * `ghost` sits among a header's controls, `pill` is a boxed control of its own, and `row` is a
+ * full-width row in a drawer list.
+ */
 const APPEARANCE = {
-  inline: `group -mx-1.5 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground aria-expanded:text-foreground ${FOCUS_CLASS}`,
-  pill: `inline-flex h-7 min-w-10 items-center justify-center rounded-lg border border-border bg-card px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground max-lg:h-8 ${FOCUS_CLASS}`,
+  ghost: {
+    root: "relative inline-flex",
+    button: ghostControlClass({ shape: "label" }),
+  },
+  pill: {
+    root: "relative inline-flex",
+    button: `inline-flex h-7 min-w-10 items-center justify-center rounded-lg border border-border bg-card px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground max-lg:h-8 ${FOCUS_CLASS}`,
+  },
+  row: {
+    root: "relative",
+    button: menuRowClass(),
+  },
 };
 
 /**
  * Switches the page to the same page in another language, keeping its query and hash so filters
  * and anchors survive. The URL carries the choice, so every link on the new page stays in it.
  *
- * The button shows the language abbreviated; the menu names every language in itself.
+ * The header controls show the language abbreviated; the drawer row names it in full; the menu
+ * names every language in itself.
  */
 export function LanguageSelector({
-  appearance = "inline",
+  appearance = "ghost",
 }: {
   appearance?: keyof typeof APPEARANCE;
 }) {
@@ -37,30 +57,13 @@ export function LanguageSelector({
   const location = useLocation();
   const { path } = splitLocalePath(location.pathname);
   const suffix = `${location.searchStr}${location.hash ? `#${location.hash}` : ""}`;
-  const abbreviation = (
-    <span className="font-medium tracking-wide">{LANGUAGE_ABBREVIATIONS[locale]}</span>
-  );
 
   return (
     <Menu
-      className="relative inline-flex"
+      className={APPEARANCE[appearance].root}
       buttonLabel={t("languageSelector.current", { language: LANGUAGE_NAMES[locale] })}
-      buttonClassName={APPEARANCE[appearance]}
-      button={
-        appearance === "pill" ? (
-          abbreviation
-        ) : (
-          <>
-            <Languages size={16} aria-hidden="true" />
-            {abbreviation}
-            <ChevronDown
-              size={14}
-              aria-hidden="true"
-              className="transition-transform group-aria-expanded:rotate-180"
-            />
-          </>
-        )
-      }
+      buttonClassName={APPEARANCE[appearance].button}
+      button={<LanguageButton appearance={appearance} locale={locale} />}
       menuLabel={t("languageSelector.label")}
       menuClassName="right-0 min-w-44"
     >
@@ -75,6 +78,38 @@ export function LanguageSelector({
         </MenuLink>
       ))}
     </Menu>
+  );
+}
+
+function LanguageButton({
+  appearance,
+  locale,
+}: {
+  appearance: keyof typeof APPEARANCE;
+  locale: Locale;
+}) {
+  const { t } = useTranslation();
+  const abbreviation = (
+    <span className="font-medium tracking-wide">{LANGUAGE_ABBREVIATIONS[locale]}</span>
+  );
+  if (appearance === "pill") return abbreviation;
+  if (appearance === "row") {
+    return (
+      <MenuRowContent
+        label={t("languageSelector.label")}
+        value={LANGUAGE_NAMES[locale]}
+        trailing="menu"
+      >
+        <Languages size={16} strokeWidth={1.75} />
+      </MenuRowContent>
+    );
+  }
+  return (
+    <>
+      <Languages size={15} strokeWidth={1.75} aria-hidden="true" />
+      {abbreviation}
+      <MenuChevron />
+    </>
   );
 }
 

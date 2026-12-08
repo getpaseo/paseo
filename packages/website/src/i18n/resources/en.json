@@ -20,6 +20,14 @@
       "zh-CN": "Simplified Chinese"
     }
   },
+  "theme": {
+    "label": "Theme",
+    "toggle": "Toggle color theme",
+    "switchToLight": "Switch to light theme",
+    "switchToDark": "Switch to dark theme",
+    "light": "Light",
+    "dark": "Dark"
+  },
   "nav": {
     "plugins": "Plugins",
     "blog": "Blog",
@@ -28,7 +36,13 @@
     "download": "Download",
     "sponsor": "Sponsor",
     "hub": "Hub",
-    "githubStars": "GitHub, {{stars}} stars"
+    "githubStars": "GitHub, {{stars}} stars",
+    "primaryLabel": "Primary navigation",
+    "menu": "Menu",
+    "openMenu": "Open navigation menu",
+    "closeMenu": "Close navigation menu",
+    "preferences": "Preferences",
+    "community": "Community"
   },
   "footer": {
     "product": "Product",
@@ -58,6 +72,8 @@
     "viewOnGitHub": "View on GitHub",
     "openMenu": "Open menu",
     "closeMenu": "Close menu",
+    "browseDocs": "Docs menu",
+    "closeDocsMenu": "Close docs menu",
     "notFound": "Doc not found.",
     "notFoundTitle": "Not Found - Paseo Docs",
     "pageTitle": "{{title}} - Paseo Docs",

@@ -55,13 +55,13 @@ const MAINTAINER_COMPONENTS = {
       href="https://github.com/boudra"
       target="_blank"
       rel="noopener noreferrer"
-      className="underline hover:text-white/80"
+      className="underline hover:text-foreground"
     />
   ),
 };
 
 const MAINTAINER_SIGNATURE = (
-  <p className="text-sm text-white/50">
+  <p className="text-sm text-muted-foreground">
     <Trans i18nKey="sponsor.maintainer" components={MAINTAINER_COMPONENTS} />
   </p>
 );
@@ -71,7 +71,7 @@ function useHubLinkComponents() {
   const localize = useLocalizePath();
   return React.useMemo(
     () => ({
-      hub: <a href={localize("/hub")} className="underline hover:text-white/90" />,
+      hub: <a href={localize("/hub")} className="underline hover:text-foreground" />,
     }),
     [localize],
   );
@@ -81,7 +81,7 @@ export function FounderNote() {
   const { t } = useTranslation();
   const hubLink = useHubLinkComponents();
   return (
-    <div className="max-w-2xl space-y-5 leading-relaxed text-white/70">
+    <div className="max-w-2xl space-y-5 leading-relaxed text-prose-strong">
       <p>{t("sponsor.note.independent")}</p>
       <p>{t("sponsor.note.maintained")}</p>
       <p>{t("sponsor.note.community")}</p>
@@ -159,18 +159,18 @@ export function BackingOptions() {
           key={option.href}
           href={option.href}
           {...(option.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-          className={`group flex items-center justify-between gap-4 bg-background px-5 py-4 transition-colors hover:bg-white/[0.03] ${CELL_FOCUS_CLASS}`}
+          className={`group flex items-center justify-between gap-4 bg-background px-5 py-4 transition-colors hover:bg-surface-hover ${CELL_FOCUS_CLASS}`}
         >
           <span className="flex items-center gap-3.5">
-            <option.icon className="h-5 w-5 shrink-0 text-white/60 transition-colors group-hover:text-white/90" />
-            <span className="text-sm font-medium text-white/90 group-hover:text-white">
+            <option.icon className="h-5 w-5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+            <span className="text-sm font-medium text-foreground/90 group-hover:text-foreground">
               {option.name}
             </span>
           </span>
           {option.external ? (
-            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-white/35 transition-colors group-hover:text-accent-text" />
+            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-extra-muted-foreground transition-colors group-hover:text-accent-text" />
           ) : (
-            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-white/35 transition-colors group-hover:text-accent-text" />
+            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-extra-muted-foreground transition-colors group-hover:text-accent-text" />
           )}
         </a>
       ))}
@@ -193,9 +193,11 @@ export function SponsorSpotSection() {
       <div className="space-y-8">
         <div className="flex items-end gap-2">
           <span className="text-4xl font-medium tracking-tight">{SPONSOR_SPOT_PRICE}</span>
-          <span className="mb-1 text-sm text-white/45">{t("sponsor.company.perMonth")}</span>
+          <span className="mb-1 text-sm text-muted-foreground">
+            {t("sponsor.company.perMonth")}
+          </span>
         </div>
-        <ul className="grid max-w-2xl gap-3 text-white/70">
+        <ul className="grid max-w-2xl gap-3 text-prose-strong">
           {SPOT_FEATURES.map((feature) => (
             <li key={feature} className="flex items-start gap-2.5">
               <Check aria-hidden="true" className="mt-1 size-4 shrink-0 text-accent-text" />
@@ -214,7 +216,7 @@ export function SponsorSpotSection() {
           ) : null}
           <a
             href={`mailto:${SPONSOR_CONTACT_EMAIL}`}
-            className="text-sm text-white/60 underline transition-colors hover:text-white/90"
+            className="text-sm text-muted-foreground underline transition-colors hover:text-foreground"
           >
             {open > 0 ? t("sponsor.company.emailFirst") : t("sponsor.company.emailWhenOpen")}
           </a>
@@ -246,7 +248,7 @@ export function SponsorSection() {
     <section>
       <SectionHeading as="h2" title={t("sponsor.title")} />
       <div className="space-y-8">
-        <div className="max-w-2xl space-y-4 text-sm leading-relaxed text-white/70">
+        <div className="max-w-2xl space-y-4 text-sm leading-relaxed text-prose">
           <p>{t("sponsor.note.independent")}</p>
           <p>{t("sponsor.shortNote.maintained")}</p>
           <p>
@@ -268,7 +270,7 @@ export function HomepageBackingSection() {
     <section aria-labelledby="backing-heading">
       <SectionOpener headingId="backing-heading" title={t("sponsor.title")} className="mb-10" />
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start">
-        <div className="space-y-4 text-sm leading-relaxed text-white/70">
+        <div className="space-y-4 text-sm leading-relaxed text-prose">
           <p>{t("sponsor.note.independent")}</p>
           <p>{t("sponsor.shortNote.maintained")}</p>
           <p>
@@ -279,6 +281,23 @@ export function HomepageBackingSection() {
         <BackingOptions />
       </div>
     </section>
+  );
+}
+
+function SponsorLogo({ sponsor, className }: { sponsor: Sponsor; className: string }) {
+  return (
+    <>
+      <img
+        src={sponsor.logo.onDark}
+        alt={sponsor.name}
+        className={`theme-dark-only w-auto ${className}`}
+      />
+      <img
+        src={sponsor.logo.onLight}
+        alt={sponsor.name}
+        className={`theme-light-only w-auto ${className}`}
+      />
+    </>
   );
 }
 
@@ -329,7 +348,7 @@ function QuietLink({
 }
 
 const SHOWCASE_CELL_CLASS = `group flex flex-col items-start bg-background px-7 pt-7 pb-6 transition-colors hover:bg-card ${CELL_FOCUS_CLASS}`;
-const SHOWCASE_TEXT_CLASS = "mt-3.5 text-sm leading-normal text-pretty text-white/55";
+const SHOWCASE_TEXT_CLASS = "mt-3.5 text-sm leading-normal text-pretty text-muted-foreground";
 const SHOWCASE_META_CLASS =
   "mt-auto flex items-center gap-1.5 pt-5 font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text";
 
@@ -360,7 +379,7 @@ export function SponsorShowcase() {
             surface="home"
             className={SHOWCASE_CELL_CLASS}
           >
-            <img src={sponsor.logo.onDark} alt={sponsor.name} className="h-8 w-auto" />
+            <SponsorLogo sponsor={sponsor} className="h-8" />
             <span className={SHOWCASE_TEXT_CLASS}>{sponsor.description}</span>
             <span className={SHOWCASE_META_CLASS}>
               {sponsorDomain(sponsor)}
@@ -370,7 +389,7 @@ export function SponsorShowcase() {
         ))}
         {openSpots.map((spot) => (
           <a key={spot} href={localize("/sponsor#spot")} className={SHOWCASE_CELL_CLASS}>
-            <SpotIcon className="size-8 text-white/20" />
+            <SpotIcon className="size-8 text-tick" />
             <span className={SHOWCASE_TEXT_CLASS}>{t("sponsor.becomeSponsor")}</span>
             <span className={SHOWCASE_META_CLASS}>
               {t("sponsor.spotOpen")}
@@ -402,7 +421,7 @@ export function SponsorsSection({ surface }: { surface: SponsorSurface }) {
         >
           <Heart
             aria-hidden="true"
-            className="size-3 fill-rose-300/80 text-rose-300/80"
+            className="size-3 fill-rose-400/85 text-rose-400/85"
             strokeWidth={1.5}
           />
           {t("sponsor.sponsors")}
@@ -419,13 +438,9 @@ export function SponsorsSection({ surface }: { surface: SponsorSurface }) {
               surface={surface}
               className={`block w-fit opacity-85 transition-opacity hover:opacity-100 ${LINK_FOCUS_CLASS}`}
             >
-              <img
-                src={sponsor.logo.onDark}
-                alt={sponsor.name}
-                className={`${BAND_LAYOUT.logo} w-auto`}
-              />
+              <SponsorLogo sponsor={sponsor} className={BAND_LAYOUT.logo} />
             </SponsorLink>
-            <p className="mt-1.5 max-w-72 text-xs text-pretty text-white/45">
+            <p className="mt-1.5 max-w-72 text-xs text-pretty text-muted-foreground">
               {sponsor.description}
             </p>
           </li>
@@ -456,9 +471,9 @@ export function SponsorsRail() {
               sponsor={sponsor}
               surface="docs-toc"
               title={sponsor.description}
-              className={`block opacity-60 transition-opacity hover:opacity-100 focus-visible:opacity-100 ${LINK_FOCUS_CLASS}`}
+              className={`block opacity-75 transition-opacity hover:opacity-100 focus-visible:opacity-100 ${LINK_FOCUS_CLASS}`}
             >
-              <img src={sponsor.logo.onDark} alt={sponsor.name} className="h-[22px] w-auto" />
+              <SponsorLogo sponsor={sponsor} className="h-[22px]" />
             </SponsorLink>
           </li>
         ))}

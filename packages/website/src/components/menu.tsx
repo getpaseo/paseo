@@ -156,7 +156,7 @@ export function Menu({
               animate={MENU_SHOWN}
               exit={MENU_HIDDEN}
               transition={MENU_TRANSITION}
-              className={`absolute top-full z-50 mt-1.5 flex flex-col gap-0.5 rounded-lg border border-border bg-card p-1 text-left shadow-xl shadow-black/40 ${menuClassName}`}
+              className={`absolute top-full z-50 mt-1.5 flex flex-col gap-0.5 rounded-lg border border-border bg-card p-1 text-left shadow-[0_14px_36px_-8px_var(--color-popover-shadow)] ${menuClassName}`}
             >
               {children}
             </motion.div>

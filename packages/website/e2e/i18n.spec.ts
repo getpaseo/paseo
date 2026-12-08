@@ -219,19 +219,22 @@ test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
   const cases = [
-    { from: "/", choose: "简体中文", to: "/zh-CN", abbreviation: "ZH" },
-    { from: "/zh-CN", choose: "English", to: "/", abbreviation: "EN" },
-    { from: "/docs/cli", choose: "简体中文", to: "/zh-CN/docs/cli", abbreviation: "ZH" },
+    { from: "/", choose: "简体中文", to: "/zh-CN" },
+    { from: "/zh-CN", choose: "English", to: "/" },
+    { from: "/docs/cli", choose: "简体中文", to: "/zh-CN/docs/cli" },
   ];
-  for (const { from, choose, to, abbreviation } of cases) {
+  for (const { from, choose, to } of cases) {
     test(`switches from ${from} to ${to} with taps`, async ({ page, baseURL }) => {
       await page.goto(from);
+      await page.getByRole("button", { name: /^(Open navigation menu|打开导航菜单)$/ }).tap();
       await languageButton(page).tap();
       await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
       await page.getByRole("menuitemradio", { name: choose }).tap();
 
       await expect(page).toHaveURL(new URL(to, baseURL).href);
-      await expect(languageButton(page)).toHaveText(abbreviation);
+      await page.getByRole("button", { name: /^(Open navigation menu|打开导航菜单)$/ }).tap();
+      // The menu's Language row names the current language in full.
+      await expect(languageButton(page)).toContainText(choose);
     });
   }
 });
