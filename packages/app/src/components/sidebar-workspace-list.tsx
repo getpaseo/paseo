@@ -6,6 +6,7 @@ import {
   View,
   Text,
   type GestureResponderEvent,
+  type LayoutChangeEvent,
   type PressableStateCallbackType,
   type StyleProp,
   type ViewStyle,
@@ -1983,6 +1984,11 @@ export function SidebarWorkspaceList({
 }: SidebarWorkspaceListProps) {
   const pathname = usePathname();
   const hosts = useHosts();
+  // The height the list and Archived share: Archived may take half of it.
+  const [space, setSpace] = useState<number | null>(null);
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    setSpace(event.nativeEvent.layout.height);
+  }, []);
   const rowItems = useSidebarRowItems();
   // Host badge visibility is a lattice, not three competing switches: this gate is the global
   // "off", `shouldShowSidebarHostLabels` is the automatic "there is only one host so it says
@@ -2080,9 +2086,10 @@ export function SidebarWorkspaceList({
 
   // Archived sits outside the scroll, so it stays above the footer at every scroll position.
   return (
-    <View style={styles.container}>
+    <View style={styles.container} onLayout={handleLayout}>
       {content}
       <SidebarArchivedGroup
+        space={space}
         hostBadgeByServerId={hostBadgeByServerId}
         onNavigate={onWorkspacePress}
       />

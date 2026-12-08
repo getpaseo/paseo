@@ -2,10 +2,11 @@ import {
   bySizing,
   iconSizeFor,
   TOUCH_TARGET,
+  type ControlSizing,
   type LayoutValue,
   type SizingValue,
 } from "@/components/ui/control-geometry";
-import { density } from "@/styles/density";
+import { ROW_HEIGHTS } from "@/styles/density";
 
 /**
  * The sidebar list's shared measurements: how tall each kind of item is, where a section's
@@ -19,42 +20,66 @@ import { density } from "@/styles/density";
 /** What a sidebar list item is, as far as the spacing around it goes. */
 export type SidebarItemKind = "row" | "groupHeader" | "link";
 
-/** Shorter than a row on pointer, so a group header reads as the level above its rows. */
-export const SIDEBAR_GROUP_HEADER_HEIGHT = bySizing({ touch: TOUCH_TARGET, pointer: 30 });
-/** "Show 3 more", "New workspace": shorter than a row, so a link never reads as one more row. */
-export const SIDEBAR_GROUP_LINK_HEIGHT = bySizing({ touch: 36, pointer: 24 });
+/** Shorter than a 36pt row and taller than a group header, so it reads as the outer level. */
+const SECTION_HEADER_HEIGHTS: SizingValue = { touch: TOUCH_TARGET, pointer: 32 };
+/** The rule on top of a section's bar. */
+const SECTION_RULE = 1;
 
-const ITEM_HEIGHT: Record<SidebarItemKind, LayoutValue> = {
-  row: density.rowHeight,
-  groupHeader: SIDEBAR_GROUP_HEADER_HEIGHT,
-  link: SIDEBAR_GROUP_LINK_HEIGHT,
+const ITEM_HEIGHTS: Record<SidebarItemKind, SizingValue> = {
+  row: ROW_HEIGHTS,
+  // Shorter than a row on pointer, so a group header reads as the level above its rows.
+  groupHeader: { touch: TOUCH_TARGET, pointer: 30 },
+  // "Show 3 more", "New workspace": shorter than a row, so a link never reads as one more row.
+  link: { touch: 36, pointer: 24 },
 };
+
+export const SIDEBAR_SECTION_HEADER_HEIGHT = bySizing(SECTION_HEADER_HEIGHTS);
+export const SIDEBAR_GROUP_HEADER_HEIGHT = bySizing(ITEM_HEIGHTS.groupHeader);
+export const SIDEBAR_GROUP_LINK_HEIGHT = bySizing(ITEM_HEIGHTS.link);
+/** The space under every row, link and group header. */
+export const SIDEBAR_ITEM_GAP = 2;
 
 /** Space from a section's bar to a group header under it. Every other first item matches it. */
 const LEAD_ABOVE_GROUP_HEADER = 6;
 /** Space from a row ending a section to the next section's rule. Every other last item matches it. */
 const TAIL_BELOW_ROW = 8;
 
-function centreOffset(reference: SidebarItemKind, item: SidebarItemKind): LayoutValue {
-  return {
-    xs: (ITEM_HEIGHT[reference].xs - ITEM_HEIGHT[item].xs) / 2,
-    md: (ITEM_HEIGHT[reference].md - ITEM_HEIGHT[item].md) / 2,
-  };
+function centreOffset(sizing: ControlSizing, reference: SidebarItemKind, item: SidebarItemKind) {
+  return (ITEM_HEIGHTS[reference][sizing] - ITEM_HEIGHTS[item][sizing]) / 2;
+}
+
+function lead(first: SidebarItemKind, sizing: ControlSizing): number {
+  return LEAD_ABOVE_GROUP_HEADER + centreOffset(sizing, "groupHeader", first);
+}
+
+function tail(last: SidebarItemKind, sizing: ControlSizing): number {
+  return TAIL_BELOW_ROW + centreOffset(sizing, "row", last);
 }
 
 /** Top padding that puts this first item's content where a group header's would be. */
 export function sectionBodyLead(first: SidebarItemKind): LayoutValue {
-  const offset = centreOffset("groupHeader", first);
-  return {
-    xs: LEAD_ABOVE_GROUP_HEADER + offset.xs,
-    md: LEAD_ABOVE_GROUP_HEADER + offset.md,
-  };
+  return bySizing({ touch: lead(first, "touch"), pointer: lead(first, "pointer") });
 }
 
 /** Bottom padding that leaves this last item's content where a row's would be. */
 export function sectionBodyTail(last: SidebarItemKind): LayoutValue {
-  const offset = centreOffset("row", last);
-  return { xs: TAIL_BELOW_ROW + offset.xs, md: TAIL_BELOW_ROW + offset.md };
+  return bySizing({ touch: tail(last, "touch"), pointer: tail(last, "pointer") });
+}
+
+/** How tall a ruled section is with these items under its bar, in order. */
+export function sidebarSectionHeight(
+  items: readonly SidebarItemKind[],
+  sizing: ControlSizing,
+): number {
+  const bar = SECTION_RULE + SECTION_HEADER_HEIGHTS[sizing];
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (first === undefined || last === undefined) return bar;
+  const stacked = items.reduce(
+    (sum, item) => sum + ITEM_HEIGHTS[item][sizing] + SIDEBAR_ITEM_GAP,
+    0,
+  );
+  return bar + lead(first, sizing) + stacked + tail(last, sizing);
 }
 
 /**
@@ -82,9 +107,8 @@ export function trailingRailMargin(boxSize: SizingValue): LayoutValue {
  * A chevron's ink reaches a quarter of its icon size past its centre: Lucide draws it from 6 to
  * 18 of 24. That ink edge is the rail's visible right edge.
  */
-function railInkReach(touch: boolean): number {
-  const size = iconSizeFor("sm");
-  return (touch ? size.touch : size.pointer) / 4;
+function railInkReach(sizing: ControlSizing): number {
+  return iconSizeFor("sm")[sizing] / 4;
 }
 
 /** Optical: a glyph's ink ends about this far inside its text box. */
@@ -95,6 +119,6 @@ const TEXT_SIDE_BEARING = 0.5;
  * the rail's glyphs visibly end rather than where their boxes do.
  */
 export const TRAILING_TEXT_END_MARGIN: LayoutValue = bySizing({
-  touch: TRAILING_GLYPH_INSET - railInkReach(true) - TEXT_SIDE_BEARING,
-  pointer: TRAILING_GLYPH_INSET - railInkReach(false) - TEXT_SIDE_BEARING,
+  touch: TRAILING_GLYPH_INSET - railInkReach("touch") - TEXT_SIDE_BEARING,
+  pointer: TRAILING_GLYPH_INSET - railInkReach("pointer") - TEXT_SIDE_BEARING,
 });

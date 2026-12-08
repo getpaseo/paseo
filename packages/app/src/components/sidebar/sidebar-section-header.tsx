@@ -3,10 +3,10 @@ import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
 import {
   SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_SECTION_HEADER_HEIGHT,
   sectionBodyLead,
   sectionBodyTail,
   type SidebarItemKind,
@@ -131,10 +131,8 @@ const styles = StyleSheet.create((theme) => {
       bottom: 0,
       left: 0,
     },
-    // Shorter than a 36pt row and taller than a group header, so it reads as the outer level.
-    // Touch-sized it is a full touch target.
     content: {
-      height: bySizing({ touch: TOUCH_TARGET, pointer: 32 }),
+      height: SIDEBAR_SECTION_HEADER_HEIGHT,
       flexDirection: "row",
       alignItems: "center",
       gap: theme.spacing[2],

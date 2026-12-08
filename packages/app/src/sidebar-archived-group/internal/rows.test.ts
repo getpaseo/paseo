@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArchivedWorkspace } from "@/archived-workspaces";
+import { sidebarSectionHeight } from "@/components/sidebar/sidebar-metrics";
 import { ARCHIVED_GROUP_LIMIT, selectArchivedGroup } from "./rows";
 
 function archived(workspaceId: string): ArchivedWorkspace {
@@ -16,6 +17,9 @@ function archived(workspaceId: string): ArchivedWorkspace {
   };
 }
 
+/** Room for every row the group can show. */
+const ON_A_TALL_SIDEBAR = { space: 2000, sizing: "pointer" } as const;
+
 const LATEST = ["1", "2", "3", "4", "5", "6", "7"].map(archived);
 
 function names(group: ReturnType<typeof selectArchivedGroup>) {
@@ -30,6 +34,7 @@ describe("selectArchivedGroup", () => {
         hasMore: false,
         open: null,
         expanded: true,
+        ...ON_A_TALL_SIDEBAR,
         selection: null,
       }),
     ).toBe(null);
@@ -41,6 +46,7 @@ describe("selectArchivedGroup", () => {
       hasMore: true,
       open: null,
       expanded: false,
+      ...ON_A_TALL_SIDEBAR,
       selection: null,
     });
 
@@ -53,6 +59,7 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: LATEST[3],
       expanded: false,
+      ...ON_A_TALL_SIDEBAR,
       selection: { serverId: "host", workspaceId: "4" },
     });
 
@@ -65,6 +72,7 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: null,
       expanded: false,
+      ...ON_A_TALL_SIDEBAR,
       selection: { serverId: "host", workspaceId: "3" },
     });
 
@@ -78,6 +86,7 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: null,
       expanded: true,
+      ...ON_A_TALL_SIDEBAR,
       selection: null,
     });
 
@@ -91,6 +100,7 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: null,
       expanded: true,
+      ...ON_A_TALL_SIDEBAR,
       selection: null,
     });
 
@@ -103,6 +113,7 @@ describe("selectArchivedGroup", () => {
       hasMore: true,
       open: archived("older"),
       expanded: true,
+      ...ON_A_TALL_SIDEBAR,
       selection: null,
     });
 
@@ -117,9 +128,77 @@ describe("selectArchivedGroup", () => {
       hasMore: false,
       open: archived("background"),
       expanded: true,
+      ...ON_A_TALL_SIDEBAR,
       selection: null,
     });
 
     expect(group?.showMore).toBe(true);
+  });
+
+  describe("on a short sidebar", () => {
+    // The group may take half the space it shares with the list above it.
+    function spaceFor(items: Parameters<typeof sidebarSectionHeight>[0]) {
+      return 2 * sidebarSectionHeight(items, "touch");
+    }
+
+    it("shows the rows that fit in half the space and offers the rest", () => {
+      const group = selectArchivedGroup({
+        latest: LATEST,
+        hasMore: true,
+        open: null,
+        expanded: true,
+        selection: null,
+        space: spaceFor(["row", "row", "row", "link"]),
+        sizing: "touch",
+      });
+
+      expect(names(group)).toEqual(["1", "2", "3"]);
+      expect(group?.showMore).toBe(true);
+    });
+
+    it("needs no room for Show all when every archived workspace fits", () => {
+      const group = selectArchivedGroup({
+        latest: LATEST.slice(0, 4),
+        hasMore: false,
+        open: null,
+        expanded: true,
+        selection: null,
+        space: spaceFor(["row", "row", "row", "row"]),
+        sizing: "touch",
+      });
+
+      expect(names(group)).toEqual(["1", "2", "3", "4"]);
+      expect(group?.showMore).toBe(false);
+    });
+
+    it("gives the last row that fits to an older open workspace", () => {
+      const group = selectArchivedGroup({
+        latest: LATEST,
+        hasMore: false,
+        open: archived("older"),
+        expanded: true,
+        selection: null,
+        space: spaceFor(["row", "row", "row", "link"]),
+        sizing: "touch",
+      });
+
+      expect(names(group)).toEqual(["1", "2", "older"]);
+      expect(group?.showMore).toBe(true);
+    });
+
+    it("keeps one row however little room there is", () => {
+      const group = selectArchivedGroup({
+        latest: LATEST,
+        hasMore: false,
+        open: null,
+        expanded: true,
+        selection: null,
+        space: 0,
+        sizing: "touch",
+      });
+
+      expect(names(group)).toEqual(["1"]);
+      expect(group?.showMore).toBe(true);
+    });
   });
 });

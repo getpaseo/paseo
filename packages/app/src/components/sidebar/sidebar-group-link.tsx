@@ -6,6 +6,7 @@ import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_GROUP_LINK_HEIGHT,
+  SIDEBAR_ITEM_GAP,
 } from "@/components/sidebar/sidebar-metrics";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { isWeb } from "@/constants/platform";
@@ -88,7 +89,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
     height: SIDEBAR_GROUP_LINK_HEIGHT,
-    marginBottom: theme.spacing[0.5],
+    marginBottom: SIDEBAR_ITEM_GAP,
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,

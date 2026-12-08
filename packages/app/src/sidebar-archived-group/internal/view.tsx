@@ -6,6 +6,8 @@ import { StyleSheet } from "react-native-unistyles";
 import { useArchivedWorkspace, useArchivedWorkspaces } from "@/archived-workspaces";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import { SidebarGroupLink } from "@/components/sidebar/sidebar-group-link";
+import { controlSizingForLayout } from "@/components/ui/control-geometry";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   SidebarSectionBody,
   SidebarSectionHeader,
@@ -22,12 +24,15 @@ import { useRowProjects } from "./use-row-projects";
 /**
  * What was archived lately, whatever the list above it is grouped by. It sits under the list's
  * scroll, above the footer, so it stays in place at every scroll position. Open, it is as tall
- * as its rows: no scroll of its own. Absent until something is archived.
+ * as its rows, up to half of `space`: no scroll of its own. Absent until something is archived.
  */
 export function SidebarArchivedGroup({
+  space,
   hostBadgeByServerId,
   onNavigate,
 }: {
+  /** The height the group shares with the list above it; null until measured. */
+  space: number | null;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   /** Called before the group opens something that covers the sidebar. */
   onNavigate?: () => void;
@@ -43,9 +48,19 @@ export function SidebarArchivedGroup({
   const { workspace: open } = useArchivedWorkspace(selection);
   const expanded = useSidebarCollapsedSectionsStore((state) => state.expandedArchived);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleArchivedExpanded);
+  const sizing = controlSizingForLayout(useIsCompactFormFactor());
   const group = useMemo(
-    () => selectArchivedGroup({ latest: workspaces, hasMore, open, expanded, selection }),
-    [expanded, hasMore, open, selection, workspaces],
+    () =>
+      selectArchivedGroup({
+        latest: workspaces,
+        hasMore,
+        open,
+        expanded,
+        selection,
+        space,
+        sizing,
+      }),
+    [expanded, hasMore, open, selection, sizing, space, workspaces],
   );
   const projects = useRowProjects(group?.rows);
   const handleShowMore = useCallback(() => {
