@@ -124,6 +124,7 @@ class FakeHostStore {
       agentDirectoryStatus: "ready",
       agentDirectoryError: null,
       hasEverLoadedAgentDirectory: true,
+      hasEverSettledConnection: true,
       probeByConnectionId: new Map(),
       clientGeneration: 1,
       connectionEpoch: 1,
