@@ -32,15 +32,13 @@ import {
 } from "@/components/ui/independent-scroll-boundary";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  AlertTriangle,
-  Check,
-  ChevronRight,
-  Pencil,
-  Plus,
-  Search,
-  Settings,
-} from "lucide-react-native";
+import AlertTriangle from "lucide-react-native/icons/triangle-alert";
+import Check from "lucide-react-native/icons/check";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
+import Search from "lucide-react-native/icons/search";
+import Settings from "lucide-react-native/icons/settings";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,

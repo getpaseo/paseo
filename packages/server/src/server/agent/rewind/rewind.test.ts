@@ -718,7 +718,7 @@ describe("AgentManager rewind run ownership", () => {
     await run.next();
 
     await expect(manager.rewind(agentId, "message-1", "files")).rejects.toThrow(
-      "Paseo could not confirm the agent stopped. Try Stop first.",
+      `Cannot rewind agent ${agentId} because its active run cancellation was not acknowledged`,
     );
     expect(session.recordedRewinds).toEqual([]);
     expect(manager.getAgent(agentId)).toMatchObject({

@@ -69,12 +69,21 @@ export interface McpSseServerConfig {
  */
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig | McpSseServerConfig;
 
+/**
+ * Closed, ordered security tiers for MCP mode-ceiling checks (lowest to highest).
+ * Separate from display `colorTier` and orthogonal to `isUnattended`.
+ */
+export const AGENT_MODE_PERMISSION_TIERS = ["planning", "safe", "moderate", "dangerous"] as const;
+
+export type AgentModePermissionTier = (typeof AGENT_MODE_PERMISSION_TIERS)[number];
+
 export interface AgentMode {
   id: string;
   label: string;
   description?: string;
   icon?: string;
   colorTier?: string;
+  isUnattended?: boolean;
 }
 
 export type ProviderStatus = "ready" | "loading" | "error" | "unavailable";
@@ -357,7 +366,10 @@ interface ToolCallBase {
   [key: string]: unknown;
   type: "tool_call";
   callId: string;
+  /** The provider's own name for the tool. */
   name: string;
+  /** Set when the call is to an MCP tool. */
+  mcp?: McpToolIdentity;
   detail: ToolCallDetail;
   metadata?: Record<string, unknown>;
 }
@@ -541,6 +553,8 @@ export interface AgentPermissionRequest {
   id: string;
   provider: AgentProvider;
   name: string;
+  /** Set when the request is for an MCP tool. */
+  mcp?: McpToolIdentity;
   kind: AgentPermissionRequestKind;
   title?: string;
   description?: string;
@@ -583,10 +597,17 @@ export type JsonValue =
 
 export type ProviderOptions = Record<string, unknown>;
 
-export interface McpToolRef {
-  kind: "mcp";
+/**
+ * Which MCP server and tool a call goes to. Providers spell this differently in tool names, so each
+ * one reads it at its own edge. `server` is the name the server is configured under.
+ */
+export interface McpToolIdentity {
   server: string;
   tool: string;
+}
+
+export interface McpToolRef extends McpToolIdentity {
+  kind: "mcp";
 }
 
 export interface ToolPolicy {

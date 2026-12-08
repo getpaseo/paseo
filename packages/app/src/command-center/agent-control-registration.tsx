@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Bot, Sparkles } from "lucide-react-native";
+import Bot from "lucide-react-native/icons/bot";
+import Sparkles from "lucide-react-native/icons/sparkles";
 import type { AgentMode, AgentProvider, AgentSelectOption } from "@getpaseo/protocol/agent-types";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import {

@@ -269,6 +269,10 @@ export function createPluginWorker(options: {
       (source.refresh !== undefined &&
         source.refresh !== "automatic" &&
         source.refresh !== "manual") ||
+      (source.cacheTtlMs !== undefined &&
+        (typeof source.cacheTtlMs !== "number" ||
+          !Number.isFinite(source.cacheTtlMs) ||
+          source.cacheTtlMs <= 0)) ||
       (source.providers !== undefined &&
         (!Array.isArray(source.providers) ||
           source.providers.some((provider) => typeof provider !== "string" || !provider.trim())))
@@ -624,6 +628,7 @@ export function createPluginWorker(options: {
           provider: source.provider,
           providers: source.providers ? [...source.providers] : undefined,
           refresh: source.refresh,
+          cacheTtlMs: source.cacheTtlMs,
           icon: source.icon
             ? await readPluginProviderIcon(message.pluginDirectory, source.icon)
             : undefined,

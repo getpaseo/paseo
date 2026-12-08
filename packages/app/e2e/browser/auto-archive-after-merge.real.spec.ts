@@ -172,14 +172,14 @@ async function openArchivedWorkspaceFromHistory(page: Page, agentTitle: string):
   await openSessions(page);
   await expectSessionRowArchived(page, agentTitle);
   await clickSessionRow(page, agentTitle);
-  await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
+  await expect(page.getByTestId("workspace-archived-name")).toBeVisible({
     timeout: 30_000,
   });
 }
 
 async function restoreWorkspace(page: Page, workspaceId: string): Promise<void> {
   const action = page.getByTestId("workspace-recovery-action");
-  await expect(action).toHaveText("Restore");
+  await expect(action).toContainText("Unarchive");
   await action.click();
   await waitForWorkspaceInSidebar(page, { serverId: getServerId(), workspaceId });
 }

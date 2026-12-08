@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useMemo, type ComponentType } f
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Ellipsis, Maximize2 } from "lucide-react-native";
+import Ellipsis from "lucide-react-native/icons/ellipsis";
+import Maximize2 from "lucide-react-native/icons/maximize-2";
 import {
   SheetBottomInset,
   SheetDragArea,

@@ -145,7 +145,7 @@ test("interruptAgentIfRunning rejects when graceful cancellation is refused", as
   });
 
   await expect(asSessionInternals(session).interruptAgentIfRunning(agentId)).rejects.toThrow(
-    "Paseo could not confirm the agent stopped.",
+    "active run cancellation was not acknowledged",
   );
 });
 
@@ -178,7 +178,8 @@ test("cancel_agent_request reports refusal only through its response", async () 
         requestId: "cancel-refused",
         agentId,
         agent: null,
-        error: "Paseo could not confirm the agent stopped. Try Stop again.",
+        error:
+          "Cannot stop agent 11111111-1111-4111-8111-111111111111 because its active run cancellation was not acknowledged",
       },
     },
   ]);
@@ -206,7 +207,7 @@ test("legacy cancel_agent_request reports refusal through the activity log", asy
         timestamp: expect.any(Date),
         type: "error",
         content:
-          "Failed to cancel running agent on request: Paseo could not confirm the agent stopped. Try Stop again.",
+          "Failed to cancel running agent on request: Cannot stop agent 11111111-1111-4111-8111-111111111111 because its active run cancellation was not acknowledged",
       },
     },
   ]);
@@ -423,6 +424,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentWaitingOn: () => 0,
       subscribe: vi.fn(() => () => {}),
       ...options.agentManager,
     }),

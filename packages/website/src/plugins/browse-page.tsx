@@ -27,14 +27,14 @@ import { WindowSwitch } from "./window-switch";
 
 const NAV_BASE =
   "flex items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-sm transition-colors";
-const NAV_ON = `${NAV_BASE} bg-white/[0.06] text-white`;
+const NAV_ON = `${NAV_BASE} bg-surface-hover font-medium text-foreground`;
 const NAV_OFF = `${NAV_BASE} text-muted-foreground hover:text-foreground`;
 const CHIP_BASE =
   "inline-flex flex-shrink-0 items-center rounded-full border px-3 py-1.5 text-xs transition-colors";
-const CHIP_ON = `${CHIP_BASE} border-white/20 bg-white/[0.07] text-white`;
-const CHIP_OFF = `${CHIP_BASE} border-white/10 text-muted-foreground`;
+const CHIP_ON = `${CHIP_BASE} border-hairline-strong bg-surface-active font-medium text-foreground`;
+const CHIP_OFF = `${CHIP_BASE} border-hairline text-muted-foreground`;
 const TAB_BASE = "-mb-px border-b pb-2 text-sm transition-colors";
-const TAB_ON = `${TAB_BASE} border-white text-white`;
+const TAB_ON = `${TAB_BASE} border-foreground font-medium text-foreground`;
 const TAB_OFF = `${TAB_BASE} border-transparent text-muted-foreground hover:text-foreground`;
 const CLEAR_CLASS =
   "text-sm text-extra-muted-foreground transition-colors hover:text-muted-foreground";
@@ -86,7 +86,7 @@ export function BrowsePage({
           <PluginSection>
             <SortTabs query={query} />
             {results.length === 0 && query.q && (
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-10 text-center">
+              <div className="rounded-xl border border-hairline bg-surface-subtle px-4 py-10 text-center">
                 <p className="text-sm text-muted-foreground">{t("plugins.noMatches")}</p>
                 <a
                   href={clearHref}
@@ -206,10 +206,10 @@ function CategoryNav({ plugins, query }: { plugins: Plugin[]; query: BrowseQuery
                 {entry.count}
               </span>
             </a>
-            {index === 0 && <div className="my-3 h-px bg-white/10" />}
+            {index === 0 && <div className="my-3 h-px bg-hairline" />}
           </div>
         ))}
-        <div className="my-3 h-px bg-white/10" />
+        <div className="my-3 h-px bg-hairline" />
         <div className="flex flex-col gap-1.5 px-2.5">
           <ContributeLinks />
         </div>
@@ -249,7 +249,7 @@ function SortTabs({ query }: { query: BrowseQuery }) {
   );
   return (
     <div>
-      <div className="flex items-baseline justify-between gap-6 border-b border-white/10">
+      <div className="flex items-baseline justify-between gap-6 border-b border-hairline">
         <div className="flex gap-6">
           <a
             href={localize(browseHref({ ...query, sort: "installs" }))}

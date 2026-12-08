@@ -1,6 +1,3 @@
-import { execFile } from "node:child_process";
-import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
 import treeKill from "tree-kill";
 
 export interface TreeKillTarget {
@@ -19,6 +16,8 @@ export interface TerminateWithTreeKillOptions {
   onForceSignal?: () => void;
   /** Only set for a process spawned as the leader of its own POSIX process group. */
   ownsProcessGroup?: boolean;
+  /** Signal only the owned POSIX process group, without enumerating descendants. */
+  processGroupOnly?: boolean;
 }
 
 export type TerminateWithTreeKillResult =
@@ -48,7 +47,7 @@ export async function terminateWithTreeKill(
   const waitForExit = createExitWaiter(child, processGroupId);
 
   const gracefulSignal = options.gracefulSignal ?? "SIGTERM";
-  if (launcherExited && processGroupId !== undefined) {
+  if ((launcherExited || options.processGroupOnly) && processGroupId !== undefined) {
     signalGroup(processGroupId, gracefulSignal);
   } else {
     await signalProcessTree(child, gracefulSignal);
@@ -59,7 +58,9 @@ export async function terminateWithTreeKill(
 
   options.onForceSignal?.();
   const forceSignal = options.forceSignal ?? "SIGKILL";
-  await signalProcessTree(child, forceSignal);
+  if (!options.processGroupOnly || processGroupId === undefined) {
+    await signalProcessTree(child, forceSignal);
+  }
   if (processGroupId !== undefined) {
     // The tree walk loses sight of children once their launcher exits.
     signalGroup(processGroupId, forceSignal);
@@ -86,7 +87,9 @@ function signalGroup(groupId: number, signal: NodeJS.Signals | 0): boolean {
     process.kill(-groupId, signal);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    const code = (error as NodeJS.ErrnoException).code;
+    // macOS reports EPERM for a process group whose remaining members are zombies.
+    if (code === "ESRCH" || (process.platform === "darwin" && code === "EPERM")) return false;
     throw error;
   }
 }
@@ -99,146 +102,6 @@ async function waitForProcessGroupExit(groupId: number, timeoutMs: number): Prom
     await new Promise<void>((resolve) => setTimeout(resolve, Math.min(50, remainingMs)));
   }
   return true;
-}
-
-interface PosixProcess {
-  pid: number;
-  parentPid: number;
-  groupId: number;
-  state: string;
-  startedAt: string;
-}
-
-const execFileAsync = promisify(execFile);
-
-export async function readPosixProcessTable(timeoutMs: number): Promise<PosixProcess[]> {
-  const { stdout } = await execFileAsync(
-    "ps",
-    ["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart="],
-    {
-      env: { ...process.env, LC_ALL: "C" },
-      timeout: timeoutMs,
-      maxBuffer: 8 * 1024 * 1024,
-    },
-  );
-  return stdout
-    .trim()
-    .split("\n")
-    .map((line) => {
-      const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/);
-      if (!match) throw new Error("Cannot read process identity from ps");
-      return {
-        pid: Number(match[1]),
-        parentPid: Number(match[2]),
-        groupId: Number(match[3]),
-        state: match[4],
-        startedAt: match[5],
-      };
-    });
-}
-
-/** Retains ownership across retries, when a tool may have already been reparented. */
-export class CapturedProcessDescendants {
-  private readonly startedByPid = new Map<number, string>();
-  private readonly groupLeaderStarts = new Map<number, string>();
-
-  constructor(
-    private readonly effects: {
-      readProcessTable?: typeof readPosixProcessTable;
-      signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
-    } = {},
-  ) {}
-
-  async capture(child: TreeKillTarget): Promise<void> {
-    if (process.platform === "win32" || !child.pid || isProcessExited(child)) return;
-    const pid = child.pid;
-    const snapshot = await (this.effects.readProcessTable ?? readPosixProcessTable)(750);
-    // The snapshot can contain live tools even if their parent exited while ps was running.
-    const root = snapshot.find((entry) => entry.pid === pid);
-    if (root?.groupId === pid) this.rememberProcess(root);
-    this.rememberDescendants(snapshot, [pid]);
-  }
-
-  async confirmExit(timeoutMs: number): Promise<void> {
-    if (this.startedByPid.size === 0) return;
-    const deadline = performance.now() + timeoutMs;
-    for (;;) {
-      const remaining = Math.ceil(deadline - performance.now());
-      if (remaining <= 0) throw new Error("Tool processes did not exit after SIGKILL");
-
-      const snapshot = await (this.effects.readProcessTable ?? readPosixProcessTable)(remaining);
-      this.forgetMissingOrReusedGroups(snapshot);
-      const survivors = snapshot.filter((entry) => this.isOwnedAndRunning(entry));
-      if (survivors.length === 0) {
-        this.startedByPid.clear();
-        this.groupLeaderStarts.clear();
-        return;
-      }
-      // A surviving tool can have forked during graceful shutdown.
-      this.rememberDescendants(
-        snapshot,
-        survivors.map(({ pid }) => pid),
-      );
-      for (const entry of snapshot) {
-        if (!this.isOwnedAndRunning(entry)) continue;
-        this.rememberProcess(entry);
-        try {
-          (this.effects.signalProcess ?? process.kill)(entry.pid, "SIGKILL");
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-        }
-      }
-      await sleep(25);
-    }
-  }
-
-  private isOwnedAndRunning(entry: PosixProcess): boolean {
-    // A child can retain its process group after the captured leader exits and it is reparented.
-    return (
-      !entry.state.startsWith("Z") &&
-      (this.startedByPid.get(entry.pid) === entry.startedAt ||
-        this.groupLeaderStarts.has(entry.groupId))
-    );
-  }
-
-  private forgetMissingOrReusedGroups(snapshot: PosixProcess[]): void {
-    if (this.groupLeaderStarts.size === 0) return;
-    const groupIds = new Set(snapshot.map((entry) => entry.groupId));
-    for (const groupId of this.groupLeaderStarts.keys()) {
-      if (!groupIds.has(groupId)) this.groupLeaderStarts.delete(groupId);
-    }
-    for (const { pid, startedAt } of snapshot) {
-      const leaderStart = this.groupLeaderStarts.get(pid);
-      if (leaderStart !== undefined && leaderStart !== startedAt) {
-        this.groupLeaderStarts.delete(pid);
-      }
-    }
-  }
-
-  private rememberProcess(entry: PosixProcess): void {
-    this.startedByPid.set(entry.pid, entry.startedAt);
-    // Claim a group only through its captured leader. Non-leaders can share the daemon's group.
-    if (entry.groupId === entry.pid) this.groupLeaderStarts.set(entry.groupId, entry.startedAt);
-  }
-
-  private rememberDescendants(snapshot: PosixProcess[], roots: number[]): void {
-    const children = new Map<number, PosixProcess[]>();
-    for (const entry of snapshot) {
-      const siblings = children.get(entry.parentPid);
-      if (siblings) siblings.push(entry);
-      else children.set(entry.parentPid, [entry]);
-    }
-    const visited = new Set(roots);
-    const queue = [...roots];
-    for (const parentPid of queue) {
-      for (const child of children.get(parentPid) ?? []) {
-        if (visited.has(child.pid)) continue;
-        visited.add(child.pid);
-        queue.push(child.pid);
-        this.rememberProcess(child);
-      }
-    }
-  }
 }
 
 export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals): Promise<void> {

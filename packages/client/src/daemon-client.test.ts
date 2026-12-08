@@ -1339,6 +1339,7 @@ test("advertises client capabilities in hello", async () => {
       plugin_binary_payloads: true,
       workspace_setup_blocked: true,
       workspace_setup_observation: true,
+      workspace_waiting_status: true,
       hello_rejection: true,
       evolvable_hello_rejection: true,
       background_agents: true,

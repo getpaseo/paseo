@@ -64,27 +64,6 @@ describe.each(
     expect(published).toEqual([1, 2, 3]);
   });
 
-  it("finds a tracked tool row in its original turn", async () => {
-    const timeline = createTimeline();
-    const scope = root("agent");
-    const item: AgentTimelineItem = {
-      type: "tool_call",
-      callId: "tool",
-      name: "shell",
-      status: "running",
-      error: null,
-      detail: { type: "unknown", input: null, output: null },
-    };
-    expect(await timeline.hasItemInTurn(scope, item, "old-turn")).toBe(false);
-    await timeline.create(scope);
-    const write = timeline.append(scope, [{ item, turnId: "old-turn" }]);
-    await expect(
-      timeline.hasItemInTurn(scope, { ...item, status: "canceled" }, "old-turn"),
-    ).resolves.toBe(true);
-    await write;
-    expect(await timeline.hasItemInTurn(scope, item, "new-turn")).toBe(false);
-  });
-
   it("keeps the provider that wrote each row, and a merged row the one it started with", async () => {
     const timeline = createTimeline();
     await timeline.create(root("a"), { epoch: "e" });

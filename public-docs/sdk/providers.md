@@ -3,7 +3,7 @@ title: Providers with the SDK
 description: Select a provider and model, discover available configurations, and configure an agent session.
 nav: Providers
 order: 54
-category: TypeScript SDK
+category: Guides
 ---
 
 # Providers with the SDK

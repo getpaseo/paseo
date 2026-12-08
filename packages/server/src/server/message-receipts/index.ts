@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { AgentReplacementNotSubmittedError } from "../agent/agent-sdk-types.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 
 const ReceiptSchema = z.object({
@@ -97,10 +98,22 @@ export class MessageReceipts {
     if (await this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
     let pending: Promise<void> | null = null;
-    const outcome = await input.send(() => {
+    const beforeDispatch = () => {
       pending ??= writeJsonFileAtomic(file, { ...receipt, state: "pending" });
       return pending;
-    });
+    };
+    let outcome: "queued" | void;
+    try {
+      outcome = await input.send(beforeDispatch);
+    } catch (error) {
+      // A refused replacement never dispatched the new message. Only release
+      // this attempt's receipt; any older pending receipt failed isDelivered above.
+      if (pending && error instanceof AgentReplacementNotSubmittedError) {
+        await pending;
+        await rm(file, { force: true });
+      }
+      throw error;
+    }
     if (outcome !== "queued") {
       await writeJsonFileAtomic(file, { ...receipt, state: "completed" });
     }

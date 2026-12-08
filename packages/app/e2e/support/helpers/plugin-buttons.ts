@@ -425,6 +425,10 @@ export async function withButtonShowcase(
         }),
       openWideMenusAndPopovers: () =>
         test.step("wide buttons have placement-owned labels and chevrons", async () => {
+          // A plugin names its icon as a Lucide string; the host loads the icon catalog on first draw.
+          await expect(
+            page.getByRole("button", { name: "Deploy application", exact: true }).locator("svg"),
+          ).toHaveCount(1);
           await expect(
             page
               .getByRole("button", { name: "Header checks", exact: true })

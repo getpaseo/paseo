@@ -71,12 +71,10 @@ export interface FakeCodexAppServer {
   disconnect(): void;
   nextResponse(): Promise<string>;
   startsTurn(params: { threadId: string; turnId?: string }): void;
-  asksAsyncQuestion(params: { threadId: string; turnId: string }): void;
   startsCompaction(params: { threadId: string; itemId: string }): void;
   updatesPlan(params: { threadId: string; steps: string[] }): void;
   completeTurn(params?: {
     threadId?: string;
-    turnId?: string;
     status?: "completed" | "failed" | "interrupted";
     error?: { message: string } | null;
   }): void;
@@ -111,6 +109,9 @@ export interface FakeCodexAppServer {
   completesSilentCommand(params: FakeSilentCommand): void;
   completesSilentLegacyCommand(params: FakeSilentCommand): void;
   startsTerminalCommand(params: FakeTerminalCommand): void;
+  /** Codex settles a command or file change the user denied as `declined`. */
+  declinesCommand(params: FakeTerminalCommand): void;
+  declinesFileChange(params: FakeFileChange): void;
   typesIntoTerminal(params: FakeTerminalInput): void;
   says(params: { threadId: string; itemId?: string; text: string; chunks?: string[] }): void;
   requestCommandApproval(params: {
@@ -143,6 +144,7 @@ export interface FakeCodexAppServer {
     serverName: string;
     message: string;
     requestedSchema: Record<string, unknown>;
+    _meta?: Record<string, unknown>;
   }): void;
   waitForMcpElicitationDecision(): Promise<unknown>;
   resolvesMcpElicitation(): void;
@@ -171,11 +173,11 @@ export function createFakeCodexAppServer(
   handlers: Record<string, FakeCodexAppServerHandler> = {},
 ): FakeCodexAppServer {
   const child = createCodexAppServerChildProcess();
-  let exited = false;
-  child.once("exit", () => {
-    exited = true;
-  });
   const recordedRollbacks: JsonObject[] = [];
+  let nextTurnId = 1;
+  let activeTurnId: string | null = null;
+  const pendingInterrupts: Array<{ id: number }> = [];
+  const PENDING_RESPONSE = Symbol("pending");
   const responseHandlers: Record<string, FakeCodexAppServerHandler> = {
     initialize: () => ({ userAgent: "codex/0.150.0" }),
     "collaborationMode/list": () => ({ data: [] }),
@@ -196,7 +198,30 @@ export function createFakeCodexAppServer(
     "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
     "thread/resume": () => ({}),
     "thread/inject_items": () => ({}),
-    "turn/start": () => ({}),
+    "turn/start": () => ({ turn: { id: `fake-turn-${nextTurnId++}` } }),
+    "turn/interrupt": (params) => {
+      const turnId = toJsonObject(params).turnId;
+      if (turnId === "") {
+        return {};
+      }
+      if (typeof turnId === "string" && activeTurnId !== null && activeTurnId !== turnId) {
+        return {
+          __jsonRpcError: {
+            code: -32600,
+            message: `expected active turn id ${turnId} but found ${activeTurnId}`,
+          },
+        };
+      }
+      if (activeTurnId === null || activeTurnId !== turnId) {
+        return {
+          __jsonRpcError: {
+            code: -32600,
+            message: "no active turn to interrupt",
+          },
+        };
+      }
+      return PENDING_RESPONSE;
+    },
     "thread/fork": (params) => ({
       thread: {
         id: "forked-thread",
@@ -269,7 +294,10 @@ export function createFakeCodexAppServer(
     }
     Promise.resolve(response)
       .then((result) => {
-        if (exited) return;
+        if (result === PENDING_RESPONSE) {
+          pendingInterrupts.push({ id: message.id as number });
+          return undefined;
+        }
         if (result === OVERSIZED_RESPONSE) {
           writeOversizedResponse(message.id as number);
           return undefined;
@@ -283,7 +311,6 @@ export function createFakeCodexAppServer(
         return undefined;
       })
       .catch((error) => {
-        if (exited) return;
         child.stdout.write(
           `${JSON.stringify({
             id: message.id,
@@ -421,26 +448,17 @@ export function createFakeCodexAppServer(
       });
     },
     startsTurn(params) {
+      const turnId = params.turnId ?? `turn-${params.threadId}`;
+      activeTurnId = turnId;
       child.stdout.write(
         `${JSON.stringify({
           method: "turn/started",
           params: {
             threadId: params.threadId,
-            turn: { id: params.turnId ?? `turn-${params.threadId}` },
+            turn: { id: turnId },
           },
         })}\n`,
       );
-    },
-    asksAsyncQuestion(params) {
-      writeNotification("item/completed", {
-        ...params,
-        item: {
-          type: "agentMessage",
-          id: "async-question",
-          delivery: "async",
-          questions: [{ title: "Which option?", options: ["One", "Two"] }],
-        },
-      });
     },
     startsCompaction(params) {
       writeNotification("item/started", {
@@ -460,13 +478,18 @@ export function createFakeCodexAppServer(
       );
     },
     completeTurn(params = {}) {
+      activeTurnId = null;
+      // Mirror codex-rs bespoke_event_handling: reply to pending turn/interrupt
+      // requests on TurnAborted, then immediately emit turn/completed.
+      for (const pending of pendingInterrupts.splice(0)) {
+        child.stdout.write(`${JSON.stringify({ id: pending.id, result: {} })}\n`);
+      }
       child.stdout.write(
         `${JSON.stringify({
           method: "turn/completed",
           params: {
             threadId: params.threadId ?? "thread-1",
             turn: {
-              id: params.turnId,
               status: params.status ?? "completed",
               error: params.error ?? null,
             },
@@ -608,6 +631,34 @@ export function createFakeCodexAppServer(
         },
       });
     },
+    declinesCommand(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "commandExecution",
+          id: params.itemId,
+          status: "declined",
+          command: params.command,
+          aggregatedOutput: null,
+          exitCode: null,
+        },
+      });
+    },
+    declinesFileChange(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "fileChange",
+          id: params.callId,
+          status: "declined",
+          changes: [
+            { path: params.path, kind: { type: "update", move_path: null }, diff: params.diff },
+          ],
+        },
+      });
+    },
     typesIntoTerminal(params) {
       writeNotification("item/commandExecution/terminalInteraction", {
         threadId: params.threadId,
@@ -702,9 +753,9 @@ export function createFakeCodexAppServer(
           id: requestId,
           method: "mcpServer/elicitation/request",
           params: {
-            ...params,
             mode: "openai/form",
             _meta: null,
+            ...params,
           },
         })}\n`,
       );

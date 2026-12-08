@@ -2,8 +2,9 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Logger } from "pino";
 import { z } from "zod";
 
-import { CapturedProcessDescendants, terminateWithTreeKill } from "../../../../utils/tree-kill.js";
+import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 
+import { AgentMessageDeliveryUnconfirmedError } from "../../agent-sdk-types.js";
 import { ProviderLineReader, ProviderStreamLimitError } from "../jsonl-frame-decoder.js";
 
 // A measured long-thread resume was 19.75 MB; preserve the existing 32 MiB fixture
@@ -53,13 +54,6 @@ export class CodexAppServerResponseTooLargeError extends Error {
 
 // Codex serializes a response with `id` first, so its head names the request.
 const OVERSIZED_RESPONSE_HEAD = /^\{"id":(\d+),"result":/;
-
-export class CodexAppServerRequestTimeoutError extends Error {
-  constructor(readonly method: string) {
-    super(`Codex app-server request timed out for ${method}`);
-    this.name = "CodexAppServerRequestTimeoutError";
-  }
-}
 
 export class CodexAppServerRpcError extends Error {
   constructor(
@@ -237,15 +231,19 @@ export class CodexAppServerClient {
   private unexpectedTerminationHandler: UnexpectedTerminationHandler | null = null;
   private nextId = 1;
   private disposed = false;
-  private disposal: Promise<void> | null = null;
+  private exited = false;
+  private disposing: Promise<void> | null = null;
   private stderrBuffer = "";
+
+  private readonly ownsProcessGroup: boolean;
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly logger: Logger,
     private readonly getTraceContext: () => CodexAppServerTraceContext = () => ({}),
-    private readonly descendants = new CapturedProcessDescendants(),
+    options: { ownsProcessGroup?: boolean } = {},
   ) {
+    this.ownsProcessGroup = options.ownsProcessGroup ?? false;
     // Split only on LF: U+2028/U+2029 are valid raw characters inside Codex JSON.
     const reader = new ProviderLineReader(
       CODEX_PROVIDER_LINE_BYTES,
@@ -295,6 +293,7 @@ export class CodexAppServerClient {
       );
     };
     child.on("exit", (code, signal) => {
+      this.exited = true;
       // Startup retries need complete diagnostics. Node drains the child's
       // stdio before close, but exit can precede the final stderr data.
       if (!isInitializing()) reportExit(code, signal);
@@ -331,11 +330,28 @@ export class CodexAppServerClient {
     const serialized = JSON.stringify(payload);
     this.child.stdin.write(`${serialized}\n`);
     return new Promise((resolve, reject) => {
+      const rejectRequest = (error: Error) => {
+        if (
+          (method === "turn/start" || method === "turn/steer") &&
+          !(error instanceof CodexAppServerRpcError)
+        ) {
+          reject(
+            new AgentMessageDeliveryUnconfirmedError(
+              error instanceof CodexAppServerExitError
+                ? `${error.message}\n\nDelivery of this message is unconfirmed.`
+                : "Codex did not confirm receipt of your message. Check the conversation before sending it again.",
+              error,
+            ),
+          );
+        } else {
+          reject(error);
+        }
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new CodexAppServerRequestTimeoutError(method));
+        rejectRequest(new Error(`Codex app-server request timed out for ${method}`));
       }, timeoutMs);
-      this.pending.set(id, { method, resolve, reject, timer });
+      this.pending.set(id, { method, resolve, reject: rejectRequest, timer });
     });
   }
 
@@ -356,27 +372,27 @@ export class CodexAppServerClient {
   }
 
   dispose(): Promise<void> {
-    this.disposal ??= this.disposeRuntime().finally(() => {
-      this.disposal = null;
+    this.disposing ??= this.disposeProcess().finally(() => {
+      this.disposing = null;
     });
-    return this.disposal;
+    return this.disposing;
   }
 
-  private async disposeRuntime(): Promise<void> {
+  private async disposeProcess(): Promise<void> {
     this.disposed = true;
     this.unexpectedTerminationHandler = null;
     this.stdoutLineReader.close();
     this.rejectPending(new Error("Codex app-server client is closed"));
-    // Capture the tools before EOF or a signal can exit the app-server and reparent them.
-    await this.descendants.capture(this.child);
     try {
       this.child.stdin.end();
     } catch {
       // ignore
     }
+    if (this.exited && !this.ownsProcessGroup) return;
     const result = await terminateWithTreeKill(this.child, {
       gracefulTimeoutMs: APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: APP_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS,
+      ownsProcessGroup: this.ownsProcessGroup,
       onForceSignal: () => {
         this.logger.warn(
           { timeoutMs: APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS },
@@ -387,7 +403,6 @@ export class CodexAppServerClient {
     if (result === "kill-timeout") {
       throw new Error("Codex app-server did not report exit after SIGKILL");
     }
-    await this.descendants.confirmExit(APP_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS);
   }
 
   private handleStreamLimit(failure: ProviderStreamLimitError): void {

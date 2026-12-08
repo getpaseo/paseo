@@ -8,7 +8,12 @@ import type { Logger } from "pino";
 
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type { ActiveTurnBehavior, AgentAttachment } from "@getpaseo/protocol/messages";
-import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
+import {
+  AgentMessageDeliveryUnconfirmedError,
+  AgentReplacementNotSubmittedError,
+  type AgentPromptInput,
+  type AgentRunOptions,
+} from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
@@ -430,7 +435,13 @@ export async function waitForQueuedRunStart(
   try {
     await waitForAgentRunStartWithTimeout(agentManager, agentId, started);
   } catch (error) {
-    if (!(error instanceof Error) || error.name === "AbortError") throw error;
+    if (
+      !(error instanceof Error) ||
+      error.name === "AbortError" ||
+      error instanceof AgentMessageDeliveryUnconfirmedError ||
+      error instanceof AgentReplacementNotSubmittedError
+    )
+      throw error;
     throw new AgentTurnStartRejectedError(error.message, { cause: error });
   }
 }

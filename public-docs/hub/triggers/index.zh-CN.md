@@ -1,7 +1,7 @@
 ---
 title: Hub 触发器
 description: 将事件、定时任务和 webhook 连接到在你的 Paseo daemon 上运行的 Agent。
-nav: 触发器
+nav: 概览
 ---
 
 # 触发器 {#triggers}
@@ -62,7 +62,7 @@ run.agent.mode: Mode 'default' is not available for provider 'opencode'
 
 触发器默认为 **Same conversation**（`continuation: { mode: conversation }`）。同一个 Slack 或 Discord 讨论串中的后续消息、同一个 GitHub issue 或 Pull Request 上的事件，以及同一个 Linear issue 上的事件，都会继续现有的 Agent 会话，而不是启动新的 Agent。没有对话上下文的事件会启动一个新的 Agent。
 
-如果 Agent 正忙，新的提示词会引导它当前的工作。每次到达都保留各自的回复目标、输出限制和完成契约。如果可复用的工作区已被归档，Hub 会在发送后续提示词前先恢复它。
+如果 Agent 正忙，新的提示词会引导它当前的工作。每次到达都保留各自的回复目标、输出限制和完成契约。如果可复用的工作区已被归档，Hub 会在发送后续提示词前先取消归档。
 
 选择 **Custom key**（`{ mode: key, key: "..." }`）可以按输入表达式分组，选择 **New agent**（`{ mode: new }`）则每次都启动全新的 Agent。
 

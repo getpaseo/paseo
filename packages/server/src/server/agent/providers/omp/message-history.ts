@@ -3,9 +3,9 @@ import type {
   AgentStreamEvent,
   ToolCallDetail,
   ToolCallTimelineItem,
+  McpToolIdentity,
 } from "../../agent-sdk-types.js";
 import type { OmpAgentMessage, OmpImageContent, OmpTextContent } from "./rpc-types.js";
-import type { OmpBridgedToolIdentity } from "./mcp-bridge.js";
 import {
   ompCustomMessageId,
   ompSkillPromptUserText,
@@ -15,6 +15,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  formatBridgedToolName,
   resolveToolCallName,
   toolFailureMessage,
   isOmpToolFailure,
@@ -39,7 +40,7 @@ export interface OmpHistoryMapperHooks {
   mapToolDetail?: (
     toolCall: OmpTrackedToolCall,
     result: OmpToolResult,
-    context: { toolCallId: string; bridgedTool?: OmpBridgedToolIdentity },
+    context: { toolCallId: string; bridgedTool?: McpToolIdentity },
   ) => ToolCallDetail | null;
 }
 
@@ -77,7 +78,7 @@ export class OmpHistoryMapper {
     private readonly provider: string,
     private readonly userEntries: readonly OmpCapturedUserMessageEntry[] = [],
     private readonly hooks: OmpHistoryMapperHooks = {},
-    private readonly bridgedTools: ReadonlyMap<string, OmpBridgedToolIdentity> = new Map(),
+    private readonly bridgedTools: ReadonlyMap<string, McpToolIdentity> = new Map(),
     private readonly blobDirectory?: string,
   ) {}
 
@@ -203,7 +204,7 @@ export class OmpHistoryMapper {
             {
               type: "tool_call",
               callId: this.resolveToolCallId(content.id, tracked),
-              name: this.toolName(tracked, null),
+              ...this.toolIdentity(tracked, null),
               status: "running",
               detail,
               error: null,
@@ -233,7 +234,7 @@ export class OmpHistoryMapper {
       item: withOmpToolIntent(
         toToolResultTimelineItem({
           callId: this.resolveToolCallId(message.toolCallId, tracked),
-          name: this.toolName(tracked, result),
+          ...this.toolIdentity(tracked, result),
           isError: isOmpToolFailure(tracked, result, Boolean(message.isError)),
           detail,
           errorText: toolFailureMessage(result),
@@ -292,9 +293,14 @@ export class OmpHistoryMapper {
       : mapToolDetail(toolCall, result);
   }
 
-  private toolName(toolCall: OmpTrackedToolCall, result: OmpToolResult): string {
-    const bridged = this.bridgedTools.get(toolCall.toolName);
-    return bridged ? `${bridged.server} / ${bridged.tool}` : resolveToolCallName(toolCall, result);
+  private toolIdentity(
+    toolCall: OmpTrackedToolCall,
+    result: OmpToolResult,
+  ): Pick<ToolCallTimelineItem, "name" | "mcp"> {
+    const mcp = this.bridgedTools.get(toolCall.toolName);
+    return mcp
+      ? { name: formatBridgedToolName(mcp), mcp }
+      : { name: resolveToolCallName(toolCall, result) };
   }
 }
 
@@ -311,6 +317,7 @@ export async function* streamOmpCoreHistory(
 function toToolResultTimelineItem(input: {
   callId: string;
   name: string;
+  mcp?: McpToolIdentity;
   isError: boolean;
   detail: ToolCallDetail;
   errorText: string;
@@ -320,6 +327,7 @@ function toToolResultTimelineItem(input: {
       type: "tool_call",
       callId: input.callId,
       name: input.name,
+      ...(input.mcp ? { mcp: input.mcp } : {}),
       status: "failed",
       detail: input.detail,
       error: input.errorText,
@@ -329,6 +337,7 @@ function toToolResultTimelineItem(input: {
     type: "tool_call",
     callId: input.callId,
     name: input.name,
+    ...(input.mcp ? { mcp: input.mcp } : {}),
     status: "completed",
     detail: input.detail,
     error: null,

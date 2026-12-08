@@ -252,22 +252,6 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  hasItemInTurn(scope: TimelineScope, item: AgentTimelineItem, turnId: string): boolean {
-    const identity = timelineItemIdentity(item);
-    if (identity === null) return false;
-    return this.database.read((sql) => {
-      const record = findScope(sql, scope);
-      return (
-        record !== undefined &&
-        sql.get<{ turn_id: string | null }>(
-          "SELECT turn_id FROM timeline_rows WHERE scope_id = ? AND identity = ? AND identity_live = 1",
-          record.id,
-          identity,
-        )?.turn_id === turnId
-      );
-    });
-  }
-
   promptRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);

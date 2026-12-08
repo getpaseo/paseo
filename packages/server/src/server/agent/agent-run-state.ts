@@ -13,7 +13,7 @@ export interface ForegroundTurnWaiter {
 type ForegroundRunStart =
   | { status: "pending" }
   | { status: "started"; turnId: string }
-  | { status: "failed"; error: string; stale?: true };
+  | { status: "failed"; error: Error; stale?: true };
 
 export interface PendingForegroundRun {
   token: string;
@@ -454,14 +454,16 @@ export class ForegroundPromptStart {
     // A stale-session failure is retried with a new run; wait for it unless dispatch ended.
     if (run?.start.status === "failed" && run.start.stale && !ended) return;
     this.done = true;
-    this.rejectStarted(new Error(this.describeUnstarted(run)));
+    this.rejectStarted(this.unstartedError(run));
   }
 
-  private describeUnstarted(run: PendingForegroundRun | null): string {
+  private unstartedError(run: PendingForegroundRun | null): Error {
     if (run?.start.status === "failed") return run.start.error;
     if (run?.settled) {
-      return `Agent ${this.agentId} run was canceled before its turn started; its prompt was not delivered`;
+      return new Error(
+        `Agent ${this.agentId} run was canceled before its turn started; its prompt was not delivered`,
+      );
     }
-    return `Agent ${this.agentId} run finished before starting`;
+    return new Error(`Agent ${this.agentId} run finished before starting`);
   }
 }

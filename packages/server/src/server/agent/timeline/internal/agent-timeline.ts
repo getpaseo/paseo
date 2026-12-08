@@ -434,10 +434,6 @@ export class AgentTimeline {
     return this.run(scope, () => this.backendFor(scope).readRows(scope));
   }
 
-  hasItemInTurn(scope: TimelineScope, item: AgentTimelineItem, turnId: string): Promise<boolean> {
-    return this.run(scope, () => this.backendFor(scope).hasItemInTurn(scope, item, turnId));
-  }
-
   /** The active user prompt rows and the head they belong to, without replies or tool output. */
   readPrompts(scope: TimelineScope): Promise<TimelinePrompts> {
     return this.run(scope, async () => ({

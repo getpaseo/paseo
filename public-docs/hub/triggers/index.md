@@ -1,9 +1,9 @@
 ---
 title: Hub triggers
 description: Connect events, schedules, and webhooks to agents running on your Paseo daemons.
-nav: Triggers
+nav: Overview
 order: 64
-category: Hub
+category: Triggers
 ---
 
 # Triggers
@@ -64,7 +64,7 @@ Hub always validates agent settings against a connected target daemon for `paseo
 
 Triggers default to **Same conversation** (`continuation: { mode: conversation }`). Follow-up messages in the same Slack or Discord thread, events on the same GitHub issue or pull request, and events on the same Linear issue continue the existing agent session instead of starting a new one. Events without a conversation start a new agent.
 
-If the agent is still busy, the new prompt steers its current work. Each arrival keeps its own reply destination, output limits, and completion contract. If the reusable workspace was archived, Hub restores it before delivering the follow-up prompt.
+If the agent is still busy, the new prompt steers its current work. Each arrival keeps its own reply destination, output limits, and completion contract. If the reusable workspace was archived, Hub unarchives it before delivering the follow-up prompt.
 
 Choose **Custom key** (`{ mode: key, key: "..." }`) to group arrivals by an input expression, or **New agent** (`{ mode: new }`) to start a fresh agent every time.
 

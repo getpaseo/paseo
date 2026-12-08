@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { Folder, FolderPlus, Plus } from "lucide-react-native";
+import Folder from "lucide-react-native/icons/folder";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import Plus from "lucide-react-native/icons/plus";
 import { AdaptiveModalSheet, type SheetKeyboard } from "@/components/adaptive-modal-sheet";
 import { HostPicker } from "@/components/hosts/host-picker";
 import { GitHubIcon } from "@/components/icons/github-icon";

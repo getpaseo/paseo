@@ -9,7 +9,6 @@
   copyDesktopItems,
   makeDesktopItem,
   electron,
-  procps,
   libuv,
   buildVersion,
   # Reuse the daemon's prebuilt npm-deps FOD. Same lockfile, same content —
@@ -99,6 +98,12 @@ buildNpmPackage {
 
   buildPhase = ''
     runHook preBuild
+
+    # npm ci runs with --ignore-scripts, so the root postinstall that applies
+    # patches/ never runs. The web bundle imports modules those patches add
+    # (lucide-react-native/context). The script spawns patch-package by name,
+    # which only resolves with node_modules/.bin on PATH (npm run sets it).
+    PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
 
     # Native deps (terminal emulation; libuv-linked on Linux)
     npm rebuild node-pty
@@ -211,7 +216,6 @@ buildNpmPackage {
         --add-flags "$out/share/paseo-desktop/electron-app" \
         --add-flags "--no-sandbox" \
         --add-flags "--class=paseo-desktop" \
-        --set PASEO_PROCESS_TOOLS_PATH "${lib.makeBinPath [ procps ]}" \
         --set EXPO_DEV_URL "paseo://app/" \
         --set CHROME_DESKTOP "paseo-desktop.desktop"
 

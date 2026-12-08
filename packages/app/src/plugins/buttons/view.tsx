@@ -14,7 +14,10 @@ import {
 } from "react";
 import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { AlertCircle, ChevronDown, ChevronUp, MoreHorizontal } from "lucide-react-native";
+import AlertCircle from "lucide-react-native/icons/circle-alert";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import { useTranslation } from "react-i18next";
 import {
   MenuRoot,

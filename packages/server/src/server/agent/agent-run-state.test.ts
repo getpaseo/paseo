@@ -34,7 +34,7 @@ describe("waitForForegroundStart", () => {
     const run = runs.createPendingRun("agent");
     const wait = track(runs.waitForForegroundStart("agent"));
 
-    runs.settleForegroundStart(run, { status: "failed", error: "start failed" });
+    runs.settleForegroundStart(run, { status: "failed", error: new Error("start failed") });
     await flushMicrotasks();
     expect(wait.resolved).toBe(false);
     expect(runs.hasPendingRun("agent")).toBe(true);

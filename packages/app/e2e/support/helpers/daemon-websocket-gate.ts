@@ -274,17 +274,6 @@ function matchesAgentUpdate(message: ClientRequest | null, agentUpdate: HeldAgen
   return agent?.id === agentUpdate.agentId && agent.status === agentUpdate.status;
 }
 
-function markInterruptRecovery(
-  message: string | null,
-  parsed: ClientRequest | null,
-  agentId: string | null,
-): string | null {
-  if (!message || !agentId || !matchesAgentUpdate(parsed, { agentId, status: "idle" })) return null;
-  const envelope = JSON.parse(message);
-  (envelope.message ?? envelope).payload.agent.interruptRecoveryPending = true;
-  return JSON.stringify(envelope);
-}
-
 function recordClientRequest(
   request: ClientRequest | null,
   clientRequestCounts: Map<string, number>,
@@ -316,7 +305,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   let stripCanonicalSubmittedPromptsFeature = false;
   let shellToolCommandOverride: string | null = null;
   let failingTimelineAgentId: string | null = null;
-  let interruptRecoveryAgentId: string | null = null;
   let holdingTimelineAgentId: string | null = null;
   const heldTimelineResponses: Array<() => void> = [];
   const heldTimelineResponseWaiters = new Set<() => void>();
@@ -483,7 +471,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         serverMessage?.type,
       ),
     );
-    apply(markInterruptRecovery(current, serverMessage, interruptRecoveryAgentId));
     if (isTimelineResponse) {
       apply(failTimelineResponse(current, failingTimelineAgentId));
     }
@@ -716,9 +703,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       pendingServerMessageHolds.set(serverMessageKey(type), {
         matches: (message) => message?.type === type,
       });
-    },
-    setInterruptRecoveryAgent(agentId: string | null): void {
-      interruptRecoveryAgentId = agentId;
     },
     holdNextAgentUpdate(agentId: string, status: string): void {
       const heldAgentUpdate = { agentId, status };

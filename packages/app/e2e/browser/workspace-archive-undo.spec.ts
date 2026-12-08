@@ -158,22 +158,27 @@ test.describe("Workspace archive undo", () => {
     expect(kebabBox.x - (buttonBox.x + buttonBox.width)).toBeGreaterThanOrEqual(8);
   });
 
-  test("the archived toast sits over the sidebar above its footer, and only Undo presses", async ({
+  test("the archived toast sits over the sidebar's list just above Archived, and only Undo presses", async ({
     page,
   }) => {
     const worktree = await seedWorktree(page, "archive-toast-sidebar");
 
     await archiveFromRowButton(page, worktree.workspaceId);
 
-    const [toastBox, footerBox] = await Promise.all([
+    // The archive brings the Archived group, docked above the footer. The toast is anchored to
+    // the list's bottom edge, which is the group's top.
+    await expect(page.getByTestId("sidebar-archived-section-header")).toBeVisible();
+    const [toastBox, footerBox, archivedBox] = await Promise.all([
       page.getByTestId("workspace-archived-toast").boundingBox(),
       page.getByTestId("sidebar-footer").boundingBox(),
+      page.getByTestId("sidebar-archived-group").boundingBox(),
     ]);
-    if (!toastBox || !footerBox) throw new Error("Toast or footer is not laid out");
+    if (!toastBox || !footerBox || !archivedBox)
+      throw new Error("Toast or its anchor is not laid out");
     expect(toastBox.x).toBeGreaterThanOrEqual(footerBox.x);
     expect(toastBox.x + toastBox.width).toBeLessThanOrEqual(footerBox.x + footerBox.width);
-    expect(toastBox.y + toastBox.height).toBeLessThanOrEqual(footerBox.y);
-    expect(footerBox.y - (toastBox.y + toastBox.height)).toBeLessThanOrEqual(16);
+    expect(toastBox.y + toastBox.height).toBeLessThanOrEqual(archivedBox.y);
+    expect(archivedBox.y - (toastBox.y + toastBox.height)).toBeLessThanOrEqual(16);
 
     await expect(page.getByTestId("app-toast-message")).toHaveCSS("cursor", "auto");
     await expect(undoButton(page)).toHaveCSS("cursor", "pointer");
@@ -197,7 +202,15 @@ test.describe("Workspace archive undo", () => {
         fillers.push(repo);
         fillerProjectIds.push((await openProjectViaDaemon(client, repo.path)).projectId);
       }
+      // The Archived group is the last thing in the list, so have it there before measuring.
+      await openProjectViaDaemon(client, tempRepo.path);
+      const earlier = await createWorktreeViaDaemon(client, {
+        cwd: tempRepo.path,
+        slug: `archive-toast-earlier-${Date.now()}`,
+      });
+      await archiveWorkspaceFromDaemon(client, earlier.workspaceDirectory);
       const worktree = await seedWorktree(page, "archive-toast-long-list");
+      await expect(page.getByTestId("sidebar-archived-section-header")).toBeVisible();
 
       const resting = await scrollSidebarListToEnd(page);
       const restingEndGap = resting.listBottom - resting.rowBottoms.at(-1)!;
@@ -519,7 +532,7 @@ test.describe("Workspace archive undo", () => {
       await waitForSidebarHydration(page);
       await openSessions(page);
       await page.getByTestId(`agent-row-${getServerId()}-${agent1.id}`).click();
-      await expect(page.getByTestId("workspace-recovery-action")).toHaveText("Unarchive", {
+      await expect(page.getByTestId("workspace-recovery-action")).toContainText("Unarchive", {
         timeout: 30_000,
       });
 

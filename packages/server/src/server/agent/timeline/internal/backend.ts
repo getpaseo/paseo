@@ -158,12 +158,6 @@ export interface AgentTimelineBackend {
   ): MaybePromise<TimelineBackendAppendResult>;
   /** Whether a new entry would land on retired history (see `TimelineProjection.isRetired`). */
   isRetired(scope: TimelineScope, entry: TimelineEntry): MaybePromise<boolean>;
-  /** Whether a live item identity belongs to this turn. */
-  hasItemInTurn(
-    scope: TimelineScope,
-    item: AgentTimelineItem,
-    turnId: string,
-  ): MaybePromise<boolean>;
   /** Active user prompt rows in display order, read without the rest of the history. */
   promptRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): MaybePromise<TimelineHead>;
