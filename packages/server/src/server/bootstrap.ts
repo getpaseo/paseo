@@ -1576,9 +1576,7 @@ async function assemblePaseoDaemon({
   });
 
   agentManager.setAgentArchivedCallback(async (agentId) => {
-    await wsServer?.agentMessages
-      .clearRecipient(agentId)
-      .catch((err) => logger.warn({ err, agentId }, "Could not clear archived agent's queue"));
+    await wsServer?.agentMessages.holdRecipient(agentId);
     wsServer?.agentQueue.evict({ agentId });
     await changeRequestWatches
       .archive(agentId)

@@ -190,8 +190,9 @@ also hold the queue until the next prompt reopens it. Only pre-dispatch unresolv
 as missing local attachments) or rejected out-of-band commands are discarded so they do not block later messages.
 
 Shutdown does not send the queue. It waits only for dispatches already in flight, and everything
-else stays saved, held messages included. Closing an idle runtime keeps the queue. Archiving or
-deleting the agent clears it.
+else stays saved, held messages included. Closing an idle runtime keeps the queue. Archiving holds
+the queue. An accepted queued message or a successful direct non-command prompt can reopen the
+agent and release the hold. Deleting the agent clears its queue.
 
 Bootstrap restores queues before restart recovery resumes agents, and before finish subscriptions,
 change-request watches, and ingress start. A held queue stays held. Other queues are sent, after the
