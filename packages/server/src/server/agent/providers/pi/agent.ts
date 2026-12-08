@@ -49,6 +49,7 @@ import {
   type ConversationRewindCut,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
+import { withTimeout } from "../../../../utils/promise-timeout.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
 import { createCliInstallation } from "../cli-installation.js";
@@ -141,6 +142,8 @@ const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
 const PASEO_PI_COMMAND_RESULT_MARKER = "PASEO_COMMAND_RESULT";
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
+// Leave time for process termination within the daemon close deadline.
+const PI_CLOSE_SETTLEMENT_TIMEOUT_MS = 1_000;
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -1718,6 +1721,18 @@ export class PiRpcAgentSession implements AgentSession {
     return !state.isStreaming && !state.isCompacting && state.pendingMessageCount === 0;
   }
 
+  private async settleRuntimeBeforeClose(): Promise<void> {
+    await Promise.all(
+      [...this.pendingExtensionUiRequests.keys()].map((id) =>
+        this.respondToPermission(id, { behavior: "deny" }),
+      ),
+    );
+    if (this.activeTurnId || this.activeTurnStarted) {
+      // Pi persists terminal tool results before acknowledging abort.
+      await this.abortRuntimeWork();
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed) {
       return;
@@ -1727,13 +1742,13 @@ export class PiRpcAgentSession implements AgentSession {
     this.extensionHost.close();
     this.usagePoller.close();
     try {
-      if (this.activeTurnId || this.activeTurnStarted) {
-        // Pi persists terminal tool results before acknowledging abort. Keep its
-        // event stream alive until then so restart history cannot strand the tool.
-        await this.abortRuntimeWork().catch((err) => {
-          this.logger.warn({ err }, "Failed to abort Pi work before closing its runtime");
-        });
-      }
+      await withTimeout({
+        promise: this.settleRuntimeBeforeClose(),
+        timeoutMs: PI_CLOSE_SETTLEMENT_TIMEOUT_MS,
+        label: "settle Pi work before closing",
+      }).catch((err) => {
+        this.logger.warn({ err }, "Failed to settle Pi work before closing its runtime");
+      });
       await this.runtimeSession.close();
     } finally {
       await Promise.all([this.pendingOutput, ...this.pendingExtensionHydrations]);
@@ -2236,6 +2251,11 @@ export class PiRpcAgentSession implements AgentSession {
           message,
         },
       });
+      return;
+    }
+
+    if (this.closed && ["select", "confirm", "input", "editor"].includes(event.method)) {
+      this.runtimeSession.cancelExtensionUiRequest(event.id);
       return;
     }
 
