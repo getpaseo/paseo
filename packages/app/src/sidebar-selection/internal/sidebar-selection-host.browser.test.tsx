@@ -119,6 +119,27 @@ function SelectableRowProbe({ entry }: { entry: SidebarWorkspaceEntry }) {
   );
 }
 
+/** The sidebar's toast region and selection host around the probe rows, as the list mounts them. */
+function SidebarProbe({
+  entries,
+  entriesByKey,
+}: {
+  entries: readonly SidebarWorkspaceEntry[];
+  entriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}) {
+  return (
+    <SidebarToastRegion active>
+      <SidebarToastStage>
+        <SidebarToastProbe />
+        {entries.map((entry) => (
+          <SelectableRowProbe key={entry.workspaceKey} entry={entry} />
+        ))}
+      </SidebarToastStage>
+      <SidebarSelectionHost active workspaceEntriesByKey={entriesByKey} />
+    </SidebarToastRegion>
+  );
+}
+
 function mountHost(
   entries: readonly SidebarWorkspaceEntry[],
   sidebarWidth = DEFAULT_SIDEBAR_WIDTH,
@@ -143,15 +164,7 @@ function mountHost(
             <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
               <FallbackArchiveProbe />
               <ToastProvider>
-                <SidebarToastRegion active>
-                  <SidebarToastStage>
-                    <SidebarToastProbe />
-                    {entries.map((entry) => (
-                      <SelectableRowProbe key={entry.workspaceKey} entry={entry} />
-                    ))}
-                  </SidebarToastStage>
-                  <SidebarSelectionHost active workspaceEntriesByKey={entriesByKey} />
-                </SidebarToastRegion>
+                <SidebarProbe entries={entries} entriesByKey={entriesByKey} />
               </ToastProvider>
             </ActionRegistryProvider>
           </SafeAreaProvider>

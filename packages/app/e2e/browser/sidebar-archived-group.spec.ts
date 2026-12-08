@@ -23,6 +23,7 @@ import {
   archivedHeader,
   archivedRow,
   archivedTitles,
+  expectArchivedRowsFewerThan,
   archiveInOrder,
   expectArchivedGroup,
   expectArchivedGroupInReach,
@@ -217,7 +218,7 @@ test.describe("Sidebar Archived group", () => {
 
     await test.step("a short window shows fewer of the latest, and still offers the rest", async () => {
       await page.setViewportSize({ width: 1280, height: 600 });
-      await expect.poll(() => archivedTitles(page).count()).toBeLessThan(7);
+      await expectArchivedRowsFewerThan(page, 7);
       const shown = await archivedTitles(page).count();
       await expect(archivedTitles(page)).toHaveText(latestFirst.slice(0, shown));
       await expect(showAll).toBeVisible();

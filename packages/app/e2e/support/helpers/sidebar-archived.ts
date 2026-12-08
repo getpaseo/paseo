@@ -150,6 +150,11 @@ export function archivedTitles(page: Page): Locator {
     .locator('[data-testid^="sidebar-workspace-title-"]');
 }
 
+/** Waits until the open group shows fewer than `count` rows. */
+export async function expectArchivedRowsFewerThan(page: Page, count: number) {
+  await expect.poll(() => archivedTitles(page).count()).toBeLessThan(count);
+}
+
 /** The scroll of the live list above Archived, in project or status grouping. */
 function liveList(page: Page): Locator {
   return page.locator(
