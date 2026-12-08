@@ -89,6 +89,9 @@ against the wrong deck and disappear offscreen. Follow the
 [retained panel measurement rules](coding-standards.md#retained-panel-measurements)
 for components that intentionally remain mounted while hidden.
 
+Direct `window.history.replaceState` calls must pass `window.history.state`,
+because Expo Router keeps the entry id there.
+
 Hidden host routes may keep their local params while an app-wide route is
 foregrounded. Active-workspace observers must prefer the current pathname and
 only use local param fallback during cold mount (`/` or empty pathname), or a
