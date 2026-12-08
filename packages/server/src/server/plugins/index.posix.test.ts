@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   cp,
@@ -14,9 +14,10 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConfigStore } from "../daemon-config-store.js";
 import { PluginService } from "./index.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
@@ -639,6 +640,130 @@ export default function contribute(server) {
     await service.disablePlugin("provider-lifecycle");
     expect(service.getProviderRegistrations()).toEqual([]);
   });
+
+  it
+    .skipIf(process.platform !== "linux")
+    .each([
+      "disable",
+      "remove",
+      "disable-and-reenable",
+      "startup-disable",
+      "startup-remove",
+    ] as const)(
+    "does not publish a provider when %s interrupts its icon read",
+    async (operation) => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+      roots.push(home);
+      const duringStartup = operation.startsWith("startup-");
+      const removing = operation === "remove" || operation === "startup-remove";
+      const directory = await createPlugin(
+        "provider-icon-race",
+        `import { z } from "zod";
+export default function contribute(server) {
+  server.registerProvider({
+    id: "plugin-agent", label: "Plugin agent", ${duringStartup ? "" : 'icon: "icon.svg",'}
+    async connect() { throw new Error("connected to live plugin"); },
+  });
+  ${duringStartup ? 'server.registerUsageSource({ id: "usage", label: "Usage", icon: "icon.svg", input: z.object({}), discover: async () => [], fetch: async () => ({ status: "available", windows: [] }) });' : ""}
+  return () => {};
+}`,
+      );
+      const icon = path.join(directory, "icon.svg");
+      await writeFile(icon, '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>');
+
+      // A Linux write lease blocks the real readFile open after its realpath and stat checks.
+      // SIGIO tells us the read is waiting; releasing stdin lets it complete.
+      const lease = spawn("python3", [
+        "-u",
+        "-c",
+        `import fcntl, signal, sys
+f = open(sys.argv[1], 'r+')
+signal.signal(signal.SIGIO, lambda *_: print('blocked', flush=True))
+fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+print('leased', flush=True)
+sys.stdin.readline()
+fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+`,
+        icon,
+      ]);
+      const lines = createInterface({ input: lease.stdout })[Symbol.asyncIterator]();
+      const service = createService(home, {
+        "provider-icon-race": { source: "directory", path: directory, enabled: false },
+      });
+      let enabling: Promise<unknown> | undefined;
+      let stopping: Promise<unknown> | undefined;
+      let reenabling: Promise<unknown> | undefined;
+      try {
+        expect((await lines.next()).value).toBe("leased");
+        await service.start();
+        enabling = service.enablePlugin("provider-icon-race").catch((error: Error) => error);
+        expect((await lines.next()).value).toBe("blocked");
+        stopping = removing
+          ? service.removePlugin("provider-icon-race")
+          : service.disablePlugin("provider-icon-race");
+        await vi.waitFor(async () => {
+          const item = (await service.listPlugins())[0];
+          if (removing) expect(item).toBeUndefined();
+          else expect(item?.enabled).toBe(false);
+          expect(catalogIds(service)).not.toContain("provider-icon-race");
+        });
+        if (operation === "disable-and-reenable") {
+          reenabling = service.enablePlugin("provider-icon-race");
+          await vi.waitFor(async () => {
+            expect((await service.listPlugins())[0]?.enabled).toBe(true);
+          });
+        }
+        lease.stdin.end("release\n");
+        const [enableResult] = await Promise.all([enabling, stopping]);
+        if (removing && !duringStartup) {
+          expect(enableResult).toEqual(
+            expect.objectContaining({ message: expect.stringContaining("not configured") }),
+          );
+        }
+        if (duringStartup) {
+          expect(enableResult).toEqual(
+            expect.objectContaining({ message: expect.stringContaining("start cancelled") }),
+          );
+          expect(await service.listUsageReports()).toEqual([]);
+        }
+
+        if (reenabling) await reenabling;
+        const registrations = service.getProviderRegistrations();
+        const request = {
+          versions: [1],
+          capabilities: [],
+          launch: { command: process.execPath, args: [], env: {} },
+        };
+        if (registrations.length && operation !== "disable-and-reenable") {
+          const error = await registrations[0]!.connect(request).catch((reason: Error) => reason);
+          console.log(`stale provider after ${operation}: ${String(error)}`);
+        }
+        if (operation === "disable-and-reenable") {
+          expect(registrations.map(({ id }) => id)).toEqual(["plugin-agent"]);
+          await expect(registrations[0]!.connect(request)).rejects.toThrow(
+            "connected to live plugin",
+          );
+        } else {
+          expect(registrations).toEqual([]);
+        }
+
+        if (operation === "disable") {
+          await service.enablePlugin("provider-icon-race");
+          const restored = service.getProviderRegistrations();
+          expect(restored.map(({ id }) => id)).toEqual(["plugin-agent"]);
+          await expect(restored[0]!.connect(request)).rejects.toThrow("connected to live plugin");
+        }
+      } finally {
+        lease.stdin.end("release\n");
+        await Promise.allSettled(
+          [enabling, stopping, reenabling].filter((promise) => promise !== undefined),
+        );
+        await service.stopAllPlugins();
+        lease.kill();
+      }
+    },
+    20_000,
+  );
 
   it("retains logs when disabled and clears them only when removed", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
