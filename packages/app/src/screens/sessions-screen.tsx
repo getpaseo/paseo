@@ -71,6 +71,11 @@ export function SessionsScreen() {
   return <SessionsScreenContent />;
 }
 
+function useHistorySearchQuery(input: string) {
+  const trimmed = input.trim();
+  return useDebouncedValue(trimmed, trimmed ? SEARCH_DEBOUNCE_MS : 0);
+}
+
 function SessionsScreenContent() {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -78,7 +83,7 @@ function SessionsScreenContent() {
   const hosts = useHosts();
   const [selectedHost, setSelectedHost] = useState(ALL_HOSTS_OPTION_ID);
   const [searchInput, setSearchInput] = useState("");
-  const search = useDebouncedValue(searchInput, SEARCH_DEBOUNCE_MS).trim();
+  const search = useHistorySearchQuery(searchInput);
   const historyServerId = selectedHost === ALL_HOSTS_OPTION_ID ? null : selectedHost;
   const {
     agents,

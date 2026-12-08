@@ -51,9 +51,36 @@ async function verifyChronologicalFiltering(page: Page): Promise<void> {
       timeout: 30_000,
     });
 
-    await page.getByTestId("sessions-search-clear").click();
+    const clear = page.getByTestId("sessions-search-clear");
+    await clear.evaluate((button, restoredTitle) => {
+      button.addEventListener(
+        "click",
+        () => {
+          const started = performance.now();
+          const observer = new MutationObserver(() => {
+            const titles = document.querySelectorAll('[data-testid^="agent-row-title-"]');
+            for (const title of titles) {
+              if (title.textContent !== restoredTitle) continue;
+              observer.disconnect();
+              performance.measure("history-clear-to-restored-row", { start: started });
+              break;
+            }
+          });
+          observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+        },
+        { capture: true, once: true },
+      );
+    }, TITLES.terminal);
+    await clear.click();
     await expect(page.getByTestId("sessions-search-input")).toHaveValue("");
     await expectVisibleTitles(page, [TITLES.unbilled, TITLES.billing, TITLES.terminal]);
+    const clearMs = await page.evaluate(
+      () => performance.getEntriesByName("history-clear-to-restored-row").at(-1)?.duration,
+    );
+    expect(clearMs).toBeDefined();
+    console.log(
+      JSON.stringify({ action: "history-clear", viewport: page.viewportSize()?.width, clearMs }),
+    );
     await expect(page.getByText("Today", { exact: true })).toHaveCount(1, {
       timeout: 30_000,
     });
@@ -151,7 +178,7 @@ test.describe("History search", () => {
     { width: 1440, height: 1000 },
     { width: 390, height: 844 },
   ]) {
-    test(`filters chronological history and highlights matches at ${viewport.width}px`, async ({
+    test(`restores all History rows when clearing search at ${viewport.width}px`, async ({
       page,
     }) => {
       await resetSeededPageState(page);
@@ -159,6 +186,14 @@ test.describe("History search", () => {
       await page.setViewportSize(viewport);
 
       await verifyChronologicalFiltering(page);
+    });
+
+    test(`filters chronological history and highlights matches at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      await resetSeededPageState(page);
+      await openSessions(page);
+      await page.setViewportSize(viewport);
 
       await verifyHistorySurvivesReload(page);
 
