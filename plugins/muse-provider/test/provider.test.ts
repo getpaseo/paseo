@@ -550,8 +550,7 @@ for (const source of ["agent config", "saved session"] as const) {
     });
     await h.open(
       { version: 1, data: { sessionId: "saved-session", model: "meta/muse-spark-1.3" } },
-      "allowAll",
-      source === "agent config" ? "meta/muse-spark-1.3" : null,
+      { mode: "allowAll", model: source === "agent config" ? "meta/muse-spark-1.3" : null },
     );
     const frames = await h.recorded();
     expect(frames.find((f) => f.method === "session/setModel")?.params.model).toMatchObject({
@@ -1537,7 +1536,7 @@ test("a subagent approval does not move the parent's silence repair onto the chi
     MUSE_TEST_SILENT: "1",
     MUSE_TEST_CHILD_APPROVAL: "1",
   });
-  await h.open(undefined, "allowAll");
+  await h.open(undefined, { mode: "allowAll" });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await h.prompt();
   await h.wait((e) => e.type === "session.permission_resolved");
