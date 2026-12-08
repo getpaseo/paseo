@@ -456,6 +456,7 @@ export const zhCN: TranslationResources = {
     waitingOnAgents: "正在等待 Agent",
     backgroundWork: {
       heartbeat: "心跳",
+      scheduled: "已计划",
       pillOne: "1 个后台任务",
       pillMany: "{{count}} 个后台任务",
       notRunning: "已不再运行",

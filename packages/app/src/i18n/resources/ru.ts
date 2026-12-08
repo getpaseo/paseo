@@ -460,6 +460,7 @@ export const ru: TranslationResources = {
     waitingOnAgents: "Ожидает агентов",
     backgroundWork: {
       heartbeat: "Периодический сигнал",
+      scheduled: "По расписанию",
       pillOne: "1 фоновая задача",
       pillMany: "Фоновые задачи: {{count}}",
       notRunning: "Больше не выполняется",

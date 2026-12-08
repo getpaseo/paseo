@@ -455,6 +455,7 @@ export const en = {
     waitingOnAgents: "Waiting on agents",
     backgroundWork: {
       heartbeat: "Heartbeat",
+      scheduled: "Scheduled",
       pillOne: "1 background task",
       pillMany: "{{count}} background tasks",
       notRunning: "No longer running",

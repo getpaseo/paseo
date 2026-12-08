@@ -7,8 +7,9 @@ import { LiveElapsed } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import type { PaseoAgentBackgroundWorkItem } from "@getpaseo/client";
 import { createHostBackgroundWorkModel } from "./host";
-import { backgroundWorkText } from "./presentation";
+import { backgroundWorkText, isScheduledBackgroundWork } from "./presentation";
 export { createHostBackgroundWorkModel } from "./host";
+export { backgroundWorkPillBucket } from "./presentation";
 
 function kindKey(kind: string): "shell" | "monitor" | "heartbeat" | "other" {
   if (kind === "shell" || kind === "monitor" || kind === "heartbeat") return kind;
@@ -22,8 +23,11 @@ export function BackgroundWorkTrack({
 }: {
   model: ReturnType<typeof createHostBackgroundWorkModel>;
   count: number;
-  /** `running` while the agent's turn runs; `waiting` once only its background work is alive. */
-  bucket: "running" | "waiting";
+  /**
+   * `running` while the agent's turn runs; `waiting` once only its counted background work is
+   * alive; `null` when nothing runs and only heartbeats are listed.
+   */
+  bucket: "running" | "waiting" | null;
 }) {
   const { t } = useTranslation();
   const { items, status, stops } = useSyncExternalStore(
@@ -106,7 +110,9 @@ function BackgroundWorkRow({
     () => model.dismissStop(item.stopToken ?? ""),
     [model, item.stopToken],
   );
+  const scheduled = isScheduledBackgroundWork(item);
   let detail = t("message.backgroundWork.notRunning");
+  if (live && scheduled) detail = t("message.backgroundWork.scheduled");
   if (stopStatus === "pending") detail = t("message.backgroundWork.stopping");
   const { title, command } = backgroundWorkText(item, kind);
   const action = item.canStop && ready && live;
@@ -121,7 +127,7 @@ function BackgroundWorkRow({
         {command ? <Text style={styles.facts}>{command}</Text> : null}
         <Text style={styles.facts}>
           {kind} ·{" "}
-          {live ? (
+          {live && !scheduled ? (
             <LiveElapsed startedAt={new Date(item.startedAt)} active style={styles.facts} />
           ) : (
             detail

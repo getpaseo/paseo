@@ -2,7 +2,11 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { isAgentBusy, isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
 import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
 import type { View } from "react-native";
-import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
+import {
+  BackgroundWorkTrack,
+  backgroundWorkPillBucket,
+  createHostBackgroundWorkModel,
+} from "@/background-work";
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
 import { AgentTaskList } from "@/composer/task-list";
 import { ComposerTrackBar } from "@/composer/tracks";
@@ -66,7 +70,10 @@ export const AgentTracks = memo(function AgentTracks({
     const turnRunning =
       selectAgentTurnPresentation(session, agentId).isActive ||
       isAgentTurnRunning({ status: agent?.status });
-    return !turnRunning && agent && isAgentBusy(agent) ? "waiting" : "running";
+    return backgroundWorkPillBucket({
+      turnRunning,
+      waiting: Boolean(agent && isAgentBusy(agent)),
+    });
   });
   const backgroundModel = useMemo(
     () => createHostBackgroundWorkModel(serverId, agentId),

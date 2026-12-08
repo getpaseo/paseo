@@ -461,6 +461,7 @@ export const ja: TranslationResources = {
     waitingOnAgents: "エージェントを待機中",
     backgroundWork: {
       heartbeat: "ハートビート",
+      scheduled: "スケジュール済み",
       pillOne: "バックグラウンドタスク1件",
       pillMany: "バックグラウンドタスク{{count}}件",
       notRunning: "実行は終了しました",

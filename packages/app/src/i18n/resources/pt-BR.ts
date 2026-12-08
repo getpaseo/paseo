@@ -460,6 +460,7 @@ export const ptBR: TranslationResources = {
     waitingOnAgents: "Aguardando agentes",
     backgroundWork: {
       heartbeat: "Batimento",
+      scheduled: "Agendado",
       pillOne: "1 tarefa em segundo plano",
       pillMany: "{{count}} tarefas em segundo plano",
       notRunning: "Não está mais em execução",

@@ -456,6 +456,7 @@ export const ar: TranslationResources = {
     waitingOnAgents: "في انتظار الوكلاء",
     backgroundWork: {
       heartbeat: "نبضة دورية",
+      scheduled: "مجدول",
       pillOne: "مهمة واحدة في الخلفية",
       pillMany: "{{count}} مهمة في الخلفية",
       notRunning: "لم يعد قيد التشغيل",

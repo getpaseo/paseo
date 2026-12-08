@@ -461,6 +461,7 @@ export const es: TranslationResources = {
     waitingOnAgents: "Esperando a agentes",
     backgroundWork: {
       heartbeat: "Latido",
+      scheduled: "Programado",
       pillOne: "1 tarea en segundo plano",
       pillMany: "{{count}} tareas en segundo plano",
       notRunning: "Ya no está en ejecución",
