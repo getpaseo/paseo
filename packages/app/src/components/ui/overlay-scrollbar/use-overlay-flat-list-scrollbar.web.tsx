@@ -1,6 +1,6 @@
 import { useCallback, useState, type RefObject } from "react";
 import {
-  FlatList,
+  VirtualizedList,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -8,8 +8,8 @@ import {
 import { OverlayScrollbar, type OverlayScrollbarMetrics } from "./overlay-scrollbar";
 import type { OverlayFlatListScrollbar } from "./use-overlay-flat-list-scrollbar";
 
-export function useOverlayFlatListScrollbar<ItemT>(
-  listRef: RefObject<FlatList<ItemT> | null>,
+export function useOverlayFlatListScrollbar(
+  listRef: RefObject<Pick<VirtualizedList<unknown>, "scrollToOffset"> | null>,
   options: { enabled: boolean },
 ): OverlayFlatListScrollbar {
   const [metrics, setMetrics] = useState<OverlayScrollbarMetrics>({
