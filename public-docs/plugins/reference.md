@@ -1809,7 +1809,7 @@ The host gives each item a raw bounded canvas at the chat column width with no i
 
 Plugin footer items render in registration order before Paseo's turn status row, pending permission cards, and composer bottom clearance, so Paseo's own approvals stay closest to the composer. Each item renders in its own error boundary; a throw in one item does not break other plugins or the transcript. Interactive agent tabs, sheets, and `<AgentChat />` embeds render footer items, while read-only subagent views omit them.
 
-Read reactive state inside the component with `useAgent(agentId, selector)` or plugin RPCs and subscriptions. Apps older than this API have no `addChatFooterItem`; check for it before calling:
+Read reactive state inside the component with `useAgent(agentId, selector)` or plugin RPCs and subscriptions. Apps older than this API have no `addChatFooterItem`, so check `if (!client.addChatFooterItem) return () => {};` (or return your earlier cleanups) before calling it. Do not use `typeof client.addChatFooterItem === "function"` with an `else` branch, because `addChatFooterItem` is required on `PluginClientContext` and TypeScript narrows that `else` branch to `never`:
 
 ```tsx
 import {
@@ -3672,6 +3672,8 @@ function PullRequestAction({ theme }: PluginSurfaceProps) {
 The returned API covers projects, workspaces, agents, terminals, providers, and daemon config. See the [SDK API reference](/docs/sdk/reference) for its methods. Connection lifecycle methods are intentionally absent because Paseo owns the connection.
 
 To run a helper the user shouldn't see, such as a classifier or summarizer, create it as a [background agent](/docs/sdk/agents#run-a-helper-as-a-background-agent) in an existing workspace.
+
+To wake or message an agent without interrupting an active turn, call `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`. Without `activeTurnBehavior`, non-agent callers such as plugins default to `"interrupt"`. Older hosts without non-agent queue support reject `{ activeTurnBehavior: "queue" }` with an update-host error even when the agent is idle.
 
 ### Discover hosts and target another host
 
