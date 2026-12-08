@@ -258,7 +258,11 @@ export function createWorkspaceGitObserverService(deps: {
 
   return {
     reconcileObservers(workspaces) {
-      const retained = new Map([...workspaces].map((workspace) => [workspace.id, workspace]));
+      const retained = new Map<
+        string,
+        Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">
+      >();
+      for (const workspace of workspaces) retained.set(workspace.id, workspace);
       for (const workspaceId of new Set([...workspaceStates.keys(), ...configCwds.keys()])) {
         if (!retained.has(workspaceId)) removeForWorkspaceId(workspaceId);
       }

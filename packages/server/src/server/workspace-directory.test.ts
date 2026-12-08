@@ -16,7 +16,11 @@ import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "./messages.js";
-import { WorkspaceDirectory } from "./workspace-directory.js";
+import {
+  compareWorkspaceObservationPriority,
+  sortWorkspaceObservationTargets,
+  WorkspaceDirectory,
+} from "./workspace-directory.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type { ProviderSubagentWorkspaceActivity } from "./workspace-directory.js";
@@ -1110,6 +1114,20 @@ test("Git observation targets exclude archived records without hydrating app des
   expect(await directory.listObservationTargets()).toEqual([
     { id: "observed", workspaceDirectory: "/workspace/observed", workspaceKind: "local_checkout" },
   ]);
+});
+
+test("memoized workspace observation ordering preserves ties and invalid dates", () => {
+  const targets = Array.from({ length: 600 }, (_, index) => ({
+    id: index,
+    background: index % 7 === 0,
+    pinnedAt: index % 5 === 0 ? NOW : null,
+    status: index % 3 === 0 ? ("running" as const) : ("done" as const),
+    activityAt: index % 2 === 0 ? "invalid" : NOW,
+    createdAt: index % 11 === 0 ? "2026-02-01T01:00:00.000+01:00" : null,
+  }));
+  expect(sortWorkspaceObservationTargets(targets.slice())).toEqual(
+    targets.slice().sort(compareWorkspaceObservationPriority),
+  );
 });
 
 test("listObservationTargets orders non-background, pinned, and most recently updated workspaces first without hydrating app data", async () => {

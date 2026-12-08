@@ -949,16 +949,14 @@ export class WorkspaceDirectory {
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
-    return activeWorkspaceRecords(workspaces, projects)
-      .filter(
-        (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
-      )
-      .sort(compareWorkspaceObservationPriority)
-      .map((workspace) => ({
-        id: workspace.workspaceId,
-        workspaceDirectory: workspace.cwd,
-        workspaceKind: workspace.kind,
-      }));
+    const candidates = activeWorkspaceRecords(workspaces, projects).filter(
+      (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
+    );
+    return sortWorkspaceObservationTargets(candidates).map((workspace) => ({
+      id: workspace.workspaceId,
+      workspaceDirectory: workspace.cwd,
+      workspaceKind: workspace.kind,
+    }));
   }
 
   // Every active workspace, background ones included. Callers that answer a
@@ -1650,4 +1648,31 @@ export function compareWorkspaceObservationPriority(
   const rightActivity = latestWorkspaceActivityMs(right);
   if (leftActivity !== rightActivity) return rightActivity - leftActivity;
   return 0;
+}
+
+export function sortWorkspaceObservationTargets<T extends WorkspaceObservationPriorityInput>(
+  targets: T[],
+): T[] {
+  if (targets.length < 256) return targets.sort(compareWorkspaceObservationPriority);
+  const visibility = new Uint8Array(targets.length);
+  const status = new Uint8Array(targets.length);
+  const activity = new Float64Array(targets.length);
+  const order = new Uint32Array(targets.length);
+  for (let index = 0; index < targets.length; index++) {
+    const target = targets[index]!;
+    visibility[index] = Number(Boolean(target.background)) * 2 + Number(!target.pinnedAt);
+    status[index] = target.status
+      ? getWorkspaceStateBucketPriority(target.status)
+      : DONE_BUCKET_PRIORITY;
+    activity[index] = latestWorkspaceActivityMs(target);
+    order[index] = index;
+  }
+  order.sort(
+    (left, right) =>
+      visibility[left]! - visibility[right]! ||
+      status[left]! - status[right]! ||
+      activity[right]! - activity[left]! ||
+      0,
+  );
+  return Array.from(order, (index) => targets[index]!);
 }
