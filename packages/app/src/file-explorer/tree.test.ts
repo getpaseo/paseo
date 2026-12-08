@@ -91,6 +91,28 @@ describe("file explorer tree", () => {
     expect(rows.indexOfPath("missing")).toBe(-1);
   });
 
+  it.each(["size", "modified"] as const)(
+    "reveals an entry after an unrelated expanded directory in %s order",
+    (sortOption) => {
+      const rows = indexExplorerTree({
+        directories: new Map([
+          [
+            ".",
+            { path: ".", entries: [makeDirectoryEntry("a", "a"), makeDirectoryEntry("b", "b")] },
+          ],
+          ["a", { path: "a", entries: [makeDirectoryEntry("first", "a/first")] }],
+          ["b", { path: "b", entries: [makeDirectoryEntry("other", "b/other")] }],
+        ]),
+        expandedPaths: new Set(["a", "b"]),
+        sortOption,
+        showHiddenFiles: true,
+      });
+
+      expect(rows.indexOfPath("b/other")).toBe(3);
+      expect(rows.indexOfPath("b/missing")).toBe(-1);
+    },
+  );
+
   it("matches exact paths among equivalent names and handles legacy spelling", () => {
     const names = ["e\u0301", "é", "trailing "];
     const entries = names.map((name) =>

@@ -203,15 +203,16 @@ export function indexExplorerTree({
       return range.rows.at(range.start + index - range.offset);
     },
     indexOfPath(path) {
-      if (sortOption === "name") {
-        const hits = rangesByDirectory.get(parentExplorerPath(path));
-        const entries = hits?.[0]?.rows.entries;
-        if (entries && hits) {
-          const index = findNameOrderedEntry(entries, path, 0, entries.length);
-          if (index >= 0) {
-            const range = rowRangeAt(hits, index, "start");
-            return range.offset + index - range.start;
-          }
+      const hits = rangesByDirectory.get(parentExplorerPath(path));
+      const entries = hits?.[0]?.rows.entries;
+      if (entries && hits) {
+        const index =
+          sortOption === "name"
+            ? findNameOrderedEntry(entries, path, 0, entries.length)
+            : entries.findIndex((entry) => entry.path === path);
+        if (index >= 0) {
+          const range = rowRangeAt(hits, index, "start");
+          return range.offset + index - range.start;
         }
       }
       for (const range of ranges) {
