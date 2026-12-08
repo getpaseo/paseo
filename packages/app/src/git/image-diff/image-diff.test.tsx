@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { isImageFilePath } from "./file-type";
 import {
+  IMAGE_DIFF_MAX_BYTES,
   fetchImageDiffData,
   isImageDiffImmutable,
   type ImageDiffClient,
@@ -200,5 +201,39 @@ describe("fetchImageDiffData & isImageDiffImmutable", () => {
     });
     expect(deletedFailed.beforeFailed).toBe(true);
     expect(isImageDiffImmutable(deletedFailed, { isNew: false, isDeleted: true })).toBe(false);
+  });
+
+  it("passes IMAGE_DIFF_MAX_BYTES to readFile and treats oversized working images as unavailable", async () => {
+    let seenBlobMaxBytes: number | undefined;
+    let seenFileMaxBytes: number | undefined;
+    const client: ImageDiffClient = {
+      readGitBlob: async (_cwd, ref, path, maxBytes) => {
+        seenBlobMaxBytes = maxBytes;
+        return createOkBlobResponse(path, ref);
+      },
+      readFile: async (_cwd, _path, _requestId, maxBytes) => {
+        seenFileMaxBytes = maxBytes;
+        throw new Error("File is too large to display");
+      },
+    };
+
+    const result = await fetchImageDiffData({
+      client,
+      cwd: "/repo",
+      baseRef: "HEAD",
+      targetRef: undefined,
+      path: "huge.png",
+      oldPath: "",
+      isNew: false,
+      isDeleted: false,
+    });
+
+    expect(seenBlobMaxBytes).toBe(IMAGE_DIFF_MAX_BYTES);
+    expect(seenFileMaxBytes).toBe(IMAGE_DIFF_MAX_BYTES);
+    expect(result.before).not.toBeNull();
+    expect(result.beforeFailed).toBe(false);
+    expect(result.after).toBeNull();
+    expect(result.afterFailed).toBe(false);
+    expect(isImageDiffImmutable(result, { isNew: false, isDeleted: false })).toBe(true);
   });
 });

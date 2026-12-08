@@ -3,6 +3,9 @@ import { useFetchQuery } from "@/data/query";
 import { gitImageDiffQueryKey } from "@/git/query-keys";
 import { measureImage } from "@/components/zoomable-viewport/image-size";
 
+export const IMAGE_DIFF_MAX_BYTES = 5 * 1024 * 1024;
+const WORKING_FILE_TOO_LARGE_ERROR = "File is too large to display";
+
 export type ImageDiffClient = Pick<DaemonClient, "readGitBlob" | "readFile">;
 
 export interface ImageDetails {
@@ -53,7 +56,7 @@ async function fetchGitBlobImage(
   path: string,
 ): Promise<SideFetchResult> {
   try {
-    const blobRes = await client.readGitBlob(cwd, ref, path);
+    const blobRes = await client.readGitBlob(cwd, ref, path, IMAGE_DIFF_MAX_BYTES);
     if (blobRes.status === "missing" || blobRes.status === "too_large") {
       return { status: "unavailable" };
     }
@@ -78,9 +81,12 @@ async function fetchWorkingImage(
   path: string,
 ): Promise<SideFetchResult> {
   try {
-    const fileRes = await client.readFile(cwd, path);
+    const fileRes = await client.readFile(cwd, path, undefined, IMAGE_DIFF_MAX_BYTES);
     if (!fileRes?.bytes) {
       return { status: "failed" };
+    }
+    if (fileRes.size > IMAGE_DIFF_MAX_BYTES || fileRes.bytes.byteLength > IMAGE_DIFF_MAX_BYTES) {
+      return { status: "unavailable" };
     }
     const base64 = uint8ArrayToBase64(fileRes.bytes);
     const uri = `data:${fileRes.mime};base64,${base64}`;
@@ -90,6 +96,9 @@ async function fetchWorkingImage(
       image: { uri, width: dimensions.width, height: dimensions.height, size: fileRes.size },
     };
   } catch (e) {
+    if (e instanceof Error && e.message === WORKING_FILE_TOO_LARGE_ERROR) {
+      return { status: "unavailable" };
+    }
     console.warn(`Failed to load working image (${path}):`, e);
     return { status: "failed" };
   }
