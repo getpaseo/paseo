@@ -9,7 +9,6 @@ import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Blocks from "lucide-react-native/icons/blocks";
 import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import Gauge from "lucide-react-native/icons/gauge";
-import History from "lucide-react-native/icons/rotate-ccw-clock";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -40,7 +39,6 @@ const moveDownIcon = <ThemedArrowDown size={ICON_SIZE.sm} uniProps={mutedColorMa
 
 const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
   "new-workspace": Plus,
-  history: History,
   search: Search,
   schedules: CalendarClock,
   usage: Gauge,

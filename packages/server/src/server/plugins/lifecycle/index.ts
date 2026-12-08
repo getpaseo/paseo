@@ -122,6 +122,16 @@ const beforeSchemas = {
       labels: z.record(z.string(), z.string()),
       // Optional so a plugin that returns its own object keeps working; omitted means unchanged.
       metadata: z.record(z.string(), z.custom<JsonValue>()).optional(),
+      // Optional so a plugin that returns its own object keeps working; omitted means unchanged.
+      capabilities: z
+        .object({
+          tools: z.boolean(),
+          disabledTools: z.array(z.string()),
+          appendSystemPrompt: z.boolean(),
+          mcpServers: z.boolean(),
+        })
+        .strict()
+        .optional(),
       appendSystemPrompt: z.array(z.string()).optional(),
       tools: z.array(agentToolMetadataSchema),
       env: z.record(z.string(), z.string()),
@@ -301,7 +311,7 @@ export function publishAgentStream(
 
 type SessionOpenRequest = z.infer<(typeof beforeSchemas)["agent.open.before"]>;
 
-// Omitted `background` and `metadata` mean unchanged, so a hook returning its own object keeps working.
+// Omitted `background`, `metadata`, and `capabilities` mean unchanged, so a hook returning its own object keeps working.
 function changesSessionOpenTarget(previous: SessionOpenRequest, next: SessionOpenRequest): boolean {
   return (
     previous.agentId !== next.agentId ||
@@ -313,7 +323,9 @@ function changesSessionOpenTarget(previous: SessionOpenRequest, next: SessionOpe
     previous.title !== next.title ||
     (next.background !== undefined && previous.background !== next.background) ||
     !isDeepStrictEqual(previous.labels, next.labels) ||
-    (next.metadata !== undefined && !isDeepStrictEqual(previous.metadata, next.metadata))
+    (next.metadata !== undefined && !isDeepStrictEqual(previous.metadata, next.metadata)) ||
+    (next.capabilities !== undefined &&
+      !isDeepStrictEqual(previous.capabilities, next.capabilities))
   );
 }
 
@@ -357,6 +369,7 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
       ...withWrap(result, keepSelectedWrap(name, previous.wrap, next.wrap)),
       background: previous.background,
       metadata: previous.metadata,
+      ...(previous.capabilities !== undefined ? { capabilities: previous.capabilities } : {}),
       ...(next.appendSystemPrompt === undefined && previous.appendSystemPrompt !== undefined
         ? { appendSystemPrompt: previous.appendSystemPrompt }
         : {}),
@@ -482,10 +495,12 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     let tools: AgentToolDefinition[] = [];
     for (const handler of this.handlers.get("agent.open.before") ?? []) {
       context.signal.throwIfAborted();
-      const result = await handler(
-        { request: { ...structuredClone(request), tools: [...tools] } },
-        context,
-      );
+      const cloned = structuredClone(request);
+      if (cloned.capabilities) {
+        Object.freeze(cloned.capabilities.disabledTools);
+        Object.freeze(cloned.capabilities);
+      }
+      const result = await handler({ request: { ...cloned, tools: [...tools] } }, context);
       if (result === undefined) continue;
       const local = sessionOpenLocalResultSchema.parse(result);
       const metadata = local.tools.map(serializeAgentTool);

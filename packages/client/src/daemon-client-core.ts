@@ -161,6 +161,7 @@ import type {
   PaseoConfigRevision,
   WorkspaceCreateRequest,
   WorkspaceRecoveryState,
+  ArchivedWorkspacePayload,
   PluginListItem,
   PluginLogEntry,
   PluginSourceStatusItem,
@@ -1354,7 +1355,7 @@ export type AgentQueueWithdrawResult =
   | { withdrawn: false; reason: "not_found" | "already_dispatching" };
 export type AgentQueuePromotePayload = CorrelatedResponsePayload<"agent.queue.promote.response">;
 export type AgentQueuePromoteResult =
-  | { promoted: true }
+  | { promoted: true; dispatchedIds?: string[] }
   | { promoted: false; reason: "not_found" | "already_dispatching" };
 
 type PluginCatalogResponseEntry =
@@ -1685,6 +1686,7 @@ function buildFetchAgentsRequest(
     requestId,
     ...(options?.scope ? { scope: options.scope } : {}),
     ...(options?.filter ? { filter: options.filter } : {}),
+    ...(options?.order ? { order: options.order } : {}),
     ...(options?.sort ? { sort: options.sort } : {}),
     ...(options?.page ? { page: options.page } : {}),
     ...(options?.subscribe ? { subscribe: options.subscribe } : {}),
@@ -3417,6 +3419,38 @@ export class DaemonClientCore {
     });
   }
 
+  /** Fetches a single active workspace by id via `fetch_workspace_request`. */
+  async fetchWorkspace(
+    workspaceId: string,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<FetchWorkspacesEntry | null> {
+    const resolvedRequestId = this.createRequestId(options?.requestId);
+    const message = this.codec.parseInbound({
+      type: "fetch_workspace_request",
+      requestId: resolvedRequestId,
+      workspaceId,
+    });
+    const payload = await this.sendRequest({
+      requestId: resolvedRequestId,
+      message,
+      timeout: options?.timeout,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "fetch_workspace_response") {
+          return null;
+        }
+        if (msg.payload.requestId !== resolvedRequestId) {
+          return null;
+        }
+        return msg.payload;
+      },
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return payload.workspace ?? null;
+  }
+
   /** Finds one workspace by id across pages, background ones included when the host has them. */
   async findWorkspace(
     workspaceId: string,
@@ -3890,6 +3924,18 @@ export class DaemonClientCore {
     }
   }
 
+  // An older host drops `unmatched` and leaves the agent waiting for someone, so refuse to send it.
+  // COMPAT(toolPolicyEvaluation): added in v0.21.0, remove after 2027-06-08.
+  private requireToolPolicyEvaluation(policy: AgentSessionConfig["toolPolicy"]): void {
+    const needsEvaluation =
+      policy?.unmatched !== undefined ||
+      policy?.denyMessage !== undefined ||
+      policy?.preapproved.some((ref) => ref.kind === "tool");
+    if (needsEvaluation && this.lastServerInfoMessage?.features?.toolPolicyEvaluation !== true) {
+      throw new Error("Update the host to use this tool policy.");
+    }
+  }
+
   // Background workspaces are gated once at the transport boundary.
   private requireBackgroundWorkspaces(): void {
     if (this.lastServerInfoMessage?.features?.backgroundWorkspaces !== true) {
@@ -3921,6 +3967,7 @@ export class DaemonClientCore {
     if (options.background !== undefined) this.requireBackgroundCreation(options);
     if (options.metadata !== undefined) this.requireEntityMetadata();
     const config = resolveAgentConfig(options);
+    this.requireToolPolicyEvaluation(config.toolPolicy);
     const result = await this.creations.createAgent({
       ...options,
       config: this.carriesLegacyOptions(config)
@@ -4263,6 +4310,24 @@ export class DaemonClientCore {
     return payload.state;
   }
 
+  /** Latest archive first. Gate on `server_info.features.workspaceArchiveList`. */
+  async listArchivedWorkspaces(
+    options: {
+      limit: number;
+      query?: string;
+      workspaceId?: string;
+      includeBackground?: boolean;
+    },
+    requestId?: string,
+  ): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.list.response">({
+        requestId,
+        message: { type: "workspace.archive.list.request", ...options },
+      });
+    return { workspaces: payload.workspaces, hasMore: payload.hasMore };
+  }
+
   async restoreWorkspace(workspaceId: string, requestId?: string): Promise<void> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.restore.response">({
@@ -4302,6 +4367,7 @@ export class DaemonClientCore {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
   ): Promise<AgentSnapshotPayload> {
+    this.requireToolPolicyEvaluation(overrides?.toolPolicy);
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "resume_agent_request",
@@ -4649,7 +4715,7 @@ export class DaemonClientCore {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.queue.promote.response">({
         requestId: options.requestId,
-        timeout: options.timeout,
+        timeout: options.timeout ?? SEND_AGENT_MESSAGE_TIMEOUT_MS,
         message: {
           type: "agent.queue.promote.request",
           agentId,
@@ -4658,7 +4724,11 @@ export class DaemonClientCore {
         },
       });
     if (payload.error) throw new Error(payload.error);
-    if (payload.promoted) return { promoted: true };
+    if (payload.promoted) {
+      return payload.dispatchedIds
+        ? { promoted: true, dispatchedIds: payload.dispatchedIds }
+        : { promoted: true };
+    }
     if (!payload.reason) throw new Error("Missing queue promote failure reason.");
     return { promoted: false, reason: payload.reason };
   }
@@ -6139,6 +6209,7 @@ export class DaemonClientCore {
     if (input.metadata !== undefined || input.agent?.metadata !== undefined)
       this.requireEntityMetadata();
     let agentConfig = input.agent ? resolveAgentConfig(input.agent) : undefined;
+    this.requireToolPolicyEvaluation(agentConfig?.toolPolicy);
     if (agentConfig && this.carriesLegacyOptions(agentConfig)) {
       agentConfig = await this.routeLegacyCreateConfig(agentConfig);
     }

@@ -1,5 +1,5 @@
-import type { WorkspaceSort } from "@/projects/workspace-structure";
 import type { SidebarProjectFilterTarget } from "@/projects/sidebar-project-filter";
+import type { SidebarSort } from "../sidebar-sort";
 import { useCallback, useMemo } from "react";
 import {
   useAppSettings,
@@ -27,8 +27,8 @@ export interface SidebarDisplayPreferences {
   showBackground: boolean;
   toggleBackground: () => void;
   grouping: SidebarGroupMode;
-  workspaceSort: WorkspaceSort;
-  setWorkspaceSort: (sort: WorkspaceSort) => void;
+  workspaceSort: SidebarSort;
+  setWorkspaceSort: (sort: SidebarSort) => void;
   setGrouping: (mode: SidebarGroupMode) => void;
   titleSource: WorkspaceTitleSource;
   setTitleSource: (source: WorkspaceTitleSource) => void;

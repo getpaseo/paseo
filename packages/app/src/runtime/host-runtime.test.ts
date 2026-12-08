@@ -2373,6 +2373,25 @@ describe("HostRuntimeController", () => {
     unsubscribe();
   });
 
+  it("keeps a host's first connection apart from its later reconnect attempts", async () => {
+    const host = makeHost();
+    const clients: FakeDaemonClient[] = [];
+    const controller = new HostRuntimeController({
+      host,
+      deps: makeDeps({ "direct:lan:6767": 12, "relay:relay.paseo.sh:443": 65 }, clients),
+    });
+    expect(controller.getSnapshot().hasEverSettledConnection).toBe(false);
+
+    await controller.start({ autoProbe: false });
+    clients[0]?.setConnectionState({ status: "disconnected", reason: "transport closed" });
+    clients[0]?.setConnectionState({ status: "connecting", attempt: 1 });
+
+    expect(controller.getSnapshot()).toMatchObject({
+      connectionStatus: "connecting",
+      hasEverSettledConnection: true,
+    });
+  });
+
   it("preserves transport disconnect reasons on the runtime snapshot", async () => {
     const host = makeHost({
       connections: [
