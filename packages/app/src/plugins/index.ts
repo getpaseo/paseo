@@ -4,3 +4,4 @@ export { usePluginAttachmentPicker } from "./attachments/picker";
 export { PluginResourceAttachmentPill } from "./attachments/pill";
 export { PluginComposerPills, PluginHeaderButtons, usePluginWorkspaceMenu } from "./buttons/view";
 export { PluginComposerPillItems } from "./composer-pill-items";
+export { PluginChatFooterItems, useInsidePluginChatFooter } from "./chat-footer-items";
