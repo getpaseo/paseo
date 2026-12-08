@@ -12,6 +12,30 @@ export async function waitForHydration(page: Page) {
   await expect(page.getByRole("button", { name: /^(Language|语言)/ }).first()).toBeEnabled();
 }
 
+type ClipboardRecord = Window & { __copied?: string };
+
+/**
+ * Records what pages write to the clipboard; call it before navigating. WebKit has no clipboard
+ * permission to grant, so the real clipboard cannot be read back.
+ */
+export async function recordClipboard(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          (window as ClipboardRecord).__copied = text;
+          return Promise.resolve();
+        },
+      },
+    });
+  });
+}
+
+export function copiedText(page: Page) {
+  return page.evaluate(() => (window as ClipboardRecord).__copied);
+}
+
 export const test = base.extend({
   page: async ({ page, baseURL }, run) => {
     page.on("response", async (response) => {

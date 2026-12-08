@@ -1,7 +1,7 @@
 ---
 title: 插件参考
 description: 本地插件文件、客户端和服务端运行时、平台限制、贡献、RPC、生命周期、宿主环境和 CLI 命令。
-nav: 参考
+nav: API 参考
 ---
 
 # 插件参考 {#plugin-reference}

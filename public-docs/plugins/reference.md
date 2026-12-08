@@ -1,9 +1,9 @@
 ---
 title: Plugin reference
 description: Local plugin files, client and server runtimes, platform limits, contributions, RPCs, lifecycle, hosts, and CLI commands.
-nav: Reference
-order: 50
-category: Plugins
+nav: API reference
+order: 48
+category: Reference
 ---
 
 # Plugin reference
