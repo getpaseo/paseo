@@ -2101,8 +2101,9 @@ export function SidebarWorkspaceList({
         space={space}
         hostBadgeByServerId={hostBadgeByServerId}
         onNavigate={onWorkspacePress}
-        aboveDock={<SidebarToastStage />}
-      />
+      >
+        <SidebarToastStage />
+      </SidebarArchivedGroup>
     </View>
   );
 }

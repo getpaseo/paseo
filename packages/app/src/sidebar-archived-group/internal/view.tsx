@@ -45,7 +45,7 @@ export function SidebarArchivedGroup({
   space,
   hostBadgeByServerId,
   onNavigate,
-  aboveDock,
+  children,
 }: {
   /** The height the group shares with the list above it; null until measured. */
   space: number | null;
@@ -54,9 +54,9 @@ export function SidebarArchivedGroup({
   onNavigate?: () => void;
   /**
    * Painted over the list and ending on the group's top edge, open or closed, such as the
-   * sidebar's toasts. It fills the list's area when there is no group. Let presses through.
+   * sidebar's toasts. They fill the list's area when there is no group, and let presses through.
    */
-  aboveDock: ReactNode;
+  children: ReactNode;
 }) {
   const includeBackground = useSidebarViewStore((state) => state.showBackground);
   const { workspaces, hasMore } = useArchivedWorkspaces({
@@ -103,12 +103,14 @@ export function SidebarArchivedGroup({
       })
     : 0;
 
+  const reservedStyle = useMemo(() => ({ height: reserved }), [reserved]);
+
   return (
     <>
-      <View style={{ height: reserved }} />
+      <View style={reservedStyle} />
       <View style={styles.overlay} pointerEvents="box-none">
         <View style={styles.aboveDock} pointerEvents="box-none">
-          {aboveDock}
+          {children}
         </View>
         {group ? (
           <ArchivedDock
