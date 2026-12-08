@@ -568,3 +568,34 @@ it("does not resurrect consumed peer context or overwrite its review recovery on
   ).toBeUndefined();
   await restored.checkpoint();
 });
+
+it("restores the admitted route's fork history after a peer consumed it", async () => {
+  let saved: string | null = null;
+  const disk = {
+    getItem: async () => saved,
+    setItem: async (_key: string, value: string) => {
+      saved = value;
+    },
+    removeItem: async () => {
+      saved = null;
+    },
+  };
+  const source = buildDraftWorkspaceAttachmentScopeKey("fork");
+  const replacement = buildDraftWorkspaceAttachmentScopeKey("replacement");
+  const history = [chatHistoryAttachment("inherited")];
+  const first = createWorkspaceAttachmentsStore(disk);
+  await first.checkpointDraftContext({ draftId: "fork", attachments: history });
+  const peer = createWorkspaceAttachmentsStore(disk);
+  await peer.hydrate();
+  first.getState().clearWorkspaceAttachments({ scopeKey: source });
+  await first.checkpoint();
+  peer.getState().setWorkspaceAttachments({ scopeKey: replacement, attachments: history });
+  await peer.checkpoint();
+  await peer.checkpoint({ scopeKey: source });
+  const restored = createWorkspaceAttachmentsStore(disk);
+  await restored.hydrate();
+  expect(restored.getState().attachmentsByScope).toEqual({
+    [source]: history,
+    [replacement]: history,
+  });
+});

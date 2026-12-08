@@ -1736,12 +1736,14 @@ for (const correction of [
   "edit",
   "edit-after-reload",
   "edit-after-peer-failure",
+  "edit-with-storage-failure",
 ] as const) {
   const timing = {
     delete: "",
     edit: "",
     "edit-after-reload": " after reload",
     "edit-after-peer-failure": " after a peer records failure",
+    "edit-with-storage-failure": " when context storage fails after dispatch",
   };
   test(`a failed workspace draft retry sends the ${correction === "delete" ? "deleted" : "edited"} review feedback${timing[correction]}`, async ({
     page,
@@ -1847,8 +1849,24 @@ for (const correction of [
         await page.getByTestId("inline-review-editor-save").click();
       }
       await page.getByTestId(draftTab).filter({ visible: true }).click();
+      if (correction === "edit-with-storage-failure") await startup.hold();
       await fillComposerDraft(page, "Retry corrected review");
       await page.getByRole("button", { name: "Send message", exact: true }).click();
+      if (correction === "edit-with-storage-failure") {
+        await expect.poll(() => submitted.length).toBe(2);
+        await page.evaluate(() => {
+          const write = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (key, value) {
+            if (key === "draft-workspace-context")
+              throw new Error("Context storage unavailable after dispatch");
+            return write.call(this, key, value);
+          };
+        });
+        await startup.release();
+        await expect(
+          page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+        ).toBeVisible();
+      }
       await expect(
         page
           .getByTestId("user-message")

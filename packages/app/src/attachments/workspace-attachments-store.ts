@@ -373,6 +373,11 @@ export function createWorkspaceAttachmentsStore(
       }
     }
   };
+  function checkpointHydratedScope(scopeKey?: string) {
+    const snapshot = persistedContext(store.getState());
+    if (scopeKey) admittedScopes.set(snapshot, scopeKey);
+    return checkpointStorage.checkpoint(CONTEXT_STORAGE_KEY, { state: snapshot, version: 1 });
+  }
   return Object.assign(store, {
     hydrate,
     reset: () => {
@@ -410,19 +415,11 @@ export function createWorkspaceAttachmentsStore(
         attachments: input.attachments,
       });
       // Admission deliberately owns this scope even when its context is unchanged.
-      const snapshot = persistedContext(store.getState());
-      admittedScopes.set(snapshot, scope);
-      await checkpointStorage.checkpoint(CONTEXT_STORAGE_KEY, {
-        state: snapshot,
-        version: 1,
-      });
+      await checkpointHydratedScope(scope);
     },
-    checkpoint: async () => {
+    checkpoint: async (input?: { scopeKey: string }) => {
       await hydrate();
-      await checkpointStorage.checkpoint(CONTEXT_STORAGE_KEY, {
-        state: persistedContext(store.getState()),
-        version: 1,
-      });
+      await checkpointHydratedScope(input?.scopeKey);
     },
   });
 }

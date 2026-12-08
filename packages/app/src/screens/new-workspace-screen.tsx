@@ -1533,6 +1533,10 @@ function NewWorkspaceScreenReady({
               },
             },
           });
+          if (input.withInitialAgent && draftContextScopeKey && creationDraftId !== draftId) {
+            // Reloading /new restores fork history from the route draft, even after its ID rotates.
+            await useWorkspaceAttachmentsStore.checkpoint({ scopeKey: draftContextScopeKey });
+          }
           await workspaceDraftSetups.checkpoint({ draftId });
         },
         worktreeSlug: creationIdentity.worktreeSlug,
@@ -1562,6 +1566,7 @@ function NewWorkspaceScreenReady({
     [
       creationIdentity,
       creationResult,
+      draftContextScopeKey,
       draftId,
       draftKey,
       effectiveIsolation,

@@ -369,8 +369,13 @@ async function submitAgentWithWorkspaceReceipt(input: {
         send: (options) => input.client.createAgent({ ...request, ...options }),
       }))
     );
-  } finally {
-    if (allowsReviewEdits) await useWorkspaceAttachmentsStore.checkpoint();
+  } catch (error) {
+    if (allowsReviewEdits) {
+      await useWorkspaceAttachmentsStore.checkpoint().catch((storageError) => {
+        console.warn("[WorkspaceDraft] Could not save editable review feedback", storageError);
+      });
+    }
+    throw error;
   }
 }
 
