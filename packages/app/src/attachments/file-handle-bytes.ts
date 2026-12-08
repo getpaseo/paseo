@@ -1,4 +1,5 @@
 import type { FileHandle } from "expo-file-system";
+import { FileSizeLimitError } from "./upload-limit";
 
 export type ReadableFileHandle = Pick<FileHandle, "size" | "readBytes" | "close">;
 
@@ -6,10 +7,14 @@ export type ReadableFileHandle = Pick<FileHandle, "size" | "readBytes" | "close"
 // which runs out of memory on files of a few dozen MB.
 const CHUNK_BYTES = 1024 * 1024;
 
-export async function readFileHandleBytes(handle: ReadableFileHandle): Promise<Uint8Array> {
+export async function readFileHandleBytes(
+  handle: ReadableFileHandle,
+  maxBytes?: number,
+): Promise<Uint8Array> {
   try {
     const size = handle.size;
     if (size === null) throw new Error("File handle is closed.");
+    if (maxBytes !== undefined && size > maxBytes) throw new FileSizeLimitError();
     const bytes = new Uint8Array(size);
     let offset = 0;
     while (offset < size) {

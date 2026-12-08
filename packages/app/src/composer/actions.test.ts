@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
 import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
+import { FileSizeLimitError } from "@/attachments/upload-limit";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type {
@@ -1367,6 +1368,28 @@ describe("file upload preparation", () => {
     };
     acknowledge({ requestId: "req-1", file, error: null });
     await expect(upload).resolves.toEqual([{ kind: "file", attachment: file }]);
+  });
+
+  it("passes the upload limit to the file reader and reports a size rejection", async () => {
+    await expect(
+      uploadFileAttachments({
+        client: {
+          uploadFile: async () => {
+            throw new Error("unexpected send");
+          },
+        },
+        files: [
+          {
+            fileName: "video.mp4",
+            mimeType: "video/mp4",
+            readBytes: async (maxBytes?: number) => {
+              expect(maxBytes).toBe(50 * 1024 * 1024);
+              throw new FileSizeLimitError();
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow("video.mp4 is too large (max 50MB)");
   });
 
   it.each(["unreadable", "oversized"])(

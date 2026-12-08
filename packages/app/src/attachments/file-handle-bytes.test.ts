@@ -49,6 +49,16 @@ describe("readFileHandleBytes", () => {
     expect(file.isOpen()).toBe(false);
   });
 
+  it("rejects an oversized file before requesting any bytes and closes the handle", async () => {
+    const file = fileHandleOver(new Uint8Array(), { reportedSize: 4 * 1024 * MiB });
+
+    await expect(readFileHandleBytes(file.handle, 50 * MiB)).rejects.toThrow(
+      "File exceeds the read limit.",
+    );
+    expect(file.requestedLengths).toEqual([]);
+    expect(file.isOpen()).toBe(false);
+  });
+
   it("reads an empty file", async () => {
     const file = fileHandleOver(new Uint8Array());
 
