@@ -20,13 +20,24 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
       const serverDir = path.join(root, "packages", "server");
       await writeFile(path.join(serverDir, "README.md"), "# server\n", "utf-8");
       await symlink("CLAUDE.md", path.join(serverDir, "AGENTS.md"));
+      await writeFile(path.join(serverDir, "trailing-space.txt "), "content");
+      await symlink("packages/server", path.join(root, "alias"));
 
       const result = await listDirectoryEntries({
         root,
-        relativePath: "packages/server",
+        relativePath: "alias",
       });
 
-      expect(result.path).toBe("packages/server");
+      expect(result.path).toBe("alias");
+      expect(result.entries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "README.md", path: "alias/README.md" }),
+          expect.objectContaining({
+            name: "trailing-space.txt ",
+            path: "alias/trailing-space.txt",
+          }),
+        ]),
+      );
       const names = result.entries.map((entry) => entry.name);
       expect(names).toContain("README.md");
       expect(names).not.toContain("AGENTS.md");
