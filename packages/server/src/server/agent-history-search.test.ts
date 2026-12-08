@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   type AgentHistorySearchCandidate,
-  matchesAgentHistoryQuery,
+  prepareAgentHistoryQuery,
 } from "./agent-history-search.js";
+
+function matchesAgentHistoryQuery(query: string, entry: AgentHistorySearchCandidate): boolean {
+  return prepareAgentHistoryQuery(query)(entry);
+}
 
 function candidate(input: {
   title?: string | null;
@@ -80,6 +84,29 @@ describe("matchesAgentHistoryQuery", () => {
     const entry = candidate({ workspaceName: "Add Stripe billing", branch: "main" });
     expect(matchesAgentHistoryQuery("stripe main", entry)).toBe(true);
     expect(matchesAgentHistoryQuery("stripe rosetta", entry)).toBe(false);
+  });
+
+  it("reuses placement matches while still checking each conversation title", () => {
+    const first = candidate({ workspaceName: "Stripe billing", title: "Retry invoice" });
+    const matches = prepareAgentHistoryQuery("stripe invoice");
+    expect(matches(first)).toBe(true);
+    expect(matches({ project: first.project, agent: { title: "Fix checkout" } })).toBe(false);
+    expect(matches({ project: first.project, agent: { title: "New invoice" } })).toBe(true);
+    expect(matches(candidate({ workspaceName: "Billing", title: "New invoice" }))).toBe(false);
+  });
+
+  it("matches repeated titles against their own placement", () => {
+    const billing = candidate({ workspaceName: "Stripe billing", title: "Retry invoice" });
+    const other = candidate({ workspaceName: "Release builds", title: "Retry invoice" });
+    const matches = prepareAgentHistoryQuery("stripe invoice");
+
+    expect([billing, billing, other, other, billing].map(matches)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      true,
+    ]);
   });
 
   it("tolerates a typo", () => {
