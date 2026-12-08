@@ -1384,7 +1384,7 @@ the workspace:
 | `tone`               | `"muted"` (default), `"success"`, `"warning"`, `"danger"`, or `"info"`.        |
 | `accessibilityLabel` | Defaults to `label`, then the item's `title`.                                  |
 
-The line adds no separator around your badges, and returning `null` leaves no gap. Render as many
+The line spaces your badges like its own items, and returning `null` leaves no gap. Render as many
 badges as you like. Every row
 renders the component, so share one query across rows instead of fetching per workspace: the
 plugin's React Query client is shared by all of its components on a host.

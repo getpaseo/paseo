@@ -786,9 +786,9 @@ The [public reference](../public-docs/plugins/reference.md#workspace-row-badge-i
 The host lives in `packages/app/src/plugins/workspace-row-badge-items/`; `WorkspaceMetaRow` draws a host's
 items after its own.
 
-- Plugin items render with no wrapper view. The meta line spaces children with `gap`, so an empty
-  wrapper would leave a gap on rows the plugin has nothing to say about. That is also why
-  the row adds no separator around plugin items; a plugin renders its slot.
+- Plugin items render with no wrapper view. The meta line spaces its own items and plugin items
+  with one `gap` and draws nothing between them, so an empty wrapper would leave a gap on rows the
+  plugin has nothing to say about.
 - A row only renders items from plugins on its own host. The Show menu coalesces items across hosts
   by `<pluginId>/<itemId>`, the key in the `sidebarPluginRowBadgeItems` setting, and places them in
   their own group below a separator. A missing key is visible.
