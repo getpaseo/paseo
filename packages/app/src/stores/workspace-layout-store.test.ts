@@ -4213,6 +4213,33 @@ describe("workspace-layout-store actions", () => {
     ).toEqual(["agent_archived-agent"]);
   });
 
+  it("prunes only pinned tabs whose ownership lookup places them in another workspace", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    for (const agentId of ["foreign", "unknown"]) {
+      store.openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId },
+        intent: "reveal",
+        pin: true,
+      });
+    }
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: [],
+      autoOpenAgentIds: [],
+      standaloneTerminalIds: [],
+      isForeignAgent: (agentId) => agentId === "foreign",
+    });
+    expect(
+      store
+        .getWorkspaceTabs(workspaceKey)
+        .filter((tab) => tab.target.kind === "agent")
+        .map((tab) => tab.tabId),
+    ).toEqual(["agent_unknown"]);
+  });
+
   it("restores the selected historical agent before any server data or cache is available", async () => {
     const workspaceKey = createWorkspaceKey();
     workspaceLayoutStore.getState().openTab({
