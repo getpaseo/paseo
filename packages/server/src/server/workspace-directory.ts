@@ -343,7 +343,7 @@ export function extractMetadataSearchFields(
   return fields;
 }
 
-function parseTimestampMs(value: string | null | undefined): number {
+function parseRecencyTimestampMs(value: string | null | undefined): number {
   if (!value) return 0;
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? 0 : parsed;
@@ -354,9 +354,9 @@ export function resolveWorkspaceRecencyMs(
   lastUserMessageAt?: string | null,
 ): number {
   return Math.max(
-    parseTimestampMs(lastUserMessageAt),
-    parseTimestampMs(workspace.updatedAt),
-    parseTimestampMs(workspace.createdAt),
+    parseRecencyTimestampMs(lastUserMessageAt),
+    parseRecencyTimestampMs(workspace.updatedAt),
+    parseRecencyTimestampMs(workspace.createdAt),
   );
 }
 
