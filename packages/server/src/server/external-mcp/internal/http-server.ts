@@ -7,25 +7,28 @@ import type { ExternalMcpCredential } from "@getpaseo/protocol/messages";
 import { ApprovalLimitError, type Approvals } from "./approvals.js";
 import { CredentialLimitError, type CredentialStore } from "./credential-store.js";
 import {
+  authorizationQuery,
   authorizationServerMetadata,
   oauthUrlsForBase,
   protectedResourceMetadata,
+  type AuthorizationRequest,
   type OAuthServer,
   type OAuthUrls,
 } from "./oauth.js";
-import { resolveRequestOrigin } from "./origins.js";
 import { codePage, errorPage, sendPage, setPageSecurityHeaders, waitingPage } from "./pages.js";
 
 const MCP_BODY_LIMIT = "4mb";
 const FORM_BODY_LIMIT = "16kb";
+const AUTHORIZE_PATH = "/oauth/authorize";
 const PENDING_PATH = "/oauth/authorize/pending";
+const CODE_PATH = "/oauth/authorize/code";
 
 export interface ExternalMcpHttpDependencies {
   oauth: OAuthServer;
   approvals: Approvals;
   credentials: CredentialStore;
-  /** Origins this listener answers as. See `knownOrigins`. */
-  origins(): readonly string[];
+  /** The origin a request reached, or null when it names an address the owner did not set up. */
+  origin(req: IncomingMessage): string | null;
   /** A fresh MCP server holding only the tools this credential may use. */
   createMcpServer(credential: ExternalMcpCredential): Promise<McpServer>;
   logger: Logger;
@@ -77,18 +80,10 @@ export function createExternalMcpRequestListener(
   app.disable("x-powered-by");
   app.set("query parser", "simple");
 
-  const urlsFor = (req: IncomingMessage): OAuthUrls | null => {
-    const origin = resolveRequestOrigin(deps.origins(), {
-      host: header(req, "host"),
-      forwardedHost: header(req, "x-forwarded-host"),
-    });
-    return origin ? oauthUrlsForBase(origin) : null;
-  };
-
   // Every route answers for one of the owner's addresses, or not at all.
   app.use((req, res, next) => {
-    const urls = urlsFor(req);
-    if (!urls) {
+    const origin = deps.origin(req);
+    if (!origin) {
       sendJson(res, 421, {
         error: "misdirected_request",
         error_description:
@@ -96,7 +91,7 @@ export function createExternalMcpRequestListener(
       });
       return;
     }
-    res.locals.urls = urls;
+    res.locals.urls = oauthUrlsForBase(origin);
     next();
   });
   const urls = (res: express.Response): OAuthUrls => res.locals.urls as OAuthUrls;
@@ -184,29 +179,63 @@ export function createExternalMcpRequestListener(
     });
   });
 
-  app.get("/oauth/authorize", (req, res) => {
+  // Checks the authorize query of `req`. Answers the browser itself when it is not valid.
+  const authorizationFor = (
+    req: express.Request,
+    res: express.Response,
+  ): AuthorizationRequest | null => {
     const query = new URL(req.originalUrl, "http://request.invalid").searchParams;
     const check = deps.oauth.checkAuthorization(query, urls(res));
     if (check.kind === "page_error") {
       sendPage(res, 400, errorPage("Sign-in failed", check.description));
-      return;
+      return null;
     }
     if (check.kind === "redirect_error") {
       redirect(res, check.redirectTo);
-      return;
+      return null;
     }
+    return check.request;
+  };
+
+  const renderCodePage = (
+    res: express.Response,
+    request: AuthorizationRequest,
+    input: { status: number; notice: string | null; error: string | null },
+  ) => {
+    const query = authorizationQuery(request);
+    sendPage(
+      res,
+      input.status,
+      codePage({
+        clientName: request.client.name,
+        redirectHost: new URL(request.redirectUri).host,
+        formPath: `${CODE_PATH}?${query}`,
+        waitingPath: `${AUTHORIZE_PATH}?${query}`,
+        notice: input.notice,
+        error: input.error,
+      }),
+    );
+  };
+
+  app.get(AUTHORIZE_PATH, (req, res) => {
+    const request = authorizationFor(req, res);
+    if (!request) return;
     try {
-      const { browserKey } = deps.approvals.open(check.request);
+      const { browserKey } = deps.approvals.open(request);
       redirect(res, `${PENDING_PATH}/${browserKey}`);
     } catch (error) {
       if (!(error instanceof ApprovalLimitError)) throw error;
-      sendPage(res, 429, errorPage("Try again soon", error.message));
+      // Anyone who reaches the listener can fill the waiting slots. An approval code still works.
+      renderCodePage(res, request, {
+        status: 200,
+        notice: "Too many sign-ins are waiting in Paseo. Use an approval code instead.",
+        error: null,
+      });
     }
   });
 
-  // Sends the browser back to the app once the owner decided. Returns false while still waiting.
-  const finishIfDecided = (browserKey: string, res: express.Response): boolean => {
-    const entry = deps.approvals.find(browserKey);
+  app.get(`${PENDING_PATH}/:browserKey`, (req, res) => {
+    const entry = deps.approvals.find(req.params.browserKey);
     if (!entry) {
       sendPage(
         res,
@@ -216,77 +245,55 @@ export function createExternalMcpRequestListener(
           "This sign-in is no longer waiting. Start again from the app.",
         ),
       );
-      return true;
+      return;
     }
-    if (entry.outcome.state === "pending") return false;
-    deps.approvals.finish(browserKey);
-    if (entry.outcome.state === "approved") {
-      redirect(res, deps.oauth.approve(entry.request, entry.outcome.permissions));
-    } else {
-      const description =
-        entry.outcome.reason === "too_many_attempts"
-          ? "Too many wrong approval codes."
-          : "The owner denied this sign-in.";
-      redirect(res, deps.oauth.deny(entry.request, description));
+    if (entry.outcome.state === "pending") {
+      sendPage(
+        res,
+        200,
+        waitingPage({
+          clientName: entry.approval.clientName,
+          redirectHost: entry.approval.redirectHost,
+          verificationCode: entry.approval.verificationCode,
+          codePath: `${CODE_PATH}?${authorizationQuery(entry.request)}`,
+        }),
+      );
+      return;
     }
-    return true;
-  };
-
-  app.get(`${PENDING_PATH}/:browserKey`, (req, res) => {
-    const { browserKey } = req.params;
-    if (finishIfDecided(browserKey, res)) return;
-    const entry = deps.approvals.find(browserKey)!;
-    sendPage(
+    deps.approvals.finish(req.params.browserKey);
+    redirect(
       res,
-      200,
-      waitingPage({
-        clientName: entry.approval.clientName,
-        redirectHost: entry.approval.redirectHost,
-        verificationCode: entry.approval.verificationCode,
-        codePath: `${PENDING_PATH}/${browserKey}/code`,
-      }),
+      entry.outcome.state === "approved"
+        ? deps.oauth.approve(entry.request, entry.outcome.permissions)
+        : deps.oauth.deny(entry.request, "The owner denied this sign-in."),
     );
   });
 
-  const renderCodePage = (
-    res: express.Response,
-    browserKey: string,
-    status: number,
-    error: string | null,
-  ) => {
-    const entry = deps.approvals.find(browserKey)!;
-    sendPage(
-      res,
-      status,
-      codePage({
-        clientName: entry.approval.clientName,
-        redirectHost: entry.approval.redirectHost,
-        formPath: `${PENDING_PATH}/${browserKey}/code`,
-        waitingPath: `${PENDING_PATH}/${browserKey}`,
-        error,
-      }),
-    );
-  };
-
-  app.get(`${PENDING_PATH}/:browserKey/code`, (req, res) => {
-    const { browserKey } = req.params;
-    if (finishIfDecided(browserKey, res)) return;
-    renderCodePage(res, browserKey, 200, null);
+  app.get(CODE_PATH, (req, res) => {
+    const request = authorizationFor(req, res);
+    if (!request) return;
+    renderCodePage(res, request, { status: 200, notice: null, error: null });
   });
 
   app.post(
-    `${PENDING_PATH}/:browserKey/code`,
+    CODE_PATH,
     express.urlencoded({ extended: false, limit: FORM_BODY_LIMIT }),
     (req, res) => {
-      const { browserKey } = req.params;
-      if (finishIfDecided(browserKey, res)) return;
-      const code = formParams(req.body).get("code") ?? "";
-      const redemption = deps.approvals.redeemCode(browserKey, code);
-      if (redemption === "invalid") {
-        renderCodePage(res, browserKey, 400, "That code is wrong or expired.");
+      const request = authorizationFor(req, res);
+      if (!request) return;
+      const permissions = deps.approvals.redeemCode(
+        request,
+        formParams(req.body).get("code") ?? "",
+      );
+      if (!permissions) {
+        renderCodePage(res, request, {
+          status: 400,
+          notice: null,
+          error: "That code is wrong or expired.",
+        });
         return;
       }
-      finishIfDecided(browserKey, res);
+      redirect(res, deps.oauth.approve(request, permissions));
     },
   );
 

@@ -46,40 +46,49 @@ describe("Approvals", () => {
     expect(approvals.find(browserKey)).toBeNull();
   });
 
+  test("reopening the same attempt returns the sign-in already waiting", () => {
+    const first = approvals.open(REQUEST);
+    const again = approvals.open({ ...REQUEST, state: "reloaded" });
+    expect(again).toEqual(first);
+    const other = approvals.open({ ...REQUEST, codeChallenge: "d".repeat(43) });
+    expect(other.browserKey).not.toBe(first.browserKey);
+    expect(approvals.list()).toHaveLength(2);
+  });
+
   test("approval codes are single use and forgive look-alike characters", () => {
     const { code } = approvals.createCode(["workspace.read"]);
-    const first = approvals.open(REQUEST);
     const typed = code.toLowerCase().replace("-", " ").replaceAll("1", "l").replaceAll("0", "o");
-    expect(approvals.redeemCode(first.browserKey, typed)).toBe("approved");
-    expect(approvals.find(first.browserKey)?.outcome).toEqual({
-      state: "approved",
-      permissions: ["workspace.read"],
-    });
-    const second = approvals.open(REQUEST);
-    expect(approvals.redeemCode(second.browserKey, code)).toBe("invalid");
+    expect(approvals.redeemCode(REQUEST, typed)).toEqual(["workspace.read"]);
+    expect(approvals.redeemCode(REQUEST, code)).toBeNull();
+  });
+
+  test("an approval code settles the sign-in waiting for the same attempt", () => {
+    const { browserKey } = approvals.open(REQUEST);
+    const { code } = approvals.createCode(["workspace.read"]);
+    expect(approvals.redeemCode(REQUEST, code)).toEqual(["workspace.read"]);
+    expect(approvals.find(browserKey)).toBeNull();
+    expect(approvals.list()).toEqual([]);
   });
 
   test("approval codes expire after ten minutes", () => {
     const { code } = approvals.createCode(["workspace.read"]);
     nowMs += 10 * 60_000;
-    const { browserKey } = approvals.open(REQUEST);
-    expect(approvals.redeemCode(browserKey, code)).toBe("invalid");
+    expect(approvals.redeemCode(REQUEST, code)).toBeNull();
   });
 
-  test("five wrong codes deny the sign-in", () => {
-    const { browserKey } = approvals.open(REQUEST);
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      expect(approvals.redeemCode(browserKey, "AAAAA-AAAAA")).toBe("invalid");
+  test("an approval code works while every waiting slot is taken", () => {
+    for (let index = 0; index < 20; index += 1) {
+      approvals.open({ ...REQUEST, codeChallenge: String(index).padStart(43, "x") });
     }
-    expect(approvals.redeemCode(browserKey, "AAAAA-AAAAA")).toBe("locked");
-    expect(approvals.find(browserKey)?.outcome).toEqual({
-      state: "denied",
-      reason: "too_many_attempts",
-    });
+    expect(() => approvals.open(REQUEST)).toThrow(ApprovalLimitError);
+    const { code } = approvals.createCode(["daemon.read"]);
+    expect(approvals.redeemCode(REQUEST, code)).toEqual(["daemon.read"]);
   });
 
   test("limits waiting sign-ins and open codes", () => {
-    for (let index = 0; index < 20; index += 1) approvals.open(REQUEST);
+    for (let index = 0; index < 20; index += 1) {
+      approvals.open({ ...REQUEST, codeChallenge: String(index).padStart(43, "x") });
+    }
     expect(() => approvals.open(REQUEST)).toThrow(ApprovalLimitError);
     for (let index = 0; index < 10; index += 1) approvals.createCode(["daemon.read"]);
     expect(() => approvals.createCode(["daemon.read"])).toThrow(ApprovalLimitError);

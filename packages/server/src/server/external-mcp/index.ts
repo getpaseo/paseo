@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
@@ -21,10 +21,11 @@ import { Approvals, ApprovalLimitError } from "./internal/approvals.js";
 import { CredentialLimitError, CredentialStore } from "./internal/credential-store.js";
 import { createExternalMcpRequestListener } from "./internal/http-server.js";
 import { OAuthServer } from "./internal/oauth.js";
-import { knownOrigins } from "./internal/origins.js";
+import { knownOrigins, resolveRequestOrigin } from "./internal/origins.js";
 import { loadSigningKey } from "./internal/signing-key.js";
 
 const TUNNEL_EXPOSURE_ID = "external-mcp";
+const TUNNEL_INGRESS_HOST = "127.0.0.1";
 const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]"]);
 
 export type ExternalMcpErrorCode =
@@ -79,6 +80,11 @@ type ListenerState =
   | { kind: "stopped" }
   | { kind: "listening"; server: Server; host: string; port: number }
   | { kind: "error"; host: string; port: number; error: string };
+
+function firstHeader(req: IncomingMessage, name: string): string | undefined {
+  const value = req.headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -143,6 +149,11 @@ export class ExternalMcp {
   private readonly approvals: Approvals;
   private oauth: OAuthServer | null = null;
   private listener: ListenerState = { kind: "stopped" };
+  /**
+   * Where the tunnel delivers requests. Tunnels may rewrite Host to the address they forward to,
+   * so a request that arrives here answers as the tunnel whatever its headers say.
+   */
+  private tunnelIngress: { server: Server; port: number } | null = null;
   private tunnel: ExternalMcpTunnelStatus | null = null;
   private readonly statusListeners = new Set<(status: ExternalMcpStatus) => void>();
   private readonly accessListeners = new Set<(access: ExternalMcpAccess) => void>();
@@ -184,6 +195,7 @@ export class ExternalMcp {
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     await this.applying;
     await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
+    await this.closeTunnelIngress();
     await this.closeListener();
     this.approvals.dispose();
     await this.credentials.flush();
@@ -315,7 +327,6 @@ export class ExternalMcp {
     const sameAddress =
       listening?.host === host && (config.port === undefined || listening.port === port);
     if (!config.enabled || (listening && !sameAddress)) {
-      await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
       await this.closeListener();
     }
     if (config.enabled && this.listener.kind !== "listening") {
@@ -325,25 +336,41 @@ export class ExternalMcp {
     this.emitStatus();
   }
 
-  private async listen(host: string, port: number): Promise<void> {
+  /** Starts an HTTP server for the External MCP routes that answers as `origin(req)`. */
+  private async serve(
+    host: string,
+    port: number,
+    origin: (req: IncomingMessage) => string | null,
+  ): Promise<Server> {
     const server = createServer(
       createExternalMcpRequestListener({
         oauth: this.oauth!,
         approvals: this.approvals,
         credentials: this.credentials,
-        origins: () => this.origins(),
+        origin,
         createMcpServer: async (credential) => this.createMcpServer(credential),
         logger: this.options.logger,
       }),
     );
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(port, host.replace(/^\[|\]$/gu, ""), () => {
-          server.off("error", reject);
-          resolve();
-        });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host.replace(/^\[|\]$/gu, ""), () => {
+        server.off("error", reject);
+        resolve();
       });
+    });
+    return server;
+  }
+
+  private async listen(host: string, port: number): Promise<void> {
+    let server: Server;
+    try {
+      server = await this.serve(host, port, (req) =>
+        resolveRequestOrigin(this.origins(), {
+          host: firstHeader(req, "host"),
+          forwardedHost: firstHeader(req, "x-forwarded-host"),
+        }),
+      );
     } catch (error) {
       this.listener = { kind: "error", host, port, error: describe(error) };
       this.options.logger.warn({ err: error, host, port }, "External MCP could not listen");
@@ -355,6 +382,26 @@ export class ExternalMcp {
     this.options.logger.info({ host, port: boundPort }, "External MCP listening");
   }
 
+  private async openTunnelIngress(): Promise<{ server: Server; port: number }> {
+    if (this.tunnelIngress) return this.tunnelIngress;
+    const server = await this.serve(TUNNEL_INGRESS_HOST, 0, () => this.tunnelOrigin());
+    const address = server.address();
+    if (typeof address !== "object" || !address) {
+      server.close();
+      throw new Error("The tunnel ingress has no port.");
+    }
+    this.tunnelIngress = { server, port: address.port };
+    return this.tunnelIngress;
+  }
+
+  private async closeTunnelIngress(): Promise<void> {
+    const ingress = this.tunnelIngress;
+    this.tunnelIngress = null;
+    if (!ingress) return;
+    ingress.server.closeAllConnections();
+    await new Promise<void>((resolve) => ingress.server.close(() => resolve()));
+  }
+
   private async closeListener(): Promise<void> {
     const listener = this.listener;
     this.listener = { kind: "stopped" };
@@ -364,34 +411,36 @@ export class ExternalMcp {
   }
 
   private async reconcileTunnel(config: ExternalMcpConfig): Promise<void> {
-    const listening = this.listener.kind === "listening" ? this.listener : null;
-    const providerId = listening ? config.tunnelProviderId : undefined;
-    const target = listening ? { host: reachableHost(listening.host), port: listening.port } : null;
+    const providerId = this.listener.kind === "listening" ? config.tunnelProviderId : undefined;
     const current = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
-    if (
-      current &&
-      (current.providerId !== providerId ||
-        current.target.host !== target?.host ||
-        current.target.port !== target?.port)
-    ) {
-      await this.options.tunnels.close(TUNNEL_EXPOSURE_ID);
-    }
-    if (!providerId || !target) {
+    if (!providerId) {
+      if (current) await this.options.tunnels.close(TUNNEL_EXPOSURE_ID);
+      await this.closeTunnelIngress();
       this.tunnel = null;
       return;
     }
-    if (this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID)) return;
     try {
+      const ingress = await this.openTunnelIngress();
+      if (
+        current &&
+        (current.providerId !== providerId ||
+          current.target.host !== TUNNEL_INGRESS_HOST ||
+          current.target.port !== ingress.port)
+      ) {
+        await this.options.tunnels.close(TUNNEL_EXPOSURE_ID);
+      }
+      if (this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID)) return;
       const exposure = await this.options.tunnels.expose({
         id: TUNNEL_EXPOSURE_ID,
         providerId,
-        host: target.host,
-        port: target.port,
+        host: TUNNEL_INGRESS_HOST,
+        port: ingress.port,
         label: "External MCP",
         slug: "paseo-mcp",
         waitForReady: false,
       });
-      this.trackExposure(exposure);
+      // The provider may already have reported ready, which makes the returned snapshot stale.
+      this.trackExposure(this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID) ?? exposure);
     } catch (error) {
       // Provider plugins register late. A providers.changed event retries.
       this.tunnel = {
@@ -447,13 +496,17 @@ export class ExternalMcp {
     return this.tunnel && this.tunnel.state !== "closed" ? this.tunnel.url : null;
   }
 
+  private tunnelOrigin(): string | null {
+    const url = this.tunnelUrl();
+    return url ? new URL(url).origin : null;
+  }
+
   private origins(): string[] {
     const listener = this.listener;
     if (listener.kind !== "listening") return [];
     return knownOrigins({
       listenHost: listener.host,
       port: listener.port,
-      tunnelUrl: this.tunnelUrl(),
       publicUrl: this.options.config.read().publicUrl ?? null,
     });
   }
@@ -464,8 +517,8 @@ export class ExternalMcp {
     const urls: string[] = [];
     const publicUrl = this.options.config.read().publicUrl;
     if (publicUrl) urls.push(`${publicUrl}/mcp`);
-    const tunnelUrl = this.tunnelUrl();
-    if (tunnelUrl) urls.push(`${new URL(tunnelUrl).origin}/mcp`);
+    const tunnelOrigin = this.tunnelOrigin();
+    if (tunnelOrigin) urls.push(`${tunnelOrigin}/mcp`);
     if (WILDCARD_HOSTS.has(listener.host)) {
       for (const address of lanAddresses()) urls.push(`http://${address}:${listener.port}/mcp`);
     }

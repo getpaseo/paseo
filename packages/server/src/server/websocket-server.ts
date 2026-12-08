@@ -2612,7 +2612,7 @@ export class VoiceAssistantWebSocketServer {
         ...(this.tunnelManager ? { tunnelProviders: true } : {}),
         // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
         ...(this.tunnelManager ? { workspaceScriptTunnels: true } : {}),
-        // COMPAT(externalMcp): added in v0.19.0, remove gate after 2027-06-01.
+        // COMPAT(externalMcp): added in v0.21.0, remove gate after 2027-06-08.
         ...(this.externalMcp ? { externalMcp: true } : {}),
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         usageReportUpdates: true,

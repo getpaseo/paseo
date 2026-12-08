@@ -7,7 +7,6 @@ const LOOPBACK_ALIASES = ["127.0.0.1", "localhost", "[::1]"];
 export interface KnownOriginsInput {
   listenHost: string;
   port: number;
-  tunnelUrl: string | null;
   publicUrl: string | null;
 }
 
@@ -40,8 +39,9 @@ function listenerHostsFor(host: string): string[] {
 }
 
 /**
- * The origins this server answers as, most public first. OAuth metadata and tokens name one of
- * these, so a request can never make the server claim an address the owner did not set up.
+ * The origins the listener answers as, most public first. OAuth metadata and tokens name one of
+ * these, so a request can never make the server claim an address the owner did not set up. A
+ * tunnel is not among them: it reaches Paseo through its own ingress, which answers as the tunnel.
  */
 export function knownOrigins(input: KnownOriginsInput): string[] {
   const origins: string[] = [];
@@ -49,7 +49,6 @@ export function knownOrigins(input: KnownOriginsInput): string[] {
     if (origin && !origins.includes(origin)) origins.push(origin);
   };
   if (input.publicUrl) add(originOf(input.publicUrl));
-  if (input.tunnelUrl) add(originOf(input.tunnelUrl));
   const host = input.listenHost.trim().toLowerCase();
   const listenerHosts = listenerHostsFor(host);
   for (const listenerHost of listenerHosts) {
@@ -59,7 +58,7 @@ export function knownOrigins(input: KnownOriginsInput): string[] {
 }
 
 /**
- * The known origin a request reached. A tunnel or proxy that rewrites Host still names the public
+ * The known origin a request reached. A reverse proxy that rewrites Host still names the public
  * host in X-Forwarded-Host, so that is tried first, but only a value that is already a known
  * origin is accepted. Anything else is a misdirected request.
  */

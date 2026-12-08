@@ -32,6 +32,20 @@ export function oauthUrlsForBase(baseUrl: string): OAuthUrls {
   return { issuer, resource: `${issuer}/mcp` };
 }
 
+/** The authorize query that names `request` again, for pages that continue the same sign-in. */
+export function authorizationQuery(request: AuthorizationRequest): string {
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: request.client.clientId,
+    redirect_uri: request.redirectUri,
+    code_challenge: request.codeChallenge,
+    code_challenge_method: "S256",
+    resource: request.resource,
+  });
+  if (request.state !== undefined) params.set("state", request.state);
+  return params.toString();
+}
+
 export function protectedResourceMetadata(urls: OAuthUrls) {
   return {
     resource: urls.resource,

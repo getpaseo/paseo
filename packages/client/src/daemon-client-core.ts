@@ -6761,7 +6761,7 @@ export class DaemonClientCore {
     if (!this.isConnected) {
       throw this.unavailableError();
     }
-    // COMPAT(externalMcp): added in v0.19.0, remove gate after 2027-06-01.
+    // COMPAT(externalMcp): added in v0.21.0, remove gate after 2027-06-08.
     if (this.getLastServerInfoMessage()?.features?.externalMcp !== true) {
       throw Object.assign(new Error("Update the daemon to connect outside apps over MCP"), {
         code: "unsupported_capability",

@@ -109,15 +109,18 @@ export interface CodePageInput {
   redirectHost: string;
   formPath: string;
   waitingPath: string;
+  /** Why the browser landed here instead of waiting for the owner. */
+  notice: string | null;
   error: string | null;
 }
 
 export function codePage(input: CodePageInput): string {
+  const notice = input.notice ? `<p>${escapeHtml(input.notice)}</p>` : "";
   const error = input.error ? `<p class="error">${escapeHtml(input.error)}</p>` : "";
   return page({
     title: "Enter an approval code",
     body: `<h1>Enter an approval code</h1>
-<p>Create a code in Paseo under Settings, External MCP, or with the Paseo CLI.</p>
+${notice}<p>Create a code in Paseo under Settings, External MCP.</p>
 <dl>
 <dt>App</dt><dd>${escapeHtml(input.clientName)}</dd>
 <dt>Returns to</dt><dd>${escapeHtml(input.redirectHost)}</dd>
@@ -128,6 +131,6 @@ ${error}
   maxlength="32" placeholder="XXXXX-XXXXX" required autofocus aria-label="Approval code">
 <button type="submit">Approve</button>
 </form>
-<p class="muted"><a href="${escapeHtml(input.waitingPath)}">Back to approving in Paseo</a></p>`,
+<p class="muted"><a href="${escapeHtml(input.waitingPath)}">Approve in Paseo instead</a></p>`,
   });
 }

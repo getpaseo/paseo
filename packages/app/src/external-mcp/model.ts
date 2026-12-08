@@ -183,7 +183,7 @@ export function createExternalMcpModel(host: ExternalMcpHost) {
       publish(OFFLINE);
       return;
     }
-    // COMPAT(externalMcp): added in v0.19.0, remove gate after 2027-06-01.
+    // COMPAT(externalMcp): added in v0.21.0, remove gate after 2027-06-08.
     if (next.getLastServerInfoMessage()?.features?.externalMcp !== true) {
       publish(UNSUPPORTED);
       return;

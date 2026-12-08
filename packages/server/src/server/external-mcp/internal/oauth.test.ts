@@ -166,14 +166,12 @@ describe("request origins", () => {
   const origins = knownOrigins({
     listenHost: "127.0.0.1",
     port: 6770,
-    tunnelUrl: "https://abc.tunnel.example/",
     publicUrl: "https://mcp.example.com",
   });
 
   test("lists public origins before the listener's own", () => {
     expect(origins).toEqual([
       "https://mcp.example.com",
-      "https://abc.tunnel.example",
       "http://127.0.0.1:6770",
       "http://localhost:6770",
       "http://[::1]:6770",
@@ -187,9 +185,9 @@ describe("request origins", () => {
     expect(
       resolveRequestOrigin(origins, {
         host: "127.0.0.1:6770",
-        forwardedHost: "abc.tunnel.example",
+        forwardedHost: "mcp.example.com",
       }),
-    ).toBe("https://abc.tunnel.example");
+    ).toBe("https://mcp.example.com");
     expect(
       resolveRequestOrigin(origins, { host: "127.0.0.1:6770", forwardedHost: "evil.example" }),
     ).toBe("http://127.0.0.1:6770");
@@ -202,7 +200,6 @@ describe("request origins", () => {
     const wildcard = knownOrigins({
       listenHost: "0.0.0.0",
       port: 6770,
-      tunnelUrl: null,
       publicUrl: null,
     });
     expect(wildcard).toContain("http://127.0.0.1:6770");

@@ -210,7 +210,8 @@ describe("External MCP", () => {
       resource: mcpUrl,
     }).toString();
     const waitingUrl = new URL((await browserGet(authorizeUrl)).headers.get("location")!, base);
-    const codeUrl = `${waitingUrl.href}/code`;
+    const codeUrl = codeLink(await (await browserGet(waitingUrl)).text());
+    expect((await owner.listExternalMcpAccess()).approvals).toHaveLength(1);
 
     const wrong = await fetch(codeUrl, {
       method: "POST",
@@ -232,6 +233,8 @@ describe("External MCP", () => {
     expect(approved.status).toBe(303);
     const callback = new URL(approved.headers.get("location")!);
     expect(callback.searchParams.get("state")).toBe("xyz");
+    // The code settled the sign-in that was waiting for the owner.
+    expect((await owner.listExternalMcpAccess()).approvals).toEqual([]);
     const authorizationCode = callback.searchParams.get("code")!;
 
     const exchange = (verifier: string) =>
@@ -257,6 +260,53 @@ describe("External MCP", () => {
     const tools = await listToolsWithToken(body.access_token);
     expect(tools).toContain("create_agent");
     expect(tools).not.toContain("create_workspace");
+  }, 60_000);
+
+  test("an approval code still signs an app in while every waiting slot is taken", async () => {
+    const registered = await fetch(`${base}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "Flood", redirect_uris: [APP_REDIRECT] }),
+    });
+    const { client_id: clientId } = (await registered.json()) as { client_id: string };
+    const authorizeUrl = (challenge: string, state: string) => {
+      const url = new URL(`${base}/oauth/authorize`);
+      url.search = new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: APP_REDIRECT,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        state,
+      }).toString();
+      return url;
+    };
+    // Anyone who can reach the listener can start sign-ins and take every waiting slot.
+    for (let index = 0; index < 20; index += 1) {
+      const flood = await browserGet(authorizeUrl(pkcePair().challenge, `flood-${index}`));
+      expect(flood.status).toBe(303);
+    }
+    expect((await owner.listExternalMcpAccess()).approvals).toHaveLength(20);
+
+    const pkce = pkcePair();
+    const full = await browserGet(authorizeUrl(pkce.challenge, "owner"));
+    expect(full.status).toBe(200);
+    const page = await full.text();
+    expect(page).toContain("Too many sign-ins are waiting");
+
+    const { code } = await owner.createExternalMcpApprovalCode([
+      ...EXTERNAL_MCP_PERMISSION_PRESETS.read,
+    ]);
+    const approved = await fetch(codeLink(page), {
+      method: "POST",
+      redirect: "manual",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ code }),
+    });
+    expect(approved.status).toBe(303);
+    const callback = new URL(approved.headers.get("location")!);
+    expect(callback.searchParams.get("state")).toBe("owner");
+    expect(callback.searchParams.get("code")).toBeTruthy();
   }, 60_000);
 
   test("a code presented with the wrong PKCE verifier is spent", async () => {
@@ -303,6 +353,13 @@ describe("External MCP", () => {
     expect(await (await exchange(pkce.verifier)).json()).toMatchObject({ error: "invalid_grant" });
   }, 60_000);
 
+  /** The approval code form a sign-in page links or posts to. */
+  function codeLink(html: string): string {
+    const match = /(?:href|action)="(\/oauth\/authorize\/code\?[^"]+)"/u.exec(html);
+    if (!match) throw new Error("The page has no approval code link");
+    return new URL(match[1]!.replaceAll("&amp;", "&"), base).href;
+  }
+
   async function listToolsWithToken(token: string): Promise<string[]> {
     const client = new McpClient({ name: "token-app", version: "0.0.0" });
     await client.connect(
@@ -334,6 +391,63 @@ describe("External MCP", () => {
 
     await owner.revokeExternalMcpCredential(credential.id);
     await expect(listToolsWithToken(token)).rejects.toThrow();
+  }, 60_000);
+
+  test("a tool call routed to a connected host carries the app's permissions, not the owner's", async () => {
+    const remote = await createTestPaseoDaemon();
+    const remoteOwner = new DaemonClient({ url: `ws://127.0.0.1:${remote.port}/ws` });
+    try {
+      await remoteOwner.connect();
+      await owner.addHost({ connection: `127.0.0.1:${remote.port}` });
+      let serverId: string | undefined;
+      await expect
+        .poll(
+          async () => {
+            const host = (await owner.listHosts()).hosts[0];
+            serverId = host?.serverId ?? undefined;
+            return host?.status;
+          },
+          { timeout: 15_000 },
+        )
+        .toBe("online");
+
+      // create_agent needs only workspace.write here, but on a connected host it first reads the
+      // workspace. Owner authority would read it and report it missing; the app's own permissions
+      // stop at the read.
+      const { token } = await owner.createExternalMcpToken({
+        label: "Writer",
+        permissions: ["workspace.write"],
+      });
+      const client = new McpClient({ name: "token-app", version: "0.0.0" });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(mcpUrl), {
+          requestInit: { headers: { Authorization: `Bearer ${token}` } },
+        }),
+      );
+      try {
+        const result = await client.callTool({
+          name: "create_agent",
+          arguments: {
+            serverId,
+            workspaceId: "missing-workspace",
+            title: "Probe",
+            provider: "claude/sonnet",
+            initialPrompt: "hello",
+          },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          serverId,
+          code: "access_denied",
+          error: expect.stringContaining("fetch_workspaces_request"),
+        });
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await remoteOwner.close();
+      await remote.close();
+    }
   }, 60_000);
 
   test("the listener refuses browsers, unknown hosts and unregistered redirects", async () => {

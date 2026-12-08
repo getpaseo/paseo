@@ -6,7 +6,6 @@ const APPROVAL_TTL_MS = 3 * 60_000;
 const MAX_PENDING_APPROVALS = 20;
 const APPROVAL_CODE_TTL_MS = 10 * 60_000;
 const MAX_APPROVAL_CODES = 10;
-const MAX_CODE_ATTEMPTS = 5;
 // Crockford base32 without I, L, O and U, so a code read aloud or retyped stays unambiguous.
 const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_LENGTH = 10;
@@ -14,7 +13,7 @@ const CODE_LENGTH = 10;
 export type ApprovalState =
   | { state: "pending" }
   | { state: "approved"; permissions: DaemonPermission[] }
-  | { state: "denied"; reason: "owner" | "too_many_attempts" };
+  | { state: "denied" };
 
 export interface BrowserApproval {
   request: AuthorizationRequest;
@@ -22,14 +21,11 @@ export interface BrowserApproval {
   outcome: ApprovalState;
 }
 
-export type CodeRedemption = "approved" | "invalid" | "locked";
-
 interface PendingApproval {
   approval: ExternalMcpApproval;
   browserKey: string;
   request: AuthorizationRequest;
   outcome: ApprovalState;
-  attempts: number;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -65,9 +61,17 @@ function hashCode(normalized: string): string {
   return createHash("sha256").update(normalized).digest("hex");
 }
 
+/** One authorization attempt: the same client with the same PKCE challenge. */
+function attemptKey(request: AuthorizationRequest): string {
+  return `${request.client.clientId}\n${request.codeChallenge}`;
+}
+
 /**
  * Sign-ins waiting for the owner, and owner-minted approval codes. Both live only in memory and
  * expire quickly. A browser holds a secret key to its sign-in; Paseo clients see only the public ID.
+ *
+ * Waiting sign-ins are capped, so anyone who can reach the listener can fill them. Approval codes
+ * therefore never need a waiting slot: a code approves an authorization request directly.
  */
 export class Approvals {
   private readonly pending = new Map<string, PendingApproval>();
@@ -89,7 +93,13 @@ export class Approvals {
       .map((entry) => structuredClone(entry.approval));
   }
 
+  /**
+   * Starts waiting for the owner, or returns the sign-in already waiting for this attempt, so a
+   * reloaded authorize page does not ask the owner twice.
+   */
   open(request: AuthorizationRequest): { browserKey: string; approval: ExternalMcpApproval } {
+    const waiting = this.entryForAttempt(request);
+    if (waiting) return { browserKey: waiting.browserKey, approval: { ...waiting.approval } };
     if (this.pending.size >= MAX_PENDING_APPROVALS) {
       throw new ApprovalLimitError("Too many sign-ins are waiting. Try again in a few minutes.");
     }
@@ -111,7 +121,6 @@ export class Approvals {
       browserKey,
       request,
       outcome: { state: "pending" },
-      attempts: 0,
       timer,
     });
     this.byBrowserKey.set(browserKey, id);
@@ -136,30 +145,26 @@ export class Approvals {
     entry.outcome =
       decision.kind === "approve"
         ? { state: "approved", permissions: [...decision.permissions] }
-        : { state: "denied", reason: "owner" };
+        : { state: "denied" };
     this.changed();
     return true;
   }
 
-  redeemCode(browserKey: string, input: string): CodeRedemption {
-    const entry = this.entryForBrowser(browserKey);
-    if (!entry || entry.outcome.state !== "pending") return "locked";
+  /**
+   * Spends a valid approval code on `request` and returns the permissions it grants, or null when
+   * the code is wrong or expired. A sign-in waiting for the same attempt is settled with it.
+   * Codes carry 50 random bits and at most ten are open, so guessing one is not practical.
+   */
+  redeemCode(request: AuthorizationRequest, input: string): DaemonPermission[] | null {
     const normalized = normalizeApprovalCode(input);
+    if (normalized.length !== CODE_LENGTH) return null;
     const key = hashCode(normalized);
     const code = this.codes.get(key);
-    if (normalized.length === CODE_LENGTH && code && code.expiresAtMs > this.now().getTime()) {
-      this.codes.delete(key);
-      entry.outcome = { state: "approved", permissions: code.permissions };
-      this.changed();
-      return "approved";
-    }
-    entry.attempts += 1;
-    if (entry.attempts >= MAX_CODE_ATTEMPTS) {
-      entry.outcome = { state: "denied", reason: "too_many_attempts" };
-      this.changed();
-      return "locked";
-    }
-    return "invalid";
+    if (!code || code.expiresAtMs <= this.now().getTime()) return null;
+    this.codes.delete(key);
+    const waiting = this.entryForAttempt(request);
+    if (waiting) this.remove(waiting.approval.id);
+    return [...code.permissions];
   }
 
   createCode(permissions: readonly DaemonPermission[]): { code: string; expiresAt: string } {
@@ -203,6 +208,15 @@ export class Approvals {
       return null;
     }
     return entry;
+  }
+
+  private entryForAttempt(request: AuthorizationRequest): PendingApproval | null {
+    const key = attemptKey(request);
+    for (const entry of this.pending.values()) {
+      if (attemptKey(entry.request) !== key) continue;
+      if (entry.outcome.state === "pending" && !this.expired(entry)) return entry;
+    }
+    return null;
   }
 
   private expired(entry: PendingApproval): boolean {

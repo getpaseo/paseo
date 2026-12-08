@@ -4496,7 +4496,7 @@ export const ServerInfoStatusPayloadSchema = z
         pluginNotifications: z.boolean().optional(),
         // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
         tunnelProviders: z.boolean().optional(),
-        // COMPAT(externalMcp): added in v0.19.0, remove gate after 2027-06-01.
+        // COMPAT(externalMcp): added in v0.21.0, remove gate after 2027-06-08.
         externalMcp: z.boolean().optional(),
         // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
         // Daemons with tunnelProviders but not this flag neither report a script's tunnel

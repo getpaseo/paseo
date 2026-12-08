@@ -16,9 +16,9 @@ listener (always, while enabled)   http://127.0.0.1:6770/mcp     listenHost, por
 
 All addresses work at the same time. A tunnel only adds one. Binding `0.0.0.0` or a LAN address exposes the listener directly; that is the owner's choice and nothing blocks it. The default port is fixed so a reverse proxy or saved app config keeps working across restarts.
 
-Every request resolves its origin against the allowlist built from these addresses (`internal/origins.ts`). OAuth metadata, the issuer, and the protected resource all name that origin. `X-Forwarded-Host` is tried first because tunnels rewrite `Host`, but only a value already on the allowlist is accepted. A request for any other host gets `421`. Never derive the issuer from a header that is not on the allowlist: a spoofed host would mint tokens for an attacker's issuer.
+The listener resolves each request's origin against the allowlist built from the listener and public URL (`internal/origins.ts`). OAuth metadata, the issuer, and the protected resource all name that origin. `X-Forwarded-Host` is tried first because reverse proxies rewrite `Host`, but only a value already on the allowlist is accepted. A request for any other host gets `421`. Never derive the issuer from a header that is not on the allowlist: a spoofed host would mint tokens for an attacker's issuer.
 
-A tunnel that rewrites `Host` and sends no `X-Forwarded-Host` resolves to the listener's loopback origin, so the app sees a loopback issuer and fails discovery. Set the tunnel's public address as the public URL to fix it.
+A tunnel does not reach the listener. External MCP opens a second socket on `127.0.0.1` with a free port, exposes that port through the tunnel, and answers every request on it as the tunnel's public origin. Tunnels that rewrite `Host` and send no `X-Forwarded-Host` work without a public URL, and a request that names another host on the tunnel socket still gets the tunnel origin, never one taken from its headers.
 
 ## Sign-in
 
@@ -33,7 +33,9 @@ Errors before the redirect URI is verified show a page; later ones redirect back
 
 `/oauth/authorize` does not ask the browser for anything. It opens a pending sign-in and sends the browser to a waiting page that shows a verification code like `123-456`. Every Paseo client with `access.manage` gets the sign-in through `external_mcp.access.list` and prompts the owner with the app name, the redirect host, and the same code. The owner picks an access preset and approves or denies. The waiting page refreshes and hands the browser back to the app.
 
-Pending sign-ins live in memory for 3 minutes, at most 20 at a time. When no Paseo client is nearby, the owner creates a one-time approval code (`XXXXX-XXXXX`, 10 minutes, at most 10 open) in Paseo, and the browser enters it on the sign-in page. Five wrong codes deny the sign-in.
+Pending sign-ins live in memory for 3 minutes, at most 20 at a time. A browser that reloads `/oauth/authorize` with the same client and PKCE challenge gets the sign-in it already opened instead of a new slot.
+
+When no Paseo client is nearby, the owner creates a one-time approval code (`XXXXX-XXXXX`, 10 minutes, at most 10 open) in Paseo, and the browser enters it on the sign-in page. Codes are 50 random bits and need no waiting slot, so wrong guesses lock nothing. Anyone who reaches the listener can fill the 20 slots; when they are full, `/oauth/authorize` shows the code page instead, and the owner can still let a real app in with a code.
 
 The sign-in pages carry no scripts. Their CSP leaves out `form-action` on purpose: browsers apply it to the redirect that follows the code form, which would block the hand-off back to the app.
 

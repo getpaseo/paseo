@@ -95,6 +95,34 @@ describe("ExternalMcp", () => {
     }
   }
 
+  async function metadata(
+    port: number,
+    headers: Record<string, string>,
+  ): Promise<{ status: number; issuer?: string }> {
+    const { request } = await import("node:http");
+    return await new Promise((resolve, reject) => {
+      const req = request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/.well-known/oauth-authorization-server",
+          headers,
+        },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => (body += chunk));
+          res.on("end", () => {
+            const parsed = JSON.parse(body) as { issuer?: string };
+            resolve({ status: res.statusCode ?? 0, issuer: parsed.issuer });
+          });
+        },
+      );
+      req.once("error", reject);
+      req.end();
+    });
+  }
+
   function nextStatus(predicate: (status: ExternalMcpStatus) => boolean) {
     return new Promise<ExternalMcpStatus>((resolve) => {
       const stop = externalMcp.subscribeStatus((status) => {
@@ -115,7 +143,7 @@ describe("ExternalMcp", () => {
     const ready = nextStatus((status) => status.tunnel?.state === "ready");
     tunnels.registerProvider(fakeTunnelProvider("https://abc.tunnel.example", opened));
     const status = await ready;
-    expect(opened).toEqual([`external-mcp 127.0.0.1:${waiting.listener.port}`]);
+    expect(opened).toEqual([expect.stringMatching(/^external-mcp 127\.0\.0\.1:\d+$/u)]);
     expect(status.tunnel).toMatchObject({
       url: "https://abc.tunnel.example",
       stability: "ephemeral",
@@ -126,6 +154,33 @@ describe("ExternalMcp", () => {
     expect(detached.tunnel).toBeNull();
     expect(tunnels.getExposure("external-mcp")).toBeNull();
     expect(detached.listener.state).toBe("listening");
+  });
+
+  test("a tunnel that rewrites Host still answers as the tunnel, and the listener does not", async () => {
+    const opened: string[] = [];
+    tunnels.registerProvider(fakeTunnelProvider("https://abc.tunnel.example", opened));
+    const ready = nextStatus((status) => status.tunnel?.state === "ready");
+    const { listener } = await externalMcp.configure({ enabled: true, tunnelProviderId: "fake" });
+    await ready;
+    const ingressPort = Number(opened[0]!.split(":").at(-1));
+    expect(ingressPort).not.toBe(listener.port);
+
+    // The tunnel forwards with Host set to the address it forwards to.
+    const viaTunnel = await metadata(ingressPort, { host: `127.0.0.1:${ingressPort}` });
+    expect(viaTunnel).toMatchObject({ status: 200, issuer: "https://abc.tunnel.example" });
+
+    // The listener answers only as its own addresses. A caller cannot name the tunnel or another
+    // host through Host or X-Forwarded-Host.
+    const local = await metadata(listener.port, {
+      host: `127.0.0.1:${listener.port}`,
+      "x-forwarded-host": "abc.tunnel.example",
+    });
+    expect(local).toMatchObject({ status: 200, issuer: `http://127.0.0.1:${listener.port}` });
+    const spoofed = await metadata(listener.port, {
+      host: "evil.example",
+      "x-forwarded-host": "evil.example",
+    });
+    expect(spoofed.status).toBe(421);
   });
 
   test("an app gets no tools while the daemon's tool switch is off", async () => {
