@@ -18,25 +18,23 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  AlignJustify,
-  ArrowRight,
-  ChevronDown,
-  Columns2,
-  ExternalLink,
-  ListChevronsDownUp,
-  ListChevronsUpDown,
-  Maximize,
-  MoreHorizontal,
-  Pilcrow,
-  RotateCw,
-  WrapText,
-} from "lucide-react-native";
+import AlignJustify from "lucide-react-native/icons/text-align-justify";
+import ArrowRight from "lucide-react-native/icons/arrow-right";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Columns2 from "lucide-react-native/icons/columns-2";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import ListChevronsDownUp from "lucide-react-native/icons/list-chevrons-down-up";
+import ListChevronsUpDown from "lucide-react-native/icons/list-chevrons-up-down";
+import Maximize from "lucide-react-native/icons/maximize";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
+import Pilcrow from "lucide-react-native/icons/pilcrow";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import WrapText from "lucide-react-native/icons/text-wrap";
 import { type ParsedDiffFile } from "@/git/use-diff-query";
 import type { ChangesState } from "@/panels/changes/state";
 import { defaultChangesState } from "@/panels/changes/state";
 import { ReviewCommentSheet, ReviewFeedbackAction } from "@/review";
-import { DiffDocument, type WorkingDiffMode } from "@/git/diff-document";
+import { DiffDocument, useDiffScrollStateRef, type WorkingDiffMode } from "@/git/diff-document";
 import { ChangedFilesTree } from "@/git/changed-files-tree";
 import { JUMP_TO_FILE_CLEARANCE, JumpToFile } from "@/git/jump-to-file";
 import {
@@ -54,10 +52,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import * as Clipboard from "expo-clipboard";
-import { useFileDownload } from "@/hooks/use-file-download";
-import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
-import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { GitActionsSplitButton } from "@/git/actions-split-button";
 import type { GitActions } from "@/git/policy";
@@ -98,10 +92,11 @@ import { isWeb } from "@/constants/platform";
 import { usePublishWorkingDiffAttachment, useWorkingDiff } from "@/git/use-working-diff";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { DiffTooLargeState } from "@/git/diff-too-large-state";
-import { openDesktopTarget, useDesktopOpenTargets } from "@/workspace/desktop-open-targets";
+import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
@@ -475,6 +470,7 @@ interface ChangesPullRequestLinkModel extends Pick<PrHint, "forge" | "number" | 
 
 interface ChangesRepositoryToolbarModel {
   baseRef: string | null;
+  hasRemote: boolean;
   isWorktree: boolean;
   branchName: string | null;
   cwd: string;
@@ -503,6 +499,7 @@ interface ChangesHeaderProps {
 
 interface BuildChangesHeaderModelInput {
   baseRef: string | null;
+  hasRemote: boolean;
   isWorktree: boolean;
   branchName: string | null;
   committedDescription?: string;
@@ -528,6 +525,7 @@ function buildChangesHeaderModel(input: BuildChangesHeaderModelInput): {
   return {
     repository: {
       baseRef: input.baseRef,
+      hasRemote: input.hasRemote,
       isWorktree: input.isWorktree,
       branchName: input.branchName,
       cwd: input.cwd,
@@ -676,6 +674,7 @@ function ChangesRepositoryToolbar({
               workspaceId={model.workspaceId}
               cwd={model.cwd}
               baseRef={model.baseRef}
+              hasRemote={model.hasRemote}
             />
           </>
         ) : null}
@@ -736,7 +735,7 @@ function ChangesPullRequestExternalLink({
   const presentation = getForgePresentation(model.forge);
   const label = t("workspace.git.pr.actions.openOn", { brand: presentation.brandLabel });
   const handlePress = useCallback(() => {
-    void openExternalUrl(model.url);
+    void openForgeUrl(model.url);
   }, [model.url]);
   return (
     <ToolbarButton
@@ -1085,6 +1084,7 @@ function ChangesDiffOptions({ options }: { options: ChangesToolbarDiffOptions })
 const ThemedRotateCw = withUnistyles(RotateCw);
 
 interface DiffBodyContentProps {
+  active: boolean;
   isStatusLoading: boolean;
   statusErrorMessage: string | null;
   notGit: boolean;
@@ -1094,13 +1094,14 @@ interface DiffBodyContentProps {
   hasChanges: boolean;
   emptyMessage: string;
   emptyAction: ChangesEmptyAction | null;
-  children: ReactElement;
+  children: ReactNode;
   loadingLabel: string;
   checkingRepositoryLabel: string;
   notRepositoryLabel: string;
 }
 
 function DiffBodyContent({
+  active,
   isStatusLoading,
   statusErrorMessage,
   notGit,
@@ -1178,6 +1179,9 @@ function DiffBodyContent({
         ) : null}
       </View>
     );
+  }
+  if (!active) {
+    return null;
   }
   return children;
 }
@@ -1487,6 +1491,56 @@ function useDiffTabNavigation({
   };
 }
 
+function resolveSurfaceActive(panelActive: boolean, enabled: boolean | undefined): boolean {
+  return panelActive && enabled !== false;
+}
+
+function useDiffDocumentFocusState(input: {
+  focusPath?: string;
+  focusRequestId?: number;
+  presentation: ChangesPresentation;
+  onSelectDiffFile?: (path: string) => void;
+}) {
+  const { focusPath, focusRequestId, presentation, onSelectDiffFile } = input;
+  const [localFocusRequest, setLocalFocusRequest] = useState<{
+    path: string;
+    revision: number;
+  } | null>(null);
+  const [consumedFocusKey, setConsumedFocusKey] = useState<string | null>(null);
+  const externalFocusRequest = useMemo(
+    () => (focusPath ? { path: focusPath, revision: focusRequestId ?? 0 } : null),
+    [focusPath, focusRequestId],
+  );
+  const documentFocusRequest =
+    localFocusRequest &&
+    (!externalFocusRequest || localFocusRequest.revision >= externalFocusRequest.revision)
+      ? localFocusRequest
+      : externalFocusRequest;
+  const pendingFocusRequest =
+    documentFocusRequest &&
+    `${documentFocusRequest.revision}:${documentFocusRequest.path}` !== consumedFocusKey
+      ? documentFocusRequest
+      : null;
+  const handleSelectTreeFile = useCallback(
+    (path: string) => {
+      if (presentation === "tree" && onSelectDiffFile) {
+        onSelectDiffFile(path);
+        return;
+      }
+      setLocalFocusRequest((current) => ({
+        path,
+        revision: Math.max(Date.now(), (current?.revision ?? 0) + 1),
+      }));
+    },
+    [onSelectDiffFile, presentation],
+  );
+  return {
+    pendingFocusRequest,
+    handleSelectTreeFile,
+    onFocusConsumed: setConsumedFocusKey,
+  };
+}
+
 export function ChangesSurface({
   serverId,
   workspaceId,
@@ -1504,6 +1558,7 @@ export function ChangesSurface({
 }: ChangesSurfaceProps) {
   const { settings: appSettings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
+  const isActive = resolveSurfaceActive(useRetainedPanelActive(), enabled);
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
   const canUseSplitLayout = isWeb && !isMobile;
@@ -1545,11 +1600,7 @@ export function ChangesSurface({
   const codeFontSize = appSettings.codeFontSize;
 
   const toast = useToast();
-  const isLocalDaemon = useIsLocalDaemon(serverId);
-  const { targets: desktopOpenTargets } = useDesktopOpenTargets({
-    isLocalExecution: isLocalDaemon,
-  });
-  const fileManagerTarget = desktopOpenTargets.find((target) => target.kind === "file-manager");
+  const fileActions = useWorkspaceFileActions({ serverId, workspaceId, workspaceRoot: cwd });
   const {
     openDiff: handleOpenDiff,
     openCommit: handleCommitPress,
@@ -1609,7 +1660,7 @@ export function ChangesSurface({
     workspaceId: workspaceId ?? undefined,
     cwd,
     ignoreWhitespace: preferences.hideWhitespace,
-    enabled: enabled !== false,
+    enabled: isActive,
   });
   usePublishWorkingDiffAttachment({
     serverId,
@@ -1667,43 +1718,6 @@ export function ChangesSurface({
     }),
     [appSettings.monoFontFamily, codeFontSize, effectiveLayout, wrapLines],
   );
-  const downloadFile = useFileDownload({ serverId, workspaceId, workspaceRoot: cwd });
-  const handleCopyPath = useCallback(
-    (path: string) => {
-      void Clipboard.setStringAsync(
-        buildAbsoluteExplorerPath({ workspaceRoot: cwd, entryPath: path }),
-      );
-    },
-    [cwd],
-  );
-  const handleCopyRelativePath = useCallback((path: string) => {
-    void Clipboard.setStringAsync(path);
-  }, []);
-  const handleRevealPath = useCallback(
-    async (path: string) => {
-      if (!fileManagerTarget) {
-        return;
-      }
-      try {
-        await openDesktopTarget({
-          editorId: fileManagerTarget.id,
-          workspacePath: cwd,
-          filePath: buildAbsoluteExplorerPath({ workspaceRoot: cwd, entryPath: path }),
-        });
-      } catch (cause) {
-        toast.error(
-          cause instanceof Error ? cause.message : t("workspace.fileExplorer.errors.revealFailed"),
-        );
-      }
-    },
-    [cwd, fileManagerTarget, t, toast],
-  );
-  const handleDownloadPath = useCallback(
-    (path: string) => {
-      downloadFile({ fileName: path.split("/").pop() ?? path, path });
-    },
-    [downloadFile],
-  );
   const handleDuplicatePath = useCallback(
     async (path: string) => {
       if (!client) {
@@ -1721,65 +1735,46 @@ export function ChangesSurface({
     [client, cwd, t, toast],
   );
   const onRevertPath = useDiscardChangesAction({ serverId, cwd, diffMode });
-  const [localFocusRequest, setLocalFocusRequest] = useState<{
-    path: string;
-    revision: number;
-  } | null>(null);
-  const externalFocusRequest = useMemo(
-    () => (focusPath ? { path: focusPath, revision: focusRequestId ?? 0 } : null),
-    [focusPath, focusRequestId],
-  );
-  const documentFocusRequest =
-    localFocusRequest &&
-    (!externalFocusRequest || localFocusRequest.revision >= externalFocusRequest.revision)
-      ? localFocusRequest
-      : externalFocusRequest;
-  const handleSelectTreeFile = useCallback(
-    (path: string) => {
-      if (presentation === "tree" && onSelectDiffFile) {
-        onSelectDiffFile(path);
-        return;
-      }
-      setLocalFocusRequest((current) => ({
-        path,
-        revision: Math.max(Date.now(), (current?.revision ?? 0) + 1),
-      }));
-    },
-    [onSelectDiffFile, presentation],
+  const { pendingFocusRequest, handleSelectTreeFile, onFocusConsumed } = useDiffDocumentFocusState({
+    focusPath,
+    focusRequestId,
+    presentation,
+    onSelectDiffFile,
+  });
+  const diffScrollStateRef = useDiffScrollStateRef(
+    `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
   );
   const workingMode = useMemo(
     () => ({
       kind: "working" as const,
       reviewActions,
-      focusPath: documentFocusRequest?.path,
-      focusRequestId: documentFocusRequest?.revision,
+      focusPath: pendingFocusRequest?.path,
+      focusRequestId: pendingFocusRequest?.revision,
+      onFocusConsumed,
       workspaceFileDragScope: workspaceId ? { serverId, workspaceId } : undefined,
       onOpenFile,
       onOpenToSide,
       onAddToChat,
-      onCopyPath: handleCopyPath,
-      onCopyRelativePath: handleCopyRelativePath,
-      onReveal: fileManagerTarget ? handleRevealPath : undefined,
-      revealTargetName: fileManagerTarget?.label,
-      onDownload: handleDownloadPath,
+      onCopyPath: fileActions.copyPath,
+      onCopyRelativePath: fileActions.copyRelativePath,
+      onReveal: fileActions.revealTargetName ? fileActions.revealInFileManager : undefined,
+      revealTargetName: fileActions.revealTargetName ?? undefined,
+      onDownload: fileActions.download,
       onDuplicate: fsEntryDuplicateEnabled ? handleDuplicatePath : undefined,
       onRevert: onRevertPath,
     }),
     [
       reviewActions,
-      documentFocusRequest?.path,
-      documentFocusRequest?.revision,
+      pendingFocusRequest?.path,
+      pendingFocusRequest?.revision,
+      onFocusConsumed,
       serverId,
       workspaceId,
       onOpenFile,
       onOpenToSide,
       onAddToChat,
-      handleCopyPath,
-      handleCopyRelativePath,
-      handleDownloadPath,
+      fileActions,
       handleDuplicatePath,
-      handleRevealPath,
-      fileManagerTarget,
       fsEntryDuplicateEnabled,
       onRevertPath,
     ],
@@ -1816,6 +1811,7 @@ export function ChangesSurface({
   );
   const { gitActions, branchLabel } = useGitActions({
     serverId,
+    workspaceId,
     cwd,
     icons: GIT_ACTION_ICONS,
   });
@@ -1837,6 +1833,7 @@ export function ChangesSurface({
   const diffContent: ReactElement = (
     <View style={styles.diffContainer}>
       <DiffBodyContent
+        active={isActive}
         isStatusLoading={isStatusLoading}
         statusErrorMessage={statusErrorMessage}
         notGit={notGit}
@@ -1852,6 +1849,7 @@ export function ChangesSurface({
       >
         <DiffDocument
           files={files}
+          scrollStateRef={diffScrollStateRef}
           contentInsetBottom={floatingActionsClearance(
             [jumpToFileInset, reviewFeedback.clearance],
             bottomInset,
@@ -1863,7 +1861,7 @@ export function ChangesSurface({
       </DiffBodyContent>
       <ReviewFeedbackAction
         bottomOffset={jumpToFileInset}
-        enabled={enabled}
+        enabled={isActive}
         hasDiff={presentation !== "tree"}
         model={reviewFeedback.model}
         state={reviewFeedback.state}
@@ -1942,6 +1940,7 @@ export function ChangesSurface({
     () =>
       buildChangesHeaderModel({
         baseRef: baseRef ?? null,
+        hasRemote: status?.isGit === true && status.hasRemote,
         isWorktree: isManagedWorktree(status),
         branchName: currentBranchName,
         committedDescription: committedDiffDescription,
@@ -2013,7 +2012,7 @@ export function ChangesSurface({
       </View>
 
       <ReviewCommentSheet
-        enabled={enabled}
+        enabled={isActive}
         editor={reviewActions.sheetEditor}
         reviewActions={reviewActions}
         onChangeBody={reviewActions.onChangeEditorBody}

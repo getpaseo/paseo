@@ -109,18 +109,18 @@ export async function expectReconnectingToastVisible(
   page: Page,
   options?: { timeout?: number },
 ): Promise<void> {
-  const toast = page.getByRole("alert").filter({ hasText: "Reconnecting to host" });
+  const toast = page.getByRole("alert").filter({ hasText: "Reconnecting" });
   await expect(toast).toBeVisible({
     timeout: options?.timeout ?? 30_000,
   });
-  await expect(toast).toHaveText("Reconnecting to host");
+  await expect(toast).toHaveText("Reconnecting");
 }
 
 export async function expectReconnectingToastGone(
   page: Page,
   options?: { timeout?: number },
 ): Promise<void> {
-  await expect(page.getByRole("alert").filter({ hasText: "Reconnecting to host" })).toHaveCount(0, {
+  await expect(page.getByRole("alert").filter({ hasText: "Reconnecting" })).toHaveCount(0, {
     timeout: options?.timeout ?? 30_000,
   });
 }
@@ -173,8 +173,11 @@ export async function expectHostConnectingOrOffline(
   page: Page,
   options?: { timeout?: number },
 ): Promise<void> {
+  // A host that is still connecting shows the workspace loading state; one that failed says so.
   await expect(
-    page.getByText(/^Connecting$|localhost is offline|Cannot reach localhost/i),
+    page
+      .getByTestId("workspace-loading")
+      .or(page.getByText(/localhost is offline|Cannot reach localhost/i)),
   ).toBeVisible({ timeout: options?.timeout ?? 30_000 });
 }
 

@@ -3,15 +3,22 @@ import type {
   AgentPermissionRequest,
   AgentPermissionResponse,
   AgentProvider,
+  McpToolIdentity,
   ToolCallDetail,
 } from "../../agent-sdk-types.js";
 import type { OmpRuntimeEvent } from "./rpc-types.js";
+import { formatBridgedToolName } from "./tool-call-detail.js";
 
 const OMP_PROVIDER = "omp";
 const OMP_RPC_UI_TOOL_APPROVAL_METADATA = "omp_rpc_ui_tool_approval";
 const TOOL_APPROVAL_APPROVE_VALUE = "Approve";
+// OMP labels the approve-this-call choice "Approve Once" when it also offers grants that remember
+// more. A grant can then be labeled "Approve", so "Approve" is the one-call choice only without it.
+const TOOL_APPROVAL_ONCE_VALUE = "Approve Once";
 const TOOL_APPROVAL_DENY_VALUE = "Deny";
-const TOOL_APPROVAL_OPTIONS = [TOOL_APPROVAL_APPROVE_VALUE, TOOL_APPROVAL_DENY_VALUE] as const;
+// Session and grant choices OMP offers beside the one-call approval, e.g. "Approve write for this session".
+const TOOL_APPROVAL_EXTRA_CHOICE = /^(?:Always )?Approve\b/;
+const TOOL_APPROVAL_EXTRA_ACTION_PREFIX = "approve-option-";
 const TOOL_TITLE_PREFIX = "Allow tool: ";
 
 export type OmpRpcUiPermissionClassification =
@@ -20,33 +27,51 @@ export type OmpRpcUiPermissionClassification =
 
 type ExtensionUiRequestEvent = Extract<OmpRuntimeEvent, { type: "extension_ui_request" }>;
 
+/** Resolves a native tool name to the MCP tool Paseo bridged into OMP under it. */
+type BridgedToolLookup = (nativeName: string) => McpToolIdentity | undefined;
+
 interface ToolApprovalDescriptor {
-  toolName: "bash" | "edit" | "write";
+  toolName: string;
+  mcp?: McpToolIdentity;
   args: AgentMetadata;
-  detail: ToolCallDetail;
+  detail?: ToolCallDetail;
   description?: string;
+  choices: ToolApprovalChoices;
+}
+
+interface ToolApprovalChoices {
+  approveValue: string;
+  extraValues: string[];
 }
 
 export function classifyOmpRpcUiPermissionRequest(
   event: ExtensionUiRequestEvent,
-  options: { provider?: AgentProvider } = {},
+  options: { provider?: AgentProvider; bridgedTool?: BridgedToolLookup } = {},
 ): OmpRpcUiPermissionClassification {
-  const descriptor = parseToolApprovalDescriptor(event);
+  const descriptor = parseToolApprovalDescriptor(event, options.bridgedTool);
   if (!descriptor) {
     return { kind: "passthrough" };
   }
 
   const provider = options.provider ?? OMP_PROVIDER;
+  const { approveValue, extraValues } = descriptor.choices;
+  const extraActions = extraValues.map((value, index) => ({
+    id: `${TOOL_APPROVAL_EXTRA_ACTION_PREFIX}${index}`,
+    label: value,
+    behavior: "allow" as const,
+    variant: "secondary" as const,
+  }));
   return {
     kind: "tool",
     request: {
       id: event.id,
       provider,
       name: descriptor.toolName,
+      ...(descriptor.mcp ? { mcp: descriptor.mcp } : {}),
       kind: "tool",
       title: `Allow tool: ${descriptor.toolName}`,
       ...(descriptor.description ? { description: descriptor.description } : {}),
-      detail: descriptor.detail,
+      ...(descriptor.detail ? { detail: descriptor.detail } : {}),
       actions: [
         {
           id: "deny",
@@ -57,17 +82,18 @@ export function classifyOmpRpcUiPermissionRequest(
         },
         {
           id: "approve",
-          label: TOOL_APPROVAL_APPROVE_VALUE,
+          label: approveValue,
           behavior: "allow",
           variant: "primary",
         },
+        ...extraActions,
       ],
       metadata: {
         extensionUiMethod: "select",
         toolApproval: OMP_RPC_UI_TOOL_APPROVAL_METADATA,
         toolName: descriptor.toolName,
         toolArgs: descriptor.args,
-        approveValue: TOOL_APPROVAL_APPROVE_VALUE,
+        approveValue,
         denyValue: TOOL_APPROVAL_DENY_VALUE,
       },
     },
@@ -76,7 +102,7 @@ export function classifyOmpRpcUiPermissionRequest(
 
 export function mapOmpRpcUiPermissionRequest(
   event: ExtensionUiRequestEvent,
-  options: { provider?: AgentProvider } = {},
+  options: { provider?: AgentProvider; bridgedTool?: BridgedToolLookup } = {},
 ): AgentPermissionRequest | null {
   const classification = classifyOmpRpcUiPermissionRequest(event, options);
   return classification.kind === "tool" ? classification.request : null;
@@ -95,13 +121,24 @@ export function buildOmpRpcUiPermissionResponse(
 
   const approveValue = readString(request.metadata.approveValue) ?? TOOL_APPROVAL_APPROVE_VALUE;
   const denyValue = readString(request.metadata.denyValue) ?? TOOL_APPROVAL_DENY_VALUE;
-  return { value: response.behavior === "allow" ? approveValue : denyValue };
+  if (response.behavior !== "allow") {
+    return { value: denyValue };
+  }
+  // Each extra choice's action label is the exact select value OMP offered.
+  const selectedExtraChoice = request.actions?.find(
+    (action) =>
+      action.id === response.selectedActionId &&
+      action.id.startsWith(TOOL_APPROVAL_EXTRA_ACTION_PREFIX),
+  );
+  return { value: selectedExtraChoice?.label ?? approveValue };
 }
 
 function parseToolApprovalDescriptor(
   event: ExtensionUiRequestEvent,
+  bridgedTool: BridgedToolLookup | undefined,
 ): ToolApprovalDescriptor | null {
-  if (event.method !== "select" || !hasExactToolApprovalOptions(event.options)) {
+  const choices = event.method === "select" ? readToolApprovalChoices(event.options) : null;
+  if (!choices) {
     return null;
   }
   const title = readString(event.title);
@@ -118,6 +155,18 @@ function parseToolApprovalDescriptor(
   const body = firstLineBreak < 0 ? "" : title.slice(firstLineBreak).replace(/^\r?\n/, "");
   const bodyLines = body.split(/\r?\n/);
 
+  const mcp = bridgedTool?.(rawToolName);
+  const parsed = mcp
+    ? parseBridgedToolApproval(mcp, body)
+    : parseToolApprovalBody(rawToolName, body, bodyLines);
+  return parsed ? { ...parsed, choices } : null;
+}
+
+function parseToolApprovalBody(
+  rawToolName: string,
+  body: string,
+  bodyLines: string[],
+): Omit<ToolApprovalDescriptor, "choices"> | null {
   switch (rawToolName) {
     case "bash":
       return parseBashApproval(body);
@@ -130,7 +179,19 @@ function parseToolApprovalDescriptor(
   }
 }
 
-function parseBashApproval(body: string): ToolApprovalDescriptor | null {
+function parseBridgedToolApproval(
+  mcp: McpToolIdentity,
+  body: string,
+): Omit<ToolApprovalDescriptor, "choices"> {
+  return {
+    toolName: formatBridgedToolName(mcp),
+    mcp,
+    args: {},
+    ...(body.trim() ? { description: body.trim() } : {}),
+  };
+}
+
+function parseBashApproval(body: string): Omit<ToolApprovalDescriptor, "choices"> | null {
   const match = /(?:^|\r?\n)[\t ]*Command:[\t ]?(.*)$/s.exec(body);
   const command = match?.[1];
   if (!command) {
@@ -144,7 +205,7 @@ function parseBashApproval(body: string): ToolApprovalDescriptor | null {
   };
 }
 
-function parseEditApproval(lines: string[]): ToolApprovalDescriptor | null {
+function parseEditApproval(lines: string[]): Omit<ToolApprovalDescriptor, "choices"> | null {
   const filePath = readPrefixedValue(lines, "File:");
   if (!filePath) {
     return null;
@@ -157,7 +218,7 @@ function parseEditApproval(lines: string[]): ToolApprovalDescriptor | null {
   };
 }
 
-function parseWriteApproval(lines: string[]): ToolApprovalDescriptor | null {
+function parseWriteApproval(lines: string[]): Omit<ToolApprovalDescriptor, "choices"> | null {
   const pathLineIndex = lines.findIndex((line) => line.trim().startsWith("Path:"));
   if (pathLineIndex < 0) {
     return null;
@@ -182,12 +243,28 @@ function parseWriteApproval(lines: string[]): ToolApprovalDescriptor | null {
   };
 }
 
-function hasExactToolApprovalOptions(options: unknown): boolean {
-  return (
-    Array.isArray(options) &&
-    options.length === TOOL_APPROVAL_OPTIONS.length &&
-    options.every((option, index) => option === TOOL_APPROVAL_OPTIONS[index])
+function readToolApprovalChoices(options: unknown): ToolApprovalChoices | null {
+  if (!Array.isArray(options) || !options.every((option) => typeof option === "string")) {
+    return null;
+  }
+  const labels = options as string[];
+  if (
+    labels.at(-1) !== TOOL_APPROVAL_DENY_VALUE ||
+    labels.indexOf(TOOL_APPROVAL_DENY_VALUE) !== labels.length - 1
+  ) {
+    return null;
+  }
+  const approveValue = [TOOL_APPROVAL_ONCE_VALUE, TOOL_APPROVAL_APPROVE_VALUE].find((value) =>
+    labels.includes(value),
   );
+  if (!approveValue) {
+    return null;
+  }
+  const extraValues = labels.slice(0, -1).filter((label) => label !== approveValue);
+  if (!extraValues.every((label) => TOOL_APPROVAL_EXTRA_CHOICE.test(label))) {
+    return null;
+  }
+  return { approveValue, extraValues };
 }
 
 function readPrefixedValue(lines: readonly string[], prefix: string): string | null {

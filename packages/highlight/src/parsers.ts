@@ -1,6 +1,22 @@
 import { defineLanguageFacet, Language, StreamLanguage } from "@codemirror/language";
-import { dart } from "@codemirror/legacy-modes/mode/clike";
+import type { StreamParser } from "@codemirror/language";
+import { dart, kotlin, scala } from "@codemirror/legacy-modes/mode/clike";
+import { cmake } from "@codemirror/legacy-modes/mode/cmake";
+import { diff } from "@codemirror/legacy-modes/mode/diff";
+import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
+import { groovy } from "@codemirror/legacy-modes/mode/groovy";
+import { lua } from "@codemirror/legacy-modes/mode/lua";
+import { perl } from "@codemirror/legacy-modes/mode/perl";
+import { powerShell } from "@codemirror/legacy-modes/mode/powershell";
+import { properties } from "@codemirror/legacy-modes/mode/properties";
+import { protobuf } from "@codemirror/legacy-modes/mode/protobuf";
+import { r } from "@codemirror/legacy-modes/mode/r";
+import { ruby } from "@codemirror/legacy-modes/mode/ruby";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
+import { standardSQL } from "@codemirror/legacy-modes/mode/sql";
+import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { swift } from "@codemirror/legacy-modes/mode/swift";
+import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { parser as jsParser } from "@lezer/javascript";
 import { parser as jsonParser } from "@lezer/json";
 import { parser as cssParser } from "@lezer/css";
@@ -23,82 +39,222 @@ import { nixLanguage } from "./nix/language.js";
 import { hclLanguage } from "./hcl/language.js";
 import { parser as svelteBaseParser } from "./svelte/parser.js";
 import { configureNesting, defaultNesting } from "./svelte/nesting.js";
+import { createLanguageRegistry, once } from "./language-registry.js";
 
-function language(parser: Parser): Language {
-  return new Language(defineLanguageFacet(), parser);
+/**
+ * Every grammar is built on first use. The imports above stay static, but nothing at module scope
+ * touches them: a bundler that inlines requires (Metro with `inlineRequires`) then evaluates a
+ * grammar package only when a file of that language is first highlighted. Node evaluates all of
+ * them at import, as before.
+ */
+type LazyLanguage = () => Language;
+
+function lezer(parser: () => Parser): LazyLanguage {
+  return once(() => new Language(defineLanguageFacet(), parser()));
 }
 
-const languagesByExtension: Record<string, Language> = {
+function legacy(mode: () => StreamParser<unknown>): LazyLanguage {
+  return once(() => StreamLanguage.define(mode()));
+}
+
+const javascript = lezer(() => jsParser);
+const jsx = lezer(() => jsParser.configure({ dialect: "jsx" }));
+const typescript = lezer(() => jsParser.configure({ dialect: "ts" }));
+const tsx = lezer(() => jsParser.configure({ dialect: "ts jsx" }));
+const cpp = lezer(() => cppParser);
+const json = lezer(() => jsonParser);
+const css = lezer(() => cssParser);
+const html = lezer(() => htmlParser);
+const svelte = lezer(() => svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) }));
+const astro = lezer(() => astroParser);
+const vue = lezer(() => vueParser);
+const xml = lezer(() => xmlParser);
+const java = lezer(() => javaParser);
+const python = lezer(() => pythonParser);
+const go = lezer(() => goParser);
+const php = lezer(() => phpParser);
+const yaml = lezer(() => yamlParser);
+const rust = lezer(() => rustParser);
+const elixir = lezer(() => elixirParser);
+const markdown = lezer(() => markdownParser);
+const csharp = once(() => csharpLanguage);
+const nix = once(() => nixLanguage);
+const hcl = once(() => hclLanguage);
+
+const shellLanguage = legacy(() => shell);
+const dockerfileLanguage = legacy(() => dockerFile);
+const diffLanguage = legacy(() => ({
+  ...diff,
+  token(stream, state) {
+    const token = diff.token?.(stream, state) ?? null;
+    if (!token || token === "error") return null;
+    // Legacy diff mode prefixes trailing-whitespace tokens with "error ", which triggers
+    // CodeMirror's "Unknown highlighting tag error" warning on compound tokens.
+    return token.startsWith("error ") ? token.slice("error ".length) : token;
+  },
+}));
+const rubyLanguage = legacy(() => ruby);
+const kotlinLanguage = legacy(() => kotlin);
+const scalaLanguage = legacy(() => scala);
+const powerShellLanguage = legacy(() => powerShell);
+const groovyLanguage = legacy(() => groovy);
+const cmakeLanguage = legacy(() => cmake);
+const propertiesLanguage = legacy(() => properties);
+const perlLanguage = legacy(() => perl);
+const stexLanguage = legacy(() => stex);
+const swiftLanguage = legacy(() => swift);
+const dartLanguage = legacy(() => dart);
+const tomlLanguage = legacy(() => toml);
+const sqlLanguage = legacy(() => standardSQL);
+const luaLanguage = legacy(() => lua);
+const protobufLanguage = legacy(() => protobuf);
+const rLanguage = legacy(() => r);
+
+const byExtension: Record<string, LazyLanguage> = {
   // JavaScript/TypeScript
-  js: language(jsParser),
-  jsx: language(jsParser.configure({ dialect: "jsx" })),
-  ts: language(jsParser.configure({ dialect: "ts" })),
-  tsx: language(jsParser.configure({ dialect: "ts jsx" })),
-  mjs: language(jsParser),
-  cjs: language(jsParser),
+  js: javascript,
+  jsx: jsx,
+  ts: typescript,
+  tsx: tsx,
+  mjs: javascript,
+  cjs: javascript,
   // C / C++ / Objective-C
-  c: language(cppParser),
-  h: language(cppParser),
-  cc: language(cppParser),
-  cpp: language(cppParser),
-  cxx: language(cppParser),
-  hpp: language(cppParser),
-  hxx: language(cppParser),
-  m: language(cppParser),
-  mm: language(cppParser),
+  c: cpp,
+  h: cpp,
+  cc: cpp,
+  cpp: cpp,
+  cxx: cpp,
+  hpp: cpp,
+  hxx: cpp,
+  m: cpp,
+  mm: cpp,
   // JSON
-  json: language(jsonParser),
+  json: json,
   // CSS
-  css: language(cssParser),
-  scss: language(cssParser),
+  css: css,
+  scss: css,
   // HTML
-  html: language(htmlParser),
-  htm: language(htmlParser),
+  html: html,
+  htm: html,
   // Svelte
-  svelte: language(svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) })),
+  svelte: svelte,
   // Astro
-  astro: language(astroParser),
+  astro: astro,
   // Vue
-  vue: language(vueParser),
+  vue: vue,
   // XML
-  xml: language(xmlParser),
+  xml: xml,
   // Java
-  java: language(javaParser),
+  java: java,
   // Python
-  py: language(pythonParser),
+  py: python,
   // Go
-  go: language(goParser),
+  go: go,
   // PHP
-  php: language(phpParser),
+  php: php,
   // YAML
-  yaml: language(yamlParser),
-  yml: language(yamlParser),
+  yaml: yaml,
+  yml: yaml,
   // Rust
-  rs: language(rustParser),
+  rs: rust,
+  // Shell
+  sh: shellLanguage,
+  bash: shellLanguage,
+  zsh: shellLanguage,
+  // Docker
+  dockerfile: dockerfileLanguage,
   // Swift
-  swift: StreamLanguage.define(swift),
+  swift: swiftLanguage,
   // Dart
-  dart: StreamLanguage.define(dart),
+  dart: dartLanguage,
+  // Diff / patch (unified diff format)
+  diff: diffLanguage,
+  patch: diffLanguage,
+  // Ruby
+  rb: rubyLanguage,
+  rbw: rubyLanguage,
+  rake: rubyLanguage,
+  gemspec: rubyLanguage,
+  ru: rubyLanguage,
+  jbuilder: rubyLanguage,
+  podspec: rubyLanguage,
+  thor: rubyLanguage,
+  // Kotlin
+  kt: kotlinLanguage,
+  kts: kotlinLanguage,
+  // Scala
+  scala: scalaLanguage,
+  sc: scalaLanguage,
+  // TOML
+  toml: tomlLanguage,
+  // SQL
+  sql: sqlLanguage,
+  // Lua
+  lua: luaLanguage,
+  // Protobuf
+  proto: protobufLanguage,
+  // PowerShell
+  ps1: powerShellLanguage,
+  psm1: powerShellLanguage,
+  psd1: powerShellLanguage,
+  // Groovy / Gradle
+  groovy: groovyLanguage,
+  gradle: groovyLanguage,
+  // CMake
+  cmake: cmakeLanguage,
+  // Properties / INI
+  properties: propertiesLanguage,
+  ini: propertiesLanguage,
+  conf: propertiesLanguage,
+  // R
+  r: rLanguage,
+  // Perl
+  pl: perlLanguage,
+  pm: perlLanguage,
+  // LaTeX / TeX
+  tex: stexLanguage,
+  sty: stexLanguage,
+  cls: stexLanguage,
   // C#
-  cs: csharpLanguage,
+  cs: csharp,
   // Nix
-  nix: nixLanguage,
+  nix: nix,
   // Terraform / HCL
-  tf: hclLanguage,
-  tfvars: hclLanguage,
-  hcl: hclLanguage,
+  tf: hcl,
+  tfvars: hcl,
+  hcl: hcl,
   // Elixir
-  ex: language(elixirParser),
-  exs: language(elixirParser),
+  ex: elixir,
+  exs: elixir,
   // Markdown
-  md: language(markdownParser),
-  mdx: language(markdownParser),
+  md: markdown,
+  mdx: markdown,
 };
 
+const registry = createLanguageRegistry({
+  byExtension,
+  byFilename: {
+    // Ruby
+    Gemfile: rubyLanguage,
+    Rakefile: rubyLanguage,
+    Guardfile: rubyLanguage,
+    Capfile: rubyLanguage,
+    Podfile: rubyLanguage,
+    Vagrantfile: rubyLanguage,
+    Brewfile: rubyLanguage,
+    Berksfile: rubyLanguage,
+    Thorfile: rubyLanguage,
+    Fastfile: rubyLanguage,
+    Appfile: rubyLanguage,
+    Dangerfile: rubyLanguage,
+    // CMake
+    "CMakeLists.txt": cmakeLanguage,
+  },
+  byFilenameIgnoringCase: { dockerfile: dockerfileLanguage },
+});
+
 export function getLanguageForFile(filename: string): Language | null {
-  const ext = filename.split(".").pop()?.toLowerCase();
-  if (!ext) return null;
-  return languagesByExtension[ext] ?? null;
+  return registry.find(filename);
 }
 
 export function getParserForFile(filename: string): Parser | null {
@@ -106,9 +262,9 @@ export function getParserForFile(filename: string): Parser | null {
 }
 
 export function isLanguageSupported(filename: string): boolean {
-  return getParserForFile(filename) !== null;
+  return registry.supports(filename);
 }
 
 export function getSupportedExtensions(): string[] {
-  return Object.keys(languagesByExtension);
+  return registry.extensions();
 }

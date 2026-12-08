@@ -20,7 +20,7 @@ export const Route = createFileRoute("/{-$locale}/sponsor")({
 
 function Sponsor() {
   return (
-    <SiteShell width="default">
+    <SiteShell width="default" sponsors="sponsor-page">
       <div className="space-y-24">
         <SponsorPaseoSection />
         <SponsorSpotSection />

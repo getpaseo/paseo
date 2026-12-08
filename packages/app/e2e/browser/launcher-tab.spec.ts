@@ -5,7 +5,7 @@ import {
   assertNewTabMenuTriggerVisible,
   openNewTabMenuWithShortcut,
   clickNewChat,
-  clickNewTerminal,
+  openNewTerminalMenuItem,
   countTabsOfKind,
   waitForTabBar,
   pressNewTabShortcut,
@@ -25,6 +25,7 @@ import {
   type TerminalProfile,
 } from "../support/helpers/new-workspace-launch";
 import { gotoAppShell } from "../support/helpers/app";
+import { runCommandCenterItem } from "../support/helpers/command-center";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import { getServerId } from "../support/helpers/server-id";
 
@@ -125,12 +126,15 @@ test.describe("Tab creation", () => {
   }) => {
     await gotoWorkspace(page, workspace.workspaceId);
     await assertNewTabMenuTriggerVisible(page);
-    await pressNewTabShortcut(page);
     const newTabs = page
       .locator('[data-testid^="workspace-tab-tab_"]')
       .filter({ hasText: "New tab" });
+    // The workspace opens on a New tab of its own; count from the tab the shortcut adds.
     await expect(newTabs.first()).toBeVisible();
-    const countBefore = await newTabs.count();
+    const openedCount = await newTabs.count();
+    await pressNewTabShortcut(page);
+    await expect(newTabs).toHaveCount(openedCount + 1);
+    const countBefore = openedCount + 1;
     const draftCount = await countTabsOfKind(page, "draft");
 
     await test.step("opening the plus menu leaves the current tabs intact", async () => {
@@ -189,6 +193,20 @@ test.describe("Tab creation", () => {
     await expect(agent).toBeFocused();
   });
 
+  test("the Command Center's New terminal row replaces a focused New tab", async ({ page }) => {
+    await gotoWorkspace(page, workspace.workspaceId);
+    await openNewTabMenuWithShortcut(page);
+    const tabs = (await getTabTestIds(page)).length;
+
+    await runCommandCenterItem(page, "New terminal");
+
+    await expect(
+      page.getByTestId("workspace-new-tab-panel").filter({ visible: true }),
+    ).toBeHidden();
+    await expectTerminalSurfaceVisible(page);
+    await expect.poll(async () => (await getTabTestIds(page)).length).toBe(tabs);
+  });
+
   test("the Agent menu creates a draft and shows its composer within the visual budget", async ({
     page,
   }) => {
@@ -210,20 +228,26 @@ test.describe("Tab creation", () => {
 
   test("the Terminal menu creates a terminal within the visual budget", async ({ page }) => {
     test.setTimeout(45_000);
-    await gotoWorkspace(page, workspace.workspaceId);
+    // Its own workspace: a terminal left by an earlier test would satisfy the surface locator.
+    const terminalWorkspace = await seedWorkspace({ repoPrefix: "launcher-terminal-e2e-" });
 
-    const elapsed = await measureTileTransition(
-      page,
-      () => clickNewTerminal(page),
-      terminalSurfaceLocator(page),
-      20_000,
-    );
-    expect(elapsed).toBeLessThan(5_000);
-    await expectTerminalSurfaceVisible(page);
+    try {
+      await gotoWorkspace(page, terminalWorkspace.workspaceId);
+      const terminalItem = await openNewTerminalMenuItem(page);
 
-    const tabsAfter = await getTabTestIds(page);
-    const terminalTabs = tabsAfter.filter((id) => id.includes("terminal"));
-    expect(terminalTabs.length).toBeGreaterThanOrEqual(1);
+      const elapsed = await measureTileTransition(
+        page,
+        () => terminalItem.click(),
+        terminalSurfaceLocator(page),
+        20_000,
+      );
+      expect(elapsed).toBeLessThan(5_000);
+
+      const tabsAfter = await getTabTestIds(page);
+      expect(tabsAfter.filter((id) => id.includes("terminal"))).toHaveLength(1);
+    } finally {
+      await terminalWorkspace.cleanup();
+    }
   });
 
   test("launching a profile from the New tab menu drops its empty prompt argument", async ({

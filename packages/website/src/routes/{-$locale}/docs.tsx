@@ -4,11 +4,12 @@ import { useCallback, useMemo, useState } from "react";
 import { DocsBreadcrumbs } from "~/components/docs-breadcrumbs";
 import { DocsNav } from "~/components/docs-nav";
 import { DocsOutline } from "~/components/docs-outline";
-import { SponsorsSection } from "~/components/sponsorship";
+import { SponsorsRail, SponsorsSection } from "~/components/sponsorship";
 import { useTranslation } from "react-i18next";
 import { buildDocsNavTree, getDoc, getDocs } from "~/docs";
 import { splitLocalePath, useLocale, useLocalizePath } from "~/i18n";
 import { LanguageSelector } from "~/components/language-selector";
+import { PaseoLockup } from "~/components/paseo-brand";
 import "~/styles.css";
 
 export const Route = createFileRoute("/{-$locale}/docs")({
@@ -35,9 +36,12 @@ function DocsLayout() {
       {/* Mobile header */}
       <header className="lg:hidden sticky top-0 z-50 bg-background border-b border-border">
         <div className="flex items-center justify-between p-4">
-          <Link to={localize("/")} className="flex items-center gap-3">
-            <img src="/logo.svg" alt="Paseo" className="w-6 h-6" />
-            <span className="text-lg font-medium">Paseo</span>
+          <Link
+            to={localize("/")}
+            aria-label="Paseo"
+            className="inline-flex items-center text-foreground"
+          >
+            <PaseoLockup className="h-[22px] w-auto" />
           </Link>
           <div className="flex items-center gap-3">
             <LanguageSelector />
@@ -63,9 +67,12 @@ function DocsLayout() {
         {/* Desktop sidebar */}
         <aside className="hidden lg:block sticky top-0 h-screen w-60 shrink-0 border-r border-border p-6 overflow-y-auto">
           <div className="flex items-center justify-between gap-3 mb-8">
-            <Link to={localize("/")} className="flex items-center gap-3">
-              <img src="/logo.svg" alt="Paseo" className="w-6 h-6" />
-              <span className="text-lg font-medium">Paseo</span>
+            <Link
+              to={localize("/")}
+              aria-label="Paseo"
+              className="inline-flex items-center text-foreground"
+            >
+              <PaseoLockup className="h-[22px] w-auto" />
             </Link>
             <LanguageSelector />
           </div>
@@ -77,13 +84,14 @@ function DocsLayout() {
           <div className="max-w-prose mx-auto">
             {doc && <DocsBreadcrumbs doc={doc} tree={tree} />}
             <Outlet />
-            <SponsorsSection placement="footer" />
+            <SponsorsSection surface="docs-footer" />
           </div>
         </main>
 
-        {/* Right outline */}
-        <aside className="hidden xl:block sticky top-0 h-screen w-60 shrink-0 px-2 overflow-y-auto">
+        {/* Right outline, with the sponsors under it */}
+        <aside className="hidden xl:flex flex-col sticky top-0 h-screen w-60 shrink-0 px-2 overflow-y-auto">
           {doc && <DocsOutline headings={doc.headings} />}
+          <SponsorsRail />
         </aside>
       </div>
     </div>

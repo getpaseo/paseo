@@ -100,7 +100,6 @@ function makeManagedAgent(args: {
       ...(args.nativeHandle ? { nativeHandle: args.nativeHandle } : {}),
       metadata: { provider, cwd: args.cwd },
     },
-    historyPrimed: true,
     lastUserMessageAt: null,
     attention: { requiresAttention: false },
     foregroundTurnWaiters: new Set(),
@@ -276,6 +275,47 @@ test("listImportableProviderSessions filters, sorts, limits, and projects import
       },
     ],
   });
+});
+
+test("listImportableProviderSessions excludes sessions recorded in active previousSessions", async () => {
+  const cwd = "/tmp/project";
+  const previousClaude = makeImportableSession({
+    provider: "claude",
+    sessionId: "claude-before-switch",
+    cwd,
+    lastActivityAt: "2026-04-30T12:02:00.000Z",
+  });
+  const freshClaude = makeImportableSession({
+    provider: "claude",
+    sessionId: "claude-unimported",
+    cwd,
+    lastActivityAt: "2026-04-30T12:01:00.000Z",
+  });
+  const listImportableSessions = vi.fn(async (options?: { limit?: number }) =>
+    makeImportableSessionsResult([previousClaude, freshClaude].slice(0, options?.limit)),
+  );
+
+  const result = await listImportableProviderSessions({
+    request: makeRequest({ cwd, providers: ["claude"], limit: 5 }),
+    agentManager: {
+      listAgents: () => [],
+      listImportableSessions,
+    },
+    agentStorage: {
+      listAll: async () => [
+        {
+          id: "agent-switched",
+          provider: "codex",
+          persistence: { provider: "codex", sessionId: "codex-after-switch" },
+          previousSessions: [{ provider: "claude", sessionId: "claude-before-switch" }],
+        } as StoredAgentRecord,
+      ],
+    },
+    providerSnapshotManager: { getProviderLabel: () => "Claude" },
+  });
+
+  expect(result.filteredAlreadyImportedCount).toBe(1);
+  expect(result.entries.map((entry) => entry.providerHandleId)).toEqual(["claude-unimported"]);
 });
 
 test("listImportableProviderSessions looks past already-imported rows to fill the requested limit", async () => {
@@ -460,6 +500,131 @@ test("listImportableProviderSessions includes an archived provider session still
   expect(result.filteredAlreadyImportedCount).toBe(0);
 });
 
+test("listImportableProviderSessions excludes archived background and internal agent sessions", async () => {
+  const cwd = "/tmp/project";
+  const archivedBackgroundSession = makeImportableSession({
+    provider: "claude",
+    sessionId: "archived-background-session",
+    cwd,
+    title: "Background plugin session",
+    lastActivityAt: "2026-04-30T12:02:00.000Z",
+  });
+  const archivedInternalSession = makeImportableSession({
+    provider: "claude",
+    sessionId: "archived-internal-session",
+    cwd,
+    title: "Internal helper session",
+    lastActivityAt: "2026-04-30T12:01:00.000Z",
+  });
+  const archivedForegroundSession = makeImportableSession({
+    provider: "claude",
+    sessionId: "archived-foreground-session",
+    cwd,
+    title: "Archived foreground session",
+    lastActivityAt: "2026-04-30T12:00:00.000Z",
+  });
+
+  const result = await listImportableProviderSessions({
+    request: makeRequest({ cwd, providers: ["claude"] }),
+    agentManager: {
+      listAgents: () => [],
+      listImportableSessions: async () =>
+        makeImportableSessionsResult([
+          archivedBackgroundSession,
+          archivedInternalSession,
+          archivedForegroundSession,
+        ]),
+    },
+    agentStorage: {
+      listAll: async () => [
+        {
+          id: "00000000-0000-4000-8000-000000000634",
+          provider: "claude",
+          background: true,
+          archivedAt: "2026-04-30T12:03:00.000Z",
+          persistence: {
+            provider: "claude",
+            sessionId: "archived-background-session",
+          },
+        } as StoredAgentRecord,
+        {
+          id: "00000000-0000-4000-8000-000000000635",
+          provider: "claude",
+          internal: true,
+          archivedAt: "2026-04-30T12:03:00.000Z",
+          persistence: {
+            provider: "claude",
+            sessionId: "archived-internal-session",
+          },
+        } as StoredAgentRecord,
+        {
+          id: "00000000-0000-4000-8000-000000000636",
+          provider: "claude",
+          archivedAt: "2026-04-30T12:03:00.000Z",
+          persistence: {
+            provider: "claude",
+            sessionId: "archived-foreground-session",
+          },
+        } as StoredAgentRecord,
+      ],
+    },
+    providerSnapshotManager: { getProviderLabel: () => "Claude" },
+  });
+
+  expect(result.entries.map((entry) => entry.providerHandleId)).toEqual([
+    "archived-foreground-session",
+  ]);
+  expect(result.filteredAlreadyImportedCount).toBe(2);
+});
+
+test("listImportableProviderSessions excludes an archived background agent still loaded in memory", async () => {
+  const cwd = "/tmp/project";
+  const agentId = "00000000-0000-4000-8000-000000000637";
+  const archivedBackgroundSession = makeImportableSession({
+    provider: "claude",
+    sessionId: "archived-live-background-session",
+    cwd,
+    title: "Background live session",
+    lastActivityAt: "2026-04-30T12:00:00.000Z",
+  });
+
+  const result = await listImportableProviderSessions({
+    request: makeRequest({ cwd, providers: ["claude"] }),
+    agentManager: {
+      listAgents: () => [
+        {
+          ...makeManagedAgent({
+            id: agentId,
+            provider: "claude",
+            cwd,
+            sessionId: "archived-live-background-session",
+          }),
+          background: true,
+        },
+      ],
+      listImportableSessions: async () => makeImportableSessionsResult([archivedBackgroundSession]),
+    },
+    agentStorage: {
+      listAll: async () => [
+        {
+          id: agentId,
+          provider: "claude",
+          background: true,
+          archivedAt: "2026-04-30T12:01:00.000Z",
+          persistence: {
+            provider: "claude",
+            sessionId: "archived-live-background-session",
+          },
+        } as StoredAgentRecord,
+      ],
+    },
+    providerSnapshotManager: { getProviderLabel: () => "Claude" },
+  });
+
+  expect(result.entries).toEqual([]);
+  expect(result.filteredAlreadyImportedCount).toBe(1);
+});
+
 test("listImportableProviderSessions filters out metadata generation sessions", async () => {
   const cwd = "/tmp/project";
   const sessions = [
@@ -579,6 +744,39 @@ test("normalizeImportAgentRequest accepts new and legacy import handle shapes", 
   });
 });
 
+test("normalizeImportAgentRequest carries a request for a new workspace", () => {
+  expect(
+    normalizeImportAgentRequest({
+      type: "import_agent_request",
+      requestId: "new-workspace",
+      providerId: "codex",
+      providerHandleId: "thread-1",
+      cwd: "/tmp/repo",
+      newWorkspace: true,
+    }),
+  ).toEqual({
+    requestId: "new-workspace",
+    provider: "codex",
+    providerHandleId: "thread-1",
+    cwd: "/tmp/repo",
+    newWorkspace: true,
+  });
+});
+
+test("normalizeImportAgentRequest rejects a request for both an existing and a new workspace", () => {
+  expect(
+    normalizeImportAgentRequest({
+      type: "import_agent_request",
+      requestId: "conflicting-placement",
+      providerId: "codex",
+      providerHandleId: "thread-1",
+      cwd: "/tmp/repo",
+      workspaceId: "wks_0000000000000001",
+      newWorkspace: true,
+    }),
+  ).toEqual({ error: "Import targets either workspaceId or a new workspace, not both" });
+});
+
 function makeStoredProviderSession(input: {
   id: string;
   cwd: string;
@@ -678,8 +876,7 @@ class ProviderImportHarness {
         this.activeAgent = this.snapshot;
         return this.snapshot;
       },
-      hydrateTimelineFromProvider: async () => {},
-      getTimeline: () => this.timeline,
+      getTimeline: async () => this.timeline,
       closeAgent: async (agentId: string) => {
         this.closedAgentIds.push(agentId);
         this.activeAgent = null;

@@ -233,6 +233,63 @@ test("opening an agent focuses the composer when a mouse drives the UI", async (
   }
 });
 
+/** The composer frame's border colour once its border-color transition has finished. */
+async function readSettledFrameBorder(page: Page): Promise<string> {
+  return composerLocator(page).evaluate(async (input) => {
+    let frame = input.parentElement;
+    while (frame && parseFloat(getComputedStyle(frame).borderTopWidth) < 1) {
+      frame = frame.parentElement;
+    }
+    if (!frame) throw new Error("Composer frame has no border");
+    while (frame.getAnimations().length > 0) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    return getComputedStyle(frame).borderTopColor;
+  });
+}
+
+// `borderAccent` at rest, `borderFocus` while focused: greys in both themes, never the accent.
+const FRAME_BORDERS = {
+  dark: { rest: "rgb(47, 53, 52)", focus: "rgb(66, 70, 69)" },
+  light: { rest: "rgb(236, 236, 241)", focus: "rgb(208, 208, 213)" },
+} as const;
+
+for (const colorScheme of ["dark", "light"] as const) {
+  test(`the composer frame takes a neutral border on focus in the ${colorScheme} theme`, async ({
+    page,
+  }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-frame-focus-",
+      title: "Composer frame focus",
+    });
+    const borders = FRAME_BORDERS[colorScheme];
+
+    try {
+      await page.emulateMedia({ colorScheme });
+      await openAgentRoute(page, agent);
+      const composer = composerLocator(page);
+      await expectComposerVisible(page);
+      await page.mouse.move(0, 0);
+      await blurComposerInput(page);
+      expect(await readSettledFrameBorder(page)).toBe(borders.rest);
+
+      await composer.click();
+      await page.mouse.move(0, 0);
+      await expectComposerFocused(page);
+      expect(await readSettledFrameBorder(page)).toBe(borders.focus);
+
+      await blurComposerInput(page);
+      expect(await readSettledFrameBorder(page)).toBe(borders.rest);
+
+      // Hover alone leaves the frame at rest, so the border only ever means focus.
+      await composer.hover();
+      expect(await readSettledFrameBorder(page)).toBe(borders.rest);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+}
+
 async function waitForAnimationFrames(page: Page, count: number): Promise<void> {
   await page.evaluate(async (frames) => {
     for (let frame = 0; frame < frames; frame += 1) {
@@ -348,19 +405,22 @@ const COMPACT_PANELS = [
   },
 ] as const;
 
-for (const panel of COMPACT_PANELS) {
-  test(`closing the compact ${panel.name} does not restore composer focus`, async ({ page }) => {
-    const agent = await seedMockAgentWorkspace({
-      repoPrefix: "composer-focus-panel-",
-      title: `Composer focus under ${panel.name}`,
-    });
-    const draft = "Line one\nLine two\nLine three";
-    try {
-      await resizeComposerViewport(page, "portrait");
-      await openAgentRoute(page, agent);
-      await expectComposerVisible(page);
+test("closing compact panels keeps the composer unfocused and preserves its draft", async ({
+  page,
+}) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "composer-focus-panel-",
+    title: "Composer focus under compact panels",
+  });
+  const draft = "Line one\nLine two\nLine three";
 
-      await test.step("an untouched editor stays untouched", async () => {
+  try {
+    await resizeComposerViewport(page, "portrait");
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves an untouched editor unfocused`, async () => {
         await expectComposerNotFocused(page);
         await panel.open(page);
         await panel.expectOpen(page);
@@ -368,8 +428,10 @@ for (const panel of COMPACT_PANELS) {
         await panel.expectClosed(page);
         await expectComposerNotFocused(page);
       });
+    }
 
-      await test.step("an inline editor blurred under the panel stays blurred", async () => {
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves a blurred inline editor unfocused`, async () => {
         await composerLocator(page).fill(draft);
         await composerLocator(page).click();
         await expectComposerFocused(page);
@@ -381,8 +443,10 @@ for (const panel of COMPACT_PANELS) {
         await expectComposerNotFocused(page);
         await expectComposerDraft(page, draft);
       });
+    }
 
-      await test.step("a fullscreen editor blurred under the panel stays blurred", async () => {
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves a blurred fullscreen editor unfocused`, async () => {
         await composerLocator(page).click();
         await enterComposerFullscreen(page);
         await expectComposerFullscreenControls(page);
@@ -398,8 +462,8 @@ for (const panel of COMPACT_PANELS) {
         await exitComposerFullscreen(page);
         await expectWorkspaceHeaderVisible(page);
       });
-    } finally {
-      await agent.cleanup();
     }
-  });
-}
+  } finally {
+    await agent.cleanup();
+  }
+});

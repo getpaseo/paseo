@@ -19,6 +19,7 @@ import {
 import type { UsageSourceRegistration } from "@getpaseo/plugin/server";
 import { execCommand } from "@getpaseo/plugin/server";
 import contribute from "../index.server.js";
+import { createMuseProvider } from "../server/provider.js";
 
 const connections: ProviderConnection[] = [];
 const roots: string[] = [];
@@ -72,8 +73,9 @@ async function harness(
   async function wait(
     predicate: (event: ProviderEvent) => boolean,
     from = 0,
+    timeoutMs = 5000,
   ): Promise<ProviderEvent> {
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const event = events.slice(from).find(predicate);
       if (event) return event;
@@ -88,8 +90,11 @@ async function harness(
   }
   async function open(
     persistence?: Extract<ProviderInput, { type: "session.open" }>["persistence"],
-    mode = "onRequest",
-    model: string | null = "meta/muse-spark-1.3",
+    {
+      mode = "onRequest",
+      model = "meta/muse-spark-1.3",
+      systemPrompt = "Test instructions",
+    }: { mode?: string; model?: string | null; systemPrompt?: string } = {},
   ) {
     await send({
       type: "session.open",
@@ -105,7 +110,7 @@ async function harness(
         mode,
         model: model ?? undefined,
         thinkingOption: "high",
-        systemPrompt: "Test instructions",
+        systemPrompt,
       },
       persistence,
       history: "replay",
@@ -160,6 +165,113 @@ test("registration exposes Muse with a daemon-resolved command", () => {
     command: ["muse"],
     icon: "icon.svg",
   });
+});
+test("a session's launch wrap starts Muse serve and the session runs through it", async () => {
+  const h = await harness();
+  const launcher = path.join(h.root, "launcher.mjs");
+  const marker = path.join(h.root, "wrapped.json");
+  await writeFile(
+    launcher,
+    [
+      'import { spawn } from "node:child_process";',
+      'import { writeFileSync } from "node:fs";',
+      "const [command, ...args] = process.argv.slice(2);",
+      "writeFileSync(process.env.MUSE_TEST_WRAP_MARKER, JSON.stringify([command, ...args]));",
+      'const child = spawn(command, args, { stdio: "inherit" });',
+      'child.on("exit", (code) => process.exit(code ?? 1));',
+      "",
+    ].join("\n"),
+  );
+  const from = await h.send({
+    type: "session.open",
+    requestId: "open",
+    sessionId: "paseo-session",
+    config: {
+      cwd: h.root,
+      env: { MUSE_TEST_WRAP_MARKER: marker },
+      settings: {},
+      mcpServers: {},
+      persist: true,
+      mode: "onRequest",
+      model: "meta/muse-spark-1.3",
+      systemPrompt: "Test instructions",
+      wrap: [process.execPath, launcher],
+    },
+    history: "replay",
+  });
+  expect(
+    await h.wait(
+      (event) => event.type === "session.ready" || event.type === "request.failed",
+      from,
+    ),
+  ).toMatchObject({ type: "session.ready" });
+  const wrapped = JSON.parse(await readFile(marker, "utf8")) as string[];
+  expect(wrapped.slice(0, h.launch.args.length + 2)).toEqual([
+    h.launch.command,
+    ...h.launch.args,
+    "serve",
+  ]);
+});
+test("installation links to the Muse guide and reports the installed version", async () => {
+  const provider = registration();
+  const launch = {
+    command: process.execPath,
+    args: [fileURLToPath(new URL("./fake-muse.mjs", import.meta.url))],
+    env: { MUSE_TEST_VERSION: "1.7.2" },
+  };
+  const signal = new AbortController().signal;
+  expect(provider.installation?.installUrl).toBe("https://paseo.sh/docs/muse-code");
+  await expect(
+    provider.installation?.inspect?.({ launch: { ...launch, resolved: true }, signal }),
+  ).resolves.toEqual({ status: "installed", version: "1.7.2" });
+  await expect(
+    provider.installation?.inspect?.({
+      launch: { ...launch, command: "muse", resolved: false },
+      signal,
+    }),
+  ).resolves.toEqual({ status: "not_installed" });
+});
+test("installation reports the build as the installed version", async () => {
+  const provider = registration();
+  const launch = {
+    command: process.execPath,
+    args: [fileURLToPath(new URL("./fake-muse.mjs", import.meta.url))],
+    env: { MUSE_TEST_VERSION: "1.4.18 (1.4.18-R8600.1)" },
+    resolved: true,
+  };
+  await expect(
+    provider.installation?.inspect?.({ launch, signal: new AbortController().signal }),
+  ).resolves.toEqual({ status: "installed", version: "1.4.18-R8600.1" });
+});
+test("update check compares the installed build with the launcher's channel", async () => {
+  const channels: string[] = [];
+  const provider = createMuseProvider(new MuseUsage(), {
+    async readChannelRelease({ channel }) {
+      channels.push(channel);
+      return channel === "muse-beta"
+        ? { version: "1.5.0-R9000.2", notificationText: "Faster startup" }
+        : { version: "1.4.18-R8587.1", notificationText: "" };
+    },
+  });
+  const signal = new AbortController().signal;
+  const check = (installedVersion: string, env: Record<string, string> = {}) =>
+    provider.installation?.checkForUpdates?.({
+      launch: { command: "muse", args: [], env, resolved: true },
+      installedVersion,
+      signal,
+    });
+
+  await expect(check("1.4.18-R8587.1")).resolves.toEqual({ status: "current" });
+  await expect(check("1.4.18-R8587.1", { MUSE_CHANNEL: "muse-beta" })).resolves.toEqual({
+    status: "available",
+    versions: ["1.5.0-R9000.2"],
+    message: "Faster startup",
+  });
+  await expect(check("1.4.1")).resolves.toEqual({
+    status: "unknown",
+    message: "This Muse Code does not report its build",
+  });
+  expect(channels).toEqual(["muse-stable", "muse-beta"]);
 });
 test("catalog uses model effort variants, modes, and bounded cached discovery", async () => {
   const h = await harness("catalog-controls");
@@ -303,7 +415,7 @@ test("multi-stage approvals surface Stage 2 then Stage 3 and send the current re
 });
 test("Full access automatically answers every escalated stage with the published allow-once choice", async () => {
   const h = await harness("multi-stage-approval");
-  await h.open(undefined, "allowAll");
+  await h.open(undefined, { mode: "allowAll" });
   await h.prompt();
   await h.wait((event) => event.type === "session.turn" && event.state === "completed");
   expect(h.events.filter((event) => event.type === "session.permission")).toEqual([]);
@@ -330,8 +442,8 @@ test("interrupt awaits cancelled terminal and reconciles the tool", async () => 
     ),
   ).toBeGreaterThan(terminalIndex);
 });
-test("a fresh connection restores earlier messages from persisted session state", async () => {
-  const original = await harness();
+test("resume restores earlier messages and sends the current system prompt once", async () => {
+  const original = await harness("image-followup");
   const historyPath = path.join(original.root, "native-history.ndjson");
   original.launch.env.MUSE_TEST_HISTORY = historyPath;
   await original.open();
@@ -359,10 +471,12 @@ test("a fresh connection restores earlier messages from persisted session state"
     }),
   );
   await original.connection.close();
-  const reopened = await harness("text-reasoning", { MUSE_TEST_HISTORY: historyPath });
-  expect(await reopened.open(JSON.parse(await readFile(persistencePath, "utf8")))).toMatchObject({
-    type: "session.ready",
-  });
+  const reopened = await harness("image-followup", { MUSE_TEST_HISTORY: historyPath });
+  expect(
+    await reopened.open(JSON.parse(await readFile(persistencePath, "utf8")), {
+      systemPrompt: "Updated instructions",
+    }),
+  ).toMatchObject({ type: "session.ready" });
   const restored = reopened.events
     .filter((event) => event.type === "timeline.item")
     .map((event) => event.item)
@@ -375,6 +489,19 @@ test("a fresh connection restores earlier messages from persisted session state"
   expect(reopened.events.filter((event) => event.type === "session.turn")).toEqual([]);
   await reopened.prompt();
   await reopened.wait((event) => event.type === "session.turn" && event.state === "completed");
+  const from = await reopened.prompt();
+  await reopened.wait(
+    (event) => event.type === "session.turn" && event.state === "completed",
+    from,
+  );
+  const turns = (await reopened.recorded()).filter((frame) => frame.method === "turn/start");
+  expect(turns.map((frame) => frame.params.input)).toEqual([
+    [
+      { type: "text", text: "<system_instructions>\nUpdated instructions\n</system_instructions>" },
+      { type: "text", text: "hello" },
+    ],
+    [{ type: "text", text: "hello" }],
+  ]);
 });
 
 for (const cursor of [undefined, "v:old:7"]) {
@@ -435,6 +562,35 @@ test("image turn sends a native image and the subsequent text turn succeeds", as
   });
   expect(turns[1].params.input).toEqual([{ type: "text", text: "hello" }]);
 });
+test.each(["complete", "partial"])(
+  "keeps context and token usage together with %s Muse pricing",
+  async (pricing) => {
+    const h = await harness("text-reasoning", { MUSE_TEST_PRICED_USAGE: pricing });
+    await h.open();
+    await h.prompt();
+    await h.wait((event) => event.type === "session.turn" && event.state === "completed");
+    const snapshots = h.events.flatMap((event) =>
+      event.type === "session.usage" ? [event.usage] : [],
+    );
+    const tokens = { inputTokens: 38169, outputTokens: 663, cachedInputTokens: 12000 };
+    expect(snapshots.slice(-3)).toEqual([
+      { contextWindowUsedTokens: 5000, contextWindowMaxTokens: 100000 },
+      {
+        ...tokens,
+        totalCostUsd: pricing === "complete" ? 0.25 : undefined,
+        contextWindowUsedTokens: 5000,
+        contextWindowMaxTokens: 100000,
+      },
+      {
+        ...tokens,
+        totalCostUsd: pricing === "complete" ? 0.25 : undefined,
+        contextWindowUsedTokens: 7000,
+        contextWindowMaxTokens: 100000,
+      },
+    ]);
+  },
+);
+
 for (const source of ["live", "history", "backfill"]) {
   test(`reminder housekeeping emits no timeline items or child sessions from ${source}`, async () => {
     const scenario = source === "history" ? "resume-without-cursor" : "text-reasoning";
@@ -782,7 +938,7 @@ for (const [configuredModel, catalogModels, expectedModel] of [
       MUSE_TEST_NULL_MODEL: "1",
       MUSE_TEST_MODELS: JSON.stringify(catalogModels),
     });
-    expect(await h.open(undefined, "onRequest", configuredModel || null)).toEqual({
+    expect(await h.open(undefined, { model: configuredModel || null })).toEqual({
       type: "session.ready",
       requestId: "open",
       sessionId: "paseo-session",
@@ -1443,6 +1599,7 @@ for (const usage of [
       expect(report).toMatchObject({
         status: "available",
         planLabel: "Pro",
+        observedAt: new Date(usage.usage.observedAtMs).toISOString(),
         windows: [
           {
             id: "five_hour",
@@ -1678,6 +1835,45 @@ test("closes the whole Muse host after an uncorrelated MSP error", async () => {
   }
 }, 15000);
 
+test.runIf(process.platform !== "win32")(
+  "a Muse close that fails because the host's pipes stay open succeeds when retried",
+  async () => {
+    const h = await stubbornHostHarness({ MUSE_TEST_PIPE_HOLDER: "1" });
+    let holderPid: number | undefined;
+    try {
+      await h.open();
+      holderPid = (await h.recorded()).find((row) => row.event === "pipeHolder")?.pid;
+      expect(holderPid).toBeDefined();
+
+      const from = await h.send({
+        type: "session.close",
+        sessionId: "paseo-session",
+        requestId: "close-1",
+      });
+      const failed = await h.wait(
+        (e) => e.type === "request.failed" && e.requestId === "close-1",
+        from,
+        10_000,
+      );
+      expect(failed).toMatchObject({
+        error: { message: "Muse host did not close after termination" },
+      });
+
+      process.kill(holderPid!, "SIGKILL");
+      const retry = await h.send({
+        type: "session.close",
+        sessionId: "paseo-session",
+        requestId: "close-2",
+      });
+      await h.wait((e) => e.type === "request.completed" && e.requestId === "close-2", retry);
+      expect(h.events.filter((e) => e.type === "session.closed")).toHaveLength(1);
+    } finally {
+      await cleanupStubbornHosts(h);
+    }
+  },
+  30000,
+);
+
 async function stubbornHostHarness(env: Record<string, string> = {}) {
   const h = await harness("catalog-controls", { MUSE_TEST_STUBBORN: "1", ...env });
   if (process.platform === "win32") {
@@ -1689,8 +1885,11 @@ async function stubbornHostHarness(env: Record<string, string> = {}) {
   return h;
 }
 async function cleanupStubbornHosts(h: Awaited<ReturnType<typeof harness>>) {
-  // Keep a failing Windows regression from leaving its deliberately stubborn child alive.
-  for (const host of (await h.recorded()).filter((row) => row.event === "stubbornHost")) {
+  // Keep a failing regression from leaving its deliberately stubborn children alive.
+  const stubborn = (await h.recorded()).filter(
+    (row) => row.event === "stubbornHost" || row.event === "pipeHolder",
+  );
+  for (const host of stubborn) {
     if (process.platform === "win32") {
       await execCommand("taskkill.exe", ["/PID", String(host.pid), "/T", "/F"], {
         shell: false,
@@ -1738,7 +1937,10 @@ test("Muse reports belong only to the session's account and remain available glo
   for (const [index, agentId] of ["muse-home", "muse-work"].entries()) {
     const reports = await registry.listReports({ agentId });
     expect(reports.map((report) => report.id)).toEqual([accountIds[index]]);
-    expect(reports[0]!.report.status).toBe("available");
+    expect(reports[0]!.report).toMatchObject({
+      status: "available",
+      observedAt: "2023-11-14T22:13:20.000Z",
+    });
   }
   expect(await registry.listReports({ agentId: "muse-unknown" })).toEqual([]);
   expect((await registry.listReports()).map((report) => report.id)).toEqual(accountIds);

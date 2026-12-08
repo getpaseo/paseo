@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { GitAction, GitActions } from "@/git/policy";
-import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import {
   buildWorkspaceCommandCenterContributions,
+  buildWorkspaceFileSearchContribution,
   type WorkspaceCommandCenterSource,
 } from "./workspace-contributions";
 
@@ -22,15 +22,16 @@ function gitAction(id: GitAction["id"], label: string): GitAction {
 function source(gitActions: GitActions): {
   value: WorkspaceCommandCenterSource;
   runGitActions: GitAction[];
-  dispatched: KeyboardActionDefinition[];
+  dispatched: string[];
   copiedPaths: number;
   copiedBranchNames: number;
+  archivedWorkspaces: number;
   toggledLabels: Array<{ name: string; assigned: boolean }>;
 } {
   const runGitActions: GitAction[] = [];
-  const dispatched: KeyboardActionDefinition[] = [];
+  const dispatched: string[] = [];
   const toggledLabels: Array<{ name: string; assigned: boolean }> = [];
-  const counters = { copiedPaths: 0, copiedBranchNames: 0 };
+  const counters = { copiedPaths: 0, copiedBranchNames: 0, archivedWorkspaces: 0 };
   return {
     value: {
       gitActions,
@@ -48,12 +49,14 @@ function source(gitActions: GitActions): {
         previousTab: "Previous tab",
         nextTab: "Next tab",
         closeCurrentTab: "Close current tab",
-        renameTab: "Rename",
+        renameAgent: "Rename agent",
+        renameTerminal: "Rename terminal",
         reloadAgent: "Reload agent",
         copyResumeCommand: "Copy resume command",
         copyAgentId: "Copy agent id",
         copyTerminalId: "Copy terminal id",
         copyFilePath: "Copy file path",
+        revealInFiles: "Reveal in Files",
         closeTabsLeft: "Close tabs left",
         closeTabsRight: "Close tabs right",
         closeOtherTabs: "Close other tabs",
@@ -68,6 +71,7 @@ function source(gitActions: GitActions): {
         closePane: "Close pane",
         toggleFocusMode: "Toggle focus mode",
         toggleExplorerSidebar: "Toggle Explorer sidebar",
+        archiveWorkspace: "Archive workspace",
         rename: "Rename workspace",
         copyPath: "Copy workspace path",
         copyBranchName: "Copy branch name",
@@ -77,7 +81,7 @@ function source(gitActions: GitActions): {
         labelsGroup: "Labels",
       },
       icons: {},
-      shortcuts: {},
+      shortcutKeys: () => undefined,
       capabilities: {
         canSplitPanes: true,
         canOpenBrowserTabs: true,
@@ -91,8 +95,11 @@ function source(gitActions: GitActions): {
       currentBranch: null,
       isPinned: false,
       labelCatalog: null,
-      dispatch: (action) => dispatched.push(action),
+      dispatch: (actionId) => dispatched.push(actionId),
       runGitAction: (action) => runGitActions.push(action),
+      archiveWorkspace: () => {
+        counters.archivedWorkspaces += 1;
+      },
       copyPath: () => {
         counters.copiedPaths += 1;
       },
@@ -112,10 +119,91 @@ function source(gitActions: GitActions): {
     get copiedBranchNames() {
       return counters.copiedBranchNames;
     },
+    get archivedWorkspaces() {
+      return counters.archivedWorkspaces;
+    },
   };
 }
 
 describe("workspace command center contributions", () => {
+  it("offers archive in a non-Git workspace and runs the workspace's archive", () => {
+    const fixture = source({ primary: null, secondary: [], menu: [] });
+
+    const archive = buildWorkspaceCommandCenterContributions(fixture.value).find(
+      (item) => item.id === "workspace:archive",
+    );
+
+    expect(archive?.visibility).toBe("query");
+    expect(archive?.presentation).toMatchObject({ title: "Archive workspace" });
+    archive?.run?.();
+    expect(fixture.archivedWorkspaces).toBe(1);
+    expect(fixture.dispatched).toEqual([]);
+  });
+
+  it("offers Search files as an always-visible sub-list action", () => {
+    const searchFiles = buildWorkspaceFileSearchContribution({
+      sectionTitle: "Workspace actions",
+      title: "Search files",
+      placeholder: "Search files...",
+      shortcutKeys: [["mod", "P"]],
+    });
+
+    expect(searchFiles).toMatchObject({
+      id: "search-files",
+      group: "workspace",
+      groupRank: -1,
+      rank: 0.5,
+      visibility: "always",
+      presentation: {
+        kind: "action",
+        title: "Search files",
+        sectionTitle: "Workspace actions",
+        shortcutKeys: [["mod", "P"]],
+        testId: "command-center-search-files",
+      },
+      sublist: {
+        kind: "workspace-files",
+        id: "files",
+        title: "Search files",
+        placeholder: "Search files...",
+      },
+    });
+  });
+
+  it("reveals the active file tab in Files", () => {
+    const fixture = source({ primary: null, secondary: [], menu: [] });
+    fixture.value.activeTabKind = "file";
+    fixture.value.activeTabIndex = 0;
+    fixture.value.activeTabCount = 1;
+
+    buildWorkspaceCommandCenterContributions(fixture.value)
+      .find((item) => item.id === "tab:reveal-in-files")
+      ?.run?.();
+
+    expect(fixture.dispatched).toEqual(["paseo/workspace.tab.reveal-in-files"]);
+  });
+
+  it("omits archive while the workspace cannot be archived", () => {
+    const fixture = source({ primary: null, secondary: [], menu: [] });
+    fixture.value.archiveWorkspace = null;
+
+    const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
+
+    expect(contributions.some((item) => item.id === "workspace:archive")).toBe(false);
+  });
+
+  it("lists archive once in a Git workspace, through its Git action", () => {
+    const archive = gitAction("archive-workspace", "Archive workspace");
+    const fixture = source({ primary: null, secondary: [archive], menu: [] });
+    fixture.value.capabilities.isGit = true;
+
+    const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
+
+    expect(
+      contributions.filter((item) => item.id.includes("archive")).map((item) => item.id),
+    ).toEqual(["git:archive-workspace"]);
+  });
+
   it("makes only the policy-selected primary Git action default-visible and runs it", () => {
     const primary = gitAction("commit", "Commit");
     const fixture = source({
@@ -129,7 +217,7 @@ describe("workspace command center contributions", () => {
     const defaultGitContributions = gitContributions.filter((item) => item.visibility === "always");
 
     expect(defaultGitContributions.map((item) => item.id)).toEqual(["git:commit"]);
-    defaultGitContributions[0].run();
+    defaultGitContributions[0].run?.();
     expect(fixture.runGitActions).toEqual([primary]);
   });
 
@@ -198,21 +286,15 @@ describe("workspace command center contributions", () => {
     expect(contributions.some((item) => item.id === "workspace:copy-path")).toBe(true);
   });
 
-  it("dispatches every tab and pane command to the workspace scope", () => {
+  it("dispatches every tab and pane command through the action registry", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
 
-    for (const contribution of contributions) contribution.run();
+    for (const contribution of contributions) contribution.run?.();
 
     expect(fixture.dispatched.length).toBeGreaterThan(5);
-    // workspace:rename dispatches to workspace scope
-    expect(
-      fixture.dispatched.some((a) => a.id === "workspace.rename" && a.scope === "workspace"),
-    ).toBe(true);
-    // workspace:toggle-explorer-sidebar intentionally dispatches to sidebar scope
-    expect(
-      fixture.dispatched.some((a) => a.id === "sidebar.toggle.right" && a.scope === "sidebar"),
-    ).toBe(true);
+    expect(fixture.dispatched).toContain("paseo/workspace.rename");
+    expect(fixture.dispatched).toContain("paseo/sidebar.toggle.right");
   });
 
   it("keeps workspace creation commands available outside Git", () => {
@@ -228,22 +310,42 @@ describe("workspace command center contributions", () => {
     expect(contributions.some((item) => item.id.startsWith("git:"))).toBe(false);
   });
 
-  it("dispatches rename to the workspace scope", () => {
+  it("dispatches rename", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
 
     const rename = contributions.find((item) => item.id === "workspace:rename");
     expect(rename?.presentation).toMatchObject({ title: "Rename workspace" });
-    rename?.run();
+    rename?.run?.();
 
-    expect(fixture.dispatched).toEqual([{ id: "workspace.rename", scope: "workspace" }]);
+    expect(fixture.dispatched).toEqual(["paseo/workspace.rename"]);
+  });
+
+  it("labels active tab rename by the active tab kind", () => {
+    const agentFixture = source({ primary: null, secondary: [], menu: [] });
+    agentFixture.value.activeTabCount = 1;
+    agentFixture.value.activeTabIndex = 0;
+    agentFixture.value.activeTabKind = "agent";
+    const agentRename = buildWorkspaceCommandCenterContributions(agentFixture.value).find(
+      (item) => item.id === "tab:rename-current",
+    );
+    expect(agentRename?.presentation).toMatchObject({ title: "Rename agent" });
+
+    const terminalFixture = source({ primary: null, secondary: [], menu: [] });
+    terminalFixture.value.activeTabCount = 1;
+    terminalFixture.value.activeTabIndex = 0;
+    terminalFixture.value.activeTabKind = "terminal";
+    const terminalRename = buildWorkspaceCommandCenterContributions(terminalFixture.value).find(
+      (item) => item.id === "tab:rename-current",
+    );
+    expect(terminalRename?.presentation).toMatchObject({ title: "Rename terminal" });
   });
 
   it("copies the workspace path without going through the dispatcher", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
 
-    contributions.find((item) => item.id === "workspace:copy-path")?.run();
+    contributions.find((item) => item.id === "workspace:copy-path")?.run?.();
 
     expect(fixture.copiedPaths).toBe(1);
     expect(fixture.dispatched).toEqual([]);
@@ -264,7 +366,7 @@ describe("workspace command center contributions", () => {
     );
 
     expect(contribution?.keywords).toContain("feature/login");
-    contribution?.run();
+    contribution?.run?.();
     expect(withBranch.copiedBranchNames).toBe(1);
   });
 
@@ -276,8 +378,8 @@ describe("workspace command center contributions", () => {
     );
     expect(pinContribution?.presentation).toMatchObject({ title: "Pin to top" });
     expect(pinContribution?.visibility).toBe("always");
-    pinContribution?.run();
-    expect(unpinned.dispatched).toEqual([{ id: "workspace.pin", scope: "sidebar" }]);
+    pinContribution?.run?.();
+    expect(unpinned.dispatched).toEqual(["paseo/workspace.pin"]);
 
     const pinned = source({ primary: null, secondary: [], menu: [] });
     pinned.value.capabilities.canPin = true;
@@ -308,9 +410,9 @@ describe("workspace command center contributions", () => {
     withSetup.value.capabilities.canShowSetup = true;
     buildWorkspaceCommandCenterContributions(withSetup.value)
       .find((item) => item.id === "workspace:show-setup")
-      ?.run();
+      ?.run?.();
 
-    expect(withSetup.dispatched).toEqual([{ id: "workspace.setup.show", scope: "workspace" }]);
+    expect(withSetup.dispatched).toEqual(["paseo/workspace.setup.show"]);
   });
 
   // Regression guard for the registration split: these two are handled only by workspace-screen.tsx
@@ -321,12 +423,12 @@ describe("workspace command center contributions", () => {
     fixture.value.capabilities.canSplitPanes = false;
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
 
-    contributions.find((item) => item.id === "workspace:toggle-explorer-sidebar")?.run();
-    contributions.find((item) => item.id === "workspace:toggle-focus-mode")?.run();
+    contributions.find((item) => item.id === "workspace:toggle-explorer-sidebar")?.run?.();
+    contributions.find((item) => item.id === "workspace:toggle-focus-mode")?.run?.();
 
     expect(fixture.dispatched).toEqual([
-      { id: "sidebar.toggle.right", scope: "sidebar" },
-      { id: "workspace.focus.toggle", scope: "workspace" },
+      "paseo/sidebar.toggle.right",
+      "paseo/workspace.focus.toggle",
     ]);
     for (const contribution of contributions) {
       expect(contribution.group).toBe("workspace");
@@ -379,8 +481,8 @@ describe("workspace command center contributions", () => {
       selected: false,
     });
 
-    bug?.run();
-    urgent?.run();
+    bug?.run?.();
+    urgent?.run?.();
 
     expect(fixture.toggledLabels).toEqual([
       { name: "bug", assigned: false },

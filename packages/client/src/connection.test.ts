@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient, type DaemonTransport } from "./daemon-client";
 
@@ -137,13 +137,17 @@ function connection(
   };
 }
 
-test("a plain client advertises every protocol capability and no browser host", async () => {
+test("a plain client advertises every protocol capability and no host-owned capabilities", async () => {
   const h = connection();
   try {
     const ready = h.client.connect();
     h.open();
     await ready;
-    const { browserHost: _browser, ...protocolCapabilities } = CLIENT_CAPS;
+    const {
+      browserHost: _browser,
+      frameCodecs: _frameCodecs,
+      ...protocolCapabilities
+    } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0].capabilities).toEqual(
@@ -205,6 +209,37 @@ test("SDK subscribers receive timeline replacement instead of silently losing hi
       payload: { agentId: "agent", epoch: "next", subscriptionId: off.subscriptionId },
     });
     expect(received).toEqual([{ agentId: "agent", event: { type: "replacement", epoch: "next" } }]);
+    off();
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("SDK subscribers receive a conversation rewind as a retired range", async () => {
+  const { createPaseoApi } = await import("./index");
+  const h = connection();
+  const received: unknown[] = [];
+  try {
+    const ready = h.client.connect();
+    h.open();
+    await ready;
+    const off = createPaseoApi(h.client)
+      .agents.ref("agent")
+      .timeline.subscribe((event) => received.push(event));
+    await off.ready;
+    h.receive({
+      type: "agent.timeline.rewind",
+      payload: {
+        agentId: "agent",
+        epoch: "epoch-1",
+        seq: 12,
+        retireFromSeq: 7,
+        subscriptionId: off.subscriptionId,
+      },
+    });
+    expect(received).toEqual([
+      { agentId: "agent", event: { type: "rewind", epoch: "epoch-1", seq: 12, retireFromSeq: 7 } },
+    ]);
     off();
   } finally {
     await h.client.close();
@@ -449,7 +484,7 @@ test("a timed-out subscription rejects and cannot replay on reconnect", async ()
     h.open();
     await connecting;
     const observation = h.client.observeAgents({ timeout: 10 });
-    await expect(observation.ready).rejects.toThrow(/timed out|timeout/i);
+    await expect(observation.ready).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
     await observation.release();
     const reconnecting = h.client.connect();
     h.open();
@@ -1048,6 +1083,44 @@ test("subscribeFile returns its initial version without calling the change callb
     h.receive({ type: "fs.file.update", payload: { subscriptionId: "file-owner", version } });
     expect(changes).toEqual([version]);
     await file.unsubscribe();
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("findWorkspace works across legacy pre-workspaceMultiplicity daemons", async () => {
+  const h = connection({ ownedSubscriptions: false, workspaceMultiplicity: false });
+  try {
+    const connecting = h.client.connect();
+    h.open();
+    await connecting;
+    const finding = h.client.findWorkspace("/second");
+    const firstReq = h.sent.at(-1)!.message!;
+    expect(firstReq.type).toBe("fetch_agents_request");
+    h.receive({
+      type: "fetch_agents_response",
+      payload: {
+        requestId: firstReq.requestId,
+        entries: [legacyAgent({ id: "a1", cwd: "/first" })],
+        pageInfo: { hasMore: true, nextCursor: "page-2", prevCursor: null },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(h.sent.filter((frame) => frame.message?.type === "fetch_agents_request")).toHaveLength(
+        2,
+      ),
+    );
+    const secondReq = h.sent.at(-1)!.message!;
+    h.receive({
+      type: "fetch_agents_response",
+      payload: {
+        requestId: secondReq.requestId,
+        entries: [legacyAgent({ id: "a2", cwd: "/second" })],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: "page-2" },
+      },
+    });
+    const found = await finding;
+    expect(found).toMatchObject({ id: "/second", workspaceDirectory: "/second" });
   } finally {
     await h.client.close();
   }

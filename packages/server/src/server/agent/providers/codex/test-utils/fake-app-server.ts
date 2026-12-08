@@ -17,23 +17,22 @@ interface FakeSubAgentActivity {
   kind: "started" | "interacted" | "interrupted" | "completed";
   parentThreadId?: string;
 }
-interface FakeLegacyCommand {
+interface FakeCommand {
   threadId: string;
   callId: string;
   command: string;
+}
+interface FakeLegacyCommand extends FakeCommand {
   output: string;
 }
-interface FakeSilentCommand {
-  threadId: string;
-  callId: string;
-  command: string;
+interface FakeSilentCommand extends FakeCommand {
   cwd: string;
 }
 interface FakeTerminalCommand {
   threadId: string;
   turnId: string;
   itemId: string;
-  processId: string;
+  processId?: string;
   command: string;
 }
 interface FakeTerminalInput {
@@ -102,6 +101,7 @@ export interface FakeCodexAppServer {
   beginsSubAgentActivity(params: FakeSubAgentActivity): void;
   completesSubAgentActivity(params: FakeSubAgentActivity): void;
   completesCompaction(params: { threadId: string; itemId: string }): void;
+  startsLegacyCommand(params: FakeCommand): void;
   runsLegacyCommand(params: FakeLegacyCommand): void;
   startsFileChange(params: FakeFileChange): void;
   appliesLegacyPatch(params: FakeLegacyPatch): void;
@@ -109,6 +109,9 @@ export interface FakeCodexAppServer {
   completesSilentCommand(params: FakeSilentCommand): void;
   completesSilentLegacyCommand(params: FakeSilentCommand): void;
   startsTerminalCommand(params: FakeTerminalCommand): void;
+  /** Codex settles a command or file change the user denied as `declined`. */
+  declinesCommand(params: FakeTerminalCommand): void;
+  declinesFileChange(params: FakeFileChange): void;
   typesIntoTerminal(params: FakeTerminalInput): void;
   says(params: { threadId: string; itemId?: string; text: string; chunks?: string[] }): void;
   requestCommandApproval(params: {
@@ -141,6 +144,7 @@ export interface FakeCodexAppServer {
     serverName: string;
     message: string;
     requestedSchema: Record<string, unknown>;
+    _meta?: Record<string, unknown>;
   }): void;
   waitForMcpElicitationDecision(): Promise<unknown>;
   resolvesMcpElicitation(): void;
@@ -171,7 +175,7 @@ export function createFakeCodexAppServer(
   const child = createCodexAppServerChildProcess();
   const recordedRollbacks: JsonObject[] = [];
   const responseHandlers: Record<string, FakeCodexAppServerHandler> = {
-    initialize: () => ({}),
+    initialize: () => ({ userAgent: "codex/0.150.0" }),
     "collaborationMode/list": () => ({ data: [] }),
     "config/read": () => ({ config: {} }),
     getUserSavedConfig: () => ({ config: {} }),
@@ -189,6 +193,7 @@ export function createFakeCodexAppServer(
     "thread/loaded/list": () => ({ data: [] }),
     "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
     "thread/resume": () => ({}),
+    "thread/inject_items": () => ({}),
     "turn/start": () => ({}),
     "thread/fork": (params) => ({
       thread: {
@@ -370,6 +375,14 @@ export function createFakeCodexAppServer(
     writeNotification(method, { threadId, msg });
   }
 
+  function startsLegacyCommand(params: FakeCommand): void {
+    writeLegacyEvent(params.threadId, "codex/event/exec_command_begin", {
+      type: "exec_command_begin",
+      call_id: params.callId,
+      command: params.command,
+    });
+  }
+
   return {
     child,
     recordedRollbacks,
@@ -484,12 +497,9 @@ export function createFakeCodexAppServer(
     completesCompaction(params) {
       completeItem(params.threadId, { type: "contextCompaction", id: params.itemId });
     },
+    startsLegacyCommand,
     runsLegacyCommand(params) {
-      writeLegacyEvent(params.threadId, "codex/event/exec_command_begin", {
-        type: "exec_command_begin",
-        call_id: params.callId,
-        command: params.command,
-      });
+      startsLegacyCommand(params);
       writeLegacyEvent(params.threadId, "codex/event/exec_command_output_delta", {
         type: "exec_command_output_delta",
         call_id: params.callId,
@@ -579,6 +589,34 @@ export function createFakeCodexAppServer(
           status: "inProgress",
           command: params.command,
           processId: params.processId,
+        },
+      });
+    },
+    declinesCommand(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "commandExecution",
+          id: params.itemId,
+          status: "declined",
+          command: params.command,
+          aggregatedOutput: null,
+          exitCode: null,
+        },
+      });
+    },
+    declinesFileChange(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "fileChange",
+          id: params.callId,
+          status: "declined",
+          changes: [
+            { path: params.path, kind: { type: "update", move_path: null }, diff: params.diff },
+          ],
         },
       });
     },
@@ -676,9 +714,9 @@ export function createFakeCodexAppServer(
           id: requestId,
           method: "mcpServer/elicitation/request",
           params: {
-            ...params,
             mode: "openai/form",
             _meta: null,
+            ...params,
           },
         })}\n`,
       );

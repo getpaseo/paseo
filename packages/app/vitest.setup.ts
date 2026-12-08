@@ -78,7 +78,7 @@ vi.mock("@xterm/addon-ligatures", () => ({
 
 // react-native-svg and expo-linking test doubles live in test-stubs/ and reach
 // every vitest project through the resolve.alias in vitest.config.ts, same as
-// react-native-unistyles and lucide-react-native.
+// react-native-unistyles. Lucide icons are stubbed by the lucide-icon-stubs plugin there.
 
 const RouterPassthrough = ({ children }: { children?: React.ReactNode }) => children;
 
