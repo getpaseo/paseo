@@ -1,7 +1,8 @@
-import { constants, promises as fs, type BigIntStats, type Stats } from "fs";
+import { constants, promises as fs, type BigIntStats, type Dirent, type Stats } from "fs";
 import type { FileHandle } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
+import { setImmediate } from "node:timers/promises";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
@@ -107,6 +108,8 @@ const BINARY_MIME_TYPES: Record<string, string> = {
 
 const DEFAULT_TEXT_MIME_TYPE = "text/plain";
 const FILE_TYPE_SAMPLE_BYTES = 8192;
+const DIRECTORY_ENTRY_BATCH_SIZE = 64;
+const DIRECTORY_SORT_BATCH_SIZE = 8_192;
 export const FILE_EXPLORER_STREAM_CHUNK_BYTES = 256 * 1024;
 export const MAX_EDITABLE_FILE_BYTES = 1024 * 1024;
 const READ_FILE_OPEN_FLAGS =
@@ -144,10 +147,12 @@ interface ScopedPathParams {
 interface ScopedPath {
   requestedPath: string;
   resolvedPath: string;
+  canonicalRoot: string;
 }
 
 interface EntryPayloadParams {
   root: string;
+  canonicalRoot: string;
   targetPath: string;
   name: string;
 }
@@ -163,44 +168,98 @@ export async function listDirectoryEntries({
     throw new Error("Requested path is not a directory");
   }
 
-  const dirents = await fs.readdir(directoryPath.resolvedPath, { withFileTypes: true });
-
-  const entriesWithNulls = await Promise.all(
-    dirents.map(async (dirent) => {
-      const targetPath = path.join(directoryPath.requestedPath, dirent.name);
-      try {
-        return await buildEntryPayload({
-          root,
-          targetPath,
-          name: dirent.name,
-        });
-      } catch (error) {
-        // One unavailable child must not hide the rest of the directory.
-        if (
-          isMissingEntryError(error) ||
-          isEntryPermissionError(error) ||
-          isOutsideWorkspaceError(error)
-        ) {
-          return null;
+  const entries: FileExplorerEntry[] = [];
+  const batch: Dirent[] = [];
+  const appendBatch = async () => {
+    const results = await Promise.all(
+      batch.map(async (dirent) => {
+        const targetPath = path.join(directoryPath.requestedPath, dirent.name);
+        try {
+          return await buildEntryPayload({
+            root,
+            canonicalRoot: directoryPath.canonicalRoot,
+            targetPath,
+            name: dirent.name,
+          });
+        } catch (error) {
+          // One unavailable child must not hide the rest of the directory.
+          if (
+            isMissingEntryError(error) ||
+            isEntryPermissionError(error) ||
+            isOutsideWorkspaceError(error)
+          ) {
+            return null;
+          }
+          throw error;
         }
-        throw error;
-      }
-    }),
-  );
-  const entries = entriesWithNulls.filter((entry): entry is FileExplorerEntry => entry !== null);
-
-  entries.sort((a, b) => {
-    const modifiedComparison = new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime();
-    if (modifiedComparison !== 0) {
-      return modifiedComparison;
+      }),
+    );
+    for (const entry of results) {
+      if (entry !== null) entries.push(entry);
     }
-    return a.name.localeCompare(b.name);
+    batch.length = 0;
+  };
+  const directory = await fs.opendir(directoryPath.resolvedPath, {
+    bufferSize: DIRECTORY_ENTRY_BATCH_SIZE,
   });
+  for await (const dirent of directory) {
+    batch.push(dirent);
+    if (batch.length === DIRECTORY_ENTRY_BATCH_SIZE) await appendBatch();
+  }
+  if (batch.length > 0) await appendBatch();
 
   return {
     path: normalizeRelativePath({ root, targetPath: directoryPath.requestedPath }),
-    entries,
+    entries: await sortDirectoryEntries(entries),
   };
+}
+
+function compareDirectoryEntries(left: FileExplorerEntry, right: FileExplorerEntry): number {
+  // modifiedAt is generated with toISOString(), so compare it without parsing.
+  if (left.modifiedAt !== right.modifiedAt) {
+    if (left.modifiedAt.length !== 24 || right.modifiedAt.length !== 24) {
+      return Date.parse(right.modifiedAt) - Date.parse(left.modifiedAt);
+    }
+    return left.modifiedAt < right.modifiedAt ? 1 : -1;
+  }
+  return left.name.localeCompare(right.name);
+}
+
+async function sortDirectoryEntries(entries: FileExplorerEntry[]): Promise<FileExplorerEntry[]> {
+  if (entries.length <= DIRECTORY_SORT_BATCH_SIZE) return entries.sort(compareDirectoryEntries);
+
+  for (let start = 0; start < entries.length; start += DIRECTORY_SORT_BATCH_SIZE) {
+    const run = entries
+      .slice(start, start + DIRECTORY_SORT_BATCH_SIZE)
+      .sort(compareDirectoryEntries);
+    for (let index = 0; index < run.length; index++) entries[start + index] = run[index]!;
+    await setImmediate();
+  }
+
+  let source = entries;
+  let target: FileExplorerEntry[] = [];
+  for (let size = DIRECTORY_SORT_BATCH_SIZE; size < entries.length; size *= 2) {
+    for (let start = 0; start < entries.length; start += size * 2) {
+      const middle = Math.min(start + size, entries.length);
+      const end = Math.min(start + size * 2, entries.length);
+      let left = start;
+      let right = middle;
+      for (let index = start; index < end; index++) {
+        // Equal entries retain enumeration order, as in the small stable Array.sort path.
+        if (
+          right >= end ||
+          (left < middle && compareDirectoryEntries(source[left]!, source[right]!) <= 0)
+        ) {
+          target[index] = source[left++]!;
+        } else {
+          target[index] = source[right++]!;
+        }
+        if ((index + 1) % DIRECTORY_SORT_BATCH_SIZE === 0) await setImmediate();
+      }
+    }
+    [source, target] = [target, source];
+  }
+  return source;
 }
 
 export async function readExplorerFile({
@@ -833,9 +892,10 @@ async function resolveScopedPath({
   try {
     const canonicalPath = await fs.realpath(requestedPath);
     assertWithinWorkspace(canonicalRoot, canonicalPath);
-    return { requestedPath, resolvedPath: canonicalPath };
+    return { requestedPath, resolvedPath: canonicalPath, canonicalRoot };
   } catch (error) {
-    if (isMissingEntryError(error)) return { requestedPath, resolvedPath: requestedPath };
+    if (isMissingEntryError(error))
+      return { requestedPath, resolvedPath: requestedPath, canonicalRoot };
     throw error;
   }
 }
@@ -853,16 +913,15 @@ async function openFileForRead(filePath: string): Promise<FileHandle> {
 
 async function buildEntryPayload({
   root,
+  canonicalRoot,
   targetPath,
   name,
 }: EntryPayloadParams): Promise<FileExplorerEntry> {
-  const entryPath = await resolveScopedPath({
-    root,
-    relativePath: normalizeRelativePath({ root, targetPath }),
-  });
+  const resolvedPath = await fs.realpath(targetPath);
+  assertWithinWorkspace(canonicalRoot, resolvedPath);
   // Follow symlinks so a link to a directory (e.g. macOS /tmp -> private/tmp) lists as one,
   // matching the size and modification time already read from the link target.
-  const stats = await fs.stat(entryPath.resolvedPath);
+  const stats = await fs.stat(resolvedPath);
   const kind: ExplorerEntryKind = stats.isDirectory() ? "directory" : "file";
   return {
     name,
