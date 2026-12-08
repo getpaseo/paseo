@@ -18,24 +18,36 @@ function runVitest(vitestArgs) {
   if (result.error) {
     throw result.error;
   }
-  if (result.status !== 0) {
-    process.exit(result.status ?? 1);
+  return result.status ?? 1;
+}
+
+function runSequence(invocations) {
+  let exitCode = 0;
+  for (const vitestArgs of invocations) {
+    const status = runVitest(vitestArgs);
+    if (status !== 0 && exitCode === 0) {
+      exitCode = status;
+    }
+  }
+  if (exitCode !== 0) {
+    process.exit(exitCode);
   }
 }
 
-function runBrowserShards() {
-  for (let shard = 1; shard <= BROWSER_SHARDS; shard += 1) {
-    runVitest(["--project", "browser", `--shard=${shard}/${BROWSER_SHARDS}`]);
-  }
+function browserShardInvocations() {
+  return Array.from({ length: BROWSER_SHARDS }, (_, index) => [
+    "--project",
+    "browser",
+    `--shard=${index + 1}/${BROWSER_SHARDS}`,
+  ]);
 }
 
 const args = process.argv.slice(2);
 
 if (args.length === 0) {
-  runVitest(["--project", "unit"]);
-  runBrowserShards();
+  runSequence([["--project", "unit"], ...browserShardInvocations()]);
 } else if (args.length === 2 && args[0] === "--project" && args[1] === "browser") {
-  runBrowserShards();
+  runSequence(browserShardInvocations());
 } else {
-  runVitest(args);
+  runSequence([args]);
 }
