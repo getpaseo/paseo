@@ -951,16 +951,16 @@ function ComposerAutocompleteBinding({
   const isShown = show && !recall.isShowing(userInput);
   const { isActiveComposer, isInputFocused } = useComposerKeyboardScope();
   const layer = useOverlayLayer("floating");
-  const { dismissSlashCommands } = autocomplete;
+  const { dismissSuggestions } = autocomplete;
   useOverlayRegistration({
-    active: isWeb && isShown && isActiveComposer && isInputFocused && !!dismissSlashCommands,
+    active: isWeb && isShown && isActiveComposer && isInputFocused && !!dismissSuggestions,
     keys: ["Escape"],
     layer,
     manageFocus: false,
     onKeyDown(event) {
-      if (event.key !== "Escape" || !dismissSlashCommands) return false;
+      if (event.key !== "Escape" || !dismissSuggestions) return false;
       event.preventDefault();
-      dismissSlashCommands();
+      dismissSuggestions();
       return true;
     },
   });

@@ -1,13 +1,14 @@
 import { expect, test, type Page } from "../support/fixtures";
+import { expectAgentReadyToInterrupt } from "../support/helpers/agent-stream";
 import {
   attachFileFromMenu,
   composerLocator,
   expectComposerVisible,
+  submitMessage,
 } from "../support/helpers/composer";
 import {
   openAgentRoute,
   seedMockAgentWorkspace,
-  seedRunningMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
 import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
@@ -431,41 +432,50 @@ function expectPopoverDoesNotDisappearAfterFirstVisible(frames: PopoverFrame[]):
 }
 
 test.describe("Composer autocomplete", () => {
-  test("Escape dismisses slash suggestions before it can interrupt a running turn", async ({
-    page,
-  }) => {
-    const cancels: string[] = [];
-    await installListCommandsStub(page, undefined, {
-      onClientMessage(message, forward) {
-        const text = decodeWsTextFrame(message);
+  for (const menu of [
+    { name: "slash", draft: "/", option: "/mock" },
+    { name: "file", draft: "@escape-fixture", option: "escape-fixture.txt" },
+  ]) {
+    test(`Escape dismisses ${menu.name} suggestions before it can interrupt a running turn`, async ({
+      page,
+    }) => {
+      const cancels: string[] = [];
+      const recordCancel = ({ payload }: { payload: string | Buffer }) => {
+        const text = decodeWsTextFrame(payload);
         if (text?.includes('"cancel_agent_request"')) cancels.push(text);
-        forward();
-      },
-    });
-    const agent = await seedRunningMockAgentWorkspace({
-      repoPrefix: "slash-escape-",
-      title: "Slash autocomplete during a turn",
-      initialPrompt: "Please hold a running shell tool call for 120000ms.",
-    });
-    try {
-      await openAgentRoute(page, agent);
-      const input = composerLocator(page);
-      const help = page.getByText("/help", { exact: true });
-      await input.fill("/");
-      await expect(help).toBeVisible();
+      };
+      page.on("websocket", (socket) => socket.on("framesent", recordCancel));
+      const agent = await seedMockAgentWorkspace({
+        repoPrefix: `${menu.name}-escape-`,
+        title: `${menu.name} autocomplete during a turn`,
+        repo: { files: [{ path: "escape-fixture.txt", content: "A file to mention." }] },
+      });
+      try {
+        await openAgentRoute(page, agent);
+        await expectComposerVisible(page);
+        await submitMessage(page, "Please hold a running shell tool call for 120000ms.");
+        await expectAgentReadyToInterrupt(page);
 
-      await input.press("Escape");
-      await expect(help).toBeHidden();
-      expect(cancels).toHaveLength(0);
-      await expect(input).toHaveValue("/");
+        const input = composerLocator(page);
+        const suggestion = page.getByText(menu.option, { exact: true });
+        await input.fill(menu.draft);
+        await expect(suggestion).toBeVisible();
 
-      await input.press("Escape");
-      await expect.poll(() => cancels.length).toBe(1);
-      expect(cancels[0]).toContain(agent.agentId);
-    } finally {
-      await agent.cleanup();
-    }
-  });
+        await input.press("Escape");
+        await expect(suggestion).toBeHidden();
+        await expect(input).toHaveValue(menu.draft);
+        const snapshot = await agent.client.fetchAgent({ agentId: agent.agentId });
+        expect(snapshot?.agent.status).toBe("running");
+        expect(cancels).toHaveLength(0);
+
+        await input.press("Escape");
+        await expect.poll(() => cancels.length).toBe(1);
+        expect(cancels[0]).toContain(agent.agentId);
+      } finally {
+        await agent.cleanup();
+      }
+    });
+  }
 
   test("inserts suggested commands from assistant messages without sending", async ({ page }) => {
     const requests = recordCommandRequestsByAgentId(page);

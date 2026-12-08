@@ -78,7 +78,7 @@ interface AgentAutocompleteResult {
   status: AutocompleteStatus | null;
   onSelectOption: (option: AutocompleteOption, input?: AgentAutocompleteInputSnapshot) => void;
   onKeyPress: (event: AgentAutocompleteKeyPressEvent) => boolean;
-  dismissSlashCommands: (() => void) | undefined;
+  dismissSuggestions: (() => void) | undefined;
 }
 
 interface AgentAutocompleteSnapshot {
@@ -493,7 +493,7 @@ function resolveCommandsEmptyText(args: {
   return args.t("agentAutocomplete.noCommands");
 }
 
-function useSlashCommandDismissal(draft: string) {
+function useAutocompleteDismissal(draft: string) {
   const [dismissedDraft, setDismissedDraft] = useState<string | null>(null);
   if (dismissedDraft !== null && dismissedDraft !== draft) {
     setDismissedDraft(null);
@@ -525,8 +525,8 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       }),
     [cursorIndex, userInput],
   );
-  const { isDismissed, dismiss: dismissSlashCommands } = useSlashCommandDismissal(userInput);
-  const showCommandAutocomplete = activeSlashCommand !== null && !isDismissed;
+  const { isDismissed, dismiss: dismissSuggestions } = useAutocompleteDismissal(userInput);
+  const showCommandAutocomplete = activeSlashCommand !== null;
   const commandFilterQuery = activeSlashCommand?.query ?? "";
 
   const activeFileMention = useMemo(
@@ -565,7 +565,9 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
 
-  const mode = resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
+  const mode = isDismissed
+    ? null
+    : resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
   const canShowAutocomplete = resolveAutocompleteIsVisible({
     mode,
     canLoadCommands,
@@ -796,6 +798,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     status,
     onSelectOption,
     onKeyPress,
-    dismissSlashCommands: isVisible && mode === "command" ? dismissSlashCommands : undefined,
+    dismissSuggestions: isVisible ? dismissSuggestions : undefined,
   };
 }
