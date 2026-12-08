@@ -1771,18 +1771,33 @@ function PermissionRequestCard({
     resetPermissionMutation();
     setRespondingActionId(null);
   }, [permission.request.id, resetPermissionMutation]);
-  const handleResponse = useCallback(
-    (response: AgentPermissionResponse) => {
+  const submitResponse = useCallback(
+    (response: AgentPermissionResponse) =>
       respondToPermission({
         agentId: permission.agentId,
         requestId: permission.request.id,
         response,
-      }).catch((error) => {
+      }),
+    [permission.agentId, permission.request.id, respondToPermission],
+  );
+  const handleResponse = useCallback(
+    (response: AgentPermissionResponse) => {
+      void submitResponse(response).catch((error) => {
         console.error("[PermissionRequestCard] Failed to respond to permission:", error);
       });
     },
-    [permission.agentId, permission.request.id, respondToPermission],
+    [submitResponse],
   );
+  const implementAction = resolvedActions.find(
+    (action) =>
+      action.behavior === "allow" &&
+      (action.intent === "implement" || action.id === "implement" || action.id === "accept"),
+  );
+  const implementPlan = useCallback(async () => {
+    if (implementAction) {
+      await submitResponse({ behavior: "allow", selectedActionId: implementAction.id });
+    }
+  }, [implementAction, submitResponse]);
   const handleActionPress = useCallback(
     (action: AgentPermissionAction) => {
       setRespondingActionId(action.id);
@@ -1877,6 +1892,7 @@ function PermissionRequestCard({
         onChangeDraft={setPlanReviewDraft}
         onClose={onClosePlanReview}
         onSubmitSuccess={finishPlanReview}
+        onImplement={implementAction ? implementPlan : undefined}
       />
     );
   }

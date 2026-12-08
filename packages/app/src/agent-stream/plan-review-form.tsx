@@ -17,6 +17,7 @@ export function PlanReviewForm({
   onChangeDraft,
   onClose,
   onSubmitSuccess,
+  onImplement,
 }: {
   permission: PendingPermission;
   client: Pick<DaemonClient, "reviewAgentPlan" | "cancelAgent"> | null;
@@ -26,10 +27,13 @@ export function PlanReviewForm({
   onChangeDraft: (text: string) => void;
   onClose: () => void;
   onSubmitSuccess: () => void;
+  onImplement?: () => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [error, setError] = useState<string | null>(null);
-  const [submittingAction, setSubmittingAction] = useState<AgentPlanReviewAction | null>(null);
+  const [submittingAction, setSubmittingAction] = useState<
+    AgentPlanReviewAction | "implement" | null
+  >(null);
   const [isStopping, setIsStopping] = useState(false);
   const submitting = useRef(false);
   const stopping = useRef(false);
@@ -38,22 +42,28 @@ export function PlanReviewForm({
   const isBusy = isSubmitting || isStopping;
   const stale = !isAwaitingReview && !isSubmitting;
   const errorText = error ?? (stale ? t("agentStream.permission.stalePlan") : null);
-  const submitDisabled = isBusy || stale || !client || !draft.trim();
+  const hasFeedback = draft.trim().length > 0;
+  const submitDisabled = isBusy || stale || !client;
+  const implementationAction = hasFeedback ? "implement_with_notes" : "implement";
 
   const submit = useCallback(
-    async (action: AgentPlanReviewAction) => {
-      if (submitting.current || stopping.current || !client || !isAwaitingReview || !draft.trim())
-        return;
+    async (action: AgentPlanReviewAction | "implement") => {
+      if (submitting.current || stopping.current || !client || !isAwaitingReview) return;
+      if (action === "implement" ? !onImplement : !hasFeedback) return;
       submitting.current = true;
       setSubmittingAction(action);
       setError(null);
       try {
-        await client.reviewAgentPlan({
-          agentId: permission.agentId,
-          permissionRequestId: permission.request.id,
-          action,
-          text: draft,
-        });
+        if (action === "implement") {
+          await onImplement?.();
+        } else {
+          await client.reviewAgentPlan({
+            agentId: permission.agentId,
+            permissionRequestId: permission.request.id,
+            action,
+            text: draft,
+          });
+        }
         onSubmitSuccess();
       } catch (failure) {
         setError(
@@ -64,10 +74,10 @@ export function PlanReviewForm({
         setSubmittingAction(null);
       }
     },
-    [client, draft, isAwaitingReview, onSubmitSuccess, permission, t],
+    [client, draft, hasFeedback, isAwaitingReview, onImplement, onSubmitSuccess, permission, t],
   );
   const requestChanges = useCallback(() => submit("request_changes"), [submit]);
-  const implementWithNotes = useCallback(() => submit("implement_with_notes"), [submit]);
+  const implement = useCallback(() => submit(implementationAction), [implementationAction, submit]);
   const stop = useCallback(async () => {
     if (!client || !submitting.current || stopping.current) return;
     stopping.current = true;
@@ -128,7 +138,7 @@ export function PlanReviewForm({
           variant="outline"
           onPress={requestChanges}
           loading={submittingAction === "request_changes"}
-          disabled={submitDisabled}
+          disabled={submitDisabled || !hasFeedback}
           testID="plan-review-submit-changes"
         >
           {t("agentStream.permission.requestChanges")}
@@ -136,12 +146,16 @@ export function PlanReviewForm({
         <Button
           size={isCompact ? "md" : "sm"}
           variant="outline"
-          onPress={implementWithNotes}
-          loading={submittingAction === "implement_with_notes"}
-          disabled={submitDisabled}
+          onPress={implement}
+          loading={submittingAction === implementationAction}
+          disabled={submitDisabled || (!hasFeedback && !onImplement)}
           testID="plan-review-submit-implementation"
         >
-          {t("agentStream.permission.implementWithNotes")}
+          {t(
+            hasFeedback
+              ? "agentStream.permission.implementWithNotes"
+              : "agentStream.permission.implement",
+          )}
         </Button>
         {isCompact ? exitButton : null}
       </View>

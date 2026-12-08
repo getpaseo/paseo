@@ -1,7 +1,7 @@
 import React, { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import { PlanReviewForm } from "./plan-review-form";
 
@@ -26,6 +26,7 @@ test.each([
     reviewAgentPlan: vi.fn(() => review),
     cancelAgent: vi.fn(() => stop),
   };
+  const onImplement = vi.fn(async () => undefined);
   const onClose = vi.fn();
   const onSubmitSuccess = vi.fn();
   const draft = "Keep the migration reversible.";
@@ -45,7 +46,8 @@ test.each([
     isAwaitingReview: true,
     isCompact,
     draft,
-    onChangeDraft: vi.fn(),
+    onChangeDraft: (text) => root.render(<PlanReviewForm {...props} draft={text} />),
+    onImplement,
     onClose,
     onSubmitSuccess,
   };
@@ -74,6 +76,24 @@ test.each([
     await expect.element(cancelButton).toBeEnabled();
     expect(onClose).not.toHaveBeenCalled();
     expect(onSubmitSuccess).not.toHaveBeenCalled();
+
+    const input = page.getByTestId("plan-review-input");
+    await act(async () => {
+      await input.click();
+      await userEvent.keyboard("{End}{Enter}{Shift>}{Enter}{/Shift}");
+    });
+    await expect.element(input).toHaveValue(draft + "\n\n");
+    expect(client.reviewAgentPlan).toHaveBeenCalledTimes(1);
+    expect(onImplement).not.toHaveBeenCalled();
+
+    await act(async () => input.fill("   "));
+    await expect.element(page.getByTestId("plan-review-submit-changes")).toBeDisabled();
+    const implement = page.getByRole("button", { name: "Implement", exact: true });
+    await expect.element(implement).toBeEnabled();
+    await act(async () => implement.click());
+    expect(onImplement).toHaveBeenCalledOnce();
+    expect(onSubmitSuccess).toHaveBeenCalledOnce();
+    expect(client.reviewAgentPlan).toHaveBeenCalledTimes(1);
   } finally {
     finishStop();
     act(() => root.unmount());

@@ -295,13 +295,15 @@ test.describe("plan review actions", () => {
         await expect(plan).toContainText("FIRST_PLAN_MARKER");
         await expect(input).toHaveAttribute("placeholder", "Give feedback on the plan");
         await expect(requestChanges).toBeDisabled();
-        await expect(implementWithNotes).toBeDisabled();
+        await expect(implementWithNotes).toBeEnabled();
+        await expect(implementWithNotes).toHaveText("Implement");
         if (scenario.provider === "claude") {
           await capturePlanReview(plan, testInfo, "empty-plan-review-editor");
         }
         await input.fill("   ");
         await expect(requestChanges).toBeDisabled();
-        await expect(implementWithNotes).toBeDisabled();
+        await expect(implementWithNotes).toBeEnabled();
+        await expect(implementWithNotes).toHaveText("Implement");
         const revision =
           "Change the marker to REVISED_PLAN_MARKER. Include it in the revised plan.";
         await input.fill(revision);
