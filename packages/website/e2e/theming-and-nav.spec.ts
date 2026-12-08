@@ -15,6 +15,23 @@ async function openMobileMenu(page: Page) {
   return dialog;
 }
 
+function leftEdge(element: Element): number {
+  return element.getBoundingClientRect().left;
+}
+
+/** Where each drawer row's visible content starts (its first shown glyph, else its text), and its height. */
+function measureDrawerRows(rows: Element[]): { contentLeft: number; height: number }[] {
+  return rows.map((row) => {
+    const glyph = [...row.querySelectorAll("svg")].find((svg) => svg.getClientRects().length > 0);
+    const text = document.createRange();
+    text.selectNodeContents(row);
+    return {
+      contentLeft: (glyph ?? text).getBoundingClientRect().left,
+      height: row.getBoundingClientRect().height,
+    };
+  });
+}
+
 async function installThemeFlashMonitor(page: Page) {
   await page.addInitScript(() => {
     const snapshots: string[] = [];

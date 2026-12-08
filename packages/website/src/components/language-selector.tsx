@@ -1,5 +1,6 @@
 import { useLocation } from "@tanstack/react-router";
 import { Languages } from "lucide-react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ghostControlClass,
@@ -57,13 +58,17 @@ export function LanguageSelector({
   const location = useLocation();
   const { path } = splitLocalePath(location.pathname);
   const suffix = `${location.searchStr}${location.hash ? `#${location.hash}` : ""}`;
+  const button = useMemo(
+    () => <LanguageButton appearance={appearance} locale={locale} />,
+    [appearance, locale],
+  );
 
   return (
     <Menu
       className={APPEARANCE[appearance].root}
       buttonLabel={t("languageSelector.current", { language: LANGUAGE_NAMES[locale] })}
       buttonClassName={APPEARANCE[appearance].button}
-      button={<LanguageButton appearance={appearance} locale={locale} />}
+      button={button}
       menuLabel={t("languageSelector.label")}
       menuClassName="right-0 min-w-44"
     >

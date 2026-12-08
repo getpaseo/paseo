@@ -218,25 +218,40 @@ test("switches language from the keyboard", async ({ page }) => {
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  const cases = [
+  function openNavigationMenu(page: Page) {
+    return page.getByRole("button", { name: /^(Open navigation menu|打开导航菜单)$/ }).tap();
+  }
+
+  // Marketing pages keep the language selector in the navigation menu, where its row names the
+  // current language in full.
+  const menuCases = [
     { from: "/", choose: "简体中文", to: "/zh-CN" },
     { from: "/zh-CN", choose: "English", to: "/" },
-    { from: "/docs/cli", choose: "简体中文", to: "/zh-CN/docs/cli" },
   ];
-  for (const { from, choose, to } of cases) {
+  for (const { from, choose, to } of menuCases) {
     test(`switches from ${from} to ${to} with taps`, async ({ page, baseURL }) => {
       await page.goto(from);
-      await page.getByRole("button", { name: /^(Open navigation menu|打开导航菜单)$/ }).tap();
+      await openNavigationMenu(page);
       await languageButton(page).tap();
       await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
       await page.getByRole("menuitemradio", { name: choose }).tap();
 
       await expect(page).toHaveURL(new URL(to, baseURL).href);
-      await page.getByRole("button", { name: /^(Open navigation menu|打开导航菜单)$/ }).tap();
-      // The menu's Language row names the current language in full.
+      await openNavigationMenu(page);
       await expect(languageButton(page)).toContainText(choose);
     });
   }
+
+  // The docs header shows the language pill directly.
+  test("switches from /docs/cli to /zh-CN/docs/cli with taps", async ({ page, baseURL }) => {
+    await page.goto("/docs/cli");
+    await languageButton(page).tap();
+    await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
+    await page.getByRole("menuitemradio", { name: "简体中文" }).tap();
+
+    await expect(page).toHaveURL(new URL("/zh-CN/docs/cli", baseURL).href);
+    await expect(languageButton(page)).toHaveText("ZH");
+  });
 });
 
 test("finds plugins by their Chinese and English listing text", async ({ page }) => {
