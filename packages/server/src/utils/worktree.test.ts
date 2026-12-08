@@ -7,8 +7,10 @@ import {
   isPaseoOwnedWorktreeCwd,
   listPaseoWorktrees,
   mapWorkspaceCwdToWorktree,
+  runWorktreeSetupCommands,
   runWorktreeTeardownCommands,
   slugify,
+  WorktreeSetupError,
   type CreateWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
@@ -204,13 +206,52 @@ describe("paseo worktree manager", () => {
     });
   });
 
-  it("retains bounded diagnostic text per teardown output stream", async () => {
-    const limit = 1024 * 1024;
+  it("keeps only the tail of a failed setup command's multi-megabyte output", async () => {
+    const warnings = "npm warn tar TAR_ENTRY_ERROR\n".repeat(150_000);
+    const failure = "npm error code ENOSPC\nnpm error no space left on device\n";
+    const output = `${warnings}${failure}`;
+    writeFileSync(
+      join(repoDir, "fail.cjs"),
+      `const output = "npm warn tar TAR_ENTRY_ERROR\\n".repeat(150000) + ${JSON.stringify(failure)};
+process.stdout.write(output);
+process.stderr.write(output);
+process.exitCode = 1;`,
+    );
+    writeFileSync(
+      join(repoDir, "paseo.json"),
+      JSON.stringify({ worktree: { setup: "node fail.cjs" } }),
+    );
+
+    const error = await runWorktreeSetupCommands({
+      worktreePath: repoDir,
+      branchName: "main",
+      runtimeEnv: {
+        PASEO_SOURCE_CHECKOUT_PATH: repoDir,
+        PASEO_ROOT_PATH: repoDir,
+        PASEO_WORKTREE_PATH: repoDir,
+        PASEO_BRANCH_NAME: "main",
+        PASEO_WORKTREE_PORT: "12345",
+      },
+      onEvent: () => {},
+    }).catch((thrown: unknown) => thrown);
+
+    const limit = 64 * 1024;
+    const tail = `...<${output.length - limit} earlier characters omitted>...\n${output.slice(-limit)}`;
+    expect(error).toBeInstanceOf(WorktreeSetupError);
+    const setupError = error as WorktreeSetupError;
+    expect(setupError.message).toBe(`Worktree setup command failed: node fail.cjs\n${tail}`.trim());
+    expect(setupError.results).toEqual([
+      expect.objectContaining({ exitCode: 1, stdout: tail, stderr: tail }),
+    ]);
+  });
+
+  it("keeps only the tail of each teardown output stream", async () => {
+    const limit = 64 * 1024;
     writeFileSync(
       join(repoDir, "paseo.json"),
       JSON.stringify({
         worktree: {
-          teardown: `node -e "process.stdout.write('x'.repeat(${2 * limit})); process.stderr.write('y'.repeat(${2 * limit}))"`,
+          teardown: `node -e "process.stdout.write('x'.repeat(${2 * limit}) + 'out'); process.stderr.write('y'.repeat(${2 * limit}) + 'err')"`,
         },
       }),
     );
@@ -221,11 +262,12 @@ describe("paseo worktree manager", () => {
       branchName: "main",
     });
 
-    expect({
-      exitCode: result.exitCode,
-      stdoutLength: result.stdout.length,
-      stderrLength: result.stderr.length,
-    }).toEqual({ exitCode: 0, stdoutLength: limit, stderrLength: limit });
+    const marker = `...<${limit + 3} earlier characters omitted>...\n`;
+    expect(result).toMatchObject({
+      exitCode: 0,
+      stdout: `${marker}${"x".repeat(limit - 3)}out`,
+      stderr: `${marker}${"y".repeat(limit - 3)}err`,
+    });
   });
 
   it("stops teardown at its deadline while a plugin hook is pending, without starting the command", async () => {
