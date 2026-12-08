@@ -358,7 +358,7 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(socketDirectory)).toBe(true);
   });
 
-  it("keeps recently published copies during the grace window unless explicitly retired", async () => {
+  it("keeps recently published copies during the grace window and removes them once past it", async () => {
     const home = makeDir("tw-runtime-home-");
     const freshFinished = prepareTerminalWorkerRuntime({
       paseoHome: home,
@@ -372,11 +372,10 @@ describe("terminal worker runtime copy", () => {
     expect(duringGrace.removed).toEqual([]);
     expect(existsSync(freshFinished.scriptPath)).toBe(true);
 
-    const retiredResult = await pruneTerminalWorkerRuntimes(home, {
-      retiredRuntimes: new Set([freshFinished.runtime!]),
-    });
+    ageDirectory(freshDirectory, 15 * 60 * 1000);
+    const afterGrace = await pruneTerminalWorkerRuntimes(home);
 
-    expect(retiredResult.removed).toEqual([freshDirectory]);
+    expect(afterGrace.removed).toEqual([freshDirectory]);
     expect(existsSync(freshDirectory)).toBe(false);
   });
 

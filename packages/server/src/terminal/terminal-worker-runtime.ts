@@ -23,10 +23,9 @@ import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-w
 // copies the worker bundle, its shell integration and node-pty into
 // $PASEO_HOME/terminal-worker/runtime-<paseoVersion>-<content hash>-<attempt>/ and launches
 // the worker from there. The hash keeps two builds of one version (a local rebuild) from
-// sharing a copy; the per-attempt suffix keeps concurrent preparers from deleting or
-// overwriting each other's directories without needing a directory rename. Finished copies
-// are removed once no worker record names them; unfinished copies are removed once stale.
-// Dev runs (.ts source) launch from source and copy nothing.
+// sharing a copy; the random attempt suffix avoids clashing with a locked failed attempt
+// without renaming a directory. Unused copies are removed once past the 10-minute grace
+// window. Dev runs (.ts source) launch from source and copy nothing.
 
 export const TERMINAL_WORKER_BUNDLE_NAME = "terminal-worker.mjs";
 // Written last into a finished copy; a directory without it is still being copied or was
@@ -308,13 +307,6 @@ export interface PruneTerminalWorkerRuntimesResult {
   failed: Array<{ directory: string; error: string }>;
 }
 
-export interface PruneTerminalWorkerRuntimesOptions {
-  /** Runtimes whose worker records the caller just retired; safe to prune before the grace window. */
-  retiredRuntimes?: ReadonlySet<string>;
-}
-
-const EMPTY_RUNTIME_SET: ReadonlySet<string> = new Set();
-
 async function hasRuntimeMarker(directory: string): Promise<boolean> {
   try {
     await access(path.join(directory, RUNTIME_MARKER));
@@ -340,20 +332,12 @@ async function shouldPruneRuntimeDirectory(
   name: string,
   directory: string,
   nowMs: number,
-  retiredRuntimes: ReadonlySet<string>,
 ): Promise<boolean> {
-  // Legacy .tmp-* directories are always gated by the grace window: an older daemon wrote the
-  // marker inside .tmp-* right before calling renameSync.
-  if (LEGACY_TEMP_DIRECTORY.test(name)) {
-    return isPastGraceWindow(directory, nowMs);
-  }
-  if (CURRENT_RUNTIME_DIRECTORY.test(name)) {
-    if (retiredRuntimes.has(name) && (await hasRuntimeMarker(directory))) return true;
+  if (LEGACY_TEMP_DIRECTORY.test(name) || CURRENT_RUNTIME_DIRECTORY.test(name)) {
     return isPastGraceWindow(directory, nowMs);
   }
   if (LEGACY_RUNTIME_DIRECTORY.test(name)) {
     if (!(await hasRuntimeMarker(directory))) return false;
-    if (retiredRuntimes.has(name)) return true;
     return isPastGraceWindow(directory, nowMs);
   }
   return false;
@@ -369,13 +353,11 @@ async function readRuntimeEntries(root: string) {
 }
 
 /**
- * Deletes unused copies once past the grace window (or immediately when named in
- * `retiredRuntimes`). With an unreadable record it deletes nothing: that record could name a copy
- * a live worker runs from.
+ * Deletes unused copies once past the grace window. With an unreadable record it deletes nothing:
+ * that record could name a copy a live worker runs from.
  */
 export async function pruneTerminalWorkerRuntimes(
   paseoHome: string,
-  options?: PruneTerminalWorkerRuntimesOptions,
 ): Promise<PruneTerminalWorkerRuntimesResult> {
   const result: PruneTerminalWorkerRuntimesResult = { removed: [], failed: [] };
   const root = terminalWorkerDirectory(paseoHome);
@@ -387,13 +369,12 @@ export async function pruneTerminalWorkerRuntimes(
   }
   const entries = await readRuntimeEntries(root);
   if (!entries) return result;
-  const retiredRuntimes = options?.retiredRuntimes ?? EMPTY_RUNTIME_SET;
   const nowMs = Date.now();
   for (const entry of entries) {
     if (!entry.isDirectory() || inUse.has(entry.name)) continue;
     const directory = path.join(root, entry.name);
     try {
-      if (!(await shouldPruneRuntimeDirectory(entry.name, directory, nowMs, retiredRuntimes))) {
+      if (!(await shouldPruneRuntimeDirectory(entry.name, directory, nowMs))) {
         continue;
       }
       await removeCopy(directory);

@@ -190,7 +190,6 @@ export async function reapTerminalWorkers(
   const result: TerminalWorkerReapResult = { records: 0, retired: 0, signaled: [] };
   const unresolved: UnresolvedTerminalProcess[] = [];
   const unreadable: UnreadableTerminalWorkerRecord[] = [];
-  const retiredRuntimes = new Set<string>();
 
   for (const file of await listTerminalWorkerRecords(options.paseoHome)) {
     if (wanted && !wanted.has(file.path)) continue;
@@ -216,14 +215,13 @@ export async function reapTerminalWorkers(
     result.signaled.push(...outcome.signaled);
     if (outcome.unresolved.length === 0) {
       result.retired += 1;
-      if (file.record.runtime) retiredRuntimes.add(file.record.runtime);
     } else {
       unresolved.push(...outcome.unresolved);
     }
   }
 
   // Copies of worker files no remaining record names belong to no worker now.
-  const pruned = await pruneTerminalWorkerRuntimes(options.paseoHome, { retiredRuntimes });
+  const pruned = await pruneTerminalWorkerRuntimes(options.paseoHome);
   for (const failure of pruned.failed) {
     log("Cannot remove a terminal worker copy; the next cleanup retries", failure);
   }
