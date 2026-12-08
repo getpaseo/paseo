@@ -831,7 +831,7 @@ describe("plugin subscription SDK boundary", () => {
   it("types contracts, overloaded handlers, the client hook, and the client entry handle", () => {
     expect(
       typeErrors(`
-      import { defineRpc, defineSubscription, type SubscriptionEvent, type SubscriptionInput } from "@getpaseo/plugin";
+      import { defineRpc, defineSubscription, type PluginCleanup, type SubscriptionEvent, type SubscriptionInput } from "@getpaseo/plugin";
       import type { PluginClientContext } from "@getpaseo/plugin/client";
       import { useRpc, useSubscription } from "@getpaseo/plugin/client";
       import type { PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
@@ -856,6 +856,13 @@ describe("plugin subscription SDK boundary", () => {
           void push({ path: 1, status: "modified" });
           signal.addEventListener("abort", () => undefined, { once: true });
         });
+        server.handle(diffWatch, () => {
+          const cleanup: PluginCleanup = () => undefined;
+          return cleanup;
+        });
+        server.handle(diffWatch, async () => {
+          return async () => undefined;
+        });
         server.handle(frames, async (_input, { push }) => {
           await push(new Uint8Array(4));
           await push({ type: "resized", width: 2 });
@@ -863,6 +870,8 @@ describe("plugin subscription SDK boundary", () => {
         server.handle(thumbnail, ({ path }) => new Uint8Array(path.length));
         // @ts-expect-error subscription handlers receive push, not an output
         server.handle(diffWatch, () => ({ path: "a", status: "added" as const }) as unknown as number);
+        // @ts-expect-error async subscription handlers cannot resolve to a non-cleanup value
+        server.handle(diffWatch, async () => 123);
       }
       function Panel() {
         const state = useSubscription(diffWatch, { a: "main", b: "HEAD" }, (change) => {

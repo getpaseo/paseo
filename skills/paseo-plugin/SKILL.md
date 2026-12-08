@@ -536,7 +536,7 @@ export function GreetingScreen({ theme, layout }: PluginScreenProps) {
 The generated `index.client.tsx` registers `GreetingScreen` as a screen and adds a Greeting sidebar item that opens it. Keep it to try the RPC from the app.
 
 - Paseo validates the input and the output on both sides. A top-level `Uint8Array`, declared as `z.instanceof(Uint8Array)`, crosses as binary. A nested one fails validation.
-- For a stream of events, use `defineSubscription`, `server.handle`, and `useSubscription`.
+- For a stream of events, use `defineSubscription`, `server.handle`, and `useSubscription`. Return a cleanup function (synchronously or from an `async` handler) to release watchers or listeners when `signal` aborts; an `async` handler returning `undefined` closes the subscription on resolve, so async setup must return its cleanup function to stay open.
 - Keep credentials, file access, shell commands, and vendor calls in the server handler.
 - `console.log` and `console.error` in server code go to the plugin logs. Do not log credentials.
 
