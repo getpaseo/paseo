@@ -939,6 +939,9 @@ export class VoiceAssistantWebSocketServer {
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
               : {}),
+            ...(request.uploadedImagesByMessageId.size > 0
+              ? { uploadedImagesByMessageId: request.uploadedImagesByMessageId }
+              : {}),
           },
           onAccepted,
         ),
@@ -953,6 +956,7 @@ export class VoiceAssistantWebSocketServer {
           { replayState: false },
         ),
       onStop: (notify) => agentManager.onStop(notify),
+      onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
       dispatch: async (batch) => {
         const send = {
           agentManager,
@@ -960,6 +964,10 @@ export class VoiceAssistantWebSocketServer {
           agentId: batch.recipientId,
           prompt: batch.prompt,
           ...(batch.uploadedImages.length > 0 ? { uploadedImages: batch.uploadedImages } : {}),
+          ...(batch.uploadedImagesByMessageId.size > 0
+            ? { uploadedImagesByMessageId: batch.uploadedImagesByMessageId }
+            : {}),
+          publishPromptBeforeTurnStart: true,
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
@@ -990,6 +998,10 @@ export class VoiceAssistantWebSocketServer {
           { err, agentId: batch.recipientId, messageIds: batch.messageIds },
           "Agent message delivery failed",
         ),
+    });
+    agentManager.setQueuedFollowUpHook({
+      hasReadyFollowUp: (agentId) => this.agentMessages.hasReadyFollowUp(agentId),
+      onForegroundTurnFinalized: (agentId) => this.agentMessages.notifyTurnEnded(agentId),
     });
     this.agentQueue = createAgentQueueBackend({
       agentMessages: this.agentMessages,

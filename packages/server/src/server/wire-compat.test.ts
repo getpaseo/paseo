@@ -103,7 +103,7 @@ class InMemoryAgentManager {
       pendingPermissions: new Map(),
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
-      pendingReplacement: false,
+      pendingTurnClaim: null,
       persistence: null,
       lastUsage: undefined,
       lastError: undefined,
