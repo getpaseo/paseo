@@ -4158,7 +4158,7 @@ describe("send_agent_prompt MCP tool", () => {
       steering: "accepted",
       applied: "queue",
       outcome: "queued",
-      guidance: "A separate steer or interrupt does not carry this queued prompt.",
+      guidance: "A separate steer or interrupt sends its own prompt and leaves this prompt queued.",
     },
   ] as const)(
     "$behavior from agent-scoped=$agentScoped to a working agent (steering: $steering) is $outcome",

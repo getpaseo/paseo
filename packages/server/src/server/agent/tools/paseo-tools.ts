@@ -2275,7 +2275,7 @@ function createToolCatalog(
         });
         const guidance = callerAgentId
           ? receipt.guidance
-          : "Queued, not delivered yet. Ordinary prompts wait for an active turn to end. Some provider commands can run alongside an active turn. A separate steer or interrupt does not carry this queued prompt.";
+          : "Accepted into the queue. Ordinary prompts wait for an active turn to end. Some provider commands can run alongside an active turn. A separate steer or interrupt sends its own prompt and leaves this prompt queued.";
         return {
           content: [],
           structuredContent: {
