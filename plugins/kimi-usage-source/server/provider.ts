@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
 import type {
   ProviderCatalog,
@@ -136,6 +137,8 @@ export interface ManagedKimiProvider extends ProviderRegistration {
 export function wrapKimiProvider(
   delegate: ProviderRegistration,
   getAccounts: () => readonly KimiAccount[] = () => KIMI_ACCOUNTS,
+  resolveAccounts: (env: NodeJS.ProcessEnv) => Promise<ResolvedKimiAccount[]> = (env) =>
+    resolveKimiAccounts({ env }),
 ): ManagedKimiProvider {
   const tracked = new Set<ProviderConnection>();
 
@@ -171,7 +174,15 @@ export function wrapKimiProvider(
     command: COMMAND,
     async getCatalogCacheKey(options) {
       const delegateKey = (await delegate.getCatalogCacheKey?.(options)) ?? "default";
-      return `${CACHE_KEY_NAMESPACE}:${delegateKey}`;
+      const accounts = await resolveAccounts(process.env);
+      const orderedAccounts = [...accounts].sort((a, b) => a.home.localeCompare(b.home));
+      const identities = orderedAccounts.map((account) => [
+        account.home,
+        account.userId ?? "",
+        account.label ?? "",
+      ]);
+      const identityHash = createHash("sha256").update(JSON.stringify(identities)).digest("hex");
+      return `${CACHE_KEY_NAMESPACE}:${delegateKey}:${identityHash}`;
     },
     async status(request: ProviderStatusRequest): Promise<ProviderStatus> {
       if (!request.launch) {

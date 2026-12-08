@@ -72,6 +72,7 @@ describe("account profile names", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -136,6 +137,54 @@ describe("account profile names", () => {
     const fetchApi = vi.fn<typeof fetch>(async () => Response.json(profile));
 
     expect((await resolve(fetchApi)).map((account) => account.label)).toEqual([expected]);
+  });
+
+  test("refreshes /me after 60 seconds and shares requests across panels", async () => {
+    vi.useFakeTimers();
+    addHome(".kimi-code-b", "fake-refresh-token");
+    let nickname = "Before Fake";
+    const fetchApi = vi.fn<typeof fetch>(async () =>
+      Response.json({ nickname, user_id: "fake-user-1234" }),
+    );
+
+    const [usagePanel, providerPanel] = await Promise.all([resolve(fetchApi), resolve(fetchApi)]);
+    expect(usagePanel.map((account) => account.label)).toEqual(["Before Fake"]);
+    expect(providerPanel.map((account) => account.label)).toEqual(["Before Fake"]);
+    expect(fetchApi).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect((await resolve(fetchApi)).map((account) => account.label)).toEqual(["Before Fake"]);
+    expect(fetchApi).toHaveBeenCalledTimes(1);
+
+    nickname = "After Fake";
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await resolve(fetchApi)).map((account) => account.label)).toEqual(["After Fake"]);
+    expect(fetchApi).toHaveBeenCalledTimes(2);
+  });
+
+  test("keeps the last good profile through failures and backs off for 15 seconds", async () => {
+    vi.useFakeTimers();
+    addHome(".kimi-code-b", "fake-last-good-token");
+    let profileResponse = () =>
+      Response.json({ nickname: "Good Fake", user_id: "fake-last-good-user" });
+    const fetchApi = vi.fn<typeof fetch>(async () => profileResponse());
+    const expected = [{ label: "Good Fake", userId: "fake-last-good-user" }];
+
+    expect(await resolve(fetchApi)).toMatchObject(expected);
+    profileResponse = () => new Response(null, { status: 503 });
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await resolve(fetchApi)).toMatchObject(expected);
+    expect(fetchApi).toHaveBeenCalledTimes(2);
+    expect(await resolve(fetchApi)).toMatchObject(expected);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(await resolve(fetchApi)).toMatchObject(expected);
+    expect(fetchApi).toHaveBeenCalledTimes(2);
+
+    profileResponse = () => Response.json({ nickname: " ", username: "", user_id: null });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await resolve(fetchApi)).toMatchObject(expected);
+    expect(fetchApi).toHaveBeenCalledTimes(3);
   });
 
   test("falls back to the original home label when /me fails", async () => {

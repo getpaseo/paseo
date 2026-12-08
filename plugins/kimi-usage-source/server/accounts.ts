@@ -192,7 +192,16 @@ function homeLabel(home: string, defaultHome: string): string | undefined {
     : name;
 }
 
-const profileRequests = new Map<string, Promise<KimiProfile | null>>();
+const PROFILE_TTL_MS = 60_000;
+const PROFILE_FAILURE_RETRY_MS = 15_000;
+
+interface ProfileRequest {
+  request: Promise<KimiProfile | null>;
+  refreshAt: number;
+}
+
+const profileRequests = new Map<string, ProfileRequest>();
+const lastGoodProfiles = new Map<string, KimiProfile>();
 
 async function fetchProfile(
   credentials: HomeCredentials,
@@ -222,9 +231,16 @@ function profileForHome(
   const tokenHash = createHash("sha256").update(credentials.accessToken).digest("hex");
   const cacheKey = `${home}\0${tokenHash}`;
   const cached = profileRequests.get(cacheKey);
-  if (cached) return cached;
-  const request = fetchProfile(credentials, fetchApi);
-  profileRequests.set(cacheKey, request);
+  if (cached && cached.refreshAt > Date.now()) return cached.request;
+  const request = fetchProfile(credentials, fetchApi).then((profile) => {
+    const hasName = Boolean(firstName(profile?.nickname, profile?.username, profile?.user_id));
+    const goodProfile = hasName ? profile : null;
+    if (goodProfile) lastGoodProfiles.set(cacheKey, goodProfile);
+    const cacheDuration = goodProfile ? PROFILE_TTL_MS : PROFILE_FAILURE_RETRY_MS;
+    profileRequests.set(cacheKey, { request, refreshAt: Date.now() + cacheDuration });
+    return goodProfile ?? lastGoodProfiles.get(cacheKey) ?? null;
+  });
+  profileRequests.set(cacheKey, { request, refreshAt: Number.POSITIVE_INFINITY });
   return request;
 }
 

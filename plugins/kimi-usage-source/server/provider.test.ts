@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import {
   discoverKimiCatalog,
   wrapKimiProvider,
 } from "./provider.js";
+import { resolveKimiAccounts } from "./accounts.js";
 import { discover } from "./usage.js";
 
 const HOME = homedir();
@@ -211,7 +213,8 @@ describe("catalog expansion transformer", () => {
     expect(out.defaultModel).toBe("kimi-code/k3@a");
   });
 
-  test("shares one /me request and display name with usage discovery", async () => {
+  test("shares /me with usage and catalog keys and keeps the last good identity", async () => {
+    vi.useFakeTimers();
     const root = mkdtempSync(join(tmpdir(), "kimi-provider-profile-"));
     const accountHome = join(root, ".kimi-code-b");
     mkdirSync(join(accountHome, "credentials"), { recursive: true });
@@ -228,14 +231,22 @@ describe("catalog expansion transformer", () => {
     delete process.env.KIMI_TOKEN;
     delete process.env.KIMI_API_KEY;
     let profileRequests = 0;
+    let profileResponse = () =>
+      Response.json({ nickname: "Panel Fake", user_id: "fake-panel-user" });
     const fetchApi = vi.fn<typeof fetch>(async (url, init) => {
       profileRequests += 1;
       expect(url.toString()).toBe("https://api.kimi.com/coding/v1/me");
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fake-panel-token");
-      return Response.json({ nickname: "Panel Fake", user_id: "fake-panel-user" });
+      return profileResponse();
     });
+    const provider = wrapKimiProvider(
+      fakeDelegate().registration,
+      () => [],
+      (env) => resolveKimiAccounts({ env, fetchApi }),
+    );
 
     try {
+      const firstKey = await provider.getCatalogCacheKey?.({ scope: "global" });
       const usageAccounts = await discover(fetchApi);
       const discovered = await discoverKimiCatalog(peerCatalog, {
         env: process.env,
@@ -259,7 +270,35 @@ describe("catalog expansion transformer", () => {
         "kimi-code/k3.1-pro-highspeed@a",
       ]);
       expect(profileRequests).toBe(1);
+      expect(await provider.getCatalogCacheKey?.({ scope: "global" })).toBe(firstKey);
+      expect(profileRequests).toBe(1);
+
+      profileResponse = () =>
+        Response.json({ nickname: "Renamed Fake", user_id: "fake-panel-user" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const renamedKey = await provider.getCatalogCacheKey?.({ scope: "global" });
+      expect(renamedKey).not.toBe(firstKey);
+      expect(profileRequests).toBe(2);
+      const renamed = await discoverKimiCatalog(peerCatalog, { env: process.env, fetchApi });
+      expect(renamed.catalog.models.map((model) => model.description)).toEqual([
+        "Renamed Fake",
+        "Renamed Fake",
+        "Renamed Fake",
+      ]);
+      expect(profileRequests).toBe(2);
+
+      profileResponse = () => new Response(null, { status: 503 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await provider.getCatalogCacheKey?.({ scope: "global" })).toBe(renamedKey);
+      expect(await provider.getCatalogCacheKey?.({ scope: "global" })).toBe(renamedKey);
+      expect(profileRequests).toBe(3);
+
+      profileResponse = () => Response.json({ nickname: "", username: null, user_id: null });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await provider.getCatalogCacheKey?.({ scope: "global" })).toBe(renamedKey);
+      expect(profileRequests).toBe(4);
     } finally {
+      vi.useRealTimers();
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
@@ -270,6 +309,8 @@ describe("catalog expansion transformer", () => {
 });
 
 describe("catalog cache key isolation", () => {
+  const emptyIdentityHash = createHash("sha256").update("[]").digest("hex");
+
   test("prefixes the delegate key with the fixed namespace and delegates the call", async () => {
     const delegateKeySpy = vi.fn(async () => "delegate-key");
     const delegate: ProviderRegistration = {
@@ -277,20 +318,63 @@ describe("catalog cache key isolation", () => {
       label: "Kimi Code",
       getCatalogCacheKey: delegateKeySpy,
     };
-    const provider = wrapKimiProvider(delegate);
+    const provider = wrapKimiProvider(
+      delegate,
+      () => [],
+      async () => [],
+    );
 
     const key = await provider.getCatalogCacheKey?.({});
 
     expect(delegateKeySpy).toHaveBeenCalledTimes(1);
-    expect(key).toBe(`${CACHE_KEY_NAMESPACE}:delegate-key`);
+    expect(key).toBe(`${CACHE_KEY_NAMESPACE}:delegate-key:${emptyIdentityHash}`);
   });
 
   test("falls back to a default segment when the delegate exposes no key", async () => {
     const delegate: ProviderRegistration = { id: "kimi", label: "Kimi Code" };
-    const provider = wrapKimiProvider(delegate);
+    const provider = wrapKimiProvider(
+      delegate,
+      () => [],
+      async () => [],
+    );
 
     const key = await provider.getCatalogCacheKey?.({});
 
-    expect(key).toBe(`${CACHE_KEY_NAMESPACE}:default`);
+    expect(key).toBe(`${CACHE_KEY_NAMESPACE}:default:${emptyIdentityHash}`);
+  });
+
+  test("keeps identity hashes stable across account order and changes them after a rename", async () => {
+    const accounts = [
+      {
+        key: "b",
+        home: "/fake/b",
+        label: "Before Fake",
+        userId: "fake-user-b",
+        usageKey: "fake-b",
+        input: { store: "file" as const, locator: "/fake/b/credentials.json" },
+      },
+      {
+        key: "a",
+        home: "/fake/a",
+        label: "Stable Fake",
+        userId: "fake-user-a",
+        usageKey: "fake-a",
+        input: { store: "file" as const, locator: "/fake/a/credentials.json" },
+      },
+    ];
+    const provider = wrapKimiProvider(
+      fakeDelegate().registration,
+      () => [],
+      async () => accounts,
+    );
+
+    const first = await provider.getCatalogCacheKey?.({ scope: "global" });
+    accounts.reverse();
+    const reordered = await provider.getCatalogCacheKey?.({ scope: "global" });
+    expect(reordered).toBe(first);
+
+    accounts[1].label = "After Fake";
+    const renamed = await provider.getCatalogCacheKey?.({ scope: "global" });
+    expect(renamed).not.toBe(first);
   });
 });
