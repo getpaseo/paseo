@@ -183,7 +183,14 @@ export function WorkspaceSwitcherHud() {
   });
 
   const hosts = useHosts();
-  const hostBadgeByServerId = useHostBadges({ enabled: visible && hosts.length > 1 });
+  const badgeServerIds = useMemo(
+    () => new Set(snapshot.items.map((item) => item.serverId)),
+    [snapshot.items],
+  );
+  const hostBadgeByServerId = useHostBadges({
+    enabled: visible && hosts.length > 1,
+    serverIds: badgeServerIds,
+  });
   const iconTargets = useMemo(() => {
     if (!visible) return [];
     const seen = new Set<string>();

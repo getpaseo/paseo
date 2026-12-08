@@ -2,9 +2,15 @@ import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useHosts } from "@/runtime/host-runtime";
 import { useLocalDaemonServerId, useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
-import { selectHostBadges, type HostBadgeModel } from "@/hosts/appearance";
+import {
+  readHostBadgeMachineKinds,
+  selectHostBadges,
+  type HostAppearanceSource,
+  type HostBadgeModel,
+} from "@/hosts/appearance";
 import { useSessionStore } from "@/stores/session-store";
 
+const NO_HOSTS: readonly HostAppearanceSource[] = [];
 /**
  * Every host's badge, resolved from the host registry, local-host detection, daemon-reported
  * machine kind, and each host's own appearance. `enabled` is the caller's own "off" — a surface
@@ -13,31 +19,31 @@ import { useSessionStore } from "@/stores/session-store";
  */
 export function useHostBadges({
   enabled,
+  serverIds,
 }: {
   enabled: boolean;
+  serverIds?: ReadonlySet<string>;
 }): ReadonlyMap<string, HostBadgeModel> {
   const hosts = useHosts();
+  const badgeHosts = useMemo(() => {
+    if (!enabled) return NO_HOSTS;
+    return serverIds ? hosts.filter((host) => serverIds.has(host.serverId)) : hosts;
+  }, [enabled, hosts, serverIds]);
   const localServerId = useLocalDaemonServerId();
   const localDaemon = useLocalDaemonServerIdState();
   const detectedMachineKinds = useSessionStore(
-    useShallow((state) => {
-      const result: Record<string, string | null> = {};
-      for (const host of hosts) {
-        result[host.serverId] = state.sessions[host.serverId]?.serverInfo?.machineKind ?? null;
-      }
-      return result;
-    }),
+    useShallow((state) => readHostBadgeMachineKinds(badgeHosts, state.sessions, enabled)),
   );
   return useMemo(() => {
     const detectedMachineKindByServerId = new Map<string, string | null>(
       Object.entries(detectedMachineKinds),
     );
     return selectHostBadges({
-      hosts,
+      hosts: badgeHosts,
       localServerId,
       localHostResolutionPending: localDaemon.status !== "resolved",
       detectedMachineKindByServerId,
       enabled,
     });
-  }, [hosts, localDaemon.status, localServerId, detectedMachineKinds, enabled]);
+  }, [badgeHosts, localDaemon.status, localServerId, detectedMachineKinds, enabled]);
 }
