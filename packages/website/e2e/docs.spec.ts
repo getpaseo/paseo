@@ -136,3 +136,31 @@ test.describe("on a phone", () => {
     });
   });
 });
+
+test.describe("on a short landscape phone", () => {
+  test.use({ viewport: { width: 568, height: 320 }, hasTouch: true });
+
+  test("reaches the last product in the menu", async ({ page }) => {
+    await openDoc(page, "/docs/cli");
+
+    await page.getByRole("button", { name: "Open menu" }).tap();
+    await productSwitcher(page).tap();
+    await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
+    await product(page, "TypeScript SDK Drive Paseo from code").tap();
+
+    await expect(page).toHaveURL(/\/docs\/sdk$/);
+  });
+});
+
+test.describe("without JavaScript", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("links from one product's docs to the others", async ({ page }) => {
+    await page.goto("/docs/cli");
+
+    await page.getByRole("list", { name: "Products" }).getByRole("link", { name: "Hub" }).click();
+
+    await expect(page).toHaveURL(/\/docs\/hub$/);
+    await expect(sidebar(page).getByRole("link", { name: "Trigger YAML reference" })).toBeVisible();
+  });
+});

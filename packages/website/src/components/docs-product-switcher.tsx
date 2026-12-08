@@ -32,8 +32,9 @@ export function DocsProductSwitcher({ current }: { current: DocsProductId }) {
   const locale = useLocale();
   const localize = useLocalizePath();
   const currentName = t(`docs.products.${current}.name`);
+  const products = getDocsProducts(locale);
 
-  return (
+  const menu = (
     <Menu
       className="relative flex w-full"
       buttonLabel={t("docs.productSwitcher", { product: currentName })}
@@ -50,10 +51,11 @@ export function DocsProductSwitcher({ current }: { current: DocsProductId }) {
         </>
       }
       menuLabel={t("docs.productMenu")}
-      // Wider than the sidebar's button, so the longest description fits beside the check.
-      menuClassName="left-0 w-64 min-w-full"
+      // Wider than the sidebar's button, so the longest description fits beside the check. It
+      // scrolls on a screen too short for it, such as a phone held sideways.
+      menuClassName="left-0 max-h-[calc(100dvh-8rem)] w-64 min-w-full overflow-y-auto overscroll-contain"
     >
-      {getDocsProducts(locale).map(({ id, href }) => (
+      {products.map(({ id, href }) => (
         <MenuLink key={id} href={localize(href)} checked={id === current}>
           <ProductTile id={id} large />
           <span className="flex flex-col">
@@ -67,5 +69,28 @@ export function DocsProductSwitcher({ current }: { current: DocsProductId }) {
         </MenuLink>
       ))}
     </Menu>
+  );
+
+  return (
+    <>
+      {menu}
+      {/* The menu needs scripts; without them the other products are plain links. */}
+      <noscript>
+        <ul
+          aria-label={t("docs.productMenu")}
+          className="flex flex-wrap gap-x-3 pl-2.5 text-[13px] text-muted-foreground"
+        >
+          {products
+            .filter(({ id }) => id !== current)
+            .map(({ id, href }) => (
+              <li key={id}>
+                <a href={localize(href)} className="hover:text-foreground">
+                  {t(`docs.products.${id}.name`)}
+                </a>
+              </li>
+            ))}
+        </ul>
+      </noscript>
+    </>
   );
 }
