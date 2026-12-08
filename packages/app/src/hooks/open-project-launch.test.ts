@@ -27,6 +27,7 @@ describe("canChooseOpenProjectHost", () => {
       canChooseOpenProjectHost({
         isWaitingForHost: true,
         daemonStartIsRunning: false,
+        hasDaemonStartError: false,
         startupBlocker: { kind: "none" },
       }),
     ).toBe(false);
@@ -37,7 +38,19 @@ describe("canChooseOpenProjectHost", () => {
       canChooseOpenProjectHost({
         isWaitingForHost: false,
         daemonStartIsRunning: false,
+        hasDaemonStartError: true,
         startupBlocker: { kind: "managed-daemon-error", message: "EADDRINUSE" },
+      }),
+    ).toBe(false);
+  });
+
+  it("waits when the managed daemon failed at startup even if a remote host is online", () => {
+    expect(
+      canChooseOpenProjectHost({
+        isWaitingForHost: false,
+        daemonStartIsRunning: false,
+        hasDaemonStartError: true,
+        startupBlocker: { kind: "none" },
       }),
     ).toBe(false);
   });
@@ -47,16 +60,29 @@ describe("canChooseOpenProjectHost", () => {
       canChooseOpenProjectHost({
         isWaitingForHost: false,
         daemonStartIsRunning: true,
+        hasDaemonStartError: false,
         startupBlocker: { kind: "none" },
       }),
     ).toBe(false);
   });
 
-  it("allows choosing a host once startup and daemon start have settled without a blocker", () => {
+  it("waits when a startup blocker is active even without a daemon start error", () => {
     expect(
       canChooseOpenProjectHost({
         isWaitingForHost: false,
         daemonStartIsRunning: false,
+        hasDaemonStartError: false,
+        startupBlocker: { kind: "managed-daemon-starting" },
+      }),
+    ).toBe(false);
+  });
+
+  it("allows choosing a host once startup and daemon start have settled without errors or blockers", () => {
+    expect(
+      canChooseOpenProjectHost({
+        isWaitingForHost: false,
+        daemonStartIsRunning: false,
+        hasDaemonStartError: false,
         startupBlocker: { kind: "none" },
       }),
     ).toBe(true);
@@ -71,6 +97,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
     const chooseHost: OpenProjectChooseHost = ({ title, onChooseHost }) => {
       chooserCalls.push(title);
       onChooseHost("local-host");
+      return true;
     };
     const openProject = async (path: string) => {
       addedPaths.push(path);
@@ -83,8 +110,10 @@ describe("createOpenProjectLaunchCoordinator", () => {
       canChooseHost: canChooseOpenProjectHost({
         isWaitingForHost: false,
         daemonStartIsRunning: false,
+        hasDaemonStartError: true,
         startupBlocker: { kind: "managed-daemon-error", message: "failed to bind" },
       }),
+      hasHosts: false,
       isHostConnected: false,
       chooseHost,
       openProject,
@@ -100,8 +129,10 @@ describe("createOpenProjectLaunchCoordinator", () => {
       canChooseHost: canChooseOpenProjectHost({
         isWaitingForHost: false,
         daemonStartIsRunning: true,
+        hasDaemonStartError: false,
         startupBlocker: { kind: "managed-daemon-starting" },
       }),
+      hasHosts: false,
       isHostConnected: false,
       chooseHost,
       openProject,
@@ -113,8 +144,10 @@ describe("createOpenProjectLaunchCoordinator", () => {
       canChooseHost: canChooseOpenProjectHost({
         isWaitingForHost: false,
         daemonStartIsRunning: false,
+        hasDaemonStartError: false,
         startupBlocker: { kind: "none" },
       }),
+      hasHosts: true,
       isHostConnected: false,
       chooseHost,
       openProject,
@@ -126,6 +159,7 @@ describe("createOpenProjectLaunchCoordinator", () => {
     // Host connects: project is added once.
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
       chooseHost,
       openProject,
@@ -133,6 +167,210 @@ describe("createOpenProjectLaunchCoordinator", () => {
     await flushMicrotasks();
     expect(addedPaths).toEqual(["C:\\Projects\\demo"]);
     expect(coordinator.getState()).toEqual({ kind: "idle" });
+  });
+
+  it("opens Add Host once when no hosts exist and resumes once a host is added and connected", async () => {
+    const coordinator = createOpenProjectLaunchCoordinator();
+    let addHostOpenCount = 0;
+    const addedPaths: string[] = [];
+    let availableHosts: string[] = [];
+
+    const chooseHost: OpenProjectChooseHost = ({ onChooseHost }) => {
+      if (availableHosts.length === 0) {
+        addHostOpenCount += 1;
+        return false;
+      }
+      onChooseHost(availableHosts[0]);
+      return true;
+    };
+    const openProject = async (path: string) => {
+      addedPaths.push(path);
+    };
+
+    coordinator.queuePath("C:\\Projects\\manual-host");
+
+    // No hosts saved and built-in daemon disabled: opens Add Host once, then waits.
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: false,
+      isHostConnected: false,
+      chooseHost,
+      openProject,
+    });
+    expect(addHostOpenCount).toBe(1);
+    expect(coordinator.getState()).toMatchObject({
+      kind: "awaiting-first-host",
+      path: "C:\\Projects\\manual-host",
+    });
+
+    // Repeated syncs while still without hosts must not re-open Add Host in a loop.
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: false,
+      isHostConnected: false,
+      chooseHost,
+      openProject,
+    });
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: false,
+      isHostConnected: false,
+      chooseHost,
+      openProject,
+    });
+    expect(addHostOpenCount).toBe(1);
+
+    // User adds a host via Add Host, but startup blocker is momentarily active -> still waits.
+    availableHosts = ["manual-1"];
+    coordinator.sync({
+      canChooseHost: false,
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost,
+      openProject,
+    });
+    expect(coordinator.getState().kind).toBe("awaiting-first-host");
+
+    // Host is available and ready: coordinator picks it and waits for connection.
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost,
+      openProject,
+    });
+    expect(getOpenProjectTargetServerId(coordinator.getState())).toBe("manual-1");
+    expect(addedPaths).toEqual([]);
+
+    // Host connects: folder is added once.
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: true,
+      isHostConnected: true,
+      chooseHost,
+      openProject,
+    });
+    await flushMicrotasks();
+    expect(addedPaths).toEqual(["C:\\Projects\\manual-host"]);
+    expect(coordinator.getState()).toEqual({ kind: "idle" });
+  });
+
+  it("opens the multi-host chooser once multiple hosts appear after awaiting the first host", () => {
+    const coordinator = createOpenProjectLaunchCoordinator();
+    const pickHandlers: Array<(serverId: string) => void> = [];
+    let noHostCalls = 0;
+
+    coordinator.queuePath("/repo/multi-after-first");
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: false,
+      isHostConnected: false,
+      chooseHost: () => {
+        noHostCalls += 1;
+        return false;
+      },
+      openProject: async () => undefined,
+    });
+    expect(noHostCalls).toBe(1);
+    expect(coordinator.getState().kind).toBe("awaiting-first-host");
+
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost: ({ onChooseHost }) => {
+        pickHandlers.push(onChooseHost);
+        return true;
+      },
+      openProject: async () => undefined,
+    });
+    expect(pickHandlers).toHaveLength(1);
+    expect(coordinator.getState().kind).toBe("choosing-host");
+
+    pickHandlers[0]?.("host-2");
+    expect(getOpenProjectTargetServerId(coordinator.getState())).toBe("host-2");
+  });
+
+  it("clears pending state when the multi-host chooser is dismissed without choosing", () => {
+    const coordinator = createOpenProjectLaunchCoordinator();
+    const dismissHandlers: Array<() => void> = [];
+
+    coordinator.queuePath("/repo/dismissed");
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost: ({ onDismiss }) => {
+        if (onDismiss) {
+          dismissHandlers.push(onDismiss);
+        }
+        return true;
+      },
+      openProject: async () => undefined,
+    });
+    expect(coordinator.getState().kind).toBe("choosing-host");
+
+    dismissHandlers[0]?.();
+    expect(coordinator.getState()).toEqual({ kind: "idle" });
+  });
+
+  it("ignores a stale chooser dismiss callback after a newer path replaces it", () => {
+    const coordinator = createOpenProjectLaunchCoordinator();
+    const dismissHandlers: Array<() => void> = [];
+
+    coordinator.queuePath("/repo/first");
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost: ({ onDismiss }) => {
+        if (onDismiss) {
+          dismissHandlers.push(onDismiss);
+        }
+        return true;
+      },
+      openProject: async () => undefined,
+    });
+
+    coordinator.queuePath("/repo/second");
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost: () => true,
+      openProject: async () => undefined,
+    });
+
+    dismissHandlers[0]?.();
+    expect(coordinator.getState()).toMatchObject({
+      kind: "choosing-host",
+      path: "/repo/second",
+    });
+  });
+
+  it("ignores a dismiss callback after the chooser already selected a host", () => {
+    const coordinator = createOpenProjectLaunchCoordinator();
+    const pickHandlers: Array<(serverId: string) => void> = [];
+    const dismissHandlers: Array<() => void> = [];
+
+    coordinator.queuePath("/repo/picked-then-dismissed");
+    coordinator.sync({
+      canChooseHost: true,
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost: ({ onChooseHost, onDismiss }) => {
+        pickHandlers.push(onChooseHost);
+        if (onDismiss) {
+          dismissHandlers.push(onDismiss);
+        }
+        return true;
+      },
+      openProject: async () => undefined,
+    });
+
+    pickHandlers[0]?.("host-1");
+    dismissHandlers[0]?.();
+    expect(getOpenProjectTargetServerId(coordinator.getState())).toBe("host-1");
   });
 
   it("does not duplicate addProject on mid-flight disconnect and reconnect or duplicate syncs", async () => {
@@ -143,8 +381,12 @@ describe("createOpenProjectLaunchCoordinator", () => {
     coordinator.queuePath("/repo/app");
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
-      chooseHost: ({ onChooseHost }) => onChooseHost("host-1"),
+      chooseHost: ({ onChooseHost }) => {
+        onChooseHost("host-1");
+        return true;
+      },
       openProject: async () => undefined,
     });
 
@@ -156,8 +398,9 @@ describe("createOpenProjectLaunchCoordinator", () => {
     // Connects and dispatches addProject once.
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: openProjectFirst,
     });
     expect(addedPaths).toEqual(["/repo/app"]);
@@ -166,8 +409,9 @@ describe("createOpenProjectLaunchCoordinator", () => {
     // Duplicate sync with a new openProject callback while in flight does not re-send.
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: async (path) => {
         addedPaths.push(path);
       },
@@ -176,14 +420,16 @@ describe("createOpenProjectLaunchCoordinator", () => {
     // Disconnect and reconnect while still in flight does not re-send.
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: openProjectFirst,
     });
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: openProjectFirst,
     });
     expect(addedPaths).toEqual(["/repo/app"]);
@@ -195,14 +441,16 @@ describe("createOpenProjectLaunchCoordinator", () => {
 
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: openProjectFirst,
     });
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: openProjectFirst,
     });
     expect(addedPaths).toEqual(["/repo/app"]);
@@ -216,8 +464,12 @@ describe("createOpenProjectLaunchCoordinator", () => {
     coordinator.queuePath("/repo/rejected");
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
-      chooseHost: ({ onChooseHost }) => onChooseHost("host-1"),
+      chooseHost: ({ onChooseHost }) => {
+        onChooseHost("host-1");
+        return true;
+      },
       openProject: async () => undefined,
     });
 
@@ -228,8 +480,9 @@ describe("createOpenProjectLaunchCoordinator", () => {
 
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject,
     });
     expect(addedPaths).toEqual(["/repo/rejected"]);
@@ -241,8 +494,9 @@ describe("createOpenProjectLaunchCoordinator", () => {
     // Reconnecting later must not re-run addProject for the failed launch request.
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject,
     });
     expect(addedPaths).toEqual(["/repo/rejected"]);
@@ -253,17 +507,20 @@ describe("createOpenProjectLaunchCoordinator", () => {
     const pickHandlers: Array<(serverId: string) => void> = [];
     const chooseHost: OpenProjectChooseHost = ({ onChooseHost }) => {
       pickHandlers.push(onChooseHost);
+      return true;
     };
 
     coordinator.queuePath("/repo/multi-host");
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
       chooseHost,
       openProject: async () => undefined,
     });
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
       chooseHost,
       openProject: async () => undefined,
@@ -294,14 +551,19 @@ describe("createOpenProjectLaunchCoordinator", () => {
     coordinator.queuePath("/repo/first");
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
-      chooseHost: ({ onChooseHost }) => onChooseHost("host-1"),
+      chooseHost: ({ onChooseHost }) => {
+        onChooseHost("host-1");
+        return true;
+      },
       openProject: async () => undefined,
     });
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: (path) => {
         addedPaths.push(path);
         return firstDeferred.promise;
@@ -320,14 +582,19 @@ describe("createOpenProjectLaunchCoordinator", () => {
 
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
-      chooseHost: ({ onChooseHost }) => onChooseHost("host-1"),
+      chooseHost: ({ onChooseHost }) => {
+        onChooseHost("host-1");
+        return true;
+      },
       openProject: async () => undefined,
     });
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: async (path) => {
         addedPaths.push(path);
       },
@@ -346,9 +613,11 @@ describe("createOpenProjectLaunchCoordinator", () => {
     coordinator.queuePath("/repo/stale");
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
       chooseHost: ({ onChooseHost }) => {
         pickHandlers.push(onChooseHost);
+        return true;
       },
       openProject: async () => undefined,
     });
@@ -369,9 +638,11 @@ describe("createOpenProjectLaunchCoordinator", () => {
     coordinator.queuePath("/repo/once");
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
       chooseHost: ({ onChooseHost }) => {
         pickHandlers.push(onChooseHost);
+        return true;
       },
       openProject: async () => undefined,
     });
@@ -390,28 +661,38 @@ describe("createOpenProjectLaunchCoordinator", () => {
     coordinator.queuePath("/repo/first");
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
-      chooseHost: ({ onChooseHost }) => onChooseHost("host-1"),
+      chooseHost: ({ onChooseHost }) => {
+        onChooseHost("host-1");
+        return true;
+      },
       openProject: async () => undefined,
     });
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: () => first.promise,
     });
 
     coordinator.queuePath("/repo/second");
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: false,
-      chooseHost: ({ onChooseHost }) => onChooseHost("host-2"),
+      chooseHost: ({ onChooseHost }) => {
+        onChooseHost("host-2");
+        return true;
+      },
       openProject: async () => undefined,
     });
     coordinator.sync({
       canChooseHost: true,
+      hasHosts: true,
       isHostConnected: true,
-      chooseHost: () => undefined,
+      chooseHost: () => true,
       openProject: () => second.promise,
     });
 

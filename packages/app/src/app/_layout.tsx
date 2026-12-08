@@ -123,6 +123,7 @@ import {
   createOpenProjectLaunchCoordinator,
   getOpenProjectTargetServerId,
 } from "@/hooks/open-project-launch";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useOpenProject } from "@/hooks/use-open-project";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
@@ -765,8 +766,14 @@ interface OpenProjectEventPayload {
 
 function OpenProjectListener() {
   const chooseHost = useHostChooser();
+  const hosts = useHosts();
+  const hasHosts = hosts.length > 0;
+  const localDaemonServerId = useLocalDaemonServerId();
+  const isLocalHostRegistered =
+    localDaemonServerId !== null && hosts.some((host) => host.serverId === localDaemonServerId);
   const { isWaitingForHost, startupBlocker } = useHostRuntimeBootstrapState();
   const daemonStartIsRunning = useDaemonStartIsRunning();
+  const hasDaemonStartError = useDaemonStartLastError() !== null && !isLocalHostRegistered;
   const [coordinator] = useState(createOpenProjectLaunchCoordinator);
   const launchState = useSyncExternalStore(
     coordinator.subscribe,
@@ -783,17 +790,19 @@ function OpenProjectListener() {
   const canChooseHost = canChooseOpenProjectHost({
     isWaitingForHost,
     daemonStartIsRunning,
+    hasDaemonStartError,
     startupBlocker,
   });
 
   useEffect(() => {
     coordinator.sync({
       canChooseHost,
+      hasHosts,
       isHostConnected,
       chooseHost,
       openProject,
     });
-  }, [canChooseHost, chooseHost, coordinator, isHostConnected, launchState, openProject]);
+  }, [canChooseHost, chooseHost, coordinator, hasHosts, isHostConnected, launchState, openProject]);
 
   // Reading the pending path consumes it, so this effect must not re-run and discard the reply.
   useEffect(() => {

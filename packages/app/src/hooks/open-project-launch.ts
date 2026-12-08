@@ -3,12 +3,14 @@ import type { StartupBlocker } from "@/navigation/host-runtime-bootstrap";
 export interface OpenProjectHostChoiceReadiness {
   readonly isWaitingForHost: boolean;
   readonly daemonStartIsRunning: boolean;
+  readonly hasDaemonStartError: boolean;
   readonly startupBlocker: StartupBlocker;
 }
 
 export type OpenProjectLaunchState =
   | { readonly kind: "idle" }
   | { readonly kind: "awaiting-host"; readonly id: number; readonly path: string }
+  | { readonly kind: "awaiting-first-host"; readonly id: number; readonly path: string }
   | { readonly kind: "choosing-host"; readonly id: number; readonly path: string }
   | {
       readonly kind: "awaiting-connection";
@@ -26,10 +28,12 @@ export type OpenProjectLaunchState =
 export type OpenProjectChooseHost = (input: {
   title: string;
   onChooseHost: (serverId: string) => void;
-}) => void;
+  onDismiss?: () => void;
+}) => boolean;
 
 export interface OpenProjectLaunchSyncInput {
   readonly canChooseHost: boolean;
+  readonly hasHosts: boolean;
   readonly isHostConnected: boolean;
   readonly chooseHost: OpenProjectChooseHost;
   readonly openProject: (path: string) => Promise<unknown>;
@@ -44,7 +48,10 @@ export interface OpenProjectLaunchCoordinator {
 
 export function canChooseOpenProjectHost(input: OpenProjectHostChoiceReadiness): boolean {
   return (
-    !input.isWaitingForHost && !input.daemonStartIsRunning && input.startupBlocker.kind === "none"
+    !input.isWaitingForHost &&
+    !input.daemonStartIsRunning &&
+    !input.hasDaemonStartError &&
+    input.startupBlocker.kind === "none"
   );
 }
 
@@ -68,19 +75,27 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
   }
 
   function startHostChoice(
-    current: Extract<OpenProjectLaunchState, { kind: "awaiting-host" }>,
+    current: Extract<OpenProjectLaunchState, { kind: "awaiting-host" | "awaiting-first-host" }>,
     chooseHost: OpenProjectChooseHost,
   ): void {
     const { id, path } = current;
     setState({ kind: "choosing-host", id, path });
-    chooseHost({
+    const started = chooseHost({
       title: "Choose host",
       onChooseHost: (serverId) => {
         if (state.kind === "choosing-host" && state.id === id) {
           setState({ kind: "awaiting-connection", id, serverId, path });
         }
       },
+      onDismiss: () => {
+        if (state.kind === "choosing-host" && state.id === id) {
+          setState({ kind: "idle" });
+        }
+      },
     });
+    if (!started && state.kind === "choosing-host" && state.id === id) {
+      setState({ kind: "awaiting-first-host", id, path });
+    }
   }
 
   function startSubmit(
@@ -115,6 +130,10 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
     },
     sync: (input) => {
       if (state.kind === "awaiting-host" && input.canChooseHost) {
+        startHostChoice(state, input.chooseHost);
+        return;
+      }
+      if (state.kind === "awaiting-first-host" && input.canChooseHost && input.hasHosts) {
         startHostChoice(state, input.chooseHost);
         return;
       }

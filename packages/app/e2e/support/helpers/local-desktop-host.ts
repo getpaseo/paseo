@@ -42,7 +42,7 @@ export async function installLocalDesktopHost(
         platform: "linux",
         editor,
         invoke: async (command: string) => {
-          if (command === "desktop_daemon_status") {
+          if (command === "desktop_daemon_status" || command === "start_desktop_daemon") {
             return {
               serverId: localHost.serverId,
               status: "running",

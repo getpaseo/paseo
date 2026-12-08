@@ -25,6 +25,7 @@ export interface ChooseHostInput {
   title?: string;
   filter?: HostFilter;
   onChooseHost: HostChoiceHandler;
+  onDismiss?: () => void;
   onNoHosts?: () => void;
 }
 
@@ -33,6 +34,7 @@ interface HostChoiceRequest {
   title: string;
   serverIds: string[];
   onChooseHost: HostChoiceHandler;
+  onDismiss?: () => void;
 }
 
 interface HostChooserState {
@@ -86,6 +88,7 @@ export function useHostChooser() {
         title: input.title ?? "Choose host",
         serverIds: availableHosts.map((host) => host.serverId),
         onChooseHost: input.onChooseHost,
+        onDismiss: input.onDismiss,
       });
       return true;
     },
@@ -202,6 +205,12 @@ export function HostChooserModal() {
     setActiveIndex(0);
   }, []);
 
+  const dismiss = useCallback(() => {
+    const currentRequest = request;
+    close();
+    currentRequest?.onDismiss?.();
+  }, [close, request]);
+
   const chooseHost = useCallback(
     (serverId: string) => {
       const currentRequest = request;
@@ -225,7 +234,7 @@ export function HostChooserModal() {
 
       if (event.key === "Escape") {
         event.preventDefault();
-        close();
+        dismiss();
         return true;
       }
 
@@ -251,7 +260,7 @@ export function HostChooserModal() {
       setActiveIndex(next);
       return true;
     },
-    [activeOptionIndex, chooseHost, close, options],
+    [activeOptionIndex, chooseHost, dismiss, options],
   );
   const overlayHandle = useOverlayRegistration({
     keys: ["Escape", "Enter", "ArrowUp", "ArrowDown"],
@@ -289,10 +298,10 @@ export function HostChooserModal() {
   }
 
   const modal = (
-    <Modal visible transparent animationType="fade" onRequestClose={close} testID="host-chooser">
+    <Modal visible transparent animationType="fade" onRequestClose={dismiss} testID="host-chooser">
       <OverlayLayerProvider layer={modalLayer}>
         <View style={styles.overlay}>
-          <Pressable style={styles.backdrop} onPress={close} />
+          <Pressable style={styles.backdrop} onPress={dismiss} />
           <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.panel}>
             <View style={styles.header}>
               <Text style={styles.title}>{request.title}</Text>
