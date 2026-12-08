@@ -101,7 +101,6 @@ export function SidebarArchivedGroup({
   );
   const { trackRendered } = tallestRow;
   useLayoutEffect(() => trackRendered(group?.rows ?? []), [group, trackRendered]);
-  const projects = useRowProjects(group?.rows);
   const handleShowMore = useCallback(() => {
     onNavigate?.();
     useKeyboardShortcutsStore
@@ -138,7 +137,6 @@ export function SidebarArchivedGroup({
             group={group}
             expanded={expanded}
             onToggle={toggle}
-            projects={projects}
             hostBadgeByServerId={hostBadgeByServerId}
             selection={selection}
             onNavigate={onNavigate}
@@ -156,7 +154,6 @@ function ArchivedDock({
   group,
   expanded,
   onToggle,
-  projects,
   hostBadgeByServerId,
   selection,
   onNavigate,
@@ -167,7 +164,6 @@ function ArchivedDock({
   group: ArchivedGroup;
   expanded: boolean;
   onToggle: () => void;
-  projects: ReturnType<typeof useRowProjects>;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   selection: ActiveWorkspaceSelection | null;
   onNavigate?: () => void;
@@ -177,7 +173,9 @@ function ArchivedDock({
 }) {
   const { t } = useTranslation();
   const sheet = useSheet(group, expanded, travel);
+  // The rows on screen, which while closing are the ones that were open.
   const shown = sheet.group;
+  const projects = useRowProjects(shown.rows);
   const hasBody = shown.rows.length > 0 || shown.showMore;
   return (
     <View style={styles.dock} pointerEvents="box-none" testID="sidebar-archived-group">

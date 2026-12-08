@@ -27,17 +27,18 @@ import {
   archiveInOrder,
   expectArchivedGroup,
   expectArchivedGroupInReach,
+  expectUnarchiving,
   expectArchivedList,
   expectRowsMarkedArchivedOnlyForScreenReaders,
   expectResultTimesUncut,
   failArchiveLookup,
   failArchiveSearch,
-  failFirstUnarchive,
   expectArchiveTimeOnEveryRow,
   forgetArchivedWorkspaces,
   listCutOffFade,
   liveListScrollOffset,
   pointAtArchivedHeader,
+  refuseFirstUnarchiveAndHoldSecond,
   liveRow,
   scrollLiveList,
   unarchiveFromContextMenu,
@@ -70,7 +71,7 @@ test.describe("Sidebar Archived group", () => {
     const billing = await repo.addWorkspace("Billing cleanup", { agentTitle: "Audit invoices" });
     const receipts = await repo.addWorkspace("Receipt export");
     const drafts = await repo.addWorkspace("Draft notes");
-    await failFirstUnarchive(page);
+    const answerHeldUnarchive = await refuseFirstUnarchiveAndHoldSecond(page);
     await gotoAppShell(page);
 
     await test.step("nothing archived, no group", async () => {
@@ -142,8 +143,17 @@ test.describe("Sidebar Archived group", () => {
       await expectArchivedGroupInReach(page, [receipts, billing]);
     });
 
-    await test.step("unarchiving returns the workspace, and the last one takes the group", async () => {
+    await test.step("an unarchive in progress stays shown when the group closes and opens", async () => {
       await unarchiveFromRowMenu(page, billing);
+      await expectUnarchiving(page, billing);
+      await toggleArchivedGroup(page);
+      await expectArchivedGroup(page, "closed", []);
+      await toggleArchivedGroup(page);
+      await expectUnarchiving(page, billing);
+    });
+
+    await test.step("unarchiving returns the workspace, and the last one takes the group", async () => {
+      answerHeldUnarchive();
       await expect(liveRow(page, billing)).toBeVisible({ timeout: 30_000 });
       await expectArchivedGroup(page, "open", ["Receipt export"]);
 
