@@ -1053,7 +1053,7 @@ Cleanup can be async. Release timers, watchers, sockets, and other resources cre
 
 ## Notifications {#notifications}
 
-**Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher to notify the user on their active desktop/web client or via mobile push when away.
+**Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher—or `notifications.send()` from an [agent tool](/docs/plugins/hooks#attach-tools-to-agents) via `AgentToolContext`—to notify the user on their active desktop/web client or via mobile push when away.
 
 ```ts
 // index.server.ts
@@ -1137,7 +1137,7 @@ The handler receives `PluginCommandCapabilities` (`paseo`, `rpc`, `openScreen`, 
 
 ## Lifecycle hooks
 
-Register async handlers with `server.addHook(name, handler)`. See [Hooks](/docs/plugins/hooks) for names, payloads, ordering, errors, and complete examples.
+Register async handlers with `server.addHook(name, handler)`. `agent.open.before` passes read-only `request.capabilities` (`tools`, `disabledTools`, `appendSystemPrompt`, `mcpServers`) so plugins can check effective delivery before attaching tools or instructions, and `defineAgentTool` handlers receive `{ agent, paseo, notifications, signal }` (`AgentToolContext`). See [Hooks](/docs/plugins/hooks) for names, payloads, ordering, errors, and complete examples.
 
 ## Sidebar views
 

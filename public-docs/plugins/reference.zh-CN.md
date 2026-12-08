@@ -780,7 +780,7 @@ export default function contribute(client: PluginClientContext) {
 
 ## 通知 {#notifications}
 
-**需要 Paseo 0.18**。在服务端钩子、RPC 处理函数或后台监听器中调用 `server.notifications.send()`，可在用户当前活跃的桌面/Web 客户端上发送系统通知，或在用户离开时发送移动端推送通知。
+**需要 Paseo 0.18**。在服务端钩子、RPC 处理函数或后台监听器中调用 `server.notifications.send()`，或在 [Agent 工具](/docs/plugins/hooks#attach-tools-to-agents) 中通过 `AgentToolContext` 的 `notifications.send()` 调用，可在用户当前活跃的桌面/Web 客户端上发送系统通知，或在用户离开时发送移动端推送通知。
 
 ```ts
 // index.server.ts
@@ -864,7 +864,7 @@ export default function contribute(client: PluginClientContext) {
 
 ## 生命周期钩子 {#lifecycle-hooks}
 
-使用 `server.addHook(name, handler)` 注册异步处理函数。请参阅[钩子](/docs/plugins/hooks)，了解命名、载荷、顺序、错误处理和完整示例。
+使用 `server.addHook(name, handler)` 注册异步处理函数。`agent.open.before` 会传入只读的 `request.capabilities`（`tools`、`disabledTools`、`appendSystemPrompt`、`mcpServers`），方便在附加工具或指令前确认实际生效的支持情况；`defineAgentTool` 的执行函数会收到 `{ agent, paseo, notifications, signal }`（`AgentToolContext`）。请参阅[钩子](/docs/plugins/hooks)，了解命名、载荷、顺序、错误处理和完整示例。
 
 ## 侧边栏视图 {#sidebar-views}
 
