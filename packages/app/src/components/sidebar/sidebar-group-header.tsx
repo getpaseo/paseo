@@ -2,6 +2,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
 import { iconSizeFor } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
 import {
@@ -66,19 +67,27 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
 export function SidebarGroupChevron({
   collapsed,
   hidden = false,
+  opens = "down",
+  color = "foregroundMuted",
+  testID = "sidebar-group-chevron",
 }: {
   collapsed: boolean;
+  /** Where the group's rows appear when it opens: open, the chevron points at them. */
+  opens?: "down" | "up";
   /** Keeps the slot, without a glyph, for a header that has nothing to fold. */
   hidden?: boolean;
+  color?: "foregroundMuted" | "foreground";
+  testID?: string;
 }) {
   if (hidden) return <View style={sidebarGroupStyles.chevron} />;
   return (
-    <View style={sidebarGroupStyles.chevron} pointerEvents="none" testID="sidebar-group-chevron">
-      <DensityIcon
-        icon={collapsed ? ChevronRight : ChevronDown}
-        size="sm"
-        color="foregroundMuted"
-      />
+    <View style={sidebarGroupStyles.chevron} pointerEvents="none" aria-hidden testID={testID}>
+      <DensityIcon icon={chevronIcon(collapsed, opens)} size="sm" color={color} />
     </View>
   );
+}
+
+function chevronIcon(collapsed: boolean, opens: "down" | "up") {
+  if (collapsed) return ChevronRight;
+  return opens === "up" ? ChevronUp : ChevronDown;
 }

@@ -9,6 +9,7 @@ import {
   openArchivedWorkspace,
   toArchiveErrorMessage,
   unarchiveWorkspace,
+  useWorkspaceUnarchiving,
   type ArchivedWorkspace,
 } from "@/archived-workspaces";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
@@ -85,12 +86,11 @@ function toRowSubject(
 
 function useUnarchive(workspace: ArchivedWorkspace) {
   const toast = useToast();
-  const [unarchiving, setUnarchiving] = useState(false);
+  const unarchiving = useWorkspaceUnarchiving(workspace.key);
   const unarchive = useCallback(() => {
-    setUnarchiving(true);
-    unarchiveWorkspace(workspace)
-      .catch((error: unknown) => toast.error(toArchiveErrorMessage(error)))
-      .finally(() => setUnarchiving(false));
+    unarchiveWorkspace(workspace).catch((error: unknown) =>
+      toast.error(toArchiveErrorMessage(error)),
+    );
   }, [toast, workspace]);
   return { unarchiving, unarchive };
 }
