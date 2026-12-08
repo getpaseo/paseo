@@ -445,6 +445,7 @@ export const ru: TranslationResources = {
       answerPlaceholder: "Введите ответ...",
       otherPlaceholder: "Другой ответ...",
     },
+    waitingOnAgents: "Ожидает агентов",
     backgroundWork: {
       heartbeat: "Периодический сигнал",
       pillOne: "1 фоновая задача",

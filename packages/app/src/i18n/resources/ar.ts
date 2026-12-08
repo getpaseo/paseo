@@ -441,6 +441,7 @@ export const ar: TranslationResources = {
       answerPlaceholder: "اكتب إجابتك...",
       otherPlaceholder: "آخر...",
     },
+    waitingOnAgents: "في انتظار الوكلاء",
     backgroundWork: {
       heartbeat: "نبضة دورية",
       pillOne: "مهمة واحدة في الخلفية",

@@ -441,6 +441,7 @@ export const zhCN: TranslationResources = {
       answerPlaceholder: "输入你的回答...",
       otherPlaceholder: "其他...",
     },
+    waitingOnAgents: "正在等待 Agent",
     backgroundWork: {
       heartbeat: "心跳",
       pillOne: "1 个后台任务",

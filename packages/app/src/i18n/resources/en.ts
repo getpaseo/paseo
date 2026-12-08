@@ -440,6 +440,7 @@ export const en = {
       answerPlaceholder: "Type your answer...",
       otherPlaceholder: "Other...",
     },
+    waitingOnAgents: "Waiting on agents",
     backgroundWork: {
       heartbeat: "Heartbeat",
       pillOne: "1 background task",

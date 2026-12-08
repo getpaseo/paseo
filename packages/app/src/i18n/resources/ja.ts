@@ -446,6 +446,7 @@ export const ja: TranslationResources = {
       answerPlaceholder: "回答を入力...",
       otherPlaceholder: "その他...",
     },
+    waitingOnAgents: "エージェントを待機中",
     backgroundWork: {
       heartbeat: "ハートビート",
       pillOne: "バックグラウンドタスク1件",

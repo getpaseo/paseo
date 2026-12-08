@@ -446,6 +446,7 @@ export const fr: TranslationResources = {
       answerPlaceholder: "Saisissez votre réponse…",
       otherPlaceholder: "Autre…",
     },
+    waitingOnAgents: "En attente d’agents",
     backgroundWork: {
       heartbeat: "Battement périodique",
       pillOne: "1 tâche en arrière-plan",

@@ -445,6 +445,7 @@ export const ptBR: TranslationResources = {
       answerPlaceholder: "Digite sua resposta...",
       otherPlaceholder: "Outro...",
     },
+    waitingOnAgents: "Aguardando agentes",
     backgroundWork: {
       heartbeat: "Batimento",
       pillOne: "1 tarefa em segundo plano",

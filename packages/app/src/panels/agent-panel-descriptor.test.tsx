@@ -105,6 +105,24 @@ describe("shared agent descriptor", () => {
     expect(describeAgent({ isTurnActive: true }).statusBucket).toBe("running");
   });
 
+  // waitingOn counts the agent's running background work plus the agents it awaits, so what is
+  // left after the background work is agents.
+  it("says it waits on agents when no background work of its own is running", () => {
+    expect(describeAgent({ waitingOn: 2 })).toMatchObject({
+      statusBucket: "waiting",
+      subtitle: "Waiting on agents",
+    });
+    expect(
+      describeAgent({ waitingOn: 2, backgroundWork: { count: 1, runningCount: 0 } }),
+    ).toMatchObject({
+      statusBucket: "waiting",
+      subtitle: "Waiting on agents",
+    });
+    expect(describeAgent({ waitingOn: 3, backgroundWork: { count: 1 } }).subtitle).toBe(
+      "Background work running",
+    );
+  });
+
   it("shows background work as waiting without making the turn active", () => {
     expect(describeAgent({ backgroundWork: { count: 1 } })).toMatchObject({
       statusBucket: "waiting",

@@ -442,6 +442,7 @@ export const ko: TranslationResources = {
       answerPlaceholder: "답변을 입력하세요...",
       otherPlaceholder: "기타...",
     },
+    waitingOnAgents: "에이전트 대기 중",
     backgroundWork: {
       heartbeat: "하트비트",
       pillOne: "백그라운드 작업 1개",
