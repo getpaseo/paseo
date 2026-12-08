@@ -6,6 +6,7 @@ import { DocsNav } from "~/components/docs-nav";
 import { DocsProductSwitcher } from "~/components/docs-product-switcher";
 import { LanguageSelector } from "~/components/language-selector";
 import { PaseoLockup } from "~/components/paseo-brand";
+import { ThemeToggle } from "~/components/theme-toggle";
 import { getDocsProduct } from "~/docs";
 import { splitLocalePath, useLocale, useLocalizePath } from "~/i18n";
 
@@ -39,8 +40,10 @@ export function DocsSidebar() {
         <div className="flex h-7 items-center justify-between gap-3 pl-2.5">
           <HomeLink />
           {/* Page-wide controls collect at this end of the row. */}
-          <div className="flex items-center gap-1.5">
+          {/* The toggle is a ghost control, so its glyph, not its hover box, ends the row. */}
+          <div className="-mr-2 flex items-center gap-1">
             <LanguageSelector appearance="pill" />
+            <ThemeToggle />
           </div>
         </div>
         <DocsProductSwitcher current={product.id} />
@@ -96,6 +99,7 @@ export function DocsMobileHeader({
         <HomeLink />
         <div className="flex items-center gap-1.5">
           <LanguageSelector appearance="pill" />
+          <ThemeToggle />
           <button
             ref={buttonRef}
             type="button"
