@@ -21,7 +21,7 @@ import {
 
 const ApiNumberSchema = z.coerce.number().finite();
 const ApiNullableNumberSchema = z.preprocess(
-  (value) => (value == null ? null : value),
+  (value) => (value == null || (typeof value === "string" && value.trim() === "") ? null : value),
   ApiNumberSchema.nullable(),
 );
 function toIsoStringOrNull(timestampMs: number): string | null {
@@ -116,9 +116,21 @@ const CursorUsageResponseSchema = z.object({
       apiPercentUsed: ApiNullableNumberSchema,
     })
     .nullish(),
+  // Enterprise only, and only with includePooledUsage. Cents; int64 limits arrive as strings.
+  spendLimitUsage: z
+    .object({
+      overallUsed: ApiNullableNumberSchema,
+      overallLimit: ApiNullableNumberSchema,
+      overallRemaining: ApiNullableNumberSchema,
+      pooledUsed: ApiNullableNumberSchema,
+      pooledLimit: ApiNullableNumberSchema,
+    })
+    .nullish(),
   billingCycleStart: CursorBillingCycleTimestampSchema,
   billingCycleEnd: CursorBillingCycleTimestampSchema,
 });
+
+const CursorMeResponseSchema = z.object({ isEnterpriseUser: z.boolean().optional() });
 
 const CursorAuthStatusSchema = z.object({
   accessToken: z.string().optional(),
@@ -204,6 +216,78 @@ async function readCursorTokenFromAuthJson(path: string): Promise<string | null>
   }
 }
 
+const CURSOR_DASHBOARD_URL = "https://api2.cursor.sh/aiserver.v1.DashboardService";
+
+async function postCursorDashboard(
+  fetchApi: typeof fetch,
+  token: string,
+  method: string,
+  apiLabel: string,
+  body: Record<string, unknown> = {},
+): Promise<{ ok: true; body: unknown } | { ok: false; report: UsageReport }> {
+  const res = await fetchApi(`${CURSOR_DASHBOARD_URL}/${method}`, {
+    signal: AbortSignal.timeout(15_000),
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
+    },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401 || res.status === 403)
+    return { ok: false, report: unavailable({ kind: "rejected", status: res.status }) };
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`${apiLabel} returned ${res.status}`);
+  }
+  return { ok: true, body: await res.json() };
+}
+
+function enterpriseSpend(
+  spend: NonNullable<CursorUsageResponse["spendLimitUsage"]>,
+  resetsAt: string | null,
+): { windows: UsageWindow[]; balances: UsageBalance[] } {
+  const windows: UsageWindow[] = [];
+  for (const [id, label, shortLabel, usedPct] of [
+    ["personal_spend", "Personal spend", "mo", usedPctOf(spend.overallUsed, spend.overallLimit)],
+    ["team_pool", "Team pool", undefined, usedPctOf(spend.pooledUsed, spend.pooledLimit)],
+  ] as const) {
+    if (usedPct === null) continue;
+    windows.push(
+      windowFromUsedPct({
+        id,
+        label,
+        ...(shortLabel ? { shortLabel } : {}),
+        utilizationPct: usedPct,
+        resetsAt,
+        summary: windows.length === 0,
+        tone: toneFromUsedPct(usedPct),
+      }),
+    );
+  }
+  const balances: UsageBalance[] = [];
+  const limitCents = spend.overallLimit && spend.overallLimit > 0 ? spend.overallLimit : null;
+  const used = centsToDollars(spend.overallUsed);
+  if (limitCents !== null || (used !== null && used > 0)) {
+    const remainingCents =
+      spend.overallRemaining ??
+      (spend.overallUsed !== null && limitCents !== null
+        ? Math.max(0, limitCents - spend.overallUsed)
+        : null);
+    balances.push({
+      id: "personal_spend_usd",
+      label: "Spend limit",
+      used,
+      remaining: limitCents !== null ? centsToDollars(remainingCents) : null,
+      limit: centsToDollars(limitCents),
+      unit: "usd",
+      tone: toneFromUsedPct(usedPctOf(spend.overallUsed, spend.overallLimit)),
+    });
+  }
+  return { windows, balances };
+}
+
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
@@ -212,67 +296,85 @@ export async function fetchUsage(
   const token = await readToken(input, lookup);
   if (!token) throw new Error("Cursor login store no longer exists");
 
-  const res = await fetchApi(
-    "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
-    {
-      signal: AbortSignal.timeout(15_000),
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        "Connect-Protocol-Version": "1",
-      },
-      body: JSON.stringify({}),
-    },
+  const plain = await postCursorDashboard(
+    fetchApi,
+    token,
+    "GetCurrentPeriodUsage",
+    "Cursor usage API",
   );
+  if (!plain.ok) return plain.report;
+  let resp = CursorUsageResponseSchema.parse(plain.body);
+  let isEnterprise = false;
+  // Enterprise logins omit planUsage unless asked for pooled usage; non-Enterprise keeps 1 request.
+  if (!resp.planUsage) {
+    const me = await postCursorDashboard(fetchApi, token, "GetMe", "Cursor account API");
+    if (!me.ok) return me.report;
+    const parsedMe = CursorMeResponseSchema.safeParse(me.body);
+    isEnterprise = parsedMe.success && parsedMe.data.isEnterpriseUser === true;
+    if (isEnterprise) {
+      const pooled = await postCursorDashboard(
+        fetchApi,
+        token,
+        "GetCurrentPeriodUsage",
+        "Cursor usage API",
+        { includePooledUsage: true },
+      );
+      if (!pooled.ok) return pooled.report;
+      resp = CursorUsageResponseSchema.parse(pooled.body);
+    }
+  }
 
-  if (res.status === 401 || res.status === 403)
-    return unavailable({ kind: "rejected", status: res.status });
-  if (!res.ok) throw new Error(`Cursor usage API returned ${res.status}`);
+  return buildUsageReport(resp, isEnterprise);
+}
 
-  const resp = CursorUsageResponseSchema.parse(await res.json());
+function buildUsageReport(resp: CursorUsageResponse, isEnterprise: boolean): UsageReport {
   const billingCycleEnd = parseCursorBillingCycleTimestamp(resp.billingCycleEnd);
-  const windows: UsageWindow[] = [];
-  const balances: UsageBalance[] = [];
+  const { windows, balances } =
+    isEnterprise && resp.spendLimitUsage
+      ? enterpriseSpend(resp.spendLimitUsage, billingCycleEnd)
+      : { windows: [], balances: [] };
+  const hasSpendLimits = windows.length > 0 || balances.length > 0;
   if (resp.planUsage) {
     // Total spend includes bonus credits; returned percentages measure quota usage.
+    const planWindows: UsageWindow[] = [];
     for (const [id, label, usedPct] of [
       ["plan_usage", "Total", resp.planUsage.totalPercentUsed],
       ["cursor_usage", "Cursor", resp.planUsage.autoPercentUsed],
       ["third_party_usage", "Third Party", resp.planUsage.apiPercentUsed],
     ] as const) {
       if (usedPct === null) continue;
-      windows.push(
+      planWindows.push(
         windowFromUsedPct({
           id,
           label,
           utilizationPct: usedPct,
           resetsAt: billingCycleEnd,
-          summary: id === "plan_usage",
+          summary: !hasSpendLimits && id === "plan_usage",
           tone: toneFromUsedPct(usedPct),
         }),
       );
     }
+    if (!hasSpendLimits || planWindows.some((w) => (w.usedPct ?? 0) > 0))
+      windows.push(...planWindows);
+    if (windows.length === 0 && !hasSpendLimits) {
+      const totalSpend = centsToDollars(resp.planUsage.totalSpend);
+      const remaining = centsToDollars(resp.planUsage.remaining);
+      const limit = centsToDollars(resp.planUsage.limit);
+      balances.push({
+        id: "plan_usage",
+        label: "Plan usage",
+        used: totalSpend,
+        remaining,
+        limit,
+        unit: "usd",
+        resetsAt: billingCycleEnd,
+        tone: toneFromUsedPct(usedPctOf(totalSpend, limit)),
+      });
+    }
   }
-  if (resp.planUsage && windows.length === 0) {
-    const totalSpend = centsToDollars(resp.planUsage.totalSpend);
-    const remaining = centsToDollars(resp.planUsage.remaining);
-    const limit = centsToDollars(resp.planUsage.limit);
-    balances.push({
-      id: "plan_usage",
-      label: "Plan usage",
-      used: totalSpend,
-      remaining,
-      limit,
-      unit: "usd",
-      resetsAt: billingCycleEnd,
-      tone: toneFromUsedPct(usedPctOf(totalSpend, limit)),
-    });
-  }
-
   return {
     status: "available",
-    planLabel: undefined,
+    planLabel: isEnterprise ? "Enterprise" : undefined,
     windows,
     balances,
     details: [],
