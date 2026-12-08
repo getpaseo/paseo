@@ -1172,6 +1172,24 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 组件不添加页面内边距或滚动容器。需要时请在外层使用布局或滚动视图。
 内容获取以及加载和错误状态由插件负责。
 
+### 助手消息 {#assistant-message}
+
+从 `@getpaseo/plugin/client/ui` 导入 `AssistantMessage`，即可按 Agent 标签页的样子绘制 Agent 的回复。
+已安装插件的[时间线转换器](#timeline-items)和渲染器先运行，所以包含其他插件代码块的回复会显示该插件的卡片。
+没有转换器认领的文本按 [`Markdown`](#markdown) 渲染：
+
+```tsx
+import { AssistantMessage } from "@getpaseo/plugin/client/ui";
+
+<AssistantMessage agentId={agentId} text={reply} />;
+```
+
+`agentId` 是写下这条回复的 Agent；渲染器会收到它，因此它们的操作会发给该 Agent。`hostId`
+默认为当前插件安装所在的主机。在 Agent 对话之外展示回复（例如摘要）时使用它。要显示整段对话，请使用
+[`AgentChat`](#agent-chat)。
+
+早于此 API 的应用没有 `AssistantMessage`，该导出为 undefined。请先检查，再回退到 `Markdown` 或你自己的文本。
+
 ### Agent 对话 {#agent-chat}
 
 从 `@getpaseo/plugin/client/ui` 导入 `AgentChat`，即可在屏幕、面板或弹窗中按 Agent 标签页的样子显示

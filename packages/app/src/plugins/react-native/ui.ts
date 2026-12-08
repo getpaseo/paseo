@@ -34,3 +34,4 @@ export { StreamedText } from "./streamed-text";
 
 export { Markdown } from "./markdown";
 export { AgentChat } from "./agent-chat";
+export { AssistantMessage } from "./assistant-message";

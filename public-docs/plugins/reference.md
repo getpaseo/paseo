@@ -1495,6 +1495,27 @@ The component adds no page padding or scroll container. Use a surrounding layout
 scroll view when needed. Fetching content and showing loading or error states belong
 to your plugin.
 
+### Assistant message
+
+Import `AssistantMessage` from `@getpaseo/plugin/client/ui` to draw an agent's reply the way its
+tab draws it. Installed plugins' [timeline transformers](#timeline-items) and renderers run
+first, so a reply holding another plugin's fenced block shows that plugin's card. Text no
+transformer claims renders as [`Markdown`](#markdown):
+
+```tsx
+import { AssistantMessage } from "@getpaseo/plugin/client/ui";
+
+<AssistantMessage agentId={agentId} text={reply} />;
+```
+
+`agentId` is the agent that wrote the reply; renderers receive it, so their actions reach that
+agent. `hostId` defaults to the current plugin installation's host. Use it for a reply you show
+outside the agent's chat, such as a summary or a digest. To show the whole conversation, use
+[`AgentChat`](#agent-chat).
+
+Apps older than this API have no `AssistantMessage`; the export is undefined there. Check for it
+and fall back to `Markdown` or your own text.
+
 ### Agent chat
 
 Import `AgentChat` from `@getpaseo/plugin/client/ui` to show an agent's conversation the way its

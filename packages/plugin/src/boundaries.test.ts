@@ -1257,6 +1257,34 @@ describe("provider icon SDK boundary", () => {
 });
 
 describe("agent chat SDK boundary", () => {
+  it("exposes AssistantMessage and its props from client UI", () => {
+    expect(
+      typeErrors(`
+      import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
+      import { AssistantMessage, type AssistantMessageProps } from "@getpaseo/plugin/client/ui";
+
+      function Screen({ host }: PluginScreenProps) {
+        const props: AssistantMessageProps = { text: "Done", agentId: "agent-1", hostId: host.id };
+        return (
+          <>
+            <AssistantMessage {...props} />
+            <AssistantMessage text="Done" agentId="agent-1" />
+            {/* @ts-expect-error agentId is required */}
+            <AssistantMessage text="Done" />
+            {/* @ts-expect-error text is a string */}
+            <AssistantMessage text={1} agentId="agent-1" />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Screen });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+
   it("exposes AgentChat and its props from client UI", () => {
     expect(
       typeErrors(`

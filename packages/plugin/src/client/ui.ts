@@ -337,6 +337,21 @@ export interface AgentChatProps {
  */
 export declare const AgentChat: ComponentType<AgentChatProps>;
 
+export interface AssistantMessageProps {
+  /** The reply's text, as the agent wrote it. */
+  text: string;
+  /** The agent that wrote it, passed to the renderers that draw it. */
+  agentId: string;
+  /** The agent's host ID. Defaults to the current plugin installation's host. */
+  hostId?: string;
+}
+
+/**
+ * An agent's reply as its tab draws it: installed plugins' timeline transformers and renderers
+ * first, Markdown for the rest. Undefined in apps older than this API.
+ */
+export declare const AssistantMessage: ComponentType<AssistantMessageProps>;
+
 export interface ComposerControlProps {
   /** The control's label and tooltip. */
   title: string;
