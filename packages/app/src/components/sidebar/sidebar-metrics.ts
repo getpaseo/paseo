@@ -1,5 +1,6 @@
 import {
   bySizing,
+  iconSizeFor,
   TOUCH_TARGET,
   type LayoutValue,
   type SizingValue,
@@ -76,3 +77,24 @@ export function trailingRailMargin(boxSize: SizingValue): LayoutValue {
     pointer: TRAILING_GLYPH_INSET - boxSize.pointer / 2,
   });
 }
+
+/**
+ * A chevron's ink reaches a quarter of its icon size past its centre: Lucide draws it from 6 to
+ * 18 of 24. That ink edge is the rail's visible right edge.
+ */
+function railInkReach(touch: boolean): number {
+  const size = iconSizeFor("sm");
+  return (touch ? size.touch : size.pointer) / 4;
+}
+
+/** Optical: a glyph's ink ends about this far inside its text box. */
+const TEXT_SIDE_BEARING = 0.5;
+
+/**
+ * The right margin that ends right-aligned trailing text, such as a row's time or diff, where
+ * the rail's glyphs visibly end rather than where their boxes do.
+ */
+export const TRAILING_TEXT_END_MARGIN: LayoutValue = bySizing({
+  touch: TRAILING_GLYPH_INSET - railInkReach(true) - TEXT_SIDE_BEARING,
+  pointer: TRAILING_GLYPH_INSET - railInkReach(false) - TEXT_SIDE_BEARING,
+});
