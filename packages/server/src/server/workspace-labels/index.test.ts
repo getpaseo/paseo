@@ -169,6 +169,24 @@ describe("workspace labels", () => {
     });
   });
 
+  test("changes assignments to an existing label without rewriting its catalog", async () => {
+    const writes: unknown[] = [];
+    const tracked = createWorkspaceLabelService({
+      paseoHome,
+      workspaceRegistry: registry,
+      writeCatalog: async (filePath, definitions) => {
+        writes.push(definitions);
+        await writeJsonFileAtomic(filePath, definitions);
+      },
+    });
+    const input = { workspaceId: "wks_one", label: { name: "Urgent", color: "red" } } as const;
+    await tracked.setAssignment({ ...input, assigned: true });
+    await tracked.setAssignment({ ...input, assigned: false });
+    await tracked.setAssignment({ ...input, assigned: true });
+    expect(writes).toEqual([[input.label]]);
+    expect((await registry.get("wks_one"))?.labels).toEqual(["Urgent"]);
+  });
+
   test("compacts name cycles and a chained edit-delete into coherent catch-up changes", async () => {
     await labels.setAssignment({
       workspaceId: "wks_one",
