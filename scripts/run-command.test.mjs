@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -39,4 +40,21 @@ test("runs the project's Gradle wrapper and passes each argument unchanged", () 
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
+});
+
+test("hands a user's arguments to Node unchanged and exits with its status", () => {
+  const moduleUrl = new URL("./run-command.mjs", import.meta.url).href;
+  const launcher = `
+    import { runForeground } from ${JSON.stringify(moduleUrl)};
+    runForeground(process.execPath, [
+      "-e",
+      "console.log(process.argv[1]); process.exit(3)",
+      'say "hi" at 100% & more',
+    ]);
+  `;
+
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", launcher], captured);
+
+  assert.equal(result.stdout.trim(), 'say "hi" at 100% & more');
+  assert.equal(result.status, 3);
 });

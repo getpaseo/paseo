@@ -1,7 +1,10 @@
 import { describe, expect, test } from "vitest";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import {
   createElectronSpawnOptions,
+  killChild,
   registerDevRunnerShutdownSignals,
   resolveChildKillTarget,
 } from "./dev-runner-config.mjs";
@@ -11,11 +14,12 @@ describe("desktop dev process ownership", () => {
     const paseoConfig = JSON.parse(
       readFileSync(new URL("../../../paseo.json", import.meta.url), "utf8"),
     );
-    const devScript = readFileSync(new URL("./dev.sh", import.meta.url), "utf8");
+    const devScript = readFileSync(new URL("./dev.mjs", import.meta.url), "utf8");
 
-    expect(paseoConfig.scripts.desktop.command).toContain("exec ./packages/desktop/scripts/dev.sh");
-    expect(devScript).toContain('npm --prefix "$DESKTOP_DIR" run build:main');
-    expect(devScript).toContain('exec node "$SCRIPT_DIR/dev-runner.mjs"');
+    expect(paseoConfig.scripts.desktop.command).toContain(
+      "exec node ./packages/desktop/scripts/dev.mjs",
+    );
+    expect(devScript).toContain('await import("./dev-runner.mjs")');
   });
 
   test("keeps Electron in the runner process group", () => {
@@ -40,6 +44,25 @@ describe("desktop dev process ownership", () => {
     expect(resolveChildKillTarget(42, false)).toBe(42);
   });
 
+  test("stops a child that owns its tree together with the processes it started", async () => {
+    const parent = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+         console.log(child.pid);
+         setInterval(() => {}, 1000);`,
+      ],
+      { detached: process.platform !== "win32", stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const [output] = await once(parent.stdout, "data");
+    const grandchild = Number(String(output).trim());
+
+    killChild({ pid: parent.pid, ownsTree: true }, "SIGTERM");
+
+    await expect.poll(() => isRunning(grandchild), { timeout: 5000 }).toBe(false);
+  });
+
   test("stops children when the owning terminal hangs up", () => {
     const listeners = new Map();
     const receivedSignals = [];
@@ -60,3 +83,12 @@ describe("desktop dev process ownership", () => {
     expect(receivedSignals).toEqual(["SIGTERM"]);
   });
 });
+
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -5,8 +5,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import {
   createElectronSpawnOptions,
+  killChild,
   registerDevRunnerShutdownSignals,
-  resolveChildKillTarget,
 } from "./dev-runner-config.mjs";
 
 import { waitForMetro } from "./dev-runner-readiness.mjs";
@@ -71,7 +71,8 @@ function spawnChild(name, command, args, options = {}) {
 
   const managedChild = {
     process: child,
-    detached: options.detached === true,
+    // Metro is detached everywhere but Windows, where that would open a second console.
+    ownsTree: name === "metro",
   };
   children.set(name, managedChild);
   prefixStream(name, child.stdout, process.stdout);
@@ -97,13 +98,13 @@ function spawnChild(name, command, args, options = {}) {
   return child;
 }
 
-function killChild({ process: child, detached }, signal) {
+function stopChild({ process: child, ownsTree }, signal) {
   if (!child.pid || child.killed) {
     return;
   }
 
   try {
-    process.kill(resolveChildKillTarget(child.pid, detached), signal);
+    killChild({ pid: child.pid, ownsTree }, signal);
   } catch {
     // The child may have exited between the liveness check and the signal.
   }
@@ -116,12 +117,12 @@ function stopAll(signal) {
 
   stopping = true;
   for (const child of children.values()) {
-    killChild(child, signal);
+    stopChild(child, signal);
   }
 
   const forceKill = setTimeout(() => {
     for (const child of children.values()) {
-      killChild(child, "SIGKILL");
+      stopChild(child, "SIGKILL");
     }
   }, 2500);
   forceKill.unref();
@@ -136,9 +137,12 @@ function stopAll(signal) {
 
 registerDevRunnerShutdownSignals({ signalSource: process, stop: stopAll });
 
-spawnChild("metro", "npx", ["expo", "start", "--port", String(expoPort)], {
+// Expo's CLI script rather than `npx`, which is a .cmd file that spawn cannot start on Windows.
+const expoCli = createRequire(path.join(appDir, "package.json")).resolve("expo/bin/cli");
+
+spawnChild("metro", process.execPath, [expoCli, "start", "--port", String(expoPort)], {
   cwd: appDir,
-  detached: true,
+  detached: process.platform !== "win32",
   env: {
     ...process.env,
     ...colorEnv,
