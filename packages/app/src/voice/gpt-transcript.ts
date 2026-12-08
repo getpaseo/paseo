@@ -7,6 +7,10 @@ export interface VoiceCaption {
   final: boolean;
 }
 
+export function selectLiveCaptions(captions: readonly VoiceCaption[]) {
+  return captions.filter((caption) => !caption.final && caption.text.trim());
+}
+
 interface TurnEvent {
   type?: string;
   turn?: { id?: unknown; role?: unknown; transcript?: unknown };

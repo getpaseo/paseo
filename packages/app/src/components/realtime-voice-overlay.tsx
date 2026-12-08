@@ -10,6 +10,7 @@ import VolumeX from "lucide-react-native/icons/volume-x";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import { useVoiceCaptions, useVoiceTelemetry } from "@/contexts/voice-context";
 import { AppearanceText as Text } from "@/appearance/text";
+import { selectLiveCaptions } from "@/voice/gpt-transcript";
 import { VolumeMeter } from "./volume-meter";
 
 interface RealtimeVoiceOverlayProps {
@@ -125,7 +126,7 @@ export function RealtimeVoiceOverlay({
 
 export function LiveVoiceCaptions({ visible }: { visible: boolean }) {
   const captions = useVoiceCaptions();
-  const visibleCaptions = useMemo(() => captions.filter(({ text }) => text.trim()), [captions]);
+  const visibleCaptions = useMemo(() => selectLiveCaptions(captions), [captions]);
   const { t } = useTranslation();
   const { height } = useWindowDimensions();
   const transcriptStyle = useMemo(

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { updateVoiceCaptions, type VoiceCaption } from "./gpt-transcript";
+import { selectLiveCaptions, updateVoiceCaptions, type VoiceCaption } from "./gpt-transcript";
 
 function addEvents(events: unknown[]): readonly VoiceCaption[] {
   return events.reduce<readonly VoiceCaption[]>(
@@ -56,4 +56,20 @@ test("preserves what was spoken when an interrupted turn has an empty final tran
       { type: "turn.done", turn: { id: "a", role: "assistant", transcript: "" } },
     ]),
   ).toEqual([{ id: "a", speaker: "assistant", text: "Let me check", final: true }]);
+});
+
+test("removes a completed turn from live captions while overlapping speech continues", () => {
+  const captions = addEvents([
+    { type: "turn.created", turn: { id: "one", role: "user", transcript: "Yes" } },
+    { type: "turn.created", turn: { id: "two", role: "assistant", transcript: "Yes" } },
+  ]);
+  expect(selectLiveCaptions(captions).map((caption) => caption.id)).toEqual(["one", "two"]);
+  const next = updateVoiceCaptions(
+    captions,
+    JSON.stringify({
+      type: "turn.done",
+      turn: { id: "one", role: "user", transcript: "Yes" },
+    }),
+  );
+  expect(selectLiveCaptions(next).map((caption) => caption.id)).toEqual(["two"]);
 });
