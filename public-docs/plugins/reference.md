@@ -1080,7 +1080,7 @@ export default function contribute(server: PluginServerContext) {
 | ------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
 | `title` | Yes      | Non-empty string after trimming; truncated to 160 characters if longer.                                           |
 | `body`  | Yes      | Trimmed string; truncated to 500 characters if longer.                                                            |
-| `key`   | No       | Trimmed string, 1–128 characters. An identical key from the same plugin within 60 seconds returns `deduplicated`. |
+| `key`   | No       | Trimmed string, 1–128 characters. An identical key in the same scope within 60 seconds returns `deduplicated`.    |
 | `open`  | No       | Declarative tap target (IDs up to 256 chars, serialized up to 1,024 UTF-8 bytes) used when no handler handles it. |
 | `data`  | No       | Plain JSON object up to 1,024 UTF-8 bytes when serialized, passed to `client.onNotificationOpen`.                 |
 
@@ -1090,11 +1090,13 @@ Declarative `open` targets require no client entry:
 - `{ type: "workspace", workspaceId: string }` opens the workspace.
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` opens your plugin's screen with URL params.
 
+Deduplication and rate limits apply per scope. A notification with an `agent` target counts against that agent. Every other notification counts against your plugin. Two agents can send the same `key`, and one agent's burst does not limit another. All of your agent-targeted notifications also share a ceiling: a burst of 60, refilling 1 every second.
+
 `server.notifications.send()` resolves to one of:
 
 - `{ status: "sent", notificationId: string }` when accepted by the daemon for delivery (even if muted on a user's device).
-- `{ status: "deduplicated" }` when `key` matched a notification sent by your plugin within the last 60 seconds.
-- `{ status: "rate_limited" }` when your plugin exceeds its per-plugin token bucket (burst of 10, refilling 1 every 6 seconds).
+- `{ status: "deduplicated" }` when `key` matched a notification sent in the same scope within the last 60 seconds.
+- `{ status: "rate_limited" }` when the scope exceeds its token bucket (burst of 10, refilling 1 every 6 seconds), or an agent-targeted notification exceeds the shared ceiling.
 
 Invalid fields, an empty `title`, or `open`/`data` larger than 1,024 UTF-8 bytes reject the returned promise. Users can mute all plugin notifications or mute individual plugins in **Settings → Notifications**.
 

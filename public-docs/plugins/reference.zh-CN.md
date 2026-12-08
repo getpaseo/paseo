@@ -807,7 +807,7 @@ export default function contribute(server: PluginServerContext) {
 | ------- | ---- | ----------------------------------------------------------------------------------------------- |
 | `title` | 是   | 去除首尾空白后的非空字符串；超过 160 个字符时自动截断。                                         |
 | `body`  | 是   | 去除首尾空白的字符串；超过 500 个字符时自动截断。                                               |
-| `key`   | 否   | 去除首尾空白的字符串，1–128 个字符。同一插件在 60 秒内发送相同 `key` 会返回 `deduplicated`。    |
+| `key`   | 否   | 去除首尾空白的字符串，1–128 个字符。同一作用域在 60 秒内发送相同 `key` 会返回 `deduplicated`。  |
 | `open`  | 否   | 声明式点击目标（ID 最多 256 个字符，序列化后不超过 1,024 UTF-8 字节），在未由处理函数处理时用。 |
 | `data`  | 否   | 序列化后不超过 1,024 UTF-8 字节的纯 JSON 对象，点击通知时传递给 `client.onNotificationOpen`。   |
 
@@ -817,11 +817,13 @@ export default function contribute(server: PluginServerContext) {
 - `{ type: "workspace", workspaceId: string }` 打开该工作区。
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` 携带 URL 参数打开插件界面。
 
+去重和速率限制按作用域计算。带 `agent` 目标的通知计入该 Agent，其他通知计入你的插件。两个 Agent 可以发送相同的 `key`，一个 Agent 的突发发送也不会限制另一个 Agent。所有带 `agent` 目标的通知还共用一个总上限：突发容量 60，每秒补充 1 个。
+
 `server.notifications.send()` 会解析为以下结果之一：
 
 - `{ status: "sent", notificationId: string }`：daemon 已受理并进入投递流程（即使某台设备静音了该通知）。
-- `{ status: "deduplicated" }`：`key` 与当前插件在过去 60 秒内发送的通知重复。
-- `{ status: "rate_limited" }`：当前插件超出了单插件令牌桶限制（突发容量 10，每 6 秒补充 1 个）。
+- `{ status: "deduplicated" }`：`key` 与同一作用域在过去 60 秒内发送的通知重复。
+- `{ status: "rate_limited" }`：该作用域超出了令牌桶限制（突发容量 10，每 6 秒补充 1 个），或带 `agent` 目标的通知超出了共用总上限。
 
 字段非法、`title` 为空，或 `open`/`data` 超过 1,024 UTF-8 字节会使返回的 Promise 被拒绝。用户可以在 **设置 → 通知** 中关闭全部插件通知或静音单个插件。
 
