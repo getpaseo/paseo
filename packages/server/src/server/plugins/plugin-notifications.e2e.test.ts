@@ -139,6 +139,7 @@ describe("plugin notifications E2E", () => {
         title: "Build failed again",
         body: "Same key",
         key: "build:101",
+        open: { type: "agent", agentId: "agent-target" },
       });
       expect(duplicate).toEqual({ status: "deduplicated" });
       expect(received).toHaveLength(1);
@@ -172,12 +173,13 @@ describe("plugin notifications E2E", () => {
         shouldNotify: false,
       });
 
-      // Consume remaining 8 tokens in the 10-token burst bucket
+      // Consume remaining 8 tokens in that agent's 10-token burst bucket
       for (let i = 3; i <= 10; i++) {
         await expect(
           client.invokePluginRpc("ci-alerts", "notify", {
             title: `Burst ${i}`,
             body: "Counting tokens",
+            open: { type: "agent", agentId: "agent-target" },
           }),
         ).resolves.toMatchObject({ status: "sent" });
       }
@@ -187,9 +189,21 @@ describe("plugin notifications E2E", () => {
       const rateLimited = await client.invokePluginRpc("ci-alerts", "notify", {
         title: "Burst 11",
         body: "Should be rate limited",
+        open: { type: "agent", agentId: "agent-target" },
       });
       expect(rateLimited).toEqual({ status: "rate_limited" });
       expect(received).toHaveLength(10);
+
+      // Another agent has its own dedup window and bucket
+      await expect(
+        client.invokePluginRpc("ci-alerts", "notify", {
+          title: "Build failed",
+          body: "Same key, different agent",
+          key: "build:101",
+          open: { type: "agent", agentId: "agent-other" },
+        }),
+      ).resolves.toMatchObject({ status: "sent" });
+      await expect.poll(() => received.length).toBe(11);
 
       await feed.release();
     } finally {

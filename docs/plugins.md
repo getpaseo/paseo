@@ -589,9 +589,15 @@ Server plugins call `server.notifications.send(input)` over the `notification.se
 `packages/server/src/server/plugins/notifications.ts` trims and truncates `title` (<= 160 chars)
 and `body` (<= 500 chars), validates `key` (<= 128 chars), `open` (IDs <= 256 chars, serialized
 <= 1,024 UTF-8 bytes), and `data` (<= 1,024 UTF-8 bytes so APNs and FCM envelopes stay within
-4 KiB), drops duplicate `(pluginId, key)` pairs for 60 seconds, and enforces a per-plugin token
-bucket (burst 10, refill 1 per 6 seconds). Stopping a plugin clears its deduplication and
-rate-limit state.
+4 KiB), drops duplicate keys for 60 seconds, and enforces a token bucket (burst 10, refill 1 per
+6 seconds).
+
+Deduplication and the bucket are scoped to `(pluginId, agent)` when `open.type === "agent"` and to
+the plugin otherwise, so one agent cannot suppress or starve another's notifications. All agent
+sends from a plugin also draw on one ceiling (burst 60, refill 1 per second), because `agentId` is
+not checked against real agents. A send takes a token from both buckets or from neither. A scope
+with no send for 60 seconds is forgotten, which changes no result, and the ceiling keeps the number
+of tracked scopes small. Stopping a plugin clears all of this state.
 
 `WebSocketServer.sendPluginNotification` stamps the runtime `pluginId`, `serverId`, and
 `notificationId`, runs `computeNotificationPlan` (using `open.agentId` as the focus target when
