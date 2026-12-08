@@ -28,10 +28,10 @@ index 73466dd..8440ac9 100644
  
    auto textSize = textLayoutManager_
 diff --git a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
-index 1794b53..eca5e57 100644
+index 1794b53..2e180eb 100644
 --- a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
 +++ b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
-@@ -33,8 +33,8 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+@@ -33,8 +33,14 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
      return mOnPasteListener
    }
  
@@ -40,9 +40,16 @@ index 1794b53..eca5e57 100644
 +  override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
 +    val ic = super.onCreateInputConnection(outAttrs) ?: return null
  
-     EditorInfoCompat.setContentMimeTypes(outAttrs, arrayOf("*/*"))
+-    EditorInfoCompat.setContentMimeTypes(outAttrs, arrayOf("*/*"))
++    // Samsung Keyboard only commits images to editors that list an image MIME type; with "*/*"
++    // alone its screenshot and clipboard image suggestions insert nothing. "*/*" keeps every
++    // other content type the wildcard already accepted.
++    EditorInfoCompat.setContentMimeTypes(
++      outAttrs,
++      arrayOf("image/*", "image/png", "image/jpeg", "image/gif", "image/webp", "*/*"),
++    )
  
-@@ -55,6 +55,6 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+@@ -55,6 +61,6 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
        true
      }
  
