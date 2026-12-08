@@ -5,7 +5,7 @@ import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
  * The shape both groupings share, so a project and a status group read as the same level.
  *
  * A group header starts on the same left edge as the rows under it and is told apart by being
- * shorter and by its heavier name, not by an indent.
+ * shorter and by its dimmer, heavier name, not by an indent.
  */
 export const sidebarGroupStyles = StyleSheet.create((theme) => ({
   // Every group block ends with the same space, open or folded, so the gap between two groups,
@@ -29,10 +29,10 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
   headerPressed: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
   },
-  // Between the row title's 14 and the section title's 12; there is no token at 13.
+  // Between the row title's 14 and the section title's 12; there is no token at 13. Dimmer than
+  // both the rows and the section titles, so the group reads as a label over its rows.
   name: {
-    color: theme.colors.foreground,
-    opacity: 0.92,
+    color: theme.colors.foregroundExtraMuted,
     fontSize: 13,
     lineHeight: 16,
     fontWeight: theme.fontWeight.medium,
