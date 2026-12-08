@@ -159,6 +159,7 @@ function ArchivedDock({
         icon={Archive}
         collapsed={!expanded}
         onToggle={onToggle}
+        chevron="trailing"
         testID="sidebar-archived-section-header"
       />
       {group.rows.length > 0 || group.showMore ? (

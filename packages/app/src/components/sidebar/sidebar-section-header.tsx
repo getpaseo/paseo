@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { DensityIcon } from "@/components/ui/density-icon";
+import { SidebarGroupChevron } from "@/components/sidebar/sidebar-group-header";
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_SECTION_HEADER_HEIGHT,
@@ -27,6 +28,8 @@ const EDGE_INSET = 16;
  * `ruled={false}` is for the first section, where the nav separator already draws the line.
  * `actions` sit on the right edge and take their own presses. The chevron follows the title and
  * shows while the pointer is over the bar; touch has no hover, so there it always shows.
+ * `chevron="trailing"` puts it on the right edge instead, on the group chevrons' rail, always
+ * shown: for a section with no actions there, such as Archived.
  */
 export function SidebarSectionHeader({
   title,
@@ -35,6 +38,7 @@ export function SidebarSectionHeader({
   icon,
   ruled = true,
   actions,
+  chevron = "afterTitle",
   testID,
 }: {
   title: string;
@@ -43,6 +47,7 @@ export function SidebarSectionHeader({
   icon?: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
   ruled?: boolean;
   actions?: ReactNode;
+  chevron?: "afterTitle" | "trailing";
   testID: string;
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
@@ -56,7 +61,7 @@ export function SidebarSectionHeader({
   const lit = pressed || (hovered && !revealsWithoutHover);
   const tone = lit ? "foreground" : "foregroundMuted";
 
-  const chevronVisible = hovered || revealsWithoutHover;
+  const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
 
   // The toggle fills the bar under the content, and the title, chevron and spacer let presses
   // through, so a press anywhere that is not an action toggles the section. Hover is the
@@ -92,13 +97,16 @@ export function SidebarSectionHeader({
         >
           {title}
         </Text>
-        {chevronVisible ? (
+        {chevronAfterTitle ? (
           <View pointerEvents="none" aria-hidden testID={`${testID}-chevron`}>
             <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={tone} />
           </View>
         ) : null}
         <View style={styles.spacer} pointerEvents="none" />
         {actions ? <View style={styles.actions}>{actions}</View> : null}
+        {chevron === "trailing" ? (
+          <SidebarGroupChevron collapsed={collapsed} color={tone} testID={`${testID}-chevron`} />
+        ) : null}
       </View>
     </View>
   );

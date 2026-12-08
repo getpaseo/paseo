@@ -66,19 +66,19 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
 export function SidebarGroupChevron({
   collapsed,
   hidden = false,
+  color = "foregroundMuted",
+  testID = "sidebar-group-chevron",
 }: {
   collapsed: boolean;
   /** Keeps the slot, without a glyph, for a header that has nothing to fold. */
   hidden?: boolean;
+  color?: "foregroundMuted" | "foreground";
+  testID?: string;
 }) {
   if (hidden) return <View style={sidebarGroupStyles.chevron} />;
   return (
-    <View style={sidebarGroupStyles.chevron} pointerEvents="none" testID="sidebar-group-chevron">
-      <DensityIcon
-        icon={collapsed ? ChevronRight : ChevronDown}
-        size="sm"
-        color="foregroundMuted"
-      />
+    <View style={sidebarGroupStyles.chevron} pointerEvents="none" aria-hidden testID={testID}>
+      <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={color} />
     </View>
   );
 }
