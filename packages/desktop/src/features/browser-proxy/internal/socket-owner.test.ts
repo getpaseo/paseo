@@ -1,14 +1,18 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile as nodeExecFile, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import net, { type AddressInfo, type Socket } from "node:net";
 import { PassThrough } from "node:stream";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   createOsSocketOwnerVerifier,
   findDarwinLoopbackSocketUid,
   findLinuxLoopbackSocketUid,
   parseWindowsLoopbackSocketOwner,
+  WINDOWS_OWNER_CSHARP,
 } from "./socket-owner.js";
+
+const execFileAsync = promisify(nodeExecFile);
 
 function createFakePowerShell() {
   const process = Object.assign(new EventEmitter(), {
@@ -143,6 +147,62 @@ describe("OS loopback socket owner verification", () => {
     expect(powershell.killed).toBe(true);
     verify.dispose?.();
   });
+
+  test.runIf(process.platform === "win32")(
+    "re-checks the TCP table while holding the process handle and denies on PID reuse",
+    async () => {
+      const driverCSharp = [
+        "namespace PaseoSocketOwnerTest {",
+        "  using System;",
+        "  using System.Collections.Generic;",
+        "  public static class Driver {",
+        "    public static string Run(int firstPid, int secondPid, int openHandle, bool tokenMatches, bool throwInToken) {",
+        "      var trace = new List<string>();",
+        "      int findCalls = 0;",
+        "      string outcome;",
+        "      try {",
+        "        bool ok = PaseoSocketOwner.VerifyOwnedByCurrentUser(",
+        '          () => { trace.Add("find"); findCalls++; return findCalls == 1 ? firstPid : secondPid; },',
+        '          pid => { trace.Add("open:" + pid); return new IntPtr(openHandle); },',
+        '          handle => { trace.Add("token:" + handle.ToInt64()); if (throwInToken) throw new InvalidOperationException("boom"); return tokenMatches; },',
+        '          handle => { trace.Add("close:" + handle.ToInt64()); }',
+        "        );",
+        '        outcome = ok ? "allow" : "deny";',
+        "      } catch {",
+        '        outcome = "error";',
+        "      }",
+        '      return outcome + "|" + string.Join(",", trace);',
+        "    }",
+        "  }",
+        "}",
+      ].join(" ");
+
+      const script = [
+        "$ErrorActionPreference = 'Stop';",
+        `Add-Type -TypeDefinition '${WINDOWS_OWNER_CSHARP} ${driverCSharp}';`,
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 200, 42, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 0, 42, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 42, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 0, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 42, $false, $true));",
+      ].join(" ");
+
+      const { stdout } = await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", script],
+        { encoding: "utf8", timeout: 30_000, windowsHide: true },
+      );
+
+      expect(stdout.trim().split(/\r?\n/u)).toEqual([
+        "deny|find,open:100,find,close:42",
+        "deny|find,open:100,find,close:42",
+        "allow|find,open:100,find,token:42,close:42",
+        "deny|find,open:100",
+        "error|find,open:100,find,token:42,close:42",
+      ]);
+    },
+    30_000,
+  );
 
   test.runIf(process.platform === "win32")(
     "identifies a real loopback connection of this Windows user",
