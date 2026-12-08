@@ -27,6 +27,7 @@ import {
   providerSubagentKey,
   providerSubagentLifecycleStatus,
   refreshProviderSubagents,
+  retainProviderSubagentTimeline,
   observeProviderSubagentTimeline,
   loadOlderProviderSubagentTimeline,
   useProviderSubagentStore,
@@ -160,6 +161,11 @@ function ProviderSubagentPanel() {
     if (!client || !isConnected || !supported) return;
     void refreshProviderSubagents(client, serverId, target.parentAgentId).catch(() => undefined);
   }, [client, isConnected, serverId, supported, target.parentAgentId]);
+
+  useEffect(
+    () => retainProviderSubagentTimeline(serverId, target.parentAgentId, target.subagentId),
+    [serverId, target.parentAgentId, target.subagentId],
+  );
 
   useEffect(() => {
     if (!client || !isConnected || !supported) return;

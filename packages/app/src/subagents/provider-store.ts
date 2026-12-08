@@ -126,6 +126,8 @@ export async function resyncProviderSubagents(
   );
 }
 
+const timelineRetainers = new Map<string, { count: number }>();
+
 const EMPTY_TIMELINE: ProviderSubagentTimelineState = {
   tail: [],
   head: [],
@@ -251,6 +253,7 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
         return { descriptors, timelines };
       }
       const key = providerSubagentKey(serverId, payload.parentAgentId, payload.subagentId);
+      if (!timelineRetainers.has(key)) return state;
       const existing = state.timelines.get(key);
       if (existing?.epoch && existing.epoch !== payload.epoch) {
         return state;
@@ -354,6 +357,34 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
   },
 }));
 
+/** Keeps a child timeline alive while at least one pane is mounted for it. */
+export function retainProviderSubagentTimeline(
+  serverId: string,
+  parentAgentId: string,
+  subagentId: string,
+): () => void {
+  const key = providerSubagentKey(serverId, parentAgentId, subagentId);
+  let retainer = timelineRetainers.get(key);
+  if (!retainer) {
+    retainer = { count: 0 };
+    timelineRetainers.set(key, retainer);
+  }
+  retainer.count++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--retainer.count > 0) return;
+    timelineRetainers.delete(key);
+    useProviderSubagentStore.setState((state) => {
+      if (!state.timelines.has(key)) return state;
+      const timelines = new Map(state.timelines);
+      timelines.delete(key);
+      return { timelines };
+    });
+  };
+}
+
 /** Owns child history bootstrap and recovery while a pane observes the child. */
 export async function loadOlderProviderSubagentTimeline({
   client,
@@ -368,9 +399,9 @@ export async function loadOlderProviderSubagentTimeline({
   subagentId: string;
   limit: number;
 }): Promise<boolean> {
-  const timeline = useProviderSubagentStore
-    .getState()
-    .timelines.get(providerSubagentKey(serverId, parentAgentId, subagentId));
+  const key = providerSubagentKey(serverId, parentAgentId, subagentId);
+  const retainer = timelineRetainers.get(key);
+  const timeline = useProviderSubagentStore.getState().timelines.get(key);
   const seq = timeline?.cursor?.startSeq;
   if (!timeline?.hasOlder || !timeline.epoch || seq == null) return false;
   const payload = await client.fetchProviderSubagentTimeline(parentAgentId, subagentId, {
@@ -379,7 +410,7 @@ export async function loadOlderProviderSubagentTimeline({
     limit,
     timeout: 10_000,
   });
-  if (payload.error) return false;
+  if (payload.error || timelineRetainers.get(key) !== retainer) return false;
   useProviderSubagentStore.getState().replaceTimeline(serverId, payload);
   return true;
 }
