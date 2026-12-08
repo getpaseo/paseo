@@ -140,6 +140,7 @@ interface CodexClientLike {
 type CodexTestSession = AgentSession & {
   connectionState: "disconnected" | "history-ready" | "connected";
   currentThreadId: string | null;
+  savedThreadId: string | null;
   activeForegroundTurnId: string | null;
   client: CodexClientLike | null;
 };
@@ -181,6 +182,7 @@ function createSession(
   ) as CodexTestSession;
   session.connectionState = "connected";
   session.currentThreadId = "test-thread";
+  session.savedThreadId = "test-thread";
   castInternals<{ instructionSnapshot: { recordNewThread(id: string): void } }>(
     session,
   ).instructionSnapshot.recordNewThread("test-thread");
@@ -2200,6 +2202,90 @@ describe("Codex app-server provider", () => {
     try {
       expect(session.describePersistence()).toMatchObject({ sessionId: "saved-thread" });
       await expect(session.getRuntimeInfo()).resolves.toMatchObject({ sessionId: "saved-thread" });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("skips reading history for a new thread until Codex announces its first turn", async () => {
+    let persisted = false;
+    const appServer = createFakeCodexAppServer({
+      "thread/read": (params) => {
+        const { includeTurns } = params as { includeTurns?: boolean };
+        if (!includeTurns) {
+          return { thread: { id: "thread-1", historyMode: "paginated" } };
+        }
+        return {
+          __jsonRpcError: {
+            code: -32601,
+            message: "list_turns is not supported yet",
+          },
+        };
+      },
+      "thread/items/list": () => {
+        if (!persisted) {
+          return {
+            __jsonRpcError: {
+              code: -32601,
+              message: "thread/items/list is not supported yet",
+            },
+          };
+        }
+        return {
+          data: [
+            {
+              turnId: "turn-1",
+              item: {
+                type: "agentMessage",
+                id: "msg-1",
+                text: "First reply.",
+                timestamp: "2026-05-01T10:00:00.000Z",
+              },
+            },
+          ],
+          nextCursor: null,
+        };
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).createSession(createConfig());
+    try {
+      // Materialize the in-memory thread before any turn has been saved, matching what
+      // refreshAgentFromPersistence -> reopenAgentSession + reconcileProviderHistory does.
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({ sessionId: null });
+      expect(session.describePersistence()).toBeNull();
+
+      await expect(Array.fromAsync(session.streamHistory())).resolves.toEqual([]);
+      expect(
+        appServer
+          .requests()
+          .filter(
+            (request) => request.method === "thread/read" || request.method === "thread/items/list",
+          ),
+      ).toHaveLength(0);
+
+      await session.startTurn("first prompt");
+      await appServer.waitForTurnStart();
+      const saved = waitForNextEvent(session, "thread_started");
+      persisted = true;
+      appServer.startsTurn({ threadId: "thread-1" });
+      await saved;
+
+      await expect(Array.fromAsync(session.streamHistory())).resolves.toEqual([
+        {
+          type: "timeline",
+          provider: "codex",
+          timestamp: "2026-05-01T10:00:00.000Z",
+          item: {
+            type: "assistant_message",
+            text: "First reply.",
+            messageId: "msg-1",
+          },
+        },
+      ]);
+      expect(
+        appServer.requests().filter((request) => request.method === "thread/items/list"),
+      ).toHaveLength(1);
       appServer.assertNoErrors();
     } finally {
       await session.close();
