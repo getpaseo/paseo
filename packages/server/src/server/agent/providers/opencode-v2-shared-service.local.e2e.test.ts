@@ -565,3 +565,26 @@ describe("OpenCode v2 server with default permissions", () => {
     120_000,
   );
 });
+
+describe("OpenCode v2 server whose configuration denies Paseo tools", () => {
+  const state = useFixture("owned", {
+    permissions: [{ action: "paseo_*", resource: "*", effect: "deny" }],
+  });
+
+  test("does not offer a Paseo tool to the model", async () => {
+    const { client, project, service } = state.fixture!;
+    const echo = echoTool();
+    const session = await client.createSession(
+      { provider: "opencode", cwd: project, model: SCRIPTED_MODEL },
+      { agentId: "agent", paseoTools: echo.catalog },
+      { persistSession: false },
+    );
+    state.cleanups.push(() => session.close());
+    const call = scriptedCall("paseo_echo", { value: "hello" });
+    await session.run(call);
+    expect(service.requestsFor(call)[0]!.tools.map((tool) => tool.name)).not.toContain(
+      "paseo_echo",
+    );
+    expect(echo.executed).toEqual([]);
+  }, 120_000);
+});
