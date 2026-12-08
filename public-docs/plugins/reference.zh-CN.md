@@ -803,17 +803,17 @@ export default function contribute(server: PluginServerContext) {
 
 ### 发送输入与限制 {#send-input-and-limits}
 
-| 字段    | 必填 | 限制 / 行为                                                                                     |
-| ------- | ---- | ----------------------------------------------------------------------------------------------- |
-| `title` | 是   | 去除首尾空白后的非空字符串；超过 160 个字符时自动截断。                                         |
-| `body`  | 是   | 去除首尾空白的字符串；超过 500 个字符时自动截断。                                               |
-| `key`   | 否   | 去除首尾空白的字符串，1–128 个字符。同一作用域在 60 秒内发送相同 `key` 会返回 `deduplicated`。  |
-| `open`  | 否   | 声明式点击目标（ID 最多 256 个字符，序列化后不超过 1,024 UTF-8 字节），在未由处理函数处理时用。 |
-| `data`  | 否   | 序列化后不超过 1,024 UTF-8 字节的纯 JSON 对象，点击通知时传递给 `client.onNotificationOpen`。   |
+| 字段    | 必填 | 限制 / 行为                                                                                                |
+| ------- | ---- | ---------------------------------------------------------------------------------------------------------- |
+| `title` | 是   | 去除首尾空白后的非空字符串；超过 160 个字符时自动截断。                                                    |
+| `body`  | 是   | 去除首尾空白的字符串；超过 500 个字符时自动截断。                                                          |
+| `key`   | 否   | 去除首尾空白的字符串，1–128 个字符。同一作用域在过去 60 秒内已 `sent` 过相同 `key` 时返回 `deduplicated`。 |
+| `open`  | 否   | 声明式点击目标（ID 最多 256 个字符，序列化后不超过 1,024 UTF-8 字节），在未由处理函数处理时用。            |
+| `data`  | 否   | 序列化后不超过 1,024 UTF-8 字节的纯 JSON 对象，点击通知时传递给 `client.onNotificationOpen`。              |
 
 声明式 `open` 目标无需客户端入口：
 
-- `{ type: "agent", agentId: string }` 打开并聚焦该 Agent。若当前活跃可见客户端已聚焦在该 Agent 上，Paseo 会抑制该通知。
+- `{ type: "agent", agentId: string }` 打开并聚焦该 Agent。若用户正在查看该 Agent，Paseo 会[抑制该通知](#suppressed-notifications)。
 - `{ type: "workspace", workspaceId: string }` 打开该工作区。
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` 携带 URL 参数打开插件界面。
 
@@ -821,11 +821,21 @@ export default function contribute(server: PluginServerContext) {
 
 `server.notifications.send()` 会解析为以下结果之一：
 
-- `{ status: "sent", notificationId: string }`：daemon 已受理并进入投递流程（即使某台设备静音了该通知）。
+- `{ status: "sent", notificationId: string }`：daemon 已受理并进入投递流程。这不代表用户已收到：用户可能静音了该通知，或没有可接收的设备。
+- `{ status: "suppressed", reason: "focused" }`：用户正在查看 `open` 指向的 Agent。
 - `{ status: "deduplicated" }`：`key` 与同一作用域在过去 60 秒内发送的通知重复。
 - `{ status: "rate_limited" }`：该作用域超出了令牌桶限制（突发容量 10，每 6 秒补充 1 个），或带 `agent` 目标的通知超出了共用总上限。
 
 字段非法、`title` 为空，或 `open`/`data` 超过 1,024 UTF-8 字节会使返回的 Promise 被拒绝。用户可以在 **设置 → 通知** 中关闭全部插件通知或静音单个插件。
+
+### 被抑制的通知 {#suppressed-notifications}
+
+只有当 `open.type` 为 `"agent"`，且某个桌面或 Web 应用同时满足以下条件时，Paseo 才会抑制通知：
+
+- 应用可见，并且聚焦在该 Agent 上。
+- 用户在过去 3 分钟内在该应用中有过操作。
+
+iOS 和 Android 应用不计入。被抑制的通知既不弹出系统通知，也不发送推送。它仍计入速率限制，但不会占用 `key`，因此用户移开视线后，同样的发送会正常投递。Paseo 不会替你重试。
 
 ### 在客户端处理通知点击 {#handle-notification-taps-on-the-client}
 

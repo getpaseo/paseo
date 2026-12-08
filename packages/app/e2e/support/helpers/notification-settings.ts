@@ -1,5 +1,14 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, type Page, type WebSocket } from "@playwright/test";
+import { z } from "zod";
+import { pluginRequirements } from "./plugin-fixture";
 import { openSettingsSection } from "./settings";
+
+const HeartbeatFrame = z.object({
+  message: z.object({ focusedAgentId: z.string().nullable() }),
+});
 
 export interface RecordedBrowserNotification {
   title: string;
@@ -292,4 +301,44 @@ export async function expectNotificationSubControlsDisabled(
       await expect(toggle).toBeEnabled();
     }
   }
+}
+
+/** Which agent the app last told the daemon it is showing. Call before the app connects. */
+export function watchReportedAgentFocus(page: Page): () => string | null {
+  let focusedAgentId: string | null = null;
+  page.on("websocket", (socket) => {
+    socket.on("framesent", (frame) => {
+      if (typeof frame.payload !== "string" || !frame.payload.includes('"client_heartbeat"')) {
+        return;
+      }
+      focusedAgentId = HeartbeatFrame.parse(JSON.parse(frame.payload)).message.focusedAgentId;
+    });
+  });
+  return () => focusedAgentId;
+}
+
+/** A server-only plugin whose `notify` RPC returns the `notifications.send` result unchanged. */
+export async function writeNotifyPlugin(pluginId: string) {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-notify-plugin-"));
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id: pluginId, requirements: pluginRequirements }),
+  );
+  await writeFile(
+    path.join(directory, "index.server.ts"),
+    `import { defineRpc } from "@getpaseo/plugin";
+import type { PluginNotificationSendInput, PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+const notify = defineRpc({ name: "notify", input: z.unknown(), output: z.unknown() });
+
+export default function contribute(server: PluginServerContext) {
+  server.handle(notify, async (input) => {
+    return await server.notifications.send(input as PluginNotificationSendInput);
+  });
+  return () => undefined;
+}
+`,
+  );
+  return { directory, cleanup: () => rm(directory, { recursive: true, force: true }) };
 }

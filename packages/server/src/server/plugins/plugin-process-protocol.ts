@@ -519,6 +519,7 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
               notificationId: z.string().min(1),
             })
             .strict(),
+          z.object({ status: z.literal("suppressed"), reason: z.literal("focused") }).strict(),
           z.object({ status: z.literal("deduplicated") }).strict(),
           z.object({ status: z.literal("rate_limited") }).strict(),
         ]),
