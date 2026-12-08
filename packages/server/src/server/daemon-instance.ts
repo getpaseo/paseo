@@ -15,6 +15,7 @@ import {
   readDaemonInstance,
 } from "./daemon-files.js";
 import { daemonLaunchEnvironment } from "./config-environment.js";
+import { isDaemonStartupErrorMessage } from "./daemon-startup-error.js";
 import { readPersistedConfig } from "./persisted-config.js";
 import { reapTerminalWorkers } from "../terminal/terminal-worker-reaper.js";
 import treeKill from "tree-kill";
@@ -234,8 +235,14 @@ export async function startDaemonInstance(input: {
   const child = spawn(input.command, input.args, {
     env: daemonLaunchEnvironment(input),
     detached: !foreground,
-    stdio: foreground ? "inherit" : "ignore",
+    stdio: foreground
+      ? ["inherit", "inherit", "inherit", "ipc"]
+      : ["ignore", "ignore", "ignore", "ipc"],
     windowsHide: true,
+  });
+  let startupError: string | undefined;
+  child.on("message", (message: unknown) => {
+    if (isDaemonStartupErrorMessage(message)) startupError = message.message;
   });
   let exit: { code: number; error?: Error } | undefined;
   const exited = new Promise<number>((resolve) => {
@@ -243,7 +250,8 @@ export async function startDaemonInstance(input: {
       exit = { code: 1, error };
       resolve(1);
     });
-    child.once("exit", (code) => {
+    // The exit event can arrive before the supervisor's final IPC message.
+    child.once("close", (code) => {
       exit = { code: code ?? 1 };
       resolve(code ?? 1);
     });
@@ -255,7 +263,10 @@ export async function startDaemonInstance(input: {
     }
   };
   signal?.addEventListener("abort", cancel, { once: true });
-  if (!foreground) child.unref();
+  if (!foreground) {
+    child.unref();
+    child.channel?.unref();
+  }
   const deadline = foreground ? Infinity : Date.now() + timeoutMs;
   let acquired: PidLockInfo | undefined;
   async function waitUntilReady() {
@@ -268,6 +279,7 @@ export async function startDaemonInstance(input: {
         onAcquired(instance);
       }
       if (exit) {
+        if (startupError) throw new DaemonInstanceError("DAEMON_START_FAILED", startupError);
         const logPath = daemonLogPath(input.home);
         const log = await readFile(logPath, "utf8").catch(() => "");
         throw new DaemonInstanceError(
@@ -310,6 +322,7 @@ export async function startDaemonInstance(input: {
     }
     throw error;
   } finally {
+    if (child.connected) child.disconnect();
     signal?.removeEventListener("abort", cancel);
   }
 }

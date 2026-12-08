@@ -7,10 +7,13 @@ import { resolvePaseoHome } from "./paseo-home.js";
 import { createRootLogger } from "./logger.js";
 import type { DaemonLifecycleIntent } from "./bootstrap.js";
 import { getProcessDiagnostics } from "./process-diagnostics.js";
+import type { DaemonStartupErrorMessage } from "./daemon-startup-error.js";
+import { describeWindowsExcludedPort } from "./windows-excluded-port.js";
 
 process.title = "Paseo Daemon";
 
 type SupervisorLifecycleMessage =
+  | DaemonStartupErrorMessage
   | {
       type: "paseo:shutdown";
       reason: string;
@@ -365,7 +368,11 @@ async function main() {
       serverId: daemon.getServerId(),
     });
   } catch (err) {
-    logger.fatal({ err }, "Daemon failed to start listening");
+    const message = await describeWindowsExcludedPort({ error: err });
+    if (message) {
+      sendSupervisorLifecycleMessage({ type: "paseo:startup-error", message });
+    }
+    logger.fatal({ err, startupError: message }, "Daemon failed to start listening");
     throw err;
   }
 

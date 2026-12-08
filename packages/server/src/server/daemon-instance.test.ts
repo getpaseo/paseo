@@ -5,7 +5,7 @@ import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { readDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
+import { readDaemonInstance, startDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
 import { acquirePidLock, getPidLockInfo, isLocked, type PidLockInfo } from "./pid-lock.js";
 
 // A process cannot have started before the machine booted, so a lock stamped
@@ -29,6 +29,43 @@ function lockFor(pid: number, startedAt: Date): PidLockInfo {
     heartbeat: true,
   };
 }
+
+test("surfaces an actionable startup failure from the worker through the supervisor", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-startup-failure-"));
+  const worker = join(home, "worker.cjs");
+  const runner = join(home, "runner.mjs");
+  const supervisor = new URL("../../scripts/supervisor.ts", import.meta.url).href;
+  const message = "Choose a port outside Windows excluded TCP range 6691–6790.";
+  try {
+    await writeFile(
+      worker,
+      `process.send({ type: "paseo:startup-error", message: ${JSON.stringify(message)} }, () => process.exit(1));`,
+    );
+    await writeFile(
+      runner,
+      `import { runSupervisor } from ${JSON.stringify(supervisor)};
+      runSupervisor({
+        name: "StartupFailureTest",
+        startupMessage: "starting",
+        resolveWorkerEntry: () => ${JSON.stringify(worker)},
+        workerArgs: [],
+        workerExecArgv: [],
+      });`,
+    );
+    await expect(
+      startDaemonInstance({
+        home,
+        command: process.execPath,
+        args: ["--import", "tsx", runner],
+        env: process.env,
+        mode: "managed",
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toMatchObject({ code: "DAEMON_START_FAILED", message });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 describe("daemon instance identity across a reboot", () => {
   let paseoHome: string;
