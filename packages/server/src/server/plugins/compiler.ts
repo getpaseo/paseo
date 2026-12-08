@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import pLimit from "p-limit";
 import { ZodError } from "zod";
-import { signalProcessTree } from "../../utils/tree-kill.js";
+import { terminateWithTreeKill } from "../../utils/tree-kill.js";
 import type * as build from "./compiler-build.js";
 import type { PluginManifest } from "./manifest.js";
 import type { CompilerReply } from "./compiler-worker.js";
@@ -143,7 +143,10 @@ export class PluginCompiler {
       worker.child.unref();
       worker.child.channel?.unref();
       // A stalled process must not hold the compile queue open during cleanup.
-      void signalProcessTree(worker.child, "SIGKILL");
+      void terminateWithTreeKill(worker.child, {
+        gracefulSignal: "SIGKILL",
+        gracefulTimeoutMs: 200,
+      });
       return;
     }
     this.stopping = this.awaitWorkerStop(worker);
@@ -165,7 +168,10 @@ export class PluginCompiler {
       if (!exited) {
         worker.child.unref();
         worker.child.channel?.unref();
-        void signalProcessTree(worker.child, "SIGKILL");
+        void terminateWithTreeKill(worker.child, {
+          gracefulSignal: "SIGKILL",
+          gracefulTimeoutMs: 200,
+        });
       }
     } finally {
       if (timer) clearTimeout(timer);

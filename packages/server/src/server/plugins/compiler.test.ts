@@ -1319,6 +1319,7 @@ process.on("message", (task) => {
       stdio: ["ignore", "pipe", "inherit", "ipc"],
     });
     let grandchildPid: number | undefined;
+    let grandchildConfirmedDead = false;
 
     try {
       const [pidLine] = await Promise.all([
@@ -1365,6 +1366,7 @@ process.on("message", (task) => {
           interval: 50,
         })
         .toBe(false);
+      grandchildConfirmedDead = true;
 
       const bundles = await compiler.run({
         kind: "entries",
@@ -1379,7 +1381,11 @@ process.on("message", (task) => {
       if (freshWorker.exitCode === null && freshWorker.signalCode === null) {
         freshWorker.kill("SIGKILL");
       }
-      if (grandchildPid !== undefined && isProcessAlive(grandchildPid)) {
+      if (
+        grandchildPid !== undefined &&
+        !grandchildConfirmedDead &&
+        isProcessAlive(grandchildPid)
+      ) {
         try {
           process.kill(grandchildPid, "SIGKILL");
         } catch {
