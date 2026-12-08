@@ -61,7 +61,8 @@ export interface ExternalMcpOptions {
   paseoHome: string;
   config: {
     read(): ExternalMcpConfig;
-    write(config: ExternalMcpConfig): Promise<void>;
+    /** Reads, changes, and saves the settings as one step. */
+    update(change: (current: ExternalMcpConfig) => ExternalMcpConfig): Promise<void>;
   };
   tunnels: Pick<TunnelManager, "expose" | "close" | "getExposure" | "subscribe">;
   /** The daemon's "Enable tools" switch. While it is off, External MCP lists no tools. */
@@ -235,20 +236,24 @@ export class ExternalMcp {
   }
 
   async configure(patch: ExternalMcpConfigPatch): Promise<ExternalMcpStatus> {
-    const current = this.options.config.read();
-    const next: ExternalMcpConfig = { ...current };
-    if (patch.enabled !== undefined) next.enabled = patch.enabled;
-    if (patch.listenHost !== undefined) next.listenHost = patch.listenHost.trim();
-    if (patch.port !== undefined) next.port = patch.port;
-    if (patch.tunnelProviderId !== undefined) {
-      if (patch.tunnelProviderId === null) delete next.tunnelProviderId;
-      else next.tunnelProviderId = patch.tunnelProviderId;
-    }
-    if (patch.publicUrl !== undefined) {
-      if (patch.publicUrl === null) delete next.publicUrl;
-      else next.publicUrl = normalizePublicUrl(patch.publicUrl);
-    }
-    await this.options.config.write(next);
+    // Validate before queueing, so a bad URL fails without touching the settings.
+    const publicUrl =
+      typeof patch.publicUrl === "string" ? normalizePublicUrl(patch.publicUrl) : patch.publicUrl;
+    await this.options.config.update((current) => {
+      const next: ExternalMcpConfig = { ...current };
+      if (patch.enabled !== undefined) next.enabled = patch.enabled;
+      if (patch.listenHost !== undefined) next.listenHost = patch.listenHost.trim();
+      if (patch.port !== undefined) next.port = patch.port;
+      if (patch.tunnelProviderId !== undefined) {
+        if (patch.tunnelProviderId === null) delete next.tunnelProviderId;
+        else next.tunnelProviderId = patch.tunnelProviderId;
+      }
+      if (publicUrl !== undefined) {
+        if (publicUrl === null) delete next.publicUrl;
+        else next.publicUrl = publicUrl;
+      }
+      return next;
+    });
     await this.apply();
     return this.getStatus();
   }
@@ -545,7 +550,8 @@ export class ExternalMcp {
     if (listener.kind !== "listening") return [];
     const urls: string[] = [];
     const publicUrl = this.options.config.read().publicUrl;
-    if (publicUrl) urls.push(`${publicUrl}/mcp`);
+    // The config file may hold a URL with a trailing slash; RPCs store the bare origin.
+    if (publicUrl) urls.push(`${new URL(publicUrl).origin}/mcp`);
     const tunnelOrigin = this.tunnelOrigin();
     if (tunnelOrigin) urls.push(`${tunnelOrigin}/mcp`);
     if (WILDCARD_HOSTS.has(listener.host)) {

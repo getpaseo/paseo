@@ -62,8 +62,8 @@ describe("ExternalMcp", () => {
       paseoHome: home,
       config: {
         read: () => config,
-        write: async (next) => {
-          config = next;
+        update: async (change) => {
+          config = change(config);
         },
       },
       tunnels,
@@ -267,6 +267,12 @@ describe("ExternalMcp", () => {
       }),
     ).rejects.toThrow(ExternalMcpError);
     expect(await readFile(file, "utf8")).toBe(unreadable);
+  });
+
+  test("a public URL written with a trailing slash still gives the /mcp address", async () => {
+    config = { publicUrl: "https://mcp.example.com/" };
+    const status = await externalMcp.configure({ enabled: true });
+    expect(status.mcpUrls[0]).toBe("https://mcp.example.com/mcp");
   });
 
   test("rejects a public URL with a path", async () => {

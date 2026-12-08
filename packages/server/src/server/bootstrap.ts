@@ -1769,7 +1769,7 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     config: {
       read: () => daemonConfigStore.readExternalMcp(),
-      write: (next) => daemonConfigStore.writeExternalMcp(next),
+      update: (change) => daemonConfigStore.updateExternalMcp(change),
     },
     tunnels: tunnelManager,
     tools: {

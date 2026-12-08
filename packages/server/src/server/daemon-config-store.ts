@@ -1028,9 +1028,13 @@ export class DaemonConfigStore {
     return this.lastKnownPersisted.daemon?.externalMcp ?? {};
   }
 
-  public writeExternalMcp(config: ExternalMcpConfig): Promise<void> {
+  /** Reads, changes, and saves External MCP settings as one step, so overlapping changes keep each other. */
+  public updateExternalMcp(
+    change: (current: ExternalMcpConfig) => ExternalMcpConfig,
+  ): Promise<void> {
     return this.enqueue(async () => {
       const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const config = change(persisted.daemon?.externalMcp ?? {});
       const withExternalMcp = (source: PersistedConfig): PersistedConfig => ({
         ...source,
         daemon: { ...source.daemon, externalMcp: config },

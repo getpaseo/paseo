@@ -144,9 +144,18 @@ export class CredentialStore {
   }
 
   async revoke(id: string): Promise<boolean> {
-    if (!this.credentials.delete(id)) return false;
+    const stored = this.credentials.get(id);
+    if (!stored) return false;
+    this.credentials.delete(id);
+    try {
+      await this.persist();
+    } catch (error) {
+      // The file still grants access, so keep listing it and let a retry save the removal.
+      this.credentials.set(id, stored);
+      this.notify();
+      throw error;
+    }
     this.lastUsedWrittenAt.delete(id);
-    await this.persist();
     return true;
   }
 
@@ -171,7 +180,11 @@ export class CredentialStore {
     );
     const write = this.writes.then(() => writePrivateFileAtomic(this.filePath, snapshot));
     this.writes = write.catch(() => undefined);
-    for (const listener of this.listeners) listener();
+    this.notify();
     return write;
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) listener();
   }
 }

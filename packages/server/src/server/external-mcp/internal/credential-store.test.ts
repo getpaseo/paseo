@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -36,6 +36,25 @@ describe("CredentialStore", () => {
       const { credential, token } = await issue(store);
       expect(store.authenticate(token)?.id).toBe(credential.id);
     }
+  });
+
+  test("a revoke that cannot be saved keeps the credential, so a retry removes it for good", async () => {
+    const store = new CredentialStore(file, now);
+    const { credential, token } = await issue(store);
+    await store.flush();
+    // Put a non-empty directory where the file goes, so the save cannot replace it.
+    await rm(file);
+    await mkdir(path.join(file, "blocker"), { recursive: true });
+    await writeFile(path.join(file, "blocker", "keep"), "");
+
+    await expect(store.revoke(credential.id)).rejects.toThrow();
+    expect(store.list().map((entry) => entry.id)).toEqual([credential.id]);
+
+    await rm(file, { recursive: true });
+    expect(await store.revoke(credential.id)).toBe(true);
+    const reloaded = new CredentialStore(file, now);
+    await reloaded.load();
+    expect(reloaded.authenticate(token)).toBeNull();
   });
 
   test("keeps only hashes in a private file and survives a reload", async () => {
