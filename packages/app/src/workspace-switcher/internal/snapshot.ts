@@ -7,7 +7,10 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import { buildProjects, type WorkspaceSummary } from "@/utils/projects";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import {
+  createWorkspaceMapKeyResolver,
+  resolveWorkspaceMapKeyByIdentity,
+} from "@/utils/workspace-identity";
 import {
   indexWorkspaceSwitcherCandidates,
   isWorkspaceCandidateEligible,
@@ -35,9 +38,9 @@ function toCandidate(input: {
   serverId: string;
   workspace: WorkspaceSummary;
   project: SwitcherWorkspaceProject | null;
+  descriptor: WorkspaceDescriptor | undefined;
 }): SwitcherWorkspaceCandidate {
-  const { serverId, workspace } = input;
-  const descriptor = readWorkspaceDescriptor(serverId, workspace.id);
+  const { serverId, workspace, descriptor } = input;
   const prHint = descriptor?.githubRuntime?.pullRequest
     ? selectPrHintFromStatus(descriptor.githubRuntime.pullRequest, descriptor.forge)
     : null;
@@ -56,16 +59,6 @@ function toCandidate(input: {
     background: workspace.background,
     archivingAt: workspace.archivingAt ?? null,
   };
-}
-
-function readWorkspaceDescriptor(
-  serverId: string,
-  workspaceId: string,
-): WorkspaceDescriptor | undefined {
-  const workspaces = useSessionStore.getState().sessions[serverId]?.workspaces;
-  if (!workspaces) return undefined;
-  const mapKey = resolveWorkspaceMapKeyByIdentity({ workspaces, workspaceId });
-  return mapKey ? workspaces.get(mapKey) : undefined;
 }
 
 function readLiveWorkspaceIndex(): ReadonlyMap<string, SwitcherWorkspaceCandidate> {
@@ -116,12 +109,30 @@ function* readLiveWorkspaceCandidates(
   }));
   const { projects, unownedWorkspaces } = buildProjects({ hosts: projectHosts });
 
+  const workspacesByHost = new Map<string, ReadonlyMap<string, WorkspaceDescriptor> | undefined>();
+  for (const snapshot of snapshots) {
+    workspacesByHost.set(snapshot.serverId, snapshot.workspaces);
+  }
+  const resolvers = new Map<string, ReturnType<typeof createWorkspaceMapKeyResolver>>();
+  const readDescriptor = (serverId: string, workspaceId: string) => {
+    const sessionWorkspaces = workspacesByHost.get(serverId);
+    if (!sessionWorkspaces) return undefined;
+    let resolve = resolvers.get(serverId);
+    if (!resolve) {
+      resolve = createWorkspaceMapKeyResolver(sessionWorkspaces);
+      resolvers.set(serverId, resolve);
+    }
+    const mapKey = resolve(workspaceId);
+    return mapKey ? sessionWorkspaces.get(mapKey) : undefined;
+  };
+
   for (const project of projects) {
     for (const host of project.hosts) {
       for (const workspace of host.workspaces) {
         yield toCandidate({
           serverId: host.serverId,
           workspace,
+          descriptor: readDescriptor(host.serverId, workspace.id),
           project: {
             viewKey: project.viewKey,
             name: project.projectName,
@@ -135,7 +146,12 @@ function* readLiveWorkspaceCandidates(
     }
   }
   for (const { serverId, workspace } of unownedWorkspaces) {
-    yield toCandidate({ serverId, workspace, project: null });
+    yield toCandidate({
+      serverId,
+      workspace,
+      descriptor: readDescriptor(serverId, workspace.id),
+      project: null,
+    });
   }
 }
 
