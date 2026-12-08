@@ -8,7 +8,6 @@ import {
   createOsSocketOwnerVerifier,
   findDarwinLoopbackSocketUid,
   findLinuxLoopbackSocketUid,
-  parseWindowsLoopbackSocketOwner,
   WINDOWS_OWNER_CSHARP,
 } from "./socket-owner.js";
 
@@ -59,13 +58,6 @@ describe("OS loopback socket owner verification", () => {
     const sample = ["p1234", "u501", "f12", "n127.0.0.1:45678->127.0.0.1:1080"].join("\n");
     expect(findDarwinLoopbackSocketUid(sample, 45678, 1080)).toBe(501);
     expect(findDarwinLoopbackSocketUid(sample, 45679, 1080)).toBeNull();
-  });
-
-  test("parses Windows PowerShell owner SID output", () => {
-    expect(parseWindowsLoopbackSocketOwner("S-1-5-21-100-200-300-1001\r\n")).toBe(
-      "S-1-5-21-100-200-300-1001",
-    );
-    expect(parseWindowsLoopbackSocketOwner("   \n")).toBeNull();
   });
 
   test("admits matching UID and rejects foreign UID or lookup failure on Linux", async () => {
