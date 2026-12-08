@@ -19,7 +19,7 @@ import {
   type PressableStateCallbackType,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
+import { SidebarRowLabel } from "@/components/sidebar/sidebar-header-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { density } from "@/styles/density";
@@ -86,32 +86,13 @@ function useUsageSidebarItemState(): UsageSidebarItemState {
  */
 export function UsageSidebarItem() {
   const { t } = useTranslation();
-  const label = t(builtinSidebarNavLabelKey("usage"));
-  const openUsage = useOpenSidebarUsage();
   const state = useUsageSidebarItemState();
-  const rememberLines = useUsageSummaryLines((store) => store.remember);
-  const settledAsEntry = state.kind === "entry";
-  useEffect(() => {
-    if (settledAsEntry) rememberLines(1);
-  }, [rememberLines, settledAsEntry]);
-  if (state.kind === "entry") {
-    return (
-      <SidebarHeaderRow
-        icon={CircleGauge}
-        label={label}
-        onPress={openUsage}
-        variant="inline"
-        testID="sidebar-usage"
-      />
-    );
-  }
   return (
-    <PinnedUsageTrigger
-      label={label}
-      sources={state.kind === "summary" ? state.sources : NO_SOURCES}
-      complete={state.kind === "summary" && state.complete}
+    <UsageItemButton
+      label={t(builtinSidebarNavLabelKey("usage"))}
+      state={state}
       errorLabel={t("providerUsage.refreshFailed")}
-      onPress={openUsage}
+      onPress={useOpenSidebarUsage()}
     />
   );
 }
@@ -160,6 +141,9 @@ function pinnedUsageLabel(
   return `${label}: ${summary}${error}`;
 }
 
+/** React Native Web adds `hovered` to the press state; native leaves it out. */
+type HoverablePressState = PressableStateCallbackType & { hovered?: boolean };
+
 interface MeasuredWidth {
   key: string;
   width: number;
@@ -174,27 +158,31 @@ function layoutWidth(event: LayoutChangeEvent): number {
 }
 
 /**
- * One line: each account's icon, then per window a meter and "31% 5h", and per balance "$14/$50
- * extra". Off-screen copies measure the line with full labels, bare period shorthands, and values
- * alone; the richest layout that fits is shown, and what it leaves out takes no space at all. When
- * even the values alone overflow, they wrap onto a second line, each account whole.
- * Until there are values and a layout is chosen, a placeholder holds the line's place, so the
- * loading state, the measuring frame and the summary are one box that never blanks.
+ * One button for every state, so a press that starts while the item loads lands on the summary or
+ * the Usage row it turns into.
+ *
+ * The summary is one line: each account's icon, then per window a meter and "31% 5h", and per
+ * balance "$14/$50 extra". Off-screen copies measure the line with full labels, bare period
+ * shorthands, and values alone; the richest layout that fits is shown, and what it leaves out takes
+ * no space at all. When even the values alone overflow, they wrap onto a second line, each account
+ * whole. Until there are values and a layout is chosen, a placeholder holds the line's place, so
+ * the loading state, the measuring frame and the summary are one box that never blanks.
  */
-function PinnedUsageTrigger({
+function UsageItemButton({
   label,
-  sources,
-  complete,
+  state,
   errorLabel,
   onPress,
 }: {
   label: string;
-  sources: readonly PinnedUsageSource[];
-  /** The report list has loaded, so no more sources will join the summary. */
-  complete: boolean;
+  state: UsageSidebarItemState;
   errorLabel: string;
   onPress: () => void;
 }) {
+  const entry = state.kind === "entry";
+  const sources = state.kind === "summary" ? state.sources : NO_SOURCES;
+  // The report list has loaded, so no more sources will join the summary.
+  const complete = state.kind === "summary" && state.complete;
   // Each copy's width is tagged with the content it measured. Until all three report for the
   // current content, the layout still rests on the previous content's widths.
   const measureKey = pinnedUsageMeasureKey(sources);
@@ -220,8 +208,8 @@ function PinnedUsageTrigger({
   const measured = [labelsWidth, compactWidth, valuesWidth].every(
     (width) => width?.key === measureKey,
   );
-  const reservedLines = useUsageSummaryLines((state) => state.lines);
-  const rememberLines = useUsageSummaryLines((state) => state.remember);
+  const reservedLines = useUsageSummaryLines((store) => store.lines);
+  const rememberLines = useUsageSummaryLines((store) => store.remember);
   const hasValues = sources.length > 0;
   const layout = hasValues
     ? choosePinnedUsageLayout({
@@ -237,20 +225,19 @@ function PinnedUsageTrigger({
     : null;
   const measuredLines = layout === null ? null : linesOf(layout);
   const settled = complete && measured;
-  const settledLines = settled ? measuredLines : null;
+  let settledLines: UsageSummaryLines | null = settled ? measuredLines : null;
+  if (entry) settledLines = 1;
   useEffect(() => {
     if (settledLines !== null) rememberLines(settledLines);
   }, [rememberLines, settledLines]);
-  const lines = usageSummaryRowLines({
-    measured: measuredLines,
-    reserved: reservedLines,
-    complete: settled,
-  });
+  const lines = entry
+    ? 1
+    : usageSummaryRowLines({ measured: measuredLines, reserved: reservedLines, complete: settled });
   const style = useCallback(
-    (state: PressableStateCallbackType & { hovered?: boolean }) => [
+    (pressState: HoverablePressState) => [
       styles.trigger,
       lines === 2 && styles.triggerTwoLines,
-      state.hovered && styles.triggerHovered,
+      pressState.hovered && styles.triggerHovered,
     ],
     [lines],
   );
@@ -259,44 +246,57 @@ function PinnedUsageTrigger({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={hasValues ? pinnedUsageLabel(label, sources, errorLabel) : label}
-      aria-busy={layout === null}
+      aria-busy={!entry && layout === null}
       style={style}
       highlightStyle={styles.triggerPressed}
       testID="sidebar-usage"
     >
-      {hasValues ? (
-        <View
-          style={[
-            layout === "wrapped" ? styles.wrappedLine : styles.line,
-            !layout && styles.unmeasured,
-          ]}
-          onLayout={handleAvailableLayout}
-        >
-          <PinnedUsageLine sources={sources} layout={layout ?? "labels"} />
-        </View>
-      ) : null}
-      {layout ? null : <UsageSummarySkeleton lines={reservedLines} />}
-      {hasValues ? (
-        <View
-          // New content remounts the copies, so each reports its width even when it is unchanged.
-          key={measureKey}
-          style={styles.measure}
-          pointerEvents="none"
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          aria-hidden
-        >
-          <View style={styles.measured} onLayout={handleLabelsLayout}>
-            <PinnedUsageLine sources={sources} layout="labels" measuring />
-          </View>
-          <View style={styles.measured} onLayout={handleCompactLayout}>
-            <PinnedUsageLine sources={sources} layout="compact" measuring />
-          </View>
-          <View style={styles.measured} onLayout={handleValuesLayout}>
-            <PinnedUsageLine sources={sources} layout="values" measuring />
-          </View>
-        </View>
-      ) : null}
+      {(pressState: HoverablePressState) => (
+        <>
+          {entry ? (
+            <View style={styles.entry}>
+              <SidebarRowLabel
+                icon={CircleGauge}
+                label={label}
+                isHighlighted={pressState.hovered === true}
+              />
+            </View>
+          ) : null}
+          {hasValues ? (
+            <View
+              style={[
+                layout === "wrapped" ? styles.wrappedLine : styles.line,
+                !layout && styles.unmeasured,
+              ]}
+              onLayout={handleAvailableLayout}
+            >
+              <PinnedUsageLine sources={sources} layout={layout ?? "labels"} />
+            </View>
+          ) : null}
+          {layout || entry ? null : <UsageSummarySkeleton lines={reservedLines} />}
+          {hasValues ? (
+            <View
+              // New content remounts the copies, so each reports its width even when unchanged.
+              key={measureKey}
+              style={styles.measure}
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              aria-hidden
+            >
+              <View style={styles.measured} onLayout={handleLabelsLayout}>
+                <PinnedUsageLine sources={sources} layout="labels" measuring />
+              </View>
+              <View style={styles.measured} onLayout={handleCompactLayout}>
+                <PinnedUsageLine sources={sources} layout="compact" measuring />
+              </View>
+              <View style={styles.measured} onLayout={handleValuesLayout}>
+                <PinnedUsageLine sources={sources} layout="values" measuring />
+              </View>
+            </View>
+          ) : null}
+        </>
+      )}
     </PressHighlight>
   );
 }
@@ -419,6 +419,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   triggerPressed: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  // The plain Usage row's icon and label, on the sidebar rows' gap.
+  entry: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
   },
   line: {
     flex: 1,

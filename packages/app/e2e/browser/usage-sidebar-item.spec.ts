@@ -9,7 +9,11 @@ import {
   openProjectViaDaemon,
 } from "../support/helpers/new-workspace";
 import { getServerId } from "../support/helpers/server-id";
-import { openCompactSettings, openSettingsHostSection } from "../support/helpers/settings";
+import {
+  closeCompactSidebar,
+  openCompactSettings,
+  openSettingsHostSection,
+} from "../support/helpers/settings";
 import {
   expectFooterItemSetting,
   expectFooterSeparator,
@@ -28,7 +32,10 @@ import {
   expectUsageItemHeldItsPlace,
   expectUsageEntryRow,
   expectUsageItemLoading,
+  liftPressOpensUsage,
   openUsageFromEntryRow,
+  pressUsageItem,
+  tapUsageItemOnceReachable,
   recordUsageItemFramesFromLoad,
   seedUsagePins,
   expectSummaryInSidebar,
@@ -216,6 +223,13 @@ test.describe("Usage item", () => {
       await expect(page).toHaveURL(startingUrl);
       await qaScreenshot(page, "compact-usage-summary-sheet");
       await closeUsageFromBackdrop(page);
+    });
+
+    await test.step("a tap while the sidebar slides open opens the sheet and keeps it", async () => {
+      await closeCompactSidebar(page);
+      await openCompactSidebar(page);
+      await tapUsageItemOnceReachable(page);
+      await expect(usageModal(page)).toBeVisible();
     });
   });
 
@@ -493,14 +507,17 @@ test("the Usage item holds its place from the first frame while reports load", a
     await qaScreenshot(page, "usage-item-loading", { kind: "footer" });
   });
 
-  await test.step("the summary lands in the placeholder's place", async () => {
+  await test.step("the summary lands in the placeholder's place, under a tap in progress", async () => {
+    await pressUsageItem(page);
     reports.release();
     await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
     await expectUsageItemHeldItsPlace(page, "summary");
     await qaScreenshot(page, "usage-item-loaded", { kind: "footer" });
   });
 
-  await openUsageFromItem(page);
+  await test.step("the tap started on the placeholder opens Usage", async () => {
+    await liftPressOpensUsage(page);
+  });
 });
 
 test("a summary that wrapped onto two lines holds both while it loads again", async ({ page }) => {
@@ -573,9 +590,14 @@ test("without summary data the Usage item is a Usage row that opens Usage", asyn
   await page.setViewportSize(WIDE);
   await gotoAppShell(page);
   await expectUsageItemLoading(page);
+  await pressUsageItem(page);
   reports.release();
   await expectUsageEntryRow(page);
   await expectUsageItemHeldItsPlace(page, "entry");
+  await test.step("a tap started on the placeholder opens Usage from the Usage row", async () => {
+    await liftPressOpensUsage(page);
+    await closeUsage(page);
+  });
   await expectFooterSeparator(page, true);
   await qaScreenshot(page, "desktop-footer-no-summary", { kind: "footer" });
   await openUsageFromEntryRow(page);

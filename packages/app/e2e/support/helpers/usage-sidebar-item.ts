@@ -423,6 +423,42 @@ export async function openUsageFromItem(page: Page): Promise<void> {
   await expect(usageModal(page)).toBeVisible();
 }
 
+/**
+ * Taps the Usage item on the first frame a tap at its center would reach it, as a quick thumb does
+ * while the compact sidebar slides open. Playwright's own click could land later.
+ */
+export async function tapUsageItemOnceReachable(page: Page): Promise<void> {
+  const center = await page.waitForFunction(
+    () => {
+      const items = [...document.querySelectorAll('[data-testid="sidebar-usage"]')];
+      for (const item of items) {
+        const box = item.getBoundingClientRect();
+        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const hit = document.elementFromPoint(point.x, point.y);
+        if (hit && item.contains(hit)) return point;
+      }
+      return null;
+    },
+    undefined,
+    { polling: "raf" },
+  );
+  const point = await center.jsonValue();
+  if (point === null) throw new Error("The Usage item never became reachable.");
+  await page.mouse.click(point.x, point.y);
+}
+
+/** Puts a pointer down on the Usage item and keeps it there, as a tap still in progress. */
+export async function pressUsageItem(page: Page): Promise<void> {
+  await usageItem(page).hover();
+  await page.mouse.down();
+}
+
+/** Lifts the pointer from a press on the Usage item, however the item changed meanwhile. */
+export async function liftPressOpensUsage(page: Page): Promise<void> {
+  await page.mouse.up();
+  await expect(usageModal(page)).toBeVisible();
+}
+
 export async function openUsageFromItemWithPressFeedback(page: Page): Promise<void> {
   const summary = page.getByRole("button", { name: /^Usage:/ });
   await summary.hover();

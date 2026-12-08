@@ -1085,8 +1085,6 @@ async function openCompactUsageWithClock(page: Page, now: Date) {
   await page.clock.install({ time: now });
   await gotoAppShell(page);
   await openCompactSidebar(page);
-  // The login's report pins to the summary; open Usage from that, not from a state it passes through.
-  await expect(usageItem(page)).toHaveAccessibleName(/^Usage: /, { timeout: 30_000 });
   await openUsageFromItem(page);
 }
 
