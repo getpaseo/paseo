@@ -309,7 +309,7 @@ setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第
 | `modeId`, `thinkingOptionId` | 特定于 Provider 的选择                                   |
 | `title`, `systemPrompt`      | Agent 配置                                               |
 | `providerOptions`            | Provider 选项，包括速度和自动批准的选择                  |
-| `mcpServers`, `toolPolicy`   | MCP 配置和精确的工具预批准                               |
+| `mcpServers`, `toolPolicy`   | MCP 配置和[工具策略](/docs/sdk/reference#tool-policy)    |
 | `cwd`                        | 不能修改                                                 |
 
 ### 修改已保存的配置 {#change-saved-configuration}

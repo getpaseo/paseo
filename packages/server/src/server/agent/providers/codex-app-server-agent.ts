@@ -158,12 +158,10 @@ import {
 } from "../provider-notices.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import {
-  applyCodexMcpToolApproval,
   applyCodexToolPolicy,
   CodexProviderOptionsSchema,
   type CodexProviderOptions,
 } from "./codex/options.js";
-import { PASEO_MCP_SERVER_NAME } from "../runtime-mcp-config.js";
 
 function assertChildWithPipes(
   child: ChildProcess,
@@ -368,7 +366,6 @@ interface CodexAppServerAgentDeps {
     extends: string;
   };
   customCodexConfig?: CodexCustomProviderConfig | null;
-  voiceToolsEnabled?: boolean;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
   _createCodexClient?: (
@@ -6601,10 +6598,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         }
       }
     }
-    let configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
-    if (this.deps.voiceToolsEnabled && this.config.mcpServers?.[PASEO_MCP_SERVER_NAME]) {
-      configured = applyCodexMcpToolApproval(configured, PASEO_MCP_SERVER_NAME, "speak");
-    }
+    const configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
     return Object.keys(configured).length > 0 ? configured : null;
   }
 
@@ -8969,7 +8963,6 @@ export class CodexAppServerAgentClient implements AgentClient {
       {
         ...this.sessionDeps(launchContext?.env),
         environment,
-        ...(launchContext?.voiceToolsEnabled ? { voiceToolsEnabled: true } : {}),
       },
       options?.persistSession === false,
       goalsEnabled,
@@ -9027,7 +9020,6 @@ export class CodexAppServerAgentClient implements AgentClient {
       {
         ...this.sessionDeps(launchContext?.env),
         environment,
-        ...(launchContext?.voiceToolsEnabled ? { voiceToolsEnabled: true } : {}),
       },
       false,
       goalsEnabled,

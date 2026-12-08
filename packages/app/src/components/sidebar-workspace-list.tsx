@@ -94,7 +94,11 @@ import {
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
 import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { useToast } from "@/contexts/toast-context";
-import { SidebarListScroll, useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
+import {
+  SidebarListExtentProvider,
+  SidebarListScroll,
+  useSidebarGroupReveal,
+} from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarArchivedGroup } from "@/sidebar-archived-group";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
@@ -2092,16 +2096,20 @@ export function SidebarWorkspaceList({
       />
     );
 
-  // Archived sits outside the scroll, so it stays above the footer at every scroll position, and
-  // outside the toast stage, so a toast never covers it.
+  // Archived sits outside the scroll, so it stays above the footer at every scroll position. The
+  // toast stage ends on Archived's top edge, so a toast never covers it.
   return (
     <View style={styles.container} onLayout={handleLayout}>
-      <SidebarToastStage>{content}</SidebarToastStage>
-      <SidebarArchivedGroup
-        space={space}
-        hostBadgeByServerId={hostBadgeByServerId}
-        onNavigate={onWorkspacePress}
-      />
+      <SidebarListExtentProvider>
+        <View style={styles.listArea}>{content}</View>
+        <SidebarArchivedGroup
+          space={space}
+          hostBadgeByServerId={hostBadgeByServerId}
+          onNavigate={onWorkspacePress}
+        >
+          <SidebarToastStage />
+        </SidebarArchivedGroup>
+      </SidebarListExtentProvider>
     </View>
   );
 }
@@ -2707,6 +2715,10 @@ function ProjectModeList({
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
+  },
+  listArea: {
+    flex: 1,
+    minHeight: 0,
   },
   projectListContainer: {
     width: "100%",

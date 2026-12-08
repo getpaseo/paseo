@@ -8,7 +8,10 @@ export type PluginNotificationOpenTarget =
 export interface PluginNotificationSendInput {
   title: string;
   body: string;
-  /** Identical keys from the same plugin within 60 s are dropped as deduplicated. */
+  /**
+   * Identical keys within 60 s are dropped as deduplicated. Keys are compared per agent when `open`
+   * targets an agent, and across the plugin otherwise.
+   */
   key?: string;
   /** Declarative navigation on tap when no client `onNotificationOpen` handler handles it. */
   open?: PluginNotificationOpenTarget;

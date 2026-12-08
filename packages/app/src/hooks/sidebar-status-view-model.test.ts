@@ -4,6 +4,7 @@ import type { SidebarWorkspaceEntry } from "./sidebar-workspaces-view-model";
 import {
   buildStatusGroups,
   buildStatusShortcutIndex,
+  compareWorkspacesByStatus,
   getStatusBucketLabel,
   STATUS_BUCKET_ORDER,
   type StatusGroup,
@@ -236,6 +237,71 @@ describe("buildStatusGroups", () => {
       expect(group.rows).toHaveLength(1);
       expect(group.rows[0]?.statusBucket).toBe(group.bucket);
     }
+  });
+
+  it("matches compareWorkspacesByStatus order when flattened", () => {
+    const projectNames = new Map<string, string>([
+      ["proj-a", "Alpha"],
+      ["proj-b", "Beta"],
+    ]);
+    const workspaces = [
+      ws({
+        workspaceKey: "srv:done-old",
+        statusBucket: "done",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:running-old",
+        statusBucket: "running",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:running-new",
+        statusBucket: "running",
+        statusEnteredAt: d("2026-02-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:attention",
+        statusBucket: "attention",
+        statusEnteredAt: d("2026-01-05T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:waiting",
+        statusBucket: "waiting",
+        statusEnteredAt: d("2026-01-10T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:failed",
+        statusBucket: "failed",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:needs-input",
+        statusBucket: "needs_input",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:done-tie-b",
+        statusBucket: "done",
+        projectViewKey: "proj-b",
+        name: "beta",
+      }),
+      ws({
+        workspaceKey: "srv:done-tie-a",
+        statusBucket: "done",
+        projectViewKey: "proj-a",
+        name: "alpha",
+      }),
+    ];
+
+    const flattenedGroups = buildStatusGroups(workspaces, projectNames, i18n.t)
+      .flatMap((group) => group.rows)
+      .map((row) => row.workspaceKey);
+    const sorted = [...workspaces]
+      .sort((a, b) => compareWorkspacesByStatus(a, b, projectNames))
+      .map((row) => row.workspaceKey);
+
+    expect(sorted).toEqual(flattenedGroups);
   });
 });
 

@@ -52,19 +52,30 @@ interface RequestFrame {
 
 type HostRequest = NonNullable<RequestFrame["message"]>;
 
-/** The host answers everything except the requests `fails` picks, which get `error`. */
-async function failHostRequests(
+type HostAnswer = "answer" | "refuse" | "hold";
+
+/**
+ * The host answers each request as `decide` says: as usual, with `error`, or only once the
+ * returned function is called.
+ */
+async function routeHostRequests(
   page: Page,
-  fails: (request: HostRequest) => boolean,
+  decide: (request: HostRequest) => HostAnswer,
   error: string,
-): Promise<void> {
+): Promise<() => void> {
+  const held: (() => void)[] = [];
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => ws.send(message));
     ws.onMessage((message) => {
       const request = parseWsJsonFrame<RequestFrame>(message)?.message;
-      if (!request || !fails(request)) {
+      const answer = request ? decide(request) : "answer";
+      if (answer === "answer" || !request) {
         server.send(message);
+        return;
+      }
+      if (answer === "hold") {
+        held.push(() => server.send(message));
         return;
       }
       ws.send(
@@ -83,6 +94,18 @@ async function failHostRequests(
       );
     });
   });
+  return () => {
+    for (const send of held.splice(0)) send();
+  };
+}
+
+/** The host answers everything except the requests `fails` picks, which get `error`. */
+async function failHostRequests(
+  page: Page,
+  fails: (request: HostRequest) => boolean,
+  error: string,
+): Promise<void> {
+  await routeHostRequests(page, (request) => (fails(request) ? "refuse" : "answer"), error);
 }
 
 export async function failArchiveSearch(page: Page, query: string): Promise<void> {
@@ -103,17 +126,29 @@ export async function failArchiveLookup(page: Page, workspaceId: string): Promis
   );
 }
 
-export async function failFirstUnarchive(page: Page): Promise<void> {
-  let failed = false;
-  await failHostRequests(
+/**
+ * The host refuses the first unarchive and holds the second until the returned function is
+ * called. It answers the rest at once.
+ */
+export async function refuseFirstUnarchiveAndHoldSecond(page: Page): Promise<() => void> {
+  let unarchives = 0;
+  return routeHostRequests(
     page,
     (request) => {
-      if (failed || request.type !== "workspace.recovery.restore.request") return false;
-      failed = true;
-      return true;
+      if (request.type !== "workspace.recovery.restore.request") return "answer";
+      unarchives += 1;
+      if (unarchives === 1) return "refuse";
+      return unarchives === 2 ? "hold" : "answer";
     },
     "Test unarchive failure.",
   );
+}
+
+/** The row shows its unarchive in progress, in place of its time and menu. */
+export async function expectUnarchiving(page: Page, workspaceId: string): Promise<void> {
+  await expect(
+    archivedRow(page, workspaceId).getByTestId("workspace-archive-pending-indicator"),
+  ).toBeVisible();
 }
 
 /**
@@ -171,6 +206,20 @@ export async function scrollLiveList(page: Page, to: "top" | "end"): Promise<voi
 /** How far the live list is scrolled, to tell whether something moved it. */
 export function liveListScrollOffset(page: Page): Promise<number> {
   return liveList(page).evaluate((element) => element.scrollTop);
+}
+
+/** The fade the list dissolves into above Archived while rows run on out of sight under it. */
+export function listCutOffFade(page: Page): Locator {
+  return page.getByTestId("sidebar-list-cut-off-fade");
+}
+
+/** Moves the pointer onto the Archived header and returns where it is, to press there again. */
+export async function pointAtArchivedHeader(page: Page): Promise<{ x: number; y: number }> {
+  const box = await archivedHeader(page).boundingBox();
+  if (!box) throw new Error("The Archived header is not on screen");
+  const pointer = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(pointer.x, pointer.y);
+  return pointer;
 }
 
 export async function toggleArchivedGroup(page: Page): Promise<void> {

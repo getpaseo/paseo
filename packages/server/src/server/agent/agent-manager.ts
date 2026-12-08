@@ -29,7 +29,6 @@ import {
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
-import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
@@ -88,11 +87,8 @@ import {
   foldHookFeatureValues,
   type ProviderOptionsPatch,
 } from "./option-controls.js";
-import {
-  buildUnattendedHubPermissionDenyResponse,
-  isUnattendedHubExecutionAgent,
-  type UnattendedPermissionPolicyAgent,
-} from "./unattended-permission-policy.js";
+import { answerFromToolPolicy, inheritToolPolicy, preapprovedMcpTools } from "./tool-policy.js";
+import { startAgentRun } from "./agent-prompt.js";
 import {
   appendUniquePreviousSession,
   type SerializableAgentConfig,
@@ -225,11 +221,7 @@ function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgen
     ...(config.model ? { model: config.model } : {}),
     ...(config.thinkingOptionId ? { thinkingOptionId: config.thinkingOptionId } : {}),
     ...(config.providerOptions !== undefined ? { providerOptions: config.providerOptions } : {}),
-    ...(config.toolPolicy
-      ? {
-          toolPolicy: { preapproved: config.toolPolicy.preapproved.map((grant) => ({ ...grant })) },
-        }
-      : {}),
+    ...(config.toolPolicy ? { toolPolicy: structuredClone(config.toolPolicy) } : {}),
     ...(config.systemPrompt ? { systemPrompt: config.systemPrompt } : {}),
     ...(config.mcpServers ? { mcpServers: config.mcpServers } : {}),
   };
@@ -558,10 +550,6 @@ interface AgentManagerRescueTimeouts {
 interface ProviderEnabledFlag {
   enabled: boolean;
   derivedFromProviderId?: string | null;
-  applyToolPolicy?: (
-    config: AgentSessionConfig,
-    toolPolicy: ToolPolicy | undefined,
-  ) => AgentSessionConfig;
 }
 type ProviderEnabledMap = Partial<Record<AgentProvider, ProviderEnabledFlag>>;
 type ProviderClientMap = Partial<Record<AgentProvider, AgentClient>>;
@@ -780,6 +768,8 @@ interface ManagedAgentBase {
     Extract<AgentStreamEvent, { type: "permission_resolved" }>
   >;
   inFlightPermissionResponses: Set<string>;
+  /** Requests the tool policy answered, whose resolution no client has to hear about. */
+  policyAnsweredPermissions: Set<string>;
   /** Claims the next turn across a replacement or ready queued follow-up without falsifying raw lifecycle. */
   pendingTurnClaim: "replacement" | "queued_follow_up" | null;
   persistence: AgentPersistenceHandle | null;
@@ -2310,6 +2300,7 @@ export class AgentManager {
       };
       options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
     }
+    config = await this.withInheritedToolPolicy(config, options.labels);
     if (history === "keep") this.discardRuntimeState(resolvedAgentId);
     else await this.deleteAgentState(resolvedAgentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -3904,6 +3895,7 @@ export class AgentManager {
         pendingPermissions: new Map(),
         bufferedPermissionResolutions: new Map(),
         inFlightPermissionResponses: new Set(),
+        policyAnsweredPermissions: new Set(),
         pendingTurnClaim: null,
         activeForegroundTurnId: null,
         activeTurnId: null,
@@ -6777,6 +6769,7 @@ export class AgentManager {
       }
 
       await this.refreshSessionState(managed, { emit: false });
+      const heldRequests = this.holdToolPolicyRequests(managed);
       this.assertAgentRegistrationActive(managed);
       managed.lifecycle = "idle";
       // Stamping now over a restored timestamp rewrote the workspace's "last used" in the
@@ -6789,6 +6782,10 @@ export class AgentManager {
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: false });
       this.subscribeToSession(managed);
+      for (const request of heldRequests) {
+        const { provider } = request;
+        this.enqueueSessionEvent(managed.id, { type: "permission_requested", provider, request });
+      }
       await this.drainSessionEvents(managed.id);
       this.assertAgentRegistrationActive(managed);
       return { ...managed };
@@ -7043,6 +7040,7 @@ export class AgentManager {
       pendingPermissions: new Map<string, AgentPermissionRequest>(),
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
+      policyAnsweredPermissions: new Set(),
       pendingTurnClaim: null,
       activeForegroundTurnId: null,
       activeTurnId: null,
@@ -7095,6 +7093,7 @@ export class AgentManager {
       pendingPermissions: new Map(),
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
+      policyAnsweredPermissions: new Set(),
       pendingTurnClaim: null,
       foregroundTurnWaiters: new Set(),
       finalizedForegroundTurnIds: new Set(),
@@ -7933,16 +7932,6 @@ export class AgentManager {
     this.emitState(agent);
   }
 
-  private lookupAgentForPermissionPolicy(
-    agentId: string,
-  ): UnattendedPermissionPolicyAgent | null | Promise<UnattendedPermissionPolicyAgent | null> {
-    const live = this.agents.get(agentId);
-    if (live) {
-      return live;
-    }
-    return this.registry?.get(agentId) ?? null;
-  }
-
   private async onStreamPermissionRequested(params: {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "permission_requested" }>;
@@ -7950,46 +7939,10 @@ export class AgentManager {
     flags: StreamEventFlags;
   }): Promise<void> {
     const { agent, event, options, flags } = params;
-    if (
-      !options?.fromHistory &&
-      (await isUnattendedHubExecutionAgent(agent, (agentId) =>
-        this.lookupAgentForPermissionPolicy(agentId),
-      ))
-    ) {
-      const denyResponse = buildUnattendedHubPermissionDenyResponse();
-      try {
-        await this.respondToPermission(agent.id, event.request.id, denyResponse);
-        flags.shouldDispatchEvent = false;
-        flags.shouldNotifyWaiters = false;
-        this.logger.info(
-          {
-            agentId: agent.id,
-            provider: agent.provider,
-            requestId: event.request.id,
-            kind: event.request.kind,
-            name: event.request.name,
-          },
-          "Auto-denied unexpected permission request for unattended Hub execution",
-        );
-        return;
-      } catch (error) {
-        this.logger.warn(
-          {
-            err: error,
-            agentId: agent.id,
-            provider: agent.provider,
-            requestId: event.request.id,
-            kind: event.request.kind,
-            name: event.request.name,
-          },
-          "Failed to auto-deny unexpected permission request for unattended Hub execution",
-        );
-        if (this.agents.get(agent.id) !== agent) {
-          flags.shouldDispatchEvent = false;
-          flags.shouldNotifyWaiters = false;
-          return;
-        }
-      }
+    if (!options?.fromHistory && (await this.answerWithToolPolicy(agent, event.request))) {
+      flags.shouldDispatchEvent = false;
+      flags.shouldNotifyWaiters = false;
+      return;
     }
 
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
@@ -8001,6 +7954,80 @@ export class AgentManager {
     this.emitState(agent);
   }
 
+  /**
+   * Answers a request the agent's tool policy covers, before it becomes pending. Returns false when
+   * a person has to decide, including when the provider rejects the policy's answer.
+   */
+  private async answerWithToolPolicy(
+    agent: ActiveManagedAgent,
+    request: AgentPermissionRequest,
+  ): Promise<boolean> {
+    const response = answerFromToolPolicy(agent.config.toolPolicy, request);
+    if (!response) return false;
+    const details = {
+      agentId: agent.id,
+      provider: agent.provider,
+      requestId: request.id,
+      kind: request.kind,
+      name: request.name,
+      mcp: request.mcp,
+      behavior: response.behavior,
+    };
+    agent.policyAnsweredPermissions.add(request.id);
+    try {
+      // Not `respondToPermission`: it republishes the provider's pending requests, which would show
+      // clients the other requests still queued behind this one.
+      const result = await agent.session.respondToPermission(request.id, response);
+      this.logger.info(details, "Answered permission request from tool policy");
+      if (request.kind === "plan" || request.kind === "mode") {
+        this.applyObservedMode(agent, await agent.session.getCurrentMode());
+        this.emitState(agent);
+      }
+      if (result?.followUpPrompt) {
+        void startAgentRun(this, agent.id, result.followUpPrompt, this.logger, {
+          replaceRunning: true,
+        }).catch((error) => this.logger.warn({ ...details, err: error }, "Follow-up failed"));
+      }
+      return true;
+    } catch (error) {
+      agent.policyAnsweredPermissions.delete(request.id);
+      this.logger.warn(
+        { ...details, err: error },
+        "Failed to answer permission request from tool policy",
+      );
+      // A closed agent has nobody left to ask.
+      return this.agents.get(agent.id) !== agent;
+    }
+  }
+
+  /**
+   * A request raised while the session opened never arrives as an event. Takes the ones the tool
+   * policy covers off the pending list, to be delivered once the manager is listening: answering
+   * earlier would let the turn ask again with nobody there to hear it.
+   */
+  private holdToolPolicyRequests(agent: ActiveManagedAgent): AgentPermissionRequest[] {
+    if (this.historySessions.has(agent.session)) return [];
+    const held = Array.from(agent.pendingPermissions.values()).filter(
+      (request) => answerFromToolPolicy(agent.config.toolPolicy, request) !== null,
+    );
+    for (const request of held) agent.pendingPermissions.delete(request.id);
+    return held;
+  }
+
+  private async withInheritedToolPolicy(
+    config: AgentSessionConfig,
+    labels: Record<string, string> | undefined,
+  ): Promise<AgentSessionConfig> {
+    const parentId = getParentAgentIdFromLabels(labels);
+    if (!parentId) return config;
+    const parent = this.agents.get(parentId) ?? (await this.registry?.get(parentId));
+    const toolPolicy = inheritToolPolicy(
+      config.toolPolicy,
+      parent?.config?.toolPolicy ?? undefined,
+    );
+    return toolPolicy ? { ...config, toolPolicy } : config;
+  }
+
   private onStreamPermissionResolved(params: {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "permission_resolved" }>;
@@ -8010,6 +8037,11 @@ export class AgentManager {
     const { agent, event, options, flags } = params;
     agent.pendingPermissions.delete(event.requestId);
     this.refreshSessionPersistence(agent);
+    if (agent.policyAnsweredPermissions.delete(event.requestId)) {
+      flags.shouldDispatchEvent = false;
+      flags.shouldNotifyWaiters = false;
+      return;
+    }
     if (!options?.fromHistory && agent.inFlightPermissionResponses.has(event.requestId)) {
       agent.bufferedPermissionResolutions.set(event.requestId, event);
       flags.shouldDispatchEvent = false;
@@ -8624,26 +8656,14 @@ export class AgentManager {
       }
     }
 
-    return this.applyProviderConfiguration(normalized);
-  }
-
-  private applyProviderConfiguration(config: AgentSessionConfig): AgentSessionConfig {
-    const definition = this.providerDefinitions.get(config.provider);
-    this.validateToolPolicyServers(config);
-    if (config.toolPolicy && !definition?.applyToolPolicy) {
-      throw new Error(
-        `Provider '${config.provider}' cannot preapprove exact MCP tools for unattended execution`,
-      );
-    }
-    return definition?.applyToolPolicy
-      ? definition.applyToolPolicy(config, config.toolPolicy)
-      : config;
+    this.validateToolPolicyServers(normalized);
+    return normalized;
   }
 
   private validateToolPolicyServers(config: AgentSessionConfig): void {
-    if (!config.toolPolicy) return;
-    const serverNames = new Set(Object.keys(config.mcpServers ?? {}));
-    for (const grant of config.toolPolicy.preapproved) {
+    // The daemon adds its own server at launch, so a request never carries it.
+    const serverNames = new Set([PASEO_MCP_SERVER_NAME, ...Object.keys(config.mcpServers ?? {})]);
+    for (const grant of preapprovedMcpTools(config.toolPolicy)) {
       if (!serverNames.has(grant.server)) {
         throw new Error(
           `toolPolicy preapproval '${grant.server}.${grant.tool}' requires MCP server '${grant.server}' in the same agent request`,
@@ -8833,9 +8853,6 @@ export class AgentManager {
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
   ): Promise<void> {
     const voiceActive = this.hasActiveVoiceTools(agentId);
-    if (voiceActive) {
-      context.voiceToolsEnabled = true;
-    }
     const generalEnabled = this.paseoToolsEnabled && isPaseoToolPolicyEnabled(paseoToolPolicy);
     const useNativeTools =
       (generalEnabled || voiceActive) && client.capabilities.supportsNativePaseoTools;

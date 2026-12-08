@@ -65,7 +65,11 @@ my-plugin/
   shared/greeting.ts
   package.json
   tsconfig.json
+  .gitignore
 ```
+
+Pass `--server-only` to omit `index.client.tsx`, `client/`, `shared/`, and React dependencies when
+the plugin runs only on the daemon.
 
 The required root manifest is `paseo-plugin.json`:
 
@@ -1076,7 +1080,7 @@ export default function contribute(server: PluginServerContext) {
 | ------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
 | `title` | Yes      | Non-empty string after trimming; truncated to 160 characters if longer.                                           |
 | `body`  | Yes      | Trimmed string; truncated to 500 characters if longer.                                                            |
-| `key`   | No       | Trimmed string, 1–128 characters. An identical key from the same plugin within 60 seconds returns `deduplicated`. |
+| `key`   | No       | Trimmed string, 1–128 characters. An identical key in the same scope within 60 seconds returns `deduplicated`.    |
 | `open`  | No       | Declarative tap target (IDs up to 256 chars, serialized up to 1,024 UTF-8 bytes) used when no handler handles it. |
 | `data`  | No       | Plain JSON object up to 1,024 UTF-8 bytes when serialized, passed to `client.onNotificationOpen`.                 |
 
@@ -1086,11 +1090,13 @@ Declarative `open` targets require no client entry:
 - `{ type: "workspace", workspaceId: string }` opens the workspace.
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` opens your plugin's screen with URL params.
 
+Deduplication and rate limits apply per scope. A notification with an `agent` target counts against that agent. Every other notification counts against your plugin. Two agents can send the same `key`, and one agent's burst does not limit another. All of your agent-targeted notifications also share a ceiling: a burst of 60, refilling 1 every second.
+
 `server.notifications.send()` resolves to one of:
 
 - `{ status: "sent", notificationId: string }` when accepted by the daemon for delivery (even if muted on a user's device).
-- `{ status: "deduplicated" }` when `key` matched a notification sent by your plugin within the last 60 seconds.
-- `{ status: "rate_limited" }` when your plugin exceeds its per-plugin token bucket (burst of 10, refilling 1 every 6 seconds).
+- `{ status: "deduplicated" }` when `key` matched a notification sent in the same scope within the last 60 seconds.
+- `{ status: "rate_limited" }` when the scope exceeds its token bucket (burst of 10, refilling 1 every 6 seconds), or an agent-targeted notification exceeds the shared ceiling.
 
 Invalid fields, an empty `title`, or `open`/`data` larger than 1,024 UTF-8 bytes reject the returned promise. Users can mute all plugin notifications or mute individual plugins in **Settings → Notifications**.
 
@@ -1378,7 +1384,7 @@ the workspace:
 | `tone`               | `"muted"` (default), `"success"`, `"warning"`, `"danger"`, or `"info"`.        |
 | `accessibilityLabel` | Defaults to `label`, then the item's `title`.                                  |
 
-The line adds no separator around your badges, and returning `null` leaves no gap. Render as many
+The line spaces your badges like its own items, and returning `null` leaves no gap. Render as many
 badges as you like. Every row
 renders the component, so share one query across rows instead of fetching per workspace: the
 plugin's React Query client is shared by all of its components on a host.
@@ -1809,7 +1815,7 @@ The host gives each item a raw bounded canvas at the chat column width with no i
 
 Plugin footer items render in registration order before Paseo's turn status row, pending permission cards, and composer bottom clearance, so Paseo's own approvals stay closest to the composer. Each item renders in its own error boundary; a throw in one item does not break other plugins or the transcript. Interactive agent tabs, sheets, and `<AgentChat />` embeds render footer items, while read-only subagent views omit them.
 
-Read reactive state inside the component with `useAgent(agentId, selector)` or plugin RPCs and subscriptions. Apps older than this API have no `addChatFooterItem`; check for it before calling:
+Read reactive state inside the component with `useAgent(agentId, selector)` or plugin RPCs and subscriptions. Apps older than this API have no `addChatFooterItem`, so check `if (!client.addChatFooterItem) return () => {};` (or return your earlier cleanups) before calling it. Do not use `typeof client.addChatFooterItem === "function"` with an `else` branch, because `addChatFooterItem` is required on `PluginClientContext` and TypeScript narrows that `else` branch to `never`:
 
 ```tsx
 import {
@@ -3673,6 +3679,8 @@ The returned API covers projects, workspaces, agents, terminals, providers, and 
 
 To run a helper the user shouldn't see, such as a classifier or summarizer, create it as a [background agent](/docs/sdk/agents#run-a-helper-as-a-background-agent) in an existing workspace.
 
+To wake or message an agent without interrupting an active turn, call `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`. Without `activeTurnBehavior`, non-agent callers such as plugins default to `"interrupt"`. Older hosts without non-agent queue support reject `{ activeTurnBehavior: "queue" }` with an update-host error even when the agent is idle.
+
 ### Discover hosts and target another host
 
 Use `useHosts()` to display configured hosts and `getPaseoClient(serverId)` in an action callback
@@ -4211,6 +4219,7 @@ deletes its managed files; removing a directory plugin keeps your source directo
 
 ```bash
 paseo plugin init /absolute/path/to/plugin
+paseo plugin init /absolute/path/to/plugin --server-only
 paseo plugin install /absolute/path/to/plugin
 paseo plugin install /absolute/path/to/plugin --id another-runtime-id
 paseo plugin add owner/slug

@@ -254,6 +254,10 @@ describe("sidebar view store", () => {
     expect(
       migrateSidebarViewState({ groupMode: "none", workspaceSort: "statusChange" }),
     ).toMatchObject({ groupMode: "none", workspaceSort: "statusChange" });
+    expect(migrateSidebarViewState({ groupMode: "none", workspaceSort: "status" })).toMatchObject({
+      groupMode: "none",
+      workspaceSort: "status",
+    });
   });
 
   it("keeps the arrangement a newer build saved alongside a field this build does not know", () => {

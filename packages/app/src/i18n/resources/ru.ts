@@ -354,6 +354,14 @@ export const ru: TranslationResources = {
       clearSearch: "Очистить поиск",
     },
   },
+  archivedAgents: {
+    title: "Архивные агенты",
+    placeholder: "Поиск архивных агентов...",
+    empty: "Нет архивных агентов",
+    showAll: "Показать все",
+    loading: "Загрузка...",
+    loadFailed: "Не удалось загрузить архивных агентов: {{message}}",
+  },
   agentList: {
     fallbackTitle: "Новая сессия",
     dateSections: {
@@ -1364,6 +1372,7 @@ export const ru: TranslationResources = {
         created: "Дата создания",
         manual: "Вручную",
         lastPrompt: "Последний запрос",
+        status: "Статус",
         statusChange: "Смена статуса",
         updateHost: "Обновите хосты для сортировки рабочих пространств",
       },

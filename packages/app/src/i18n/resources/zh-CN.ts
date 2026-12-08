@@ -350,6 +350,14 @@ export const zhCN: TranslationResources = {
       clearSearch: "清除搜索",
     },
   },
+  archivedAgents: {
+    title: "已归档的智能体",
+    placeholder: "搜索已归档的智能体...",
+    empty: "没有已归档的智能体",
+    showAll: "全部显示",
+    loading: "加载中...",
+    loadFailed: "无法加载已归档的智能体：{{message}}",
+  },
   agentList: {
     fallbackTitle: "新会话",
     dateSections: {
@@ -1339,6 +1347,7 @@ export const zhCN: TranslationResources = {
         created: "创建时间",
         manual: "手动",
         lastPrompt: "最近提示词",
+        status: "状态",
         statusChange: "状态变更",
         updateHost: "请更新主机以排序工作区",
       },

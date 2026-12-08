@@ -19,7 +19,6 @@ import { createTestAgentClient, createTestAgentClients } from "../test-utils/fak
 import {
   LaunchWrapUnsupportedError,
   ProviderOptionsValidationError,
-  ToolPolicyUnsupportedError,
 } from "../agent/provider-options.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -792,6 +791,14 @@ const agentCreationRpcs = [
   { type: "agent.create.request", idempotencyKey: "keyed" },
 ] as const satisfies ReadonlyArray<{ type: AgentCreationRpc; idempotencyKey?: string }>;
 
+function createdAgentProvider(message: SessionOutboundMessage): string {
+  if (message.type === "status" && message.payload.status === "agent_created")
+    return message.payload.agent.provider;
+  if (message.type === "agent.create.response" && message.payload.creation?.agent)
+    return message.payload.creation.agent.provider;
+  throw new Error(`Expected a created agent, got ${JSON.stringify(message)}`);
+}
+
 function failedCreationErrorCode(message: SessionOutboundMessage): string | undefined {
   if (message.type === "status" && message.payload.status === "agent_create_failed")
     return message.payload.errorCode;
@@ -801,7 +808,7 @@ function failedCreationErrorCode(message: SessionOutboundMessage): string | unde
 }
 
 test.each(agentCreationRpcs)(
-  "$type (idempotencyKey=$idempotencyKey) reports tool_policy_unsupported from a provider that cannot preapprove tools",
+  "$type (idempotencyKey=$idempotencyKey) creates a Pi agent with a tool policy",
   async ({ type, idempotencyKey }) => {
     const directory = await mkdtemp(join(tmpdir(), "creation-tool-policy-"));
     const daemon = await createCreationDaemon({
@@ -816,11 +823,10 @@ test.each(agentCreationRpcs)(
         config: {
           provider: "pi",
           cwd: directory,
-          mcpServers: { hub: { type: "http", url: "http://127.0.0.1:1/mcp" } },
-          toolPolicy: { preapproved: [{ kind: "mcp", server: "hub", tool: "finish" }] },
+          toolPolicy: { preapproved: [{ kind: "tool", name: "bash" }], unmatched: "deny" },
         },
       });
-      expect(failedCreationErrorCode(result)).toBe("tool_policy_unsupported");
+      expect(createdAgentProvider(result)).toBe("pi");
     } finally {
       peer.close();
       await daemon.close();
@@ -831,10 +837,6 @@ test.each(agentCreationRpcs)(
 );
 
 const providerFailures = [
-  {
-    thrown: () => new ToolPolicyUnsupportedError("plugin-direct"),
-    errorCode: "tool_policy_unsupported",
-  },
   {
     thrown: () =>
       new ProviderOptionsValidationError("codex", [{ path: ["effort"], message: "Invalid" }]),

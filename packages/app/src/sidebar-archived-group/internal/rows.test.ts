@@ -51,7 +51,7 @@ describe("selectArchivedGroup", () => {
       selection: null,
     });
 
-    expect(group).toEqual({ rows: [], showMore: false });
+    expect(group).toEqual({ rows: [], showMore: false, closedRow: null });
   });
 
   it("keeps the open archived workspace under the collapsed header", () => {

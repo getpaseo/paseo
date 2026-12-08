@@ -355,6 +355,14 @@ export const ja: TranslationResources = {
       clearSearch: "検索をクリア",
     },
   },
+  archivedAgents: {
+    title: "アーカイブ済みのエージェント",
+    placeholder: "アーカイブ済みのエージェントを検索...",
+    empty: "アーカイブ済みのエージェントはありません",
+    showAll: "すべて表示",
+    loading: "読み込み中...",
+    loadFailed: "アーカイブ済みのエージェントを読み込めませんでした: {{message}}",
+  },
   agentList: {
     fallbackTitle: "新しいセッション",
     dateSections: {
@@ -1360,6 +1368,7 @@ export const ja: TranslationResources = {
         created: "作成日時",
         manual: "手動",
         lastPrompt: "最後のプロンプト",
+        status: "ステータス",
         statusChange: "ステータス変更",
         updateHost: "ワークスペースを並べ替えるにはホストを更新してください",
       },

@@ -62,7 +62,10 @@ my-plugin/
   shared/greeting.ts
   package.json
   tsconfig.json
+  .gitignore
 ```
+
+当插件只在 daemon 上运行时，传入 `--server-only` 以省略 `index.client.tsx`、`client/`、`shared/` 和 React 依赖。
 
 必需的根 manifest 是 `paseo-plugin.json`：
 
@@ -804,7 +807,7 @@ export default function contribute(server: PluginServerContext) {
 | ------- | ---- | ----------------------------------------------------------------------------------------------- |
 | `title` | 是   | 去除首尾空白后的非空字符串；超过 160 个字符时自动截断。                                         |
 | `body`  | 是   | 去除首尾空白的字符串；超过 500 个字符时自动截断。                                               |
-| `key`   | 否   | 去除首尾空白的字符串，1–128 个字符。同一插件在 60 秒内发送相同 `key` 会返回 `deduplicated`。    |
+| `key`   | 否   | 去除首尾空白的字符串，1–128 个字符。同一作用域在 60 秒内发送相同 `key` 会返回 `deduplicated`。  |
 | `open`  | 否   | 声明式点击目标（ID 最多 256 个字符，序列化后不超过 1,024 UTF-8 字节），在未由处理函数处理时用。 |
 | `data`  | 否   | 序列化后不超过 1,024 UTF-8 字节的纯 JSON 对象，点击通知时传递给 `client.onNotificationOpen`。   |
 
@@ -814,11 +817,13 @@ export default function contribute(server: PluginServerContext) {
 - `{ type: "workspace", workspaceId: string }` 打开该工作区。
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` 携带 URL 参数打开插件界面。
 
+去重和速率限制按作用域计算。带 `agent` 目标的通知计入该 Agent，其他通知计入你的插件。两个 Agent 可以发送相同的 `key`，一个 Agent 的突发发送也不会限制另一个 Agent。所有带 `agent` 目标的通知还共用一个总上限：突发容量 60，每秒补充 1 个。
+
 `server.notifications.send()` 会解析为以下结果之一：
 
 - `{ status: "sent", notificationId: string }`：daemon 已受理并进入投递流程（即使某台设备静音了该通知）。
-- `{ status: "deduplicated" }`：`key` 与当前插件在过去 60 秒内发送的通知重复。
-- `{ status: "rate_limited" }`：当前插件超出了单插件令牌桶限制（突发容量 10，每 6 秒补充 1 个）。
+- `{ status: "deduplicated" }`：`key` 与同一作用域在过去 60 秒内发送的通知重复。
+- `{ status: "rate_limited" }`：该作用域超出了令牌桶限制（突发容量 10，每 6 秒补充 1 个），或带 `agent` 目标的通知超出了共用总上限。
 
 字段非法、`title` 为空，或 `open`/`data` 超过 1,024 UTF-8 字节会使返回的 Promise 被拒绝。用户可以在 **设置 → 通知** 中关闭全部插件通知或静音单个插件。
 
@@ -1062,7 +1067,7 @@ function hideAlerts() {
 | `tone`               | `"muted"`（默认）、`"success"`、`"warning"`、`"danger"` 或 `"info"`。 |
 | `accessibilityLabel` | 默认为 `label`，其次是该项的 `title`。                                |
 
-该行不会在你的徽章周围添加分隔符，返回 `null` 不会留下空隙。可以渲染任意数量的徽章。每一行都会渲染该组件，所以请在各行之间共享一次查询，而不是为每个工作区单独获取：插件的 React Query 客户端由它在某台主机上的所有组件共享。
+该行用与自带各项相同的间距排列你的徽章，返回 `null` 不会留下空隙。可以渲染任意数量的徽章。每一行都会渲染该组件，所以请在各行之间共享一次查询，而不是为每个工作区单独获取：插件的 React Query 客户端由它在某台主机上的所有组件共享。
 
 ```tsx
 import type { PluginWorkspaceRowBadgeItemProps } from "@getpaseo/plugin/client";
@@ -1438,7 +1443,7 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 
 插件底部栏项按注册顺序渲染在 Paseo 的回合状态行、待处理权限卡片和 Composer 底部留白之前，从而让 Paseo 自身的审批操作始终最贴近 Composer。每一项都运行在独立的错误边界内；某一项抛出错误不会影响其他插件或聊天内容。可交互的 Agent 标签页、弹窗面板和 `<AgentChat />` 嵌入视图都会渲染底部栏项，只读子 Agent 视图则会省略它们。
 
-请在组件内部通过 `useAgent(agentId, selector)` 或插件 RPC 与订阅读取响应式状态。早于此 API 的应用没有 `addChatFooterItem`；调用前请先检查它是否存在：
+请在组件内部通过 `useAgent(agentId, selector)` 或插件 RPC 与订阅读取响应式状态。早于此 API 的应用没有 `addChatFooterItem`，调用前请使用 `if (!client.addChatFooterItem) return () => {};`（或返回之前的清理函数）进行保护。不要使用带 `else` 分支的 `typeof client.addChatFooterItem === "function"`，因为 `PluginClientContext` 上的 `addChatFooterItem` 是必填属性，TypeScript 会把该 `else` 分支收窄为 `never`：
 
 ```tsx
 import {
@@ -3027,6 +3032,8 @@ function PullRequestAction({ theme }: PluginSurfaceProps) {
 
 如果要运行用户不需要看到的辅助任务，例如分类或摘要，请在已有工作区中把它创建为[后台 Agent](/docs/sdk/agents#run-a-helper-as-a-background-agent)。
 
+如需唤醒 Agent 或发送后续消息而不中断正在运行的轮次，请调用 `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`。省略 `activeTurnBehavior` 时，插件等非 Agent 调用方默认使用 `"interrupt"`。不支持非 Agent 排队的旧版主机即使在 Agent 空闲时也会拒绝 `{ activeTurnBehavior: "queue" }` 并返回更新主机错误。
+
 ### 发现主机并指定另一台主机 {#discover-hosts-and-target-another-host}
 
 使用 `useHosts()` 显示已配置的主机，并在操作回调中使用 `getPaseoClient(serverId)` 对其中一台主机
@@ -3517,6 +3524,7 @@ daemon 在一个隔离的目录中安装每个候选包及其生产依赖。激�
 
 ```bash
 paseo plugin init /absolute/path/to/plugin
+paseo plugin init /absolute/path/to/plugin --server-only
 paseo plugin install /absolute/path/to/plugin
 paseo plugin install /absolute/path/to/plugin --id another-runtime-id
 paseo plugin add owner/slug

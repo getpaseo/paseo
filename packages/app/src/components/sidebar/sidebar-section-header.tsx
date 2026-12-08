@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { DensityIcon } from "@/components/ui/density-icon";
+import { SidebarGroupChevron } from "@/components/sidebar/sidebar-group-header";
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_SECTION_HEADER_HEIGHT,
@@ -27,6 +28,12 @@ const EDGE_INSET = 16;
  * `ruled={false}` is for the first section, where the nav separator already draws the line.
  * `actions` sit on the right edge and take their own presses. The chevron follows the title and
  * shows while the pointer is over the bar; touch has no hover, so there it always shows.
+ * `chevron="trailing"` puts it on the right edge instead, on the group chevrons' rail, always
+ * shown: for a section with no actions there, such as Archived.
+ *
+ * `opens="up"` is for a section whose body sits above its bar, so the bar stays under the pointer
+ * that opened it: open, the chevron points up at the rows. Render it after its body in reading
+ * order and let the container reverse them; see `SidebarSectionBody`.
  */
 export function SidebarSectionHeader({
   title,
@@ -35,6 +42,8 @@ export function SidebarSectionHeader({
   icon,
   ruled = true,
   actions,
+  chevron = "afterTitle",
+  opens = "down",
   testID,
 }: {
   title: string;
@@ -43,6 +52,8 @@ export function SidebarSectionHeader({
   icon?: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
   ruled?: boolean;
   actions?: ReactNode;
+  chevron?: "afterTitle" | "trailing";
+  opens?: "down" | "up";
   testID: string;
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
@@ -56,7 +67,7 @@ export function SidebarSectionHeader({
   const lit = pressed || (hovered && !revealsWithoutHover);
   const tone = lit ? "foreground" : "foregroundMuted";
 
-  const chevronVisible = hovered || revealsWithoutHover;
+  const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
 
   // The toggle fills the bar under the content, and the title, chevron and spacer let presses
   // through, so a press anywhere that is not an action toggles the section. Hover is the
@@ -92,13 +103,21 @@ export function SidebarSectionHeader({
         >
           {title}
         </Text>
-        {chevronVisible ? (
+        {chevronAfterTitle ? (
           <View pointerEvents="none" aria-hidden testID={`${testID}-chevron`}>
             <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={tone} />
           </View>
         ) : null}
         <View style={styles.spacer} pointerEvents="none" />
         {actions ? <View style={styles.actions}>{actions}</View> : null}
+        {chevron === "trailing" ? (
+          <SidebarGroupChevron
+            collapsed={collapsed}
+            opens={opens}
+            color={tone}
+            testID={`${testID}-chevron`}
+          />
+        ) : null}
       </View>
     </View>
   );
@@ -171,22 +190,27 @@ const styles = StyleSheet.create((theme) => {
  * What sits under a section header. It starts and ends by its first and last items' kinds, so
  * the visible space from the bar to the first item, and from the last item to the next rule, is
  * the same whatever those items are. A collapsed bar with nothing under it renders no body.
+ *
+ * `opens="up"` puts the body above its bar: the rule is above the first item and the bar below the
+ * last, so the two spaces trade ends and the section keeps its height.
  */
 export function SidebarSectionBody({
   first,
   last,
+  opens = "down",
   children,
 }: {
   first: SidebarItemKind;
   /** Omit when the items end themselves, as the Workspaces groups do. */
   last?: SidebarItemKind;
+  opens?: "down" | "up";
   children: ReactNode;
 }) {
-  return (
-    <View style={[bodyStyles[`lead-${first}`], last && bodyStyles[`tail-${last}`]]}>
-      {children}
-    </View>
-  );
+  const style =
+    opens === "up"
+      ? [bodyStyles[`tail-${first}-above`], last && bodyStyles[`lead-${last}-above`]]
+      : [bodyStyles[`lead-${first}`], last && bodyStyles[`tail-${last}`]];
+  return <View style={style}>{children}</View>;
 }
 
 const bodyStyles = StyleSheet.create({
@@ -196,4 +220,10 @@ const bodyStyles = StyleSheet.create({
   "tail-row": { paddingBottom: sectionBodyTail("row") },
   "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader") },
   "tail-link": { paddingBottom: sectionBodyTail("link") },
+  "tail-row-above": { paddingTop: sectionBodyTail("row") },
+  "tail-groupHeader-above": { paddingTop: sectionBodyTail("groupHeader") },
+  "tail-link-above": { paddingTop: sectionBodyTail("link") },
+  "lead-row-above": { paddingBottom: sectionBodyLead("row") },
+  "lead-groupHeader-above": { paddingBottom: sectionBodyLead("groupHeader") },
+  "lead-link-above": { paddingBottom: sectionBodyLead("link") },
 });

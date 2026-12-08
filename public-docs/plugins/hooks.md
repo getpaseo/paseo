@@ -312,7 +312,7 @@ Receives `{ request: { config, env?, metadata, workspaceId } }`. Config and `met
 | `modeId`, `thinkingOptionId` | Provider-specific selections                                               |
 | `title`, `systemPrompt`      | Agent configuration                                                        |
 | `providerOptions`            | Provider options, including speed and auto-accept selections               |
-| `mcpServers`, `toolPolicy`   | MCP configuration and exact-tool preapprovals                              |
+| `mcpServers`, `toolPolicy`   | MCP configuration and [tool policy](/docs/sdk/reference#tool-policy)       |
 | `cwd`                        | Cannot change                                                              |
 
 ### Change saved configuration

@@ -355,6 +355,14 @@ export const fr: TranslationResources = {
       clearSearch: "Effacer la recherche",
     },
   },
+  archivedAgents: {
+    title: "Agents archivés",
+    placeholder: "Rechercher des agents archivés...",
+    empty: "Aucun agent archivé",
+    showAll: "Tout afficher",
+    loading: "Chargement...",
+    loadFailed: "Impossible de charger les agents archivés : {{message}}",
+  },
   agentList: {
     fallbackTitle: "Nouvelle session",
     dateSections: {
@@ -1376,6 +1384,7 @@ export const fr: TranslationResources = {
         created: "Création",
         manual: "Manuel",
         lastPrompt: "Dernier prompt",
+        status: "Statut",
         statusChange: "Changement de statut",
         updateHost: "Mettez les hôtes à jour pour trier les espaces de travail",
       },
