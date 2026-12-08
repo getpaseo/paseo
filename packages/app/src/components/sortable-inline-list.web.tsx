@@ -150,28 +150,26 @@ function ExternalSortableItem<T>({
     resizeObserverConfig: { updateMeasurementsFor: ids },
   });
   const ref = useCombinedRefs(draggable.setNodeRef, droppable.setNodeRef);
-  const activator = { ...draggable.attributes, ...draggable.listeners };
+  const { attributes, listeners, setActivatorNodeRef } = draggable;
+  const dragHandleProps = useMemo<DraggableRenderItemInfo<T>["dragHandleProps"]>(
+    () =>
+      useDragHandle
+        ? {
+            attributes: attributes as unknown as Record<string, unknown>,
+            listeners: listeners as unknown as Record<string, unknown>,
+            setActivatorNodeRef: setActivatorNodeRef as unknown as (node: unknown) => void,
+          }
+        : undefined,
+    [attributes, listeners, setActivatorNodeRef, useDragHandle],
+  );
   return (
     <div
       ref={ref}
-      {...(useDragHandle ? undefined : activator)}
+      {...(useDragHandle ? undefined : attributes)}
+      {...(useDragHandle ? undefined : listeners)}
       style={draggable.isDragging ? EXTERNAL_DRAG_ACTIVE_STYLE : EXTERNAL_DRAG_IDLE_STYLE}
     >
-      {renderItem({
-        item,
-        index,
-        drag: ignoreDrag,
-        isActive: activeId === id,
-        dragHandleProps: useDragHandle
-          ? {
-              attributes: draggable.attributes as unknown as Record<string, unknown>,
-              listeners: draggable.listeners as unknown as Record<string, unknown>,
-              setActivatorNodeRef: draggable.setActivatorNodeRef as unknown as (
-                node: unknown,
-              ) => void,
-            }
-          : undefined,
-      })}
+      {renderItem({ item, index, drag: ignoreDrag, isActive: activeId === id, dragHandleProps })}
     </div>
   );
 }

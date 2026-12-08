@@ -197,7 +197,7 @@ function AgentTabTooltipBody({
   );
 }
 
-function TabLabelMeasurement({
+const TabLabelMeasurement = React.memo(function TabLabelMeasurement({
   tabKey,
   label,
   onMeasure,
@@ -220,7 +220,7 @@ function TabLabelMeasurement({
       {label}
     </Text>
   );
-}
+});
 
 type PanePanelKinds = readonly WorkspaceTabDescriptor["kind"][];
 
@@ -578,24 +578,26 @@ interface WorkspaceDesktopTabPresentationSlotProps {
 
 const EMPTY_RESOLVED_TAB_ROWS: ResolvedWorkspaceDesktopTabRowItem[] = [];
 
-function WorkspaceDesktopTabPresentationSlot({
-  tab,
-  serverId,
-  workspaceId,
-  onResolve,
-}: WorkspaceDesktopTabPresentationSlotProps) {
-  return (
-    <WorkspaceTabPresentationResolver tab={tab} serverId={serverId} workspaceId={workspaceId}>
-      {(presentation) => (
-        <WorkspaceDesktopTabPresentationCommit
-          tabKey={tab.key}
-          presentation={presentation}
-          onResolve={onResolve}
-        />
-      )}
-    </WorkspaceTabPresentationResolver>
-  );
-}
+const WorkspaceDesktopTabPresentationSlot = React.memo(
+  function WorkspaceDesktopTabPresentationSlot({
+    tab,
+    serverId,
+    workspaceId,
+    onResolve,
+  }: WorkspaceDesktopTabPresentationSlotProps) {
+    return (
+      <WorkspaceTabPresentationResolver tab={tab} serverId={serverId} workspaceId={workspaceId}>
+        {(presentation) => (
+          <WorkspaceDesktopTabPresentationCommit
+            tabKey={tab.key}
+            presentation={presentation}
+            onResolve={onResolve}
+          />
+        )}
+      </WorkspaceTabPresentationResolver>
+    );
+  },
+);
 
 function WorkspaceDesktopTabPresentationCommit({
   tabKey,
@@ -1356,7 +1358,11 @@ function ResolvedWorkspaceDesktopTabsRow({
           key={`${item.tab.key}:${item.tab.kind}`}
           serverId={normalizedServerId}
           workspaceId={normalizedWorkspaceId}
-          item={item}
+          tab={item.tab}
+          presentation={item.presentation}
+          isActive={item.isActive}
+          isCloseHovered={item.isCloseHovered}
+          isClosingTab={item.isClosingTab}
           isFocused={isFocused}
           isDragging={isActive}
           index={index}
@@ -1509,10 +1515,14 @@ function ResolvedWorkspaceDesktopTabsRow({
 
   return <RenderProfile id="WorkspaceDesktopTabsRow">{row}</RenderProfile>;
 }
-function ResolvedDesktopTabChip({
+const ResolvedDesktopTabChip = React.memo(function ResolvedDesktopTabChip({
   serverId,
   workspaceId,
-  item,
+  tab,
+  presentation,
+  isActive,
+  isCloseHovered,
+  isClosingTab,
   isFocused,
   isDragging,
   index,
@@ -1539,7 +1549,11 @@ function ResolvedDesktopTabChip({
 }: {
   serverId: string;
   workspaceId: string;
-  item: ResolvedWorkspaceDesktopTabRowItem;
+  tab: WorkspaceTabDescriptor;
+  presentation: WorkspaceTabPresentation;
+  isActive: boolean;
+  isCloseHovered: boolean;
+  isClosingTab: boolean;
   isFocused: boolean;
   isDragging: boolean;
   index: number;
@@ -1565,11 +1579,10 @@ function ResolvedDesktopTabChip({
   showDropIndicatorAfter: boolean;
 }) {
   const { t } = useTranslation();
-  const presentation = item.presentation;
   const resolvedTab = useMemo(
     () =>
       buildWorkspaceDesktopTabActions({
-        tab: item.tab,
+        tab: tab,
         index,
         tabCount,
         onCopyResumeCommand,
@@ -1585,7 +1598,7 @@ function ResolvedDesktopTabChip({
       }),
     [
       index,
-      item.tab,
+      tab,
       onCloseOtherTabs,
       onCloseTab,
       onCloseTabsToLeft,
@@ -1603,13 +1616,9 @@ function ResolvedDesktopTabChip({
   const rawTooltipLabel =
     presentation.titleState === "loading" ? t("common.states.loading") : presentation.tooltip;
   const accessibilityLabel =
-    item.tab.target.kind === "agent"
-      ? normalizeAgentTooltipTitle(rawTooltipLabel)
-      : rawTooltipLabel;
+    tab.target.kind === "agent" ? normalizeAgentTooltipTitle(rawTooltipLabel) : rawTooltipLabel;
   const tooltipLabel =
-    item.tab.target.kind === "agent"
-      ? formatAgentTooltipTitle(accessibilityLabel)
-      : rawTooltipLabel;
+    tab.target.kind === "agent" ? formatAgentTooltipTitle(accessibilityLabel) : rawTooltipLabel;
 
   return (
     <View style={styles.tabSlot}>
@@ -1619,16 +1628,16 @@ function ResolvedDesktopTabChip({
       <TabChip
         serverId={serverId}
         workspaceId={workspaceId}
-        tab={item.tab}
-        isActive={item.isActive}
+        tab={tab}
+        isActive={isActive}
         isDragging={isDragging}
         isFocused={isFocused}
         resolvedTabWidth={resolvedTabWidth}
         showLabel={showLabel}
         showCloseButton={showCloseButton}
         rail={rail}
-        isCloseHovered={item.isCloseHovered}
-        isClosingTab={item.isClosingTab}
+        isCloseHovered={isCloseHovered}
+        isClosingTab={isClosingTab}
         presentation={presentation}
         tooltipLabel={tooltipLabel}
         accessibilityLabel={accessibilityLabel}
@@ -1643,7 +1652,7 @@ function ResolvedDesktopTabChip({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   tabsContainer: {
