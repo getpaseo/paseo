@@ -15,7 +15,28 @@ interface SpawnRecord {
 }
 
 describe("editor target runtime", () => {
-  it("yields to the event loop during a long Windows PATH search and keeps search priority", async () => {
+  it("lets queued microtasks run between Windows PATH probe batches", async () => {
+    const directories = Array.from({ length: 100 }, (_, index) => `C:/bin-${index}`);
+    const installed = "C:/bin-99/code.exe";
+    const observedTurns = new Set<number>();
+    let completedMicrotasks = 0;
+    const runtime = createEditorTargetRuntime({
+      platform: "win32",
+      env: { PATH: directories.join(";") },
+      pathExists(candidate) {
+        observedTurns.add(completedMicrotasks);
+        queueMicrotask(() => {
+          completedMicrotasks += 1;
+        });
+        return candidate === installed;
+      },
+    });
+
+    expect(await runtime.resolveCommand(["code.exe"])).toBe(installed);
+    expect(observedTurns.size).toBeGreaterThanOrEqual(3);
+  });
+
+  it("finds an editor after batches of misses and keeps PATH and extension priority", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "paseo-editor-path-"));
     try {
       const missingDirectories = Array.from({ length: 98 }, (_, index) =>
@@ -28,9 +49,15 @@ describe("editor target runtime", () => {
       await writeFile(path.join(first, "code.cmd"), "");
       await writeFile(path.join(first, "code.bat"), "");
       await writeFile(path.join(second, "code.exe"), "");
+      const directories = [
+        ...missingDirectories.slice(0, 64),
+        first,
+        ...missingDirectories.slice(64),
+        second,
+      ];
       const runtime = createEditorTargetRuntime({
         platform: "win32",
-        env: { PATH: [...missingDirectories, first, second].join(";") },
+        env: { PATH: directories.join(";") },
       });
 
       const lookup = runtime.resolveCommand(["code"]);
