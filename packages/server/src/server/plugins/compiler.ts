@@ -32,12 +32,23 @@ interface TaskResult {
 
 const IDLE_TIMEOUT_MS = 1_000;
 const COMPILE_TIMEOUT_MS = 30_000;
+const STOP_TIMEOUT_MS = 5_000;
 
-class PluginCompileTimeoutError extends Error {
-  constructor() {
-    super(`Plugin compilation timed out after ${COMPILE_TIMEOUT_MS / 1_000} seconds`);
+export class PluginCompileTimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs = COMPILE_TIMEOUT_MS) {
+    super(`Plugin compilation timed out after ${timeoutMs / 1_000} seconds`);
     this.name = "PluginCompileTimeoutError";
+    this.timeoutMs = timeoutMs;
   }
+}
+
+export interface PluginCompilerDependencies {
+  forkWorker?: typeof fork;
+  spawnWorker?: () => ChildProcess;
+  compileTimeoutMs?: number;
+  stopTimeoutMs?: number;
 }
 
 const source = import.meta.url.endsWith(".ts");
@@ -49,6 +60,15 @@ const workerExecArgv = source
   ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href]
   : [];
 
+export function spawnCompilerWorker(forkWorker: typeof fork = fork): ChildProcess {
+  return forkWorker(workerUrl, [], {
+    execArgv: workerExecArgv,
+    serialization: "advanced",
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
+    windowsHide: true,
+  });
+}
+
 interface CompilerProcess {
   child: ChildProcess;
   exited: Promise<void>;
@@ -59,11 +79,19 @@ interface CompilerProcess {
 // loop before it can reap that child, leaving a zombie under the daemon PID.
 export class PluginCompiler {
   private readonly queue = pLimit(1);
+  private readonly spawnWorker: () => ChildProcess;
+  private readonly compileTimeoutMs: number;
+  private readonly stopTimeoutMs: number;
   private worker: CompilerProcess | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly forkWorker: typeof fork = fork) {}
+  constructor(dependencies: PluginCompilerDependencies = {}) {
+    const forkWorker = dependencies.forkWorker ?? fork;
+    this.spawnWorker = dependencies.spawnWorker ?? (() => spawnCompilerWorker(forkWorker));
+    this.compileTimeoutMs = dependencies.compileTimeoutMs ?? COMPILE_TIMEOUT_MS;
+    this.stopTimeoutMs = dependencies.stopTimeoutMs ?? STOP_TIMEOUT_MS;
+  }
 
   run<T extends CompilerTask>(
     task: T,
@@ -92,12 +120,7 @@ export class PluginCompiler {
   }
 
   private startWorker(): CompilerProcess {
-    const child = this.forkWorker(workerUrl, [], {
-      execArgv: workerExecArgv,
-      serialization: "advanced",
-      stdio: ["ignore", "inherit", "inherit", "ipc"],
-      windowsHide: true,
-    });
+    const child = this.spawnWorker();
     const exited = new Promise<void>((resolve) => {
       child.once("exit", () => resolve());
       child.on("error", () => {
@@ -120,15 +143,33 @@ export class PluginCompiler {
       worker.child.unref();
       worker.child.channel?.unref();
       // A stalled process must not hold the compile queue open during cleanup.
-      void signalProcessTree(worker.child, "SIGKILL").catch(() => {
-        worker.child.kill("SIGKILL");
-      });
+      void signalProcessTree(worker.child, "SIGKILL");
       return;
     }
-    this.stopping = worker.exited;
+    this.stopping = this.awaitWorkerStop(worker);
     // Close IPC so the compiler can finish any in-flight work and exit. Its
     // pipes close with it, ending esbuild's service.
     if (worker.child.connected) worker.child.disconnect();
+  }
+
+  private async awaitWorkerStop(worker: CompilerProcess): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const exited = await Promise.race([
+        worker.exited.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), this.stopTimeoutMs);
+          timer.unref();
+        }),
+      ]);
+      if (!exited) {
+        worker.child.unref();
+        worker.child.channel?.unref();
+        void signalProcessTree(worker.child, "SIGKILL");
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async request<T extends CompilerTask>(
@@ -166,9 +207,9 @@ export class PluginCompiler {
         child.on("message", onMessage);
         if (task.kind !== "prepare") {
           deadline = setTimeout(() => {
-            reject(new PluginCompileTimeoutError());
+            reject(new PluginCompileTimeoutError(this.compileTimeoutMs));
             this.stopWorker(worker, { force: true });
-          }, COMPILE_TIMEOUT_MS);
+          }, this.compileTimeoutMs);
         }
         child.send(task, (error) => {
           if (!error) return;
