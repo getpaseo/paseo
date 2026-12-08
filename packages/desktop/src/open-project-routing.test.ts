@@ -1,7 +1,7 @@
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { parseOpenProjectPathFromArgv } from "./open-project-routing";
 
 describe("open-project-routing", () => {
@@ -31,6 +31,20 @@ describe("open-project-routing", () => {
       }),
     ).toBe(projectPath);
   });
+
+  it.each(["command-first", "home-first"])(
+    "keeps workspace create with an existing --path in CLI mode (%s)",
+    (order) => {
+      const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+      onTestFinished(() => rmdirSync(projectPath));
+      const createArgs = ["workspace", "create", "--isolation", "local", "--path", projectPath];
+      const args = order === "home-first" ? ["--home", projectPath, ...createArgs] : createArgs;
+
+      expect(
+        parseOpenProjectPathFromArgv({ argv: ["Paseo", ...args], isDefaultApp: false }),
+      ).toBeNull();
+    },
+  );
 
   it("does not treat flags as project paths", () => {
     const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
