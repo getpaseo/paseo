@@ -55,7 +55,8 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
       onDark: "/sponsors/logits-on-dark.svg",
       onLight: "/sponsors/logits-on-light.svg",
     },
-    description: "Optimized intelligence per token, second, dollar.",
+    description:
+      "Logits is a neolab that trains custom models and offers optimized inference for enterprises.",
   },
 ];
 
