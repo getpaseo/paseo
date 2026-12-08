@@ -249,7 +249,8 @@ export async function autoUpdateInstalledSkills(
   selection: SkillSelection,
 ): Promise<SkillsStatus> {
   const status = await getSkillsStatus(targets, selection);
-  if (status.state !== "drift") return status;
+  const hasBundledSkill = status.installed.some((name) => status.available.includes(name));
+  if (status.state !== "drift" || !hasBundledSkill) return status;
   // Automatic maintenance may repair selected skills, but removal is an
   // interactive operation because managed directories can contain user files.
   return applySkills(targets, selection, nonDestructivePlan(status));

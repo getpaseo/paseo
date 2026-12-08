@@ -361,6 +361,20 @@ describe("skills controller", () => {
     expect(await isInstalled(harness.targets, "paseo-loop")).toBe(false);
   });
 
+  it("leaves current skills uninstalled at startup when only retired paseo-loop exists", async () => {
+    await rm(path.join(harness.targets.sourceDir, "paseo-loop"), { recursive: true });
+    const retired = path.join(harness.targets.claudeDir, "paseo-loop");
+    await mkdir(retired, { recursive: true });
+    await writeFile(path.join(retired, "SKILL.md"), "loop-v1");
+
+    await harness.controller.autoUpdate();
+
+    expect(await installedEverywhere(harness.targets)).toEqual([[], ["paseo-loop"], [], []]);
+    expect(await harness.controller.save({ mode: "all" })).toMatchObject({
+      confirmationRequired: { removals: ["paseo-loop"] },
+    });
+  });
+
   it("requires confirmation before removing retired paseo-loop copies", async () => {
     await harness.controller.install();
     await writeUserFile(harness.targets, "paseo-loop", "SKILL.md", "loop-v1");
