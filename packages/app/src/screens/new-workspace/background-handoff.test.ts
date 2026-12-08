@@ -482,20 +482,25 @@ it.each(["text", "context"] as const)(
   },
 );
 
-it("a delayed peer completion cannot retire the successor saved by another window", async () => {
-  const identity = { serverId: SERVER_ID, draftKey: DRAFT_KEY };
-  await prepareDraftCreation({ ...identity, proposedId: DRAFT_ID });
-  const cleanup = captureCleanup();
-  const saved = JSON.parse((await AsyncStorage.getItem("paseo-drafts"))!);
-  const scope = JSON.stringify([SERVER_ID, DRAFT_KEY]);
-  saved.state.creationIdByDraftKey[scope] = "successor-pending";
-  saved.state.creationVersionByDraftKey[scope] += 1;
-  await AsyncStorage.setItem("paseo-drafts", JSON.stringify(saved));
-  expect(useDraftStore.getState().getDraftCreationId(identity)).toBe(DRAFT_ID);
-  await cleanup();
-  expect(useDraftStore.getState().getDraftCreationId(identity)).toBe("successor-pending");
-  expect(draftText()).toBe("do the thing");
-  expect(await prepareDraftCreation({ ...identity, proposedId: "must-not-start-duplicate" })).toBe(
-    "successor-pending",
-  );
-});
+it.each([undefined, "handoff"] as const)(
+  "a delayed peer cleanup (%s) preserves the successor and its text",
+  async (mode) => {
+    const identity = { serverId: SERVER_ID, draftKey: DRAFT_KEY };
+    await prepareDraftCreation({ ...identity, proposedId: DRAFT_ID });
+    const cleanup = captureCleanup();
+    const saved = JSON.parse((await AsyncStorage.getItem("paseo-drafts"))!);
+    const scope = JSON.stringify([SERVER_ID, DRAFT_KEY]);
+    saved.state.creationIdByDraftKey[scope] = "successor-pending";
+    saved.state.creationVersionByDraftKey[scope] += 1;
+    saved.state.drafts[DRAFT_KEY].input.text = "next task";
+    saved.state.drafts[DRAFT_KEY].updatedAt += 1;
+    await AsyncStorage.setItem("paseo-drafts", JSON.stringify(saved));
+    expect(useDraftStore.getState().getDraftCreationId(identity)).toBe(DRAFT_ID);
+    await cleanup(DRAFT_ID, mode);
+    expect(useDraftStore.getState().getDraftCreationId(identity)).toBe("successor-pending");
+    expect(draftText()).toBe("next task");
+    expect(
+      await prepareDraftCreation({ ...identity, proposedId: "must-not-start-duplicate" }),
+    ).toBe("successor-pending");
+  },
+);

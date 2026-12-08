@@ -5,7 +5,7 @@ import {
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
-import { useDraftStore } from "@/stores/draft-store";
+import { useDraftStore, withOwnedDraft } from "@/stores/draft-store";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
 
@@ -68,7 +68,9 @@ export function captureWorkspaceDraftCleanup(
 ): (preparedDraftId?: string, mode?: "handoff") => void | Promise<void> {
   const capturedSourceDraftId = input.sourceDraftId?.trim() || input.draftId?.trim() || "";
   const scopeKey = input.draftContextScopeKey ?? "";
-  const draftVersion = useDraftStore.getState().drafts[input.draftKey]?.version;
+  const captured = useDraftStore.getState();
+  const draft = captured.drafts[input.draftKey];
+  const metadataVersion = captured.metadataVersionByDraftKey[input.draftKey];
   const setup = useWorkspaceDraftSubmissionStore.getState().setupByDraftId[capturedSourceDraftId];
   const attachments = useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey];
 
@@ -85,7 +87,9 @@ export function captureWorkspaceDraftCleanup(
       // These stores update independently. A context-only edit does not bump the text version.
       // Any newer draft state owns the whole draft, including its unchanged context.
       if (
-        useDraftStore.getState().drafts[input.draftKey]?.version !== draftVersion ||
+        useDraftStore.getState().drafts[input.draftKey]?.version !== draft?.version ||
+        useDraftStore.getState().drafts[input.draftKey]?.updatedAt !== draft?.updatedAt ||
+        useDraftStore.getState().metadataVersionByDraftKey[input.draftKey] !== metadataVersion ||
         useWorkspaceDraftSubmissionStore.getState().setupByDraftId[sourceDraftId] !== setup ||
         useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey] !== attachments
       ) {
@@ -101,8 +105,7 @@ export function captureWorkspaceDraftCleanup(
       return input.clearDraft("sent");
     };
     if (mode === "handoff") {
-      if (useDraftStore.getState().getDraftCreationId(input) === draftId) return finishCleanup();
-      return;
+      return withOwnedDraft({ ...input, expectedId: draftId }, finishCleanup).then(() => undefined);
     }
     return useDraftStore
       .getState()

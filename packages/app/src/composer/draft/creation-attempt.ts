@@ -159,6 +159,14 @@ function canStartFirstAgent(
   );
 }
 
+function matchesWorkspaceAgentIntent(record: Record, request: object): boolean {
+  return (
+    record.workspace !== undefined &&
+    record.agentIntentKey !== undefined &&
+    record.agentIntentKey === agentIntent(request, record.workspace.workspaceDirectory)
+  );
+}
+
 function agentIntent(request: object, root: string): string | undefined {
   const { workspaceId: _workspaceId, ...agent } = request as CreateAgentRequestOptions;
   if (!agent.config?.cwd) return undefined;
@@ -441,6 +449,7 @@ export function createDraftCreations(deps: Dependencies) {
       workspaceId: string;
       request: object;
       observe: ObserveCreation;
+      onConclusiveFailure?: () => void;
     },
   ): Promise<AgentSnapshotPayload | undefined> {
     const scope = await scopeFor(input);
@@ -448,13 +457,12 @@ export function createDraftCreations(deps: Dependencies) {
       await scope.writes;
       await refresh(scope);
       const prior = scope.record.attempt;
-      if (
-        !prior ||
-        prior.agentRequested === false ||
-        prior.outcome === "failed" ||
-        isStandaloneReplay(prior, input.draftId, input.request)
-      )
+      if (!prior || prior.agentRequested === false) return undefined;
+      if (prior.outcome === "failed") {
+        input.onConclusiveFailure?.();
         return undefined;
+      }
+      if (isStandaloneReplay(prior, input.draftId, input.request)) return undefined;
       const snapshot = await input.observe(prior.kind, prior.key, (update) =>
         acceptObservedSnapshot(scope, update),
       );
@@ -469,9 +477,7 @@ export function createDraftCreations(deps: Dependencies) {
         snapshot.phase === "completed" &&
         snapshot.agent &&
         prior.kind === "workspace" &&
-        ready !== undefined &&
-        scope.record.agentIntentKey !== undefined &&
-        scope.record.agentIntentKey === agentIntent(input.request, ready.workspaceDirectory)
+        matchesWorkspaceAgentIntent(scope.record, input.request)
       )
         return snapshot.agent;
       throw new DraftCreationOutcomeUnknownError(

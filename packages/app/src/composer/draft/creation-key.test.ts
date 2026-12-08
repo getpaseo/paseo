@@ -1299,6 +1299,19 @@ it("observes a pending standalone agent receipt after reload before admitting an
     }),
   ).toBeUndefined();
   expect(observations).toEqual(["agent", draftCreationKey(scope.draftId, request)]);
+  let editable = false;
+  await creationsFor(disk).reconcileWorkspace({
+    ...scope,
+    workspaceId: request.workspaceId,
+    request: edited,
+    observe: async () => {
+      throw new Error("The peer already confirmed failure");
+    },
+    onConclusiveFailure: () => {
+      editable = true;
+    },
+  });
+  expect(editable).toBe(true);
   expect(
     await restored.submit({
       ...scope,

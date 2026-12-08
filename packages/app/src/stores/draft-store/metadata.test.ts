@@ -9,6 +9,10 @@ import {
 import { migratePersistedState, PersistedDraftStoreSchema } from "./migration";
 import { draftCreationKey } from "@/composer/draft/creation-key";
 
+import {
+  withCreationAdmissionLock,
+  withDraftPersistenceLock,
+} from "@/composer/draft/creation-admission-lock.web";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { DRAFT_STORE_VERSION } from "./state";
 
@@ -18,6 +22,17 @@ beforeEach(async () => {
 
 const draftKey = "draft:metadata";
 const serverId = "host-A";
+
+it("persists composer edits without Web Locks while keeping creation admission closed", async () => {
+  expect(navigator.locks).toBeUndefined();
+  await withDraftPersistenceLock("paseo-drafts", async () =>
+    localStorage.setItem(draftKey, "LAN draft"),
+  );
+  expect(localStorage.getItem(draftKey)).toBe("LAN draft");
+  await expect(withCreationAdmissionLock("draft-owner", async () => undefined)).rejects.toThrow(
+    "HTTPS",
+  );
+});
 
 describe("a draft's plugin metadata", () => {
   beforeEach(() => {

@@ -12,7 +12,7 @@ import {
 } from "./workspace-draft-submission-store";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { createDraftPersistStorage } from "./draft-store/persistence";
-import { withCreationAdmissionLock } from "@/composer/draft/creation-admission-lock";
+import { withDraftPersistenceLock } from "@/composer/draft/creation-admission-lock";
 import { withLocalCreationAdmissionLock } from "@/composer/draft/creation-admission-lock.local";
 
 function mergeScopeUpdates<T>(
@@ -162,5 +162,5 @@ export function createWorkspaceDraftSetupPersistence(
 export const workspaceDraftSetups = createWorkspaceDraftSetupPersistence(
   AsyncStorage,
   useWorkspaceDraftSubmissionStore,
-  withCreationAdmissionLock,
+  withDraftPersistenceLock,
 );

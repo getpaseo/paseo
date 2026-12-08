@@ -46,7 +46,10 @@ import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { applyMetadataPatch } from "@/composer/draft/metadata";
 import { hasDraftContent } from "@/composer/draft/input-draft-core";
 import { generateDraftId } from "@/stores/draft-keys";
-import { withCreationAdmissionLock } from "@/composer/draft/creation-admission-lock";
+import {
+  withCreationAdmissionLock,
+  withDraftPersistenceLock,
+} from "@/composer/draft/creation-admission-lock";
 
 export type { DraftInput, DraftLifecycleState } from "./state";
 
@@ -135,7 +138,7 @@ const validatedDraftStorage = createValidatedPersistStorage(
 const draftPersistStorage = createDraftPersistStorage({
   ...validatedDraftStorage,
   setItem: (name, value) =>
-    withCreationAdmissionLock(DRAFT_STORE_STORAGE_KEY, async () => {
+    withDraftPersistenceLock(DRAFT_STORE_STORAGE_KEY, async () => {
       const saved = await validatedDraftStorage.getItem(name);
       const current = DraftStoreStateSchema.safeParse(value.state);
       const previous = DraftStoreStateSchema.safeParse(saved?.state);
@@ -205,12 +208,15 @@ export async function claimDraftCreation(input: {
     );
 }
 
-/** Compare completion with shared ownership before stamping a retirement version. */
-export async function retireDraftCreation(input: {
-  serverId: string;
-  draftKey: string;
-  expectedId?: string;
-}): Promise<boolean> {
+/** Check shared ownership and persist cleanup before releasing the owner lock. */
+export async function withOwnedDraft(
+  input: {
+    serverId: string;
+    draftKey: string;
+    expectedId?: string;
+  },
+  update: (state: DraftStore) => void | Promise<void>,
+): Promise<boolean> {
   await initialHydration;
   if (hydrationError !== undefined) {
     await useDraftStore.persist.rehydrate();
@@ -224,14 +230,7 @@ export async function retireDraftCreation(input: {
       applyPersistedDraftStorageUpdate(await AsyncStorage.getItem(DRAFT_STORE_STORAGE_KEY));
       const state = useDraftStore.getState();
       if (state.getDraftCreationId(input) !== input.expectedId) return false;
-      const key = JSON.stringify([input.serverId, input.draftKey]);
-      useDraftStore.setState({
-        creationIdByDraftKey: { ...state.creationIdByDraftKey, [key]: null },
-        creationVersionByDraftKey: {
-          ...state.creationVersionByDraftKey,
-          [key]: Math.max(Date.now(), (state.creationVersionByDraftKey[key] ?? 0) + 1),
-        },
-      });
+      await update(state);
       await draftPersistStorage.checkpoint(DRAFT_STORE_STORAGE_KEY, {
         state: persistedDraftState(useDraftStore.getState()),
         version: DRAFT_STORE_VERSION,
@@ -239,6 +238,23 @@ export async function retireDraftCreation(input: {
       return true;
     },
   );
+}
+
+export function retireDraftCreation(input: {
+  serverId: string;
+  draftKey: string;
+  expectedId?: string;
+}): Promise<boolean> {
+  return withOwnedDraft(input, (state) => {
+    const key = JSON.stringify([input.serverId, input.draftKey]);
+    useDraftStore.setState({
+      creationIdByDraftKey: { ...state.creationIdByDraftKey, [key]: null },
+      creationVersionByDraftKey: {
+        ...state.creationVersionByDraftKey,
+        [key]: Math.max(Date.now(), (state.creationVersionByDraftKey[key] ?? 0) + 1),
+      },
+    });
+  });
 }
 
 function persistedDraftState({

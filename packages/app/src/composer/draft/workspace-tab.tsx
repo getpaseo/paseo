@@ -323,8 +323,7 @@ async function submitAgentWithWorkspaceReceipt(input: {
   client: DaemonClient;
 }): Promise<AgentSnapshotPayload> {
   let allowsReviewEdits = false;
-  const onSnapshot = (snapshot: CreationSnapshot) => {
-    if (snapshot.phase !== "failed" || snapshot.outcomeUnknown !== false) return;
+  const allowReviewEdits = () => {
     allowsReviewEdits = true;
     useWorkspaceAttachmentsStore.getState().allowDraftReviewEdits({
       draftId: input.contextDraftId,
@@ -335,12 +334,16 @@ async function submitAgentWithWorkspaceReceipt(input: {
       }),
     });
   };
+  const onSnapshot = (snapshot: CreationSnapshot) => {
+    if (snapshot.phase === "failed" && snapshot.outcomeUnknown === false) allowReviewEdits();
+  };
   try {
     const reconciled = await draftCreations.reconcileWorkspace({
       serverId: input.serverId,
       draftId: input.draftId,
       workspaceId: input.workspaceId,
       request: input.request,
+      onConclusiveFailure: allowReviewEdits,
       observe: (kind, key, onEvent) =>
         input.client.waitForCreation(kind, key, (snapshot) => {
           if (onEvent(snapshot)) onSnapshot(snapshot);

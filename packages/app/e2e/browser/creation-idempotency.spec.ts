@@ -1717,8 +1717,33 @@ test("a second window synchronizes draft text and retains an unresolved creation
   }
 });
 
-for (const correction of ["delete", "edit", "edit-after-reload"] as const) {
-  test(`a failed workspace draft retry sends the ${correction === "delete" ? "deleted" : "edited"} review feedback${correction === "edit-after-reload" ? " after reload" : ""}`, async ({
+test("an ordinary composer autosaves and reloads on a browser without Web Locks", async ({
+  creation,
+  page,
+}) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "locks", { value: undefined }));
+  await creation.openAgentDraft();
+  await fillComposerDraft(page, "Keep my LAN draft");
+  await page.waitForFunction(() =>
+    localStorage.getItem("paseo-drafts")?.includes("Keep my LAN draft"),
+  );
+  await page.reload();
+  await expect(composerLocator(page)).toHaveValue("Keep my LAN draft");
+});
+
+for (const correction of [
+  "delete",
+  "edit",
+  "edit-after-reload",
+  "edit-after-peer-failure",
+] as const) {
+  const timing = {
+    delete: "",
+    edit: "",
+    "edit-after-reload": " after reload",
+    "edit-after-peer-failure": " after a peer records failure",
+  };
+  test(`a failed workspace draft retry sends the ${correction === "delete" ? "deleted" : "edited"} review feedback${timing[correction]}`, async ({
     page,
     startup,
   }) => {
@@ -1726,15 +1751,19 @@ for (const correction of ["delete", "edit", "edit-after-reload"] as const) {
     const project = await seedWorkspace({ repoPrefix: "review-failed-retry-" });
     const submitted: unknown[] = [];
     const frames = await loadSessionMessageReaders();
-    await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
-      const server = browser.connectToServer();
-      browser.onMessage((frame) => {
-        const message = frames.client(frame);
-        if (message?.type === "agent.create.request") submitted.push(message);
-        server.send(frame);
+    const primary = page;
+    const peer =
+      correction === "edit-after-peer-failure" ? await page.context().newPage() : undefined;
+    for (const target of peer ? [page, peer] : [page])
+      await target.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+        const server = browser.connectToServer();
+        browser.onMessage((frame) => {
+          const message = frames.client(frame);
+          if (message?.type === "agent.create.request") submitted.push(message);
+          server.send(frame);
+        });
+        server.onMessage((frame) => browser.send(frame));
       });
-      server.onMessage((frame) => browser.send(frame));
-    });
     try {
       writeFileSync(
         path.join(project.repoPath, "README.md"),
@@ -1758,11 +1787,24 @@ for (const correction of ["delete", "edit", "edit-after-reload"] as const) {
       await page.getByTestId("inline-review-editor-input").fill("Original feedback");
       await page.getByTestId("inline-review-editor-save").click();
       await page.getByTestId(draftTab).filter({ visible: true }).click();
-      if (correction === "edit-after-reload") await startup.hold();
+      if (peer || correction === "edit-after-reload") await startup.hold();
       else await startup.fail();
       await fillComposerDraft(page, "Start with review feedback");
       await page.getByRole("button", { name: "Send message", exact: true }).click();
-      if (correction === "edit-after-reload") {
+      if (peer) {
+        await expect.poll(() => submitted.length).toBe(1);
+        await peer.goto(primary.url());
+        await peer.getByTestId(draftTab).filter({ visible: true }).click();
+        await expect(composerLocator(peer)).toBeEditable();
+        await startup.fail();
+        await expect(
+          primary
+            .getByText(/Creation startup failed for test/)
+            .filter({ visible: true })
+            .first(),
+        ).toBeVisible();
+        page = peer;
+      } else if (correction === "edit-after-reload") {
         await expect.poll(() => submitted.length).toBe(1);
         await page.reload();
         await expect(composerLocator(page)).toBeEditable();
@@ -1820,6 +1862,7 @@ for (const correction of ["delete", "edit", "edit-after-reload"] as const) {
         });
       await expect.poll(async () => (await project.client.fetchAgents()).entries.length).toBe(1);
     } finally {
+      await peer?.close();
       await startup.release();
       await project.cleanup();
     }

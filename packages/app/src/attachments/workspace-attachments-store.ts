@@ -4,7 +4,7 @@ import { z } from "zod";
 import { WorkspaceContextSchema } from "./context-storage";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { createDraftPersistStorage } from "@/stores/draft-store/persistence";
-import { withCreationAdmissionLock } from "@/composer/draft/creation-admission-lock";
+import { withDraftPersistenceLock } from "@/composer/draft/creation-admission-lock";
 import { withLocalCreationAdmissionLock } from "@/composer/draft/creation-admission-lock.local";
 import { useMemo } from "react";
 import { create } from "zustand";
@@ -428,7 +428,7 @@ export function createWorkspaceAttachmentsStore(
 }
 export const useWorkspaceAttachmentsStore = createWorkspaceAttachmentsStore(
   AsyncStorage,
-  withCreationAdmissionLock,
+  withDraftPersistenceLock,
 );
 
 export function useWorkspaceAttachmentScopeKey(input: WorkspaceAttachmentScope): string {

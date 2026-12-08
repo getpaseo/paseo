@@ -819,7 +819,10 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     agentCreation: input.agentCreation,
   });
   handOffDraftMetadata({ serverId, draftId, metadata: composerState.metadata });
-  input.clearConsumedDraft("handoff");
+  // The destination already owns the submission. Preserve the source draft if storage fails.
+  void Promise.resolve(input.clearConsumedDraft("handoff")).catch((error) => {
+    console.warn("[NewWorkspace] Could not clear the handed-off draft", error);
+  });
   navigateToWorkspace({
     serverId,
     workspaceId,

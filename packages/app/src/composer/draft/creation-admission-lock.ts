@@ -1,1 +1,4 @@
-export { withLocalCreationAdmissionLock as withCreationAdmissionLock } from "./creation-admission-lock.local";
+export {
+  withLocalCreationAdmissionLock as withCreationAdmissionLock,
+  withLocalCreationAdmissionLock as withDraftPersistenceLock,
+} from "./creation-admission-lock.local";
