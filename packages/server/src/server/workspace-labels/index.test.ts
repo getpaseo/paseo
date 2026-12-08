@@ -171,6 +171,7 @@ describe("workspace labels", () => {
 
   test("changes assignments to an existing label without rewriting its catalog", async () => {
     const writes: unknown[] = [];
+    const transactions: unknown[] = [];
     const tracked = createWorkspaceLabelService({
       paseoHome,
       workspaceRegistry: registry,
@@ -178,13 +179,50 @@ describe("workspace labels", () => {
         writes.push(definitions);
         await writeJsonFileAtomic(filePath, definitions);
       },
+      writeTransaction: async (filePath, transaction) => {
+        transactions.push(transaction);
+        await writeJsonFileAtomic(filePath, transaction);
+      },
     });
     const input = { workspaceId: "wks_one", label: { name: "Urgent", color: "red" } } as const;
     await tracked.setAssignment({ ...input, assigned: true });
     await tracked.setAssignment({ ...input, assigned: false });
     await tracked.setAssignment({ ...input, assigned: true });
     expect(writes).toEqual([[input.label]]);
+    expect(transactions.slice(2)).toEqual(
+      ["prepared", "committed", "prepared", "committed"].map((phase) =>
+        expect.objectContaining({ phase, beforeLabels: null, afterLabels: null }),
+      ),
+    );
     expect((await registry.get("wks_one"))?.labels).toEqual(["Urgent"]);
+  });
+
+  test("recovers a prepared assignment-only journal without writing the catalog", async () => {
+    const input = { workspaceId: "wks_one", label: { name: "Urgent", color: "red" } } as const;
+    await labels.setAssignment({ ...input, assigned: true });
+    const before = (await registry.get(input.workspaceId))!;
+    await labels.setAssignment({ ...input, assigned: false });
+    const after = (await registry.get(input.workspaceId))!;
+    await writeJsonFileAtomic(join(paseoHome, "projects", "workspace-labels.transaction.json"), {
+      phase: "prepared",
+      beforeLabels: null,
+      afterLabels: null,
+      beforeWorkspaces: [before],
+      afterWorkspaces: [after],
+    });
+
+    const restarted = createWorkspaceLabelService({
+      paseoHome,
+      workspaceRegistry: new FileBackedWorkspaceRegistry(
+        join(paseoHome, "projects", "workspaces.json"),
+        createTestLogger(),
+      ),
+      writeCatalog: async () => {
+        throw new Error("Unexpected catalog write during assignment-only recovery");
+      },
+    });
+    await expect(restarted.list()).resolves.toMatchObject({ labels: [input.label] });
+    await expect(restarted.countAffectedWorkspaces("urgent")).resolves.toBe(1);
   });
 
   test("compacts name cycles and a chained edit-delete into coherent catch-up changes", async () => {
