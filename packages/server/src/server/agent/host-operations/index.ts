@@ -216,10 +216,7 @@ export function createHostResolver(input: {
   callerAgentId?: string;
   /** The destination can't see the caller, so its background and mode defaults resolve before routing. */
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
-  callerPolicy: Pick<
-    AgentCallerPolicy,
-    "assertMutableLabels" | "assertLineage" | "assertWithinCeiling"
-  >;
+  callerPolicy: Pick<AgentCallerPolicy, "assertMutableLabels">;
   lockedCwd?: string;
 }) {
   return {
@@ -238,13 +235,6 @@ export function createHostResolver(input: {
             const parsed = remoteCreate.parse(args);
             const { provider, model } = resolveRequiredProviderModel(parsed.provider);
             input.callerPolicy.assertMutableLabels(parsed.labels);
-            await input.callerPolicy.assertWithinCeiling({
-              provider,
-              modeId: parsed.settings?.modeId,
-              providerOptions: parsed.settings?.features,
-              inheritFromSameProvider: true,
-              isRemote: true,
-            });
             const caller = input.caller();
             // Same-provider children inherit the caller's mode, as they would on the same host.
             const modeId =
@@ -295,36 +285,6 @@ export function createHostResolver(input: {
             )?.agent;
             if (!agent)
               throw new HostOperationRejectedError(new Error(`Agent ${requestedId} not found`));
-            if (input.callerAgentId && args.sessionMode !== undefined) {
-              await input.callerPolicy.assertLineage(
-                {
-                  agentId: agent.id,
-                  serverId: destination,
-                  labels: agent.labels,
-                  lookupLabels: async ({ serverId: parentServerId, agentId: id }) => {
-                    if (parentServerId === destination) {
-                      return (await client.fetchAgent(id))?.agent.labels;
-                    }
-                    return input
-                      .hosts()
-                      .use(
-                        parentServerId,
-                        async (other) => (await other.fetchAgent(id))?.agent.labels,
-                      )
-                      .catch(() => undefined);
-                  },
-                },
-                "descendant",
-                "change the mode of",
-              );
-              await input.callerPolicy.assertWithinCeiling({
-                provider: agent.provider,
-                cwd: agent.cwd,
-                modeId: args.sessionMode as string,
-                availableModes: agent.availableModes,
-                isRemote: true,
-              });
-            }
             const agentId = agent.id;
             // Human sends retain the established mode RPC on older connected hosts.
             // Agent sends apply their requested mode when the recipient dispatches the batch.

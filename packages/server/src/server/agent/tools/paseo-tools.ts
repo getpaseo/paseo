@@ -74,7 +74,6 @@ import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode
 import type { CreatePaseoWorktreeWorkflowFn } from "../../worktree-session.js";
 import { computeNextRunAt, validateScheduleCadence } from "../../schedule/cron.js";
 import {
-  applyNewAgentConfig,
   InvalidScheduleIdError,
   ScheduleNotFoundError,
   ScheduleStateConflictError,
@@ -1841,7 +1840,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider within your mode ceiling; omitting modeId or targeting providers with no modes requires an unattended caller or user. Do not guess; call list_providers and list_models first if uncertain.",
+        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -1865,14 +1864,6 @@ function createToolCatalog(
       const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
       const createConfig = resolveCreateAgentConfig(selectedProvider, settings.systemPrompt);
       callerPolicy.assertMutableLabels(parsedArgs.labels);
-      await callerPolicy.assertWithinCeiling({
-        provider: selectedProvider,
-        cwd: resolvedArgs.cwd,
-        modeId: settings.modeId,
-        inheritedProviderOptions: createConfig?.providerOptions,
-        providerOptions: settings.features,
-        inheritFromSameProvider: true,
-      });
       const { snapshot, initialPromptStarted } = await createAgentCommand(
         {
           agentManager,
@@ -2236,8 +2227,7 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
       if (sessionMode !== undefined) {
-        await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "change the mode of");
-        await callerPolicy.assertWithinCeiling({ agentId, modeId: sessionMode });
+        await callerPolicy.assertSelfWithinCeiling({ agentId, modeId: sessionMode });
       }
       const notifying = Boolean(callerAgentId && notifyOnFinish);
       // Named before it is queued, so the subscription can follow this message across restarts.
@@ -2574,8 +2564,7 @@ function createToolCatalog(
     async ({ agentId: requestedAgentId, name, labels, settings }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
       callerPolicy.assertMutableLabels(labels);
-      await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "update");
-      await callerPolicy.assertWithinCeiling({
+      await callerPolicy.assertSelfWithinCeiling({
         agentId,
         modeId: settings?.modeId,
         featurePatch: settings?.features,
@@ -3063,24 +3052,13 @@ function createToolCatalog(
       }
 
       const expiresAt = buildScheduleExpiry(expiresIn);
-      const target = resolveNewAgentScheduleTarget({ provider, cwd, isolation, archiveOnFinish });
-      await callerPolicy.assertWithinCeiling({
-        provider: target.config.provider,
-        cwd: target.config.cwd,
-        modeId: target.config.modeId,
-        providerOptions:
-          "providerOptions" in target.config
-            ? (target.config.providerOptions as Record<string, unknown> | undefined)
-            : undefined,
-        resolveUnattended: true,
-      });
       const schedule = await scheduleService.createOrReplace({
         prompt: prompt.trim(),
         cadence: buildCronScheduleCadence({
           cron,
           ...(timezone !== undefined ? { timezone } : {}),
         }),
-        target,
+        target: resolveNewAgentScheduleTarget({ provider, cwd, isolation, archiveOnFinish }),
         ...(name?.trim() ? { name: name.trim() } : {}),
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
@@ -3418,22 +3396,8 @@ function createToolCatalog(
         throw new Error("Schedule service is not configured");
       }
 
-      const existing = await requireScheduleTarget(input.id, "new-agent");
-      const updateInput = buildScheduleUpdateInput(input);
-      if (existing.target.type === "new-agent") {
-        const effectiveTarget = updateInput.newAgentConfig
-          ? applyNewAgentConfig(existing.target, updateInput.newAgentConfig)
-          : existing.target;
-        await callerPolicy.assertWithinCeiling({
-          provider: effectiveTarget.config.provider,
-          cwd: effectiveTarget.config.cwd,
-          modeId: effectiveTarget.config.modeId,
-          providerOptions:
-            effectiveTarget.config.providerOptions ?? effectiveTarget.config.featureValues,
-          resolveUnattended: true,
-        });
-      }
-      const schedule = await scheduleService.update(updateInput);
+      await requireScheduleTarget(input.id, "new-agent");
+      const schedule = await scheduleService.update(buildScheduleUpdateInput(input));
 
       return {
         content: [],
@@ -3717,8 +3681,7 @@ function createToolCatalog(
     },
     async ({ agentId: requestedAgentId, modeId }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
-      await callerPolicy.assertLineage({ agentId }, "self-or-descendant", "change the mode of");
-      await callerPolicy.assertWithinCeiling({ agentId, modeId });
+      await callerPolicy.assertSelfWithinCeiling({ agentId, modeId });
       const result = await setAgentModeCommand({ agentManager }, { agentId, modeId });
       return {
         content: [],
@@ -3784,7 +3747,7 @@ function createToolCatalog(
     },
     async ({ agentId: requestedAgentId, requestId, response }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
-      await callerPolicy.assertLineage({ agentId }, "descendant", "respond to permissions for");
+      await callerPolicy.assertDescendant({ agentId }, "respond to permissions for");
       await respondToAgentPermission({
         agentManager,
         agentId,
