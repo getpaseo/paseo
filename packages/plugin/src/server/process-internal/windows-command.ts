@@ -21,8 +21,11 @@ export function isWindowsCommandScript(
  */
 export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string | undefined {
   if (name.includes("/") || name.includes("\\") || extname(name)) return undefined;
-  const extensions = (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
-  for (const directory of (readEnv(env, "PATH") ?? "").split(";").filter(Boolean)) {
+  const extensions = (readWindowsEnv(env, "PATHEXT") || ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .filter(Boolean);
+  const directories = (readWindowsEnv(env, "PATH") ?? "").split(";");
+  for (const directory of directories.map(stripWindowsPathQuotes).filter(Boolean)) {
     for (const extension of extensions) {
       const candidate = join(directory, name + extension);
       if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
@@ -33,13 +36,21 @@ export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string
 
 /** The cmd.exe that runs a command line: the child's `ComSpec`, else the daemon's. */
 export function windowsCommandShell(env: NodeJS.ProcessEnv): string {
-  return readEnv(env, "ComSpec") ?? readEnv(process.env, "ComSpec") ?? "cmd.exe";
+  return readWindowsEnv(env, "ComSpec") || readWindowsEnv(process.env, "ComSpec") || "cmd.exe";
 }
 
 // Windows environment names ignore case, and a copied env object keeps whatever case it had.
-function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
-  return key === undefined ? undefined : env[key] || undefined;
+export function readWindowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const normalizedName = name.toLowerCase();
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === normalizedName);
+  return key === undefined ? undefined : env[key];
+}
+
+export function stripWindowsPathQuotes(entry: string): string {
+  if (entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"')) {
+    return entry.slice(1, -1);
+  }
+  return entry;
 }
 
 // The cmd.exe metacharacters, as cross-spawn's `lib/util/escape.js` lists them.

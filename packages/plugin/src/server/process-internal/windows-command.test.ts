@@ -89,4 +89,15 @@ describe("findWindowsCommand", () => {
     expect(findWindowsCommand("agent.cmd", env)).toBeUndefined();
     expect(findWindowsCommand(path.join(tools, "agent"), env)).toBeUndefined();
   });
+
+  test("finds a script in a quoted PATH directory with spaces", async () => {
+    const tools = await mkdtemp(path.join(os.tmpdir(), "windows command tools "));
+    roots.push(tools);
+    const scriptPath = path.join(tools, "provider.CMD");
+    await writeFile(scriptPath, "@echo off\r\necho provider\r\n");
+
+    expect(findWindowsCommand("provider", { Path: `"${tools}"`, PathExt: ".CMD" })).toBe(
+      scriptPath,
+    );
+  });
 });
