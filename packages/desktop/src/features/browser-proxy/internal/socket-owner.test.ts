@@ -1,4 +1,8 @@
-import { describe, expect, test } from "vitest";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import net, { type AddressInfo, type Socket } from "node:net";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   createOsSocketOwnerVerifier,
   findDarwinLoopbackSocketUid,
@@ -6,7 +10,32 @@ import {
   parseWindowsLoopbackSocketOwner,
 } from "./socket-owner.js";
 
+function createFakePowerShell() {
+  const process = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    killed: false,
+    exitCode: null,
+    kill: () => {
+      process.killed = true;
+      return true;
+    },
+  });
+  return process;
+}
+
+function verifyThrough(powershell: ReturnType<typeof createFakePowerShell>) {
+  return createOsSocketOwnerVerifier({
+    platform: "win32",
+    spawn: () => powershell as unknown as ChildProcessWithoutNullStreams,
+  });
+}
+
 describe("OS loopback socket owner verification", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test("parses Linux /proc/net/tcp for matching 127.0.0.1 client->server connection UID", () => {
     // 127.0.0.1 in little-endian hex is 0100007F.
     // clientPort = 45678 = 0xB26E, serverPort = 1080 = 0x0438
@@ -85,4 +114,59 @@ describe("OS loopback socket owner verification", () => {
     verify.dispose?.();
     expect(disposedCount).toBe(1);
   });
+
+  test("admits the first connection when PowerShell is slow to start on Windows", async () => {
+    vi.useFakeTimers();
+    const powershell = createFakePowerShell();
+    const verify = verifyThrough(powershell);
+
+    const allowed = verify({ clientPort: 50000, serverPort: 8080 });
+    await vi.advanceTimersByTimeAsync(8_000);
+    powershell.stdout.write("ready\n");
+    powershell.stdout.write("1\n");
+
+    expect(await allowed).toBe(true);
+    expect(powershell.killed).toBe(false);
+    verify.dispose?.();
+  });
+
+  test("rejects a lookup that a started Windows worker never answers", async () => {
+    vi.useFakeTimers();
+    const powershell = createFakePowerShell();
+    const verify = verifyThrough(powershell);
+
+    const allowed = verify({ clientPort: 50000, serverPort: 8080 });
+    powershell.stdout.write("ready\n");
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(await allowed).toBe(false);
+    expect(powershell.killed).toBe(true);
+    verify.dispose?.();
+  });
+
+  test.runIf(process.platform === "win32")(
+    "identifies a real loopback connection of this Windows user",
+    async () => {
+      const server = net.createServer();
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const serverPort = (server.address() as AddressInfo).port;
+      const client = net.connect(serverPort, "127.0.0.1");
+      const [accepted] = (await once(server, "connection")) as [Socket];
+      const verify = createOsSocketOwnerVerifier();
+
+      try {
+        const clientPort = accepted.remotePort!;
+        expect(await verify({ clientPort, serverPort })).toBe(true);
+        expect(await verify({ clientPort: serverPort, serverPort: clientPort })).toBe(true);
+        expect(await verify({ clientPort, serverPort: clientPort })).toBe(false);
+      } finally {
+        verify.dispose?.();
+        client.destroy();
+        accepted.destroy();
+        server.close();
+      }
+    },
+    60_000,
+  );
 });
