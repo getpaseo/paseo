@@ -44,6 +44,8 @@ const CodexThreadMetadataSchema = z
   })
   .passthrough();
 
+export type CodexThreadMetadata = z.infer<typeof CodexThreadMetadataSchema>["thread"];
+
 const CodexLegacyTurnSchema = z
   .object({
     id: z.string().optional(),
@@ -91,10 +93,10 @@ export async function readCodexThreadHistoryMode(
   client: CodexThreadHistoryClient,
   threadId: string,
 ): Promise<CodexThreadHistoryMode> {
-  return (await readThreadMetadata(client, threadId)).historyMode ?? "legacy";
+  return (await readCodexThreadMetadata(client, threadId)).historyMode ?? "legacy";
 }
 
-async function readThreadMetadata(client: CodexThreadHistoryClient, threadId: string) {
+export async function readCodexThreadMetadata(client: CodexThreadHistoryClient, threadId: string) {
   return CodexThreadMetadataSchema.parse(
     await client.request("thread/read", { threadId, includeTurns: false }),
   ).thread;
@@ -134,9 +136,9 @@ function readHistoryStatus(
 export async function readCodexThreadHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
+  metadata: CodexThreadMetadata,
   options?: { readLatestTurn?: boolean },
 ): Promise<CodexThreadHistoryRead> {
-  const metadata = await readThreadMetadata(client, threadId);
   if (metadata.historyMode === "paginated") {
     const active = readHistoryStatus(metadata.status);
     return {

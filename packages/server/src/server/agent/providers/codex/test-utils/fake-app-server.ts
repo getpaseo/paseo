@@ -16,6 +16,8 @@ interface FakeSubAgentActivity {
   agentPath: string;
   kind: "started" | "interacted" | "interrupted" | "completed";
   parentThreadId?: string;
+  model?: string;
+  reasoningEffort?: string;
 }
 interface FakeCommand {
   threadId: string;
@@ -86,12 +88,7 @@ export interface FakeCodexAppServer {
     willRetry: boolean;
   }): void;
   warns(params: { threadId: string | null; message: string }): void;
-  startsSubAgent(params: {
-    callId: string;
-    threadId: string;
-    agentPath: string;
-    parentThreadId?: string;
-  }): void;
+  startsSubAgent(params: Omit<FakeSubAgentActivity, "kind">): void;
   startsLegacyOnlySubAgent(params: {
     callId: string;
     threadId: string;
@@ -348,6 +345,8 @@ export function createFakeCodexAppServer(
         kind: params.kind,
         agentThreadId: params.threadId,
         agentPath: params.agentPath,
+        model: params.model,
+        reasoningEffort: params.reasoningEffort,
       },
     });
   }

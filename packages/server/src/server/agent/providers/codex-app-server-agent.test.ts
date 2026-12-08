@@ -5457,6 +5457,188 @@ describe("Codex app-server provider", () => {
     });
   });
 
+  test("shows the Codex child model and effort on the first upsert without reading its thread", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+
+    try {
+      const result = session.run("Delegate the investigation.");
+      await appServer.waitForTurnStart();
+
+      const child = waitForProviderSubagent(session, "reviewer-thread");
+      appServer.startsSubAgent({
+        callId: "spawn-reviewer",
+        threadId: "reviewer-thread",
+        agentPath: "/root/reviewer",
+        model: "gpt-5.4-mini",
+        reasoningEffort: "high",
+      });
+
+      await expect(child).resolves.toMatchObject({
+        event: {
+          type: "upsert",
+          status: "running",
+          title: "Reviewer",
+          subtitle: "Reviewer · gpt-5.4-mini · high",
+        },
+      });
+
+      appServer.completeTurn({ threadId: "reviewer-thread" });
+      appServer.completeTurn();
+      await result;
+
+      expect(appServer.requests().filter((request) => request.method === "thread/read")).toEqual(
+        [],
+      );
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([undefined, "gpt-5.4-mini"])(
+    "fills in missing Codex child settings after completion (announced model %s)",
+    async (model) => {
+      const metadata = Promise.withResolvers<unknown>();
+      const appServer = createFakeCodexAppServer({ "thread/read": () => metadata.promise });
+      const session = new CodexAppServerAgentSession(
+        createConfig({ cwd: "/workspace/project" }),
+        null,
+        createTestLogger(),
+        async () => appServer.child,
+      );
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      const childThreadId = "reviewer-thread";
+
+      try {
+        const result = session.run("Delegate the investigation.");
+        await appServer.waitForTurnStart();
+
+        const child = waitForProviderSubagent(session, childThreadId);
+        appServer.startsSubAgent({
+          callId: "spawn-reviewer",
+          threadId: childThreadId,
+          agentPath: "/root/reviewer",
+          model,
+        });
+        await expect(child).resolves.toMatchObject({
+          event: { type: "upsert", status: "running", title: "Reviewer" },
+        });
+
+        appServer.says({ threadId: childThreadId, text: "Review finished." });
+        appServer.completeTurn({ threadId: childThreadId });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(events.findLast((event) => event.type === "provider_subagent")).toMatchObject({
+          event: { id: childThreadId, type: "upsert", status: "completed" },
+        });
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "provider_subagent",
+            event: {
+              type: "timeline",
+              id: childThreadId,
+              item: expect.objectContaining({
+                type: "assistant_message",
+                text: "Review finished.",
+              }),
+            },
+          }),
+        );
+
+        const eventCount = events.length;
+        metadata.resolve({ thread: { model: "gpt-5.4-mini", reasoningEffort: "high" } });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(events.slice(eventCount)).toEqual([
+          expect.objectContaining({
+            type: "provider_subagent",
+            event: {
+              type: "upsert",
+              id: childThreadId,
+              subtitle: "Reviewer · gpt-5.4-mini · high",
+            },
+          }),
+        ]);
+        expect(
+          appServer.requests().filter((request) => request.method === "thread/read"),
+        ).toMatchObject([{ params: { threadId: childThreadId, includeTurns: false } }]);
+
+        appServer.completeTurn();
+        await result;
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("prefers a later canonical Codex child launch over pending thread metadata", async () => {
+    const metadata = Promise.withResolvers<unknown>();
+    const appServer = createFakeCodexAppServer({ "thread/read": () => metadata.promise });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const child = {
+      callId: "spawn-reviewer",
+      threadId: "reviewer-thread",
+      agentPath: "/root/reviewer",
+    };
+
+    try {
+      const result = session.run("Delegate the investigation.");
+      await appServer.waitForTurnStart();
+
+      appServer.startsLegacyOnlySubAgent(child);
+      await expect(appServer.waitForRequest("thread/read")).resolves.toEqual({
+        threadId: child.threadId,
+        includeTurns: false,
+      });
+
+      appServer.says({ threadId: child.threadId, text: "Review finished." });
+      appServer.completeTurn({ threadId: child.threadId });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events.findLast((event) => event.type === "provider_subagent")).toMatchObject({
+        event: { id: child.threadId, type: "upsert", status: "completed" },
+      });
+
+      const eventCount = events.length;
+      appServer.startsSubAgent({ ...child, model: "gpt-5.4-mini", reasoningEffort: "high" });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events.slice(eventCount)).toEqual([
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: { type: "upsert", id: child.threadId, subtitle: "Reviewer · gpt-5.4-mini · high" },
+        }),
+      ]);
+
+      const enrichedEventCount = events.length;
+      metadata.resolve({ thread: { model: "gpt-5.4", reasoningEffort: "low" } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events).toHaveLength(enrichedEventCount);
+      expect(
+        appServer.requests().filter((request) => request.method === "thread/read"),
+      ).toHaveLength(1);
+
+      appServer.completeTurn();
+      await result;
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("keeps a settled child completed until Codex starts another child turn", async () => {
     const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(
@@ -7019,14 +7201,23 @@ describe("Codex app-server provider", () => {
     });
   });
 
-  test("loads mixed legacy and MultiAgentV2 sub-agent history", async () => {
+  test.each([true, false])("loads child settings (has transcript: %s)", async (hasTranscript) => {
     const session = createSession();
     session.client = {
       request: vi.fn(async (method: string, params: unknown) => {
         if (method !== "thread/read") {
           return {};
         }
-        const threadId = (params as { threadId?: string }).threadId;
+        const { threadId, includeTurns } = params as { threadId: string; includeTurns: boolean };
+        if (!includeTurns) {
+          if (threadId === "legacy-child-thread") {
+            return { thread: { model: "gpt-5.4-mini", reasoningEffort: "high" } };
+          }
+          return { thread: { model: "gpt-5.4", reasoningEffort: "low" } };
+        }
+        if (threadId === "legacy-child-thread" && !hasTranscript) {
+          throw new Error("Child transcript is unavailable");
+        }
         if (threadId !== "test-thread") {
           return {
             thread: {
@@ -7064,6 +7255,7 @@ describe("Codex app-server provider", () => {
                     kind: "started",
                     agentThreadId: "legacy-child-thread",
                     agentPath: "/root/sentinel_child",
+                    model: "gpt-5.4-mini",
                   },
                   {
                     type: "subAgentActivity",
@@ -7071,6 +7263,8 @@ describe("Codex app-server provider", () => {
                     kind: "started",
                     agentThreadId: "v2-child-thread",
                     agentPath: "/root/v2-child",
+                    model: "gpt-5.4-mini",
+                    reasoningEffort: "xhigh",
                   },
                 ],
               },
@@ -7094,33 +7288,42 @@ describe("Codex app-server provider", () => {
         id: "legacy-child-thread",
         status: "completed",
         title: "Sentinel child",
+        subtitle: "Sentinel child · gpt-5.4-mini · high",
       },
-      { type: "upsert", id: "v2-child-thread", status: "completed" },
+      {
+        type: "upsert",
+        id: "v2-child-thread",
+        status: "completed",
+        title: "V2 child",
+        subtitle: "V2 child · gpt-5.4-mini · xhigh",
+      },
     ]);
+    expect(vi.mocked(session.client.request).mock.calls).toEqual([
+      ["thread/read", { threadId: "test-thread", includeTurns: false }],
+      ["thread/read", { threadId: "test-thread", includeTurns: true }],
+      ["thread/read", { threadId: "legacy-child-thread", includeTurns: false }],
+      ["thread/read", { threadId: "legacy-child-thread", includeTurns: true }],
+      ["thread/read", { threadId: "v2-child-thread", includeTurns: false }],
+      ["thread/read", { threadId: "v2-child-thread", includeTurns: true }],
+    ]);
+    const childrenWithHistory = hasTranscript
+      ? ["legacy-child-thread", "v2-child-thread"]
+      : ["v2-child-thread"];
     expect(
       history.flatMap((event) =>
         event.type === "provider_subagent" && event.event.type === "timeline" ? [event.event] : [],
       ),
-    ).toEqual([
-      {
+    ).toEqual(
+      childrenWithHistory.map((threadId) => ({
         type: "timeline",
-        id: "legacy-child-thread",
+        id: threadId,
         item: {
           type: "assistant_message",
-          messageId: "message-legacy-child-thread",
-          text: "History from legacy-child-thread",
+          messageId: `message-${threadId}`,
+          text: `History from ${threadId}`,
         },
-      },
-      {
-        type: "timeline",
-        id: "v2-child-thread",
-        item: {
-          type: "assistant_message",
-          messageId: "message-v2-child-thread",
-          text: "History from v2-child-thread",
-        },
-      },
-    ]);
+      })),
+    );
     expect(
       history
         .filter((event) => event.type === "timeline" && event.item.type === "tool_call")
