@@ -1,15 +1,35 @@
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  useSessionStore,
+  type ProjectDescriptor,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import { buildProjects, type WorkspaceSummary } from "@/utils/projects";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import {
-  buildWorkspaceSwitcherCandidates,
+  indexWorkspaceSwitcherCandidates,
   isWorkspaceCandidateEligible,
+  selectWorkspaceSwitcherCandidates,
   type SwitcherWorkspaceCandidate,
   type SwitcherWorkspaceProject,
 } from "./candidates";
+
+interface SwitcherHostSnapshot {
+  serverId: string;
+  serverName: string;
+  isOnline: boolean;
+  workspaces: ReadonlyMap<string, WorkspaceDescriptor> | undefined;
+  projects: ReadonlyMap<string, ProjectDescriptor> | undefined;
+}
+
+let cachedSnapshot:
+  | {
+      hosts: SwitcherHostSnapshot[];
+      eligible: ReadonlyMap<string, SwitcherWorkspaceCandidate>;
+    }
+  | undefined;
 
 function toCandidate(input: {
   serverId: string;
@@ -48,50 +68,75 @@ function readWorkspaceDescriptor(
   return mapKey ? workspaces.get(mapKey) : undefined;
 }
 
-function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
+function readLiveWorkspaceIndex(): ReadonlyMap<string, SwitcherWorkspaceCandidate> {
   const hostRuntime = getHostRuntimeStore();
   const hosts = hostRuntime.getHosts();
   const sessions = useSessionStore.getState().sessions;
 
-  const projectHosts = hosts.map((host) => {
+  const snapshots: SwitcherHostSnapshot[] = hosts.map((host) => {
     const session = sessions[host.serverId];
     return {
       serverId: host.serverId,
       serverName: host.label,
       isOnline: hostRuntime.getSnapshot(host.serverId)?.connectionStatus === "online",
-      workspaces: Array.from(session?.workspaces.values() ?? []),
-      projects: Array.from(session?.projects.values() ?? []),
+      workspaces: session?.workspaces,
+      projects: session?.projects,
     };
   });
 
+  const previous = cachedSnapshot;
+  if (
+    previous?.hosts.length === snapshots.length &&
+    snapshots.every((host, index) => {
+      const saved = previous.hosts[index]!;
+      return (
+        host.serverId === saved.serverId &&
+        host.serverName === saved.serverName &&
+        host.isOnline === saved.isOnline &&
+        host.workspaces === saved.workspaces &&
+        host.projects === saved.projects
+      );
+    })
+  ) {
+    return previous.eligible;
+  }
+
+  const eligible = indexWorkspaceSwitcherCandidates(readLiveWorkspaceCandidates(snapshots));
+  cachedSnapshot = { hosts: snapshots, eligible };
+  return eligible;
+}
+
+function* readLiveWorkspaceCandidates(
+  snapshots: SwitcherHostSnapshot[],
+): Iterable<SwitcherWorkspaceCandidate> {
+  const projectHosts = snapshots.map((host) => ({
+    ...host,
+    workspaces: Array.from(host.workspaces?.values() ?? []),
+    projects: Array.from(host.projects?.values() ?? []),
+  }));
   const { projects, unownedWorkspaces } = buildProjects({ hosts: projectHosts });
-  const candidates: SwitcherWorkspaceCandidate[] = [];
 
   for (const project of projects) {
     for (const host of project.hosts) {
       for (const workspace of host.workspaces) {
-        candidates.push(
-          toCandidate({
-            serverId: host.serverId,
-            workspace,
-            project: {
-              viewKey: project.viewKey,
-              name: project.projectName,
-              id: host.projectId,
-              repoRoot: host.repoRoot,
-              customIconRevision: host.customIconRevision,
-              iconRevision: host.iconRevision,
-            },
-          }),
-        );
+        yield toCandidate({
+          serverId: host.serverId,
+          workspace,
+          project: {
+            viewKey: project.viewKey,
+            name: project.projectName,
+            id: host.projectId,
+            repoRoot: host.repoRoot,
+            customIconRevision: host.customIconRevision,
+            iconRevision: host.iconRevision,
+          },
+        });
       }
     }
   }
   for (const { serverId, workspace } of unownedWorkspaces) {
-    candidates.push(toCandidate({ serverId, workspace, project: null }));
+    yield toCandidate({ serverId, workspace, project: null });
   }
-
-  return candidates;
 }
 
 export function isWorkspaceCandidateStillLive(target: ActiveWorkspaceSelection): boolean {
@@ -114,10 +159,5 @@ export function readWorkspaceSwitcherCandidates(input: {
   currentWorkspace: ActiveWorkspaceSelection | null;
   limit?: number;
 }): SwitcherWorkspaceCandidate[] {
-  return buildWorkspaceSwitcherCandidates({
-    mru: input.mru,
-    currentWorkspace: input.currentWorkspace,
-    availableWorkspaces: readLiveWorkspaceCandidates(),
-    limit: input.limit,
-  });
+  return selectWorkspaceSwitcherCandidates(input, readLiveWorkspaceIndex());
 }
