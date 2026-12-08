@@ -3927,10 +3927,12 @@ test("offerOutOfBand asks before marking dispatching, awaits markDispatching bef
   });
   let handlerRunCalls = 0;
 
+  let running = true;
+  const dispatched: string[][] = [];
   const delivery = createAgentMessageDelivery({
     store,
     schedule: clock.schedule,
-    isRunning: () => true,
+    isRunning: () => running,
     tryRunOutOfBand: async (request, onAccepted) => {
       const text = String(request.prompt).trim();
       if (text !== "/handled") {
@@ -3943,7 +3945,10 @@ test("offerOutOfBand asks before marking dispatching, awaits markDispatching bef
       order.push("handler:run");
       return true;
     },
-    dispatch: async () => "turn_started",
+    dispatch: async (request) => {
+      dispatched.push([...request.messageIds]);
+      return "turn_started";
+    },
     onError: (error) => {
       errors.push(error);
     },
@@ -3966,9 +3971,10 @@ test("offerOutOfBand asks before marking dispatching, awaits markDispatching bef
     { id: "normal-1", state: "queued" },
   ]);
 
-  // 2. Store failure during markDispatching aborts before handler runs and keeps the item queued.
+  // 2. Store failure during markDispatching aborts before handler runs and keeps the item queued,
+  //    so it still dispatches cleanly at the next turn end.
   failNextMark = true;
-  await delivery.enqueue({
+  const failedOobReceipt = await delivery.enqueue({
     recipientId: "parent-fail",
     messageId: "oob-fail",
     text: "/handled",
@@ -3979,6 +3985,12 @@ test("offerOutOfBand asks before marking dispatching, awaits markDispatching bef
   expect((await delivery.list("parent-fail")).items).toMatchObject([
     { id: "oob-fail", state: "queued" },
   ]);
+
+  running = false;
+  delivery.notifyTurnEnded("parent-fail");
+  await expect(failedOobReceipt.dispatched).resolves.toBe("turn_started");
+  expect(dispatched).toContainEqual(["oob-fail"]);
+  running = true;
 
   // 3. Accepted offer strictly finishes awaiting markDispatching BEFORE running the provider handler.
   order.length = 0;
@@ -4225,4 +4237,95 @@ test("out-of-band command stays queued and retryable when store.markDispatching 
 
   running = false;
   await delivery.close();
+});
+
+test("promote resolves dispatched: [] and holds the row queued when Stop or failed start interrupts before admission", async () => {
+  // 1. Stop arrives before admission while dispatch is starting.
+  const stopListeners = new Set<(recipientId: string) => void>();
+  let running = true;
+  let dispatchEntered!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => {
+    dispatchEntered = resolve;
+  });
+  let releaseDispatch!: () => void;
+  const dispatchGate = new Promise<void>((resolve) => {
+    releaseDispatch = resolve;
+  });
+  const stopDelivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => running,
+    onStop: (listener) => {
+      stopListeners.add(listener);
+      return () => stopListeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      dispatchEntered();
+      await dispatchGate;
+      if (!request.admit()) throw new Error("Stopped before admission");
+      return "turn_started";
+    },
+    onError: () => undefined,
+  });
+  await stopDelivery.enqueue({
+    recipientId: "recipient",
+    messageId: "stop-before-admit",
+    text: "Paused prompt",
+    activeTurnBehavior: "queue",
+  });
+  running = false;
+  for (const listener of stopListeners) listener("recipient");
+  await vi.waitFor(async () => expect((await stopDelivery.list("recipient")).held).toBe(true));
+
+  const promotedStop = await stopDelivery.promote("recipient", "stop-before-admit", "interrupt");
+  expect(promotedStop.status).toBe("promoted");
+  await enteredPromise;
+  // Stop arrives before request.admit() runs.
+  for (const listener of stopListeners) listener("recipient");
+  releaseDispatch();
+  if (promotedStop.status === "promoted") {
+    await expect(promotedStop.dispatched).resolves.toEqual([]);
+  }
+  expect(await stopDelivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "stop-before-admit", state: "queued" }],
+  });
+  await stopDelivery.close();
+
+  // 2. Provider start fails before admission -> dispatched resolves [] and row stays queued + held.
+  let failStart = true;
+  const errors: unknown[] = [];
+  const failDelivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => false,
+    dispatch: async () => {
+      if (failStart) {
+        failStart = false;
+        throw new Error("provider unavailable");
+      }
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+  await failDelivery.enqueue({
+    recipientId: "recipient",
+    messageId: "fail-before-admit",
+    text: "Will fail start",
+    activeTurnBehavior: "queue",
+  });
+  await vi.waitFor(async () => expect((await failDelivery.list("recipient")).held).toBe(true));
+
+  failStart = true;
+  const promotedFail = await failDelivery.promote("recipient", "fail-before-admit", "interrupt");
+  expect(promotedFail.status).toBe("promoted");
+  if (promotedFail.status === "promoted") {
+    await expect(promotedFail.dispatched).resolves.toEqual([]);
+  }
+  expect(await failDelivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "fail-before-admit", state: "queued" }],
+  });
+  expect(errors.length).toBeGreaterThanOrEqual(1);
+  await failDelivery.close();
 });

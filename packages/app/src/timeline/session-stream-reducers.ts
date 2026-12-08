@@ -2092,6 +2092,7 @@ export function deriveAgentStreamTurnLiveness(
       transitions.push({
         type: "stream_open",
         turn: { turnId: event.turnId, startedAt: timestamp },
+        fromPrompt: true,
       });
     } else if (event.type === "turn_completed" || event.type === "turn_canceled") {
       transitions.push({

@@ -15,7 +15,7 @@ export type TurnLiveness =
 
 export type TurnLivenessTransition =
   | { type: "snapshot"; activeTurn: ActiveTurnIdentity | null; nextTurnPending?: boolean }
-  | { type: "stream_open"; turn: ActiveTurnIdentity }
+  | { type: "stream_open"; turn: ActiveTurnIdentity; fromPrompt?: boolean }
   | { type: "stream_close"; turnId: string | null; nextTurnPending?: boolean }
   | { type: "cancellation_started"; requestId: number }
   | { type: "cancellation_settled"; requestId: number }
@@ -220,6 +220,15 @@ export function reduceTurnLiveness(
     return reduceSnapshotTurnLiveness(current, transition);
   }
 
+  if (
+    transition.fromPrompt &&
+    current.phase === "open" &&
+    current.turnId !== null &&
+    transition.turn.turnId !== null &&
+    current.turnId !== transition.turn.turnId
+  ) {
+    return current;
+  }
   if (isClosedTurnId(current, transition.turn.turnId)) {
     return current;
   }

@@ -185,16 +185,25 @@ describe("turn activity", () => {
 
     // Starting turn-2 transitions directly from pending_next to open.
     const nextStartedAt = new Date("2026-07-31T10:01:00.000Z");
-    expect(
-      reduceTurnLiveness(pendingNext, {
-        type: "stream_open",
-        turn: { turnId: "turn-2", startedAt: nextStartedAt },
-      }),
-    ).toEqual({
+    const openTurn2 = reduceTurnLiveness(pendingNext, {
+      type: "stream_open",
+      turn: { turnId: "turn-2", startedAt: nextStartedAt },
+      fromPrompt: true,
+    });
+    expect(openTurn2).toEqual({
       phase: "open",
       turnId: "turn-2",
       startedAt: nextStartedAt,
       cancellationRequestId: null,
     });
+
+    // A prompt-derived stream_open for a different turn never overwrites an already-open identified turn.
+    expect(
+      reduceTurnLiveness(openTurn2, {
+        type: "stream_open",
+        turn: { turnId: "turn-3", startedAt: new Date("2026-07-31T10:02:00.000Z") },
+        fromPrompt: true,
+      }),
+    ).toBe(openTurn2);
   });
 });

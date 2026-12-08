@@ -19708,8 +19708,23 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
 
   const timelineOrder: string[] = [];
   const baseStore = createMemoryAgentMessageQueueStore();
+  let holdMarkDispatching: (() => void) | null = null;
+  let markDispatchingEntered: (() => void) | null = null;
   const store = {
     ...baseStore,
+    markDispatching: async (recipientId: string, ids: readonly string[], at: string) => {
+      if (markDispatchingEntered) {
+        const notify = markDispatchingEntered;
+        markDispatchingEntered = null;
+        notify();
+      }
+      if (holdMarkDispatching) {
+        await new Promise<void>((resolve) => {
+          holdMarkDispatching = resolve;
+        });
+      }
+      return baseStore.markDispatching(recipientId, ids, at);
+    },
     remove: async (recipientId: string, ids: readonly string[]) => {
       timelineOrder.push(`queue_remove:${ids.join(",")}`);
       return baseStore.remove(recipientId, ids);
@@ -19838,7 +19853,7 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
     expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBeUndefined();
     expect((await delivery.list(agent.id)).items.map((item) => item.id)).toEqual(["notif-collect"]);
 
-    // 2. withdrawPending releases a queued follow-up claim deterministically.
+    // 2. withdrawPending releases an active queued_follow_up claim deterministically.
     await delivery.clearRecipient(agent.id);
     const turn3 = manager.streamAgent(agent.id, "Turn 3", { clientMessageId: "t3" });
     const started3 = await turn3.next();
@@ -19854,21 +19869,35 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
       if (!timer.canceled) timer.callback();
     }
     expect(delivery.hasReadyFollowUp(agent.id)).toBe(true);
-    // Withdraw the peer message via withdrawPending before Turn 3 drains -> claim clears cleanly.
-    const removedCount = delivery.withdrawPending(
-      agent.id,
-      (source) => source.kind === "agent-message" && source.agentId === "peer-agent",
-    );
-    expect(removedCount).toBe(1);
+
+    // Pause store.markDispatching so Turn 3 finalizes with an active queued_follow_up claim
+    // while peer-1 is still queued in memory.
+    let markEntered = false;
+    markDispatchingEntered = () => {
+      markEntered = true;
+    };
+    holdMarkDispatching = () => undefined;
     session.pushEvent({
       type: "turn_completed",
       provider: "codex",
       turnId: started3.value?.type === "turn_started" ? started3.value.turnId : undefined,
     });
     for await (const _ of turn3) {
-      // drain
+      // drain Turn 3
     }
+    await vi.waitFor(() => expect(markEntered).toBe(true));
+    expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBe(true);
+
+    // Withdrawing the waiting peer message while queued_follow_up is claimed releases the claim.
+    const removedCount = delivery.withdrawPending(
+      agent.id,
+      (source) => source.kind === "agent-message" && source.agentId === "peer-agent",
+    );
+    expect(removedCount).toBe(1);
     expect(toAgentPayload(manager.getAgent(agent.id)!).nextTurnPending).toBeUndefined();
+    const releaseMark = holdMarkDispatching;
+    holdMarkDispatching = null;
+    releaseMark?.();
   } finally {
     unsubscribe();
     await delivery.close();
