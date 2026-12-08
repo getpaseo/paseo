@@ -1,10 +1,19 @@
-import { existsSync, statSync } from "node:fs";
+import { statSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { parseInternalLink, type PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
+import { KNOWN_CLI_COMMANDS, ROOT_STOP_FLAGS, ROOT_VALUE_OPTIONS } from "./cli.js";
+
+// The desktop app requires the built form of this module from CommonJS, so
+// nothing in its static import graph may use top-level await.
 
 export type CliInvocation =
   | { kind: "cli"; argv: string[] }
-  | { kind: "open-project"; resolvedPath: string };
+  | { kind: "open-project"; resolvedPath: string }
+  | { kind: "internal-link"; target: PaseoInternalLinkTarget };
+
+// Added by the OS, the Linux launcher or a debugger; they are never CLI arguments.
+const LAUNCH_SWITCH_PREFIXES = ["-psn_", "--class=", "--no-sandbox", "--remote-debugging-port="];
 
 export function isPathLikeArg(arg: string): boolean {
   return (
@@ -31,40 +40,70 @@ export function expandUserPath(inputPath: string): string {
   return inputPath;
 }
 
-export function isExistingDirectory(input: { pathArg: string; cwd: string }): boolean {
+function resolveExisting(input: {
+  pathArg: string;
+  cwd: string;
+}): { resolvedPath: string; stats: Stats } | null {
   const resolvedPath = path.resolve(input.cwd, expandUserPath(input.pathArg));
-
-  if (!existsSync(resolvedPath)) {
-    return false;
+  try {
+    return { resolvedPath, stats: statSync(resolvedPath) };
+  } catch {
+    return null;
   }
-
-  return statSync(resolvedPath).isDirectory();
 }
 
-export function classifyInvocation(input: {
-  argv: string[];
-  knownCommands: ReadonlySet<string>;
-  cwd: string;
-}): CliInvocation {
-  const [firstArg] = input.argv;
-  if (!firstArg) {
-    return { kind: "cli", argv: input.argv };
-  }
+export function isExistingDirectory(input: { pathArg: string; cwd: string }): boolean {
+  return resolveExisting(input)?.stats.isDirectory() ?? false;
+}
 
-  if (firstArg.startsWith("-")) {
-    return { kind: "cli", argv: input.argv };
+// Several arguments are a drag-and-drop only if every one of them exists.
+function openFirstDroppedDirectory(pathArgs: string[], cwd: string): CliInvocation | null {
+  const dropped = pathArgs.flatMap((pathArg) => resolveExisting({ pathArg, cwd }) ?? []);
+  if (dropped.length !== pathArgs.length) {
+    return null;
   }
+  const directory = dropped.find((entry) => entry.stats.isDirectory());
+  return directory ? { kind: "open-project", resolvedPath: directory.resolvedPath } : null;
+}
 
-  if (input.knownCommands.has(firstArg)) {
-    return { kind: "cli", argv: input.argv };
+function findInternalLink(args: string[]): CliInvocation | null {
+  for (const arg of args) {
+    const target = parseInternalLink(arg);
+    if (target) {
+      return { kind: "internal-link", target };
+    }
   }
+  return null;
+}
 
-  if (isExistingDirectory({ pathArg: firstArg, cwd: input.cwd })) {
-    return {
-      kind: "open-project",
-      resolvedPath: path.resolve(input.cwd, expandUserPath(firstArg)),
-    };
+function isCliOnlyArg(arg: string): boolean {
+  return arg === "help" || ROOT_STOP_FLAGS.has(arg) || KNOWN_CLI_COMMANDS.has(arg);
+}
+
+/**
+ * Decides what a `paseo` argument list asks for. The CLI and the desktop app share
+ * this, because on Windows one executable serves both.
+ */
+export function classifyInvocation(input: { argv: string[]; cwd: string }): CliInvocation {
+  const args = input.argv.filter(
+    (arg) => !LAUNCH_SWITCH_PREFIXES.some((prefix) => arg.startsWith(prefix)),
+  );
+  const cli: CliInvocation = { kind: "cli", argv: args };
+
+  const targets: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (isCliOnlyArg(arg)) {
+      return cli;
+    }
+    if (arg === "--open-project") {
+      return openFirstDroppedDirectory(args.slice(index + 1, index + 2), input.cwd) ?? cli;
+    }
+    if (ROOT_VALUE_OPTIONS.has(arg)) {
+      index += 1;
+    } else if (!arg.startsWith("-")) {
+      targets.push(arg);
+    }
   }
-
-  return { kind: "cli", argv: input.argv };
+  return findInternalLink(targets) ?? openFirstDroppedDirectory(targets, input.cwd) ?? cli;
 }
