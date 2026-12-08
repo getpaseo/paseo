@@ -3,6 +3,8 @@ import {
   buildWorkspaceSwitcherCandidates,
   DEFAULT_WORKSPACE_SWITCHER_LIMIT,
   isWorkspaceCandidateEligible,
+  indexWorkspaceSwitcherCandidates,
+  selectWorkspaceSwitcherCandidates,
   type SwitcherWorkspaceCandidate,
 } from "./candidates";
 
@@ -71,6 +73,18 @@ describe("buildWorkspaceSwitcherCandidates", () => {
 
     expect(candidates).toHaveLength(DEFAULT_WORKSPACE_SWITCHER_LIMIT);
     expect(candidates.map((item) => item.workspaceId)).toEqual(["w1", "w4", "w2", "w5", "w3"]);
+  });
+
+  it("reuses the activity ranking with different recent visits", () => {
+    const workspaces = Array.from({ length: 40 }, (_, index) =>
+      makeWorkspace(String(index), { activityAt: new Date(index) }),
+    );
+    const index = indexWorkspaceSwitcherCandidates(workspaces);
+    const select = (currentWorkspace: SwitcherWorkspaceCandidate) =>
+      selectWorkspaceSwitcherCandidates({ currentWorkspace, mru: [], limit: 32 }, index);
+
+    expect(select(workspaces[39]!)).toEqual(workspaces.slice(8).toReversed());
+    expect(select(workspaces[0]!)).toEqual([workspaces[0], ...workspaces.slice(9).toReversed()]);
   });
 
   it("keeps stable ties and the first eligible duplicate at the backfill cutoff", () => {

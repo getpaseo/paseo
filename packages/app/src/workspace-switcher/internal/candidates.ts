@@ -2,6 +2,11 @@ import type { PrHint } from "@/git/pr-hint";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 
 export const DEFAULT_WORKSPACE_SWITCHER_LIMIT = 5;
+const CACHED_ACTIVITY_LIMIT = 32;
+const recentByIndex = new WeakMap<
+  ReadonlyMap<string, SwitcherWorkspaceCandidate>,
+  readonly SwitcherWorkspaceCandidate[] | null
+>();
 
 export interface SwitcherWorkspaceCandidate {
   serverId: string;
@@ -126,7 +131,21 @@ export function selectWorkspaceSwitcherCandidates(
   const slots = limit - ordered.length;
   if (slots <= 0) return ordered;
 
-  if (slots <= 32) {
+  if (limit <= CACHED_ACTIVITY_LIMIT) {
+    let recent = recentByIndex.get(eligibleByKey);
+    if (recent === undefined) {
+      recent = selectRecentCandidates(eligibleByKey.values(), new Set(), CACHED_ACTIVITY_LIMIT);
+      recentByIndex.set(eligibleByKey, recent);
+    }
+    if (recent) {
+      // Excluding the current workspace and MRU can remove at most limit - slots entries.
+      return ordered.concat(
+        recent.filter((item) => !included.has(item.workspaceKey)).slice(0, slots),
+      );
+    }
+  }
+
+  if (slots <= CACHED_ACTIVITY_LIMIT) {
     const best = selectRecentCandidates(eligibleByKey.values(), included, slots);
     if (best) return ordered.concat(best);
   }
