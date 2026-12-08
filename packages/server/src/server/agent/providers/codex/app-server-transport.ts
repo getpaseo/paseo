@@ -230,6 +230,8 @@ export class CodexAppServerClient {
   private unexpectedTerminationHandler: UnexpectedTerminationHandler | null = null;
   private nextId = 1;
   private disposed = false;
+  private exited = false;
+  private disposing: Promise<void> | null = null;
   private stderrBuffer = "";
 
   constructor(
@@ -286,6 +288,7 @@ export class CodexAppServerClient {
       );
     };
     child.on("exit", (code, signal) => {
+      this.exited = true;
       // Startup retries need complete diagnostics. Node drains the child's
       // stdio before close, but exit can precede the final stderr data.
       if (!isInitializing()) reportExit(code, signal);
@@ -346,23 +349,38 @@ export class CodexAppServerClient {
     this.child.stdin.write(`${JSON.stringify(payload)}\n`);
   }
 
-  async dispose(): Promise<void> {
+  dispose(options?: { force?: boolean }): Promise<void> {
+    this.disposing ??= this.disposeProcess(options?.force ?? false).finally(() => {
+      this.disposing = null;
+    });
+    return this.disposing;
+  }
+
+  private async disposeProcess(force: boolean): Promise<void> {
     this.disposed = true;
     this.unexpectedTerminationHandler = null;
     this.stdoutLineReader.close();
     this.rejectPending(new Error("Codex app-server client is closed"));
-    try {
-      this.child.stdin.end();
-    } catch {
-      // ignore
+    if (!force) {
+      try {
+        this.child.stdin.end();
+      } catch {
+        // ignore
+      }
     }
+    if (this.exited) return;
+    // A launcher can exit on SIGTERM while its stopped child remains alive.
+    // Send SIGKILL to the tree on the first pass when retiring a wedged runtime.
     const result = await terminateWithTreeKill(this.child, {
-      gracefulTimeoutMs: APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+      gracefulSignal: force ? "SIGKILL" : "SIGTERM",
+      gracefulTimeoutMs: force
+        ? APP_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS
+        : APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: APP_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS,
       onForceSignal: () => {
         this.logger.warn(
-          { timeoutMs: APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS },
-          "Codex app-server did not exit after SIGTERM; sending SIGKILL",
+          { force },
+          "Codex app-server did not exit after the first signal; sending SIGKILL",
         );
       },
     });

@@ -96,6 +96,7 @@ import {
   findExecutable,
   probeExecutable,
 } from "../../../executable-resolution/executable-resolution.js";
+import { withTimeout } from "../../../utils/promise-timeout.js";
 import { createPathEquivalenceMatcher } from "../../../utils/path.js";
 import { spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
 import { extractCodexTerminalSessionId, nonEmptyString } from "./tool-call-mapper-utils.js";
@@ -190,6 +191,7 @@ function isCodexAlreadyUnarchivedError(error: unknown, threadId: string): boolea
 
 const TURN_START_TIMEOUT_MS = 90 * 1000;
 const INTERRUPT_TIMEOUT_MS = 2_000;
+const INTERRUPT_EXIT_TIMEOUT_MS = 6_000;
 // `turn/interrupt` ends a turn but leaves the shell commands it started running.
 // Each terminate is bounded by the first constant. A turn start waits for the
 // interrupted turn's commands to end, at most the interrupt's own bound plus one
@@ -3901,6 +3903,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     string,
     { processIds: Set<string>; terminatedProcessIds: Set<string>; interruptAccepted: boolean }
   >();
+  private activeInterrupt: Promise<void> | null = null;
+  private resolveForegroundSettlement: (() => void) | null = null;
   private interruptedTurnCleanup: Promise<void> | null = null;
   private pendingUnlabeledTerminalInteractions = new Map<
     string,
@@ -4089,7 +4093,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     // ownership must live for the whole connection, including startup notifications.
     this.background.start({ client, thread: null });
     client.setUnexpectedTerminationHandler((error) => {
-      this.pendingNotifications = this.queueUnexpectedTermination(error);
+      this.pendingNotifications = this.queueUnexpectedTermination(client, error);
     });
     client.setNotificationHandler((method, params) => this.handleNotification(method, params));
     this.registerRequestHandlers();
@@ -4194,13 +4198,38 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
-  private async queueUnexpectedTermination(error: Error): Promise<void> {
-    this.connectionState = "disconnected";
+  private async queueUnexpectedTermination(
+    client: CodexAppServerClient,
+    error: Error,
+  ): Promise<void> {
+    if (!this.resolveForegroundSettlement) this.connectionState = "disconnected";
     this.background.stop();
     // Finish notifications already received from this process before ending
     // their turn, so queued retry notices cannot reopen a failed retry row.
     await this.pendingNotifications;
-    if (!this.closed) this.handleUnexpectedTermination(error);
+    await this.finishUnexpectedTermination(client, error);
+  }
+
+  private async finishUnexpectedTermination(
+    client: CodexAppServerClient,
+    error: Error,
+  ): Promise<void> {
+    if (this.closed || this.client !== client) return;
+    if (this.resolveForegroundSettlement && (this.activeForegroundTurnId || this.currentTurnId)) {
+      return;
+    }
+    try {
+      await client.dispose();
+    } catch (disposeError) {
+      if (!this.closed && this.client === client) this.connectionState = "connected";
+      this.logger.warn({ err: disposeError }, "Could not confirm Codex app-server exit");
+      return;
+    }
+    // Stop owns settlement while it is waiting on this process.
+    if (this.resolveForegroundSettlement && (this.activeForegroundTurnId || this.currentTurnId)) {
+      return;
+    }
+    if (!this.closed && this.client === client) this.handleUnexpectedTermination(error);
   }
 
   private handleUnexpectedTermination(error: Error): void {
@@ -5755,52 +5784,93 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async interrupt(): Promise<void> {
+    this.activeInterrupt ??= this.interruptForegroundTurn().finally(() => {
+      this.activeInterrupt = null;
+    });
+    return this.activeInterrupt;
+  }
+
+  private async interruptForegroundTurn(): Promise<void> {
     const pendingStart = this.pendingForegroundStart;
     if (pendingStart) {
       pendingStart.cancelRequested = true;
-      await pendingStart.promise;
+      await withTimeout(
+        pendingStart.promise,
+        INTERRUPT_TIMEOUT_MS,
+        "Cannot interrupt Codex while turn admission is pending",
+      );
     }
-    if (!this.client || !this.currentThreadId) {
-      if (
-        !this.activeForegroundTurnId &&
-        !this.currentTurnId &&
-        !this.pendingForegroundTurnIdentification
-      ) {
-        return;
-      }
-      throw new Error("Cannot interrupt Codex before the active thread is initialized");
-    }
-    let turnId = this.currentTurnId;
     const foregroundTurnId = this.activeForegroundTurnId;
-    const pendingIdentification = this.pendingForegroundTurnIdentification;
-    // turn/start is accepted before Codex publishes the native turn id. Keep the
-    // interrupt attached to this foreground turn until that ordered notification arrives.
-    if (
-      !turnId &&
-      foregroundTurnId &&
-      pendingIdentification?.foregroundTurnId === foregroundTurnId
-    ) {
-      turnId = await pendingIdentification.promise;
-    }
-    if (!turnId && !this.activeForegroundTurnId && !this.currentTurnId) {
-      return;
-    }
-    if (!turnId || (foregroundTurnId && this.activeForegroundTurnId !== foregroundTurnId)) {
-      throw new Error("Cannot interrupt Codex before turn/started identifies the active turn");
-    }
+    const nativeTurnId = this.currentTurnId;
+    if (!foregroundTurnId && !nativeTurnId) return;
+
     const client = this.client;
     const threadId = this.currentThreadId;
+    if (!client || !threadId) {
+      throw new Error("Cannot interrupt Codex before the active thread is initialized");
+    }
+
+    let resolveSettlement!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettlement = resolve;
+    });
+    this.resolveForegroundSettlement = resolveSettlement;
+    const stillOwnsTurn = () =>
+      this.resolveForegroundSettlement === resolveSettlement &&
+      this.client === client &&
+      (foregroundTurnId
+        ? this.activeForegroundTurnId === foregroundTurnId
+        : this.currentTurnId === nativeTurnId);
+    try {
+      // One grace window covers identification, the RPC, and the terminal notification.
+      // An acknowledgement alone does not release the foreground slot.
+      await withTimeout(
+        Promise.race([
+          settled,
+          this.requestForegroundInterrupt(client, threadId, stillOwnsTurn, settled),
+        ]),
+        INTERRUPT_TIMEOUT_MS,
+        "Codex turn did not settle after interrupt",
+      );
+    } catch (error) {
+      if (!stillOwnsTurn() || this.closed) return;
+      this.logger.debug({ err: error, threadId }, "Retiring Codex app-server after interrupt");
+      await withTimeout(
+        client.dispose({ force: true }),
+        INTERRUPT_EXIT_TIMEOUT_MS,
+        "Codex app-server did not report exit within the interrupt budget",
+      );
+      if (this.closed || this.client !== client) return;
+      const cancelTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
+      this.client = null;
+      this.connectionState = "disconnected";
+      this.background.stop();
+      this.runningShellTurnIds.clear();
+      this.terminalProcessIdsByTurnId.clear();
+      this.currentThreadId = this.savedCurrentThreadId();
+      if (cancelTurn) this.settleInterruptedTurn();
+    } finally {
+      this.resolveForegroundSettlement = null;
+      resolveSettlement();
+    }
+  }
+
+  private async requestForegroundInterrupt(
+    client: CodexAppServerClient,
+    threadId: string,
+    stillOwnsTurn: () => boolean,
+    settled: Promise<void>,
+  ): Promise<void> {
+    const turnId = this.currentTurnId ?? (await this.pendingForegroundTurnIdentification?.promise);
+    if (!stillOwnsTurn()) return;
+    if (!turnId) throw new Error("Codex did not identify the active turn");
     const interruptRequest = client.request(
       "turn/interrupt",
-      {
-        threadId,
-        turnId,
-      },
+      { threadId, turnId },
       INTERRUPT_TIMEOUT_MS,
     );
-    // Once Codex accepts the interrupt, end the commands this turn started. Registered
-    // before the await, so a turn start racing this interrupt waits for it. An already-idle
-    // turn was not interrupted, and what it left running stays.
+    // Register the cleanup before awaiting acknowledgement so the next start waits
+    // for the interrupted turn's commands even if turn/completed arrives first.
     this.trackInterruptedTurnCleanup(
       interruptRequest.then(
         () => this.endInterruptedTurnProcesses(client, threadId, turnId),
@@ -5810,15 +5880,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     try {
       await interruptRequest;
     } catch (error) {
-      if (!isCodexAlreadyIdleInterrupt(error)) {
-        throw error;
-      }
-      this.activeForegroundTurnId = null;
-      this.activeClientMessageId = null;
-      this.currentTurnId = null;
-      this.pendingForegroundTurnIdentification?.resolve(null);
-      this.pendingForegroundTurnIdentification = null;
+      if (!isCodexAlreadyIdleInterrupt(error)) throw error;
+      if (stillOwnsTurn()) this.settleInterruptedTurn();
+      return;
     }
+    await settled;
+  }
+
+  private settleInterruptedTurn(): void {
+    this.clearPendingPermissions();
+    this.completePendingRootCompactions();
+    this.finishInterruptedTurn();
   }
 
   stopBackgroundWork(id: string): Promise<void> {
@@ -6410,11 +6482,19 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleNotification(method: string, params: unknown): Promise<void> {
     // An image must exist before its event, and completion must follow that event.
     // Transport callbacks cannot await: the session owns their ordered drain.
+    const client = this.client;
     const next = this.pendingNotifications.then(() => {
-      return this.closed ? undefined : this.processNotification(method, params);
+      return this.closed || this.client !== client
+        ? undefined
+        : this.processNotification(method, params);
     });
     this.pendingNotifications = next.catch((error: unknown) => {
-      this.handleUnexpectedTermination(error instanceof Error ? error : new Error(String(error)));
+      const failure = error instanceof Error ? error : new Error(String(error));
+      if (!client) {
+        this.handleUnexpectedTermination(failure);
+        return;
+      }
+      return this.finishUnexpectedTermination(client, failure);
     });
     return this.pendingNotifications;
   }
@@ -7234,9 +7314,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.settleStreamRetry({ status: "failed", error });
       this.emitEvent({ type: "turn_failed", provider: CODEX_PROVIDER, error });
     } else if (parsed.status === "interrupted") {
-      this.settleStreamRetry({ status: "canceled" });
-      this.dismissInterruptedAsyncQuestions();
-      this.emitEvent({ type: "turn_canceled", provider: CODEX_PROVIDER, reason: "interrupted" });
+      this.finishInterruptedTurn();
+      return;
     } else {
       this.settleStreamRetry({ status: "completed" });
       if (this.planModeEnabled && this.latestPlanResult?.text) {
@@ -7248,6 +7327,23 @@ export class CodexAppServerAgentSession implements AgentSession {
         usage: this.latestUsage,
       });
     }
+    this.clearForegroundTurn();
+  }
+
+  private finishInterruptedTurn(): void {
+    const turnId = this.activeForegroundTurnId ?? undefined;
+    this.settleStreamRetry({ status: "canceled" });
+    this.dismissInterruptedAsyncQuestions();
+    this.clearForegroundTurn();
+    this.emitEvent({
+      type: "turn_canceled",
+      provider: CODEX_PROVIDER,
+      reason: "interrupted",
+      turnId,
+    });
+  }
+
+  private clearForegroundTurn(): void {
     this.activeForegroundTurnId = null;
     this.activeClientMessageId = null;
     this.currentTurnId = null;
@@ -7255,6 +7351,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingForegroundTurnIdentification = null;
     this.pendingSubAgentNotificationsByThreadId.clear();
     this.resetTurnTrackingState();
+    this.resolveForegroundSettlement?.();
   }
 
   private handleTurnErrorNotification(

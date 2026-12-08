@@ -6446,7 +6446,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("reports when Codex rejects a foreground turn interrupt", async () => {
+  test("retires Codex when it rejects a foreground turn interrupt", async () => {
     const appServer = createFakeCodexAppServer({
       "turn/interrupt": async () => {
         throw new Error("A foreground turn is already active");
@@ -6460,16 +6460,14 @@ describe("Codex app-server provider", () => {
     );
 
     try {
-      const resultPromise = session.run("Wait for the child.");
-      await appServer.waitForTurnStart();
+      await session.startTurn("Wait for the child.");
+      const started = waitForNextEvent(session, "turn_started");
       appServer.startsTurn({ threadId: "thread-1", turnId: "turn-waiting-for-child" });
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await started;
+      const canceled = waitForNextEvent(session, "turn_canceled");
 
-      await expect(session.interrupt()).rejects.toThrow("A foreground turn is already active");
-
-      appServer.completeTurn();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await resultPromise;
+      await expect(session.interrupt()).resolves.toBeUndefined();
+      await canceled;
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -6527,12 +6525,11 @@ describe("Codex app-server provider", () => {
 
       const interruptPromise = session.interrupt();
       appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await appServer.waitForRequest("turn/interrupt");
+      appServer.completeTurn({ status: "interrupted" });
       await interruptPromise;
 
       expect(interruptedTurns).toEqual([{ threadId: "thread-1", turnId: "turn-identified-late" }]);
-      appServer.completeTurn();
-      await new Promise<void>((resolve) => setImmediate(resolve));
       await resultPromise;
       appServer.assertNoErrors();
     } finally {
@@ -6630,30 +6627,29 @@ describe("Codex app-server provider", () => {
   });
 
   test("interrupts an autonomous Codex turn identified by live notifications", async () => {
-    const session = createSession();
-    const requests: Array<{ method: string; params: unknown }> = [];
-    session.activeForegroundTurnId = null;
-    session.client = {
-      request: async (method, params) => {
-        requests.push({ method, params });
-        return {};
-      },
-    };
+    const appServer = createFakeCodexAppServer({ "turn/interrupt": () => ({}) });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      { provider: "codex", sessionId: "thread-1" },
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      await session.connect();
+      const started = waitForNextEvent(session, "turn_started");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "autonomous-turn" });
+      await started;
 
-    await asInternals(session).handleNotification("turn/started", {
-      threadId: "test-thread",
-      turn: { id: "autonomous-turn" },
-    });
-
-    await session.interrupt();
-
-    expect(requests).toContainEqual({
-      method: "turn/interrupt",
-      params: {
-        threadId: "test-thread",
+      const interrupted = session.interrupt();
+      expect(await appServer.waitForRequest("turn/interrupt")).toEqual({
+        threadId: "thread-1",
         turnId: "autonomous-turn",
-      },
-    });
+      });
+      appServer.completeTurn({ status: "interrupted" });
+      await interrupted;
+    } finally {
+      await session.close();
+    }
   });
 
   test("never replaces the root identity with an early child thread start", async () => {
@@ -9833,7 +9829,10 @@ describe("Codex interactive resume startup", () => {
             event.item.text.includes("Working on the goal"),
         ),
       ).toBe(true);
-      await session.interrupt();
+      const interrupted = session.interrupt();
+      await appServer.waitForRequest("turn/interrupt");
+      appServer.completeTurn({ threadId: "saved-thread", status: "interrupted" });
+      await interrupted;
       expect(
         appServer.requests().find((request) => request.method === "turn/interrupt"),
       ).toMatchObject({ params: { threadId: "saved-thread", turnId: "autonomous-turn" } });
@@ -10265,5 +10264,87 @@ describe("legacy empty additions", () => {
       "diff --git a/empty.txt b/empty.txt\n--- /dev/null\n+++ b/empty.txt",
     );
     expect(item.detail.unifiedDiff).toContain("diff --git a/second.txt b/second.txt");
+  });
+});
+
+describe("Codex interrupt recovery", () => {
+  test.each([
+    "missing turn/started",
+    "missing turn/completed",
+    "interrupt RPC timeout",
+    "unconfirmed exit",
+    "resume",
+  ])("%s", async (scenario) => {
+    const first = createFakeCodexAppServer({
+      "turn/interrupt": () => (scenario === "interrupt RPC timeout" ? new Promise(() => {}) : {}),
+    });
+    const replacement = createFakeCodexAppServer();
+    const children = [first.child, replacement.child];
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => {
+        const child = children.shift();
+        if (!child) throw new Error("Unexpected Codex app-server spawn");
+        return child;
+      },
+    );
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const originalKill = first.child.kill;
+    if (scenario === "unconfirmed exit") first.child.kill = () => true;
+    let exitSignal: NodeJS.Signals | null = null;
+    first.child.once("exit", (_code, signal: NodeJS.Signals) => {
+      exitSignal = signal;
+      first.child.signalCode = signal;
+    });
+
+    try {
+      await session.startTurn("work");
+      if (scenario !== "missing turn/started") {
+        const started = waitForNextEvent(session, "turn_started");
+        first.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+        await started;
+      }
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const outcome = session.interrupt().then(
+        () => "resolved",
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      if (scenario === "unconfirmed exit") {
+        expect(await Promise.race([outcome, Promise.resolve("pending")])).toMatch(
+          /did not report exit/,
+        );
+        expect(exitSignal).toBeNull();
+        expect(events.some((event) => event.type === "turn_canceled")).toBe(false);
+        await expect(session.startTurn("later prompt")).rejects.toThrow(
+          "A foreground turn is already active",
+        );
+        return;
+      }
+
+      expect(await Promise.race([outcome, Promise.resolve("pending")])).toBe("resolved");
+      expect(exitSignal).toBe("SIGKILL");
+      expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
+      if (scenario === "resume") {
+        await session.startTurn("later prompt");
+        expect(replacement.requests()).toContainEqual(
+          expect.objectContaining({
+            method: "thread/resume",
+            params: expect.objectContaining({ threadId: "thread-1" }),
+          }),
+        );
+        expect(replacement.requests()).toContainEqual(
+          expect.objectContaining({ method: "turn/start" }),
+        );
+      }
+    } finally {
+      vi.useRealTimers();
+      first.child.kill = originalKill;
+      await session.close();
+    }
   });
 });
