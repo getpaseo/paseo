@@ -10,8 +10,10 @@ const FinalVoiceTurnSchema = z.object({
   }),
 });
 
+export type SavedVoiceTurn = GptVoiceHistoryItem & { turnId: string };
+
 export function captureGptVoiceTranscript(
-  persist: (item: GptVoiceHistoryItem) => Promise<void>,
+  persist: (item: SavedVoiceTurn) => Promise<void>,
   onError: (error: unknown) => void,
 ): (event: unknown) => void {
   const seen = new Set<string>();
@@ -23,6 +25,6 @@ export function captureGptVoiceTranscript(
     const text = transcript.trim();
     if (!text || seen.has(id)) return;
     seen.add(id);
-    pending = pending.then(() => persist({ role, text }).catch(onError));
+    pending = pending.then(() => persist({ role, text, turnId: id }).catch(onError));
   };
 }

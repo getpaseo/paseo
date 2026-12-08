@@ -1,3 +1,4 @@
+import { voiceTranscriptRowId, type StreamItem } from "@/types/stream";
 type Speaker = "user" | "assistant";
 
 export interface VoiceCaption {
@@ -5,10 +6,8 @@ export interface VoiceCaption {
   speaker: Speaker;
   text: string;
   final: boolean;
-}
-
-export function selectLiveCaptions(captions: readonly VoiceCaption[]) {
-  return captions.filter((caption) => !caption.final && caption.text.trim());
+  startedAt: Date;
+  awaitingSave?: boolean;
 }
 
 interface TurnEvent {
@@ -69,7 +68,14 @@ function mergeVoiceTurn(
 
   const text =
     typeof transcript === "string" && transcript.trim() ? transcript : (previous?.text ?? "");
-  const caption: VoiceCaption = { id, speaker: role, text, final };
+  const caption: VoiceCaption = {
+    id,
+    speaker: role,
+    text,
+    final,
+    startedAt: previous?.startedAt ?? new Date(),
+    awaitingSave: final && typeof transcript === "string" && Boolean(transcript.trim()),
+  };
   return previous
     ? replaceCaption(captions, index, caption)
     : [...captions.slice(1 - MAX_VISIBLE_CAPTIONS), caption];
@@ -79,4 +85,29 @@ function replaceCaption(captions: readonly VoiceCaption[], index: number, captio
   const next = captions.slice();
   next[index] = caption;
   return next;
+}
+
+export function appendVoiceCaptionRows(
+  head: StreamItem[],
+  saved: ReadonlySet<string>,
+  captions: readonly VoiceCaption[],
+  supportsTurnIds: boolean,
+): StreamItem[] {
+  const rows: StreamItem[] = [];
+  for (const caption of captions) {
+    if (!caption.text.trim() || (caption.final && !(supportsTurnIds && caption.awaitingSave)))
+      continue;
+    const id = voiceTranscriptRowId(caption.id);
+    if (saved.has(id)) continue;
+    rows.push({
+      id,
+      kind: "notification",
+      sourceType: "notification",
+      level: "info",
+      timestamp: caption.startedAt,
+      message: caption.text,
+      voiceTranscript: { speaker: caption.speaker, turnId: caption.id },
+    });
+  }
+  return rows.length ? [...head, ...rows] : head;
 }

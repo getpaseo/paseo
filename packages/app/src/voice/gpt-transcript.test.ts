@@ -1,5 +1,6 @@
+import { reduceStreamUpdate } from "@/types/stream";
 import { expect, test } from "vitest";
-import { selectLiveCaptions, updateVoiceCaptions, type VoiceCaption } from "./gpt-transcript";
+import { appendVoiceCaptionRows, updateVoiceCaptions, type VoiceCaption } from "./gpt-transcript";
 
 function addEvents(events: unknown[]): readonly VoiceCaption[] {
   return events.reduce<readonly VoiceCaption[]>(
@@ -17,7 +18,7 @@ test("routes interleaved streaming deltas and final text to the right captions",
       { type: "turn.done", turn: { id: "question", role: "user", transcript: "Wait." } },
       { type: "turn.delta", turn_id: "reply", delta: " is…" },
     ]),
-  ).toEqual([
+  ).toMatchObject([
     { id: "reply", speaker: "assistant", text: "The answer is…", final: false },
     { id: "question", speaker: "user", text: "Wait.", final: true },
   ]);
@@ -45,7 +46,7 @@ test("uses the finalized transcript instead of keeping draft words", () => {
       { type: "turn.delta", turn_id: "a", delta: " it's done" },
       { type: "turn.done", turn: { id: "a", role: "assistant", transcript: "It's done." } },
     ]),
-  ).toEqual([{ id: "a", speaker: "assistant", text: "It's done.", final: true }]);
+  ).toMatchObject([{ id: "a", speaker: "assistant", text: "It's done.", final: true }]);
 });
 
 test("preserves what was spoken when an interrupted turn has an empty final transcript", () => {
@@ -55,7 +56,7 @@ test("preserves what was spoken when an interrupted turn has an empty final tran
       { type: "turn.delta", turn_id: "a", delta: "Let me check" },
       { type: "turn.done", turn: { id: "a", role: "assistant", transcript: "" } },
     ]),
-  ).toEqual([{ id: "a", speaker: "assistant", text: "Let me check", final: true }]);
+  ).toMatchObject([{ id: "a", speaker: "assistant", text: "Let me check", final: true }]);
 });
 
 test("removes a completed turn from live captions while overlapping speech continues", () => {
@@ -63,7 +64,10 @@ test("removes a completed turn from live captions while overlapping speech conti
     { type: "turn.created", turn: { id: "one", role: "user", transcript: "Yes" } },
     { type: "turn.created", turn: { id: "two", role: "assistant", transcript: "Yes" } },
   ]);
-  expect(selectLiveCaptions(captions).map((caption) => caption.id)).toEqual(["one", "two"]);
+  expect(appendVoiceCaptionRows([], new Set(), captions, true).map((row) => row.id)).toEqual([
+    "voice-transcript:one",
+    "voice-transcript:two",
+  ]);
   const next = updateVoiceCaptions(
     captions,
     JSON.stringify({
@@ -71,5 +75,27 @@ test("removes a completed turn from live captions while overlapping speech conti
       turn: { id: "one", role: "user", transcript: "Yes" },
     }),
   );
-  expect(selectLiveCaptions(next).map((caption) => caption.id)).toEqual(["two"]);
+  const saved = reduceStreamUpdate(
+    [],
+    {
+      type: "timeline",
+      provider: "codex",
+      item: {
+        type: "notification",
+        level: "info",
+        message: "Yes",
+        voiceTranscript: { speaker: "user", turnId: "one" },
+      },
+    },
+    new Date(),
+  );
+  const savedIds = new Set(saved.map((row) => row.id));
+  expect(saved[0].id).toBe("voice-transcript:one");
+  expect(appendVoiceCaptionRows([], new Set(), next, true)).toHaveLength(2);
+  expect(appendVoiceCaptionRows([], savedIds, next, true).map((row) => row.id)).toEqual([
+    "voice-transcript:two",
+  ]);
+  expect(appendVoiceCaptionRows([], new Set(), next, false).map((row) => row.id)).toEqual([
+    "voice-transcript:two",
+  ]);
 });

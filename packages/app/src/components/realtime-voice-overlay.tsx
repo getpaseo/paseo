@@ -1,16 +1,15 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useCallback, useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
+import { Pressable, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import Mic from "lucide-react-native/icons/mic";
 import MicOff from "lucide-react-native/icons/mic-off";
 import Square from "lucide-react-native/icons/square";
 import VolumeX from "lucide-react-native/icons/volume-x";
 import { FOOTER_HEIGHT } from "@/constants/layout";
-import { useVoiceCaptions, useVoiceTelemetry } from "@/contexts/voice-context";
+import { useVoiceTelemetry } from "@/contexts/voice-context";
 import { AppearanceText as Text } from "@/appearance/text";
-import { selectLiveCaptions } from "@/voice/gpt-transcript";
 import { VolumeMeter } from "./volume-meter";
 
 interface RealtimeVoiceOverlayProps {
@@ -124,33 +123,6 @@ export function RealtimeVoiceOverlay({
   );
 }
 
-export function LiveVoiceCaptions({ visible }: { visible: boolean }) {
-  const captions = useVoiceCaptions();
-  const visibleCaptions = useMemo(() => selectLiveCaptions(captions), [captions]);
-  const { t } = useTranslation();
-  const { height } = useWindowDimensions();
-  const transcriptStyle = useMemo(
-    () => [styles.captions, { maxHeight: Math.round(height * 0.34) }],
-    [height],
-  );
-  const scroll = useRef<ScrollView>(null);
-  const follow = useCallback(() => scroll.current?.scrollToEnd({ animated: false }), []);
-  if (!visible || !visibleCaptions.length) return null;
-  return (
-    <ScrollView ref={scroll} onContentSizeChange={follow} style={transcriptStyle}>
-      {visibleCaptions.map((caption) => (
-        <Text key={caption.id} style={styles.caption}>
-          <Text style={styles.captionSpeaker}>
-            {caption.speaker === "user" ? t("realtimeVoice.captionYou") : "GPT"}
-            {"  "}
-          </Text>
-          {caption.text.trim()}
-        </Text>
-      ))}
-    </ScrollView>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
   container: {
     flexDirection: "row",
@@ -164,20 +136,6 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
-  },
-  captions: {
-    marginBottom: theme.spacing[2],
-    paddingHorizontal: theme.spacing[4],
-    backgroundColor: theme.colors.surface1,
-    borderRadius: theme.borderRadius.xl,
-  },
-  caption: {
-    color: theme.colors.foreground,
-    paddingVertical: theme.spacing[1],
-  },
-  captionSpeaker: {
-    color: theme.colors.mutedForeground,
-    fontWeight: "600",
   },
   meterContainer: {
     flex: 1,

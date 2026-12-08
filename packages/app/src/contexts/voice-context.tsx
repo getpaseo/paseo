@@ -89,11 +89,16 @@ export function useVoiceOptional(): VoiceContextValue | null {
 const emptyCaptions = [] as const;
 const getEmptyCaptions = () => emptyCaptions;
 
-export function useVoiceCaptions() {
+export function useVoiceCaptions(serverId: string, agentId: string, active: boolean) {
   const runtime = useContext(VoiceRuntimeContext);
+  const voice = useVoiceOptional();
+  const source =
+    active && voice?.activeAgentId === agentId && voice.activeServerId === serverId
+      ? runtime
+      : null;
   return useSyncExternalStore(
-    runtime?.subscribeCaptions ?? noopSubscribe,
-    runtime?.getCaptions ?? getEmptyCaptions,
+    source?.subscribeCaptions ?? noopSubscribe,
+    source?.getCaptions ?? getEmptyCaptions,
     getEmptyCaptions,
   );
 }

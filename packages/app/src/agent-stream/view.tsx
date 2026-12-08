@@ -75,6 +75,8 @@ import {
   useAgentUserMessageExpansion,
 } from "@/components/user-message/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
+import { useVoiceCaptions } from "@/contexts/voice-context";
+import { appendVoiceCaptionRows } from "@/voice/gpt-transcript";
 import { createStreamPresentation } from "./presentation";
 import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
 import { IndentRail } from "@/components/indent-rail";
@@ -530,7 +532,38 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // When isActive flips back to true, the context change triggers a re-render and
     // the component reads the current (fresh) streamItems/streamHead from props.
     const effectiveStreamItems = useRetainedValue(streamItems, isActive);
-    const effectiveStreamHead = useRetainedValue(streamHead, isActive);
+    const retainedHead = useRetainedValue(streamHead, isActive);
+    const captions = useVoiceCaptions(
+      resolvedServerId,
+      agentId,
+      isActive && !isTimelineDetached && !readOnly,
+    );
+    const supportsVoiceTurnIds = useSessionStore(
+      (state) =>
+        state.sessions[resolvedServerId]?.serverInfo?.capabilities?.voice
+          ?.voiceTranscriptTurnIds === true,
+    );
+    const hasCaptions = captions.length > 0;
+    const savedVoiceIds = useMemo(() => {
+      const ids = new Set<string>();
+      if (hasCaptions) {
+        for (const items of [effectiveStreamItems, retainedHead ?? EMPTY_STREAM_HEAD]) {
+          for (const item of items)
+            if (item.kind === "notification" && item.voiceTranscript?.turnId) ids.add(item.id);
+        }
+      }
+      return ids;
+    }, [hasCaptions, effectiveStreamItems, retainedHead]);
+    const effectiveStreamHead = useMemo(
+      () =>
+        appendVoiceCaptionRows(
+          retainedHead ?? EMPTY_STREAM_HEAD,
+          savedVoiceIds,
+          captions,
+          supportsVoiceTurnIds,
+        ),
+      [retainedHead, savedVoiceIds, captions, supportsVoiceTurnIds],
+    );
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
     const presentStream = useMemo(() => createStreamPresentation(), []);

@@ -1585,12 +1585,12 @@ export class Session {
               },
               { agentId, replayState: false },
             ),
-          saveGptVoiceTranscript: async (agentId, { role, text }) => {
+          saveGptVoiceTranscript: async (agentId, { role, text, turnId }) => {
             await this.agentManager.appendTimelineItem(agentId, {
               type: "notification",
               level: "info",
               message: text,
-              voiceTranscript: { speaker: role },
+              voiceTranscript: { speaker: role, turnId },
             });
           },
           runVoiceRequest: async (agentId, text, reportProgress, startSignal) => {

@@ -896,7 +896,9 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     type: z.literal("notification"),
     level: z.enum(["info", "warning", "error"]),
     message: z.string(),
-    voiceTranscript: z.object({ speaker: z.enum(["user", "assistant"]) }).optional(),
+    voiceTranscript: z
+      .object({ speaker: z.enum(["user", "assistant"]), turnId: z.string().optional() })
+      .optional(),
   }),
   z.object({
     type: z.literal("compaction"),
@@ -4210,6 +4212,7 @@ export const ServerCapabilityStateSchema = z.object({
 
 export const ServerVoiceCapabilitiesSchema = z.object({
   gptLiveWebRtc: z.boolean().optional(),
+  voiceTranscriptTurnIds: z.boolean().optional(),
   dictation: ServerCapabilityStateSchema,
   voice: ServerCapabilityStateSchema,
 });

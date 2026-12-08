@@ -17,8 +17,8 @@ test("persists finalized speech once, in order, without submitting a chat prompt
   receive(turn("c", "user", " "));
   await vi.waitFor(() => expect(append).toHaveBeenCalledTimes(2));
   expect(append.mock.calls).toEqual([
-    [{ role: "user", text: "Hello!" }],
-    [{ role: "assistant", text: "Hi there." }],
+    [{ role: "user", text: "Hello!", turnId: "a" }],
+    [{ role: "assistant", text: "Hi there.", turnId: "b" }],
   ]);
   expect(onError).not.toHaveBeenCalled();
 });

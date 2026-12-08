@@ -60,7 +60,7 @@ import * as Haptics from "expo-haptics";
 import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
-import { LiveVoiceCaptions, RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
+import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
@@ -2460,7 +2460,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           autoFocusKey={autoFocusKey}
           textInputRef={textInputRef}
         />
-        <LiveVoiceCaptions visible={showRealtimeOverlay} />
         <ComposerInputPresentation
           fullscreen={isFullscreen}
           controlSizing={controlSizing}

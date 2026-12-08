@@ -1,9 +1,5 @@
-import {
-  watchGptVoiceBriefings,
-  type GptVoiceBriefing,
-  type GptVoiceHistoryItem,
-} from "./gpt-voice-context.js";
-import { captureGptVoiceTranscript } from "./gpt-voice-transcript.js";
+import { watchGptVoiceBriefings, type GptVoiceBriefing } from "./gpt-voice-context.js";
+import { captureGptVoiceTranscript, type SavedVoiceTurn } from "./gpt-voice-transcript.js";
 import { openDirectGptLive, openGptLive, type GptLiveCallbacks } from "./gpt-live.js";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
@@ -137,7 +133,7 @@ export interface VoiceSessionHost {
   gptLiveEnabled?: () => boolean;
   readGptVoiceContext?: (agentId: string) => Promise<GptVoiceBriefing>;
   watchGptVoiceContext?: (agentId: string, changed: () => void) => () => void;
-  saveGptVoiceTranscript?: (agentId: string, item: GptVoiceHistoryItem) => Promise<void>;
+  saveGptVoiceTranscript?: (agentId: string, item: SavedVoiceTurn) => Promise<void>;
   runVoiceRequest?: (
     agentId: string,
     text: string,
