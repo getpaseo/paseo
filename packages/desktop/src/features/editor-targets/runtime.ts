@@ -1,7 +1,7 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { spawn as nodeSpawn } from "node:child_process";
 import { existsSync as nodeExistsSync, readdirSync as nodeReaddirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path, { posix, win32 } from "node:path";
 import { stripLinuxDesktopRuntimeEnv } from "@getpaseo/server/process";
@@ -44,6 +44,7 @@ const RUNTIME_CONTROL_ENV_KEYS = [
   "ELECTRON_RUN_AS_NODE",
   "ELECTRON_NO_ATTACH_CONSOLE",
 ] as const;
+const EXECUTABLE_PROBE_BATCH_SIZE = 32;
 
 function createExternalProcessEnv(
   baseEnv: NodeJS.ProcessEnv,
@@ -74,35 +75,45 @@ function expandHomePath(value: string, homeDirectory: string): string {
   return value;
 }
 
-function resolveExecutable(
+async function executablePathExists(targetPath: string): Promise<boolean> {
+  try {
+    await access(targetPath);
+    // On Windows, access also succeeds for dangling symlinks.
+    if (process.platform === "win32") await stat(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveExecutable(
   commands: readonly string[],
   input: {
     env: NodeJS.ProcessEnv;
-    pathExists: (path: string) => boolean;
+    pathExists: (path: string) => boolean | Promise<boolean>;
     platform: NodeJS.Platform;
   },
-): string | null {
+): Promise<string | null> {
+  const pathValue = input.env.PATH ?? input.env.Path ?? input.env.path ?? "";
+  const isWindows = input.platform === "win32";
+  const pathDelimiter = isWindows ? ";" : ":";
+  const directories = pathValue.split(pathDelimiter).filter(Boolean);
+
   for (const command of commands) {
-    if (isAbsolutePath(command, input.platform) && input.pathExists(command)) {
+    if (isAbsolutePath(command, input.platform) && (await input.pathExists(command))) {
       return command;
     }
 
-    const pathValue = input.env.PATH ?? input.env.Path ?? input.env.path ?? "";
-    const pathDelimiter = input.platform === "win32" ? ";" : ":";
-    for (const directory of pathValue.split(pathDelimiter)) {
-      if (!directory) continue;
-      const candidate = `${directory}/${command}`;
-      if (input.platform !== "win32") {
-        if (input.pathExists(candidate)) return candidate;
-        continue;
-      }
-
-      const hasExtension = Boolean(win32.extname(command));
-      const extensions = hasExtension ? [""] : [".exe", ".cmd", ".bat", ".com", ""];
-      for (const extension of extensions) {
-        const windowsCandidate = `${candidate}${extension}`;
-        if (input.pathExists(windowsCandidate)) return windowsCandidate;
-      }
+    const tryWindowsExtensions = isWindows && !win32.extname(command);
+    const extensions = tryWindowsExtensions ? [".exe", ".cmd", ".bat", ".com", ""] : [""];
+    const paths = directories.flatMap((directory) =>
+      extensions.map((extension) => `${directory}/${command}${extension}`),
+    );
+    for (let offset = 0; offset < paths.length; offset += EXECUTABLE_PROBE_BATCH_SIZE) {
+      const candidates = paths.slice(offset, offset + EXECUTABLE_PROBE_BATCH_SIZE);
+      const found = await Promise.all(candidates.map(input.pathExists));
+      const executable = candidates[found.indexOf(true)];
+      if (executable !== undefined) return executable;
     }
   }
   return null;
@@ -155,6 +166,7 @@ export function createEditorTargetRuntime(
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const pathExists = options.pathExists ?? nodeExistsSync;
+  const commandPathExists = options.pathExists ?? executablePathExists;
   const listDirectory = options.readDirectory ?? readDirectory;
   const spawn = options.spawn ?? spawnProcess;
   const openPath = options.openPath ?? ((targetPath) => shell.openPath(targetPath));
@@ -180,7 +192,8 @@ export function createEditorTargetRuntime(
     isAbsolutePath: (targetPath) => isAbsolutePath(targetPath, platform),
     listDirectory,
     expandHomePath: (targetPath) => expandHomePath(targetPath, homeDirectory),
-    resolveCommand: (commands) => resolveExecutable(commands, { env, pathExists, platform }),
+    resolveCommand: (commands) =>
+      resolveExecutable(commands, { env, pathExists: commandPathExists, platform }),
     async spawnDetached({ command, args }) {
       const commandScript = isWindowsCommandScript(command, platform);
       const launchCommand = commandScript ? escapeWindowsCmdValue(command) : command;

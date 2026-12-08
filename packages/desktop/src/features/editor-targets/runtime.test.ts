@@ -1,4 +1,8 @@
 import type { SpawnOptions } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 
 import { createEditorTargetRuntime } from "./runtime.js";
@@ -11,6 +15,32 @@ interface SpawnRecord {
 }
 
 describe("editor target runtime", () => {
+  it("yields to the event loop during a long Windows PATH search and keeps search priority", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-editor-path-"));
+    try {
+      const missingDirectories = Array.from({ length: 98 }, (_, index) =>
+        path.join(root, `missing-${index}`),
+      );
+      const first = path.join(root, "first");
+      const second = path.join(root, "second");
+      await mkdir(first);
+      await mkdir(second);
+      await writeFile(path.join(first, "code.cmd"), "");
+      await writeFile(path.join(first, "code.bat"), "");
+      await writeFile(path.join(second, "code.exe"), "");
+      const runtime = createEditorTargetRuntime({
+        platform: "win32",
+        env: { PATH: [...missingDirectories, first, second].join(";") },
+      });
+
+      const lookup = runtime.resolveCommand(["code"]);
+      expect(await Promise.race([lookup, setImmediate("event loop turn")])).toBe("event loop turn");
+      expect(await lookup).toBe(`${first}/code.cmd`);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("resolves command aliases and safely launches Windows command scripts", async () => {
     const records: SpawnRecord[] = [];
     const runtime = createEditorTargetRuntime({
@@ -36,7 +66,7 @@ describe("editor target runtime", () => {
       },
     });
 
-    const command = runtime.resolveCommand(["missing", "code"]);
+    const command = await runtime.resolveCommand(["missing", "code"]);
     if (!command) throw new Error("Expected the editor command to resolve");
     await runtime.spawnDetached({
       command,
