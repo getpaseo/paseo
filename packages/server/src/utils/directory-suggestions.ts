@@ -820,6 +820,26 @@ async function resolveDirectory(inputPath: string): Promise<string | null> {
   return info?.kind === "directory" ? resolved : null;
 }
 
+const sortedListings = new WeakMap<Promise<FilesystemEntry[]>, Promise<RawChildEntry[] | null>>();
+
+function sortSharedListing(listing: Promise<FilesystemEntry[]>): Promise<RawChildEntry[] | null> {
+  let sorted = sortedListings.get(listing);
+  if (!sorted) {
+    sorted = listing.then(
+      (entries) =>
+        entries
+          .filter((entry): entry is RawChildEntry => entry.kind !== "other")
+          .sort((left, right) => left.name.localeCompare(right.name)),
+      (error: unknown) =>
+        error instanceof StalledFilesystemCallError || error instanceof FilesystemWorkerError
+          ? null
+          : [],
+    );
+    sortedListings.set(listing, sorted);
+  }
+  return sorted;
+}
+
 async function* readChildren(directory: string, input: SearchInput): AsyncGenerator<ChildEntry> {
   if (input.signal.aborted) return;
   const directoryInfo = await stat(directory).catch(() => null);
@@ -839,18 +859,14 @@ async function* readChildren(directory: string, input: SearchInput): AsyncGenera
   } else {
     // A listing with no answer is unknown, not empty, so it is not cached and the folder is read
     // again next time.
-    const listing = await readdir(directory, {
-      read: input.readDirectory,
-      timeoutMs: input.readTimeoutMs,
-    }).catch((error: unknown) =>
-      error instanceof StalledFilesystemCallError || error instanceof FilesystemWorkerError
-        ? null
-        : ([] as FilesystemEntry[]),
+    const listing = await sortSharedListing(
+      readdir(directory, {
+        read: input.readDirectory,
+        timeoutMs: input.readTimeoutMs,
+      }),
     );
     if (!listing) return;
-    rawEntries = listing
-      .filter((entry): entry is RawChildEntry => entry.kind !== "other")
-      .sort((left, right) => left.name.localeCompare(right.name));
+    rawEntries = listing;
     if (CAN_VALIDATE_DIRECTORY_CACHE_FROM_METADATA) {
       directoryListCache.set(directory, {
         expiresAt: Date.now() + DIRECTORY_LIST_CACHE_TTL_MS,
