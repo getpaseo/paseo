@@ -18557,6 +18557,7 @@ describe("tool policy", () => {
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const sessions = new Map<string, ScriptedPermissionSession>();
     const attentionReasons: Array<{ agentId: string; reason: string }> = [];
+    const pendingAtOpen: ScriptedRequest[] = [];
     const capabilities = { ...TEST_CAPABILITIES, supportsMcpServers: true };
 
     // A turn asks for the permission its prompt describes, then reports the answer.
@@ -18566,7 +18567,12 @@ describe("tool policy", () => {
       private readonly pending = new Map<
         string,
         { request: AgentPermissionRequest; resolve: (response: AgentPermissionResponse) => void }
-      >();
+      >(
+        pendingAtOpen.map((scripted, index) => {
+          const request = { ...scripted, id: `restored-${index}`, provider: "codex" };
+          return [request.id, { request, resolve: () => {} }];
+        }),
+      );
 
       override getPendingPermissions(): AgentPermissionRequest[] {
         return Array.from(this.pending.values(), (entry) => entry.request);
@@ -18699,6 +18705,11 @@ describe("tool policy", () => {
       createAgent,
       runAnswered,
       runPrompted,
+      /** Sessions opened from now on already hold this request, and never announce it. */
+      openWithPending(request: ScriptedRequest) {
+        pendingAtOpen.push(request);
+      },
+      responses: (agentId: string) => sessions.get(agentId)?.receivedResponses,
       async cleanup() {
         await manager.flush();
         await storage.flush();
@@ -18778,6 +18789,26 @@ describe("tool policy", () => {
       await h.cleanup();
     }
   });
+
+  test.each([
+    ["denies it when unmatched is deny", "deny" as const, ["deny"], 0],
+    ["leaves it to a person by default", "ask" as const, [], 1],
+  ])(
+    "for a request already pending when the session opens, %s",
+    async (_label, unmatched, answers, stillPending) => {
+      const h = createPermissionPromptHarness();
+      try {
+        h.openWithPending(bash);
+
+        const agent = await h.createAgent({ preapproved: [], unmatched });
+
+        expect(h.responses(agent.id)?.map((response) => response.behavior)).toEqual(answers);
+        expect(h.manager.getAgent(agent.id)?.pendingPermissions.size).toBe(stillPending);
+      } finally {
+        await h.cleanup();
+      }
+    },
+  );
 
   test.each([
     ["a tool permission", bash],

@@ -6530,6 +6530,7 @@ export class AgentManager {
       }
 
       await this.refreshSessionState(managed, { emit: false });
+      await this.answerPendingWithToolPolicy(managed);
       this.assertAgentRegistrationActive(managed);
       managed.lifecycle = "idle";
       // Stamping now over a restored timestamp rewrote the workspace's "last used" in the
@@ -7728,6 +7729,16 @@ export class AgentManager {
       );
       // A closed agent has nobody left to ask.
       return this.agents.get(agent.id) !== agent;
+    }
+  }
+
+  /** A request raised while the session opened never arrives as an event. */
+  private async answerPendingWithToolPolicy(agent: ActiveManagedAgent): Promise<void> {
+    if (this.historySessions.has(agent.session)) return;
+    for (const request of Array.from(agent.pendingPermissions.values())) {
+      if (await this.answerWithToolPolicy(agent, request)) {
+        agent.pendingPermissions.delete(request.id);
+      }
     }
   }
 

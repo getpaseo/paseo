@@ -4939,9 +4939,13 @@ test.each([
   mock.triggerOpen({ features: {} });
   await connectPromise;
 
+  const update = "Update the host to use this tool policy.";
   await expect(
     client.createAgent({ config: { provider: "codex", cwd: "/tmp/project", toolPolicy } }),
-  ).rejects.toThrow("Update the host to use this tool policy.");
+  ).rejects.toThrow(update);
+  await expect(
+    client.resumeAgent({ provider: "codex", sessionId: "session-1" }, { toolPolicy }),
+  ).rejects.toThrow(update);
   expect(mock.sent).toHaveLength(0);
 });
 
