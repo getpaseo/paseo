@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import type { FlatList, LayoutChangeEvent } from "react-native";
 import { useExplorerRevealStore } from "./reveal-request";
 
@@ -11,18 +11,23 @@ const CENTERED = 0.5;
 export function useScrollToRevealedEntry<Row>({
   stateKey,
   listRef,
-  rowPaths,
+  rows,
+  rowPath,
   onLayout,
 }: {
   stateKey: string | null;
   listRef: RefObject<FlatList<Row> | null>;
-  rowPaths: readonly (string | null)[];
+  rows: readonly Row[];
+  rowPath: (row: Row) => string | null;
   onLayout: (event: LayoutChangeEvent) => void;
 }) {
   const requestedPath = useExplorerRevealStore((state) =>
     stateKey ? (state.pathByStateKey[stateKey] ?? null) : null,
   );
-  const index = requestedPath === null ? -1 : rowPaths.indexOf(requestedPath);
+  const index = useMemo(
+    () => (requestedPath === null ? -1 : rows.findIndex((row) => rowPath(row) === requestedPath)),
+    [requestedPath, rowPath, rows],
+  );
   // A tree behind another tab has no height, and scrolling it does nothing.
   const [height, setHeight] = useState(0);
 

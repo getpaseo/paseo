@@ -1025,7 +1025,8 @@ export function FileExplorerPane({
   const revealScroll = useScrollToRevealedEntry({
     stateKey: workspaceStateKey,
     listRef: treeListRef,
-    rowPaths: useMemo(() => listRows.map(listRowPath), [listRows]),
+    rows: listRows,
+    rowPath: listRowPath,
     onLayout: scrollbar.onLayout,
   });
 
