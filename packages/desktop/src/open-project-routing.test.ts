@@ -36,6 +36,13 @@ describe("open-project-routing", () => {
         isDefaultApp: false,
       }),
     ).toBe(projectPath);
+
+    expect(
+      parseOpenProjectPathFromArgv({
+        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", projectPath, "--no-sandbox"],
+        isDefaultApp: false,
+      }),
+    ).toBe(projectPath);
   });
 
   it("returns the path from an explicit --open-project flag for backward compatibility", () => {
@@ -55,6 +62,10 @@ describe("open-project-routing", () => {
     {
       order: "home first",
       buildArgs: (directory: string) => ["--home", directory, ...createArgs, directory],
+    },
+    {
+      order: "leading --no-sandbox",
+      buildArgs: (directory: string) => ["--no-sandbox", ...createArgs, directory],
     },
   ])("keeps workspace create with an existing --path in CLI mode ($order)", ({ buildArgs }) => {
     const projectPath = createTempDir();
@@ -95,6 +106,18 @@ describe("open-project-routing", () => {
     ).toBe(firstFolder);
   });
 
+  it("opens the first folder on cold multi-folder drops with leading switches", () => {
+    const firstFolder = createTempDir();
+    const secondFolder = createTempDir();
+
+    expect(
+      parseOpenProjectPathFromArgv({
+        argv: ["Paseo.exe", "--no-sandbox", firstFolder, secondFolder],
+        isDefaultApp: false,
+      }),
+    ).toBe(firstFolder);
+  });
+
   it("opens the first folder on warm second-instance multi-folder drops with Chromium switches", () => {
     const firstFolder = createTempDir();
     const secondFolder = createTempDir();
@@ -111,7 +134,6 @@ describe("open-project-routing", () => {
           secondFolder,
         ],
         isDefaultApp: false,
-        isSecondInstance: true,
       }),
     ).toBe(firstFolder);
   });
@@ -134,6 +156,13 @@ describe("open-project-routing", () => {
 
     expect(
       parseOpenProjectPathFromArgv({
+        argv: ["Paseo.exe", "--no-sandbox", ...build(filePath, folderPath)],
+        isDefaultApp: false,
+      }),
+    ).toBe(folderPath);
+
+    expect(
+      parseOpenProjectPathFromArgv({
         argv: [
           "Paseo.exe",
           "--allow-file-access-from-files",
@@ -143,7 +172,6 @@ describe("open-project-routing", () => {
           ...build(filePath, folderPath),
         ],
         isDefaultApp: false,
-        isSecondInstance: true,
       }),
     ).toBe(folderPath);
   });

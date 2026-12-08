@@ -20,19 +20,24 @@ function isExistingDirectoryAbsolutePath(candidate: string): boolean {
 export function parseOpenProjectPathFromArgv(input: {
   argv: string[];
   isDefaultApp: boolean;
-  isSecondInstance?: boolean;
 }): string | null {
   const args = input.argv.slice(input.isDefaultApp ? 2 : 1);
-  const positionalArgs = args.filter((arg) => !arg.startsWith("-"));
+  const firstPositionalIndex = args.findIndex((arg) => !arg.startsWith("-"));
+  if (firstPositionalIndex === -1) {
+    return null;
+  }
+
+  const trailingArgs = args.slice(firstPositionalIndex);
+  const positionalArgs = trailingArgs.filter((arg) => !arg.startsWith("-"));
   const projectPath = positionalArgs.find(isExistingDirectoryAbsolutePath);
 
   if (projectPath === undefined) {
     return null;
   }
 
-  // Second-instance argv prepends Chromium switches before dropped paths, and CLI
-  // passthrough already handled cold-start commands before single-instance forwarding.
-  // On cold start, repeated directory-valued options (e.g. --home) stay in CLI mode.
-  const candidates = input.isSecondInstance || positionalArgs.length === 1 ? positionalArgs : args;
+  // Leading switches (such as --no-sandbox or Electron's second-instance flags)
+  // precede dropped paths, whereas repeated CLI options like --home interleave
+  // flags after the first path and stay in CLI mode.
+  const candidates = positionalArgs.length === 1 ? positionalArgs : trailingArgs;
   return candidates.every(isExistingAbsolutePath) ? projectPath : null;
 }
