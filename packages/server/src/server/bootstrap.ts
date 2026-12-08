@@ -23,7 +23,6 @@ import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants, existsSync, unlinkSync } from "fs";
 import { mkdir, open, rm, stat } from "fs/promises";
-import { randomUUID } from "node:crypto";
 import {
   getCachedHostMachineKind,
   primeHostMachineKind,
@@ -212,9 +211,11 @@ import { withTimeout } from "../utils/promise-timeout.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
 import {
   createRequireBearerMiddleware,
-  isAgentMcpRequestAuthorized,
+  resolveAgentMcpCaller,
   type DaemonAuthConfig,
 } from "./auth.js";
+import { AgentMcpTokenRegistry } from "./agent/mcp-token-registry.js";
+import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { deleteLocalCredential, writeLocalCredential } from "./local-credential.js";
 import { createWebUiMiddleware } from "./web-ui.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
@@ -523,7 +524,7 @@ function resolveExpressTrustProxySetting(config: PaseoDaemonConfig): true | stri
 function createInitialRelayConfig(config: ResolvedDaemonSettings): MutableDaemonConfig["relay"] {
   return {
     enabled: config.relayEnabled ?? true,
-    requireProtectedSecurity: config.relayRequireProtectedSecurity ?? false,
+    requireProtectedSecurity: config.relayRequireProtectedSecurity ?? true,
   };
 }
 
@@ -745,14 +746,10 @@ async function assemblePaseoDaemon({
     ttlMs: downloadTokenTtlMs,
   });
 
-  // Capability token authenticating the daemon's own agents to the loopback
-  // Agent MCP endpoint (/mcp/agents). Random per daemon run, injected only into
-  // local agent configs and the daemon's own MCP client — never sent to remote
-  // clients — so it cannot be replayed off-box. This lets the injected MCP
-  // authenticate even when the daemon password is set via the app (hash only,
-  // no plaintext available). Mirrors the /api/files/download capability-token
-  // pattern.
-  const agentMcpAuthToken = randomUUID();
+  // Per-agent capability tokens authenticating local agent processes to the
+  // Agent MCP endpoint (/mcp/agents). Random 256-bit tokens kept strictly in
+  // memory and revoked on close, archive, delete, or daemon shutdown.
+  const agentMcpTokens = new AgentMcpTokenRegistry();
 
   const listenTarget = parseListenString(splitListen(config.listen)[0]);
 
@@ -874,7 +871,21 @@ async function assemblePaseoDaemon({
   mountWebUi(app, config, logger);
 
   let localCredential: string | null = null;
-  const daemonAuth = { ...config.auth, localCredential: () => localCredential };
+  const passwordStore =
+    config.auth?.passwordStore ??
+    new DaemonPasswordStore({
+      initialHash: config.auth?.password,
+      managedByEnv: config.auth?.managedByEnv === true,
+      persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
+    });
+  daemonConfigStore.attachPasswordOwner(passwordStore);
+  const daemonAuth: DaemonAuthConfig = {
+    getPasswordHash: () => passwordStore.getPasswordHash(),
+    verifyPassword: (token) => passwordStore.verify(token),
+    localCredential: () => localCredential,
+    managedByEnv: passwordStore.getStatus().managedByEnv,
+    passwordStore,
+  };
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {
       logger.warn(context, "Rejected HTTP request with invalid daemon password");
@@ -893,6 +904,7 @@ async function assemblePaseoDaemon({
 
   app.get("/api/status", (_req, res) => {
     const machineKind = getCachedHostMachineKind();
+    const passwordStatus = passwordStore.getStatus();
     res.json({
       status: "server_info",
       serverId,
@@ -900,6 +912,8 @@ async function assemblePaseoDaemon({
       version: daemonVersion,
       ...(machineKind ? { machineKind } : {}),
       listen: formatListenTarget(boundListenTarget ?? listenTarget),
+      passwordConfigured: passwordStatus.configured,
+      passwordManagedByEnv: passwordStatus.managedByEnv,
     });
   });
 
@@ -1070,7 +1084,7 @@ async function assemblePaseoDaemon({
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
-    mcpAuthToken: agentMcpAuthToken,
+    mcpTokenRegistry: agentMcpTokens,
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
@@ -1293,23 +1307,17 @@ async function assemblePaseoDaemon({
 
   const createPaseoWorktreeForTools = async (
     input: Parameters<typeof createPaseoWorktreeWorkflow>[1],
-    serviceOptions?: Parameters<typeof createPaseoWorktreeWorkflow>[2],
   ) => {
     return createPaseoWorktreeWorkflow(
       {
         lifecycle: pluginRuntime,
         paseoHome: config.paseoHome,
         worktreesRoot: config.worktreesRoot,
-        createPaseoWorktree: async (workflowInput, workflowOptions) => {
+        createPaseoWorktree: async (workflowInput) => {
           return createRegisteredPaseoWorktree(workflowInput, {
             lifecycle: pluginRuntime,
             worktreeManagers: pluginRuntime,
             github,
-            ...(workflowOptions?.resolveDefaultBranch
-              ? {
-                  resolveDefaultBranch: workflowOptions.resolveDefaultBranch,
-                }
-              : {}),
             workspaceGitService,
             workspaceProvisioning,
           });
@@ -1340,7 +1348,6 @@ async function assemblePaseoDaemon({
         onScriptsChanged: null,
       },
       input,
-      serviceOptions,
     );
   };
 
@@ -1434,6 +1441,7 @@ async function assemblePaseoDaemon({
         {
           principalId: options.principalId,
           permissions: options.permissions,
+          authMethod: "hub",
           hubExecutionAgents: options.agents,
         },
         options.sessionProtocol === "legacy"
@@ -1557,6 +1565,10 @@ async function assemblePaseoDaemon({
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
       return wsServer.agentMessages;
     },
+    receipts: () => {
+      if (!wsServer) throw new Error("Daemon is not accepting agent messages");
+      return wsServer.messageReceipts;
+    },
   });
 
   agentManager.setAgentArchivedCallback(async (agentId) => {
@@ -1617,6 +1629,8 @@ async function assemblePaseoDaemon({
     }),
   });
 
+  agentManager.setAwaitedAgents(finishSubscriptions);
+
   /** A deleted agent's queue goes with it, and a withdrawn message has no completion to report. */
   function connectAgentMessageLifecycle(
     agentMessages: AgentMessageDelivery,
@@ -1672,6 +1686,16 @@ async function assemblePaseoDaemon({
     scheduleService,
     providerSnapshotManager,
     daemonConfigStore,
+    resolveTargetUsageReports: async (targets) => {
+      if (daemonConfigStore.get().usage?.enabled === false) return targets.map(() => []);
+      const scopes = targets.map((target) =>
+        providerSnapshotManager.resolveTargetUsageScope(target).catch((err) => {
+          logger.warn({ err, provider: target.provider }, "Failed to resolve target usage scope");
+          return null;
+        }),
+      );
+      return pluginRuntime.resolveTargetUsageReports(scopes, { maxWaitMs: 1500 });
+    },
     github,
     workspaceGitService,
     worktreeManagers: pluginRuntime,
@@ -1687,6 +1711,8 @@ async function assemblePaseoDaemon({
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,
     projectRegistry,
+    workspaceRuntimeStore,
+    getArchivingAt: (workspaceId) => workspaceArchiveOperations.getArchivingAt(workspaceId),
     createDirectoryWorkspace: async (cwd, title, projectId, context) => {
       const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
         cwd,
@@ -1782,36 +1808,54 @@ async function assemblePaseoDaemon({
       return { handler };
     };
 
+    const parseQueryCallerAgentId = (raw: unknown): string | undefined => {
+      if (typeof raw === "string") return raw;
+      if (Array.isArray(raw)) {
+        const strings = raw.filter((value): value is string => typeof value === "string");
+        if (strings.length === 0) return undefined;
+        return new Set(strings).size === 1 ? strings[0] : strings.join(",");
+      }
+      return undefined;
+    };
+
     const runAgentMcpRequest = async (
       req: express.Request,
       res: express.Response,
     ): Promise<void> => {
-      const callerAgentIdRaw = req.query.callerAgentId;
-      let callerAgentId: string | undefined;
-      if (typeof callerAgentIdRaw === "string") {
-        callerAgentId = callerAgentIdRaw;
-      } else if (Array.isArray(callerAgentIdRaw) && typeof callerAgentIdRaw[0] === "string") {
-        callerAgentId = callerAgentIdRaw[0];
+      // Authenticate before inspecting endpoint enablement or voice state so
+      // unauthenticated requests cannot probe daemon state or drop credentials
+      // to become owner callers.
+      const caller = await resolveAgentMcpCaller({
+        authorizationHeader: req.header("authorization"),
+        queryCallerAgentId: parseQueryCallerAgentId(req.query.callerAgentId),
+        resolveAgentToken: (token) => agentMcpTokens.resolve(token),
+        localCredential,
+        passwordHash: passwordStore.getPasswordHash(),
+        verifyPassword: (token) => passwordStore.verify(token),
+      });
+      if (caller.kind === "unauthorized") {
+        res.status(401).json({ error: "Unauthorized" });
+        return;
       }
+      if (caller.kind === "forbidden") {
+        res.status(403).json({ error: caller.reason });
+        return;
+      }
+      if (caller.kind === "throttled") {
+        res.status(429).json({ error: "Too many authentication attempts" });
+        return;
+      }
+      if (caller.kind === "agent" && !agentManager.isAgentMcpCallerActive(caller.agentId)) {
+        res.status(401).json({ error: "Unauthorized" });
+        return;
+      }
+
+      const callerAgentId = caller.kind === "agent" ? caller.agentId : caller.callerAgentId;
       const voiceActive = Boolean(callerAgentId && hasActiveVoiceTools(callerAgentId));
       const isActiveLoopbackVoiceRequest =
         voiceActive && isLoopbackRemoteAddress(req.socket.remoteAddress);
       if (!mcpEnabled && !isActiveLoopbackVoiceRequest) {
         res.status(404).json({ error: "Agent MCP endpoint disabled" });
-        return;
-      }
-      // This route is exempt from the global daemon-password middleware, so it
-      // authenticates here using the injected capability token (or a valid
-      // daemon password). Without this, a password-protected daemon would be
-      // wide open on its agent control plane.
-      if (
-        !(await isAgentMcpRequestAuthorized({
-          password: config.auth?.password,
-          capabilityToken: agentMcpAuthToken,
-          authorizationHeader: req.header("authorization"),
-        }))
-      ) {
-        res.status(401).json({ error: "Unauthorized" });
         return;
       }
       if (config.mcpDebug) {
@@ -2053,7 +2097,7 @@ async function assemblePaseoDaemon({
                     publicUseTls: relayPublicUseTls,
                   }),
                   requireProtectedSecurity:
-                    daemonConfigStore.get().relay?.requireProtectedSecurity === true,
+                    daemonConfigStore.get().relay?.requireProtectedSecurity !== false,
                 }),
               },
               browserToolsBroker,
@@ -2098,7 +2142,7 @@ async function assemblePaseoDaemon({
                     daemonKeyPair: daemonKeyPair.keyPair,
                     logger: relaySecurityLogger,
                     requireProtectedMode: () =>
-                      daemonConfigStore.get().relay?.requireProtectedSecurity === true,
+                      daemonConfigStore.get().relay?.requireProtectedSecurity !== false,
                   },
                   async (secured) => {
                     if (!wsServer) throw new Error("WebSocket server is not ready");
@@ -2137,6 +2181,7 @@ async function assemblePaseoDaemon({
       speechService.start();
       scriptHealthMonitor.start();
     } catch (error) {
+      agentMcpTokens.clear();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
       unsubscribePluginProviders();
@@ -2162,6 +2207,7 @@ async function assemblePaseoDaemon({
     try {
       const keepTerminals = options?.keepTerminals === true;
       let terminalShutdownError: unknown = null;
+      agentMcpTokens.clear();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
       // Stop tracking plugin provider registrations before anything tears plugins

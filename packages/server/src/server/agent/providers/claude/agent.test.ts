@@ -1033,6 +1033,61 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
+  test("names the MCP server and tool on the permission request and the timeline", async () => {
+    const { queryFactory } = createQueryMock();
+    const session = await new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "default",
+      // Claude writes this server as `my_docs` in tool names.
+      mcpServers: { "my.docs": { type: "stdio", command: "docs-mcp" } },
+    });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+
+    try {
+      await session.startTurn("search the docs");
+      const canUseTool = queryFactory.mock.calls[0]?.[0].options.canUseTool;
+      if (!canUseTool) throw new Error("Expected canUseTool callback");
+      const ask = (toolName: string, options: Partial<Parameters<typeof canUseTool>[2]>) => {
+        canUseTool(toolName, {}, { toolUseID: toolName, ...options }).catch(() => undefined);
+      };
+      ask("mcp__my_docs__search", {});
+      // A server Paseo did not configure, which the SDK names itself.
+      ask("mcp__team__wiki__read", { mcpServer: { name: "team__wiki", source: "user" } });
+      const timeline = await (session as unknown as TestClaudeSession).translateMessageToEvents({
+        type: "assistant",
+        message: {
+          content: [{ type: "tool_use", id: "search-1", name: "mcp__my_docs__search", input: {} }],
+        },
+      } as unknown as SDKMessage);
+
+      expect(
+        events.flatMap((event) =>
+          event.type === "permission_requested" ? [event.request.mcp] : [],
+        ),
+      ).toEqual([
+        { server: "my.docs", tool: "search" },
+        { server: "team__wiki", tool: "read" },
+      ]);
+      expect(timeline).toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({
+            callId: "search-1",
+            mcp: { server: "my.docs", tool: "search" },
+          }),
+        }),
+      );
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
   test("passes exact configured Fable 5 IDs through to Claude Code", async () => {
     const { queryFactory, queryMock } = createQueryMock();
     const client = new ClaudeAgentClient({
@@ -1097,8 +1152,7 @@ describe("ClaudeAgentSession features", () => {
   test.each([
     { claudeCodeVersion: "2.1.326", expected: "initialize" },
     { claudeCodeVersion: "2.2.0", expected: "initialize" },
-    { claudeCodeVersion: "2.1.325", expected: "argv" },
-    { claudeCodeVersion: undefined, expected: "argv" },
+    { claudeCodeVersion: undefined, expected: "initialize" },
   ])(
     "delivers MCP servers by $expected for Claude Code $claudeCodeVersion",
     async ({ claudeCodeVersion, expected }) => {
@@ -1158,8 +1212,8 @@ describe("ClaudeAgentSession features", () => {
         { env: { TEST_CLAUDE_WORKSPACE_VERSION: "2.1.325" } },
       );
       try {
-        await session.setModel?.("claude-sonnet-4-6");
-        expect(launches.map(({ options }) => options.mcpServersDelivery)).toEqual(["argv"]);
+        await expect(session.setModel?.("claude-sonnet-4-6")).rejects.toThrow("Update Claude Code");
+        expect(launches).toHaveLength(0);
       } finally {
         await session.close();
       }
@@ -1184,8 +1238,8 @@ describe("ClaudeAgentSession features", () => {
     } as const;
     const existing = await client.createSession(config);
     try {
-      await existing.setModel?.("claude-sonnet-4-6");
-      expect(launches.map(({ options }) => options.mcpServersDelivery)).toEqual(["argv"]);
+      await expect(existing.setModel?.("claude-sonnet-4-6")).rejects.toThrow("Update Claude Code");
+      expect(launches).toHaveLength(0);
 
       version = "2.1.326";
       const fresh = await client.createSession(config);
@@ -1195,7 +1249,6 @@ describe("ClaudeAgentSession features", () => {
         await existing.setModel?.("claude-sonnet-4-6");
 
         expect(launches.map(({ options }) => options.mcpServersDelivery)).toEqual([
-          "argv",
           "initialize",
           "initialize",
         ]);
@@ -1207,16 +1260,14 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
-  test("warns about argv delivery only on launches with MCP servers", async () => {
-    const messages: string[] = [];
+  test("requires a supported Claude Code version only on launches with MCP servers", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
-      logger: pino({}, { write: (message: string) => messages.push(JSON.parse(message).msg) }),
+      logger,
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
       resolveVersion: async () => "2.1.325",
     });
-    const warnings = () => messages.filter((message) => message.includes("MCP server headers"));
     const config = { provider: "claude", cwd: process.cwd() } as const;
     const launch = async (sessionConfig: Parameters<typeof client.createSession>[0]) => {
       const session = await client.createSession(sessionConfig);
@@ -1228,17 +1279,12 @@ describe("ClaudeAgentSession features", () => {
     };
     await launch(config);
     await launch({ ...config, mcpServers: {} });
-    expect(warnings()).toEqual([]);
 
     const withMcp = {
       ...config,
       mcpServers: { paseo: { type: "http", url: "http://127.0.0.1/mcp/agents" } },
     } as const;
-    await launch(withMcp);
-    await launch(withMcp);
-    expect(warnings()).toEqual([
-      "Claude Code is too old or reports no version; MCP server headers go on its command line",
-    ]);
+    await expect(launch(withMcp)).rejects.toThrow("Update Claude Code to 2.1.326 or later");
   });
 
   test("passes extra Claude Code CLI arguments to the SDK", async () => {
@@ -4583,6 +4629,7 @@ describe("ClaudeAgentSession context window usage", () => {
         [
           notification("code-mode-opt-in", "Code Mode isn't available.", "medium"),
           notification("urgent", "Something needs attention.", "immediate"),
+          notification("stop-hook-error", "stop hook problem · ctrl+o to see", "immediate"),
           createSuccessResult(),
         ],
       ]),
@@ -4600,6 +4647,7 @@ describe("ClaudeAgentSession context window usage", () => {
       ).toEqual([
         { type: "notification", level: "info", message: "Code Mode isn't available." },
         { type: "notification", level: "warning", message: "Something needs attention." },
+        { type: "notification", level: "warning", message: "stop hook problem" },
       ]);
       expect(
         logs
@@ -4608,6 +4656,7 @@ describe("ClaudeAgentSession context window usage", () => {
       ).toEqual([
         { level: 30, key: "code-mode-opt-in", text: "Code Mode isn't available." },
         { level: 40, key: "urgent", text: "Something needs attention." },
+        { level: 40, key: "stop-hook-error", text: "stop hook problem · ctrl+o to see" },
       ]);
     } finally {
       await session.close();

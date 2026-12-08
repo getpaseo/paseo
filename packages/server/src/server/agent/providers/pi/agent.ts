@@ -91,6 +91,12 @@ import {
   piExtensionRuntimeBridge,
   type PiExtensionEventOutput,
 } from "./extensions/index.js";
+import {
+  isRecord,
+  optionalString,
+  QUESTION_RESPONSE_HEADER,
+  resolveAllowedExtensionUiAnswer,
+} from "./extension-ui-answer.js";
 import { resolveResumeProcessCwd } from "../resume-process-cwd.js";
 import { revertPiConversation } from "./rewind.js";
 import {
@@ -135,7 +141,6 @@ const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
 const PASEO_PI_COMMAND_RESULT_MARKER = "PASEO_COMMAND_RESULT";
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
-const QUESTION_RESPONSE_HEADER = "Response";
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -192,6 +197,7 @@ const PI_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: false,
+  supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: true,
@@ -895,14 +901,6 @@ function isPiAbortedTerminalResponse(messages: PiAgentMessage[]): boolean {
   return latestAssistant?.stopReason?.toLowerCase() === "aborted";
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
 function toNotificationLevel(value: unknown): "info" | "warning" | "error" {
   if (value === "info" || value === "warning" || value === "error") {
     return value;
@@ -1098,15 +1096,6 @@ function buildExtensionUiQuestionPermission(
   };
 }
 
-function firstPermissionAnswer(input: AgentMetadata | undefined): string | null {
-  const answers = isRecord(input?.answers) ? input.answers : null;
-  if (!answers) {
-    return null;
-  }
-  const first = Object.values(answers).find((value) => typeof value === "string");
-  return typeof first === "string" ? first : null;
-}
-
 function buildExtensionUiResponse(
   request: AgentPermissionRequest,
   response: AgentPermissionResponse,
@@ -1116,10 +1105,7 @@ function buildExtensionUiResponse(
   }
 
   const method = optionalString(request.metadata?.extensionUiMethod);
-  const answer = firstPermissionAnswer(response.updatedInput);
-  if (answer === null) {
-    return { cancelled: true };
-  }
+  const answer = resolveAllowedExtensionUiAnswer(request, response);
 
   if (method === "confirm") {
     return { confirmed: /^yes$/i.test(answer.trim()) };
@@ -1279,7 +1265,12 @@ export class PiRpcAgentSession implements AgentSession {
     this.closeAfterHistory = options.closeAfterHistory ?? false;
     this.extensionTimeoutMs = options.extensionTimeoutMs ?? DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS;
     this.logger = options.logger;
-    this.extensionHost = createPiExtensionHost(this.logger);
+    this.extensionHost = createPiExtensionHost(
+      this.logger,
+      undefined,
+      undefined,
+      this.mcpServerNames(),
+    );
     this.extensionHost.follow((event) => {
       if (!this.closeController.signal.aborted) this.emit(event);
     });
@@ -1501,6 +1492,10 @@ export class PiRpcAgentSession implements AgentSession {
     };
   }
 
+  private mcpServerNames(): string[] {
+    return Object.keys(this.config.mcpServers ?? {});
+  }
+
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
     try {
       await this.requestEntryCapture("history");
@@ -1511,7 +1506,7 @@ export class PiRpcAgentSession implements AgentSession {
         history.userEntries,
         {},
         // At most eight 2 MiB child files per replay; later cards retain their summaries.
-        createPiExtensionHost(this.logger, undefined, 16 * 1024 * 1024),
+        createPiExtensionHost(this.logger, undefined, 16 * 1024 * 1024, this.mcpServerNames()),
         this.closeController.signal,
       );
       this.lastReply ??= replay.lastReply;
@@ -1563,12 +1558,13 @@ export class PiRpcAgentSession implements AgentSession {
     if (!request) {
       throw new Error(`No pending permission request with id '${requestId}'`);
     }
-    this.pendingExtensionUiRequests.delete(requestId);
 
     const mapped = this.extensionHost.respondToPermission(request, response);
-    for (const reply of mapped?.responses ?? [
+    const replies = mapped?.responses ?? [
       { id: requestId, response: buildExtensionUiResponse(request, response) },
-    ]) {
+    ];
+    this.pendingExtensionUiRequests.delete(requestId);
+    for (const reply of replies) {
       this.runtimeSession.respondToExtensionUiRequest(reply.id, reply.response);
     }
     this.emit({
@@ -1721,6 +1717,9 @@ export class PiRpcAgentSession implements AgentSession {
       this.interruptingTurn
     )
       return false;
+    // The Pi process exit was observed: getState() would throw "process is closed" on every
+    // idle sweep and the dead runtime would never be collected.
+    if (this.runtimeExit !== null) return true;
     const state = await this.runtimeSession.getState();
     return !state.isStreaming && !state.isCompacting && state.pendingMessageCount === 0;
   }
@@ -2707,6 +2706,7 @@ export class PiRpcAgentSession implements AgentSession {
       type: "tool_call" as const,
       callId: toolCallId,
       name: mapping?.name ?? toolCall.toolName,
+      ...(mapping?.mcp ? { mcp: mapping.mcp } : {}),
       detail,
     };
     const item =

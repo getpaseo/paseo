@@ -20,6 +20,14 @@
       "zh-CN": "Simplified Chinese"
     }
   },
+  "theme": {
+    "label": "Theme",
+    "toggle": "Toggle color theme",
+    "switchToLight": "Switch to light theme",
+    "switchToDark": "Switch to dark theme",
+    "light": "Light",
+    "dark": "Dark"
+  },
   "nav": {
     "plugins": "Plugins",
     "blog": "Blog",
@@ -28,7 +36,13 @@
     "download": "Download",
     "sponsor": "Sponsor",
     "hub": "Hub",
-    "githubStars": "GitHub, {{stars}} stars"
+    "githubStars": "GitHub, {{stars}} stars",
+    "primaryLabel": "Primary navigation",
+    "menu": "Menu",
+    "openMenu": "Open navigation menu",
+    "closeMenu": "Close navigation menu",
+    "preferences": "Preferences",
+    "community": "Community"
   },
   "footer": {
     "product": "Product",
@@ -58,9 +72,33 @@
     "viewOnGitHub": "View on GitHub",
     "openMenu": "Open menu",
     "closeMenu": "Close menu",
+    "browseDocs": "Docs menu",
+    "closeDocsMenu": "Close docs menu",
     "notFound": "Doc not found.",
     "notFoundTitle": "Not Found - Paseo Docs",
     "pageTitle": "{{title}} - Paseo Docs",
+    "copyPage": "Copy page",
+    "copyOptions": "More copy options",
+    "productSwitcher": "Product: {{product}}",
+    "productMenu": "Products",
+    "products": {
+      "core": {
+        "name": "Core",
+        "description": "App, daemon and CLI"
+      },
+      "hub": {
+        "name": "Hub",
+        "description": "Agents triggered by events"
+      },
+      "plugins": {
+        "name": "Plugins",
+        "description": "Extend the app"
+      },
+      "sdk": {
+        "name": "TypeScript SDK",
+        "description": "Drive Paseo from code"
+      }
+    },
     "categories": {
       "Getting started": "Getting started",
       "Workspaces": "Workspaces",
@@ -69,10 +107,11 @@
       "Browser": "Browser",
       "Schedules": "Schedules",
       "Configuration": "Configuration",
-      "Plugins": "Plugins",
-      "TypeScript SDK": "TypeScript SDK",
-      "Hub": "Hub",
-      "Troubleshooting": "Troubleshooting"
+      "Troubleshooting": "Troubleshooting",
+      "Triggers": "Triggers",
+      "Operations": "Operations",
+      "Guides": "Guides",
+      "Reference": "Reference"
     }
   },
   "agentPages": {
@@ -550,6 +589,7 @@
     "title": "Sponsor Paseo",
     "sponsors": "Sponsors",
     "becomeSponsor": "Become a sponsor",
+    "spotOpen": "1 spot open",
     "maintainer": "<maintainer>Mo</maintainer>, maintainer",
     "note": {
       "independent": "Paseo is an independent project used by tens of thousands of developers daily.",

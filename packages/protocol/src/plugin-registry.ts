@@ -31,13 +31,16 @@ export const PluginRegistryArtifactSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 /**
- * Listing text in other languages, keyed by language tag such as `zh-CN`. A missing field falls back
- * to the English `name` or `description`, which stay required so older clients keep working.
+ * Listing text and media in other languages, keyed by language tag such as `zh-CN`. Missing fields
+ * fall back to the English `name`, `description`, or `media`, which stay required so older clients
+ * keep working.
  */
-export const PluginListingTranslationsSchema = z.record(
-  z.string(),
-  z.object({ name: z.string().optional(), description: z.string().optional() }),
-);
+export const PluginListingTranslationSchema = z.object({
+  name: z.string().optional(),
+  description: z.string().optional(),
+  media: z.array(z.string().url()).optional(),
+});
+export const PluginListingTranslationsSchema = z.record(z.string(), PluginListingTranslationSchema);
 export const PluginActionLinkSchema = z.object({
   label: z.string().min(1),
   url: z.string().url(),
@@ -146,6 +149,118 @@ const VIDEO_EXTENSIONS = new Set(["mp4", "webm"]);
 export function pluginMediaKind(url: string): "image" | "video" {
   const extension = new URL(url).pathname.split(".").pop()?.toLowerCase() ?? "";
   return VIDEO_EXTENSIONS.has(extension) ? "video" : "image";
+}
+
+type PluginListingTranslation = z.infer<typeof PluginListingTranslationSchema>;
+
+function translationBaseTag(locale: string): string {
+  return locale.split("-")[0] ?? locale;
+}
+
+function isEnglishLocale(locale: string): boolean {
+  return translationBaseTag(locale).toLowerCase() === "en";
+}
+
+interface TranslationFieldLookup<T> {
+  plugin: Pick<PluginListing, "translations">;
+  locale: string;
+  pick: (entry: PluginListingTranslation) => T | undefined;
+}
+
+function resolveTranslationField<T>({
+  plugin,
+  locale,
+  pick,
+}: TranslationFieldLookup<T>): T | undefined {
+  if (isEnglishLocale(locale)) return undefined;
+  const translations = plugin.translations;
+  if (!translations) return undefined;
+  const exact = translations[locale];
+  if (exact) {
+    const value = pick(exact);
+    if (value !== undefined) return value;
+  }
+  const base = translationBaseTag(locale);
+  if (base !== locale) {
+    const baseEntry = translations[base];
+    if (baseEntry) {
+      const value = pick(baseEntry);
+      if (value !== undefined) return value;
+    }
+  }
+  return undefined;
+}
+
+function isAllowedImageUrl(url: string, isAllowedUrl?: (url: string) => boolean): boolean {
+  if (isAllowedUrl && !isAllowedUrl(url)) return false;
+  try {
+    return pluginMediaKind(url) === "image";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Listing name and description in `locale`: exact tag -> base tag -> default English.
+ * English locales (`en`, `en-*`) always resolve to the default listing fields.
+ */
+export function pluginLocalizedText(
+  plugin: Pick<PluginListing, "name" | "description" | "translations">,
+  locale: string,
+): { name: string; description: string } {
+  return {
+    name: resolveTranslationField({ plugin, locale, pick: (entry) => entry.name }) ?? plugin.name,
+    description:
+      resolveTranslationField({ plugin, locale, pick: (entry) => entry.description }) ??
+      plugin.description,
+  };
+}
+
+/**
+ * Listing media in `locale`: exact tag -> base tag -> default `media`.
+ * English locales (`en`, `en-*`) and empty localized arrays always return default `media`.
+ */
+export function pluginLocalizedMedia(
+  plugin: Pick<PluginListing, "media" | "translations">,
+  locale: string,
+): string[] {
+  const localized = resolveTranslationField({ plugin, locale, pick: (entry) => entry.media });
+  return localized && localized.length > 0 ? localized : plugin.media;
+}
+
+export interface PluginFirstMediaImageOptions {
+  plugin: Pick<PluginListing, "media" | "translations">;
+  locale: string;
+  isAllowedUrl?: (url: string) => boolean;
+}
+
+/**
+ * First image URL for card thumbnails and social previews in `locale`. Falls back to default
+ * `media`'s first image if localized `media` has no allowed image (such as a video-only entry).
+ */
+export function pluginFirstMediaImage({
+  plugin,
+  locale,
+  isAllowedUrl,
+}: PluginFirstMediaImageOptions): string | undefined {
+  const localized = pluginLocalizedMedia(plugin, locale);
+  const localizedImage = localized.find((url) => isAllowedImageUrl(url, isAllowedUrl));
+  if (localizedImage) return localizedImage;
+  if (localized === plugin.media) return undefined;
+  return plugin.media.find((url) => isAllowedImageUrl(url, isAllowedUrl));
+}
+
+/** Whether `url` appears in default `media` or any localized `translations[locale].media`. */
+export function pluginHasMediaUrl(
+  plugin: Pick<PluginListing, "media" | "translations">,
+  url: string,
+): boolean {
+  if (plugin.media.includes(url)) return true;
+  if (!plugin.translations) return false;
+  for (const translation of Object.values(plugin.translations)) {
+    if (translation.media?.includes(url)) return true;
+  }
+  return false;
 }
 export const PublishedPluginDetailSchema = PublishedPluginSchema.extend({
   readme: z.string(),

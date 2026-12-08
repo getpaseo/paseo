@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
-import { HardDrive } from "lucide-react-native";
+import HardDrive from "lucide-react-native/icons/hard-drive";
 import { buildProjectPickerOptions } from "@/components/project-picker-options";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { FieldTrigger } from "@/screens/new-workspace/form/field-trigger";

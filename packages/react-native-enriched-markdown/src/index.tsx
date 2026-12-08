@@ -17,6 +17,12 @@ export function isMarkdownParserReady(): boolean {
 export function preloadMarkdownParser(): Promise<void> {
   return Promise.resolve();
 }
+export function getLoadedKaTeX(): null {
+  return null;
+}
+export function registerKaTeXStyleLoader(
+  _loader: () => Promise<void> | void
+): void {}
 export type {
   EnrichedMarkdownTextProps,
   StreamingConfig,

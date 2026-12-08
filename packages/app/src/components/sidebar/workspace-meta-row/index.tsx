@@ -1,9 +1,12 @@
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { Fragment, useCallback, useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ExternalLink, Folder, GitBranch, Globe } from "lucide-react-native";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Folder from "lucide-react-native/icons/folder";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Globe from "lucide-react-native/icons/globe";
 import {
   workspaceLabelKey,
   type WorkspaceLabelDefinition,
@@ -16,7 +19,6 @@ import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useSidebarMetaPreferences } from "@/components/sidebar/display-preferences/model";
 import type { Theme } from "@/styles/theme";
-import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import {
   PluginWorkspaceRowBadgeItems,
@@ -57,17 +59,18 @@ const dangerMapping = (theme: Theme) => ({ color: theme.colors.statusDanger });
  * change request's CI, any running service, and the labels someone put on it. Everything the
  * row knows about a workspace that isn't its name.
  *
- * Items are peers separated by a dot rather than ranked by chrome. The host used to be a
- * tinted pill on the title line, which made it the loudest thing in a row whose subject is
- * the title; flattening it lets the line read as one piece of secondary text.
+ * Items are peers set apart by space alone rather than ranked by chrome. The row's one `gap`
+ * spaces its own items and plugin items alike. The host used to be a tinted pill on the title
+ * line, which made it the loudest thing in a row whose subject is the title; flattening it lets
+ * the line read as one piece of secondary text.
  *
  * Labels are the one exception, and a deliberate one. Everything else here reports state, and
  * state has its own colors — a label is a name a person chose, so it carries its own identity
  * color on a tint instead (see `WorkspaceLabelChip`). It sits last so the reported facts are
  * read first, and it stays the same height as the rest of the line.
  *
- * Plugin items follow everything the row knows itself. A plugin renders its slot as it likes:
- * the row adds no separator, since only the plugin knows whether it has anything to say.
+ * Plugin items follow everything the row knows itself. They are direct children of the line, so
+ * one that renders nothing takes no space.
  */
 export function WorkspaceMetaRow({
   currentBranch,
@@ -77,7 +80,6 @@ export function WorkspaceMetaRow({
   serviceSummary,
   labels = EMPTY_LABELS,
   workspace = null,
-  backdrop,
 }: {
   currentBranch: string | null;
   projectName: string | null;
@@ -87,7 +89,6 @@ export function WorkspaceMetaRow({
   labels?: readonly WorkspaceLabelDefinition[];
   /** The real workspace behind the row; previews leave it out and get no plugin items. */
   workspace?: { serverId: string; workspaceId: string } | null;
-  backdrop: SidebarSurfaceBackdrop;
 }) {
   const { rowItems, checksDisplay } = useSidebarMetaPreferences();
   const items = selectMetaRowItems({
@@ -107,20 +108,7 @@ export function WorkspaceMetaRow({
   return (
     <View style={styles.row}>
       {items.map((item, index) => (
-        <Fragment key={item.kind}>
-          {index > 0 ? (
-            <Text
-              style={[
-                styles.separator,
-                backdrop === "surfaceSidebarHover" && styles.separatorHovered,
-                backdrop === "surfaceSidebarSelected" && styles.separatorSelected,
-              ]}
-            >
-              ·
-            </Text>
-          ) : null}
-          <MetaItemNode item={item} hostBadge={hostBadge} leading={index === 0} />
-        </Fragment>
+        <MetaItemNode key={item.kind} item={item} hostBadge={hostBadge} leading={index === 0} />
       ))}
       {workspace ? (
         <PluginWorkspaceRowBadgeItems targets={pluginItems} workspaceId={workspace.workspaceId} />
@@ -175,17 +163,15 @@ function IdentityItem({ kind, name }: { kind: "branch" | "project"; name: string
 }
 
 /**
- * Every label on the workspace, in one run. The chips sit closer to each other than the line's
- * items do to each other, so several labels still read as one item rather than as new peers,
- * and they take no separator between them — each chip's ground already ends it.
+ * Every label on the workspace, in one run, spaced like the line's other items.
  *
  * The run shrinks and clips, the way the host badge does. A `+N` counter would be a second
  * thing to read on a line that exists to be skimmed.
  *
  * A workspace whose only meta item is its labels puts a chip where every other row puts a glyph,
  * and a chip's ground is chrome — so it hangs left by its own padding and the label's first
- * letter lands on the rail the title above it uses. Mid-line the ground stays in the flow: there
- * is a separator to its left, and pulling the tint up against that dot buys nothing.
+ * letter lands on the rail the title above it uses. Mid-line the ground stays in the flow: it is
+ * the chip's visible edge, so it is what the gap is measured to.
  */
 function LabelsItem({
   labels,
@@ -341,7 +327,7 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1.5],
+    gap: theme.spacing[2],
     minWidth: 0,
   },
   item: {
@@ -370,22 +356,13 @@ const styles = StyleSheet.create((theme) => ({
   itemPressed: {
     opacity: 0.82,
   },
-  separator: {
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: 16,
-    flexShrink: 0,
-  },
-  separatorHovered: { color: theme.colors.foregroundSidebarHover },
-  separatorSelected: { color: theme.colors.foregroundSidebarSelected },
-  // Tighter than the line's own gap so a run of chips reads as one item — see `LabelsItem`.
   // Shrinks at the same weight as the service name: both are arbitrary text somebody chose, so
   // a crowded line takes from the two of them in proportion rather than emptying one of them.
   // The host badge still gives up its space before either — see `flexShrink` in host-badge.tsx.
   labels: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1],
+    gap: theme.spacing[2],
     minWidth: 0,
     flexShrink: 1,
   },

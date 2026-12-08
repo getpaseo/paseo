@@ -2,11 +2,6 @@ import { randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, session as electronSession, type WebContents } from "electron";
 import log from "electron-log/main";
 import {
-  getHostBrowserProxyPartition,
-  isHostBrowserProxyPartition,
-  PASEO_BROWSER_HOST_PARTITION_PREFIX,
-} from "./partition.js";
-import {
   createBrowserProxyManager,
   type BrowserProxyManager,
   type BrowserProxyStatus,
@@ -20,10 +15,7 @@ import {
 
 export {
   createBrowserProxyManager,
-  getHostBrowserProxyPartition,
-  isHostBrowserProxyPartition,
   parseBrowserProxyTarget,
-  PASEO_BROWSER_HOST_PARTITION_PREFIX,
   type BrowserProxyManager,
   type BrowserProxyStatus,
   type BrowserProxyStatusSnapshot,
@@ -125,9 +117,13 @@ export function createElectronBrowserProxyController(deps: {
       if (!target) {
         throw new Error("Invalid browser proxy target");
       }
+      if (rawInput.profileSlug !== undefined && typeof rawInput.profileSlug !== "string") {
+        throw new Error("Invalid browser proxy profile");
+      }
       return await manager.ensureHostProxy({
         serverId: rawInput.serverId,
         target,
+        ...(rawInput.profileSlug !== undefined ? { profileSlug: rawInput.profileSlug } : {}),
         forceReconnect: rawInput.forceReconnect === true,
       });
     });

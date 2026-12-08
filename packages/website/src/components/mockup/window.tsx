@@ -192,7 +192,7 @@ export function MockupWindow({ player }: { player: ScenePlayer }) {
                 initial={FADE_OUT}
                 animate={FADE_IN}
                 exit={FADE_OUT}
-                className="absolute inset-0 flex items-center justify-center bg-black/55"
+                className="absolute inset-0 flex items-center justify-center bg-overlay-backdrop"
               >
                 <HostsModal />
               </motion.div>

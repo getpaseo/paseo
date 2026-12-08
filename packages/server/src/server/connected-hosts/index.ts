@@ -25,9 +25,20 @@ import {
 import {
   WSTunnelHelloMessageSchema,
   type DaemonPermission,
+  type HelloClientPlatform,
   type WSHelloMessage,
 } from "@getpaseo/protocol/messages";
 import { webSocketProxyAgent } from "../network/index.js";
+
+function resolveNodeHostOs(platform: NodeJS.Platform): {
+  platform: HelloClientPlatform;
+  osName?: string;
+} {
+  if (platform === "darwin") return { platform: "macos", osName: "macOS" };
+  if (platform === "linux") return { platform: "linux", osName: "Linux" };
+  if (platform === "win32") return { platform: "windows", osName: "Windows" };
+  return { platform: "unknown" };
+}
 
 export class HostError extends Error {
   constructor(
@@ -267,6 +278,7 @@ export class ConnectedHosts {
     let stopped = false;
     let attempts = resume?.failures ?? 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    const { platform: hostPlatform, osName: hostOsName } = resolveNodeHostOs(process.platform);
     const client = createHostClient(row.connection, {
       clientId: `host-link-${this.self.serverId}-${row.registrationId}`,
       connectTimeoutMs: 10000,
@@ -274,6 +286,9 @@ export class ConnectedHosts {
       ...(this.self.version ? { appVersion: this.self.version } : {}),
       clientInfo: {
         name: this.self.label,
+        appKind: "daemon",
+        platform: hostPlatform,
+        ...(hostOsName ? { osName: hostOsName } : {}),
       },
       hostLink: true,
     });
@@ -345,7 +360,7 @@ export class ConnectedHosts {
         });
       } catch (error) {
         if (stopped) return;
-        row.error = connectionFailure(error, client.authFailureReason !== null) ?? {
+        row.error = connectionFailure(error, client.helloRejection !== null) ?? {
           code: "host_offline",
           message: "Host connection failed",
         };
@@ -379,7 +394,7 @@ export class ConnectedHosts {
           Object.assign(new Error("Check the SSH configuration and daemon credentials"), {
             code: state.failureCode,
           }),
-          client.authFailureReason !== null,
+          client.helloRejection !== null,
         ) ?? {
           code: "host_offline",
           message: "Cannot reach host. Check the connection; retrying automatically.",

@@ -58,7 +58,7 @@ function WebhookTerminalChrome() {
           <span className="truncate">mo@devbox — zsh</span>
         </span>
       </div>
-      <span className="hidden shrink-0 items-center gap-1.5 rounded border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10.5px] text-accent-text sm:inline-flex">
+      <span className="hidden shrink-0 items-center gap-1.5 rounded border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10.5px] text-[#6CB17B] sm:inline-flex">
         <Webhook className="h-3 w-3" aria-hidden="true" />
         POST /webhooks/{WEBHOOK_ID}
       </span>
@@ -71,7 +71,7 @@ function WebhookRouteConnector() {
   return (
     <MockupStep delay={0.95} className="flex items-center gap-2.5 px-1 text-[11px] text-white/45">
       <span className="h-px flex-1 bg-white/[0.07]" aria-hidden="true" />
-      <span className="inline-flex items-center gap-1.5 font-mono text-accent-text/90">
+      <span className="inline-flex items-center gap-1.5 font-mono text-[#6CB17B]/90">
         <ArrowDown className="h-3 w-3" aria-hidden="true" />
         {t("hub.demo.webhooks.routedLine")}
       </span>
@@ -85,7 +85,7 @@ function WebhookCurlBlock() {
     <MockupStep delay={STEP_DELAYS.curl}>
       <pre className="font-mono text-[11.5px] leading-[1.6] wrap-anywhere whitespace-pre-wrap text-white/80">
         <code>
-          <span className="select-none text-accent-text">$ </span>
+          <span className="select-none text-[#6CB17B]">$ </span>
           <span className="text-white">curl</span> <span className="text-sky-300/90">-X POST</span>{" "}
           <span className="text-emerald-300/90">
             https://hub.paseo.sh/webhooks/
@@ -151,7 +151,7 @@ function WebhookRunCard() {
             <p className="text-[11px] text-white/55">{t("hub.demo.webhooks.runMeta")}</p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-brand-green/50 bg-brand-green/20 px-2 py-0.5 text-[10.5px] font-medium text-accent-text">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-brand-green/50 bg-brand-green/20 px-2 py-0.5 text-[10.5px] font-medium text-[#6CB17B]">
           <span className="h-1.5 w-1.5 rounded-full bg-[#35C264]" />
           {t("hub.demo.webhooks.statusDone")}
         </span>
@@ -159,19 +159,19 @@ function WebhookRunCard() {
 
       <ul className="mt-2.5 space-y-1.5 text-[12px] text-white/75">
         <li className="flex items-start gap-2">
-          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" aria-hidden="true" />
+          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#6CB17B]" aria-hidden="true" />
           <span>
             <Trans i18nKey="hub.demo.webhooks.trace1" components={WEBHOOK_COMPONENTS} />
           </span>
         </li>
         <li className="flex items-start gap-2">
-          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" aria-hidden="true" />
+          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#6CB17B]" aria-hidden="true" />
           <span>
             <Trans i18nKey="hub.demo.webhooks.trace2" components={WEBHOOK_COMPONENTS} />
           </span>
         </li>
         <li className="flex items-start gap-2">
-          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" aria-hidden="true" />
+          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#6CB17B]" aria-hidden="true" />
           <span>
             <Trans i18nKey="hub.demo.webhooks.trace3" components={WEBHOOK_COMPONENTS} />
           </span>

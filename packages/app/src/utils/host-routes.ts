@@ -1,5 +1,9 @@
 import { Buffer } from "buffer";
 import { buildAgentDeepLinkRoute } from "@getpaseo/protocol/agent-deep-link";
+import {
+  INTERNAL_SETTINGS_SECTION_SLUGS,
+  type InternalSettingsSectionSlug,
+} from "@getpaseo/protocol/internal-link";
 
 type NullableString = string | null | undefined;
 const BASE64_WORKSPACE_ID_PREFIX = "b64_";
@@ -412,18 +416,6 @@ export function buildHostOpenProjectRoute(serverId: string) {
   return `${base}/open-project` as const;
 }
 
-export function buildHostSessionsRoute(serverId: string) {
-  const base = buildHostRootRoute(serverId);
-  if (base === "/") {
-    return "/" as const;
-  }
-  return `${base}/sessions` as const;
-}
-
-export function buildSessionsRoute() {
-  return "/sessions" as const;
-}
-
 export function buildSchedulesRoute() {
   return "/schedules" as const;
 }
@@ -489,18 +481,9 @@ export function resolveKnownHostRoute(input: {
   return { kind: "redirect", href: "/welcome" };
 }
 
-export const SETTINGS_SECTION_SLUGS = [
-  "general",
-  "hosts",
-  "appearance",
-  "sidebar",
-  "chat",
-  "shortcuts",
-  "notifications",
-  "about",
-] as const;
+export const SETTINGS_SECTION_SLUGS = INTERNAL_SETTINGS_SECTION_SLUGS;
 
-export type SettingsSectionSlug = (typeof SETTINGS_SECTION_SLUGS)[number];
+export type SettingsSectionSlug = InternalSettingsSectionSlug;
 
 const LEGACY_SETTINGS_SECTION_SLUGS: Record<string, SettingsSectionSlug> = {
   terminal: "chat",

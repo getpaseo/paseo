@@ -9,8 +9,9 @@ import {
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
-import { expectWorkspaceTabVisible, openSessions } from "../support/helpers/archive-tab";
+import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { decodeWsTextFrame, parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { getServerId } from "../support/helpers/server-id";
 import {
   switchWorkspaceViaSidebar,
@@ -146,40 +147,31 @@ async function installListCommandsStub(
     });
 
     server.onMessage((message) => {
-      if (typeof message !== "string") {
-        ws.send(message);
-        return;
-      }
-
-      try {
-        const parsed = JSON.parse(message) as {
+      const parsed = parseWsJsonFrame<{
+        type?: string;
+        message?: {
           type?: string;
-          message?: {
-            type?: string;
-            payload?: {
-              commands?: unknown;
-              error?: string | null;
-            };
+          payload?: {
+            commands?: unknown;
+            error?: string | null;
           };
         };
-        const payload = parsed.message?.payload;
-        if (
-          parsed.type === "session" &&
-          parsed.message?.type === "list_commands_response" &&
-          payload
-        ) {
-          const send = (result: ListCommandsReply) => {
-            payload.commands = result.commands;
-            payload.error = result.error;
-            ws.send(JSON.stringify(parsed));
-          };
-          const result = reply();
-          if (result instanceof Promise) void result.then(send);
-          else send(result);
-          return;
-        }
-      } catch {
-        // Forward non-JSON frames unchanged.
+      }>(message);
+      const payload = parsed?.message?.payload;
+      if (
+        parsed?.type === "session" &&
+        parsed.message?.type === "list_commands_response" &&
+        payload
+      ) {
+        const send = (result: ListCommandsReply) => {
+          payload.commands = result.commands;
+          payload.error = result.error;
+          ws.send(JSON.stringify(parsed));
+        };
+        const result = reply();
+        if (result instanceof Promise) void result.then(send);
+        else send(result);
+        return;
       }
 
       ws.send(message);
@@ -191,7 +183,8 @@ async function holdWorkspaceCreateWithCommandsStub(page: Page): Promise<{ releas
   let release: (() => void) | null = null;
   await installListCommandsStub(page, undefined, {
     onClientMessage(message, forward) {
-      if (typeof message === "string" && message.includes('"workspace.create.request"')) {
+      const text = decodeWsTextFrame(message);
+      if (text !== null && text.includes('"workspace.create.request"')) {
         release = forward;
         return;
       }
@@ -408,8 +401,9 @@ function expectPopoverFramesStable(frames: PopoverFrame[]): void {
 function recordCommandRequestsByAgentId(page: Page): string[] {
   const requests: string[] = [];
   const record = ({ payload }: { payload: string | Buffer }) => {
-    if (typeof payload !== "string" || !payload.includes("list_commands_request")) return;
-    if (!payload.includes("draftConfig")) requests.push(payload);
+    const text = decodeWsTextFrame(payload);
+    if (text === null || !text.includes("list_commands_request")) return;
+    if (!text.includes("draftConfig")) requests.push(text);
   };
   page.on("websocket", (socket) => socket.on("framesent", record));
   return requests;
@@ -590,7 +584,8 @@ test.describe("Composer autocomplete", () => {
         workspaceId: second.workspaceId,
       });
 
-      await openSessions(page);
+      await page.getByTestId("sidebar-schedules").click();
+      await expect(page).toHaveURL(/\/schedules$/, { timeout: 30_000 });
       await switchWorkspaceViaSidebar({ page, serverId, workspaceId: third.workspaceId });
       await expectComposerVisible(page, { timeout: 30_000 });
       await expectSingleCurrentWorkspaceDeckEntry(page, {
@@ -817,7 +812,7 @@ test.describe("Composer autocomplete", () => {
     const agent = await openReadyMockAgent(page);
 
     try {
-      await expect(page.getByTestId("sidebar-sessions")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("sidebar-search")).toBeVisible({ timeout: 30_000 });
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
 

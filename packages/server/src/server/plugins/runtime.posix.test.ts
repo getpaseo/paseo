@@ -122,6 +122,7 @@ function createTestRuntime(
   return new PluginRuntime(logger, version, {
     ...dependencies,
     sessionHost: dependencies.sessionHost ?? {
+      sendPluginNotification: () => ({ status: "delivered" }),
       async attachPluginSocket(_pluginId, socket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         socket.on("message", (data) => {
@@ -175,6 +176,7 @@ function createTrackedSessionHost() {
       });
     },
     host: {
+      sendPluginNotification: () => ({ status: "delivered" as const }),
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         active.add(socket);
@@ -2239,6 +2241,7 @@ export default function contribute(plugin: any) {
     const runtime = createTestRuntime({
       spawnChild: () => child,
       sessionHost: {
+        ...sessions.host,
         async attachPluginSocket(pluginId, socket) {
           const attachment = await sessions.host.attachPluginSocket(pluginId, socket);
           attachments += 1;
@@ -2318,7 +2321,7 @@ const exampleDaemonVersions: Record<string, string> = {
   "sidebar-views": "0.16.0",
   notifications: "0.18.0-beta.1",
   "tunnel-provider": "0.18.0-beta.1",
-  "workspace-layout": "0.18.3",
+  "workspace-layout": "0.19.0",
 };
 
 it.each(examples)("builds and loads the %s plugin example", async (example) => {

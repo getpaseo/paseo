@@ -6,6 +6,7 @@ import { gotoWorkspace } from "../support/helpers/launcher";
 import {
   BUILTIN_MARKDOWN_OPTION,
   MARKDOWN_PANEL_ID,
+  MARKDOWN_PANEL_PLUGIN_ID,
   PLUGIN_MARKDOWN_OPTION,
   expectPluginMarkdown,
   filePanelPicker,
@@ -13,6 +14,7 @@ import {
   openMarkdown,
   storedFilePanelAssociations,
 } from "../support/helpers/markdown-file-panel-plugin";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { openSettingsSection } from "../support/helpers/settings";
 
@@ -59,6 +61,7 @@ test("Settings > Files chooses which panel opens .md and asks again on request",
   try {
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoWorkspace(page, workspace.workspaceId);
+    await approveClientPluginsInUi(page, [MARKDOWN_PANEL_PLUGIN_ID]);
     await openFilesSettings(page);
 
     // Nothing remembered: the row asks every time and has nothing to forget.
