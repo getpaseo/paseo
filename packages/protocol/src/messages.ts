@@ -1164,6 +1164,9 @@ const AgentDirectoryFilterSchema = z.object({
   projectKeys: z.array(z.string()).optional(),
   statuses: z.array(AgentStatusSchema).optional(),
   includeArchived: z.boolean().optional(),
+  // Only archived agents. Implies includeArchived. Hosts without
+  // `server_info.features.archivedAgentsFilter` ignore it and return active agents too.
+  archivedOnly: z.boolean().optional(),
   requiresAttention: z.boolean().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   // Retained for wire parsing; private helpers are excluded from public discovery.
@@ -4362,6 +4365,8 @@ export const ServerInfoStatusPayloadSchema = z
         directorySync: z.boolean().optional(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         workspaceLabels: z.boolean().optional(),
+        // COMPAT(archivedAgentsFilter): added in v0.21.0, remove gate after 2027-06-08.
+        archivedAgentsFilter: z.boolean().optional(),
         terminalCollection: z.boolean().optional(),
         // COMPAT(workspaceBaseBranch): added after v0.11.2, remove gate after 2027-10-14.
         workspaceBaseBranch: z.boolean().optional(),

@@ -349,6 +349,14 @@ export const en = {
       clearSearch: "Clear search",
     },
   },
+  archivedAgents: {
+    title: "Archived agents",
+    placeholder: "Search archived agents...",
+    empty: "No archived agents",
+    showAll: "Show all",
+    loading: "Loading...",
+    loadFailed: "Could not load archived agents: {{message}}",
+  },
   agentList: {
     fallbackTitle: "New session",
     dateSections: {

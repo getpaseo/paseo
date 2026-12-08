@@ -3136,6 +3136,90 @@ test("fetch_agent_history_request pages archived historical rows separately", as
   expect(session.agentUpdates.hasSubscription()).toBe(false);
 });
 
+test("fetch_agent_history_request lists only a workspace's archived agents when asked", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests();
+  const cwd = path.resolve("/tmp/archived-only");
+  const project = createPersistedProjectRecord({
+    projectId: "proj-archived-only",
+    rootPath: cwd,
+    kind: "non_git",
+    displayName: "archived-only",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-archived-only",
+    projectId: project.projectId,
+    cwd,
+    kind: "directory",
+    displayName: "archived-only",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const otherWorkspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-other",
+    projectId: project.projectId,
+    cwd,
+    kind: "directory",
+    displayName: "other",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  session.projectRegistry.get = async () => project;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => [
+    workspace,
+    otherWorkspace,
+  ];
+  session.workspaceRegistry.get = async (workspaceId) =>
+    workspaceId === otherWorkspace.workspaceId ? otherWorkspace : workspace;
+  const agent = (id: string, workspaceId: string, archivedAt: string | null) => ({
+    ...makeAgent({
+      id,
+      cwd,
+      workspaceId,
+      status: "idle",
+      updatedAt: archivedAt ?? "2026-03-05T12:00:00.000Z",
+    }),
+    archivedAt,
+  });
+  session.listAgentPayloads = async () => [
+    agent("active", "ws-archived-only", null),
+    agent("archived-older", "ws-archived-only", "2026-03-02T12:00:00.000Z"),
+    agent("archived-newer", "ws-archived-only", "2026-03-03T12:00:00.000Z"),
+    agent("archived-elsewhere", "ws-other", "2026-03-04T12:00:00.000Z"),
+  ];
+
+  await session.handleMessage({
+    type: "fetch_agent_history_request",
+    requestId: "req-archived-only",
+    filter: { workspaceId: "ws-archived-only", archivedOnly: true },
+    sort: [{ key: "updated_at", direction: "desc" }],
+    page: { limit: 25 },
+  });
+
+  const response = filterByType(emitted, "fetch_agent_history_response")[0];
+  expect(response.payload.entries.map((entry) => entry.agent.id)).toEqual([
+    "archived-newer",
+    "archived-older",
+  ]);
+
+  await session.handleMessage({
+    type: "fetch_agents_request",
+    requestId: "req-archived-only-directory",
+    filter: { workspaceId: "ws-archived-only", archivedOnly: true },
+  });
+  const directory = filterByType(emitted, "fetch_agents_response")[0];
+  expect(directory.payload.entries.map((entry) => entry.agent.id).sort()).toEqual([
+    "archived-newer",
+    "archived-older",
+  ]);
+});
+
 test("fetch_agent_history_request filters across history and paginates chronologically", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests();

@@ -42,6 +42,7 @@ import {
   useArchivedWorkspaceSearch,
   type ArchivedWorkspace,
 } from "@/archived-workspaces";
+import { useArchivedAgentsCommandCenterList } from "@/archived-agents";
 import { ArchivedBadge } from "@/components/archived-mark";
 import { StatusIcon } from "@/components/status-icon";
 import { useWorkspaceStatus } from "@/workspace-status";
@@ -363,6 +364,10 @@ interface CommandCenterState {
   searchError: string | null;
   /** The archived list is still on its way, so an empty list does not mean no matches. */
   archivedListPending: boolean;
+  /** What an empty list says. */
+  emptyText: string;
+  /** Asks for the next page when the list reaches its end. */
+  loadMore: (() => void) | undefined;
   close(): void;
   requestClose(): void;
   select(result: CommandCenterResult): void;
@@ -418,6 +423,43 @@ function useCommandCenterArchive(input: {
   };
 }
 
+interface CommandCenterArchivedAgents {
+  results: readonly CommandCenterResult[];
+  pending: boolean;
+  error: string | null;
+  emptyText: string;
+  loadMore: (() => void) | undefined;
+}
+
+/** The sub-list's rows come from a host's search, so they are not ready the moment it opens. */
+function sublistSearchesHost(sublist: CommandCenterSublist | null): boolean {
+  return sublist !== null && sublist.kind !== "items";
+}
+
+/** The open workspace's archived agents, while their sub-list is open. */
+function useCommandCenterArchivedAgents(input: {
+  open: boolean;
+  sublist: CommandCenterSublist | null;
+  workspace: { serverId: string; workspaceId: string } | null;
+  query: string;
+}): CommandCenterArchivedAgents {
+  const { t } = useTranslation();
+  const listing = input.open && input.sublist?.kind === "archived-agents";
+  const list = useArchivedAgentsCommandCenterList({
+    workspace: input.workspace,
+    query: input.query,
+    enabled: listing,
+  });
+  const listsAll = listing && !input.query.trim();
+  return {
+    results: list.results,
+    pending: listing && list.pending,
+    error: listing ? list.error : null,
+    emptyText: listsAll ? t("archivedAgents.empty") : t("shell.commandCenter.noMatches"),
+    loadMore: listing ? list.loadMore : undefined,
+  };
+}
+
 function useCommandCenterState(
   listMetrics: CommandCenterListMetrics,
   interaction: CommandCenterInteraction,
@@ -463,6 +505,12 @@ function useCommandCenterState(
   const listsWorkspaces = !activeSublist && (tab === "all" || tab === "workspaces");
   const isFileSublist = activeSublist?.kind === "workspace-files";
   const isArchivedSublist = activeSublist?.kind === "archived-workspaces";
+  const archivedAgents = useCommandCenterArchivedAgents({
+    open,
+    sublist: activeSublist,
+    workspace: activeWorkspace,
+    query,
+  });
   const archived = useCommandCenterArchive({
     query,
     searching: open && listsWorkspaces,
@@ -511,6 +559,7 @@ function useCommandCenterState(
             currentWorkspaceId,
             contributions: snapshot.contributions,
             files,
+            archivedAgents: archivedAgents.results,
             titles: {
               recentWorkspaces: t("shell.commandCenter.recentWorkspaces"),
               workspaces: t("shell.commandCenter.workspaces"),
@@ -522,6 +571,7 @@ function useCommandCenterState(
       activeSublist,
       archived.footnote,
       archived.matchedByHost,
+      archivedAgents.results,
       currentWorkspaceId,
       files,
       open,
@@ -581,16 +631,17 @@ function useCommandCenterState(
     },
     [enterSublist, setOpen],
   );
+  const hostListPending = archived.listPending || archivedAgents.pending;
   const loading =
     fileSearchLoading ||
-    archived.listPending ||
+    hostListPending ||
     (listsWorkspaces && (archived.searchPending || workspaceRows.loading));
   const scopeKey = activeSublist ? `sublist:${activeSublist.id}` : `tab:${tab}`;
   useLayoutEffect(() => {
     interaction.update({
       open,
       scopeKey,
-      deferSelectionWhileLoading: isFileSublist || isArchivedSublist,
+      deferSelectionWhileLoading: sublistSearchesHost(activeSublist),
       followWhileLoading: listsWorkspaces && workspaceRows.loading,
       query,
       projection,
@@ -601,8 +652,7 @@ function useCommandCenterState(
     interaction,
     open,
     scopeKey,
-    isFileSublist,
-    isArchivedSublist,
+    activeSublist,
     listsWorkspaces,
     workspaceRows.loading,
     query,
@@ -690,8 +740,10 @@ function useCommandCenterState(
     rows: projection.rows,
     offsets: projection.offsets,
     fileSearchLoading,
-    searchError: fileSearchError ?? archived.error,
-    archivedListPending: archived.listPending,
+    searchError: fileSearchError ?? archived.error ?? archivedAgents.error,
+    archivedListPending: hostListPending,
+    emptyText: archivedAgents.emptyText,
+    loadMore: archivedAgents.loadMore,
     close,
     requestClose,
     select,
@@ -1210,9 +1262,11 @@ export function CommandCenter() {
   const empty = useMemo(
     () =>
       state.searchError || state.fileSearchLoading || state.archivedListPending ? null : (
-        <Text style={styles.emptyText}>{t("shell.commandCenter.noMatches")}</Text>
+        <Text style={styles.emptyText} testID="command-center-empty">
+          {state.emptyText}
+        </Text>
       ),
-    [state.archivedListPending, state.searchError, state.fileSearchLoading, t],
+    [state.archivedListPending, state.emptyText, state.searchError, state.fileSearchLoading],
   );
   const searchError = useMemo(
     () =>
@@ -1242,6 +1296,8 @@ export function CommandCenter() {
     windowSize: 5,
     onLayout: handleListLayout,
     onScroll: handleListScroll,
+    onEndReached: state.loadMore,
+    onEndReachedThreshold: 0.5,
     onScrollBeginDrag: interaction.beginManualScroll,
     onTouchStart: interaction.beginManualScroll,
     ...(isWeb

@@ -354,6 +354,14 @@ export const ptBR: TranslationResources = {
       clearSearch: "Limpar busca",
     },
   },
+  archivedAgents: {
+    title: "Agentes arquivados",
+    placeholder: "Buscar agentes arquivados...",
+    empty: "Nenhum agente arquivado",
+    showAll: "Mostrar todos",
+    loading: "Carregando...",
+    loadFailed: "Não foi possível carregar os agentes arquivados: {{message}}",
+  },
   agentList: {
     fallbackTitle: "Nova sessão",
     dateSections: {

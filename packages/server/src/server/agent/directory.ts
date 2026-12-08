@@ -85,6 +85,8 @@ export interface QueryAgentsInput {
   requiresAttention?: boolean;
   thinkingOptionId?: string | null;
   includeArchived?: boolean;
+  /** Only archived agents; the caller also sets `includeArchived` so they are loaded. */
+  archivedOnly?: boolean;
   includeBackground?: BackgroundVisibility;
   includeUnavailablePersisted?: boolean;
   activePlacementsByWorkspaceId?: ReadonlyMap<string, ProjectPlacementPayload> | null;
@@ -246,10 +248,14 @@ export function matchesAgentSnapshotFilters(
     statuses?: readonly AgentSnapshotPayload["status"][];
     requiresAttention?: boolean;
     thinkingOptionId?: string | null;
+    archivedOnly?: boolean;
   },
   cwdMatcher: (filterCwd: string | undefined, candidateCwd: string) => boolean = matchesAgentCwd,
 ): boolean {
   if (filter.statuses && filter.statuses.length > 0 && !filter.statuses.includes(agent.status)) {
+    return false;
+  }
+  if (filter.archivedOnly && !agent.archivedAt) {
     return false;
   }
   if (!cwdMatcher(filter.cwd, agent.cwd)) {

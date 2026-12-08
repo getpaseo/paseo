@@ -2,6 +2,7 @@ import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useCallback, useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
+import Archive from "lucide-react-native/icons/archive";
 import ArrowDownToLine from "lucide-react-native/icons/arrow-down-to-line";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
@@ -25,6 +26,7 @@ import Rows2 from "lucide-react-native/icons/rows-2";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import X from "lucide-react-native/icons/x";
+import { buildArchivedAgentsContribution, useCanListArchivedAgents } from "@/archived-agents";
 import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
@@ -178,6 +180,29 @@ function useWorkspaceFileSearchAction(
   });
 }
 
+const ARCHIVED_AGENTS_ICON = getCommandCenterIcon(Archive);
+
+function useArchivedAgentsAction(serverId: string | null, workspaceId: string | null) {
+  const { t } = useTranslation();
+  const supported = useCanListArchivedAgents(serverId);
+  const actions = useMemo(
+    () => [
+      buildArchivedAgentsContribution({
+        sectionTitle: t("workspace.header.actions.workspaceActions"),
+        title: t("archivedAgents.title"),
+        placeholder: t("archivedAgents.placeholder"),
+        icon: ARCHIVED_AGENTS_ICON,
+      }),
+    ],
+    [t],
+  );
+  useCommandCenterActions({
+    sourceId: "archived-agents",
+    enabled: Boolean(serverId && workspaceId && supported),
+    actions,
+  });
+}
+
 export function useWorkspaceCommandCenterActions(): void {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
@@ -253,6 +278,7 @@ export function useWorkspaceCommandCenterActions(): void {
   );
   const searchFilesKeys = useMemo(() => shortcutKeys("paseo/command-center.files"), [shortcutKeys]);
   useWorkspaceFileSearchAction(serverId, workspaceId, searchFilesKeys);
+  useArchivedAgentsAction(serverId, workspaceId);
 
   const actions = useMemo(
     () =>

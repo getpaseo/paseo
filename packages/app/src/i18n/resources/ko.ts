@@ -351,6 +351,14 @@ export const ko: TranslationResources = {
       clearSearch: "검색 지우기",
     },
   },
+  archivedAgents: {
+    title: "보관된 에이전트",
+    placeholder: "보관된 에이전트 검색...",
+    empty: "보관된 에이전트가 없습니다",
+    showAll: "모두 보기",
+    loading: "불러오는 중...",
+    loadFailed: "보관된 에이전트를 불러오지 못했습니다: {{message}}",
+  },
   agentList: {
     fallbackTitle: "새 세션",
     dateSections: {

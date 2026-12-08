@@ -355,6 +355,14 @@ export const es: TranslationResources = {
       clearSearch: "Borrar búsqueda",
     },
   },
+  archivedAgents: {
+    title: "Agentes archivados",
+    placeholder: "Buscar agentes archivados...",
+    empty: "No hay agentes archivados",
+    showAll: "Mostrar todos",
+    loading: "Cargando...",
+    loadFailed: "No se pudieron cargar los agentes archivados: {{message}}",
+  },
   agentList: {
     fallbackTitle: "Nueva sesión",
     dateSections: {

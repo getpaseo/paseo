@@ -4,6 +4,7 @@ import {
   LEADING_SECTION_BAND,
   PINNED_SECTION_BAND,
   type CommandCenterFileResult,
+  type CommandCenterResult,
   type CommandCenterResultSection,
   type CommandCenterWorkspaceResult,
 } from "./results";
@@ -51,6 +52,8 @@ export interface CommandCenterSectionsInput {
   currentWorkspaceId: string | null;
   contributions: readonly CommandCenterContribution[];
   files: readonly CommandCenterFileResult[];
+  /** The open workspace's archived agents, as its host matched them for the query. */
+  archivedAgents?: readonly CommandCenterResult[];
   titles: CommandCenterSectionTitles;
 }
 
@@ -143,6 +146,17 @@ export function buildCommandCenterSections(
     }
     if (input.sublist.kind === "archived-workspaces") {
       return [archivedListSection(input)];
+    }
+    if (input.sublist.kind === "archived-agents") {
+      // The host matched these, typos forgiven, and they stay latest archived first.
+      return [
+        {
+          id: "archived-agents",
+          band: PINNED_SECTION_BAND,
+          rank: 0,
+          results: input.archivedAgents ?? [],
+        },
+      ];
     }
     return buildContributionSections(input.sublist.items, input.query, {
       includeQueryOnly: true,

@@ -189,6 +189,9 @@ export function matchesAgentUpdatesFilter(input: {
   if (!includeArchived && agent.archivedAt) {
     return false;
   }
+  if (filter?.archivedOnly && !agent.archivedAt) {
+    return false;
+  }
 
   if (agent.internal && filter?.includeInternal !== true) {
     return false;
