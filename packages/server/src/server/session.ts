@@ -352,7 +352,8 @@ function resolveWorkspaceArchiveOperations(
 ): WorkspaceArchiveOperations {
   return operations ?? new WorkspaceArchiveOperations();
 }
-import { WorktreeRequestError, toWorktreeWireError } from "./worktree-errors.js";
+import { WorktreeRequestError } from "./worktree-errors.js";
+import { toWireError } from "./wire-error.js";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import {
   createProjectDirectory,
@@ -4991,17 +4992,8 @@ export class Session {
           const record = await this.agentStorage.get(id);
           return record ? this.buildStoredAgentPayload(record) : null;
         },
-        createAgent: async (id, _workspace, onReady) => {
-          try {
-            return await this.createSessionAgent(
-              { ...request, type: "create_agent_request" },
-              id,
-              onReady,
-            );
-          } catch (error) {
-            throw new WorktreeRequestError(toWorktreeWireError(error));
-          }
-        },
+        createAgent: (id, _workspace, onReady) =>
+          this.createSessionAgent({ ...request, type: "create_agent_request" }, id, onReady),
       },
       observer,
     );
@@ -5158,17 +5150,15 @@ export class Session {
         source,
       );
     } catch (error) {
+      const { code, message } = toWireError(error);
       this.emitForSource(
         {
           type: "workspace.create.response",
           payload: {
             requestId,
             workspace: null,
-            error: error instanceof Error ? error.message : String(error),
-            errorCode:
-              error instanceof Error && "code" in error && typeof error.code === "string"
-                ? error.code
-                : undefined,
+            error: message,
+            errorCode: code,
             setupTerminalId: null,
           },
         },
@@ -5208,7 +5198,7 @@ export class Session {
         },
       });
     } catch (error) {
-      const wireError = error instanceof SessionRequestError ? error : toWorktreeWireError(error);
+      const wireError = toWireError(error);
       this.sessionLogger.error({ err: error }, "Failed to create agent");
       this.emit({
         type: "status",
@@ -5574,7 +5564,7 @@ export class Session {
         },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const { code, message } = toWireError(error);
       this.sessionLogger.error({ err: error }, "Failed to import agent");
       this.emit({
         type: "status",
@@ -5582,6 +5572,7 @@ export class Session {
           status: "agent_create_failed",
           requestId,
           error: message,
+          errorCode: code,
         },
       });
       this.emit({
