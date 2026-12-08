@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import pLimit from "p-limit";
 import { ZodError } from "zod";
+import { signalProcessTree } from "../../utils/tree-kill.js";
 import type * as build from "./compiler-build.js";
 import type { PluginManifest } from "./manifest.js";
 import type { CompilerReply } from "./compiler-worker.js";
@@ -30,6 +31,15 @@ interface TaskResult {
 }
 
 const IDLE_TIMEOUT_MS = 1_000;
+const COMPILE_TIMEOUT_MS = 30_000;
+
+class PluginCompileTimeoutError extends Error {
+  constructor() {
+    super(`Plugin compilation timed out after ${COMPILE_TIMEOUT_MS / 1_000} seconds`);
+    this.name = "PluginCompileTimeoutError";
+  }
+}
+
 const source = import.meta.url.endsWith(".ts");
 const workerUrl = new URL(
   source ? "./compiler-worker.ts" : "./compiler-worker.js",
@@ -101,11 +111,20 @@ export class PluginCompiler {
     return worker;
   }
 
-  private stopWorker(worker: CompilerProcess): void {
+  private stopWorker(worker: CompilerProcess, options: { force?: boolean } = {}): void {
     if (this.worker !== worker) return;
     this.worker = null;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
+    if (options.force) {
+      worker.child.unref();
+      worker.child.channel?.unref();
+      // A stalled process must not hold the compile queue open during cleanup.
+      void signalProcessTree(worker.child, "SIGKILL").catch(() => {
+        worker.child.kill("SIGKILL");
+      });
+      return;
+    }
     this.stopping = worker.exited;
     // Close IPC so the compiler can finish any in-flight work and exit. Its
     // pipes close with it, ending esbuild's service.
@@ -121,6 +140,7 @@ export class PluginCompiler {
     let onError: (error: Error) => void;
     let onExit: (code: number) => void;
     let onDisconnect: () => void;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const { child } = worker;
     try {
       return await new Promise<TaskResult[T["kind"]]>((resolve, reject) => {
@@ -144,6 +164,12 @@ export class PluginCompiler {
         child.on("exit", onExit);
         child.on("disconnect", onDisconnect);
         child.on("message", onMessage);
+        if (task.kind !== "prepare") {
+          deadline = setTimeout(() => {
+            reject(new PluginCompileTimeoutError());
+            this.stopWorker(worker, { force: true });
+          }, COMPILE_TIMEOUT_MS);
+        }
         child.send(task, (error) => {
           if (!error) return;
           this.stopWorker(worker);
@@ -151,6 +177,7 @@ export class PluginCompiler {
         });
       });
     } finally {
+      clearTimeout(deadline);
       child.off("message", onMessage!);
       child.off("error", onError!);
       child.off("exit", onExit!);
