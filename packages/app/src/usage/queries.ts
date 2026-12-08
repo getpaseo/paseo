@@ -16,6 +16,7 @@ import {
   getHostRuntimeStore,
   useHostRuntimeClient,
   useHostRuntimeConnectionStatuses,
+  useHostsOnFirstConnection,
   useHostRuntimeIsConnected,
   useHosts,
 } from "@/runtime/host-runtime";
@@ -351,6 +352,7 @@ export function useUsageHosts(): UsageHost[] {
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const connectionStatuses = useHostRuntimeConnectionStatuses(serverIds);
+  const firstConnecting = useHostsOnFirstConnection(serverIds);
   const supportedServerIds = useSessionStore(
     useShallow((state) => serverIds.filter((serverId) => supportsUsage(state.sessions[serverId]))),
   );
@@ -367,13 +369,12 @@ export function useUsageHosts(): UsageHost[] {
           label: host.label,
           isConnected,
           isConnecting:
-            status === "idle" ||
-            status === "connecting" ||
+            firstConnecting.has(host.serverId) ||
             (isConnected && !informedServerIds.includes(host.serverId)),
           supportsUsage: supportedServerIds.includes(host.serverId),
         };
       }),
-    [connectionStatuses, hosts, informedServerIds, supportedServerIds],
+    [connectionStatuses, firstConnecting, hosts, informedServerIds, supportedServerIds],
   );
 }
 

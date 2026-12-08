@@ -249,8 +249,8 @@ test.describe("Usage item", () => {
         await waitForTabBar(page);
       });
 
-      await test.step("the icon opens it again, and Escape closes it", async () => {
-        await openUsageFromIcon(page);
+      await test.step("the Usage item opens it again, and Escape closes it", async () => {
+        await openUsageFromItem(page);
         await page.keyboard.press("Escape");
         await expect(usageModal(page)).toHaveCount(0);
         await expect(page).toHaveURL(workspaceUrl);
@@ -434,7 +434,7 @@ test.describe("Usage item", () => {
       await togglePin(screen, "Codex", "Weekly");
       await expectUsageEntryRow(page);
       await page.reload();
-      await openUsageFromIcon(page);
+      await openUsageFromEntryRow(page);
       await expect(screen.getByText("88% left")).toBeVisible({ timeout: 10_000 });
       await expectUsageEntryRow(page);
       await expect(pinRow(screen, "Claude", "Session")).not.toBeChecked();
@@ -466,6 +466,20 @@ function heldReports(reports: UsageReportEntry[]) {
   return { response: { stream: [held, ...reports] }, release: () => release() };
 }
 
+/** A list whose first report arrives on its own, ahead of the rest, like one fast source. */
+function reportsInTwoParts(reports: UsageReportEntry[]) {
+  const [first, ...rest] = reports;
+  const firstPart = heldReports([]);
+  const secondPart = heldReports([]);
+  return {
+    response: {
+      stream: [firstPart.response.stream[0]!, first!, secondPart.response.stream[0]!, ...rest],
+    },
+    releaseFirst: firstPart.release,
+    releaseRest: secondPart.release,
+  };
+}
+
 test("the Usage item holds its place from the first frame while reports load", async ({ page }) => {
   const reports = heldReports(claudeAndCodexReports());
   await installUsageReportsFixture(page, { lists: [() => reports.response] });
@@ -490,9 +504,15 @@ test("the Usage item holds its place from the first frame while reports load", a
 });
 
 test("a summary that wrapped onto two lines holds both while it loads again", async ({ page }) => {
-  const reports = heldReports(usageReportsWithBalances());
+  const reports = reportsInTwoParts(usageReportsWithBalances());
+  const noData = heldReports([]);
   await installUsageReportsFixture(page, {
-    lists: [() => usageReportsWithBalances(), () => reports.response],
+    lists: [
+      () => usageReportsWithBalances(),
+      () => reports.response,
+      () => [],
+      () => noData.response,
+    ],
   });
   await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
   await seedUsagePins(page, [
@@ -516,9 +536,21 @@ test("a summary that wrapped onto two lines holds both while it loads again", as
   await page.reload();
   await expectUsageItemLoading(page);
   await qaScreenshot(page, "usage-item-loading-two-lines", { kind: "footer" });
-  reports.release();
+  reports.releaseFirst();
+  await expectPinnedUsage(page, [/^31%/, /^54%/, /^\$14\/\$50/]);
+  reports.releaseRest();
   await expectPinnedUsage(page, twoLines);
   await expectUsageItemHeldItsPlace(page, "summary");
+
+  await test.step("once nothing pinned has data, the next load reserves the Usage row", async () => {
+    await page.reload();
+    await expectUsageEntryRow(page);
+    await page.reload();
+    await expectUsageItemLoading(page);
+    noData.release();
+    await expectUsageEntryRow(page);
+    await expectUsageItemHeldItsPlace(page, "entry");
+  });
 });
 
 test("without summary data the Usage item is a Usage row that opens Usage", async ({ page }) => {

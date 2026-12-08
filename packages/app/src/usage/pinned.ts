@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import { i18n } from "@/i18n/i18next";
+import type { UsageSummaryLines } from "./summary-lines";
 import {
   formatPct,
   formatDisplayPct,
@@ -53,7 +54,8 @@ export interface PinnedUsageSource {
  */
 export type UsageSidebarItemState =
   | { kind: "loading" }
-  | { kind: "summary"; sources: readonly PinnedUsageSource[] }
+  /** `complete` once the report list has loaded; before that, more sources may still arrive. */
+  | { kind: "summary"; sources: readonly PinnedUsageSource[]; complete: boolean }
   | { kind: "entry" };
 
 export function resolveUsageSidebarItem(input: {
@@ -63,9 +65,44 @@ export function resolveUsageSidebarItem(input: {
   reportsSettled: boolean;
   sources: readonly PinnedUsageSource[];
 }): UsageSidebarItemState {
-  if (input.sources.length > 0) return { kind: "summary", sources: input.sources };
+  if (input.sources.length > 0) {
+    return { kind: "summary", sources: input.sources, complete: input.reportsSettled };
+  }
   if (input.hostPending || !input.reportsSettled) return { kind: "loading" };
   return { kind: "entry" };
+}
+
+/** Changes whenever the summary's text could take a different width. */
+export function pinnedUsageMeasureKey(sources: readonly PinnedUsageSource[]): string {
+  return sources
+    .map((source) =>
+      [
+        source.key,
+        source.hasError ? "error" : "",
+        ...source.values.map((value) =>
+          [value.valueText, value.shortLabel, value.compactLabel].join(" "),
+        ),
+      ].join("\u0000"),
+    )
+    .join("\u0001");
+}
+
+/**
+ * How many lines the summary row holds. Until the list is complete and measured it never drops
+ * below the remembered count: a first source that fits on one line would otherwise shrink the row, and the
+ * rest would grow it back.
+ */
+export function usageSummaryRowLines(input: {
+  /** The lines the summary measured, or null before it has. */
+  measured: UsageSummaryLines | null;
+  /** The lines the item last settled on. */
+  reserved: UsageSummaryLines;
+  /** The list has loaded and the summary measured for its final content. */
+  complete: boolean;
+}): UsageSummaryLines {
+  if (input.measured === null) return input.reserved;
+  if (input.complete) return input.measured;
+  return input.measured === 2 || input.reserved === 2 ? 2 : 1;
 }
 
 /**

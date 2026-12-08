@@ -37,7 +37,9 @@ import {
   METER_GAP,
   MIN_METER_WIDTH,
   resolvePinnedUsage,
+  pinnedUsageMeasureKey,
   resolveUsageSidebarItem,
+  usageSummaryRowLines,
   type PinnedUsageLayout,
   type PinnedUsageSource,
   type PinnedUsageValue,
@@ -87,6 +89,11 @@ export function UsageSidebarItem() {
   const label = t(builtinSidebarNavLabelKey("usage"));
   const openUsage = useOpenSidebarUsage();
   const state = useUsageSidebarItemState();
+  const rememberLines = useUsageSummaryLines((store) => store.remember);
+  const settledAsEntry = state.kind === "entry";
+  useEffect(() => {
+    if (settledAsEntry) rememberLines(1);
+  }, [rememberLines, settledAsEntry]);
   if (state.kind === "entry") {
     return (
       <SidebarHeaderRow
@@ -102,6 +109,7 @@ export function UsageSidebarItem() {
     <PinnedUsageTrigger
       label={label}
       sources={state.kind === "summary" ? state.sources : NO_SOURCES}
+      complete={state.kind === "summary" && state.complete}
       errorLabel={t("providerUsage.refreshFailed")}
       onPress={openUsage}
     />
@@ -152,6 +160,11 @@ function pinnedUsageLabel(
   return `${label}: ${summary}${error}`;
 }
 
+interface MeasuredWidth {
+  key: string;
+  width: number;
+}
+
 function linesOf(layout: PinnedUsageLayout): UsageSummaryLines {
   return layout === "wrapped" ? 2 : 1;
 }
@@ -171,50 +184,68 @@ function layoutWidth(event: LayoutChangeEvent): number {
 function PinnedUsageTrigger({
   label,
   sources,
+  complete,
   errorLabel,
   onPress,
 }: {
   label: string;
   sources: readonly PinnedUsageSource[];
+  /** The report list has loaded, so no more sources will join the summary. */
+  complete: boolean;
   errorLabel: string;
   onPress: () => void;
 }) {
+  // Each copy's width is tagged with the content it measured. Until all three report for the
+  // current content, the layout still rests on the previous content's widths.
+  const measureKey = pinnedUsageMeasureKey(sources);
   const [available, setAvailable] = useState<number | null>(null);
-  const [labelsWidth, setLabelsWidth] = useState<number | null>(null);
-  const [compactWidth, setCompactWidth] = useState<number | null>(null);
-  const [valuesWidth, setValuesWidth] = useState<number | null>(null);
+  const [labelsWidth, setLabelsWidth] = useState<MeasuredWidth | null>(null);
+  const [compactWidth, setCompactWidth] = useState<MeasuredWidth | null>(null);
+  const [valuesWidth, setValuesWidth] = useState<MeasuredWidth | null>(null);
   const handleAvailableLayout = useCallback((event: LayoutChangeEvent) => {
     setAvailable(layoutWidth(event));
   }, []);
-  const handleLabelsLayout = useCallback((event: LayoutChangeEvent) => {
-    setLabelsWidth(layoutWidth(event));
-  }, []);
-  const handleCompactLayout = useCallback((event: LayoutChangeEvent) => {
-    setCompactWidth(layoutWidth(event));
-  }, []);
-  const handleValuesLayout = useCallback((event: LayoutChangeEvent) => {
-    setValuesWidth(layoutWidth(event));
-  }, []);
+  const handleLabelsLayout = useCallback(
+    (event: LayoutChangeEvent) => setLabelsWidth({ key: measureKey, width: layoutWidth(event) }),
+    [measureKey],
+  );
+  const handleCompactLayout = useCallback(
+    (event: LayoutChangeEvent) => setCompactWidth({ key: measureKey, width: layoutWidth(event) }),
+    [measureKey],
+  );
+  const handleValuesLayout = useCallback(
+    (event: LayoutChangeEvent) => setValuesWidth({ key: measureKey, width: layoutWidth(event) }),
+    [measureKey],
+  );
+  const measured = [labelsWidth, compactWidth, valuesWidth].every(
+    (width) => width?.key === measureKey,
+  );
   const reservedLines = useUsageSummaryLines((state) => state.lines);
   const rememberLines = useUsageSummaryLines((state) => state.remember);
   const hasValues = sources.length > 0;
   const layout = hasValues
     ? choosePinnedUsageLayout({
         available,
-        labelsWidth,
-        compactWidth,
-        valuesWidth,
+        labelsWidth: labelsWidth?.width ?? null,
+        compactWidth: compactWidth?.width ?? null,
+        valuesWidth: valuesWidth?.width ?? null,
         meterCount: sources.reduce(
           (count, source) => count + source.values.filter((value) => value.meter).length,
           0,
         ),
       })
     : null;
-  const settledLines = layout === null ? null : linesOf(layout);
+  const measuredLines = layout === null ? null : linesOf(layout);
+  const settled = complete && measured;
+  const settledLines = settled ? measuredLines : null;
   useEffect(() => {
     if (settledLines !== null) rememberLines(settledLines);
   }, [rememberLines, settledLines]);
-  const lines = settledLines ?? reservedLines;
+  const lines = usageSummaryRowLines({
+    measured: measuredLines,
+    reserved: reservedLines,
+    complete: settled,
+  });
   const style = useCallback(
     (state: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.trigger,
@@ -247,6 +278,8 @@ function PinnedUsageTrigger({
       {layout ? null : <UsageSummarySkeleton lines={reservedLines} />}
       {hasValues ? (
         <View
+          // New content remounts the copies, so each reports its width even when it is unchanged.
+          key={measureKey}
           style={styles.measure}
           pointerEvents="none"
           accessibilityElementsHidden

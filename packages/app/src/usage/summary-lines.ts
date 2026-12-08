@@ -15,9 +15,9 @@ interface UsageSummaryLinesState extends PersistedSummaryLines {
 }
 
 /**
- * The line count the sidebar summary last settled on, kept on the device. Its line count depends
- * on reports that are not there on a cold load, so the placeholder reserves the last one and a
- * summary that wraps lands without moving the footer.
+ * The line count the sidebar Usage item last settled on, kept on the device: the summary's one or
+ * two lines, or one for the plain Usage row. It depends on reports that are not there on a cold
+ * load, so the placeholder reserves the last one and the item lands without moving the footer.
  */
 export const useUsageSummaryLines = create<UsageSummaryLinesState>()(
   persist<UsageSummaryLinesState, [], [], PersistedSummaryLines>(

@@ -326,7 +326,8 @@ export interface UsageHost {
   serverId: string;
   label: string;
   isConnected: boolean;
-  /** Still connecting, or connected and not yet told what it supports. */
+  /** On its first connection attempt, or connected and not yet told what it supports. A host
+   * retrying after that attempt ended is not connecting: it has no usage until it is back. */
   isConnecting: boolean;
   supportsUsage: boolean;
 }

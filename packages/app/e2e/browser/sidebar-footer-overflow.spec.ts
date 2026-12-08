@@ -13,7 +13,13 @@ import {
   watchFooterClipping,
 } from "../support/helpers/sidebar-footer-overflow";
 import { addOfflineHostsAndReload, expectHostsSettingsOpen } from "../support/helpers/hosts";
+import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { openCompactSidebar } from "../support/helpers/usage-sidebar-item";
+
+// These lines hold all five actions: the Usage icon is in the line while the Usage item is off.
+test.beforeEach(async ({ page }) => {
+  await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
+});
 
 const TOUCH_CONTROL = 44;
 const MIN_SIDEBAR_WIDTH = 200;

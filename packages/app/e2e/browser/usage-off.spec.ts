@@ -4,7 +4,7 @@ import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-set
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
 import {
   claudeAndCodexReports,
-  openUsageFromIcon,
+  openUsageFromItem,
   openUsageOptions,
   closeUsageOptions,
   closeUsage,
@@ -26,7 +26,7 @@ test("Check usage applies to the host and Turn on restores cards", async ({
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
     await gotoAppShell(page);
     await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await usage.waitForListRequests(1);
     await openUsageOptions(page);
     await page.getByRole("switch", { name: "Check usage", exact: true }).click();
@@ -39,7 +39,7 @@ test("Check usage applies to the host and Turn on restores cards", async ({
     const before = usage.listRequests().length;
     await closeUsage(page);
     await page.reload();
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await expect(page.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
     expect(usage.listRequests()).toHaveLength(before);
     await page.getByRole("button", { name: "Turn on", exact: true }).click();
@@ -63,7 +63,7 @@ test("older hosts keep usage without a Check usage switch", async ({ page }) => 
   });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await gotoAppShell(page);
-  await openUsageFromIcon(page);
+  await openUsageFromItem(page);
   await expect(page.getByText("Claude", { exact: true })).toBeVisible();
   await openUsageOptions(page);
   await expect(page.getByRole("switch", { name: "Check usage", exact: true })).toHaveCount(0);

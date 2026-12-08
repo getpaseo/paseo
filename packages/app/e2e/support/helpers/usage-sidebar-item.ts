@@ -331,7 +331,10 @@ export async function recordUsageCardPositionsAfterRelease(
 }
 
 /** Each pinned value as it reads: a percent or amount and its short label, "31% 5h". */
-export async function expectPinnedUsage(page: Page, values: string[]): Promise<void> {
+export async function expectPinnedUsage(
+  page: Page,
+  values: ReadonlyArray<string | RegExp>,
+): Promise<void> {
   const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-value");
   await expect(pinned).toHaveText(values);
 }
@@ -401,20 +404,22 @@ export async function togglePin(scope: Locator, source: string, window: string) 
 }
 
 /**
- * The footer's Usage icon, which is there whether or not the Usage item is on. On a phone the
- * sidebar drawer has to be open.
+ * The footer's Usage icon, there while the Usage item is off. On a phone the sidebar drawer has to
+ * be open.
  */
 export async function openUsageFromIcon(page: Page): Promise<void> {
-  // The plain Usage row shares the icon's name, so the icon is found by its id.
   const icon = visible(page, "sidebar-usage-icon");
   await expect(icon).toHaveAccessibleName("Usage");
   await icon.click({ timeout: 30_000 });
   await expect(usageModal(page)).toBeVisible();
 }
 
-/** The footer's Usage item, its summary of pinned windows. */
+/**
+ * The footer's Usage item, in whichever state it is: loading, the summary, or the Usage row. On a
+ * phone the sidebar drawer has to be open.
+ */
 export async function openUsageFromItem(page: Page): Promise<void> {
-  await usageItem(page).click();
+  await usageItem(page).click({ timeout: 30_000 });
   await expect(usageModal(page)).toBeVisible();
 }
 
