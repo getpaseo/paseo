@@ -840,11 +840,6 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
-export interface AgentInterruptOptions {
-  /** Force immediate termination when a graceful interrupt is already in flight or unresponsive. */
-  force?: boolean;
-}
-
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
@@ -885,7 +880,9 @@ export interface AgentSession {
    * Calling while already idle is a successful no-op. Reject only when foreground ownership is
    * still uncertain.
    */
-  interrupt(options?: AgentInterruptOptions): Promise<void>;
+  interrupt(): Promise<void>;
+  /** Forcibly terminate an unresponsive runtime when a graceful interrupt does not settle. */
+  forceInterrupt?(): Promise<void>;
   /** Stop one currently owned background item and wait for provider confirmation. */
   stopBackgroundWork?(id: string): Promise<void>;
   /** True only when releasing this runtime loses no background work or pending replies.

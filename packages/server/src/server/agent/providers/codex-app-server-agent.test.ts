@@ -10426,6 +10426,27 @@ describe("Codex interrupt recovery", () => {
     harness.first.assertNoErrors();
   });
 
+  function createFakeCodexManagerClient(spawn: () => ChildProcessWithoutNullStreams): AgentClient {
+    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: createFakeCodexAppServerProcess(spawn),
+    });
+    const internals = castInternals<{
+      goalsEnabledPromise: Promise<boolean> | null;
+      autoReviewEnabledPromise: Promise<boolean> | null;
+    }>(provider);
+    internals.goalsEnabledPromise = Promise.resolve(false);
+    internals.autoReviewEnabledPromise = Promise.resolve(false);
+
+    return {
+      provider: "codex",
+      capabilities: provider.capabilities,
+      isAvailable: async () => true,
+      fetchCatalog: async () => ({ models: [], modes: [] }),
+      createSession: (...args) => provider.createSession(...args),
+      resumeSession: (...args) => provider.resumeSession(...args),
+    };
+  }
+
   test("keeps AgentManager Stop in flight through a 5-second healthy abort without refused error", async () => {
     const appServer = createFakeCodexAppServer();
     const exitSignals: NodeJS.Signals[] = [];
@@ -10433,11 +10454,9 @@ describe("Codex interrupt recovery", () => {
       if (signal) exitSignals.push(signal);
     });
     let spawnCount = 0;
-    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-      appServerProcess: createFakeCodexAppServerProcess(() => {
-        spawnCount += 1;
-        return appServer.child;
-      }),
+    const provider = createFakeCodexManagerClient(() => {
+      spawnCount += 1;
+      return appServer.child;
     });
     const manager = new AgentManager({
       clients: { codex: provider },
@@ -10533,12 +10552,10 @@ describe("Codex interrupt recovery", () => {
       return originalKill.call(first.child, signal);
     }) as typeof first.child.kill;
 
-    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-      appServerProcess: createFakeCodexAppServerProcess(() => {
-        const child = children.shift();
-        if (!child) throw new Error("Unexpected Codex app-server spawn");
-        return child;
-      }),
+    const provider = createFakeCodexManagerClient(() => {
+      const child = children.shift();
+      if (!child) throw new Error("Unexpected Codex app-server spawn");
+      return child;
     });
     const manager = new AgentManager({
       clients: { codex: provider },
@@ -10599,7 +10616,7 @@ describe("Codex interrupt recovery", () => {
 
     const firstStop = harness.session.interrupt();
     await harness.first.waitForRequest("turn/interrupt");
-    await expect(harness.session.interrupt({ force: true })).resolves.toBeUndefined();
+    await expect(harness.session.forceInterrupt()).resolves.toBeUndefined();
     await expect(firstStop).resolves.toBeUndefined();
     expect(harness.exitSignals).toEqual(["SIGTERM"]);
     expect(harness.canceled()).toHaveLength(1);
@@ -10619,7 +10636,7 @@ describe("Codex interrupt recovery", () => {
       const firstStop = harness.session.interrupt();
       void firstStop.catch(() => undefined);
       await vi.waitFor(() => expect(countMethodRequests(harness.first, "turn/interrupt")).toBe(1));
-      const forceStop = harness.session.interrupt({ force: true }).then(
+      const forceStop = harness.session.forceInterrupt().then(
         () => "resolved",
         (error: unknown) => (error instanceof Error ? error.message : String(error)),
       );

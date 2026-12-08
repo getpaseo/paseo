@@ -12,7 +12,6 @@ import {
 import {
   AgentTurnStartCanceledError,
   getAgentStreamEventTurnId,
-  type AgentInterruptOptions,
   type AgentCreateConfigUnattendedInput,
   type AgentPermissionAction,
   type AgentCapabilityFlags,
@@ -5853,17 +5852,18 @@ export class CodexAppServerAgentSession implements AgentSession {
     return cut ?? { kind: "unreported" };
   }
 
-  async interrupt(options?: AgentInterruptOptions): Promise<void> {
-    if (options?.force) {
-      this.activeForceInterrupt ??= this.forceInterruptForegroundTurn().finally(() => {
-        this.activeForceInterrupt = null;
-      });
-      return this.activeForceInterrupt;
-    }
+  async interrupt(): Promise<void> {
     this.activeInterrupt ??= this.interruptForegroundTurn().finally(() => {
       this.activeInterrupt = null;
     });
     return this.activeInterrupt;
+  }
+
+  async forceInterrupt(): Promise<void> {
+    this.activeForceInterrupt ??= this.forceInterruptForegroundTurn().finally(() => {
+      this.activeForceInterrupt = null;
+    });
+    return this.activeForceInterrupt;
   }
 
   private async interruptForegroundTurn(): Promise<void> {

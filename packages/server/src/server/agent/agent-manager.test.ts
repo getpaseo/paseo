@@ -18281,10 +18281,10 @@ test("cancelAgentRun still force-cancels after 2s when an acknowledged non-ACP i
   }
 });
 
-test("second cancelAgentRun escalates to session.interrupt({ force: true }) while first Stop is waiting", async () => {
+test("second cancelAgentRun escalates to session.forceInterrupt() while first Stop is waiting", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-second-stop-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const interruptCalls: Array<{ force?: boolean }> = [];
+  const interruptCalls: Array<"interrupt" | "forceInterrupt"> = [];
   const firstEntered = deferred<void>();
 
   class ForceStopSession extends TestAgentSession {
@@ -18294,12 +18294,14 @@ test("second cancelAgentRun escalates to session.interrupt({ force: true }) whil
       return { turnId };
     }
 
-    override async interrupt(options?: { force?: boolean }): Promise<void> {
-      interruptCalls.push({ force: options?.force });
-      if (!options?.force) {
-        firstEntered.resolve();
-        await new Promise(() => {});
-      }
+    override async interrupt(): Promise<void> {
+      interruptCalls.push("interrupt");
+      firstEntered.resolve();
+      await new Promise(() => {});
+    }
+
+    override async forceInterrupt(): Promise<void> {
+      interruptCalls.push("forceInterrupt");
       this.pushEvent({
         type: "turn_canceled",
         provider: this.provider,
@@ -18336,7 +18338,7 @@ test("second cancelAgentRun escalates to session.interrupt({ force: true }) whil
     await expect(firstStop).resolves.toEqual({ status: "settled" });
     await expect(secondStop).resolves.toEqual({ status: "settled" });
     await draining;
-    expect(interruptCalls).toEqual([{ force: undefined }, { force: true }]);
+    expect(interruptCalls).toEqual(["interrupt", "forceInterrupt"]);
     expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
   } finally {
     await manager.flush();
@@ -18345,10 +18347,10 @@ test("second cancelAgentRun escalates to session.interrupt({ force: true }) whil
   }
 });
 
-test("late cancelAgentRun after a timed-out Stop escalates to session.interrupt({ force: true })", async () => {
+test("late cancelAgentRun after a timed-out Stop escalates to session.forceInterrupt()", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-late-stop-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const interruptCalls: Array<{ force?: boolean }> = [];
+  const interruptCalls: Array<"interrupt" | "forceInterrupt"> = [];
 
   class LateForceStopSession extends TestAgentSession {
     override async startTurn(): Promise<{ turnId: string }> {
@@ -18357,11 +18359,13 @@ test("late cancelAgentRun after a timed-out Stop escalates to session.interrupt(
       return { turnId };
     }
 
-    override async interrupt(options?: { force?: boolean }): Promise<void> {
-      interruptCalls.push({ force: options?.force });
-      if (!options?.force) {
-        await new Promise(() => {});
-      }
+    override async interrupt(): Promise<void> {
+      interruptCalls.push("interrupt");
+      await new Promise(() => {});
+    }
+
+    override async forceInterrupt(): Promise<void> {
+      interruptCalls.push("forceInterrupt");
       this.pushEvent({
         type: "turn_canceled",
         provider: this.provider,
@@ -18394,7 +18398,7 @@ test("late cancelAgentRun after a timed-out Stop escalates to session.interrupt(
     await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "refused" });
     await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "settled" });
     await draining;
-    expect(interruptCalls).toEqual([{ force: undefined }, { force: true }]);
+    expect(interruptCalls).toEqual(["interrupt", "forceInterrupt"]);
     expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
   } finally {
     await manager.flush();
