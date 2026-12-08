@@ -4,11 +4,16 @@ import { expect, it, vi } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreRegistriesProvider, createRecordingCoreRegistries } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
+import { useOverlayKeys } from "@/keyboard/internal/overlay-registration";
 import { overlays } from "@/keyboard/internal/overlays";
 import { createKeyboardPipeline } from "@/keyboard/internal/pipeline";
 import type { HardwareKeyboardEvent } from "@/keyboard/internal/sources/hardware";
 import { createHardwareKeyboardSource } from "@/keyboard/internal/sources/native";
 import { MermaidFenceHost } from "./host.native";
+
+vi.mock("@/keyboard/internal/overlay-registration", () =>
+  vi.importActual("@/keyboard/internal/overlay-registration.ts"),
+);
 
 vi.mock("react-native-webview", () => ({
   WebView: function TestWebView({ ref, onMessage }: TestWebViewProps) {
@@ -40,6 +45,10 @@ interface TestWebViewProps {
 const emptyTextStyle = {};
 
 it("routes Android hardware Escape to the native diagram viewer before the agent", async () => {
+  const nativeRegistration = await vi.importActual<
+    typeof import("@/keyboard/internal/overlay-registration")
+  >("@/keyboard/internal/overlay-registration.ts");
+  expect(useOverlayKeys).toBe(nativeRegistration.useOverlayKeys);
   vi.stubGlobal("React", React);
   await i18n.changeLanguage("en");
   const core = createRecordingCoreRegistries();
