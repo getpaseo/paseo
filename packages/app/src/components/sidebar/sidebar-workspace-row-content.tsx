@@ -321,10 +321,12 @@ function WorkspaceTitleTrailing({
   return (
     <View style={styles.workspaceTitleTrailing}>
       {showWaitingCount && waitingOn > 0 ? (
-        <WorkspaceWaitingCount
-          count={waitingOn}
-          testID={`sidebar-workspace-waiting-count-${workspaceKey}`}
-        />
+        <View style={styles.titleLineBadge}>
+          <WorkspaceWaitingCount
+            count={waitingOn}
+            testID={`sidebar-workspace-waiting-count-${workspaceKey}`}
+          />
+        </View>
       ) : null}
       <View style={sidebarWorkspaceRowStyles.rowRight}>{children}</View>
     </View>
@@ -744,12 +746,17 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     gap: theme.spacing[2],
   },
-  // The waiting count and the slot for the time or diff, six pixels apart.
+  // The waiting count and the slot for the time or diff, as far apart as items on the meta line.
   workspaceTitleTrailing: {
     flexDirection: "row",
     alignItems: "flex-start",
-    gap: 6,
+    gap: theme.spacing[1.5],
     flexShrink: 0,
+  },
+  // A row badge on the title line: centred on the line, so it never changes the row's height.
+  titleLineBadge: {
+    height: TITLE_LINE_HEIGHT,
+    justifyContent: "center",
   },
   shortcutBadgeOverlay: {
     position: "absolute",
