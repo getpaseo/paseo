@@ -623,6 +623,7 @@ describe("projected child history", () => {
       .replaceTimeline(SERVER_ID, response(value, seqStart, seqEnd, direction));
   }
   test("older child history completes only after the delayed page is applied", async () => {
+    retainTimeline();
     const tail = { ...response("B", 2, 2), hasOlder: true };
     useProviderSubagentStore.getState().replaceTimeline(SERVER_ID, tail);
     let deliver!: (payload: Payload) => void;
@@ -672,6 +673,7 @@ describe("projected child history", () => {
   });
 
   test("bounds an older child request so a timeout permits another attempt", async () => {
+    retainTimeline();
     vi.useFakeTimers();
     try {
       useProviderSubagentStore
@@ -793,6 +795,47 @@ describe("projected child history", () => {
     expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
   });
 
+  test("discards a pending tail reply when the last tab closes before the pane unmounts", async () => {
+    const layout = useWorkspaceLayoutStore.getState();
+    const workspaceId = "subagent-pending-tail-test";
+    const workspaceKey = `${SERVER_ID}:${workspaceId}`;
+    const target = {
+      kind: "provider_subagent",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+    } as const;
+    const tabId = layout.openTab({ workspaceKey, target, intent: "reveal" });
+    if (!tabId) throw new Error("Expected an open child tab");
+    const release = retainWorkspaceSubagentTranscript({
+      serverId: SERVER_ID,
+      workspaceId,
+      tabId,
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+    });
+    const read = Promise.withResolvers<Payload>();
+    const stop = observeProviderSubagentTimeline({
+      client: { fetchProviderSubagentTimeline: () => read.promise },
+      serverId: SERVER_ID,
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      limit: 100,
+      reportError: (error) => {
+        throw error;
+      },
+    });
+
+    try {
+      layout.closeTab(workspaceKey, tabId);
+      read.resolve(response("A", 1, 1));
+      await read.promise;
+      expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
+    } finally {
+      stop();
+      release();
+    }
+  });
+
   test("reconciles a tail snapshot racing newer live text", () => {
     retainTimeline();
     stream(1, "A");
@@ -871,6 +914,7 @@ describe("projected child history", () => {
     }
   });
   test("reports unexpected child history failures", async () => {
+    retainTimeline();
     const failure = new TypeError("Invalid child timeline response");
     const errors: unknown[] = [];
     const stop = observeProviderSubagentTimeline({

@@ -385,7 +385,6 @@ export function retainProviderSubagentTimeline(
   };
 }
 
-/** Owns child history bootstrap and recovery while a pane observes the child. */
 export async function loadOlderProviderSubagentTimeline({
   client,
   serverId,
@@ -403,7 +402,7 @@ export async function loadOlderProviderSubagentTimeline({
   const retainer = timelineRetainers.get(key);
   const timeline = useProviderSubagentStore.getState().timelines.get(key);
   const seq = timeline?.cursor?.startSeq;
-  if (!timeline?.hasOlder || !timeline.epoch || seq == null) return false;
+  if (!retainer || !timeline?.hasOlder || !timeline.epoch || seq == null) return false;
   const payload = await client.fetchProviderSubagentTimeline(parentAgentId, subagentId, {
     direction: "before",
     cursor: { epoch: timeline.epoch, seq },
@@ -415,6 +414,7 @@ export async function loadOlderProviderSubagentTimeline({
   return true;
 }
 
+/** Owns child history bootstrap and recovery while a pane observes the child. */
 export function observeProviderSubagentTimeline({
   client,
   serverId,
@@ -431,10 +431,14 @@ export function observeProviderSubagentTimeline({
   reportError: (error: unknown) => void;
 }): () => void {
   const key = providerSubagentKey(serverId, parentAgentId, subagentId);
+  const retainer = timelineRetainers.get(key);
+  if (!retainer) return () => {};
+
   let active = true;
+  const isCurrent = () => active && timelineRetainers.get(key) === retainer;
   let fetching = false;
   const refresh = async () => {
-    if (!active || fetching) return;
+    if (!isCurrent() || fetching) return;
     fetching = true;
     let succeeded = false;
     try {
@@ -442,7 +446,8 @@ export function observeProviderSubagentTimeline({
         direction: "tail",
         limit,
       });
-      if (active) useProviderSubagentStore.getState().replaceTimeline(serverId, payload);
+      if (!isCurrent()) return;
+      useProviderSubagentStore.getState().replaceTimeline(serverId, payload);
       succeeded = true;
     } catch (error) {
       // A later stream update or reopening the pane retries a disconnected read.
@@ -451,7 +456,7 @@ export function observeProviderSubagentTimeline({
       fetching = false;
       if (
         succeeded &&
-        active &&
+        isCurrent() &&
         useProviderSubagentStore.getState().timelines.get(key)?.needsRefresh
       )
         requestRefresh();

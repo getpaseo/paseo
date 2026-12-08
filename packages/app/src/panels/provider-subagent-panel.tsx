@@ -191,7 +191,16 @@ function ProviderSubagentPanel() {
         });
       },
     });
-  }, [client, isConnected, supported, serverId, target.parentAgentId, target.subagentId]);
+  }, [
+    client,
+    isConnected,
+    supported,
+    serverId,
+    workspaceId,
+    tabId,
+    target.parentAgentId,
+    target.subagentId,
+  ]);
 
   const loadOlder = useCallback(async (): Promise<boolean> => {
     if (!client || !supported || isLoadingOlder || !timeline?.hasOlder || !timeline.epoch) {
