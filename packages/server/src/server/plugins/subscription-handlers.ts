@@ -34,6 +34,7 @@ export class PluginSubscriptionHandlers {
     { contract: PluginSubscriptionContract; handler: PluginSubscriptionHandler }
   >();
   private readonly active = new Map<string, ActiveSubscription>();
+  private readonly pendingSetups = new Set<Promise<void>>();
   private readonly pendingCleanups = new Set<Promise<void>>();
   private readonly channel: SubscriptionChannel;
 
@@ -101,30 +102,27 @@ export class PluginSubscriptionHandlers {
       return;
     }
     if (typeof result === "function") {
-      if (signal.aborted || this.active.get(subscriptionId) !== active) {
-        this.invokeCleanup(result as CleanupFn);
-      } else {
-        active.cleanup = result as CleanupFn;
-      }
+      this.adoptOrInvokeCleanup(subscriptionId, active, signal, result as CleanupFn);
     }
     this.channel.send({ type: "result", requestId, output: null });
     acknowledge();
     if (typeof result !== "function" && isPromiseLike(result)) {
-      Promise.resolve(result).then(
-        (resolved) => {
-          if (typeof resolved === "function") {
-            if (signal.aborted || this.active.get(subscriptionId) !== active) {
-              this.invokeCleanup(resolved as CleanupFn);
+      const pendingSetup = Promise.resolve(result)
+        .then(
+          (resolved) => {
+            if (typeof resolved === "function") {
+              this.adoptOrInvokeCleanup(subscriptionId, active, signal, resolved as CleanupFn);
             } else {
-              active.cleanup = resolved as CleanupFn;
+              this.close(subscriptionId);
             }
-          } else {
-            this.close(subscriptionId);
-          }
-          return undefined;
-        },
-        (error: unknown) => this.close(subscriptionId, describeError(error)),
-      );
+            return undefined;
+          },
+          (error: unknown) => this.close(subscriptionId, describeError(error)),
+        )
+        .finally(() => {
+          this.pendingSetups.delete(pendingSetup);
+        });
+      this.pendingSetups.add(pendingSetup);
     }
   }
 
@@ -141,9 +139,23 @@ export class PluginSubscriptionHandlers {
 
   async releaseAll(): Promise<void> {
     for (const subscriptionId of this.active.keys()) this.release(subscriptionId);
-    while (this.pendingCleanups.size > 0) {
+    while (this.pendingSetups.size > 0 || this.pendingCleanups.size > 0) {
+      await Promise.all(this.pendingSetups);
       await Promise.all(this.pendingCleanups);
     }
+  }
+
+  private adoptOrInvokeCleanup(
+    subscriptionId: string,
+    active: ActiveSubscription,
+    signal: AbortSignal,
+    cleanup: CleanupFn,
+  ): void {
+    if (signal.aborted || this.active.get(subscriptionId) !== active) {
+      this.invokeCleanup(cleanup);
+      return;
+    }
+    active.cleanup = cleanup;
   }
 
   private invokeCleanup(cleanup: CleanupFn): void {

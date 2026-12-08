@@ -257,3 +257,51 @@ test("sync throw refuses subscription and async rejection closes with error", as
   await failing.ready;
   await expect.poll(() => closed).toEqual([{ error: "async setup failed" }]);
 });
+
+test("releaseAll during async setup waits for late setup and its async cleanup", async () => {
+  let resolveSetup!: () => void;
+  let resolveCleanup!: () => void;
+  let cleanupFinished = false;
+  const handlers = new PluginSubscriptionHandlers({
+    send: () => undefined,
+    sendAndWait: async () => undefined,
+  });
+  handlers.register(lengths, async () => {
+    await new Promise<void>((resolve) => {
+      resolveSetup = resolve;
+    });
+    return async () => {
+      await new Promise<void>((resolve) => {
+        resolveCleanup = resolve;
+      });
+      cleanupFinished = true;
+    };
+  });
+  handlers.start(
+    {
+      type: "subscribe",
+      requestId: "r3",
+      subscriptionId: "s3",
+      method: "lengths",
+      input: { times: "1" },
+    },
+    {} as PaseoApi,
+  );
+
+  let releaseDone = false;
+  const released = (async () => {
+    await handlers.releaseAll();
+    releaseDone = true;
+  })();
+  await Promise.resolve();
+  expect(releaseDone).toBe(false);
+
+  resolveSetup();
+  await expect.poll(() => typeof resolveCleanup).toBe("function");
+  expect(releaseDone).toBe(false);
+
+  resolveCleanup();
+  await released;
+  expect(cleanupFinished).toBe(true);
+  expect(releaseDone).toBe(true);
+});

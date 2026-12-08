@@ -78,7 +78,14 @@ const reverse = defineRpc({
 const managed = defineSubscription({
   name: "managed",
   input: z.object({
-    mode: z.enum(["sync", "async", "abort-mid-setup", "sync-throw", "async-reject"]),
+    mode: z.enum([
+      "sync",
+      "async",
+      "abort-mid-setup",
+      "reload-during-setup",
+      "sync-throw",
+      "async-reject",
+    ]),
   }),
   event: z.object({ step: z.string() }),
 });
@@ -165,6 +172,15 @@ export default function contribute(server: PluginServerContext) {
         await Promise.resolve();
         throw new Error("async cleanup boom");
       };
+    }
+    if (mode === "reload-during-setup") {
+      return (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return async () => {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          console.log("late reload cleanup finished");
+        };
+      })();
     }
     return (async () => {
       await new Promise<void>((resolve) => {
@@ -663,6 +679,16 @@ test("aborting mid-async-setup invokes returned cleanup immediately and cleanup 
       .toContain("async cleanup boom");
     // Plugin process remains responsive after cleanup failures.
     await expect(watcherCount(client)).resolves.toEqual({ starts: 0, active: 0 });
+
+    const reloadDuringSetup = client.observePluginRpc(PLUGIN_ID, "managed", {
+      mode: "reload-during-setup",
+    });
+    await reloadDuringSetup.ready;
+    await client.reloadPlugin(PLUGIN_ID);
+    await reloadDuringSetup.release();
+    await expect
+      .poll(async () => JSON.stringify(await client.getPluginLogs(PLUGIN_ID)))
+      .toContain("late reload cleanup finished");
   } finally {
     await harness.close();
   }
