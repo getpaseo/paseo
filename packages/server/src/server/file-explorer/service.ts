@@ -13,6 +13,7 @@ export type ExplorerEncoding = "utf-8" | "base64" | "none";
 export interface ListDirectoryParams {
   root: string;
   relativePath?: string;
+  includeEntry?: (entry: FileExplorerEntry) => boolean;
 }
 
 export interface ReadFileParams {
@@ -160,6 +161,7 @@ interface EntryPayloadParams {
 export async function listDirectoryEntries({
   root,
   relativePath = ".",
+  includeEntry,
 }: ListDirectoryParams): Promise<FileExplorerDirectory> {
   const directoryPath = await resolveScopedPath({ root, relativePath });
   const stats = await fs.stat(directoryPath.resolvedPath);
@@ -195,7 +197,7 @@ export async function listDirectoryEntries({
       }),
     );
     for (const entry of results) {
-      if (entry !== null) entries.push(entry);
+      if (entry !== null && (!includeEntry || includeEntry(entry))) entries.push(entry);
     }
     batch.length = 0;
   };

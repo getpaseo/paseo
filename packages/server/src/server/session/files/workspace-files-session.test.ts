@@ -782,6 +782,26 @@ describe("WorkspaceFilesSession daemon state", () => {
     ]);
   });
 
+  test("filters daemon-state links from a parent workspace listing", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd: machine.root,
+      path: "project",
+      mode: "list",
+      requestId: "req-list-project",
+    });
+
+    expect(emitted).toMatchObject([
+      {
+        type: "file_explorer_response",
+        payload: { error: null, directory: { entries: [{ name: "notes.txt" }] } },
+      },
+    ]);
+  });
+
   test("refuses to watch daemon secrets", async () => {
     const machine = makeMachine();
     const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
