@@ -3,22 +3,32 @@ import {
   Fragment,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
+import {
+  Text,
+  View,
+  type Animated,
+  type LayoutChangeEvent,
+  type PressableStateCallbackType,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import { useUsageDisplay } from "./display";
-import { useUsageInSidebar } from "./in-sidebar";
-import { useUsageHostId } from "./hosts";
+import { useSidebarUsageHost } from "./hosts";
 import { useUsageHostReports } from "./queries";
 import { UsageSourceIcon } from "./source-icon";
 import { UsageMeter } from "./meter";
@@ -27,10 +37,13 @@ import {
   METER_GAP,
   MIN_METER_WIDTH,
   resolvePinnedUsage,
+  resolveUsageSidebarItem,
   type PinnedUsageLayout,
   type PinnedUsageSource,
   type PinnedUsageValue,
+  type UsageSidebarItemState,
 } from "./pinned";
+import { useUsageSummaryLines, type UsageSummaryLines } from "./summary-lines";
 import { UsageModal } from "./usage-modal";
 
 const ThemedTriangleAlert = withUnistyles(TriangleAlert);
@@ -38,37 +51,57 @@ const ThemedTriangleAlert = withUnistyles(TriangleAlert);
 // One line of the summary: the small text's line box, which the 14px source icon fits inside.
 const SUMMARY_LINE_HEIGHT = 16;
 const SUMMARY_ROW_GAP = 4;
+const SOURCE_ICON_SIZE = 14;
+const NO_SOURCES: readonly PinnedUsageSource[] = [];
 const errorIconColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
 
-/** Each pinned value with data on the usage host, under its source; empty while none has. */
-export function useUsageSummary(): readonly PinnedUsageSource[] {
+/** What the sidebar Usage item shows, from its host's reports and the user's pins. */
+function useUsageSidebarItemState(): UsageSidebarItemState {
   const { t } = useTranslation();
   const active = useRetainedPanelActive();
   const isAppVisible = useAppVisible();
-  const { inSidebar } = useUsageInSidebar();
-  const serverId = useUsageHostId();
-  const reports = useUsageHostReports({
-    serverId: inSidebar ? serverId : null,
-    shouldPoll: active && inSidebar && isAppVisible,
+  const host = useSidebarUsageHost();
+  const { reports, settled } = useUsageHostReports({
+    serverId: host.serverId,
+    shouldPoll: active && isAppVisible,
   });
   const { preferences } = useUsageDisplay(reports);
-  return useMemo(() => resolvePinnedUsage(reports, preferences, t), [preferences, reports, t]);
+  const sources = useMemo(
+    () => resolvePinnedUsage(reports, preferences, t),
+    [preferences, reports, t],
+  );
+  return useMemo(
+    () => resolveUsageSidebarItem({ hostPending: host.pending, reportsSettled: settled, sources }),
+    [host.pending, settled, sources],
+  );
 }
 
 /**
- * The sidebar footer's usage entry: each pinned window's percent and balance's amount under its
- * source's icon, and nothing while none has data, since the footer's Usage icon already opens Usage.
- * Pressing it opens the Usage modal.
+ * The sidebar footer's Usage item, shown from the first frame while it is on: a placeholder the
+ * size of one summary line until the reports load, then each pinned window's percent and
+ * balance's amount under its source's icon, or a plain Usage row when none has data. Every state
+ * opens the Usage modal.
  */
-export function UsageSidebarItem({ sources }: { sources: readonly PinnedUsageSource[] }) {
+export function UsageSidebarItem() {
   const { t } = useTranslation();
   const label = t(builtinSidebarNavLabelKey("usage"));
   const openUsage = useOpenSidebarUsage();
-  if (sources.length === 0) return null;
+  const state = useUsageSidebarItemState();
+  if (state.kind === "entry") {
+    return (
+      <SidebarHeaderRow
+        icon={CircleGauge}
+        label={label}
+        onPress={openUsage}
+        variant="inline"
+        testID="sidebar-usage"
+      />
+    );
+  }
   return (
     <PinnedUsageTrigger
       label={label}
-      sources={sources}
+      sources={state.kind === "summary" ? state.sources : NO_SOURCES}
       errorLabel={t("providerUsage.refreshFailed")}
       onPress={openUsage}
     />
@@ -78,7 +111,8 @@ export function UsageSidebarItem({ sources }: { sources: readonly PinnedUsageSou
 const OpenSidebarUsageContext = createContext<(() => void) | null>(null);
 
 /**
- * One owner for the footer icon and summary: both open the Usage modal over the current screen.
+ * One owner for the footer's Usage icon and Usage item: both open the Usage modal over the current
+ * screen.
  * The modal mounts on first open and unmounts once it has finished closing, so its host's reports
  * load only while it is shown.
  */
@@ -118,8 +152,8 @@ function pinnedUsageLabel(
   return `${label}: ${summary}${error}`;
 }
 
-function triggerStyle({ hovered }: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.trigger, hovered && styles.triggerHovered];
+function linesOf(layout: PinnedUsageLayout): UsageSummaryLines {
+  return layout === "wrapped" ? 2 : 1;
 }
 
 function layoutWidth(event: LayoutChangeEvent): number {
@@ -131,6 +165,8 @@ function layoutWidth(event: LayoutChangeEvent): number {
  * extra". Off-screen copies measure the line with full labels, bare period shorthands, and values
  * alone; the richest layout that fits is shown, and what it leaves out takes no space at all. When
  * even the values alone overflow, they wrap onto a second line, each account whole.
+ * Until there are values and a layout is chosen, a placeholder holds the line's place, so the
+ * loading state, the measuring frame and the summary are one box that never blanks.
  */
 function PinnedUsageTrigger({
   label,
@@ -159,52 +195,102 @@ function PinnedUsageTrigger({
   const handleValuesLayout = useCallback((event: LayoutChangeEvent) => {
     setValuesWidth(layoutWidth(event));
   }, []);
-  const layout = choosePinnedUsageLayout({
-    available,
-    labelsWidth,
-    compactWidth,
-    valuesWidth,
-    meterCount: sources.reduce(
-      (count, source) => count + source.values.filter((value) => value.meter).length,
-      0,
-    ),
-  });
+  const reservedLines = useUsageSummaryLines((state) => state.lines);
+  const rememberLines = useUsageSummaryLines((state) => state.remember);
+  const hasValues = sources.length > 0;
+  const layout = hasValues
+    ? choosePinnedUsageLayout({
+        available,
+        labelsWidth,
+        compactWidth,
+        valuesWidth,
+        meterCount: sources.reduce(
+          (count, source) => count + source.values.filter((value) => value.meter).length,
+          0,
+        ),
+      })
+    : null;
+  const settledLines = layout === null ? null : linesOf(layout);
+  useEffect(() => {
+    if (settledLines !== null) rememberLines(settledLines);
+  }, [rememberLines, settledLines]);
+  const lines = settledLines ?? reservedLines;
+  const style = useCallback(
+    (state: PressableStateCallbackType & { hovered?: boolean }) => [
+      styles.trigger,
+      lines === 2 && styles.triggerTwoLines,
+      state.hovered && styles.triggerHovered,
+    ],
+    [lines],
+  );
   return (
     <PressHighlight
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={pinnedUsageLabel(label, sources, errorLabel)}
-      style={triggerStyle}
+      accessibilityLabel={hasValues ? pinnedUsageLabel(label, sources, errorLabel) : label}
+      aria-busy={layout === null}
+      style={style}
       highlightStyle={styles.triggerPressed}
       testID="sidebar-usage"
     >
-      <View
-        style={[
-          layout === "wrapped" ? styles.wrappedLine : styles.line,
-          !layout && styles.unmeasured,
-        ]}
-        onLayout={handleAvailableLayout}
-      >
-        <PinnedUsageLine sources={sources} layout={layout ?? "labels"} />
-      </View>
-      <View
-        style={styles.measure}
-        pointerEvents="none"
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        aria-hidden
-      >
-        <View style={styles.measured} onLayout={handleLabelsLayout}>
-          <PinnedUsageLine sources={sources} layout="labels" measuring />
+      {hasValues ? (
+        <View
+          style={[
+            layout === "wrapped" ? styles.wrappedLine : styles.line,
+            !layout && styles.unmeasured,
+          ]}
+          onLayout={handleAvailableLayout}
+        >
+          <PinnedUsageLine sources={sources} layout={layout ?? "labels"} />
         </View>
-        <View style={styles.measured} onLayout={handleCompactLayout}>
-          <PinnedUsageLine sources={sources} layout="compact" measuring />
+      ) : null}
+      {layout ? null : <UsageSummarySkeleton lines={reservedLines} />}
+      {hasValues ? (
+        <View
+          style={styles.measure}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          aria-hidden
+        >
+          <View style={styles.measured} onLayout={handleLabelsLayout}>
+            <PinnedUsageLine sources={sources} layout="labels" measuring />
+          </View>
+          <View style={styles.measured} onLayout={handleCompactLayout}>
+            <PinnedUsageLine sources={sources} layout="compact" measuring />
+          </View>
+          <View style={styles.measured} onLayout={handleValuesLayout}>
+            <PinnedUsageLine sources={sources} layout="values" measuring />
+          </View>
         </View>
-        <View style={styles.measured} onLayout={handleValuesLayout}>
-          <PinnedUsageLine sources={sources} layout="values" measuring />
-        </View>
-      </View>
+      ) : null}
     </PressHighlight>
+  );
+}
+
+/**
+ * Stands in for the summary's lines: on each, an account's icon and two values, then a second
+ * account. It overlays the row, which reserves the lines, so it never sizes the row itself.
+ */
+function UsageSummarySkeleton({ lines }: { lines: UsageSummaryLines }) {
+  const pulse = useSkeletonPulse();
+  return (
+    <View style={styles.skeleton} pointerEvents="none" aria-hidden>
+      <UsageSummarySkeletonLine pulse={pulse} />
+      {lines === 2 ? <UsageSummarySkeletonLine pulse={pulse} /> : null}
+    </View>
+  );
+}
+
+function UsageSummarySkeletonLine({ pulse }: { pulse: Animated.Value }) {
+  return (
+    <View style={styles.group}>
+      <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.iconGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.valueGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, styles.sourceGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.iconGap]} />
+    </View>
   );
 }
 
@@ -235,7 +321,7 @@ function PinnedUsageLine({
           style={[styles.source, sourceIndex === 0 || wrapped ? null : styles.sourceGap]}
           testID={measuring ? undefined : "sidebar-usage-source"}
         >
-          <UsageSourceIcon svg={source.icon} size={14} />
+          <UsageSourceIcon svg={source.icon} size={SOURCE_ICON_SIZE} />
           {source.hasError ? (
             <ThemedTriangleAlert
               size={12}
@@ -284,11 +370,16 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     overflow: "hidden",
-    // Same row geometry and leading rail as Add project and the footer icons.
-    minHeight: 28,
+    // Same row geometry and leading rail as the sidebar's other rows and the footer icons, so the
+    // placeholder, one line of values and the plain Usage row are one height.
+    minHeight: density.tightRowHeight,
     paddingVertical: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
+  },
+  // Two lines of values and the gap between them, inside the row's padding.
+  triggerTwoLines: {
+    minHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP + 2 * theme.spacing[1],
   },
   triggerHovered: {
     backgroundColor: theme.colors.surfaceSidebarHover,
@@ -324,6 +415,29 @@ const styles = StyleSheet.create((theme) => ({
   // Still measures the available width, but paints nothing until a layout is chosen.
   unmeasured: {
     opacity: 0,
+  },
+  skeleton: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    justifyContent: "center",
+    rowGap: SUMMARY_ROW_GAP,
+    paddingHorizontal: theme.spacing[2],
+  },
+  skeletonIcon: {
+    width: SOURCE_ICON_SIZE,
+    height: SOURCE_ICON_SIZE,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  // About the width of "31%", at the small text's cap height.
+  skeletonValue: {
+    width: 24,
+    height: 10,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // Wide enough that nothing inside wraps or shrinks; each child reports its natural width.
   measure: {

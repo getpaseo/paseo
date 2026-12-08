@@ -8,7 +8,7 @@ import {
   openUsageOptions,
   closeUsageOptions,
   closeUsage,
-  expectNoUsageItem,
+  expectUsageEntryRow,
   expectPinnedUsage,
 } from "../support/helpers/usage-sidebar-item";
 
@@ -34,7 +34,8 @@ test("Check usage applies to the host and Turn on restores cards", async ({
     await expect(page.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Refresh all", exact: true })).toHaveCount(0);
     expect((await e2eWorkerClient.getDaemonConfig()).config.usage).toEqual({ enabled: false });
-    await expectNoUsageItem(page);
+    // The item stays while it is on in the sidebar: a plain Usage row, with nothing to summarize.
+    await expectUsageEntryRow(page);
     const before = usage.listRequests().length;
     await closeUsage(page);
     await page.reload();

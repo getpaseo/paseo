@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { gotoWorkspace, waitForTabBar } from "../support/helpers/launcher";
@@ -24,6 +25,12 @@ import {
   closeUsageOptions,
   expectNoUsageItem,
   expectPinnedUsage,
+  expectUsageItemHeldItsPlace,
+  expectUsageEntryRow,
+  expectUsageItemLoading,
+  openUsageFromEntryRow,
+  recordUsageItemFramesFromLoad,
+  seedUsagePins,
   expectSummaryInSidebar,
   expectUnpinnableRows,
   openCompactSidebar,
@@ -422,14 +429,14 @@ test.describe("Usage item", () => {
       await expect(screen.getByText("Claude", { exact: true })).toBeVisible({ timeout: 10_000 });
     });
 
-    await test.step("unpinning everything stays empty after a reload", async () => {
+    await test.step("unpinning everything leaves a plain Usage row, after a reload too", async () => {
       await togglePin(screen, "Claude", "Session");
       await togglePin(screen, "Codex", "Weekly");
-      await expectNoUsageItem(page);
+      await expectUsageEntryRow(page);
       await page.reload();
       await openUsageFromIcon(page);
       await expect(screen.getByText("88% left")).toBeVisible({ timeout: 10_000 });
-      await expectNoUsageItem(page);
+      await expectUsageEntryRow(page);
       await expect(pinRow(screen, "Claude", "Session")).not.toBeChecked();
       await expect(pinRow(screen, "Claude", "Weekly")).not.toBeChecked();
       await expect(pinRow(screen, "Codex", "Session")).not.toBeChecked();
@@ -450,36 +457,96 @@ test.describe("Usage item", () => {
   });
 });
 
-test("without summary data the footer drops the Usage item and keeps the Usage icon", async ({
-  page,
-}) => {
-  await installUsageReportsFixture(page, {
-    lists: [
-      [
-        {
-          id: "alpha:a",
-          account: {},
-          fetchedAt: new Date().toISOString(),
-          sourceId: "alpha",
-          sourceLabel: "Alpha plan",
-          report: {
-            status: "unavailable",
-            problem: { kind: "no_quota", detail: "No active coding plan" },
-          },
-        },
-      ],
-    ],
+/** A report list held back until `release` runs, like a slow source on a cold load. */
+function heldReports(reports: UsageReportEntry[]) {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
   });
+  return { response: { stream: [held, ...reports] }, release: () => release() };
+}
+
+test("the Usage item holds its place from the first frame while reports load", async ({ page }) => {
+  const reports = heldReports(claudeAndCodexReports());
+  await installUsageReportsFixture(page, { lists: [() => reports.response] });
   await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
+  await recordUsageItemFramesFromLoad(page);
   await page.setViewportSize(WIDE);
   await gotoAppShell(page);
-  await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible({
-    timeout: 30_000,
+
+  await test.step("while reports load, a placeholder holds the summary's place", async () => {
+    await expectUsageItemLoading(page);
+    await qaScreenshot(page, "usage-item-loading", { kind: "footer" });
   });
-  await expectNoUsageItem(page);
-  await expectFooterSeparator(page, false);
+
+  await test.step("the summary lands in the placeholder's place", async () => {
+    reports.release();
+    await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
+    await expectUsageItemHeldItsPlace(page, "summary");
+    await qaScreenshot(page, "usage-item-loaded", { kind: "footer" });
+  });
+
+  await openUsageFromItem(page);
+});
+
+test("a summary that wrapped onto two lines holds both while it loads again", async ({ page }) => {
+  const reports = heldReports(usageReportsWithBalances());
+  await installUsageReportsFixture(page, {
+    lists: [() => usageReportsWithBalances(), () => reports.response],
+  });
+  await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
+  await seedUsagePins(page, [
+    { sourceId: "claude", windowId: "five_hour" },
+    { sourceId: "claude", windowId: "weekly" },
+    { sourceId: "claude", balanceId: "extra_usage_monthly" },
+    { sourceId: "codex", windowId: "session" },
+    { sourceId: "codex", windowId: "weekly" },
+    { sourceId: "codex", balanceId: "credits" },
+    { sourceId: "cursor", windowId: "plan_usage" },
+    { sourceId: "openrouter", balanceId: "spend_daily" },
+  ]);
+  await seedDockedSidebarWidth(page, 300);
+  await page.setViewportSize(WIDE);
+  await gotoAppShell(page);
+  const twoLines = ["31%", "54%", "$14/$50", "7%", "12%", "420", "47%", "$1.25"];
+  await expectPinnedUsage(page, twoLines);
+  await expectEveryPinnedValueShown(page);
+
+  await recordUsageItemFramesFromLoad(page);
+  await page.reload();
+  await expectUsageItemLoading(page);
+  await qaScreenshot(page, "usage-item-loading-two-lines", { kind: "footer" });
+  reports.release();
+  await expectPinnedUsage(page, twoLines);
+  await expectUsageItemHeldItsPlace(page, "summary");
+});
+
+test("without summary data the Usage item is a Usage row that opens Usage", async ({ page }) => {
+  const reports = heldReports([
+    {
+      id: "alpha:a",
+      account: {},
+      fetchedAt: new Date().toISOString(),
+      sourceId: "alpha",
+      sourceLabel: "Alpha plan",
+      report: {
+        status: "unavailable",
+        problem: { kind: "no_quota", detail: "No active coding plan" },
+      },
+    },
+  ]);
+  await installUsageReportsFixture(page, { lists: [() => reports.response] });
+  await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
+  await recordUsageItemFramesFromLoad(page);
+  await page.setViewportSize(WIDE);
+  await gotoAppShell(page);
+  await expectUsageItemLoading(page);
+  reports.release();
+  await expectUsageEntryRow(page);
+  await expectUsageItemHeldItsPlace(page, "entry");
+  await expectFooterSeparator(page, true);
   await qaScreenshot(page, "desktop-footer-no-summary", { kind: "footer" });
-  await openUsageFromIcon(page);
+  await openUsageFromEntryRow(page);
 });
 
 test("the Usage Settings switch turns the sidebar summary and pins off and back on", async ({
@@ -559,7 +626,7 @@ test("hidden usage sends no requests until opened", async ({ page }) => {
   await page.setViewportSize(WIDE);
   await gotoAppShell(page);
   await expectNoUsageItem(page);
-  await expect(page.getByRole("button", { name: "Usage", exact: true })).toBeVisible({
+  await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible({
     timeout: 90_000,
   });
   await openSidebarNavSettings(page);

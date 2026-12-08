@@ -230,7 +230,7 @@ function visible(page: Page, testID: string): Locator {
   return page.locator(`[data-testid="${testID}"]:visible`).first();
 }
 
-/** The sidebar footer's Usage item: each summary window with data. */
+/** The sidebar footer's Usage item: its placeholder, its summary, or the plain Usage row. */
 export function usageItem(page: Page): Locator {
   return visible(page, "sidebar-usage");
 }
@@ -368,7 +368,7 @@ export async function expectEveryPinnedValueShown(page: Page): Promise<void> {
   for (const value of await pinned.all()) await expect(value).toBeInViewport();
 }
 
-/** Without a summary window with data the footer has no Usage item, only the Usage icon. */
+/** With the Usage item off in the sidebar, the footer has no Usage item, only the Usage icon. */
 export async function expectNoUsageItem(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toHaveCount(0);
   await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible();
@@ -405,7 +405,10 @@ export async function togglePin(scope: Locator, source: string, window: string) 
  * sidebar drawer has to be open.
  */
 export async function openUsageFromIcon(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Usage", exact: true }).click({ timeout: 30_000 });
+  // The plain Usage row shares the icon's name, so the icon is found by its id.
+  const icon = visible(page, "sidebar-usage-icon");
+  await expect(icon).toHaveAccessibleName("Usage");
+  await icon.click({ timeout: 30_000 });
   await expect(usageModal(page)).toBeVisible();
 }
 
@@ -548,4 +551,128 @@ export async function expectCompactSidebarOpen(page: Page): Promise<void> {
     "aria-expanded",
     "true",
   );
+}
+
+type SeededUsagePin =
+  | { sourceId: string; windowId: string }
+  | { sourceId: string; balanceId: string };
+
+/** Starts the device with these values pinned to the sidebar summary, as Usage would save them. */
+export async function seedUsagePins(page: Page, pins: SeededUsagePin[]): Promise<void> {
+  await page.addInitScript((seededPins) => {
+    const key = "@paseo:app-settings";
+    const settings = JSON.parse(localStorage.getItem(key) ?? "{}");
+    if (settings.usage) return;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...settings,
+        usage: { displayAs: "used", pins: seededPins, serverId: null },
+      }),
+    );
+  }, pins);
+}
+
+/** Where the footer's top edge and the Usage item were painted in one frame. */
+export interface UsageItemFrame {
+  time: number;
+  footerTop: number;
+  itemTop: number | null;
+  itemHeight: number | null;
+  /** The item's accessible name, which says whether it is loading. */
+  itemName: string | null;
+  busy: boolean;
+}
+
+declare global {
+  interface Window {
+    __usageItemFrames?: UsageItemFrame[];
+  }
+}
+
+/** From the first frame on, records where the sidebar footer and its Usage item paint. */
+export async function recordUsageItemFramesFromLoad(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const frames: UsageItemFrame[] = [];
+    window.__usageItemFrames = frames;
+    const shown = (testID: string) =>
+      Array.from(document.querySelectorAll(`[data-testid="${testID}"]`)).find(
+        (node) => node.getClientRects().length > 0,
+      );
+    const tick = (time: number) => {
+      const footer = shown("sidebar-footer");
+      if (footer) {
+        const item = shown("sidebar-usage");
+        const itemRect = item?.getBoundingClientRect();
+        frames.push({
+          time: Math.round(time),
+          footerTop: Math.round(footer.getBoundingClientRect().top),
+          itemTop: itemRect ? Math.round(itemRect.top) : null,
+          itemHeight: itemRect ? Math.round(itemRect.height) : null,
+          itemName: item?.getAttribute("aria-label") ?? null,
+          busy: item?.getAttribute("aria-busy") === "true",
+        });
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+export async function readUsageItemFrames(page: Page): Promise<UsageItemFrame[]> {
+  return page.evaluate(() => window.__usageItemFrames ?? []);
+}
+
+function usageItemState(frame: UsageItemFrame): "missing" | "loading" | "entry" | "summary" {
+  if (frame.itemName === null) return "missing";
+  if (frame.busy) return "loading";
+  return frame.itemName === "Usage" ? "entry" : "summary";
+}
+
+/**
+ * From the footer's first painted frame until now, the Usage item was always there and never
+ * moved: the footer's top edge, the item's top and its height held in every frame. It showed its
+ * placeholder and then went straight to what it settled on, the summary or the plain Usage row.
+ */
+export async function expectUsageItemHeldItsPlace(
+  page: Page,
+  settledOn: "summary" | "entry",
+): Promise<void> {
+  const frames = await readUsageItemFrames(page);
+  expect(frames.length).toBeGreaterThan(0);
+  const [first] = frames;
+  const moved = frames.filter(
+    (frame) =>
+      frame.footerTop !== first!.footerTop ||
+      frame.itemTop !== first!.itemTop ||
+      frame.itemHeight !== first!.itemHeight,
+  );
+  expect(moved, JSON.stringify(frames.slice(0, 40))).toEqual([]);
+  const states = frames
+    .map(usageItemState)
+    .filter((state, index, all) => index === 0 || state !== all[index - 1]);
+  expect(states).toEqual(["loading", settledOn]);
+}
+
+/** The Usage item is on screen as a busy placeholder named Usage, before any report arrives. */
+export async function expectUsageItemLoading(page: Page): Promise<void> {
+  const item = usageItem(page);
+  await expect(item).toBeVisible();
+  await expect(item).toHaveAccessibleName("Usage");
+  await expect(item).toHaveAttribute("aria-busy", "true");
+}
+
+/** With no pinned value to show, the Usage item is a plain Usage row. */
+export async function expectUsageEntryRow(page: Page): Promise<void> {
+  const item = usageItem(page);
+  await expect(item).toHaveAccessibleName("Usage");
+  await expect(item).toHaveText("Usage");
+  await expect(item).not.toHaveAttribute("aria-busy", "true");
+}
+
+/** The plain Usage row opens Usage. */
+export async function openUsageFromEntryRow(page: Page): Promise<void> {
+  await expectUsageEntryRow(page);
+  await usageItem(page).click();
+  await expect(usageModal(page)).toBeVisible();
 }

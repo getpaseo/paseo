@@ -197,6 +197,8 @@ test.describe("Plugin sidebar items", () => {
   test("a short compact sidebar keeps workspaces usable while navigation scrolls", async ({
     page,
   }) => {
+    // The footer's Usage row would take a touch-sized row of this short phone's height.
+    await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
     await page.setViewportSize({ width: 390, height: 600 });
     await gotoAppShell(page);
     await approveSidebarPluginsInUi(page);
