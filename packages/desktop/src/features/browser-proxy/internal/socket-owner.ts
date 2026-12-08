@@ -200,11 +200,6 @@ export function findDarwinLoopbackSocketUid(
   return null;
 }
 
-export function parseWindowsLoopbackSocketOwner(output: string): string | null {
-  const sid = output.trim();
-  return /^S-1-\d+(?:-\d+)+$/u.test(sid) ? sid : null;
-}
-
 function formatExitReason(code: number | null, signal: NodeJS.Signals | null): string {
   if (code !== null) return `exited with code ${code}`;
   if (signal !== null) return `killed by signal ${signal}`;
