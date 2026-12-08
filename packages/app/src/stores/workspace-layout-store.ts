@@ -30,6 +30,8 @@ import {
   EXPLORER_SIDEBAR_PANE_ID,
   findPaneById,
   findPaneContainingTab,
+  findTabById,
+  findTabMatching,
   focusPaneInLayout,
   focusTabInLayout,
   getFocusedBrowserId,
@@ -872,7 +874,12 @@ function withSheetTab(
 function isTargetOpenAsTab(layout: WorkspaceLayout | undefined, target: WorkspaceTabTarget) {
   if (!layout) return false;
   const resourceKey = panelResourceKey(target);
-  return collectAllTabs(layout.root).some((tab) => panelResourceKey(tab.target) === resourceKey);
+  return Boolean(
+    findTabMatching(
+      layout.root,
+      (tab) => tab.target.kind === target.kind && panelResourceKey(tab.target) === resourceKey,
+    ),
+  );
 }
 
 function resolveSheetPolicy(
@@ -1496,10 +1503,10 @@ export function createWorkspaceLayoutStore(
               state.explorerSidebarPaneIdByWorkspace[normalizedWorkspaceKey],
             );
             const closingPane = findPaneContainingTab(layout.root, normalizedTabId);
-            const closingTab = collectAllTabs(layout.root).find(
-              (tab) => tab.tabId === normalizedTabId,
-            );
-            if (closingPane?.tabIds.length === 1 && closingTab?.target.kind === "new_tab") {
+            if (
+              closingPane?.tabIds.length === 1 &&
+              findTabById(layout.root, normalizedTabId)?.target.kind === "new_tab"
+            ) {
               const nextLayout =
                 closingPane.id === explorerSidebarPaneId
                   ? setPaneHiddenInLayout({
@@ -1878,9 +1885,7 @@ export function createWorkspaceLayoutStore(
           if (normalizedTargetPaneId === explorerSidebarPaneId) {
             return null;
           }
-          const movingTab = collectAllTabs(currentLayout.root).find(
-            (tab) => tab.tabId === normalizedTabId,
-          );
+          const movingTab = findTabById(currentLayout.root, normalizedTabId);
           if (
             !movingTab ||
             !panelTargetSupportsHostForWorkspaceKey(
@@ -1976,9 +1981,7 @@ export function createWorkspaceLayoutStore(
 
           set((state) => {
             const layout = getWorkspaceLayout(state.layoutByWorkspace, normalizedWorkspaceKey);
-            const movingTab = collectAllTabs(layout.root).find(
-              (tab) => tab.tabId === normalizedTabId,
-            );
+            const movingTab = findTabById(layout.root, normalizedTabId);
             const explorerSidebarPaneId = resolveExplorerSidebarPaneId(
               layout,
               state.explorerSidebarPaneIdByWorkspace[normalizedWorkspaceKey],
