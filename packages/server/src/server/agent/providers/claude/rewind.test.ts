@@ -23,6 +23,30 @@ import {
 import { FakeClaudeSdk } from "./test-rewind-claude-sdk.js";
 
 describe("Claude rewind", () => {
+  test("finds the parent of a queued prompt that has no source_uuid by its attachment uuid", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "rewind-queued-"));
+    const transcriptPath = path.join(dir, "session.jsonl");
+    writeFileSync(
+      transcriptPath,
+      [
+        { type: "user", uuid: "u1", parentUuid: null, message: { content: "first" } },
+        {
+          type: "attachment",
+          uuid: "attachment-1",
+          parentUuid: "u1",
+          attachment: { type: "queued_command", commandMode: "prompt", prompt: "queued" },
+        },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n"),
+    );
+    try {
+      expect(await findSteeredMessageParent(transcriptPath, "attachment-1")).toBe("u1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("forks the conversation up to the user message", async () => {
     const claude = new FakeClaudeSdk();
     let sessionId = "original-session";

@@ -7556,7 +7556,9 @@ function readSteeredPromptHistoryItem(entry: ClaudeHistoryEntry): AgentTimelineI
   if (attachment?.type !== "queued_command" || attachment.commandMode !== "prompt") return null;
   const text = extractUserMessageText(attachment.prompt);
   if (!text) return null;
-  const messageId = readTrimmedString(attachment.source_uuid);
+  // Claude Code treats source_uuid as optional. The attachment's own uuid is stable across
+  // reads, so Reload agent can still match the prompt by id.
+  const messageId = readTrimmedString(attachment.source_uuid) ?? readTrimmedString(entry.uuid);
   return { type: "user_message", text, ...(messageId ? { messageId } : {}) };
 }
 
