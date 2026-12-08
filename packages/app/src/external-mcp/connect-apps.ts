@@ -11,68 +11,110 @@ export type ConnectAppId =
   | "other";
 
 /**
+ * Text the owner copies into an app: a terminal command, a config file entry, or a chat message.
+ * It carries the MCP URL, so the sheet shows it instead of the bare URL.
+ */
+export interface ConnectSnippet {
+  kind: "command" | "config" | "message";
+  text(url: string): string;
+}
+
+/**
  * An app the "Connect an app" sheet has steps for. Apps that run in someone else's cloud reach
  * Paseo from the internet, so they need the tunnel or public URL. Apps on the owner's computer can
- * use the listener's own address.
+ * use the listener's own address. Every app here signs in with OAuth; "Other" may need a token.
  */
 export interface ConnectApp {
   id: ConnectAppId;
   /** A product name, the same in every language. Null for "Other", which is translated. */
   name: string | null;
   reach: "internet" | "local";
-  /** Whether the app signs in with OAuth, needs a token pasted into it, or may do either. */
-  signIn: "oauth" | "token" | "either";
-  /** Config or a command with the URL filled in, when the app is set up from text. */
-  snippet?(input: { url: string; token: string | null }): string;
+  /** Whether the app may need a token because it cannot sign in. */
+  offersToken: boolean;
+  /** An https page that opens the app, with Paseo filled in when the app supports it. */
+  open?(url: string): string;
+  snippet?: ConnectSnippet;
 }
 
 const SERVER_NAME = "paseo";
+const DISPLAY_NAME = "Paseo";
 
-function bearer(token: string): string {
-  return `Authorization: Bearer ${token}`;
-}
-
-/** The `mcpServers` config file shape several MCP apps read. */
-function mcpServersJson({ url, token }: { url: string; token: string | null }): string {
-  const server = token ? { url, headers: { Authorization: `Bearer ${token}` } } : { url };
-  return JSON.stringify({ mcpServers: { [SERVER_NAME]: server } }, null, 2);
-}
+const encoded = encodeURIComponent;
 
 export const CONNECT_APPS: readonly ConnectApp[] = [
-  { id: "claude", name: "Claude", reach: "internet", signIn: "oauth" },
-  { id: "chatgpt", name: "ChatGPT", reach: "internet", signIn: "oauth" },
-  { id: "poke", name: "Poke", reach: "internet", signIn: "token" },
-  { id: "grok", name: "Grok Bot", reach: "internet", signIn: "token" },
+  {
+    id: "claude",
+    name: "Claude",
+    reach: "internet",
+    offersToken: false,
+    open: (url) =>
+      `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encoded(DISPLAY_NAME)}&connectorUrl=${encoded(url)}`,
+  },
+  {
+    id: "chatgpt",
+    name: "ChatGPT",
+    reach: "internet",
+    offersToken: false,
+    open: () => "https://chatgpt.com/plugins",
+  },
+  {
+    id: "poke",
+    name: "Poke",
+    reach: "internet",
+    offersToken: false,
+    open: (url) =>
+      `https://poke.com/integrations/new?name=${encoded(DISPLAY_NAME)}&url=${encoded(url)}`,
+  },
+  {
+    id: "grok",
+    name: "Grok Bot",
+    reach: "internet",
+    offersToken: false,
+    open: () => "https://x.ai/bot",
+    snippet: { kind: "message", text: (url) => `Add the MCP server ${url} and connect it.` },
+  },
   {
     id: "openclaw",
     name: "OpenClaw",
     reach: "local",
-    signIn: "token",
-    snippet: mcpServersJson,
+    offersToken: false,
+    snippet: {
+      kind: "command",
+      // OpenClaw's MCP commands refuse to change its config while the Gateway runs.
+      text: (url) =>
+        [
+          "openclaw gateway stop",
+          `openclaw mcp add ${SERVER_NAME} --url ${url} --transport streamable-http --auth oauth`,
+          `openclaw mcp login ${SERVER_NAME}`,
+          "openclaw gateway start",
+        ].join("\n"),
+    },
   },
   {
     id: "claude-code",
     name: "Claude Code",
     reach: "local",
-    signIn: "oauth",
-    snippet: ({ url, token }) =>
-      token
-        ? `claude mcp add --transport http ${SERVER_NAME} ${url} --header "${bearer(token)}"`
-        : `claude mcp add --transport http ${SERVER_NAME} ${url}`,
+    offersToken: false,
+    snippet: {
+      kind: "command",
+      text: (url) => `claude mcp add --transport http ${SERVER_NAME} ${url}`,
+    },
   },
   {
     id: "cursor",
     name: "Cursor",
     reach: "local",
-    signIn: "oauth",
-    snippet: mcpServersJson,
+    offersToken: false,
+    snippet: {
+      kind: "config",
+      text: (url) => JSON.stringify({ mcpServers: { [SERVER_NAME]: { url } } }, null, 2),
+    },
   },
   {
     id: "other",
     name: null,
     reach: "local",
-    signIn: "either",
-    snippet: ({ url, token }) => (token ? `${url}\n${bearer(token)}` : url),
+    offersToken: true,
   },
 ];
 

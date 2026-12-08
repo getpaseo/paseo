@@ -21,11 +21,9 @@ import { CopyBlock, DEFAULT_PRESET, PresetPicker } from "./parts";
 export function TokenCreator({
   model,
   defaultName,
-  onCreated,
 }: {
   model: ExternalMcpModel;
   defaultName: string;
-  onCreated?(token: string): void;
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState(defaultName);
@@ -36,7 +34,6 @@ export function TokenCreator({
         label: name.trim() || defaultName,
         permissions: EXTERNAL_MCP_PERMISSION_PRESETS[preset],
       }),
-    onSuccess: ({ token }) => onCreated?.(token),
   });
   const { mutate } = create;
   const submit = useCallback(() => mutate(), [mutate]);

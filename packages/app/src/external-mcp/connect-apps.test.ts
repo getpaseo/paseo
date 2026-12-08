@@ -28,25 +28,45 @@ describe("connectUrl", () => {
   });
 });
 
-describe("app setup snippets", () => {
-  const url = "http://127.0.0.1:6770/mcp";
+describe("app setup", () => {
+  const url = "https://abc.tunnel.example/mcp";
 
-  it("adds Paseo to Claude Code with OAuth, or with a token header", () => {
-    const claudeCode = app("claude-code");
-    expect(claudeCode.snippet?.({ url, token: null })).toBe(
-      "claude mcp add --transport http paseo http://127.0.0.1:6770/mcp",
-    );
-    expect(claudeCode.snippet?.({ url, token: "pmcp_x" })).toBe(
-      'claude mcp add --transport http paseo http://127.0.0.1:6770/mcp --header "Authorization: Bearer pmcp_x"',
-    );
+  it("signs every named app in with OAuth and offers a token only for other apps", () => {
+    expect(CONNECT_APPS.filter((entry) => entry.offersToken).map((entry) => entry.id)).toEqual([
+      "other",
+    ]);
   });
 
-  it("writes an mcpServers entry for config-file apps", () => {
-    expect(JSON.parse(app("cursor").snippet?.({ url, token: null }) ?? "")).toEqual({
+  it("opens Claude and Poke with Paseo filled in", () => {
+    const claude = new URL(app("claude").open!(url));
+    expect(claude.origin).toBe("https://claude.ai");
+    expect(claude.searchParams.get("connectorName")).toBe("Paseo");
+    expect(claude.searchParams.get("connectorUrl")).toBe(url);
+    const poke = new URL(app("poke").open!(url));
+    expect(poke.origin).toBe("https://poke.com");
+    expect(poke.searchParams.get("url")).toBe(url);
+  });
+
+  it("gives Grok Bot a message that asks it to connect the URL", () => {
+    expect(app("grok").snippet).toMatchObject({ kind: "message" });
+    expect(app("grok").snippet!.text(url)).toContain(url);
+  });
+
+  it("adds Paseo to OpenClaw with OAuth while its Gateway is stopped", () => {
+    expect(app("openclaw").snippet!.text(url).split("\n")).toEqual([
+      "openclaw gateway stop",
+      `openclaw mcp add paseo --url ${url} --transport streamable-http --auth oauth`,
+      "openclaw mcp login paseo",
+      "openclaw gateway start",
+    ]);
+  });
+
+  it("adds Paseo to Claude Code and Cursor without a token", () => {
+    expect(app("claude-code").snippet!.text(url)).toBe(
+      `claude mcp add --transport http paseo ${url}`,
+    );
+    expect(JSON.parse(app("cursor").snippet!.text(url))).toEqual({
       mcpServers: { paseo: { url } },
-    });
-    expect(JSON.parse(app("openclaw").snippet?.({ url, token: "pmcp_x" }) ?? "")).toEqual({
-      mcpServers: { paseo: { url, headers: { Authorization: "Bearer pmcp_x" } } },
     });
   });
 });

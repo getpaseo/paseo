@@ -49,6 +49,7 @@ interface WebOverlayEntry {
   restoreFocus: FocusTarget | null;
   openerElement: Element | null;
   manageFocus: boolean;
+  initialFocus: "first-control" | "container";
 }
 
 const focusEntries = new WeakMap<OverlayEntry, WebOverlayEntry>();
@@ -201,7 +202,8 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
       scope &&
       !scope.contains(document.activeElement)
     ) {
-      focusFirstElement(scope);
+      if (entry.initialFocus === "container") scope.focus();
+      else focusFirstElement(scope);
     }
   });
 
@@ -262,6 +264,7 @@ export function useOverlayKeys({
   keys,
   onKeyDown,
   manageFocus = true,
+  initialFocus = "first-control",
   restoreFocusRef: preferredRestoreFocusRef,
 }: OverlayRegistration) {
   const scopeRef = useRef<HTMLElement | null>(null);
@@ -322,10 +325,11 @@ export function useOverlayKeys({
       restoreFocus: capturedRestoreFocusRef.current,
       openerElement: capturedOpenerElementRef.current,
       manageFocus,
+      initialFocus,
     };
     removeEntryRef.current = addWebOverlay(entry);
     registeredRef.current = true;
-  }, [manageFocus]);
+  }, [initialFocus, manageFocus]);
 
   const setScope = useCallback(
     (node: unknown) => {

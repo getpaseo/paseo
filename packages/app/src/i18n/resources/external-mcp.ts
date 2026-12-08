@@ -8,8 +8,7 @@ const en = {
     section: "Server",
     enable: "Serve Paseo tools to other apps",
     enableHint: "Apps like Claude and ChatGPT connect over MCP and sign in through Paseo.",
-    toolsOff:
-      "Agent tools are off on this host. Apps can connect, but they see no tools until you turn tools on in Tools & prompts.",
+    toolsOff: "Agent tools are off, so apps see no tools. Turn them on in Tools & prompts.",
     listener: "Listen address",
     listenerHint:
       "127.0.0.1 accepts this computer only. 0.0.0.0 also accepts other devices on your network.",
@@ -72,7 +71,6 @@ const en = {
   approval: {
     title: "Approve a sign-in",
     description: "{{app}} wants to use Paseo tools on {{host}}.",
-    app: "App",
     returnsTo: "Returns to",
     codeHint: "Approve only if the sign-in page shows the same code.",
     approve: "Approve",
@@ -97,17 +95,17 @@ const en = {
     title: "Connect an app",
     other: "Other MCP app",
     url: "MCP URL",
-    config: "Setup",
+    snippet: { command: "Command", config: "Setup", message: "Message" },
+    open: "Open {{app}}",
     needsPublic: "{{app}} connects from the internet. Choose a tunnel or set a public URL first.",
     steps: {
-      claude:
-        "In Claude, open Settings, then Connectors.\nChoose Add custom connector and paste the MCP URL.\nChoose Connect, then approve the sign-in in Paseo.",
+      claude: "Choose Open Claude, then Add.\nChoose Connect, then approve the sign-in in Paseo.",
       chatgpt:
-        "In ChatGPT, turn on developer mode under Settings, Apps.\nCreate an app, paste the MCP URL, and choose OAuth.\nApprove the sign-in in Paseo.",
-      poke: "Create a token below.\nIn Poke, add an MCP integration with the MCP URL.\nPaste the token as the API key.",
-      grok: "Create a token below.\nAdd a remote MCP server with the MCP URL.\nSend the token as a Bearer token in the Authorization header.",
+        "Copy the MCP URL, then choose Open ChatGPT.\nChoose +, then Add custom MCP server. Paste the URL and choose OAuth.\nCreate it as a plugin, install it, then approve the sign-in in Paseo.",
+      poke: "Choose Open Poke, then add the integration.\nApprove the sign-in in Paseo.",
+      grok: "Copy the message, then choose Open Grok Bot.\nSend the message to any of your Grok Bots, then approve the sign-in in Paseo.\nAll your Grok Bots share the connection.",
       openclaw:
-        "Create a token below.\nAdd the setup below to the MCP servers in OpenClaw's config.",
+        "Run the commands where OpenClaw runs.\nApprove the sign-in in Paseo when the login opens.",
       "claude-code":
         "Run the command below in a terminal.\nIn Claude Code, run /mcp, choose paseo, and sign in.\nApprove the sign-in in Paseo.",
       cursor:
@@ -129,8 +127,7 @@ const ar: ExternalMcpStrings = {
     section: "الخادم",
     enable: "إتاحة أدوات Paseo للتطبيقات الأخرى",
     enableHint: "تتصل تطبيقات مثل Claude وChatGPT عبر MCP وتسجّل الدخول من خلال Paseo.",
-    toolsOff:
-      "أدوات الوكلاء متوقفة على هذا المضيف. يمكن للتطبيقات الاتصال، لكنها لن ترى أي أدوات حتى تشغّل الأدوات في «الأدوات والتعليمات».",
+    toolsOff: "أدوات الوكلاء متوقفة، فلا ترى التطبيقات أي أدوات. شغّلها في «الأدوات والتعليمات».",
     listener: "عنوان الاستماع",
     listenerHint: "يقبل 127.0.0.1 هذا الكمبيوتر فقط. ويقبل 0.0.0.0 أيضًا الأجهزة الأخرى على شبكتك.",
     listenerError: "تعذّر بدء الاستماع: {{message}}",
@@ -193,7 +190,6 @@ const ar: ExternalMcpStrings = {
   approval: {
     title: "الموافقة على تسجيل الدخول",
     description: "يريد {{app}} استخدام أدوات Paseo على {{host}}.",
-    app: "التطبيق",
     returnsTo: "يعود إلى",
     codeHint: "وافق فقط إذا كانت صفحة تسجيل الدخول تعرض الرمز نفسه.",
     approve: "موافقة",
@@ -218,16 +214,17 @@ const ar: ExternalMcpStrings = {
     title: "ربط تطبيق",
     other: "تطبيق MCP آخر",
     url: "عنوان URL لـ MCP",
-    config: "الإعداد",
+    snippet: { command: "الأمر", config: "الإعداد", message: "الرسالة" },
+    open: "افتح {{app}}",
     needsPublic: "يتصل {{app}} من الإنترنت. اختر نفقًا أو عيّن عنوان URL عامًا أولًا.",
     steps: {
-      claude:
-        "في Claude، افتح Settings ثم Connectors.\nاختر Add custom connector والصق عنوان URL لـ MCP.\nاختر Connect، ثم وافق على تسجيل الدخول في Paseo.",
+      claude: "اختر «افتح Claude»، ثم Add.\nاختر Connect، ثم وافق على تسجيل الدخول في Paseo.",
       chatgpt:
-        "في ChatGPT، فعّل developer mode من Settings، Apps.\nأنشئ تطبيقًا، والصق عنوان URL لـ MCP، واختر OAuth.\nوافق على تسجيل الدخول في Paseo.",
-      poke: "أنشئ رمز وصول أدناه.\nفي Poke، أضف تكامل MCP باستخدام عنوان URL لـ MCP.\nالصق رمز الوصول كمفتاح API.",
-      grok: "أنشئ رمز وصول أدناه.\nأضف خادم MCP بعيدًا باستخدام عنوان URL لـ MCP.\nأرسل رمز الوصول كرمز Bearer في ترويسة Authorization.",
-      openclaw: "أنشئ رمز وصول أدناه.\nأضف الإعداد أدناه إلى خوادم MCP في إعدادات OpenClaw.",
+        "انسخ عنوان URL لـ MCP، ثم اختر «افتح ChatGPT».\nاختر +، ثم Add custom MCP server. الصق عنوان URL واختر OAuth.\nأنشئه كإضافة وثبّته، ثم وافق على تسجيل الدخول في Paseo.",
+      poke: "اختر «افتح Poke»، ثم أضف التكامل.\nوافق على تسجيل الدخول في Paseo.",
+      grok: "انسخ الرسالة، ثم اختر «افتح Grok Bot».\nأرسل الرسالة إلى أي من Grok Bots لديك، ثم وافق على تسجيل الدخول في Paseo.\nتتشارك كل Grok Bots لديك هذا الاتصال.",
+      openclaw:
+        "شغّل الأوامر حيث يعمل OpenClaw.\nوافق على تسجيل الدخول في Paseo عندما تُفتح صفحة الدخول.",
       "claude-code":
         "شغّل الأمر أدناه في الطرفية.\nفي Claude Code، شغّل /mcp، واختر paseo، وسجّل الدخول.\nوافق على تسجيل الدخول في Paseo.",
       cursor:
@@ -249,7 +246,7 @@ const es: ExternalMcpStrings = {
     enableHint:
       "Apps como Claude y ChatGPT se conectan por MCP e inician sesión a través de Paseo.",
     toolsOff:
-      "Las herramientas de agentes están desactivadas en este host. Las apps pueden conectarse, pero no verán ninguna herramienta hasta que las actives en Herramientas e instrucciones.",
+      "Las herramientas de agentes están desactivadas, así que las apps no ven ninguna. Actívalas en Herramientas e instrucciones.",
     listener: "Dirección de escucha",
     listenerHint:
       "127.0.0.1 solo acepta este equipo. 0.0.0.0 también acepta otros dispositivos de tu red.",
@@ -315,7 +312,6 @@ const es: ExternalMcpStrings = {
   approval: {
     title: "Aprobar un inicio de sesión",
     description: "{{app}} quiere usar las herramientas de Paseo en {{host}}.",
-    app: "App",
     returnsTo: "Vuelve a",
     codeHint: "Aprueba solo si la página de inicio de sesión muestra el mismo código.",
     approve: "Aprobar",
@@ -340,18 +336,19 @@ const es: ExternalMcpStrings = {
     title: "Conectar una app",
     other: "Otra app MCP",
     url: "URL de MCP",
-    config: "Configuración",
+    snippet: { command: "Comando", config: "Configuración", message: "Mensaje" },
+    open: "Abrir {{app}}",
     needsPublic:
       "{{app}} se conecta desde internet. Primero elige un túnel o define una URL pública.",
     steps: {
       claude:
-        "En Claude, abre Settings y luego Connectors.\nElige Add custom connector y pega la URL de MCP.\nElige Connect y aprueba el inicio de sesión en Paseo.",
+        "Elige Abrir Claude y luego Add.\nElige Connect y aprueba el inicio de sesión en Paseo.",
       chatgpt:
-        "En ChatGPT, activa developer mode en Settings, Apps.\nCrea una app, pega la URL de MCP y elige OAuth.\nAprueba el inicio de sesión en Paseo.",
-      poke: "Crea un token abajo.\nEn Poke, añade una integración MCP con la URL de MCP.\nPega el token como clave de API.",
-      grok: "Crea un token abajo.\nAñade un servidor MCP remoto con la URL de MCP.\nEnvía el token como token Bearer en el encabezado Authorization.",
+        "Copia la URL de MCP y elige Abrir ChatGPT.\nElige + y luego Add custom MCP server. Pega la URL y elige OAuth.\nCréalo como plugin, instálalo y aprueba el inicio de sesión en Paseo.",
+      poke: "Elige Abrir Poke y añade la integración.\nAprueba el inicio de sesión en Paseo.",
+      grok: "Copia el mensaje y elige Abrir Grok Bot.\nEnvía el mensaje a cualquiera de tus Grok Bots y aprueba el inicio de sesión en Paseo.\nTodos tus Grok Bots comparten la conexión.",
       openclaw:
-        "Crea un token abajo.\nAñade la configuración de abajo a los servidores MCP de la configuración de OpenClaw.",
+        "Ejecuta los comandos donde se ejecuta OpenClaw.\nAprueba el inicio de sesión en Paseo cuando se abra el login.",
       "claude-code":
         "Ejecuta el comando de abajo en una terminal.\nEn Claude Code, ejecuta /mcp, elige paseo e inicia sesión.\nAprueba el inicio de sesión en Paseo.",
       cursor:
@@ -373,7 +370,7 @@ const fr: ExternalMcpStrings = {
     enableHint:
       "Des apps comme Claude et ChatGPT se connectent via MCP et s’authentifient via Paseo.",
     toolsOff:
-      "Les outils des agents sont désactivés sur cet hôte. Les apps peuvent se connecter, mais ne voient aucun outil tant que vous ne les activez pas dans Outils et instructions.",
+      "Les outils des agents sont désactivés, les apps n'en voient donc aucun. Activez-les dans Outils et instructions.",
     listener: "Adresse d’écoute",
     listenerHint:
       "127.0.0.1 n’accepte que cet ordinateur. 0.0.0.0 accepte aussi les autres appareils de votre réseau.",
@@ -439,7 +436,6 @@ const fr: ExternalMcpStrings = {
   approval: {
     title: "Approuver une connexion",
     description: "{{app}} veut utiliser les outils Paseo sur {{host}}.",
-    app: "App",
     returnsTo: "Redirige vers",
     codeHint: "N’approuvez que si la page de connexion affiche le même code.",
     approve: "Approuver",
@@ -465,18 +461,19 @@ const fr: ExternalMcpStrings = {
     title: "Connecter une app",
     other: "Autre app MCP",
     url: "URL MCP",
-    config: "Configuration",
+    snippet: { command: "Commande", config: "Configuration", message: "Message" },
+    open: "Ouvrir {{app}}",
     needsPublic:
       "{{app}} se connecte depuis Internet. Choisissez d’abord un tunnel ou définissez une URL publique.",
     steps: {
       claude:
-        "Dans Claude, ouvrez Settings, puis Connectors.\nChoisissez Add custom connector et collez l’URL MCP.\nChoisissez Connect, puis approuvez la connexion dans Paseo.",
+        "Choisissez Ouvrir Claude, puis Add.\nChoisissez Connect, puis approuvez la connexion dans Paseo.",
       chatgpt:
-        "Dans ChatGPT, activez developer mode dans Settings, Apps.\nCréez une app, collez l’URL MCP et choisissez OAuth.\nApprouvez la connexion dans Paseo.",
-      poke: "Créez un jeton ci-dessous.\nDans Poke, ajoutez une intégration MCP avec l’URL MCP.\nCollez le jeton comme clé API.",
-      grok: "Créez un jeton ci-dessous.\nAjoutez un serveur MCP distant avec l’URL MCP.\nEnvoyez le jeton comme jeton Bearer dans l’en-tête Authorization.",
+        "Copiez l’URL MCP, puis choisissez Ouvrir ChatGPT.\nChoisissez +, puis Add custom MCP server. Collez l’URL et choisissez OAuth.\nCréez-le comme plugin, installez-le, puis approuvez la connexion dans Paseo.",
+      poke: "Choisissez Ouvrir Poke, puis ajoutez l’intégration.\nApprouvez la connexion dans Paseo.",
+      grok: "Copiez le message, puis choisissez Ouvrir Grok Bot.\nEnvoyez le message à l’un de vos Grok Bots, puis approuvez la connexion dans Paseo.\nTous vos Grok Bots partagent la connexion.",
       openclaw:
-        "Créez un jeton ci-dessous.\nAjoutez la configuration ci-dessous aux serveurs MCP de la configuration d’OpenClaw.",
+        "Exécutez les commandes là où OpenClaw tourne.\nApprouvez la connexion dans Paseo quand la page de connexion s’ouvre.",
       "claude-code":
         "Exécutez la commande ci-dessous dans un terminal.\nDans Claude Code, lancez /mcp, choisissez paseo et connectez-vous.\nApprouvez la connexion dans Paseo.",
       cursor:
@@ -497,7 +494,7 @@ const ja: ExternalMcpStrings = {
     enable: "Paseo のツールを他のアプリに提供",
     enableHint: "Claude や ChatGPT などのアプリが MCP で接続し、Paseo 経由でサインインします。",
     toolsOff:
-      "このホストではエージェントツールがオフです。アプリは接続できますが、「ツールとプロンプト」でツールをオンにするまでツールは表示されません。",
+      "エージェントツールがオフのため、アプリにはツールが表示されません。「ツールとプロンプト」でオンにしてください。",
     listener: "待ち受けアドレス",
     listenerHint:
       "127.0.0.1 はこのコンピューターからの接続のみ受け付けます。0.0.0.0 はネットワーク上の他のデバイスからも受け付けます。",
@@ -562,7 +559,6 @@ const ja: ExternalMcpStrings = {
   approval: {
     title: "サインインを承認",
     description: "{{app}} が {{host}} で Paseo のツールを使おうとしています。",
-    app: "アプリ",
     returnsTo: "戻り先",
     codeHint: "サインインページに同じコードが表示されている場合のみ承認してください。",
     approve: "承認",
@@ -588,18 +584,19 @@ const ja: ExternalMcpStrings = {
     title: "アプリを接続",
     other: "その他の MCP アプリ",
     url: "MCP URL",
-    config: "セットアップ",
+    snippet: { command: "コマンド", config: "セットアップ", message: "メッセージ" },
+    open: "{{app}} を開く",
     needsPublic:
       "{{app}} はインターネット経由で接続します。先にトンネルを選ぶか、公開 URL を設定してください。",
     steps: {
       claude:
-        "Claude で Settings を開き、Connectors を開きます。\nAdd custom connector を選び、MCP URL を貼り付けます。\nConnect を選び、Paseo でサインインを承認します。",
+        "「Claude を開く」を選び、Add を選びます。\nConnect を選び、Paseo でサインインを承認します。",
       chatgpt:
-        "ChatGPT の Settings、Apps で developer mode をオンにします。\nアプリを作成し、MCP URL を貼り付けて OAuth を選びます。\nPaseo でサインインを承認します。",
-      poke: "下でトークンを作成します。\nPoke で、MCP URL を使って MCP 連携を追加します。\nトークンを API キーとして貼り付けます。",
-      grok: "下でトークンを作成します。\nMCP URL でリモート MCP サーバーを追加します。\nトークンを Authorization ヘッダーの Bearer トークンとして送信します。",
+        "MCP URL をコピーし、「ChatGPT を開く」を選びます。\n+ を選び、Add custom MCP server を選びます。URL を貼り付けて OAuth を選びます。\nプラグインとして作成してインストールし、Paseo でサインインを承認します。",
+      poke: "「Poke を開く」を選び、連携を追加します。\nPaseo でサインインを承認します。",
+      grok: "メッセージをコピーし、「Grok Bot を開く」を選びます。\nいずれかの Grok Bot にメッセージを送り、Paseo でサインインを承認します。\nすべての Grok Bot がこの接続を共有します。",
       openclaw:
-        "下でトークンを作成します。\n下のセットアップを OpenClaw の設定の MCP サーバーに追加します。",
+        "OpenClaw が動いている環境でコマンドを実行します。\nログインが開いたら、Paseo でサインインを承認します。",
       "claude-code":
         "下のコマンドをターミナルで実行します。\nClaude Code で /mcp を実行し、paseo を選んでサインインします。\nPaseo でサインインを承認します。",
       cursor:
@@ -619,8 +616,7 @@ const ko: ExternalMcpStrings = {
     section: "서버",
     enable: "다른 앱에 Paseo 도구 제공",
     enableHint: "Claude, ChatGPT 같은 앱이 MCP로 연결하고 Paseo를 통해 로그인합니다.",
-    toolsOff:
-      "이 호스트에서 에이전트 도구가 꺼져 있습니다. 앱은 연결할 수 있지만, 도구 및 프롬프트에서 도구를 켜기 전까지는 도구가 보이지 않습니다.",
+    toolsOff: "에이전트 도구가 꺼져 있어 앱에 도구가 보이지 않습니다. 도구 및 프롬프트에서 켜세요.",
     listener: "수신 주소",
     listenerHint:
       "127.0.0.1은 이 컴퓨터만 허용합니다. 0.0.0.0은 네트워크의 다른 기기도 허용합니다.",
@@ -683,7 +679,6 @@ const ko: ExternalMcpStrings = {
   approval: {
     title: "로그인 승인",
     description: "{{app}}에서 {{host}}의 Paseo 도구를 사용하려고 합니다.",
-    app: "앱",
     returnsTo: "돌아갈 주소",
     codeHint: "로그인 페이지에 같은 코드가 표시될 때만 승인하세요.",
     approve: "승인",
@@ -708,17 +703,19 @@ const ko: ExternalMcpStrings = {
     title: "앱 연결",
     other: "기타 MCP 앱",
     url: "MCP URL",
-    config: "설정",
+    snippet: { command: "명령어", config: "설정", message: "메시지" },
+    open: "{{app}} 열기",
     needsPublic:
       "{{app}}은(는) 인터넷을 통해 연결합니다. 먼저 터널을 선택하거나 공개 URL을 설정하세요.",
     steps: {
       claude:
-        "Claude에서 Settings를 열고 Connectors로 이동하세요.\nAdd custom connector를 선택하고 MCP URL을 붙여넣으세요.\nConnect를 선택한 다음 Paseo에서 로그인을 승인하세요.",
+        "Claude 열기를 선택한 다음 Add를 선택하세요.\nConnect를 선택한 다음 Paseo에서 로그인을 승인하세요.",
       chatgpt:
-        "ChatGPT의 Settings, Apps에서 developer mode를 켜세요.\n앱을 만들고 MCP URL을 붙여넣은 다음 OAuth를 선택하세요.\nPaseo에서 로그인을 승인하세요.",
-      poke: "아래에서 토큰을 만드세요.\nPoke에서 MCP URL로 MCP 통합을 추가하세요.\n토큰을 API 키로 붙여넣으세요.",
-      grok: "아래에서 토큰을 만드세요.\nMCP URL로 원격 MCP 서버를 추가하세요.\nAuthorization 헤더에 토큰을 Bearer 토큰으로 보내세요.",
-      openclaw: "아래에서 토큰을 만드세요.\n아래 설정을 OpenClaw 구성의 MCP 서버에 추가하세요.",
+        "MCP URL을 복사한 다음 ChatGPT 열기를 선택하세요.\n+를 선택한 다음 Add custom MCP server를 선택하세요. URL을 붙여넣고 OAuth를 선택하세요.\n플러그인으로 만들어 설치한 다음 Paseo에서 로그인을 승인하세요.",
+      poke: "Poke 열기를 선택한 다음 통합을 추가하세요.\nPaseo에서 로그인을 승인하세요.",
+      grok: "메시지를 복사한 다음 Grok Bot 열기를 선택하세요.\nGrok Bot 중 하나에 메시지를 보낸 다음 Paseo에서 로그인을 승인하세요.\n모든 Grok Bot이 이 연결을 공유합니다.",
+      openclaw:
+        "OpenClaw가 실행되는 곳에서 명령어를 실행하세요.\n로그인이 열리면 Paseo에서 로그인을 승인하세요.",
       "claude-code":
         "아래 명령을 터미널에서 실행하세요.\nClaude Code에서 /mcp를 실행하고 paseo를 선택한 다음 로그인하세요.\nPaseo에서 로그인을 승인하세요.",
       cursor:
@@ -739,7 +736,7 @@ const ptBR: ExternalMcpStrings = {
     enable: "Disponibilizar as ferramentas do Paseo para outros apps",
     enableHint: "Apps como Claude e ChatGPT se conectam via MCP e fazem login pelo Paseo.",
     toolsOff:
-      "As ferramentas de agentes estão desativadas neste host. Os apps podem se conectar, mas não veem nenhuma ferramenta até você ativá-las em Ferramentas e instruções.",
+      "As ferramentas de agentes estão desativadas, então os apps não veem nenhuma. Ative-as em Ferramentas e instruções.",
     listener: "Endereço de escuta",
     listenerHint:
       "127.0.0.1 aceita apenas este computador. 0.0.0.0 também aceita outros dispositivos da sua rede.",
@@ -804,7 +801,6 @@ const ptBR: ExternalMcpStrings = {
   approval: {
     title: "Aprovar um login",
     description: "{{app}} quer usar as ferramentas do Paseo em {{host}}.",
-    app: "App",
     returnsTo: "Retorna para",
     codeHint: "Aprove apenas se a página de login mostrar o mesmo código.",
     approve: "Aprovar",
@@ -830,18 +826,18 @@ const ptBR: ExternalMcpStrings = {
     title: "Conectar um app",
     other: "Outro app MCP",
     url: "URL do MCP",
-    config: "Configuração",
+    snippet: { command: "Comando", config: "Configuração", message: "Mensagem" },
+    open: "Abrir {{app}}",
     needsPublic:
       "{{app}} se conecta pela internet. Primeiro escolha um túnel ou defina uma URL pública.",
     steps: {
-      claude:
-        "No Claude, abra Settings e depois Connectors.\nEscolha Add custom connector e cole a URL do MCP.\nEscolha Connect e aprove o login no Paseo.",
+      claude: "Escolha Abrir Claude e depois Add.\nEscolha Connect e aprove o login no Paseo.",
       chatgpt:
-        "No ChatGPT, ative o developer mode em Settings, Apps.\nCrie um app, cole a URL do MCP e escolha OAuth.\nAprove o login no Paseo.",
-      poke: "Crie um token abaixo.\nNo Poke, adicione uma integração MCP com a URL do MCP.\nCole o token como chave de API.",
-      grok: "Crie um token abaixo.\nAdicione um servidor MCP remoto com a URL do MCP.\nEnvie o token como token Bearer no cabeçalho Authorization.",
+        "Copie a URL do MCP e escolha Abrir ChatGPT.\nEscolha + e depois Add custom MCP server. Cole a URL e escolha OAuth.\nCrie-o como plugin, instale-o e aprove o login no Paseo.",
+      poke: "Escolha Abrir Poke e adicione a integração.\nAprove o login no Paseo.",
+      grok: "Copie a mensagem e escolha Abrir Grok Bot.\nEnvie a mensagem para qualquer um dos seus Grok Bots e aprove o login no Paseo.\nTodos os seus Grok Bots compartilham a conexão.",
       openclaw:
-        "Crie um token abaixo.\nAdicione a configuração abaixo aos servidores MCP na configuração do OpenClaw.",
+        "Execute os comandos onde o OpenClaw roda.\nAprove o login no Paseo quando ele abrir.",
       "claude-code":
         "Execute o comando abaixo em um terminal.\nNo Claude Code, execute /mcp, escolha paseo e faça login.\nAprove o login no Paseo.",
       cursor:
@@ -862,7 +858,7 @@ const ru: ExternalMcpStrings = {
     enable: "Предоставлять инструменты Paseo другим приложениям",
     enableHint: "Приложения вроде Claude и ChatGPT подключаются по MCP и входят через Paseo.",
     toolsOff:
-      "Инструменты агентов на этом хосте выключены. Приложения могут подключиться, но не увидят инструментов, пока вы не включите их в разделе «Инструменты и промпты».",
+      "Инструменты агентов выключены, поэтому приложения их не видят. Включите их в разделе «Инструменты и промпты».",
     listener: "Адрес прослушивания",
     listenerHint:
       "127.0.0.1 принимает подключения только с этого компьютера. 0.0.0.0 также принимает другие устройства в вашей сети.",
@@ -928,7 +924,6 @@ const ru: ExternalMcpStrings = {
   approval: {
     title: "Подтвердить вход",
     description: "{{app}} хочет использовать инструменты Paseo на {{host}}.",
-    app: "Приложение",
     returnsTo: "Возврат на",
     codeHint: "Подтверждайте, только если на странице входа показан тот же код.",
     approve: "Подтвердить",
@@ -954,18 +949,19 @@ const ru: ExternalMcpStrings = {
     title: "Подключить приложение",
     other: "Другое MCP-приложение",
     url: "URL MCP",
-    config: "Настройка",
+    snippet: { command: "Команда", config: "Настройка", message: "Сообщение" },
+    open: "Открыть {{app}}",
     needsPublic:
       "{{app}} подключается из интернета. Сначала выберите туннель или задайте публичный URL.",
     steps: {
       claude:
-        "В Claude откройте «Settings», затем «Connectors».\nВыберите «Add custom connector» и вставьте URL MCP.\nВыберите «Connect», затем подтвердите вход в Paseo.",
+        "Выберите «Открыть Claude», затем «Add».\nВыберите «Connect», затем подтвердите вход в Paseo.",
       chatgpt:
-        "В ChatGPT включите «developer mode» в разделе «Settings», «Apps».\nСоздайте приложение, вставьте URL MCP и выберите OAuth.\nПодтвердите вход в Paseo.",
-      poke: "Создайте токен ниже.\nВ Poke добавьте интеграцию MCP с URL MCP.\nВставьте токен как ключ API.",
-      grok: "Создайте токен ниже.\nДобавьте удалённый MCP-сервер с URL MCP.\nПередайте токен как Bearer-токен в заголовке Authorization.",
+        "Скопируйте URL MCP, затем выберите «Открыть ChatGPT».\nВыберите «+», затем «Add custom MCP server». Вставьте URL и выберите OAuth.\nСоздайте его как плагин, установите, затем подтвердите вход в Paseo.",
+      poke: "Выберите «Открыть Poke», затем добавьте интеграцию.\nПодтвердите вход в Paseo.",
+      grok: "Скопируйте сообщение, затем выберите «Открыть Grok Bot».\nОтправьте сообщение любому из ваших Grok Bots, затем подтвердите вход в Paseo.\nВсе ваши Grok Bots используют одно подключение.",
       openclaw:
-        "Создайте токен ниже.\nДобавьте настройку ниже в MCP-серверы в конфигурации OpenClaw.",
+        "Выполните команды там, где работает OpenClaw.\nКогда откроется вход, подтвердите его в Paseo.",
       "claude-code":
         "Выполните команду ниже в терминале.\nВ Claude Code выполните /mcp, выберите paseo и войдите.\nПодтвердите вход в Paseo.",
       cursor:
@@ -985,8 +981,7 @@ const zhCN: ExternalMcpStrings = {
     section: "服务器",
     enable: "向其他应用提供 Paseo 工具",
     enableHint: "Claude、ChatGPT 等应用通过 MCP 连接，并通过 Paseo 登录。",
-    toolsOff:
-      "此主机上的智能体工具已关闭。应用可以连接，但在你于“工具与提示词”中开启工具之前，它们看不到任何工具。",
+    toolsOff: "智能体工具已关闭，应用看不到任何工具。请在“工具与提示词”中开启。",
     listener: "监听地址",
     listenerHint: "127.0.0.1 仅接受本机连接。0.0.0.0 还接受你网络中的其他设备。",
     listenerError: "无法启动监听：{{message}}",
@@ -1048,7 +1043,6 @@ const zhCN: ExternalMcpStrings = {
   approval: {
     title: "批准登录",
     description: "{{app}} 想在 {{host}} 上使用 Paseo 工具。",
-    app: "应用",
     returnsTo: "返回至",
     codeHint: "仅在登录页面显示相同代码时批准。",
     approve: "批准",
@@ -1073,16 +1067,16 @@ const zhCN: ExternalMcpStrings = {
     title: "连接应用",
     other: "其他 MCP 应用",
     url: "MCP URL",
-    config: "配置",
+    snippet: { command: "命令", config: "配置", message: "消息" },
+    open: "打开 {{app}}",
     needsPublic: "{{app}} 通过互联网连接。请先选择隧道或设置公共 URL。",
     steps: {
-      claude:
-        "在 Claude 中，打开 Settings，然后打开 Connectors。\n选择 Add custom connector 并粘贴 MCP URL。\n选择 Connect，然后在 Paseo 中批准登录。",
+      claude: "选择“打开 Claude”，然后选择 Add。\n选择 Connect，然后在 Paseo 中批准登录。",
       chatgpt:
-        "在 ChatGPT 的 Settings、Apps 中开启 developer mode。\n创建应用，粘贴 MCP URL 并选择 OAuth。\n在 Paseo 中批准登录。",
-      poke: "在下方创建令牌。\n在 Poke 中，使用 MCP URL 添加 MCP 集成。\n将令牌粘贴为 API 密钥。",
-      grok: "在下方创建令牌。\n使用 MCP URL 添加远程 MCP 服务器。\n在 Authorization 请求头中以 Bearer 令牌发送此令牌。",
-      openclaw: "在下方创建令牌。\n将下方配置添加到 OpenClaw 配置的 MCP 服务器中。",
+        "复制 MCP URL，然后选择“打开 ChatGPT”。\n选择 +，然后选择 Add custom MCP server。粘贴 URL 并选择 OAuth。\n将其创建为插件并安装，然后在 Paseo 中批准登录。",
+      poke: "选择“打开 Poke”，然后添加集成。\n在 Paseo 中批准登录。",
+      grok: "复制消息，然后选择“打开 Grok Bot”。\n将消息发送给任意一个 Grok Bot，然后在 Paseo 中批准登录。\n你的所有 Grok Bot 共享此连接。",
+      openclaw: "在运行 OpenClaw 的地方运行这些命令。\n登录打开后，在 Paseo 中批准登录。",
       "claude-code":
         "在终端中运行下方命令。\n在 Claude Code 中运行 /mcp，选择 paseo 并登录。\n在 Paseo 中批准登录。",
       cursor:

@@ -10,6 +10,7 @@ import { Field } from "@/components/ui/form-field";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useToast } from "@/contexts/toast-context";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 
 export const DEFAULT_PRESET: ExternalMcpPermissionPreset = "read";
@@ -77,7 +78,7 @@ export function CopyBlock({
   const onCopy = useCallback(() => copy(value), [copy, value]);
   const copyButton = useMemo(
     () => (
-      <Button variant="ghost" size="sm" onPress={onCopy} testID={testID && `${testID}-copy`}>
+      <Button variant="outline" size="sm" onPress={onCopy} testID={testID && `${testID}-copy`}>
         {t("common.actions.copy")}
       </Button>
     ),
@@ -85,7 +86,7 @@ export function CopyBlock({
   );
   return (
     <Field label={label} trailing={copyButton}>
-      <View style={styles.block}>
+      <View style={styles.block} dataSet={CODE_SURFACE_DATASET}>
         <Text selectable style={large ? styles.large : styles.mono} testID={testID}>
           {value}
         </Text>

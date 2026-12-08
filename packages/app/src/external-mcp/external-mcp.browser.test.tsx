@@ -1,10 +1,11 @@
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DaemonPermission, ExternalMcpAccess } from "@getpaseo/protocol/messages";
 import { ToastProvider } from "@/contexts/toast-context";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { AccessSection } from "./access-section";
 import { ApprovalSheet } from "./approval-prompt";
@@ -66,7 +67,7 @@ function recordingModel(): { model: ExternalMcpModel; calls: unknown[] } {
 function mount(node: React.ReactNode) {
   container = document.createElement("div");
   document.body.appendChild(container);
-  root = createRoot(container);
+  root = createRegistriesRoot(container);
   const queryClient = new QueryClient();
   act(() => {
     root?.render(
@@ -112,6 +113,19 @@ describe("sign-in approval", () => {
         permissions: ["daemon.read", "workspace.read", "workspace.write"],
       },
     ]);
+  });
+
+  it("opens without moving focus to Close, so keys typed elsewhere cannot dismiss it", async () => {
+    const { model } = recordingModel();
+    mount(<ApprovalSheet model={model} approval={fakeApproval("a3")} hostLabel="Studio Mac" />);
+    // The sheet places focus on the next animation frame.
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+
+    const focused = document.activeElement;
+    expect(focused?.getAttribute("role")).toBe("dialog");
+    expect(focused?.contains(byTestId("external-mcp-approval-code"))).toBe(true);
   });
 
   it("denies without granting anything", async () => {

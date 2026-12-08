@@ -6,6 +6,8 @@ import type { ExternalMcpStatus } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { openExternalUrl } from "@/utils/open-external-url";
 import { CONNECT_APPS, connectUrl, type ConnectApp, type ConnectAppId } from "./connect-apps";
 import { TokenCreator } from "./grant-sheets";
 import type { ExternalMcpModel } from "./model";
@@ -94,8 +96,11 @@ function ConnectAppSteps({
 }) {
   const { t } = useTranslation();
   const name = useAppName()(app);
-  const [token, setToken] = useState<string | null>(null);
   const url = connectUrl(status, app);
+  const openLink = url && app.open ? app.open(url) : null;
+  const open = useCallback(() => {
+    if (openLink) void openExternalUrl(openLink);
+  }, [openLink]);
   if (!url) {
     return (
       <InlineAlert
@@ -109,21 +114,25 @@ function ConnectAppSteps({
   return (
     <View style={styles.body}>
       <Steps text={t(`externalMcp.connect.steps.${app.id}`)} />
-      <CopyBlock
-        label={t("externalMcp.connect.url")}
-        value={url}
-        testID="external-mcp-connect-url"
-      />
       {app.snippet ? (
         <CopyBlock
-          label={t("externalMcp.connect.config")}
-          value={app.snippet({ url, token })}
+          label={t(`externalMcp.connect.snippet.${app.snippet.kind}`)}
+          value={app.snippet.text(url)}
           testID="external-mcp-connect-snippet"
         />
+      ) : (
+        <CopyBlock
+          label={t("externalMcp.connect.url")}
+          value={url}
+          testID="external-mcp-connect-url"
+        />
+      )}
+      {openLink ? (
+        <Button variant="default" onPress={open} testID="external-mcp-connect-open">
+          {t("externalMcp.connect.open", { app: name })}
+        </Button>
       ) : null}
-      {app.signIn !== "oauth" ? (
-        <TokenCreator model={model} defaultName={name} onCreated={setToken} />
-      ) : null}
+      {app.offersToken ? <TokenCreator model={model} defaultName={name} /> : null}
     </View>
   );
 }

@@ -12,6 +12,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useHosts } from "@/runtime/host-runtime";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { settingsStyles } from "@/styles/settings";
 import { externalMcpModelFor, useExternalMcp } from "./host";
 import type { ExternalMcpModel } from "./model";
@@ -53,6 +54,7 @@ export function ApprovalSheet({
       visible
       onClose={later}
       desktopMaxWidth={440}
+      initialFocus="container"
       testID="external-mcp-approval"
     >
       <View style={styles.body}>
@@ -60,16 +62,18 @@ export function ApprovalSheet({
           {t("externalMcp.approval.description", { app: approval.clientName, host: hostLabel })}
         </Text>
         <View style={settingsStyles.card}>
-          <Detail label={t("externalMcp.approval.app")} value={approval.clientName} />
           <Detail
             label={t("externalMcp.approval.returnsTo")}
             value={approval.redirectHost}
             testID="external-mcp-approval-redirect"
-            bordered
           />
         </View>
         <View style={styles.code}>
-          <Text style={styles.codeValue} testID="external-mcp-approval-code">
+          <Text
+            style={styles.codeValue}
+            dataSet={CODE_SURFACE_DATASET}
+            testID="external-mcp-approval-code"
+          >
             {approval.verificationCode}
           </Text>
           <Text style={styles.codeHint}>{t("externalMcp.approval.codeHint")}</Text>
@@ -108,19 +112,9 @@ export function ApprovalSheet({
   );
 }
 
-function Detail({
-  label,
-  value,
-  bordered = false,
-  testID,
-}: {
-  label: string;
-  value: string;
-  bordered?: boolean;
-  testID?: string;
-}) {
+function Detail({ label, value, testID }: { label: string; value: string; testID?: string }) {
   return (
-    <View style={[styles.detail, bordered && settingsStyles.rowBorder]}>
+    <View style={styles.detail}>
       <Text style={styles.detailLabel}>{label}</Text>
       <Text style={styles.detailValue} selectable numberOfLines={2} testID={testID}>
         {value}
