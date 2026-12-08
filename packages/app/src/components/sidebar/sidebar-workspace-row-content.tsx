@@ -252,7 +252,6 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
           </View>
           <View style={metaStyle}>
             <WorkspaceMetaRow
-              backdrop={backdrop}
               currentBranch={workspace.currentBranch}
               projectName={leadingProjectName}
               hostBadge={hostBadge ?? null}
