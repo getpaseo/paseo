@@ -3848,12 +3848,12 @@ export const diffWatch = defineSubscription({
 });
 ```
 
-Handle it in `index.server.ts`. The handler receives `push` and an abort `signal` next to `paseo`:
+Handle it in `index.server.ts`. The handler receives `push` and an abort `signal` next to `paseo`, and can return a cleanup function:
 
 ```ts
-server.handle(diffWatch, ({ cwd, from }, { push, signal }) => {
+server.handle(diffWatch, ({ cwd, from }, { push }) => {
   const watcher = watchChanges(cwd, from, (files) => void push({ type: "changes", files }));
-  signal.addEventListener("abort", () => watcher.close(), { once: true });
+  return () => watcher.close();
 });
 ```
 
@@ -3880,12 +3880,16 @@ load.
 
 ### Handler lifetime
 
-| The handler...                                | Result                                                       |
-| --------------------------------------------- | ------------------------------------------------------------ |
-| Throws synchronously, or the input is invalid | The subscribe call fails with the error. No events are sent. |
-| Returns nothing                               | The subscription stays open until the client releases it.    |
-| Returns a promise that resolves               | The subscription closes.                                     |
-| Returns a promise that rejects                | The subscription closes with the error.                      |
+| The handler...                                        | Result                                                                                                                                                            |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Throws synchronously, or the input is invalid         | The subscribe call fails with the error. No events are sent.                                                                                                      |
+| Returns nothing                                       | The subscription stays open until the client releases it.                                                                                                         |
+| Returns a cleanup function                            | The subscription stays open until `signal` aborts, then runs the cleanup once.                                                                                    |
+| Returns a promise that resolves to a cleanup function | The subscription stays open until `signal` aborts, then runs the cleanup once. If `signal` already aborted while setup was running, the cleanup runs immediately. |
+| Returns a promise that resolves to `undefined`        | The subscription closes.                                                                                                                                          |
+| Returns a promise that rejects                        | The subscription closes with the error.                                                                                                                           |
+
+An `async` handler returning `undefined` closes the subscription on resolve, so a handler that performs async setup and should stay open must return its cleanup function instead of `undefined`. Cleanup runs at most once, and errors thrown or rejected by cleanup are logged without crashing the plugin process.
 
 `signal` aborts when the client releases the subscription, unmounts the hook, changes its input,
 disconnects, or the plugin stops. Pushes after the abort are dropped. `push` validates the event

@@ -9,8 +9,11 @@ export type PluginSubscriptionHandler = (
   context: PluginSubscriptionContext,
 ) => unknown;
 
+type CleanupFn = () => unknown;
+
 interface ActiveSubscription {
   controller: AbortController;
+  cleanup?: CleanupFn;
 }
 
 interface SubscriptionChannel {
@@ -31,6 +34,7 @@ export class PluginSubscriptionHandlers {
     { contract: PluginSubscriptionContract; handler: PluginSubscriptionHandler }
   >();
   private readonly active = new Map<string, ActiveSubscription>();
+  private readonly pendingCleanups = new Set<Promise<void>>();
   private readonly channel: SubscriptionChannel;
 
   constructor(channel: SubscriptionChannel) {
@@ -85,7 +89,8 @@ export class PluginSubscriptionHandlers {
       if (signal.aborted) return;
       await this.channel.sendAndWait({ type: "subscription.event", subscriptionId, event });
     };
-    this.active.set(subscriptionId, { controller });
+    const active: ActiveSubscription = { controller };
+    this.active.set(subscriptionId, active);
     let result: unknown;
     try {
       result = registered.handler(parsed.data, { paseo, push, signal });
@@ -95,13 +100,32 @@ export class PluginSubscriptionHandlers {
       this.channel.send({ type: "error", requestId, error: describeError(error) });
       return;
     }
+    if (typeof result === "function") {
+      if (signal.aborted || this.active.get(subscriptionId) !== active) {
+        this.invokeCleanup(result as CleanupFn);
+      } else {
+        active.cleanup = result as CleanupFn;
+      }
+    }
     this.channel.send({ type: "result", requestId, output: null });
     acknowledge();
-    if (result instanceof Promise)
-      result.then(
-        () => this.close(subscriptionId),
+    if (typeof result !== "function" && isPromiseLike(result)) {
+      Promise.resolve(result).then(
+        (resolved) => {
+          if (typeof resolved === "function") {
+            if (signal.aborted || this.active.get(subscriptionId) !== active) {
+              this.invokeCleanup(resolved as CleanupFn);
+            } else {
+              active.cleanup = resolved as CleanupFn;
+            }
+          } else {
+            this.close(subscriptionId);
+          }
+          return undefined;
+        },
         (error: unknown) => this.close(subscriptionId, describeError(error)),
       );
+    }
   }
 
   /** The daemon released the subscription; it needs no closed message back. */
@@ -109,11 +133,38 @@ export class PluginSubscriptionHandlers {
     const active = this.active.get(subscriptionId);
     if (!active) return;
     this.active.delete(subscriptionId);
+    const cleanup = active.cleanup;
+    active.cleanup = undefined;
     active.controller.abort();
+    if (cleanup) this.invokeCleanup(cleanup);
   }
 
-  releaseAll(): void {
+  async releaseAll(): Promise<void> {
     for (const subscriptionId of this.active.keys()) this.release(subscriptionId);
+    while (this.pendingCleanups.size > 0) {
+      await Promise.all(this.pendingCleanups);
+    }
+  }
+
+  private invokeCleanup(cleanup: CleanupFn): void {
+    try {
+      const result = cleanup();
+      if (isPromiseLike(result)) {
+        const pending = Promise.resolve(result)
+          .then(
+            () => undefined,
+            (error: unknown) => {
+              console.error("Plugin subscription cleanup failed", error);
+            },
+          )
+          .finally(() => {
+            this.pendingCleanups.delete(pending);
+          });
+        this.pendingCleanups.add(pending);
+      }
+    } catch (error) {
+      console.error("Plugin subscription cleanup failed", error);
+    }
   }
 
   private close(subscriptionId: string, error?: string): void {
@@ -125,6 +176,14 @@ export class PluginSubscriptionHandlers {
       ...(error === undefined ? {} : { error }),
     });
   }
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
 }
 
 function describeError(error: unknown): string {
