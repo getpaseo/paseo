@@ -132,6 +132,31 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
       );
     });
 
+    const panel = host.querySelector<HTMLElement>('[data-testid="workspace-new-tab-panel"]')!;
+    const first = panel.querySelector<HTMLElement>('[data-testid="workspace-new-tab-agent"]')!;
+    const second = panel.querySelector<HTMLElement>('[data-testid="workspace-new-tab-terminal"]')!;
+    expect(document.activeElement).toBe(first);
+
+    const scan = vi.spyOn(panel, "querySelectorAll");
+    const click = vi.spyOn(first, "click");
+    act(() => {
+      first.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      first.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(scan).not.toHaveBeenCalled();
+    expect(click).toHaveBeenCalledTimes(1);
+    click.mockRestore();
+
+    act(() => {
+      first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(second);
+    act(() => {
+      second.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(first);
+    scan.mockRestore();
+
     const renderedRowIds = Array.from(
       host.querySelectorAll('[data-new-tab-launcher-row="true"]'),
     ).map((node) => node.getAttribute("data-testid"));
