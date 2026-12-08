@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 import { DocsBreadcrumbs } from "~/components/docs-breadcrumbs";
 import { DocsNav } from "~/components/docs-nav";
 import { DocsOutline } from "~/components/docs-outline";
-import { SponsorsSection } from "~/components/sponsorship";
+import { SponsorsRail, SponsorsSection } from "~/components/sponsorship";
 import { useTranslation } from "react-i18next";
 import { buildDocsNavTree, getDoc, getDocs } from "~/docs";
 import { splitLocalePath, useLocale, useLocalizePath } from "~/i18n";
@@ -84,13 +84,14 @@ function DocsLayout() {
           <div className="max-w-prose mx-auto">
             {doc && <DocsBreadcrumbs doc={doc} tree={tree} />}
             <Outlet />
-            <SponsorsSection placement="footer" />
+            <SponsorsSection surface="docs-footer" />
           </div>
         </main>
 
-        {/* Right outline */}
-        <aside className="hidden xl:block sticky top-0 h-screen w-60 shrink-0 px-2 overflow-y-auto">
+        {/* Right outline, with the sponsors under it */}
+        <aside className="hidden xl:flex flex-col sticky top-0 h-screen w-60 shrink-0 px-2 overflow-y-auto">
           {doc && <DocsOutline headings={doc.headings} />}
+          <SponsorsRail />
         </aside>
       </div>
     </div>

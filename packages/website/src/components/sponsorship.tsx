@@ -12,7 +12,10 @@ import {
   SPONSOR_SPOT_CHECKOUT_URL,
   SPONSOR_SPOT_PRICE,
   openSpotCount,
+  sponsorDomain,
   sponsorHref,
+  type Sponsor,
+  type SponsorSurface,
 } from "~/data/sponsors";
 import { useLocalizePath } from "~/i18n";
 
@@ -91,6 +94,12 @@ export function FounderNote() {
   );
 }
 
+/** For links inside a clipped grid, where an outline outside the cell would be cut off. */
+const CELL_FOCUS_CLASS =
+  "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-text";
+const LINK_FOCUS_CLASS =
+  "rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent-text";
+
 interface BackingOption {
   href: string;
   name: string;
@@ -150,7 +159,7 @@ export function BackingOptions() {
           key={option.href}
           href={option.href}
           {...(option.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-          className="group flex items-center justify-between gap-4 bg-background px-5 py-4 transition-colors hover:bg-white/[0.03]"
+          className={`group flex items-center justify-between gap-4 bg-background px-5 py-4 transition-colors hover:bg-white/[0.03] ${CELL_FOCUS_CLASS}`}
         >
           <span className="flex items-center gap-3.5">
             <option.icon className="h-5 w-5 shrink-0 text-white/60 transition-colors group-hover:text-white/90" />
@@ -251,51 +260,14 @@ export function SponsorSection() {
   );
 }
 
-/**
- * Consolidated homepage Sponsors + Sponsor Paseo section.
- * Keeps `aria-labelledby="sponsors-heading"` with heading text "Sponsors" so the Sponsors region
- * contract stays intact while unifying the logo row, founder note, and backing options into one
- * coherent chapter.
- */
-export function HomepageSponsorsSection() {
+/** The homepage's invitation to individuals: the short note beside the ways to back the work. */
+export function HomepageBackingSection() {
   const { t } = useTranslation();
-  const localize = useLocalizePath();
   const hubLink = useHubLinkComponents();
-  const open = openSpotCount();
-
   return (
-    <section aria-labelledby="sponsors-heading">
-      <SectionOpener headingId="sponsors-heading" title={t("sponsor.sponsors")} className="mb-10" />
-
-      <ul className="grid grid-cols-2 items-start gap-x-6 gap-y-8 sm:flex sm:flex-wrap sm:gap-x-10">
-        {SPONSORS.map((sponsor) => (
-          <li key={sponsor.url} className="min-w-0">
-            <a
-              href={sponsorHref(sponsor, "website")}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block"
-            >
-              <img src={sponsor.logo.onDark} alt={sponsor.name} className="h-7 w-auto sm:h-12" />
-            </a>
-            <p className="mt-2 max-w-60 text-xs text-balance text-white/55 sm:text-sm">
-              {sponsor.description}
-            </p>
-          </li>
-        ))}
-        {open > 0 ? (
-          <li className="min-w-0">
-            <a
-              href={localize("/sponsor#spot")}
-              className="inline-flex h-9 items-center whitespace-nowrap rounded-lg border border-dashed border-white/15 px-3 text-xs text-white/50 transition-colors hover:border-white/30 hover:text-white/80 sm:h-11 sm:px-4 sm:text-sm"
-            >
-              {t("sponsor.becomeSponsor")}
-            </a>
-          </li>
-        ) : null}
-      </ul>
-
-      <div className="mt-10 grid gap-10 border-t border-white/[0.07] pt-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start">
+    <section aria-labelledby="backing-heading">
+      <SectionOpener headingId="backing-heading" title={t("sponsor.title")} className="mb-10" />
+      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-start">
         <div className="space-y-4 text-sm leading-relaxed text-white/70">
           <p>{t("sponsor.note.independent")}</p>
           <p>{t("sponsor.shortNote.maintained")}</p>
@@ -310,86 +282,188 @@ export function HomepageSponsorsSection() {
   );
 }
 
-const SPONSORS_PLACEMENTS = {
-  page: {
-    section: "space-y-10",
-    heading: "gap-2.5 text-3xl font-medium tracking-tight",
-    heart: "size-6",
-    list: "sm:gap-x-14",
-    link: "",
-    logo: "h-7 sm:h-14",
-    description: "mt-2 max-w-72 text-xs text-balance text-white/55 sm:text-sm",
-    button: "h-9 px-3 text-xs sm:h-12 sm:px-5 sm:text-sm",
-  },
-  footer: {
-    section: "space-y-5 py-8",
-    heading:
-      "gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-extra-muted-foreground",
-    heart: "size-3",
-    // Narrower than `page` so the footer band fits one row on full-width rails and pairs cleanly in the docs column.
-    list: "sm:gap-x-10",
-    link: "opacity-85 transition-opacity hover:opacity-100",
-    logo: "h-7 sm:h-9",
-    description: "mt-1.5 max-w-58 text-xs text-balance text-white/45",
-    button: "h-9 px-3 text-xs sm:px-3.5",
-  },
-} as const;
-
-interface SponsorsSectionProps {
-  /** `page` is a standalone section; `footer` is the band above other pages' footers. */
-  placement: keyof typeof SPONSORS_PLACEMENTS;
+function SponsorLink({
+  sponsor,
+  surface,
+  title,
+  className,
+  children,
+}: {
+  sponsor: Sponsor;
+  surface: SponsorSurface;
+  title?: string;
+  className: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <a
+      href={sponsorHref(sponsor, "website", surface)}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={title}
+      className={className}
+    >
+      {children}
+    </a>
+  );
 }
 
+function QuietLink({
+  href,
+  className = "",
+  children,
+}: {
+  href: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <a
+      href={href}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-extra-muted-foreground transition-colors hover:text-foreground ${LINK_FOCUS_CLASS} ${className}`}
+    >
+      {children}
+      <ArrowRight aria-hidden="true" className="size-3" />
+    </a>
+  );
+}
+
+const SHOWCASE_CELL_CLASS = `group flex flex-col items-start bg-background px-7 pt-7 pb-6 transition-colors hover:bg-card ${CELL_FOCUS_CLASS}`;
+const SHOWCASE_TEXT_CLASS = "mt-3.5 text-sm leading-normal text-pretty text-white/55";
+const SHOWCASE_META_CLASS =
+  "mt-auto flex items-center gap-1.5 pt-5 font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text";
+
 /**
- * The companies sponsoring Paseo: one monochrome logo per sponsor and, while
- * spots are open, a quiet invitation. Every page shows it once.
+ * The homepage's company sponsors: one cell per spot, so the grid keeps its shape
+ * as spots fill. An open spot is a cell that sells itself.
  */
-export function SponsorsSection({ placement }: SponsorsSectionProps) {
+export function SponsorShowcase() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
-  const style = SPONSORS_PLACEMENTS[placement];
-  const open = openSpotCount();
+  const openSpots = Array.from({ length: openSpotCount() }, (_, spot) => `open-spot-${spot}`);
   return (
-    <section aria-labelledby="sponsors-heading" className={style.section}>
-      <h2 id="sponsors-heading" className={`flex items-center ${style.heading}`}>
-        <Heart
-          aria-hidden="true"
-          className={`fill-rose-300/80 text-rose-300/80 ${style.heart}`}
-          strokeWidth={1.5}
-        />
-        {t("sponsor.sponsors")}
-      </h2>
-      <ul
-        className={`grid grid-cols-2 items-start gap-x-6 gap-y-8 sm:flex sm:flex-wrap ${style.list}`}
-      >
+    <section aria-labelledby="sponsors-heading">
+      <div className="mb-7 flex items-center justify-between gap-4">
+        <h2
+          id="sponsors-heading"
+          className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-accent-text"
+        >
+          {t("sponsor.sponsors")}
+        </h2>
+        <QuietLink href={localize("/sponsor")}>{t("sponsor.title")}</QuietLink>
+      </div>
+      <HairlineGrid columns="4">
+        {SPONSORS.map((sponsor) => (
+          <SponsorLink
+            key={sponsor.url}
+            sponsor={sponsor}
+            surface="home"
+            className={SHOWCASE_CELL_CLASS}
+          >
+            <img src={sponsor.logo.onDark} alt={sponsor.name} className="h-8 w-auto" />
+            <span className={SHOWCASE_TEXT_CLASS}>{sponsor.description}</span>
+            <span className={SHOWCASE_META_CLASS}>
+              {sponsorDomain(sponsor)}
+              <ExternalLink aria-hidden="true" className="size-3" />
+            </span>
+          </SponsorLink>
+        ))}
+        {openSpots.map((spot) => (
+          <a key={spot} href={localize("/sponsor#spot")} className={SHOWCASE_CELL_CLASS}>
+            <SpotIcon className="size-8 text-white/20" />
+            <span className={SHOWCASE_TEXT_CLASS}>{t("sponsor.becomeSponsor")}</span>
+            <span className={SHOWCASE_META_CLASS}>
+              {t("sponsor.spotOpen")}
+              <ArrowRight aria-hidden="true" className="size-3" />
+            </span>
+          </a>
+        ))}
+      </HairlineGrid>
+    </section>
+  );
+}
+
+/** One column per sponsor on desktop, so the band never wraps into a ragged row. */
+const BAND_LAYOUT =
+  SPONSORS.length > 3
+    ? { list: "grid-cols-2 gap-x-6 md:grid-cols-4", logo: "h-7 md:h-[30px]" }
+    : { list: "grid-cols-1 gap-x-8 sm:grid-cols-3", logo: "h-7 sm:h-9" };
+
+/** The band above a page's footer: each sponsor's logo and description. */
+export function SponsorsSection({ surface }: { surface: SponsorSurface }) {
+  const { t } = useTranslation();
+  const localize = useLocalizePath();
+  return (
+    <section aria-labelledby="sponsors-heading" className="space-y-5 py-8">
+      <div className="flex items-center justify-between gap-4">
+        <h2
+          id="sponsors-heading"
+          className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-extra-muted-foreground"
+        >
+          <Heart
+            aria-hidden="true"
+            className="size-3 fill-rose-300/80 text-rose-300/80"
+            strokeWidth={1.5}
+          />
+          {t("sponsor.sponsors")}
+        </h2>
+        {openSpotCount() > 0 ? (
+          <QuietLink href={localize("/sponsor#spot")}>{t("sponsor.becomeSponsor")}</QuietLink>
+        ) : null}
+      </div>
+      <ul className={`grid items-start gap-y-7 ${BAND_LAYOUT.list}`}>
         {SPONSORS.map((sponsor) => (
           <li key={sponsor.url} className="min-w-0">
-            <a
-              href={sponsorHref(sponsor, "website")}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={`block ${style.link}`}
+            <SponsorLink
+              sponsor={sponsor}
+              surface={surface}
+              className={`block w-fit opacity-85 transition-opacity hover:opacity-100 ${LINK_FOCUS_CLASS}`}
             >
               <img
                 src={sponsor.logo.onDark}
                 alt={sponsor.name}
-                className={`${style.logo} w-auto`}
+                className={`${BAND_LAYOUT.logo} w-auto`}
               />
-            </a>
-            <p className={style.description}>{sponsor.description}</p>
+            </SponsorLink>
+            <p className="mt-1.5 max-w-72 text-xs text-pretty text-white/45">
+              {sponsor.description}
+            </p>
           </li>
         ))}
-        {open > 0 ? (
-          <li className="min-w-0">
-            <a
-              href={localize("/sponsor#spot")}
-              className={`inline-flex items-center whitespace-nowrap rounded-lg border border-dashed border-white/15 text-white/45 transition-colors hover:border-white/30 hover:text-white/75 ${style.button}`}
-            >
-              {t("sponsor.becomeSponsor")}
-            </a>
-          </li>
-        ) : null}
       </ul>
     </section>
+  );
+}
+
+/** Logos only, under the docs outline, where they stay on screen while the reader scrolls. */
+export function SponsorsRail() {
+  const { t } = useTranslation();
+  const localize = useLocalizePath();
+  const labelId = React.useId();
+  return (
+    <div role="group" aria-labelledby={labelId} className="shrink-0 pt-1 pr-4 pb-8 pl-3 first:pt-8">
+      <div id={labelId} className="mb-3.5 text-xs font-medium text-muted-foreground">
+        {t("sponsor.sponsors")}
+      </div>
+      <ul className="flex flex-col items-start gap-3.5">
+        {SPONSORS.map((sponsor) => (
+          <li key={sponsor.url}>
+            <SponsorLink
+              sponsor={sponsor}
+              surface="docs-toc"
+              title={sponsor.description}
+              className={`block opacity-60 transition-opacity hover:opacity-100 focus-visible:opacity-100 ${LINK_FOCUS_CLASS}`}
+            >
+              <img src={sponsor.logo.onDark} alt={sponsor.name} className="h-[22px] w-auto" />
+            </SponsorLink>
+          </li>
+        ))}
+      </ul>
+      {openSpotCount() > 0 ? (
+        <QuietLink href={localize("/sponsor#spot")} className="mt-4">
+          {t("sponsor.becomeSponsor")}
+        </QuietLink>
+      ) : null}
+    </div>
   );
 }
