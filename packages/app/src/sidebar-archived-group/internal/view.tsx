@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Archive from "lucide-react-native/icons/archive";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -17,31 +17,47 @@ import {
   SidebarSectionHeader,
 } from "@/components/sidebar/sidebar-section-header";
 import type { HostBadgeModel } from "@/hosts/appearance";
+import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { ArchivedRow } from "./row";
-import { ARCHIVED_GROUP_LIMIT, recordRowHeight, selectArchivedGroup } from "./rows";
+import {
+  ARCHIVED_GROUP_LIMIT,
+  closedGroupHeight,
+  recordRowHeight,
+  selectArchivedGroup,
+  type ArchivedGroup,
+} from "./rows";
 import { useRowProjects } from "./use-row-projects";
 
 /**
- * What was archived lately, whatever the list above it is grouped by. It sits under the list's
+ * What was archived lately, whatever the list above it is grouped by. It docks under the list's
  * scroll, above the footer, so it stays in place at every scroll position. Open, it is as tall
  * as its rows, up to half of `space`: no scroll of its own. Absent until something is archived.
+ *
+ * Render it after the list, in a container the list fills. The list keeps room for the closed
+ * group only; the open group draws over the list's bottom, so opening or closing it moves no row
+ * of the list, at any scroll position.
  */
 export function SidebarArchivedGroup({
   space,
   hostBadgeByServerId,
   onNavigate,
+  aboveDock,
 }: {
   /** The height the group shares with the list above it; null until measured. */
   space: number | null;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   /** Called before the group opens something that covers the sidebar. */
   onNavigate?: () => void;
+  /**
+   * Painted over the list and ending on the group's top edge, open or closed, such as the
+   * sidebar's toasts. It fills the list's area when there is no group. Let presses through.
+   */
+  aboveDock: ReactNode;
 }) {
-  const { t } = useTranslation();
   const includeBackground = useSidebarViewStore((state) => state.showBackground);
   const { workspaces, hasMore } = useArchivedWorkspaces({
     limit: ARCHIVED_GROUP_LIMIT,
@@ -78,15 +94,69 @@ export function SidebarArchivedGroup({
       .setCommandCenterOpen(true, { sublistId: COMMAND_CENTER_ARCHIVED_SUBLIST_ID });
   }, [onNavigate]);
 
-  if (!group) return null;
+  const closedRow = group?.closedRow ?? null;
+  const reserved = group
+    ? closedGroupHeight({
+        hasClosedRow: closedRow !== null,
+        closedRowHeight: closedRow ? tallestRow.heightOf(closedRow.key) : null,
+        sizing,
+      })
+    : 0;
 
+  return (
+    <>
+      <View style={{ height: reserved }} />
+      <View style={styles.overlay} pointerEvents="box-none">
+        <View style={styles.aboveDock} pointerEvents="box-none">
+          {aboveDock}
+        </View>
+        {group ? (
+          <ArchivedDock
+            group={group}
+            expanded={expanded}
+            onToggle={toggle}
+            projects={projects}
+            hostBadgeByServerId={hostBadgeByServerId}
+            selection={selection}
+            onNavigate={onNavigate}
+            onMeasure={tallestRow.measure}
+            onShowMore={handleShowMore}
+          />
+        ) : null}
+      </View>
+    </>
+  );
+}
+
+function ArchivedDock({
+  group,
+  expanded,
+  onToggle,
+  projects,
+  hostBadgeByServerId,
+  selection,
+  onNavigate,
+  onMeasure,
+  onShowMore,
+}: {
+  group: ArchivedGroup;
+  expanded: boolean;
+  onToggle: () => void;
+  projects: ReturnType<typeof useRowProjects>;
+  hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
+  selection: ActiveWorkspaceSelection | null;
+  onNavigate?: () => void;
+  onMeasure: (workspaceKey: string, height: number) => void;
+  onShowMore: () => void;
+}) {
+  const { t } = useTranslation();
   return (
     <View style={styles.dock} testID="sidebar-archived-group">
       <SidebarSectionHeader
         title={t("sidebar.archived.title")}
         icon={Archive}
         collapsed={!expanded}
-        onToggle={toggle}
+        onToggle={onToggle}
         testID="sidebar-archived-section-header"
       />
       {group.rows.length > 0 || group.showMore ? (
@@ -105,13 +175,13 @@ export function SidebarArchivedGroup({
                 selection.workspaceId === workspace.workspaceId
               }
               onNavigate={onNavigate}
-              onMeasure={tallestRow.measure}
+              onMeasure={onMeasure}
             />
           ))}
           {group.showMore ? (
             <SidebarGroupLink
               label={t("sidebar.archived.showAll")}
-              onPress={handleShowMore}
+              onPress={onShowMore}
               testID="sidebar-archived-show-more"
             />
           ) : null}
@@ -141,17 +211,34 @@ function useTallestRow(latest: readonly ArchivedWorkspace[], open: ArchivedWorks
     const measured = rows.flatMap((row) => heights.get(row.key) ?? []);
     return measured.length > 0 ? Math.max(...measured) : null;
   }, [heights, latest, open]);
-  return { height, measure, trackRendered };
+  const heightOf = useCallback(
+    (workspaceKey: string) => heights.get(workspaceKey) ?? null,
+    [heights],
+  );
+  return { height, heightOf, measure, trackRendered };
 }
 
 const styles = StyleSheet.create((theme) => ({
+  overlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  aboveDock: {
+    flex: 1,
+    minHeight: 0,
+  },
   // The list's horizontal inset, so the rows line up with the ones above; the header reaches
-  // back through it to draw its rule edge to edge. A sidebar too short for even one row clips
-  // the dock at its space rather than letting it draw over the footer.
+  // back through it to draw its rule edge to edge. It covers the list's bottom while open. A
+  // sidebar too short for even one row clips the dock at its space rather than letting it draw
+  // over the footer.
   dock: {
     paddingHorizontal: theme.spacing[2],
     flexShrink: 1,
     minHeight: 0,
     overflow: "hidden",
+    backgroundColor: theme.colors.surfaceSidebar,
   },
 }));

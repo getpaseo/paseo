@@ -114,13 +114,14 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
 }
 
 /**
- * Where the region's toasts appear: over the bottom edge of `children`, which fill the space the
- * stage is given. Wrap the sidebar's list in it, and leave out what must never be covered.
+ * Where the region's toasts appear: over the stage's bottom edge. The stage fills the space it is
+ * given, around `children` or, without them, over whatever is under it, since it lets presses
+ * through. End it above what must never be covered.
  */
-export function SidebarToastStage({ children }: { children: ReactNode }) {
+export function SidebarToastStage({ children }: { children?: ReactNode }) {
   const stage = useContext(SidebarToastStageContext);
   return (
-    <View style={styles.stage}>
+    <View style={styles.stage} pointerEvents="box-none">
       {children}
       {stage ? (
         <ToastViewport

@@ -2092,15 +2092,16 @@ export function SidebarWorkspaceList({
       />
     );
 
-  // Archived sits outside the scroll, so it stays above the footer at every scroll position, and
-  // outside the toast stage, so a toast never covers it.
+  // Archived sits outside the scroll, so it stays above the footer at every scroll position. The
+  // toast stage ends on Archived's top edge, so a toast never covers it.
   return (
     <View style={styles.container} onLayout={handleLayout}>
-      <SidebarToastStage>{content}</SidebarToastStage>
+      <View style={styles.listArea}>{content}</View>
       <SidebarArchivedGroup
         space={space}
         hostBadgeByServerId={hostBadgeByServerId}
         onNavigate={onWorkspacePress}
+        aboveDock={<SidebarToastStage />}
       />
     </View>
   );
@@ -2707,6 +2708,10 @@ function ProjectModeList({
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
+  },
+  listArea: {
+    flex: 1,
+    minHeight: 0,
   },
   projectListContainer: {
     width: "100%",
