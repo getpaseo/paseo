@@ -5,6 +5,7 @@ import type {
   AgentOptionControlSchema,
   AgentOptionSelectControlSchema,
   AgentOptionToggleControlSchema,
+  UploadedFileAttachment,
 } from "./messages.js";
 import type { z } from "zod";
 
@@ -459,6 +460,8 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      /** Uploaded files that are not images, kept so they show on reload and on other devices. */
+      files?: UploadedFileAttachment[];
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

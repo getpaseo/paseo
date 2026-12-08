@@ -14,6 +14,7 @@ import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import type { UploadedFileAttachment } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
@@ -203,6 +204,16 @@ function submittedPromptText(prompt: AgentPromptInput): string {
     .flatMap((block) => (block.type === "text" && !("mimeType" in block) ? [block.text] : []))
     .join("\n")
     .trim();
+}
+
+function submittedPromptFiles(prompt: AgentPromptInput): UploadedFileAttachment[] {
+  if (!Array.isArray(prompt)) {
+    return [];
+  }
+  return prompt.filter(
+    (block): block is UploadedFileAttachment =>
+      block.type === "uploaded_file" && block.role !== "image",
+  );
 }
 
 function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgentConfig {
@@ -7737,11 +7748,13 @@ export class AgentManager {
     },
   ): Promise<void> {
     const images = options?.uploadedImages ? [...options.uploadedImages] : [];
+    const files = submittedPromptFiles(prompt);
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
       clientMessageId,
       ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files } : {}),
     });
     const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
     const writes: Promise<void>[] = [];

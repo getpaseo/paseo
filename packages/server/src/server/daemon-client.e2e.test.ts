@@ -336,6 +336,46 @@ test("DaemonClient uploads a >24 MiB multi-photo batch sequentially with support
   }
 }, 60_000);
 
+test("DaemonClient keeps an uploaded non-image file on the user_message timeline row", async () => {
+  const daemon = await createTestPaseoDaemon({ agentClients: createTestAgentClients() });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.20.2",
+  });
+
+  try {
+    await client.connect();
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: tmpCwd(),
+      title: "File attachment agent",
+    });
+    const upload = await client.uploadFile({
+      fileName: "notes.md",
+      mimeType: "text/markdown",
+      bytes: new TextEncoder().encode("# notes"),
+    });
+    expect(upload.error).toBeNull();
+
+    await client.sendAgentMessage(agent.id, "Read the attached notes", {
+      messageId: "msg-file-1",
+      attachments: [upload.file!],
+    });
+
+    const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
+    const userRow = timeline.entries.find(
+      (entry) => entry.item.type === "user_message" && entry.item.clientMessageId === "msg-file-1",
+    );
+    expect(userRow?.item.type).toBe("user_message");
+    expect(userRow?.item).toMatchObject({
+      files: [{ type: "uploaded_file", fileName: "notes.md" }],
+    });
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
 test("DaemonClient delivers uploaded image attachments to plugin providers without leaking uploadedImage metadata", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "paseo-plugin-img-e2e-"));
   const pluginDir = path.join(root, "plugin");
