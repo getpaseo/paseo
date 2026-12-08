@@ -250,6 +250,7 @@ describe("runWorktreeAutoTerminals", () => {
     title?: string;
     env?: Record<string, string>;
     workspacePortBlock?: TerminalSession["workspacePortBlock"];
+    workspaceServicePort?: number;
     workspaceScriptName?: string;
   }
 
@@ -297,6 +298,7 @@ describe("runWorktreeAutoTerminals", () => {
           cwd: options.cwd,
           workspaceId: options.workspaceId,
           workspacePortBlock: options.workspacePortBlock,
+          workspaceServicePort: options.workspaceServicePort,
           workspaceScriptName: options.workspaceScriptName,
           send: (message) => {
             if (message.type === "input") {
@@ -383,6 +385,7 @@ describe("runWorktreeAutoTerminals", () => {
     expect(createTerminalCalls[0]?.env).not.toHaveProperty("PORT");
     const apiPort = createTerminalCalls[0]?.env?.PASEO_PORT;
     expect(apiPort).toEqual(expect.stringMatching(/^\d+$/));
+    expect(createTerminalCalls[0]?.workspaceServicePort).toBe(Number(apiPort));
     expect(createTerminalCalls[0]?.env?.HOST).toBe("127.0.0.1");
     expect(createTerminalCalls[0]?.env?.PASEO_URL).toBe(`http://localhost:${apiPort}`);
     expect(createTerminalCalls[0]?.env?.PASEO_SERVICE_API_PORT).toBe(apiPort);

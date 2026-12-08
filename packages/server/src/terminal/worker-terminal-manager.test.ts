@@ -936,6 +936,27 @@ it("retains an ordinary script's port-block ownership when adopting its detached
   expect(adopted?.workspaceId).toBe("script-block-owner");
 });
 
+it("retains a dynamic service port when adopting its detached worker", async () => {
+  const paseoHome = createTemporaryHome();
+  const cwd = mkdtempSync(join(tmpdir(), "worker-service-port-adopt-"));
+  temporaryDirs.push(cwd);
+  const first = await startRealWorkerManager({ paseoHome });
+  const created = await first.createTerminal({
+    cwd,
+    workspaceId: "service-port-owner",
+    workspaceScriptName: "api",
+    workspaceServicePort: 43000,
+    ...nodeTerminalCommand("setInterval(() => {}, 1000)"),
+  });
+  expect(created.workspaceServicePort).toBe(43000);
+  await first.detach();
+  manager = await startRealWorkerManager({ paseoHome });
+  const adopted = manager.getTerminal(created.id);
+  expect(adopted?.workspaceServicePort).toBe(43000);
+  expect(adopted?.workspaceScriptName).toBe("api");
+  expect(adopted?.workspacePortBlock).toBeUndefined();
+});
+
 function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);

@@ -383,6 +383,7 @@ export interface SpawnWorkspaceScriptOptions {
 interface ServiceScriptSetupResult {
   port: number;
   env: Record<string, string>;
+  dynamicPort?: number;
 }
 
 async function setupServiceScript(params: {
@@ -470,7 +471,7 @@ async function setupServiceScript(params: {
     peers,
   });
 
-  return { port, env };
+  return { port, env, dynamicPort: config.port === undefined ? port : undefined };
 }
 
 async function acquireWorkspaceScriptTerminal(params: {
@@ -483,6 +484,7 @@ async function acquireWorkspaceScriptTerminal(params: {
   command: string;
   env: Record<string, string> | undefined;
   workspacePortBlock?: TerminalSession["workspacePortBlock"];
+  workspaceServicePort?: number;
 }): Promise<{ terminal: TerminalSession; reusableTerminal: TerminalSession | null }> {
   const {
     serviceScript,
@@ -494,6 +496,7 @@ async function acquireWorkspaceScriptTerminal(params: {
     command,
     env,
     workspacePortBlock,
+    workspaceServicePort,
   } = params;
   let reusableTerminal: TerminalSession | null = null;
   if (!serviceScript && existingRuntimeEntry?.terminalId) {
@@ -519,6 +522,7 @@ async function acquireWorkspaceScriptTerminal(params: {
       title: scriptName,
       env,
       workspacePortBlock,
+      workspaceServicePort,
       workspaceScriptName: scriptName,
     }));
   return { terminal, reusableTerminal };
@@ -622,6 +626,7 @@ export async function spawnWorkspaceScript(
   const serviceScript = isServiceScript(config);
   const scriptType = serviceScript ? "service" : "script";
   let port: number | null = null;
+  let dynamicServicePort: number | undefined;
   let runtimeRegistered = false;
   let disposeLifecycleListeners: (() => void) | null = null;
 
@@ -672,6 +677,7 @@ export async function spawnWorkspaceScript(
         },
       });
       port = serviceSetup.port;
+      dynamicServicePort = serviceSetup.dynamicPort;
       env = { ...workspaceRuntime?.env, ...serviceSetup.env };
     }
 
@@ -684,6 +690,7 @@ export async function spawnWorkspaceScript(
       scriptName,
       command: config.command,
       env,
+      workspaceServicePort: dynamicServicePort,
       workspacePortBlock: workspaceRuntime
         ? { portBase: workspaceRuntime.portBase, portCount: workspaceRuntime.portCount }
         : undefined,

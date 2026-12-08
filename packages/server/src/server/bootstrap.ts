@@ -1185,8 +1185,8 @@ async function assemblePaseoDaemon({
         );
     } else {
       workspaceRuntimeEnvironment.release(workspaceId);
+      releaseWorkspaceServicePortPlan(workspaceId);
     }
-    releaseWorkspaceServicePortPlan(workspaceId);
   };
   const workspaceReconciliation = new WorkspaceReconciliationService({
     serverId,

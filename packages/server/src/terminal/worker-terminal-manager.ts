@@ -290,6 +290,9 @@ export function createWorkerTerminalManager(
       get workspacePortBlock() {
         return record.state.workspacePortBlock;
       },
+      get workspaceServicePort() {
+        return record.state.workspaceServicePort;
+      },
       get workspaceScriptName() {
         return record.state.workspaceScriptName;
       },

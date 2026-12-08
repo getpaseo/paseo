@@ -15,6 +15,7 @@ export interface WorkerTerminalState {
   title?: string;
   workspaceLaunch?: WorkspaceLaunchTerminalMetadata;
   workspacePortBlock?: WorkspacePortBlockTerminalMetadata;
+  workspaceServicePort?: number;
   workspaceScriptName?: string;
   defaultColors?: TerminalDefaultColors;
 }
@@ -37,6 +38,7 @@ export interface WorkerCreateTerminalOptions {
   workspaceId?: string;
   workspaceLaunch?: WorkspaceLaunchTerminalMetadata;
   workspacePortBlock?: WorkspacePortBlockTerminalMetadata;
+  workspaceServicePort?: number;
   workspaceScriptName?: string;
   name?: string;
   title?: string;

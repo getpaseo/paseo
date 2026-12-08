@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  adoptWorkspaceServicePort,
   ensureWorkspaceServicePortPlan,
   refreshWorkspaceServicePort,
   releaseWorkspaceServicePort,
@@ -10,6 +11,39 @@ import {
 } from "./workspace-service-port-registry.js";
 
 describe("ensureWorkspaceServicePortPlan", () => {
+  it("restores a dynamic lease for both service planning and cross-workspace exclusion", async () => {
+    const workspaceId = "recovered-service-owner";
+    const siblingId = "recovered-service-sibling";
+    try {
+      await adoptWorkspaceServicePort({ workspaceId, scriptName: "api", port: 61991 });
+      await adoptWorkspaceServicePort({ workspaceId, scriptName: "api", port: 61991 });
+      expect(getAllReservedWorkspaceServicePorts().has(61991)).toBe(true);
+      const recovered = await ensureWorkspaceServicePortPlan({
+        workspaceId,
+        services: [{ scriptName: "api" }],
+        allocatePort: async () => {
+          throw new Error("A recovered service must retain its port");
+        },
+      });
+      expect(recovered.get("api")).toBe(61991);
+      const sibling = await ensureWorkspaceServicePortPlan({
+        workspaceId: siblingId,
+        services: [{ scriptName: "api" }],
+        allocatePort: async ({ reservedPorts }) => {
+          expect(reservedPorts.has(61991)).toBe(true);
+          return 61992;
+        },
+      });
+      expect(sibling.get("api")).toBe(61992);
+      await expect(
+        adoptWorkspaceServicePort({ workspaceId: siblingId, scriptName: "web", port: 61991 }),
+      ).rejects.toThrow("already leased");
+    } finally {
+      releaseWorkspaceServicePortPlan(workspaceId);
+      releaseWorkspaceServicePortPlan(siblingId);
+    }
+  });
+
   it("allocates ports for all declared services in declaration order", async () => {
     let nextPort = 4100;
     let allocationCount = 0;

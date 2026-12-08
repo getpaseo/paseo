@@ -20,9 +20,11 @@ import {
   readPaseoConfig,
 } from "../utils/worktree.js";
 import {
+  adoptWorkspaceServicePort,
   getAllReservedWorkspaceServicePorts,
   releaseWorkspaceServicePort,
   releaseWorkspaceServicePorts,
+  releaseWorkspaceServicePortPlan,
 } from "./workspace-service-port-registry.js";
 import {
   buildStringCommandShellInvocation,
@@ -156,17 +158,16 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     const terminals = new Map<string, TerminalSession>();
     for (const directory of terminalManager.listDirectories()) {
       for (const terminal of await terminalManager.getTerminals(directory)) {
-        if (terminal.workspacePortBlock || terminal.workspaceLaunch) {
+        if (this.ownsPorts(terminal)) {
           terminals.set(terminal.id, terminal);
         }
       }
     }
     for (const terminal of terminalManager.getClosingTerminals?.() ?? []) {
-      if (terminal.workspacePortBlock || terminal.workspaceLaunch)
-        terminals.set(terminal.id, terminal);
+      if (this.ownsPorts(terminal)) terminals.set(terminal.id, terminal);
     }
-    // Reserve all blocks first, including unused ports, before resuming endpoint
-    // monitoring or allowing another workspace to allocate.
+    // Restore service leases and entire blocks, including ports not listening yet,
+    // before resuming monitoring or allowing another workspace to allocate.
     for (const captured of terminals.values()) {
       await this.runExclusive(captured.workspaceId, async () => {
         // Reconciliation can remove a captured terminal before recovery gets the queue.
@@ -174,6 +175,16 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
           terminalManager.getTerminal(captured.id) ??
           terminalManager.getClosingTerminals?.().find((entry) => entry.id === captured.id);
         if (!terminal || terminal.workspaceId !== captured.workspaceId) return;
+        if (
+          terminal.workspaceServicePort !== undefined &&
+          terminal.workspaceScriptName !== undefined
+        ) {
+          await adoptWorkspaceServicePort({
+            workspaceId: terminal.workspaceId,
+            scriptName: terminal.workspaceScriptName,
+            port: terminal.workspaceServicePort,
+          });
+        }
         // COMPAT(workspaceLaunchPortBlock): added in v0.15.0, remove after 2027-05-05 once pre-metadata launch workers drain.
         const metadata = terminal.workspacePortBlock ?? terminal.workspaceLaunch;
         if (!metadata) return;
@@ -479,6 +490,13 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     return closing.filter((terminal) => terminal.workspaceId === workspaceId);
   }
 
+  private ownsPorts(terminal: TerminalSession): boolean {
+    return (
+      Boolean(terminal.workspacePortBlock || terminal.workspaceLaunch) ||
+      terminal.workspaceServicePort !== undefined
+    );
+  }
+
   private async cleanupPendingLaunchCreation(workspaceId: string): Promise<void> {
     const terminalId = this.pendingLaunchCreations.get(workspaceId);
     if (!terminalId) return;
@@ -531,7 +549,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
         }
       }
       for (const terminal of await this.getWorkspaceTerminals(workspaceId)) {
-        if (terminal.workspacePortBlock || terminal.workspaceLaunch) {
+        if (this.ownsPorts(terminal)) {
           terminalIds.add(terminal.id);
         }
       }
@@ -547,6 +565,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     this.runtimes.delete(workspaceId);
     this.activeLaunches.delete(workspaceId);
     this.deps.workspaceRuntimeEnvironment.release(workspaceId);
+    releaseWorkspaceServicePortPlan(workspaceId);
   }
 
   private recoverTerminal(context: WorkspaceLaunchContext, terminal: TerminalSession): void {

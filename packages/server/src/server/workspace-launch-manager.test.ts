@@ -487,6 +487,62 @@ describe("WorkspaceLaunchManager", () => {
     },
   );
 
+  it.each(["visible", "closing"] as const)(
+    "restores a %s dynamic service lease before a launch can allocate",
+    async (state) => {
+      const directory = mkdtempSync(join(tmpdir(), "paseo-service-port-recovery-"));
+      tempDirs.push(directory);
+      writeFileSync(
+        join(directory, "paseo.json"),
+        JSON.stringify({
+          worktree: { servicePorts: { range: "43000-43100", blockSize: 100 } },
+          launches: { dev: { command: "./bin/dev" } },
+        }),
+      );
+      const terminals = createTerminalManager();
+      const ownerId = "surviving-dynamic-service";
+      const service = await terminals.manager.createTerminal({
+        cwd: directory,
+        workspaceId: ownerId,
+        workspaceScriptName: "api",
+        workspaceServicePort: 43000,
+      });
+      if (state === "closing") terminals.manager.killTerminal(service.id);
+      const environment = new WorkspaceRuntimeEnvironmentService({
+        random: () => 0,
+        checkPortAvailable: async () => true,
+      });
+      const manager = new WorkspaceLaunchManager({
+        terminalManager: terminals.manager,
+        workspaceRuntimeEnvironment: environment,
+        assertAutomationAllowed: async () => {},
+        endpointProbe: { probeTcp: async () => false, probeHttp: async () => false },
+        logger: pino({ level: "silent" }),
+      });
+      const context = {
+        workspaceId: "launch-after-service-recovery",
+        workspaceDirectory: directory,
+        projectSlug: "project",
+        branchName: null,
+      };
+      try {
+        await manager.initialize([context]);
+        expect(getAllReservedWorkspaceServicePorts()).toEqual(new Set([43000]));
+        expect(environment.get(ownerId)).toBeNull();
+        await expect(manager.start(context, "dev")).resolves.toMatchObject({
+          portBase: 43001,
+          portEnd: 43100,
+        });
+        await manager.disposeWorkspace(ownerId);
+        expect(terminals.killed).toContain(service.id);
+        expect(getAllReservedWorkspaceServicePorts()).toEqual(new Set());
+      } finally {
+        await manager.disposeWorkspace(context.workspaceId);
+        await manager.disposeWorkspace(ownerId);
+      }
+    },
+  );
+
   it("does not restore a captured script block after workspace disposal", async () => {
     const directory = mkdtempSync(join(tmpdir(), "paseo-recovery-disposal-"));
     tempDirs.push(directory);
@@ -2564,6 +2620,7 @@ function createTerminalManager(
       retainOnExit?: boolean;
       workspaceLaunch?: WorkspaceLaunchTerminalMetadata;
       workspacePortBlock?: WorkspacePortBlockTerminalMetadata;
+      workspaceServicePort?: number;
       workspaceScriptName?: string;
     }) => {
       if (failNextCreate) {
@@ -2584,6 +2641,7 @@ function createTerminalManager(
         workspaceId: options.workspaceId,
         workspaceLaunch: options.workspaceLaunch,
         workspacePortBlock: options.workspacePortBlock,
+        workspaceServicePort: options.workspaceServicePort,
         workspaceScriptName: options.workspaceScriptName,
         getState: () => ({ scrollback: [], grid: [[{ char: "$" }]] }),
         subscribe: () => () => {},

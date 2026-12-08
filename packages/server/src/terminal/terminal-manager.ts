@@ -75,6 +75,7 @@ export interface TerminalManagerCreateOptions {
   workspaceId: string;
   workspaceLaunch?: WorkspaceLaunchTerminalMetadata;
   workspacePortBlock?: WorkspacePortBlockTerminalMetadata;
+  workspaceServicePort?: number;
   workspaceScriptName?: string;
   defaultColors?: TerminalDefaultColors;
   name?: string;
@@ -395,6 +396,7 @@ export function createTerminalManager(
             workspaceId: options.workspaceId,
             workspaceLaunch: options.workspaceLaunch,
             workspacePortBlock: options.workspacePortBlock,
+            workspaceServicePort: options.workspaceServicePort,
             workspaceScriptName: options.workspaceScriptName,
             defaultColors: options.defaultColors,
             name: options.name ?? defaultName,

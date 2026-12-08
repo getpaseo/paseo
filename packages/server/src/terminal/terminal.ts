@@ -117,6 +117,8 @@ export interface TerminalSession {
   workspaceId: string;
   readonly workspaceLaunch?: WorkspaceLaunchTerminalMetadata;
   readonly workspacePortBlock?: WorkspacePortBlockTerminalMetadata;
+  /** Dynamically selected service port; configured ports remain in paseo.json. */
+  readonly workspaceServicePort?: number;
   readonly workspaceScriptName?: string;
   /** Previous-protocol workers cannot distinguish script terminals from named user terminals. */
   readonly mayBeUnstampedWorkspaceScript?: boolean;
@@ -173,6 +175,7 @@ export interface CreateTerminalOptions {
   workspaceId: string;
   workspaceLaunch?: WorkspaceLaunchTerminalMetadata;
   workspacePortBlock?: WorkspacePortBlockTerminalMetadata;
+  workspaceServicePort?: number;
   workspaceScriptName?: string;
   defaultColors?: TerminalDefaultColors;
   shell?: string;
@@ -1426,6 +1429,7 @@ export async function createTerminal(
     workspaceId,
     workspaceLaunch: options.workspaceLaunch,
     workspacePortBlock: options.workspacePortBlock,
+    workspaceServicePort: options.workspaceServicePort,
     workspaceScriptName: options.workspaceScriptName,
     send,
     subscribe,

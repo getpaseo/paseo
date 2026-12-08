@@ -104,6 +104,31 @@ export function getAllReservedWorkspaceServicePorts(): ReadonlySet<number> {
   return ports;
 }
 
+/** Restore the selected port of a service whose worker survived daemon restart. */
+export async function adoptWorkspaceServicePort(options: {
+  workspaceId: string;
+  scriptName: string;
+  port: number;
+}): Promise<void> {
+  if (!Number.isSafeInteger(options.port) || options.port < 1 || options.port > 65_535) {
+    throw new Error(`Invalid recovered service port ${options.port}`);
+  }
+  await runWithWorkspacePortAllocationLock(async () => {
+    const plan = workspaceServicePortPlans.get(options.workspaceId) ?? new Map<string, number>();
+    const previous = plan.get(options.scriptName);
+    if (previous !== undefined && previous !== options.port) {
+      throw new Error(`Service '${options.scriptName}' already owns a different port`);
+    }
+    const owner = dynamicPortOwners.get(options.port);
+    if (owner !== undefined && owner !== toServiceOwner(options.workspaceId, options.scriptName)) {
+      throw new Error(`Recovered service port ${options.port} is already leased`);
+    }
+    reserveDynamicPort(options);
+    plan.set(options.scriptName, options.port);
+    workspaceServicePortPlans.set(options.workspaceId, plan);
+  });
+}
+
 export function releaseWorkspaceServicePortPlan(workspaceId: string): void {
   const pendingToken = pendingWorkspaceServicePortPlanTokens.get(workspaceId);
   if (pendingToken) pendingToken.isReleased = true;

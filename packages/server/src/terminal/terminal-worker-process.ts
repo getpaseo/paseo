@@ -282,6 +282,7 @@ function runWorker(argv: string[]): void {
       title: session.getTitle(),
       workspaceLaunch: session.workspaceLaunch,
       workspacePortBlock: session.workspacePortBlock,
+      workspaceServicePort: session.workspaceServicePort,
       workspaceScriptName: session.workspaceScriptName,
       ...(defaultColors ? { defaultColors } : {}),
     };
