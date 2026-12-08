@@ -132,6 +132,17 @@ test.describe("Collapsed sidebar containers", () => {
         await toggleSidebarSection(page, "pinned");
         await expect(sidebarRow(page, pinned.workspaceId)).toHaveCount(1);
       });
+
+      await test.step("a folded Workspaces stays folded after a reload", async () => {
+        await toggleSidebarSection(page, "workspaces");
+        await page.reload();
+        await expectSidebarSection(page, "workspaces", "closed");
+        await expectOpenRowShownOnce(page, subject.workspaceId);
+        await expect(sidebarRow(page, neighbourId)).toHaveCount(0);
+
+        await toggleSidebarSection(page, "workspaces");
+        await expect(sidebarRow(page, neighbourId)).toBeVisible();
+      });
     } finally {
       await pinned.cleanup();
       await subject.cleanup();

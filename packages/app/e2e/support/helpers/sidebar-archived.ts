@@ -150,6 +150,24 @@ export function archivedTitles(page: Page): Locator {
     .locator('[data-testid^="sidebar-workspace-title-"]');
 }
 
+/** The scroll of the live list above Archived, in project or status grouping. */
+function liveList(page: Page): Locator {
+  return page.locator(
+    '[data-testid="sidebar-project-workspace-list-scroll"], [data-testid="sidebar-status-list-scroll"]',
+  );
+}
+
+export async function scrollLiveList(page: Page, to: "top" | "end"): Promise<void> {
+  await liveList(page).evaluate((element, edge) => {
+    element.scrollTop = edge === "top" ? 0 : element.scrollHeight;
+  }, to);
+}
+
+/** How far the live list is scrolled, to tell whether something moved it. */
+export function liveListScrollOffset(page: Page): Promise<number> {
+  return liveList(page).evaluate((element) => element.scrollTop);
+}
+
 export async function toggleArchivedGroup(page: Page): Promise<void> {
   await archivedHeader(page).click();
 }

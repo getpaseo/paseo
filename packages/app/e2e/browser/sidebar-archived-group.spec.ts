@@ -34,7 +34,9 @@ import {
   failFirstUnarchive,
   expectArchiveTimeOnEveryRow,
   forgetArchivedWorkspaces,
+  liveListScrollOffset,
   liveRow,
+  scrollLiveList,
   unarchiveFromContextMenu,
   unarchiveFromRowMenu,
   seedRepo,
@@ -301,7 +303,9 @@ test.describe("Sidebar Archived group", () => {
     });
   });
 
-  test("opening a group at the bottom of the list scrolls its rows into view", async ({ page }) => {
+  test("a group opened at the bottom shows its rows, and Archived stays docked without moving the list", async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 1280, height: 560 });
     const repo = await seedCleanRepo("Pinned task 1");
     await repo.client.setWorkspacePinned(repo.workspaceId, true);
@@ -327,15 +331,24 @@ test.describe("Sidebar Archived group", () => {
     await test.step("a status group", async () => {
       await done.click();
       await expect(lastDoneRow).toHaveCount(0);
-      await archivedHeader(page).scrollIntoViewIfNeeded();
+      await scrollLiveList(page, "end");
       await done.click();
       await expect(lastDoneRow).toBeInViewport({ ratio: 1 });
     });
 
-    await test.step("the Archived group", async () => {
-      await archivedHeader(page).scrollIntoViewIfNeeded();
+    await test.step("Archived stays above the footer at every scroll position", async () => {
+      await scrollLiveList(page, "top");
+      await expect(archivedHeader(page)).toBeInViewport({ ratio: 1 });
+      await scrollLiveList(page, "end");
+      await expect(archivedHeader(page)).toBeInViewport({ ratio: 1 });
+    });
+
+    await test.step("opening Archived shows its rows and leaves the list where it was", async () => {
+      const offset = await liveListScrollOffset(page);
+      expect(offset).toBeGreaterThan(0);
       await toggleArchivedGroup(page);
       await expect(archivedRow(page, archived)).toBeInViewport({ ratio: 1 });
+      expect(await liveListScrollOffset(page)).toBe(offset);
     });
   });
 });
