@@ -17,9 +17,10 @@ export interface ArchivedAgentsPage {
 }
 
 /**
- * One page of a workspace's archived agents, latest archive first. Archiving is an agent's last
- * change, so its update time is when it was archived. A search matches on the host, against
- * everything the workspace has archived.
+ * One page of a workspace's archived agents, latest archive first, without subagents: they are
+ * archived with their parent and belong to it. Archiving is an agent's last change, so its update
+ * time is when it was archived. A search matches on the host, against everything the workspace has
+ * archived.
  */
 export async function fetchArchivedAgentsPage(input: {
   client: ArchivedAgentsClient;
@@ -30,7 +31,7 @@ export async function fetchArchivedAgentsPage(input: {
   cursor: string | null;
 }): Promise<ArchivedAgentsPage> {
   const payload = await input.client.fetchAgentHistory({
-    filter: { workspaceId: input.workspaceId, archivedOnly: true },
+    filter: { workspaceId: input.workspaceId, archivedOnly: true, excludeSubagents: true },
     ...(input.search ? { search: input.search } : {}),
     sort: [{ key: "updated_at", direction: "desc" }],
     page: input.cursor ? { limit: input.limit, cursor: input.cursor } : { limit: input.limit },

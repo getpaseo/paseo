@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import type {
   AgentSnapshotPayload,
   ProjectPlacementPayload,
@@ -190,6 +191,9 @@ export function matchesAgentUpdatesFilter(input: {
     return false;
   }
   if (filter?.archivedOnly && !agent.archivedAt) {
+    return false;
+  }
+  if (filter?.excludeSubagents && isDelegatedAgent(agent)) {
     return false;
   }
 

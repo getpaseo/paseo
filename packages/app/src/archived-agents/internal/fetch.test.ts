@@ -98,13 +98,13 @@ describe("fetchArchivedAgentsPage", () => {
 
     expect(host.calls).toEqual([
       {
-        filter: { workspaceId: "ws-1", archivedOnly: true },
+        filter: { workspaceId: "ws-1", archivedOnly: true, excludeSubagents: true },
         search: "login",
         sort: [{ key: "updated_at", direction: "desc" }],
         page: { limit: 1 },
       },
       {
-        filter: { workspaceId: "ws-1", archivedOnly: true },
+        filter: { workspaceId: "ws-1", archivedOnly: true, excludeSubagents: true },
         search: "login",
         sort: [{ key: "updated_at", direction: "desc" }],
         page: { limit: 1, cursor: "c1" },

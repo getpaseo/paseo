@@ -2,7 +2,6 @@ import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useCallback, useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import Archive from "lucide-react-native/icons/archive";
 import ArrowDownToLine from "lucide-react-native/icons/arrow-down-to-line";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
@@ -180,8 +179,6 @@ function useWorkspaceFileSearchAction(
   });
 }
 
-const ARCHIVED_AGENTS_ICON = getCommandCenterIcon(Archive);
-
 function useArchivedAgentsAction(serverId: string | null, workspaceId: string | null) {
   const { t } = useTranslation();
   const supported = useCanListArchivedAgents(serverId);
@@ -191,7 +188,6 @@ function useArchivedAgentsAction(serverId: string | null, workspaceId: string | 
         sectionTitle: t("workspace.header.actions.workspaceActions"),
         title: t("archivedAgents.title"),
         placeholder: t("archivedAgents.placeholder"),
-        icon: ARCHIVED_AGENTS_ICON,
       }),
     ],
     [t],

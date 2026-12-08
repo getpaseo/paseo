@@ -1,7 +1,8 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { Text } from "react-native";
 import { useTranslation } from "react-i18next";
-import { StyleSheet } from "react-native-unistyles";
+import ArchiveRestore from "lucide-react-native/icons/archive-restore";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   DropdownMenuHint,
   DropdownMenuItem,
@@ -25,6 +26,10 @@ import {
 /** How many of the latest archived agents the menu lists before Show all. */
 export const ARCHIVED_AGENTS_MENU_LIMIT = 5;
 const PAGE_ID = "archived-agents";
+const ThemedArchiveRestore = withUnistyles(ArchiveRestore);
+const TRIGGER_ICON = (
+  <ThemedArchiveRestore size={16} uniProps={(theme) => ({ color: theme.colors.foregroundMuted })} />
+);
 
 /** Opens Command Center on the open workspace's archived agents. */
 export function showAllArchivedAgents(): void {
@@ -114,7 +119,11 @@ export function useArchivedAgentsMenu(workspace: WorkspaceRef | null): ArchivedA
     const title = t("archivedAgents.title");
     return {
       trigger: (
-        <DropdownMenuSubTrigger id={PAGE_ID} testID="workspace-header-archived-agents">
+        <DropdownMenuSubTrigger
+          id={PAGE_ID}
+          leading={TRIGGER_ICON}
+          testID="workspace-header-archived-agents"
+        >
           {title}
         </DropdownMenuSubTrigger>
       ),

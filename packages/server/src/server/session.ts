@@ -6554,7 +6554,12 @@ export class Session {
         ) {
           continue;
         }
-        if (search && !matchesAgentHistoryQuery(search, entry)) continue;
+        if (
+          search &&
+          !matchesAgentHistoryQuery(search, entry, { oneWorkspace: Boolean(filter?.workspaceId) })
+        ) {
+          continue;
+        }
         matchedEntries.push(entry);
         if (matchedEntries.length > limit) {
           break;
@@ -6659,6 +6664,7 @@ export class Session {
           thinkingOptionId: filter?.thinkingOptionId,
           includeArchived: filter?.includeArchived,
           archivedOnly: filter?.archivedOnly,
+          excludeSubagents: filter?.excludeSubagents,
           includeBackground: backgroundVisibility,
           activePlacementsByWorkspaceId,
           requireProjectPlacement: true,

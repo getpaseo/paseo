@@ -1,5 +1,5 @@
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import {
   compareMatchClasses,
   textFieldsMatchClass,
@@ -87,6 +87,8 @@ export interface QueryAgentsInput {
   includeArchived?: boolean;
   /** Only archived agents; the caller also sets `includeArchived` so they are loaded. */
   archivedOnly?: boolean;
+  /** Leave out agents labelled with a parent agent. */
+  excludeSubagents?: boolean;
   includeBackground?: BackgroundVisibility;
   includeUnavailablePersisted?: boolean;
   activePlacementsByWorkspaceId?: ReadonlyMap<string, ProjectPlacementPayload> | null;
@@ -249,6 +251,7 @@ export function matchesAgentSnapshotFilters(
     requiresAttention?: boolean;
     thinkingOptionId?: string | null;
     archivedOnly?: boolean;
+    excludeSubagents?: boolean;
   },
   cwdMatcher: (filterCwd: string | undefined, candidateCwd: string) => boolean = matchesAgentCwd,
 ): boolean {
@@ -256,6 +259,9 @@ export function matchesAgentSnapshotFilters(
     return false;
   }
   if (filter.archivedOnly && !agent.archivedAt) {
+    return false;
+  }
+  if (filter.excludeSubagents && isDelegatedAgent(agent)) {
     return false;
   }
   if (!cwdMatcher(filter.cwd, agent.cwd)) {

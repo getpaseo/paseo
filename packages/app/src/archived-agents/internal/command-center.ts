@@ -1,7 +1,8 @@
 import { useMemo } from "react";
+import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import { useTranslation } from "react-i18next";
 import { useProviderIcons } from "@/components/provider-icons";
-import type { CommandCenterContribution, CommandCenterIcon } from "@/command-center/contributions";
+import type { CommandCenterContribution } from "@/command-center/contributions";
 import { getCommandCenterIcon } from "@/command-center/icon";
 import type { CommandCenterContributionResult } from "@/command-center/results";
 import { COMMAND_CENTER_ARCHIVED_AGENTS_SUBLIST_ID } from "@/command-center/sublist";
@@ -13,6 +14,7 @@ import { useArchivedAgents, type WorkspaceRef } from "./use-archived-agents";
 /** One page of the Command Center list. Reaching its end asks the host for the next. */
 const ARCHIVED_AGENTS_PAGE_SIZE = 50;
 const NO_RESULTS: CommandCenterContributionResult[] = [];
+const ARCHIVED_AGENTS_ICON = getCommandCenterIcon(ArchiveRestore);
 
 export interface ArchivedAgentsCommandCenterList {
   /** Latest archive first, as the host matched them. */
@@ -27,7 +29,6 @@ export function buildArchivedAgentsContribution(input: {
   sectionTitle: string;
   title: string;
   placeholder: string;
-  icon?: CommandCenterIcon;
 }): CommandCenterContribution {
   return {
     id: "archived-agents",
@@ -40,7 +41,7 @@ export function buildArchivedAgentsContribution(input: {
       kind: "action",
       title: input.title,
       sectionTitle: input.sectionTitle,
-      icon: input.icon,
+      icon: ARCHIVED_AGENTS_ICON,
       testId: "command-center-archived-agents",
     },
     sublist: {
