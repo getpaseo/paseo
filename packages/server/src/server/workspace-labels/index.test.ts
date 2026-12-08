@@ -12,6 +12,24 @@ import {
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { createWorkspaceLabelService, type WorkspaceLabelService } from "./index.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
+import { WorkspaceLabelSequence } from "./internal/sequence.js";
+
+test("reads the label catalog only when the cursor requires a snapshot", async () => {
+  const sequence = new WorkspaceLabelSequence();
+  const initial = await sequence.synchronize(async () => []);
+  sequence.publish({ kind: "upsert", label: { name: "Urgent", color: "red" } });
+  const delta = await sequence.synchronize(
+    async () => {
+      throw new Error("Retained cursor read the catalog");
+    },
+    {
+      generation: initial.sync.generation,
+      afterSeq: initial.sync.headSeq,
+    },
+  );
+  expect(delta.sync.mode).toBe("changes");
+  expect(delta.labels).toEqual([{ name: "Urgent", color: "red" }]);
+});
 
 function transactionPhase(transaction: unknown): string | undefined {
   return typeof transaction === "object" && transaction !== null && "phase" in transaction
@@ -141,6 +159,8 @@ describe("workspace labels", () => {
       labels: [{ name: "Blocked", color: "red" }],
       sync: { mode: "snapshot", headSeq: 1 },
     });
+    expired.snapshot.labels[0]!.name = "Modified";
+    expect((await labels.list()).labels).toEqual([{ name: "Blocked", color: "red" }]);
     expired.unsubscribe();
   });
 
