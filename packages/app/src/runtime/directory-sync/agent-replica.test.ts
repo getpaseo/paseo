@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DaemonClient, FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
   useSessionStore,
+  type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
@@ -59,6 +60,48 @@ function entry(agent: AgentSnapshotPayload): FetchAgentsEntry {
 }
 
 describe("AgentDirectoryReplica", () => {
+  it.each([true, false])(
+    "only scans workspaces when a legacy daemon omits the ID (%s)",
+    (modern) => {
+      const serverId = `agent-replica-workspace-fallback-${modern}`;
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, null);
+      try {
+        store.updateSessionServerInfo(serverId, {
+          serverId,
+          hostname: null,
+          version: "test",
+          features: { workspaceMultiplicity: modern },
+        });
+        store.setWorkspaces(
+          serverId,
+          new Map([
+            ["matching", { id: "matching", workspaceDirectory: "/repo" } as WorkspaceDescriptor],
+            ["later", { id: "later", workspaceDirectory: "/repo" } as WorkspaceDescriptor],
+          ]),
+        );
+        const workspaces = useSessionStore.getState().getSession(serverId)!.workspaces;
+        const iterator = workspaces.values();
+        const next = vi.spyOn(iterator, "next");
+        const values = vi.spyOn(workspaces, "values").mockReturnValue(iterator);
+        const replica = new AgentDirectoryReplica(serverId, () => undefined);
+        replica.applyDelta({ kind: "upsert", ...entry(payload("Without workspace ID")) });
+        expect(values).toHaveBeenCalledTimes(modern ? 0 : 1);
+        expect(replica.snapshot().get("agent")?.workspaceId).toBe(modern ? undefined : "matching");
+
+        replica.applyDelta({
+          kind: "upsert",
+          ...entry({ ...payload("Explicit workspace ID"), id: "explicit", workspaceId: "given" }),
+        });
+        expect(values).toHaveBeenCalledTimes(modern ? 0 : 1);
+        expect(replica.snapshot().get("explicit")?.workspaceId).toBe("given");
+        expect(next).toHaveBeenCalledTimes(modern ? 0 : 1);
+      } finally {
+        store.clearSession(serverId);
+      }
+    },
+  );
+
   it.each(["delta", "snapshot"] as const)(
     "preserves history and unsent drafts when the active directory removes an agent by %s",
     (removal) => {
