@@ -219,6 +219,29 @@ export function createWorkspaceStructureProjectsSelector(
   };
 }
 
+let lastHostCatalog:
+  | {
+      serverIds: readonly string[];
+      select: ReturnType<typeof createWorkspaceStructureProjectsSelector>;
+    }
+  | undefined;
+
+export function getHostCatalogSelector(serverIds: readonly string[]) {
+  const last = lastHostCatalog;
+  if (
+    last &&
+    last.serverIds.length === serverIds.length &&
+    serverIds.every((serverId, index) => serverId === last.serverIds[index])
+  ) {
+    return last.select;
+  }
+
+  const ids = [...serverIds];
+  const select = createWorkspaceStructureProjectsSelector(ids);
+  lastHostCatalog = { serverIds: ids, select };
+  return select;
+}
+
 export function selectProject(
   state: SessionsSnapshot,
   serverId: string | null,
