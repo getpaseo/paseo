@@ -5,6 +5,7 @@ import { filterVisibleExplorerEntries, isHiddenExplorerPath } from "./visibility
 import { parentExplorerPath } from "@/utils/explorer-paths";
 
 export const MAX_AUTO_EXPANDED_DIRECTORY_DEPTH = 5;
+const MAX_CACHED_DIRECTORY_ROWS = 2048;
 
 export interface ExplorerTreeRow {
   entry: ExplorerEntry;
@@ -13,8 +14,13 @@ export interface ExplorerTreeRow {
 
 const directoryRows = new WeakMap<
   ExplorerEntry[],
-  { depth: number; sortOption: SortOption; showHiddenFiles: boolean; rows: ExplorerTreeRow[] }
+  { depth: number; sortOption: SortOption; showHiddenFiles: boolean; rows: DirectoryRows }
 >();
+
+interface DirectoryRows {
+  entries: ExplorerEntry[];
+  at(index: number): ExplorerTreeRow;
+}
 
 interface IndexExplorerTreeInput {
   directories: ReadonlyMap<string, ExplorerDirectory>;
@@ -58,25 +64,22 @@ export interface IndexedExplorerRows {
 }
 
 interface RowRange {
-  rows: ExplorerTreeRow[];
+  rows: DirectoryRows;
   start: number;
   end: number;
   offset: number;
 }
 
-const folderPositions = new WeakMap<ExplorerTreeRow[], ReadonlyMap<string, number>>();
+const folderPositions = new WeakMap<DirectoryRows, ReadonlyMap<string, number>>();
 
-function expandedChildPositions(
-  rows: ExplorerTreeRow[],
-  expandedPaths: ReadonlySet<string>,
-): number[] {
+function expandedChildPositions(rows: DirectoryRows, expandedPaths: ReadonlySet<string>): number[] {
   if (expandedPaths.size === 0 || (expandedPaths.size === 1 && expandedPaths.has("."))) return [];
   let positions = folderPositions.get(rows);
   if (!positions) {
     const folders = new Map<string, number>();
-    for (const [index, row] of rows.entries()) {
-      if (row.entry.kind !== "directory") break;
-      folders.set(row.entry.path, index);
+    for (const [index, entry] of rows.entries.entries()) {
+      if (entry.kind !== "directory") break;
+      folders.set(entry.path, index);
     }
     folderPositions.set(rows, folders);
     positions = folders;
@@ -109,7 +112,7 @@ export function indexExplorerTree({
   while (pending.length > 0) {
     const current = pending.at(-1)!;
     const position = current.expanded[current.cursor++];
-    const end = position === undefined ? current.rows.length : position + 1;
+    const end = position === undefined ? current.rows.entries.length : position + 1;
     if (current.start < end) {
       ranges.push({ rows: current.rows, start: current.start, end, offset: length });
       length += end - current.start;
@@ -119,9 +122,8 @@ export function indexExplorerTree({
       pending.pop();
       continue;
     }
-    const row = current.rows[position]!;
-    const child = directories.get(row.entry.path);
-    if (child) pending.push(frame(child, row.depth + 1));
+    const child = directories.get(current.rows.entries[position]!.path);
+    if (child) pending.push(frame(child, current.depth + 1));
   }
 
   return {
@@ -135,12 +137,12 @@ export function indexExplorerTree({
         else high = middle;
       }
       const range = ranges[low]!;
-      return range.rows[range.start + index - range.offset]!;
+      return range.rows.at(range.start + index - range.offset);
     },
     indexOfPath(path) {
       for (const range of ranges) {
         for (let index = range.start; index < range.end; index++) {
-          if (range.rows[index]!.entry.path === path) return range.offset + index - range.start;
+          if (range.rows.entries[index]!.path === path) return range.offset + index - range.start;
         }
       }
       return -1;
@@ -149,7 +151,13 @@ export function indexExplorerTree({
 
   function frame(directory: ExplorerDirectory, depth: number) {
     const rows = rowsForDirectory(directory, depth, sortOption, showHiddenFiles);
-    return { rows, expanded: expandedChildPositions(rows, expandedPaths), cursor: 0, start: 0 };
+    return {
+      rows,
+      depth,
+      expanded: expandedChildPositions(rows, expandedPaths),
+      cursor: 0,
+      start: 0,
+    };
   }
 }
 
@@ -255,7 +263,7 @@ function rowsForDirectory(
   depth: number,
   sortOption: SortOption,
   showHiddenFiles: boolean,
-): ExplorerTreeRow[] {
+): DirectoryRows {
   const cached = directoryRows.get(directory.entries);
   if (
     cached?.depth === depth &&
@@ -265,8 +273,22 @@ function rowsForDirectory(
     return cached.rows;
   }
   const visibleEntries = filterVisibleExplorerEntries(directory.entries, showHiddenFiles);
-  const sortedEntries = sortExplorerEntries(visibleEntries, sortOption);
-  const rows = sortedEntries.map((entry) => ({ entry, depth }));
+  const entries = sortExplorerEntries(visibleEntries, sortOption);
+  const visibleRows = new Map<number, ExplorerTreeRow>();
+  const rows: DirectoryRows = {
+    entries,
+    at(index) {
+      let row = visibleRows.get(index);
+      if (!row) {
+        row = { entry: entries[index]!, depth };
+        if (visibleRows.size === MAX_CACHED_DIRECTORY_ROWS) {
+          visibleRows.delete(visibleRows.keys().next().value!);
+        }
+        visibleRows.set(index, row);
+      }
+      return row;
+    },
+  };
   directoryRows.set(directory.entries, { depth, sortOption, showHiddenFiles, rows });
   return rows;
 }
