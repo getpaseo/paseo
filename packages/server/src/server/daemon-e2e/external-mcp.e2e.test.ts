@@ -385,7 +385,10 @@ describe("External MCP", () => {
     expect(tools).not.toContain("speak");
 
     const file = path.join(daemon.paseoHome, "external-mcp", "credentials.json");
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX file modes.
+    if (process.platform !== "win32") {
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    }
     const { readFile } = await import("node:fs/promises");
     expect(await readFile(file, "utf8")).not.toContain(token.slice(-43));
 
