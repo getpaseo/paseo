@@ -10537,6 +10537,64 @@ describe("Codex interrupt recovery", () => {
     harness.first.assertNoErrors();
   });
 
+  test("fast double-tap Stop at 100ms on a healthy 1-second abort joins first Stop without killing app-server", async () => {
+    const appServer = createFakeCodexAppServer();
+    const exitSignals: NodeJS.Signals[] = [];
+    appServer.child.on("exit", (_code, signal: NodeJS.Signals) => {
+      if (signal) exitSignals.push(signal);
+    });
+    let spawnCount = 0;
+    const provider = createFakeCodexManagerClient(() => {
+      spawnCount += 1;
+      return appServer.child;
+    });
+    const manager = new AgentManager({
+      clients: { codex: provider },
+      logger: createTestLogger(),
+    });
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: process.cwd(), modeId: "auto", model: "gpt-5.4" },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const firstRun = manager.runAgent(agent.id, "healthy 1s abort work");
+      await vi.waitFor(() => expect(countMethodRequests(appServer, "turn/start")).toBe(1));
+      appServer.startsTurn({ threadId: "thread-1", turnId: "fast-stop-turn" });
+      await manager.waitForAgentRunStart(agent.id);
+
+      const firstStop = manager.cancelAgentRun(agent.id);
+      await vi.waitFor(() => expect(countMethodRequests(appServer, "turn/interrupt")).toBe(1));
+
+      await vi.advanceTimersByTimeAsync(100);
+      const secondStop = manager.cancelAgentRun(agent.id);
+      expect(exitSignals).toEqual([]);
+      expect(spawnCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(900);
+      appServer.completeTurn({ status: "interrupted" });
+      await expect(firstStop).resolves.toEqual({ status: "settled" });
+      await expect(secondStop).resolves.toEqual({ status: "settled" });
+      await expect(firstRun).resolves.toMatchObject({ canceled: true });
+      expect(exitSignals).toEqual([]);
+      expect(spawnCount).toBe(1);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+
+      const followUp = manager.runAgent(agent.id, "follow-up on same process");
+      await vi.waitFor(() => expect(countMethodRequests(appServer, "turn/start")).toBe(2));
+      appServer.startsTurn({ threadId: "thread-1", turnId: "follow-up-turn" });
+      appServer.completeTurn();
+      await expect(followUp).resolves.toMatchObject({ canceled: false });
+      expect(spawnCount).toBe(1);
+      expect(exitSignals).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await manager.closeAgent(agent.id);
+    }
+  });
+
   test("second Stop terminates hung app-server with SIGTERM then SIGKILL and resumes in fresh process", async () => {
     const first = createFakeCodexAppServer();
     const replacement = createFakeCodexAppServer();

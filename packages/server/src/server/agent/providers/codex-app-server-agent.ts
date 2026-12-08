@@ -3870,7 +3870,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     promise: Promise<void>;
     resolve: () => void;
     cancelRequested: boolean;
-    turnStartSent: boolean;
   } | null = null;
   private client: CodexAppServerClient | null = null;
   private readonly background = new CodexBackgroundInventory((event) => this.emitEvent(event));
@@ -5054,7 +5053,6 @@ export class CodexAppServerAgentSession implements AgentSession {
       }),
       resolve: () => resolveStart(),
       cancelRequested: false,
-      turnStartSent: false,
     };
     this.pendingForegroundStart = pendingStart;
 
@@ -5120,7 +5118,6 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
-      pendingStart.turnStartSent = true;
       const turnStartResponse = await this.client.request(
         "turn/start",
         turnStart.params,

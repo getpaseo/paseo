@@ -173,6 +173,7 @@ import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
+const FORCE_INTERRUPT_MIN_ELAPSED_MS = 2_000;
 const FORCE_INTERRUPT_RESCUE_TIMEOUT_MS = 10_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
@@ -195,6 +196,7 @@ type RewindSettlement = "none" | "retired" | "abandoned" | "open";
 
 interface ActiveStopCancellation {
   canForce: boolean;
+  startedAt: number;
   forceRequested: boolean;
   forcePromise: Promise<void> | null;
   forceStarted: Promise<void>;
@@ -5615,6 +5617,10 @@ export class AgentManager {
     if (cause === "stop") {
       const existingStop = this.activeStopCancellations.get(agentId);
       if (existingStop?.canForce) {
+        const elapsedMs = Date.now() - existingStop.startedAt;
+        if (!existingStop.forceRequested && elapsedMs < FORCE_INTERRUPT_MIN_ELAPSED_MS) {
+          return existingStop.resultPromise;
+        }
         existingStop.forceRequested = true;
         const forcePromise = existingStop.startForce?.();
         const [result] = await Promise.all([
@@ -5635,6 +5641,7 @@ export class AgentManager {
       cause === "stop"
         ? {
             canForce,
+            startedAt: Date.now(),
             forceRequested: false,
             forcePromise: null,
             forceStarted,

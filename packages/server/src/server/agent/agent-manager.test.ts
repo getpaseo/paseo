@@ -18281,7 +18281,83 @@ test("cancelAgentRun still force-cancels after 2s when an acknowledged non-ACP i
   }
 });
 
+test("fast double-tap cancelAgentRun within 2s joins the first Stop without calling forceInterrupt", async () => {
+  vi.useFakeTimers();
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-fast-double-stop-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const interruptCalls: Array<"interrupt" | "forceInterrupt"> = [];
+  const firstEntered = deferred<void>();
+
+  class HealthySlowStopSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "healthy-slow-stop-turn";
+      this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+      return { turnId };
+    }
+
+    override async interrupt(): Promise<void> {
+      interruptCalls.push("interrupt");
+      firstEntered.resolve();
+      await new Promise<void>((resolve) => {
+        setTimeout(() => {
+          this.pushEvent({
+            type: "turn_canceled",
+            provider: this.provider,
+            turnId: "healthy-slow-stop-turn",
+            reason: "interrupted",
+          });
+          resolve();
+        }, 1_000);
+      });
+    }
+
+    override async forceInterrupt(): Promise<void> {
+      interruptCalls.push("forceInterrupt");
+    }
+  }
+
+  class HealthySlowStopClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new HealthySlowStopSession(config);
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new HealthySlowStopClient() },
+    registry: storage,
+    logger,
+    rescueTimeouts: { interruptSessionMs: 5_000 },
+  });
+
+  try {
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const draining = drainAsyncGenerator(manager.streamAgent(created.id, "slow healthy abort"));
+    await manager.waitForAgentRunStart(created.id);
+
+    const firstStop = manager.cancelAgentRun(created.id);
+    await firstEntered.promise;
+    await vi.advanceTimersByTimeAsync(100);
+    const secondStop = manager.cancelAgentRun(created.id);
+
+    expect(interruptCalls).toEqual(["interrupt"]);
+    await vi.advanceTimersByTimeAsync(900);
+    await expect(firstStop).resolves.toEqual({ status: "settled" });
+    await expect(secondStop).resolves.toEqual({ status: "settled" });
+    await draining;
+    expect(interruptCalls).toEqual(["interrupt"]);
+    expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
+  } finally {
+    vi.useRealTimers();
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("second cancelAgentRun escalates to session.forceInterrupt() while first Stop is waiting", async () => {
+  vi.useFakeTimers();
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-second-stop-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const interruptCalls: Array<"interrupt" | "forceInterrupt"> = [];
@@ -18333,6 +18409,7 @@ test("second cancelAgentRun escalates to session.forceInterrupt() while first St
 
     const firstStop = manager.cancelAgentRun(created.id);
     await firstEntered.promise;
+    await vi.advanceTimersByTimeAsync(2_000);
     const secondStop = manager.cancelAgentRun(created.id);
 
     await expect(firstStop).resolves.toEqual({ status: "settled" });
@@ -18341,6 +18418,7 @@ test("second cancelAgentRun escalates to session.forceInterrupt() while first St
     expect(interruptCalls).toEqual(["interrupt", "forceInterrupt"]);
     expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
   } finally {
+    vi.useRealTimers();
     await manager.flush();
     await storage.flush();
     rmSync(workdir, { recursive: true, force: true });
