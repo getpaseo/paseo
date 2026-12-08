@@ -2,8 +2,14 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
+import { iconSizeFor } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_GROUP_HEADER_HEIGHT,
+  trailingRailMargin,
+} from "@/components/sidebar/sidebar-metrics";
+import { densityIconBox } from "@/styles/density";
 
 /**
  * The shape both groupings share, so a project and a status group read as the same level.
@@ -18,8 +24,9 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[3.5],
   },
   header: {
-    minHeight: bySizing({ touch: TOUCH_TARGET, pointer: 30 }),
-    paddingHorizontal: theme.spacing[2],
+    minHeight: SIDEBAR_GROUP_HEADER_HEIGHT,
+    paddingLeft: theme.spacing[2],
+    paddingRight: SIDEBAR_CONTENT_END_INSET,
     marginBottom: theme.spacing[0.5],
     borderRadius: theme.borderRadius.lg,
     flexDirection: "row",
@@ -43,9 +50,12 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
   },
-  // Pushed to the header's right edge, past the name.
+  // Pushed past the name to the right edge, centred on the trailing glyph rail.
   chevron: {
+    width: densityIconBox("sm"),
+    alignItems: "center",
     marginLeft: "auto",
+    marginRight: trailingRailMargin(iconSizeFor("sm")),
   },
 }));
 
@@ -53,7 +63,15 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
  * The fold state on a group header's right edge, always shown: it is what tells a group header
  * from a row. Down while the group is open, right while it is folded.
  */
-export function SidebarGroupChevron({ collapsed }: { collapsed: boolean }) {
+export function SidebarGroupChevron({
+  collapsed,
+  hidden = false,
+}: {
+  collapsed: boolean;
+  /** Keeps the slot, without a glyph, for a header that has nothing to fold. */
+  hidden?: boolean;
+}) {
+  if (hidden) return <View style={sidebarGroupStyles.chevron} />;
   return (
     <View style={sidebarGroupStyles.chevron} pointerEvents="none" testID="sidebar-group-chevron">
       <DensityIcon

@@ -3,7 +3,10 @@ import { useTranslation } from "react-i18next";
 import { Text, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { bySizing } from "@/components/ui/control-geometry";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_GROUP_LINK_HEIGHT,
+} from "@/components/sidebar/sidebar-metrics";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { isWeb } from "@/constants/platform";
 
@@ -84,10 +87,10 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    height: bySizing({ touch: 36, pointer: 24 }),
+    height: SIDEBAR_GROUP_LINK_HEIGHT,
     marginBottom: theme.spacing[0.5],
     paddingLeft: theme.spacing[2],
-    paddingRight: theme.spacing[3],
+    paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,
     userSelect: "none",
   },

@@ -7,8 +7,8 @@ import { useArchivedWorkspace, useArchivedWorkspaces } from "@/archived-workspac
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import { SidebarGroupLink } from "@/components/sidebar/sidebar-group-link";
 import {
+  SidebarSectionBody,
   SidebarSectionHeader,
-  sidebarSectionBodyStyles,
 } from "@/components/sidebar/sidebar-section-header";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -67,7 +67,10 @@ export function SidebarArchivedGroup({
         testID="sidebar-archived-section-header"
       />
       {group.rows.length > 0 || group.showMore ? (
-        <View style={sidebarSectionBodyStyles.body}>
+        <SidebarSectionBody
+          first={group.rows.length > 0 ? "row" : "link"}
+          last={group.showMore ? "link" : "row"}
+        >
           {group.rows.map((workspace) => (
             <ArchivedRow
               key={workspace.key}
@@ -88,7 +91,7 @@ export function SidebarArchivedGroup({
               testID="sidebar-archived-show-more"
             />
           ) : null}
-        </View>
+        </SidebarSectionBody>
       ) : null}
     </View>
   );

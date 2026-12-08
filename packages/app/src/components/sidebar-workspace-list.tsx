@@ -1,4 +1,5 @@
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
+import { SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
@@ -105,8 +106,8 @@ import {
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import {
+  SidebarSectionBody,
   SidebarSectionHeader,
-  sidebarSectionBodyStyles,
 } from "@/components/sidebar/sidebar-section-header";
 import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
 import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
@@ -463,7 +464,9 @@ function ProjectRowTrailingActions({
           removeProjectStatus={removeProjectStatus}
         />
       ) : null}
-      {chevron === null ? null : <SidebarGroupChevron collapsed={chevron === "expand"} />}
+      {/* A project that opens its only workspace has no fold; its slot stays so the '+' keeps
+          its column. */}
+      <SidebarGroupChevron collapsed={chevron === "expand"} hidden={chevron === null} />
     </View>
   );
 }
@@ -2612,12 +2615,14 @@ function ProjectModeList({
   // taking the only route back to the filter page.
   const workspacesBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
   const workspacesPeekBody = workspacesPeek ? (
-    <View style={sidebarSectionBodyStyles.body}>{renderLabelledRow(workspacesPeek)}</View>
+    <SidebarSectionBody first="row" last="row">
+      {renderLabelledRow(workspacesPeek)}
+    </SidebarSectionBody>
   ) : null;
   const workspacesSectionBody = workspacesCollapsed ? (
     workspacesPeekBody
   ) : (
-    <View style={sidebarSectionBodyStyles.lead}>{workspacesBody}</View>
+    <SidebarSectionBody first="groupHeader">{workspacesBody}</SidebarSectionBody>
   );
   const showWorkspacesHeader =
     unpinnedProjects.length > 0 ||
@@ -2636,7 +2641,7 @@ function ProjectModeList({
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedChat ? null : (
-            <View style={sidebarSectionBodyStyles.body}>
+            <SidebarSectionBody first="row" last={canTogglePinnedChats ? "link" : "row"}>
               {leadingPinnedChat ? renderLabelledRow(leadingPinnedChat) : null}
               {pinnedCollapsed ? null : (
                 <DraggableList
@@ -2662,7 +2667,7 @@ function ProjectModeList({
                   testID="sidebar-pinned-show-more"
                 />
               ) : null}
-            </View>
+            </SidebarSectionBody>
           )}
         </View>
       ) : null}
@@ -2755,11 +2760,10 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   projectKebabButton: {
-    // Larger on touch so the kebab is an easy tap target. The negative margins keep its
-    // dots on the same rail as the 24px pointer box and the row at its 44px height.
+    // Larger on touch so the kebab is an easy tap target. The negative margin keeps the row at
+    // its 44px height.
     width: bySizing({ touch: 32, pointer: 24 }),
     height: bySizing({ touch: 32, pointer: 24 }),
-    marginRight: bySizing({ touch: -4, pointer: 0 }),
     marginVertical: bySizing({ touch: -4, pointer: 0 }),
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
@@ -2795,7 +2799,7 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[0.5],
     paddingVertical: theme.spacing[2],
     paddingLeft: theme.spacing[2],
-    paddingRight: theme.spacing[3],
+    paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,
     flexDirection: "column",
     alignItems: "stretch",

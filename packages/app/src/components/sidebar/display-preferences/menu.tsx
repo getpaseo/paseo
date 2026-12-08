@@ -181,6 +181,9 @@ const TRAILING_LABEL_KEYS: Record<SidebarTrailingChoice, string> = {
  * shape is deliberate — every option of every decision on one surface is what this menu used to
  * be, and it grew a row for each host on top of that.
  */
+/** The trigger's square box; the header that holds it centres it on the trailing glyph rail. */
+export const SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE = 28;
+
 export function SidebarDisplayPreferencesMenu(): ReactElement {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
@@ -882,8 +885,8 @@ function HostFilterPage({
 
 const styles = StyleSheet.create((theme) => ({
   trigger: {
-    width: 28,
-    height: 28,
+    width: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
+    height: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.md,

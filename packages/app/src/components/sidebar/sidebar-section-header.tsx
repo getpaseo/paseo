@@ -5,12 +5,18 @@ import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  sectionBodyLead,
+  sectionBodyTail,
+  type SidebarItemKind,
+} from "@/components/sidebar/sidebar-metrics";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { densityIconBox } from "@/styles/density";
 
 /** The sidebar list pads its rows by this much; a header reaches back through it. */
 const LIST_INSET = 8;
-/** The header's title and actions sit this far from the sidebar's edges: the rows' icon rail. */
+/** The header's title sits this far from the sidebar's edge: the rows' icon rail. */
 const EDGE_INSET = 16;
 
 /**
@@ -132,7 +138,9 @@ const styles = StyleSheet.create((theme) => {
       flexDirection: "row",
       alignItems: "center",
       gap: theme.spacing[2],
-      paddingHorizontal: EDGE_INSET,
+      paddingLeft: EDGE_INSET,
+      // Ends where the rows' content ends, so the actions share their trailing rail.
+      paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     },
     // The rows' leading slot, so an icon lands on their icon rail and the title on their title rail.
     iconSlot: {
@@ -160,16 +168,32 @@ const styles = StyleSheet.create((theme) => {
 });
 
 /**
- * What sits under a section header. Every section body starts the same space below the bar,
- * whatever its first item is, and a collapsed bar with nothing under it keeps none.
- * `lead` is for a body whose items end themselves, such as the Workspaces groups.
+ * What sits under a section header. It starts and ends by its first and last items' kinds, so
+ * the visible space from the bar to the first item, and from the last item to the next rule, is
+ * the same whatever those items are. A collapsed bar with nothing under it renders no body.
  */
-export const sidebarSectionBodyStyles = StyleSheet.create((theme) => ({
-  body: {
-    paddingTop: theme.spacing[1.5],
-    paddingBottom: theme.spacing[2],
-  },
-  lead: {
-    paddingTop: theme.spacing[1.5],
-  },
-}));
+export function SidebarSectionBody({
+  first,
+  last,
+  children,
+}: {
+  first: SidebarItemKind;
+  /** Omit when the items end themselves, as the Workspaces groups do. */
+  last?: SidebarItemKind;
+  children: ReactNode;
+}) {
+  return (
+    <View style={[bodyStyles[`lead-${first}`], last && bodyStyles[`tail-${last}`]]}>
+      {children}
+    </View>
+  );
+}
+
+const bodyStyles = StyleSheet.create({
+  "lead-row": { paddingTop: sectionBodyLead("row") },
+  "lead-groupHeader": { paddingTop: sectionBodyLead("groupHeader") },
+  "lead-link": { paddingTop: sectionBodyLead("link") },
+  "tail-row": { paddingBottom: sectionBodyTail("row") },
+  "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader") },
+  "tail-link": { paddingBottom: sectionBodyTail("link") },
+});

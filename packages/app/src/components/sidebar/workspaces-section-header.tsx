@@ -1,6 +1,10 @@
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
+import {
+  SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
+  SidebarDisplayPreferencesMenu,
+} from "@/components/sidebar/display-preferences/menu";
+import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -29,7 +33,7 @@ function DisplayMenuAction() {
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
-        <View>
+        <View style={styles.railSlot}>
           <SidebarDisplayPreferencesMenu />
         </View>
       </TooltipTrigger>
@@ -44,6 +48,13 @@ function DisplayMenuAction() {
 const displayMenuAction = <DisplayMenuAction />;
 
 const styles = StyleSheet.create((theme) => ({
+  // The menu's icon sits on the trailing glyph rail with the group chevrons and row kebabs.
+  railSlot: {
+    marginRight: trailingRailMargin({
+      touch: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
+      pointer: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
+    }),
+  },
   tooltipText: {
     fontSize: theme.fontSize.base,
     color: theme.colors.popoverForeground,

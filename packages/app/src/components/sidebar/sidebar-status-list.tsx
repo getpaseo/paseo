@@ -1,4 +1,5 @@
 import { useWorkspaceRowPress } from "../../../modules/paseo-press-feedback";
+import { SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import {
   memo,
@@ -67,8 +68,8 @@ import {
   SidebarWorkspaceMenu,
 } from "@/components/sidebar/sidebar-workspace-menu";
 import {
+  SidebarSectionBody,
   SidebarSectionHeader,
-  sidebarSectionBodyStyles,
 } from "@/components/sidebar/sidebar-section-header";
 import { SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
@@ -328,7 +329,9 @@ export function SidebarStatusWorkspaceList({
     />
   );
   const workspacesPeekBody = workspacesPeek ? (
-    <View style={sidebarSectionBodyStyles.body}>{renderPinnedWorkspaceRow(workspacesPeek)}</View>
+    <SidebarSectionBody first="row" last="row">
+      {renderPinnedWorkspaceRow(workspacesPeek)}
+    </SidebarSectionBody>
   ) : null;
   const content = (
     <>
@@ -342,7 +345,7 @@ export function SidebarStatusWorkspaceList({
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedWorkspace ? null : (
-            <View style={sidebarSectionBodyStyles.body}>
+            <SidebarSectionBody first="row" last={canTogglePinnedWorkspaces ? "link" : "row"}>
               {leadingPinnedWorkspace ? renderPinnedWorkspaceRow(leadingPinnedWorkspace) : null}
               {pinnedCollapsed ? null : (
                 <DraggableList
@@ -366,7 +369,7 @@ export function SidebarStatusWorkspaceList({
                   testID="sidebar-pinned-show-more"
                 />
               ) : null}
-            </View>
+            </SidebarSectionBody>
           )}
         </View>
       ) : null}
@@ -374,7 +377,9 @@ export function SidebarStatusWorkspaceList({
       {workspacesCollapsed ? (
         workspacesPeekBody
       ) : (
-        <View style={sidebarSectionBodyStyles.lead}>{groupList}</View>
+        <SidebarSectionBody first={groups[0]?.leading ? "groupHeader" : "row"}>
+          {groupList}
+        </SidebarSectionBody>
       )}
     </>
   );
@@ -1218,11 +1223,12 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[0.5],
     paddingVertical: theme.spacing[2],
     paddingLeft: theme.spacing[2],
-    paddingRight: theme.spacing[3],
+    paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,
     flexDirection: "column",
     alignItems: "stretch",
-    justifyContent: "flex-start",
+    // Centred like the project list's rows, so a touch row's title sits where theirs does.
+    justifyContent: "center",
     gap: theme.spacing[1],
     userSelect: "none",
   },
