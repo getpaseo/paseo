@@ -6,7 +6,7 @@ import { Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
-import { SidebarToastRegion } from "@/components/sidebar/sidebar-toast-region";
+import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarWorkspaceContextMenu } from "@/components/sidebar/sidebar-workspace-menu";
 import { ToastProvider, useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
@@ -144,10 +144,12 @@ function mountHost(
               <FallbackArchiveProbe />
               <ToastProvider>
                 <SidebarToastRegion active>
-                  <SidebarToastProbe />
-                  {entries.map((entry) => (
-                    <SelectableRowProbe key={entry.workspaceKey} entry={entry} />
-                  ))}
+                  <SidebarToastStage>
+                    <SidebarToastProbe />
+                    {entries.map((entry) => (
+                      <SelectableRowProbe key={entry.workspaceKey} entry={entry} />
+                    ))}
+                  </SidebarToastStage>
                   <SidebarSelectionHost active workspaceEntriesByKey={entriesByKey} />
                 </SidebarToastRegion>
               </ToastProvider>

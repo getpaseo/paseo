@@ -22,8 +22,10 @@ import {
 import {
   archivedHeader,
   archivedRow,
+  archivedTitles,
   archiveInOrder,
   expectArchivedGroup,
+  expectArchivedGroupInReach,
   expectArchivedList,
   expectRowsMarkedArchivedOnlyForScreenReaders,
   expectResultTimesUncut,
@@ -39,6 +41,7 @@ import {
   toggleArchivedGroup,
   type SeededRepo,
 } from "../support/helpers/sidebar-archived";
+import { undoButton } from "../support/helpers/workspace-archive-undo";
 import { archivedWorkspaceName, unarchiveButton } from "../support/helpers/workspace-recovery";
 
 test.describe("Sidebar Archived group", () => {
@@ -61,6 +64,7 @@ test.describe("Sidebar Archived group", () => {
     const repo = await seedCleanRepo("Still working");
     const billing = await repo.addWorkspace("Billing cleanup", { agentTitle: "Audit invoices" });
     const receipts = await repo.addWorkspace("Receipt export");
+    const drafts = await repo.addWorkspace("Draft notes");
     await failFirstUnarchive(page);
     await gotoAppShell(page);
 
@@ -84,6 +88,16 @@ test.describe("Sidebar Archived group", () => {
       await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
       await expectArchiveTimeOnEveryRow(page, 2);
       await expectRowsMarkedArchivedOnlyForScreenReaders(page, 2);
+    });
+
+    await test.step("an archive's Undo toast leaves the open group in reach", async () => {
+      await archiveWorkspaceFromSidebar(page, drafts);
+      await expect(undoButton(page)).toBeVisible();
+      await expectArchivedGroupInReach(page, [drafts, receipts, billing]);
+
+      await undoButton(page).click();
+      await expect(liveRow(page, drafts)).toBeVisible({ timeout: 30_000 });
+      await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
     });
 
     await test.step("closed, it keeps only the archived workspace on screen", async () => {
@@ -120,6 +134,7 @@ test.describe("Sidebar Archived group", () => {
       await unarchiveFromRowMenu(page, billing);
       await expect(page.getByTestId("app-toast-message")).toHaveText("Test unarchive failure.");
       await expectArchivedGroup(page, "open", ["Receipt export", "Billing cleanup"]);
+      await expectArchivedGroupInReach(page, [receipts, billing]);
     });
 
     await test.step("unarchiving returns the workspace, and the last one takes the group", async () => {
@@ -190,12 +205,25 @@ test.describe("Sidebar Archived group", () => {
     await archiveInOrder(repo.client, ids);
     const latestFirst = titles.toReversed();
 
+    // Tall enough for the group's seven rows in half the sidebar.
+    await page.setViewportSize({ width: 1280, height: 1000 });
     await failArchiveSearch(page, "task 3");
     await gotoAppShell(page);
     await toggleArchivedGroup(page);
     await expectArchivedGroup(page, "open", latestFirst.slice(0, 7));
+    const showAll = page.getByTestId("sidebar-archived-show-more");
 
-    await page.getByTestId("sidebar-archived-show-more").click();
+    await test.step("a short window shows fewer of the latest, and still offers the rest", async () => {
+      await page.setViewportSize({ width: 1280, height: 600 });
+      await expect.poll(() => archivedTitles(page).count()).toBeLessThan(7);
+      const shown = await archivedTitles(page).count();
+      await expect(archivedTitles(page)).toHaveText(latestFirst.slice(0, shown));
+      await expect(showAll).toBeVisible();
+      await page.setViewportSize({ width: 1280, height: 1000 });
+      await expectArchivedGroup(page, "open", latestFirst.slice(0, 7));
+    });
+
+    await showAll.click();
     const panel = page.getByTestId("command-center-panel");
     await expectCommandCenterSublist(panel, "Archived workspaces", "Search archived workspaces...");
     await expectArchivedList(panel, latestFirst);

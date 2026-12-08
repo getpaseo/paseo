@@ -143,6 +143,13 @@ export function liveRow(page: Page, workspaceId: string): Locator {
   return page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
 }
 
+/** The titles of the rows the Archived group shows, top to bottom. */
+export function archivedTitles(page: Page): Locator {
+  return page
+    .getByTestId("sidebar-archived-group")
+    .locator('[data-testid^="sidebar-workspace-title-"]');
+}
+
 export async function toggleArchivedGroup(page: Page): Promise<void> {
   await archivedHeader(page).click();
 }
@@ -155,9 +162,18 @@ export async function expectArchivedGroup(
   await expect(archivedHeader(page)).toHaveAttribute("aria-expanded", String(state === "open"), {
     timeout: 30_000,
   });
-  await expect(
-    page.getByTestId("sidebar-archived-group").locator('[data-testid^="sidebar-workspace-title-"]'),
-  ).toHaveText([...titles], { timeout: 30_000 });
+  await expect(archivedTitles(page)).toHaveText([...titles], { timeout: 30_000 });
+}
+
+/** The Archived bar and these rows take a press: nothing, such as a toast, sits over them. */
+export async function expectArchivedGroupInReach(
+  page: Page,
+  workspaceIds: readonly string[],
+): Promise<void> {
+  await archivedHeader(page).click({ trial: true, timeout: 5_000 });
+  for (const workspaceId of workspaceIds) {
+    await archivedRow(page, workspaceId).click({ trial: true, timeout: 5_000 });
+  }
 }
 
 export async function expectArchiveTimeOnEveryRow(page: Page, count: number): Promise<void> {

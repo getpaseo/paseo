@@ -1,5 +1,6 @@
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import { SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
+import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
@@ -2084,10 +2085,11 @@ export function SidebarWorkspaceList({
       />
     );
 
-  // Archived sits outside the scroll, so it stays above the footer at every scroll position.
+  // Archived sits outside the scroll, so it stays above the footer at every scroll position, and
+  // outside the toast stage, so a toast never covers it.
   return (
     <View style={styles.container} onLayout={handleLayout}>
-      {content}
+      <SidebarToastStage>{content}</SidebarToastStage>
       <SidebarArchivedGroup
         space={space}
         hostBadgeByServerId={hostBadgeByServerId}

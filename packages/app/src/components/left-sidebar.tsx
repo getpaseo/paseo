@@ -54,7 +54,7 @@ import {
 } from "@/components/sidebar-resize-handle-layout";
 import { HostPicker } from "@/components/hosts/host-picker";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
-import { SidebarToastRegion } from "@/components/sidebar/sidebar-toast-region";
+import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarSelectionHost } from "@/sidebar-selection";
 import { SidebarNavRows, useVisibleSidebarNavItems } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarFooterIconHighlight } from "@/components/sidebar/sidebar-footer-icon-highlight";
@@ -648,7 +648,9 @@ function MobileSidebar({
         <SidebarViewSlot dismiss={handleWorkspacePress}>
           <SidebarToastRegion active={active}>
             {isInitialLoad && !hasActiveHostFilter ? (
-              <SidebarAgentListSkeleton />
+              <SidebarToastStage>
+                <SidebarAgentListSkeleton />
+              </SidebarToastStage>
             ) : (
               <SidebarWorkspaceList
                 collapsedProjectKeys={collapsedProjectKeys}
@@ -897,7 +899,9 @@ function DesktopSidebar({
           <SidebarViewSlot dismiss={closeSidebar}>
             <SidebarToastRegion active={active}>
               {isInitialLoad && !hasActiveHostFilter ? (
-                <SidebarAgentListSkeleton />
+                <SidebarToastStage>
+                  <SidebarAgentListSkeleton />
+                </SidebarToastStage>
               ) : (
                 <SidebarWorkspaceList
                   collapsedProjectKeys={collapsedProjectKeys}
