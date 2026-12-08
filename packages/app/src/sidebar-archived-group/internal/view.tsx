@@ -1,8 +1,16 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Archive from "lucide-react-native/icons/archive";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { StyleSheet as RNStyleSheet, View } from "react-native";
+import Animated, {
+  Easing,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
+import { scheduleOnRN } from "react-native-worklets";
 import {
   useArchivedWorkspace,
   useArchivedWorkspaces,
@@ -26,6 +34,7 @@ import { ArchivedRow } from "./row";
 import {
   ARCHIVED_GROUP_LIMIT,
   closedGroupHeight,
+  openGroupHeight,
   recordRowHeight,
   selectArchivedGroup,
   type ArchivedGroup,
@@ -107,6 +116,11 @@ export function SidebarArchivedGroup({
     : 0;
 
   const reservedStyle = useMemo(() => ({ height: reserved }), [reserved]);
+  // How far the open group's rows rise above where the closed group's top sits.
+  const travel =
+    group && expanded
+      ? Math.max(0, openGroupHeight({ group, rowHeight: tallestRow.height, sizing }) - reserved)
+      : 0;
 
   return (
     <>
@@ -126,6 +140,7 @@ export function SidebarArchivedGroup({
             onNavigate={onNavigate}
             onMeasure={tallestRow.measure}
             onShowMore={handleShowMore}
+            travel={travel}
           />
         ) : null}
       </View>
@@ -143,6 +158,7 @@ function ArchivedDock({
   onNavigate,
   onMeasure,
   onShowMore,
+  travel,
 }: {
   group: ArchivedGroup;
   expanded: boolean;
@@ -153,50 +169,153 @@ function ArchivedDock({
   onNavigate?: () => void;
   onMeasure: (workspaceKey: string, height: number) => void;
   onShowMore: () => void;
+  travel: number;
 }) {
   const { t } = useTranslation();
+  const sheet = useSheet(group, expanded, travel);
+  const shown = sheet.group;
+  const hasBody = shown.rows.length > 0 || shown.showMore;
   return (
-    <View style={styles.dock} testID="sidebar-archived-group">
-      <SidebarSectionHeader
-        title={t("sidebar.archived.title")}
-        icon={Archive}
-        collapsed={!expanded}
-        onToggle={onToggle}
-        ruled={false}
-        chevron="trailing"
-        opens="up"
-        testID="sidebar-archived-section-header"
-      />
-      {group.rows.length > 0 || group.showMore ? (
-        <SidebarSectionBody
-          first={group.rows.length > 0 ? "row" : "link"}
-          last={group.showMore ? "link" : "row"}
+    <View style={styles.dock} pointerEvents="box-none" testID="sidebar-archived-group">
+      <View style={styles.headerGround}>
+        <SidebarSectionHeader
+          title={t("sidebar.archived.title")}
+          icon={Archive}
+          collapsed={!expanded}
+          onToggle={onToggle}
+          ruled={!hasBody}
+          chevron="trailing"
           opens="up"
-        >
-          {group.rows.map((workspace) => (
-            <ArchivedRow
-              key={workspace.key}
-              workspace={workspace}
-              project={projects.get(workspace.key)}
-              hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
-              selected={
-                selection?.serverId === workspace.serverId &&
-                selection.workspaceId === workspace.workspaceId
-              }
-              onNavigate={onNavigate}
-              onMeasure={onMeasure}
-            />
-          ))}
-          {group.showMore ? (
-            <SidebarGroupLink
-              label={t("sidebar.archived.showAll")}
-              onPress={onShowMore}
-              testID="sidebar-archived-show-more"
-            />
-          ) : null}
-        </SidebarSectionBody>
+          testID="sidebar-archived-section-header"
+        />
+      </View>
+      {hasBody ? (
+        <View style={revealStyles.clip} pointerEvents="box-none">
+          <RevealSheet
+            key={sheet.phase}
+            phase={sheet.phase}
+            from={sheet.from}
+            travel={sheet.travel}
+            onClosed={sheet.onClosed}
+          >
+            <SidebarSectionBody
+              first={shown.rows.length > 0 ? "row" : "link"}
+              last={shown.showMore ? "link" : "row"}
+              opens="up"
+            >
+              {shown.rows.map((workspace) => (
+                <ArchivedRow
+                  key={workspace.key}
+                  workspace={workspace}
+                  project={projects.get(workspace.key)}
+                  hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
+                  selected={
+                    selection?.serverId === workspace.serverId &&
+                    selection.workspaceId === workspace.workspaceId
+                  }
+                  onNavigate={onNavigate}
+                  onMeasure={onMeasure}
+                />
+              ))}
+              {shown.showMore ? (
+                <SidebarGroupLink
+                  label={t("sidebar.archived.showAll")}
+                  onPress={onShowMore}
+                  testID="sidebar-archived-show-more"
+                />
+              ) : null}
+            </SidebarSectionBody>
+          </RevealSheet>
+        </View>
       ) : null}
     </View>
+  );
+}
+
+type SheetPhase = "open" | "closing" | "closed";
+
+// Rows coming in decelerate into place; rows going out accelerate away, a little faster.
+const REVEAL = {
+  duration: 160,
+  easing: Easing.out(Easing.cubic),
+  reduceMotion: ReduceMotion.System,
+};
+const HIDE = { duration: 120, easing: Easing.in(Easing.cubic), reduceMotion: ReduceMotion.System };
+
+/**
+ * What the rows' sheet shows and how it moves. Opening reveals the open rows upward from behind
+ * the header; closing keeps the rows that were open on screen while they slide back down behind
+ * it, then shows the closed group. The group opened before anything was pressed (a reload) does
+ * not animate.
+ */
+function useSheet(group: ArchivedGroup, expanded: boolean, travel: number) {
+  const [lastOpen, setLastOpen] = useState({ group, travel });
+  const [previousExpanded, setPreviousExpanded] = useState(expanded);
+  const [toggled, setToggled] = useState(false);
+  const [closing, setClosing] = useState<{ group: ArchivedGroup; travel: number } | null>(null);
+  if (expanded && (lastOpen.group !== group || lastOpen.travel !== travel)) {
+    setLastOpen({ group, travel });
+  }
+  if (previousExpanded !== expanded) {
+    setPreviousExpanded(expanded);
+    setToggled(true);
+    setClosing(expanded ? null : lastOpen);
+  }
+  const onClosed = useCallback(() => setClosing(null), []);
+  if (expanded) {
+    return { phase: "open" as const, group, from: toggled ? travel : 0, travel, onClosed };
+  }
+  if (closing) {
+    return {
+      phase: "closing" as const,
+      group: closing.group,
+      from: 0,
+      travel: closing.travel,
+      onClosed,
+    };
+  }
+  return { phase: "closed" as const, group, from: 0, travel: 0, onClosed };
+}
+
+/**
+ * The rows, sliding from `from` (pixels below their place) to theirs, or away from it while
+ * closing. They lay out in place from the first frame, so an opening row takes presses at once;
+ * a closing one takes none and is hidden from screen readers.
+ */
+function RevealSheet({
+  phase,
+  from,
+  travel,
+  onClosed,
+  children,
+}: {
+  phase: SheetPhase;
+  from: number;
+  travel: number;
+  onClosed: () => void;
+  children: ReactNode;
+}) {
+  const offset = useSharedValue(from);
+  useLayoutEffect(() => {
+    if (phase === "open" && from !== 0) offset.value = withTiming(0, REVEAL);
+    if (phase === "closing") {
+      offset.value = withTiming(travel, HIDE, (finished) => {
+        if (finished) scheduleOnRN(onClosed);
+      });
+    }
+    // Each phase mounts its own sheet. Rows changing while open rerun this with the sheet
+    // already in place, which moves nothing.
+  }, [phase, from, travel, offset, onClosed]);
+  const motion = useAnimatedStyle(() => ({ transform: [{ translateY: offset.value }] }));
+  const closing = phase === "closing";
+  return (
+    <Animated.View
+      style={motion}
+      pointerEvents={closing ? "none" : "box-none"}
+      aria-hidden={closing}
+    >
+      <View style={styles.sheet}>{children}</View>
+    </Animated.View>
   );
 }
 
@@ -239,20 +358,39 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-  // The list's horizontal inset, so the rows line up with the ones above, with the section rule
-  // on its top edge. It covers the list's bottom while open. A sidebar too short for even one row
-  // clips the dock at its space rather than letting it draw over the footer.
+  // It covers the list's bottom while open. A sidebar too short for even one row clips the dock
+  // at its space rather than letting it draw over the footer. The dock itself is clear, so the
+  // list shows above rows that are still rising; the header and the rows paint their own ground.
   //
   // The header comes first in reading order, so a screen reader and Tab reach the group's name
   // before its rows, and the reversed column draws it at the bottom, under the rows.
   dock: {
     flexDirection: "column-reverse",
-    paddingHorizontal: theme.spacing[2],
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
     flexShrink: 1,
     minHeight: 0,
     overflow: "hidden",
+  },
+  // The list's horizontal inset, so the rows line up with the ones above; the header reaches back
+  // through it to draw its rule edge to edge.
+  headerGround: {
+    paddingHorizontal: theme.spacing[2],
+    backgroundColor: theme.colors.surfaceSidebar,
+  },
+  // The rows, with the section rule on their top edge in place of the header's.
+  sheet: {
+    paddingHorizontal: theme.spacing[2],
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
     backgroundColor: theme.colors.surfaceSidebar,
   },
 }));
+
+// Plain React Native styles on and around the animated node: see docs/mobile-panels.md.
+const revealStyles = RNStyleSheet.create({
+  // Rows below their place are behind the header, and this hides them.
+  clip: {
+    overflow: "hidden",
+    flexShrink: 1,
+    minHeight: 0,
+  },
+});

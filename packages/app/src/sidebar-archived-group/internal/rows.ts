@@ -126,6 +126,20 @@ export function recordRowHeight(
   return new Map(kept).set(measured.workspaceKey, measured.height);
 }
 
+/** How tall the open group is with these rows, counting each at the tallest measured height. */
+export function openGroupHeight(input: {
+  group: ArchivedGroup;
+  rowHeight: number | null;
+  sizing: ControlSizing;
+}): number {
+  const { group, sizing } = input;
+  const extraPerRow = Math.max(0, (input.rowHeight ?? 0) - ROW_HEIGHTS[sizing]);
+  return (
+    sidebarSectionHeight(groupItems(group.rows.length, group.showMore), sizing) +
+    group.rows.length * extraPerRow
+  );
+}
+
 function groupItems(rows: number, withShowAll: boolean): SidebarItemKind[] {
   const items: SidebarItemKind[] = Array.from({ length: rows }, () => "row");
   return withShowAll ? [...items, "link"] : items;
