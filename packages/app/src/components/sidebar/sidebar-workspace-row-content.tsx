@@ -11,7 +11,10 @@ import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-ma
 import { bySizing } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
-import { TRAILING_TEXT_END_MARGIN } from "@/components/sidebar/sidebar-metrics";
+import {
+  TRAILING_TEXT_END_MARGIN,
+  TRAILING_TEXT_OVERHANG,
+} from "@/components/sidebar/sidebar-metrics";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import {
   WorkspaceMetaRow,
@@ -471,7 +474,8 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
     lineHeight: 14,
   },
   hidden: { opacity: 0 },
-  // The time or diff ends on the rail's visible edge; the kebab overlay keeps the slot's edge.
+  // The time or diff ends on the rail's visible edge, past the slot's; the kebab overlay keeps the
+  // slot's edge and its scrim reaches the text's.
   trailingText: { marginRight: TRAILING_TEXT_END_MARGIN },
   // Stays position:relative at zero width so the absolutely-positioned kebab keeps
   // anchoring to the same right edge whether or not the slot holds anything.
@@ -662,6 +666,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
           <TrailingActionScrim
             backdrop={scrimBackdrop}
             width={SCRIM_WIDTH}
+            overhang={TRAILING_TEXT_OVERHANG}
             testID="sidebar-workspace-trailing-scrim"
           />
         ) : null}
@@ -687,6 +692,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
         <TrailingActionScrim
           backdrop={scrimBackdrop}
           width={onArchiveButtonPress ? SCRIM_WIDTH + ARCHIVE_BUTTON_FOOTPRINT : SCRIM_WIDTH}
+          overhang={TRAILING_TEXT_OVERHANG}
           testID="sidebar-workspace-trailing-scrim"
         />
       ) : null}

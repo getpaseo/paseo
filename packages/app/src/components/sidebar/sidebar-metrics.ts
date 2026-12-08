@@ -1,6 +1,7 @@
 import {
   bySizing,
   iconSizeFor,
+  mapLayout,
   TOUCH_TARGET,
   type ControlSizing,
   type LayoutValue,
@@ -122,3 +123,9 @@ export const TRAILING_TEXT_END_MARGIN: LayoutValue = bySizing({
   touch: TRAILING_GLYPH_INSET - railInkReach("touch") - TEXT_SIDE_BEARING,
   pointer: TRAILING_GLYPH_INSET - railInkReach("pointer") - TEXT_SIDE_BEARING,
 });
+
+/** How far that trailing text reaches past its slot's end, for whatever must cover it. */
+export const TRAILING_TEXT_OVERHANG: LayoutValue = mapLayout(
+  TRAILING_TEXT_END_MARGIN,
+  (margin) => -margin,
+);
