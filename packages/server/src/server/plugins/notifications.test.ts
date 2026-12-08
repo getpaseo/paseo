@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_AGENT_NOTIFICATION_SCOPES_PER_PLUGIN,
   MAX_PLUGIN_NOTIFICATION_BODY_CHARS,
   MAX_PLUGIN_NOTIFICATION_DATA_BYTES,
   MAX_PLUGIN_NOTIFICATION_KEY_CHARS,
@@ -224,4 +225,125 @@ describe("PluginNotificationDispatcher", () => {
 
     expect(delivered).toHaveLength(PLUGIN_NOTIFICATION_BURST_CAPACITY + 2);
   });
+
+  it("deduplicates the same key per agent", async () => {
+    const { dispatcher } = createTestDispatcher();
+
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "sent",
+      notificationId: "notif-1",
+    });
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-2"))).resolves.toEqual({
+      status: "sent",
+      notificationId: "notif-2",
+    });
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "deduplicated",
+    });
+  });
+
+  it("keeps a noisy agent from spending another agent's or the plugin's rate limit", async () => {
+    const { dispatcher } = createTestDispatcher();
+
+    for (let i = 0; i < PLUGIN_NOTIFICATION_BURST_CAPACITY; i++) {
+      await dispatcher.dispatch("plugin-a", aboutAgent("noisy", `loop-${i}`));
+    }
+
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("noisy", "one-more"))).resolves.toEqual(
+      { status: "rate_limited" },
+    );
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("quiet"))).resolves.toMatchObject({
+      status: "sent",
+    });
+    await expect(
+      dispatcher.dispatch("plugin-a", { title: "Plugin update", body: "ok" }),
+    ).resolves.toMatchObject({ status: "sent" });
+  });
+
+  it("shares one plugin-wide dedup window and rate limit between non-agent notifications", async () => {
+    const { dispatcher } = createTestDispatcher();
+    const untargeted = { title: "Done", body: "ok", key: "tests-passed" };
+    const workspace = { ...untargeted, open: { type: "workspace", workspaceId: "ws-1" } };
+    const screen = { ...untargeted, open: { type: "screen", screenId: "report" } };
+
+    await expect(dispatcher.dispatch("plugin-a", untargeted)).resolves.toMatchObject({
+      status: "sent",
+    });
+    await expect(dispatcher.dispatch("plugin-a", workspace)).resolves.toEqual({
+      status: "deduplicated",
+    });
+    await expect(dispatcher.dispatch("plugin-a", screen)).resolves.toEqual({
+      status: "deduplicated",
+    });
+
+    for (let i = 1; i < PLUGIN_NOTIFICATION_BURST_CAPACITY; i++) {
+      await dispatcher.dispatch("plugin-a", { ...workspace, key: `build-${i}` });
+    }
+    await expect(dispatcher.dispatch("plugin-a", { ...screen, key: "one-more" })).resolves.toEqual({
+      status: "rate_limited",
+    });
+  });
+
+  it("forgets scopes once their dedup window has passed and their bucket has refilled", async () => {
+    const { dispatcher, advanceTime } = createTestDispatcher();
+
+    for (let i = 0; i < PLUGIN_NOTIFICATION_BURST_CAPACITY; i++) {
+      await dispatcher.dispatch("plugin-a", aboutAgent("noisy", `loop-${i}`));
+    }
+    await dispatcher.dispatch("plugin-a", aboutAgent("ephemeral"));
+    advanceTime(PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS - 1);
+    await dispatcher.dispatch("plugin-a", aboutAgent("later"));
+    expect(dispatcher.trackedScopeCount("plugin-a")).toBe(3);
+
+    advanceTime(1);
+    await dispatcher.dispatch("plugin-a", aboutAgent("latest"));
+    expect(dispatcher.trackedScopeCount("plugin-a")).toBe(2);
+  });
+
+  it("caps tracked agents per plugin by forgetting the least recently notified one", async () => {
+    const { dispatcher } = createTestDispatcher();
+    const pluginWide = { title: "Plugin update", body: "ok", key: "tests-passed" };
+
+    await dispatcher.dispatch("plugin-a", pluginWide);
+    for (let i = 0; i < MAX_AGENT_NOTIFICATION_SCOPES_PER_PLUGIN; i++) {
+      await dispatcher.dispatch("plugin-a", aboutAgent(`agent-${i}`));
+    }
+    // agent-0 notifies again, which leaves agent-1 as the least recently notified.
+    await dispatcher.dispatch("plugin-a", aboutAgent("agent-0", "second"));
+    await dispatcher.dispatch("plugin-a", aboutAgent("overflow"));
+
+    expect(dispatcher.trackedScopeCount("plugin-a")).toBe(
+      MAX_AGENT_NOTIFICATION_SCOPES_PER_PLUGIN + 1,
+    );
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-0"))).resolves.toEqual({
+      status: "deduplicated",
+    });
+    await expect(dispatcher.dispatch("plugin-a", pluginWide)).resolves.toEqual({
+      status: "deduplicated",
+    });
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toMatchObject({
+      status: "sent",
+    });
+  });
+
+  it("drops every scope of an unloaded plugin and keeps other plugins' scopes", async () => {
+    const { dispatcher } = createTestDispatcher();
+
+    await dispatcher.dispatch("plugin-a", { title: "Plugin update", body: "ok" });
+    await dispatcher.dispatch("plugin-a", aboutAgent("agent-1"));
+    await dispatcher.dispatch("plugin-b", aboutAgent("agent-1"));
+    dispatcher.clearPlugin("plugin-a");
+
+    expect(dispatcher.trackedScopeCount("plugin-a")).toBe(0);
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toMatchObject({
+      status: "sent",
+    });
+    await expect(dispatcher.dispatch("plugin-b", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "deduplicated",
+    });
+  });
 });
+
+function aboutAgent(agentId: string, key = "tests-passed") {
+  return { title: "Done", body: "ok", key, open: { type: "agent", agentId } };
+}

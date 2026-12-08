@@ -12,9 +12,17 @@ export const MAX_PLUGIN_NOTIFICATION_OPEN_ID_CHARS = 256;
 export const MAX_PLUGIN_NOTIFICATION_OPEN_BYTES = 1024;
 export const MAX_PLUGIN_NOTIFICATION_DATA_BYTES = 1024;
 export const PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS = 60_000;
-export const MAX_DEDUP_KEYS_PER_PLUGIN = 512;
 export const PLUGIN_NOTIFICATION_BURST_CAPACITY = 10;
 export const PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS = 6_000;
+export const MAX_AGENT_NOTIFICATION_SCOPES_PER_PLUGIN = 512;
+
+const PLUGIN_SCOPE = "plugin";
+// After this long without a send, a scope's keys have expired and its bucket is full again, so
+// forgetting it changes no result.
+const SCOPE_IDLE_MS = Math.max(
+  PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS,
+  PLUGIN_NOTIFICATION_BURST_CAPACITY * PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS,
+);
 
 const ALLOWED_INPUT_KEYS = new Set(["title", "body", "key", "open", "data"]);
 
@@ -206,9 +214,73 @@ export function validatePluginNotificationSendInput(
   };
 }
 
+/** The dedup window and token bucket shared by one agent's, or the plugin's own, notifications. */
+interface NotificationScope {
+  tokens: number;
+  lastRefillMs: number;
+  lastSentMs: number;
+  /** Dedup key to expiry time. The token bucket bounds how many are live at once. */
+  readonly keys: Map<string, number>;
+}
+
+function notificationScopeId(open: PluginNotificationOpenTarget | undefined): string {
+  return open?.type === "agent" ? `agent:${open.agentId}` : PLUGIN_SCOPE;
+}
+
+function createScope(nowMs: number): NotificationScope {
+  return {
+    tokens: PLUGIN_NOTIFICATION_BURST_CAPACITY,
+    lastRefillMs: nowMs,
+    lastSentMs: nowMs,
+    keys: new Map(),
+  };
+}
+
+function evictExpiredKeys(keys: Map<string, number>, nowMs: number): void {
+  for (const [key, expiresAt] of keys) {
+    if (expiresAt <= nowMs) {
+      keys.delete(key);
+    }
+  }
+}
+
+function tryConsumeToken(scope: NotificationScope, nowMs: number): boolean {
+  const elapsedMs = Math.max(0, nowMs - scope.lastRefillMs);
+  const refilled = elapsedMs / PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS;
+  scope.tokens = Math.min(PLUGIN_NOTIFICATION_BURST_CAPACITY, scope.tokens + refilled);
+  scope.lastRefillMs = nowMs;
+
+  if (scope.tokens < 1) {
+    return false;
+  }
+  scope.tokens -= 1;
+  return true;
+}
+
+function forgetIdleScopes(scopes: Map<string, NotificationScope>, nowMs: number): void {
+  for (const [scopeId, scope] of scopes) {
+    if (nowMs - scope.lastSentMs >= SCOPE_IDLE_MS) {
+      scopes.delete(scopeId);
+    }
+  }
+}
+
+/** `scopes` iterates from least to most recently sent. The plugin's own scope is never dropped. */
+function forgetOverflowingAgentScope(scopes: Map<string, NotificationScope>): void {
+  const agentScopeCount = scopes.size - (scopes.has(PLUGIN_SCOPE) ? 1 : 0);
+  if (agentScopeCount <= MAX_AGENT_NOTIFICATION_SCOPES_PER_PLUGIN) {
+    return;
+  }
+  for (const scopeId of scopes.keys()) {
+    if (scopeId !== PLUGIN_SCOPE) {
+      scopes.delete(scopeId);
+      return;
+    }
+  }
+}
+
 export class PluginNotificationDispatcher {
-  private readonly dedupByPlugin = new Map<string, Map<string, number>>();
-  private readonly bucketsByPlugin = new Map<string, { tokens: number; lastRefillMs: number }>();
+  private readonly scopesByPlugin = new Map<string, Map<string, NotificationScope>>();
   private readonly now: () => number;
   private readonly createId: () => string;
   private readonly deliver: (notification: ValidatedPluginNotification) => void | Promise<void>;
@@ -225,37 +297,9 @@ export class PluginNotificationDispatcher {
 
   async dispatch(pluginId: string, rawInput: unknown): Promise<PluginNotificationSendResult> {
     const input = validatePluginNotificationSendInput(rawInput);
-    const nowMs = this.now();
-
-    if (input.key !== undefined) {
-      const dedup = this.dedupByPlugin.get(pluginId);
-      if (dedup) {
-        this.evictExpiredKeys(dedup, nowMs);
-        const expiresAt = dedup.get(input.key);
-        if (expiresAt !== undefined && expiresAt > nowMs) {
-          return { status: "deduplicated" };
-        }
-      }
-    }
-
-    if (!this.tryConsumeToken(pluginId, nowMs)) {
-      return { status: "rate_limited" };
-    }
-
-    if (input.key !== undefined) {
-      let dedup = this.dedupByPlugin.get(pluginId);
-      if (!dedup) {
-        dedup = new Map();
-        this.dedupByPlugin.set(pluginId, dedup);
-      } else {
-        this.evictExpiredKeys(dedup, nowMs);
-      }
-      while (dedup.size >= MAX_DEDUP_KEYS_PER_PLUGIN) {
-        const oldestKey = dedup.keys().next().value;
-        if (oldestKey === undefined) break;
-        dedup.delete(oldestKey);
-      }
-      dedup.set(input.key, nowMs + PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS);
+    const refusal = this.admit(pluginId, input);
+    if (refusal) {
+      return { status: refusal };
     }
 
     const notificationId = this.createId();
@@ -272,42 +316,47 @@ export class PluginNotificationDispatcher {
   }
 
   clearPlugin(pluginId: string): void {
-    this.dedupByPlugin.delete(pluginId);
-    this.bucketsByPlugin.delete(pluginId);
+    this.scopesByPlugin.delete(pluginId);
   }
 
   clearAll(): void {
-    this.dedupByPlugin.clear();
-    this.bucketsByPlugin.clear();
+    this.scopesByPlugin.clear();
   }
 
-  private evictExpiredKeys(dedup: Map<string, number>, nowMs: number): void {
-    for (const [key, expiresAt] of dedup) {
-      if (expiresAt <= nowMs) {
-        dedup.delete(key);
+  /** How many scopes currently hold dedup or rate-limit state for a plugin. */
+  trackedScopeCount(pluginId: string): number {
+    return this.scopesByPlugin.get(pluginId)?.size ?? 0;
+  }
+
+  /** Records the send against its scope, or says why it must not be delivered. */
+  private admit(
+    pluginId: string,
+    input: NormalizedPluginNotificationInput,
+  ): "deduplicated" | "rate_limited" | null {
+    const nowMs = this.now();
+    const scopes = this.scopesByPlugin.get(pluginId) ?? new Map<string, NotificationScope>();
+    forgetIdleScopes(scopes, nowMs);
+    const scopeId = notificationScopeId(input.open);
+    const scope = scopes.get(scopeId) ?? createScope(nowMs);
+
+    if (input.key !== undefined) {
+      evictExpiredKeys(scope.keys, nowMs);
+      if (scope.keys.has(input.key)) {
+        return "deduplicated";
       }
     }
-  }
-
-  private tryConsumeToken(pluginId: string, nowMs: number): boolean {
-    let bucket = this.bucketsByPlugin.get(pluginId);
-    if (!bucket) {
-      bucket = {
-        tokens: PLUGIN_NOTIFICATION_BURST_CAPACITY,
-        lastRefillMs: nowMs,
-      };
-      this.bucketsByPlugin.set(pluginId, bucket);
-    } else {
-      const elapsedMs = Math.max(0, nowMs - bucket.lastRefillMs);
-      const refilled = elapsedMs / PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS;
-      bucket.tokens = Math.min(PLUGIN_NOTIFICATION_BURST_CAPACITY, bucket.tokens + refilled);
-      bucket.lastRefillMs = nowMs;
+    if (!tryConsumeToken(scope, nowMs)) {
+      return "rate_limited";
+    }
+    if (input.key !== undefined) {
+      scope.keys.set(input.key, nowMs + PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS);
     }
 
-    if (bucket.tokens < 1) {
-      return false;
-    }
-    bucket.tokens -= 1;
-    return true;
+    scope.lastSentMs = nowMs;
+    scopes.delete(scopeId);
+    scopes.set(scopeId, scope);
+    forgetOverflowingAgentScope(scopes);
+    this.scopesByPlugin.set(pluginId, scopes);
+    return null;
   }
 }
