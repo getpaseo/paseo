@@ -7,6 +7,7 @@ export type DirectoryListingResult =
   | typeof DIRECTORY_LISTING_INVALIDATED;
 
 const REFRESH_CONCURRENCY = 8;
+const REFRESH_PUBLISH_INTERVAL_MS = 16;
 
 type UpdateExplorerState = (
   update: (state: AgentFileExplorerState) => AgentFileExplorerState,
@@ -28,22 +29,36 @@ export async function reloadExplorerDirectoryBatch({
   const initial = getState();
   if (!initial || paths.length === 0) return;
   const generation = initial.listingGeneration;
+  const initialDirectories = initial.directories;
   const loaded = new Map<string, ExplorerDirectory>();
+  const published = new Map<string, ExplorerDirectory>();
   let lastError: string | null = null;
+  let dirty = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(REFRESH_CONCURRENCY, paths.length) }, load));
-  if (getState()?.listingGeneration !== generation) return;
-  updateState((state) => {
-    if (state.listingGeneration !== generation) return state;
-    let directories = state.directories;
-    for (const [path, listing] of loaded) {
-      if (state.directories.get(path) === initial.directories.get(path)) {
-        if (directories === state.directories) directories = new Map(directories);
-        directories.set(path, listing);
+  publish();
+
+  function publish() {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    if (!dirty || getState()?.listingGeneration !== generation) return;
+    dirty = false;
+    updateState((state) => {
+      if (state.listingGeneration !== generation) return state;
+      let directories = state.directories;
+      for (const [path, listing] of loaded) {
+        const previous = published.get(path) ?? initialDirectories.get(path);
+        if (state.directories.get(path) === previous) {
+          if (directories === state.directories) directories = new Map(directories);
+          directories.set(path, listing);
+          published.set(path, listing);
+        }
       }
-    }
-    return { ...state, directories, lastError };
-  });
+      return { ...state, directories, lastError };
+    });
+    loaded.clear();
+  }
 
   async function load() {
     while (next < paths.length && getState()?.listingGeneration === generation) {
@@ -55,6 +70,9 @@ export async function reloadExplorerDirectoryBatch({
       } catch (error) {
         lastError = error instanceof Error ? error.message : fallbackError;
       }
+      if (getState()?.listingGeneration !== generation) return;
+      dirty = true;
+      timer ??= setTimeout(publish, REFRESH_PUBLISH_INTERVAL_MS);
     }
   }
 }

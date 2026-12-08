@@ -79,6 +79,28 @@ function explorer() {
 }
 
 describe("directory listings across Refresh", () => {
+  it("publishes ready folders while a slow request is still pending", async () => {
+    vi.useFakeTimers();
+    try {
+      const model = explorer();
+      const slow = deferred<ExplorerDirectory>();
+      const batch = model.reload(["slow", "docs"], (path) =>
+        path === "slow" ? slow.promise : Promise.resolve(directory(path, ["guide.md"])),
+      );
+
+      await vi.advanceTimersByTimeAsync(16);
+      expect(model.state().directories.get("docs")?.entries[0]?.name).toBe("guide.md");
+      expect(model.state().directories.has("slow")).toBe(false);
+
+      slow.resolve(directory("slow", ["done.md"]));
+      await batch;
+      expect(model.state().directories.get("slow")?.entries[0]?.name).toBe("done.md");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a newer individual listing when the folder batch finishes", async () => {
     const model = explorer();
     const old = deferred<ExplorerDirectory>();
