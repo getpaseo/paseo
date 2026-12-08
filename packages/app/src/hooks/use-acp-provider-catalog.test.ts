@@ -50,6 +50,7 @@ describe("ACP provider catalog", () => {
     expect(findProvider("cursor").command).toEqual(["cursor-agent", "acp"]);
     expect(findProvider("codewhale").command).toEqual(["codewhale", "serve", "--acp"]);
     expect(findProvider("devin").command).toEqual(["devin", "acp"]);
+    expect(findProvider("freehand").command).toEqual(["freehand", "acp"]);
     expect(findProvider("goose").command).toEqual(["goose", "acp"]);
     expect(findProvider("hoplite").command).toEqual(["hoplite", "acp"]);
     expect(findProvider("fx").command).toEqual(["fx", "acp"]);
@@ -132,6 +133,18 @@ describe("ACP provider catalog", () => {
 
     expect(patch.providers?.auggie?.env).toEqual({
       AUGMENT_DISABLE_AUTO_UPDATE: "1",
+    });
+  });
+
+  it("registers Freehand with its ACP command and currentColor mark", () => {
+    const entry = findProvider("freehand");
+    const patch = buildAcpProviderConfigPatch(entry);
+
+    expect(entry.iconSvg).toContain('fill="currentColor"');
+    expect(patch.providers?.freehand).toMatchObject({
+      extends: "acp",
+      label: "Freehand",
+      command: ["freehand", "acp"],
     });
   });
 

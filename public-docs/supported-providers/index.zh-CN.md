@@ -52,6 +52,7 @@ Paseo 可以运行任何使用 [Agent Client Protocol](https://agentclientprotoc
 - [Dirac](https://dirac.run)：开源 Agent，支持基于哈希锚点的并行编辑。
 - [Factory Droid](https://factory.ai/product/cli)：Factory AI 的编程 Agent。
 - [fast-agent](https://fast-agent.ai/acp/)：支持多家 Provider 的编程 Agent。
+- [Freehand](https://github.com/microsoft/FreeHand)：Microsoft Research 推出的极简编程 Agent 框架。
 - [Gajae Code](https://gajae-code.com)：订阅制编程 Agent，采用先规划再修改的工作流。
 - [Gemini CLI](https://geminicli.com)：Google 官方的 Gemini CLI。
 - [GLM Agent](https://github.com/stefandevo/glm-acp-agent)：智谱 AI 的 GLM 编程 Agent。

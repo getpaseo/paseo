@@ -181,6 +181,16 @@ const CATALOG_DATA = [
     command: ["uvx", "--from", "fast-agent-acp==0.10.47", "fast-agent-acp", "-x"],
   },
   {
+    id: "freehand",
+    title: "Freehand",
+    description:
+      "Microsoft Research's minimalist coding agent harness — one bash tool, self-managed context, and ACP v1 over stdio.",
+    version: "manual",
+    iconId: "freehand",
+    installLink: "https://github.com/microsoft/FreeHand/blob/main/docs/acp.md",
+    command: ["freehand", "acp"],
+  },
+  {
     id: "fx",
     bundledProvider: { hostFeature: "fxProvider" },
     title: "fx",
