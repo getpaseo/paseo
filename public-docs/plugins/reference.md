@@ -767,6 +767,11 @@ window IDs across all accounts, so users must select the corrected window again.
 effective selection for cards, the sidebar, and toggles. The first edit snapshots those defaults;
 an explicit empty selection stays empty.
 
+Report every number the user may want to watch, such as credits or spend, as a balance, not a
+detail. Users can pin balances to the sidebar beside windows, keyed by source and balance ID the
+same way; details are text and never pin. Give a balance a `shortLabel` as you would a window,
+such as `"cr"`, or `""` when its unit already names it, as a dollar amount does.
+
 Re-read the selected store in `fetch()` so the CLI's token rotations take effect. If you discover
 a specific account, pass its identity in the input and verify it before returning usage.
 Throw if the store disappears or the login changes accounts. The next discovery updates the card.

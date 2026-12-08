@@ -26,6 +26,11 @@ export interface UsageWindow {
 export interface UsageBalance {
   id: string;
   label: string;
+  /**
+   * A few characters naming the balance where space is tight, e.g. "cr" or "extra". An empty
+   * string shows the amount alone; leaving it out shows `label`.
+   */
+  shortLabel?: string;
   used?: number | null;
   remaining?: number | null;
   limit?: number | null;

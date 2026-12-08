@@ -674,6 +674,7 @@ function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
     {
       id: "extra_usage_monthly",
       label: "Extra usage",
+      shortLabel: "extra",
       used,
       remaining: used != null && limit != null ? Math.max(0, limit - used) : undefined,
       limit,
