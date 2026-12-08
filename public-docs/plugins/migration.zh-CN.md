@@ -85,6 +85,7 @@ my-plugin/
 | 旧根入口中的 `plugin.addTimelineTransformer(transformer)`                                     | `index.client.tsx` 中的 `client.addTimelineTransformer(transformer)`                                                                                |
 | 旧根入口中的 `plugin.addTimelineRenderer(renderer)`                                           | `index.client.tsx` 中的 `client.addTimelineRenderer(renderer)`                                                                                      |
 | 新的时间线底部固定区域贡献                                                                    | `index.client.tsx` 中的 `client.addTimelineFooter({ id, Component, replaces })`；见[在时间线下方固定内容](reference#pin-content-below-the-timeline) |
+| 新的聊天底部栏项贡献                                                                          | `index.client.tsx` 中的 `client.addChatFooterItem({ id, Component })`；见[聊天底部栏项](reference#chat-footer-items)                                |
 | shared 文件中的 `import { defineRpc, defineAttachmentSource } from "@getpaseo/plugin/server"` | `import { defineRpc, defineAttachmentSource } from "@getpaseo/plugin"`                                                                              |
 | 处理函数参数类型 `ZodOutput<typeof contract.input>`                                           | 来自 `@getpaseo/plugin` 的 `RpcInput<typeof contract>`；返回类型使用 `RpcOutput`                                                                    |
 
@@ -182,7 +183,9 @@ Provider 插件只有一个配置记录 `providerOptions`，并用控件描述�
 const turn = await context.paseo.agents
   .ref(event.agent.id)
   .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
-const items = turn.entries.filter((entry) => entry.turnId === event.turnId).map(({ item }) => item);
+const items = turn.entries
+  .filter((entry) => entry.turnId === event.turnId)
+  .map(({ item }) => item);
 ```
 
 过滤会去掉本轮结束后才开始的新一轮的条目，例如另一个插件发送的后续消息。如果这样的新一轮已经开始，或 `event.turnId` 为 `null`，列表为空。

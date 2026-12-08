@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import {
+  acknowledgeDeferredRefresh,
   applyPushedReport,
   nextUsagePollDelayMs,
   resolveUsageReport,
@@ -14,7 +15,7 @@ import {
   resolveUsageView,
   settleReports,
   upsertReport,
-  usageWindowRowLabel,
+  usagePinRowLabel,
   type UsageHost,
   type UsageQueryState,
 } from "./model";
@@ -183,16 +184,16 @@ describe("resolveUsageModalHostId", () => {
   });
 });
 
-describe("usageWindowRowLabel", () => {
+describe("usagePinRowLabel", () => {
   it("names the window, its percent and its reset after what pinning it pins", () => {
     expect(
-      usageWindowRowLabel({
+      usagePinRowLabel({
         pinLabel: "Pin Claude Session",
         value: "31%",
         trailing: "resets in 2h",
       }),
     ).toBe("Pin Claude Session, 31% · resets in 2h");
-    expect(usageWindowRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
+    expect(usagePinRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
       "Pin Codex Weekly, —",
     );
   });
@@ -338,6 +339,38 @@ describe("nextUsagePollDelayMs", () => {
       nextUsagePollDelayMs({ ...schedule, reports: [manualFailed], updatedAt: 0, now: 5 }),
     ).toBe(300_000);
   });
+
+  it("keeps transient deferred reports out of 60s error polling and waits for retryAt when sooner", () => {
+    const deferred: UsageReportEntry = {
+      ...entry({}),
+      refreshDeferred: {
+        reason: "Rate limited by Claude.",
+        retryAt: new Date(3_600_000).toISOString(),
+      },
+    };
+    // Far retryAt stays on normal 5m interval.
+    expect(nextUsagePollDelayMs({ ...schedule, reports: [deferred], updatedAt: 0, now: 5 })).toBe(
+      300_000,
+    );
+    // Sooner retryAt wakes up at retryAt, not before.
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [deferred],
+        updatedAt: 3_500_000,
+        now: 3_500_000,
+      }),
+    ).toBe(100_000);
+    // Past retryAt on an available deferred report still stays on normal 5m interval (not 60s error polling).
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [deferred],
+        updatedAt: 3_600_000,
+        now: 3_600_000,
+      }),
+    ).toBe(300_000);
+  });
 });
 
 describe("upsertReport", () => {
@@ -466,6 +499,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: true,
     messages: ["Rate limited"],
+    deferredRetryAt: null,
     notice: null,
   });
   expect(resolveUsageReport({ ...failure, lastSuccessful: undefined }, i18n.t)).toEqual({
@@ -477,6 +511,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: false,
     messages: ["Rate limited"],
+    deferredRetryAt: null,
     notice: null,
   });
   expect(resolveUsageReport(success, i18n.t)).toEqual({
@@ -488,6 +523,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: success.fetchedAt,
     retained: false,
     messages: [],
+    deferredRetryAt: null,
     notice: null,
   });
 });
@@ -613,4 +649,60 @@ it("disabled host shows off even with cached reports", () => {
       query: { data: [], error: null, isFetching: false },
     }),
   ).toMatchObject({ kind: "off" });
+});
+
+it("keeps transient deferred reports calm until explicitly refreshed, then shows a muted retry notice until cooldown clears", () => {
+  const retryAt = "2026-01-01T00:22:00.000Z";
+  const now = Date.parse("2026-01-01T00:12:00.000Z");
+  const deferred: UsageReportEntry = {
+    ...entry({ windows: [{ id: "weekly", label: "Weekly", usedPct: 34 }] }),
+    fetchedAt: "2026-01-01T00:12:00.000Z",
+    successfulAt: "2026-01-01T00:00:00.000Z",
+    refreshDeferred: { reason: "Rate limited by Claude.", retryAt },
+  };
+
+  // Passive transient backoff: no error messages, no inline notice, honest successfulAt, retryAt available for tooltip.
+  expect(resolveUsageReport(deferred, i18n.t, now)).toMatchObject({
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 34 }],
+    successfulAt: "2026-01-01T00:00:00.000Z",
+    retained: false,
+    messages: [],
+    notice: null,
+    deferredRetryAt: retryAt,
+  });
+
+  // After explicit Refresh during cooldown: subtle muted inline notice with live countdown.
+  const acknowledged = acknowledgeDeferredRefresh(deferred);
+  expect(acknowledged.deferredRefreshAcknowledged).toBe(true);
+  expect(acknowledgeDeferredRefresh(entry({})).deferredRefreshAcknowledged).toBeUndefined();
+  expect(resolveUsageReport(acknowledged, i18n.t, now)).toMatchObject({
+    messages: [],
+    notice: "Rate limited · retrying in 10m",
+    deferredRetryAt: retryAt,
+  });
+  // Once retryAt passes, notice clears.
+  expect(resolveUsageReport(acknowledged, i18n.t, Date.parse(retryAt)).notice).toBeNull();
+
+  // Live push during cooldown preserves acknowledgement; recovery clears it.
+  const pushedDuringCooldown: UsageReportEntry = {
+    ...deferred,
+    fetchedAt: "2026-01-01T00:15:00.000Z",
+    successfulAt: "2026-01-01T00:15:00.000Z",
+  };
+  const updated = applyPushedReport([acknowledged], pushedDuringCooldown);
+  expect(updated?.[0]?.deferredRefreshAcknowledged).toBe(true);
+
+  const recovered: UsageReportEntry = {
+    ...entry({ windows: [{ id: "weekly", label: "Weekly", usedPct: 36 }] }),
+    fetchedAt: "2026-01-01T00:23:00.000Z",
+    successfulAt: "2026-01-01T00:23:00.000Z",
+  };
+  const settled = settleReports(updated, [recovered]);
+  expect(settled[0]?.deferredRefreshAcknowledged).toBeUndefined();
+  expect(
+    resolveUsageReport(settled[0]!, i18n.t, Date.parse("2026-01-01T00:23:00.000Z")),
+  ).toMatchObject({
+    notice: null,
+    deferredRetryAt: null,
+  });
 });

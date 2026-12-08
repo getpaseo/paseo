@@ -1262,7 +1262,9 @@ describe("composer pill item SDK boundary", () => {
         PluginClientContext,
         PluginComposerPillItemContribution,
         PluginComposerPillItemProps,
+        PluginComposerPillPopoverProps,
         PluginPopoverProps,
+        PluginSidebarItemProps,
       } from "@getpaseo/plugin/client";
       import { ComposerPill, type ComposerPillProps } from "@getpaseo/plugin/client/ui";
       import { Text } from "react-native";
@@ -1273,6 +1275,19 @@ describe("composer pill item SDK boundary", () => {
         return <Text style={{ color: theme.colors.foreground }}>Details</Text>;
       }
 
+      function Scoped({ workspaceId, agentId, close }: PluginComposerPillPopoverProps) {
+        close();
+        return <Text>{\`\${workspaceId}:\${agentId}\`}</Text>;
+      }
+
+      function SidebarEntry({ openPopover }: PluginSidebarItemProps) {
+        // @ts-expect-error a sidebar item has no workspace or agent to hand its popover
+        openPopover(Scoped);
+        openPopover(Details);
+        return null;
+      }
+      void SidebarEntry;
+
       function InboxPill({ workspaceId, agentId, openPopover, openScreen }: PluginComposerPillItemProps) {
         const props: ComposerPillProps = {
           icon: "Inbox",
@@ -1281,6 +1296,7 @@ describe("composer pill item SDK boundary", () => {
           disabled: false,
           async onPress() {
             openPopover(Details);
+            openPopover(Scoped);
           },
         };
         if (workspaceId === "hidden") return null;
@@ -1490,6 +1506,57 @@ describe("plugin actions and shortcuts SDK boundary", () => {
         return () => {
           for (const remove of removers) remove();
         };
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin chat footer item SDK boundary", () => {
+  it("exposes addChatFooterItem with identity, host props, and openScreen", () => {
+    expect(
+      typeErrors(`
+      import {
+        useAgent,
+        type PluginChatFooterItemContribution,
+        type PluginChatFooterItemProps,
+        type PluginClientContext,
+      } from "@getpaseo/plugin/client";
+      import { Pressable, Text } from "react-native";
+
+      function AgentFooter(props: PluginChatFooterItemProps) {
+        const { agentId, host, theme, layout, openScreen } = props;
+        const title = useAgent(agentId, (entry) => entry.title);
+        const id: string = agentId;
+        const hostId: string = host.id;
+        const compact: boolean = layout.compact;
+        // @ts-expect-error activeCalls is not exposed on PluginChatFooterItemProps
+        void props.activeCalls;
+        // @ts-expect-error workspaceId is not exposed on PluginChatFooterItemProps
+        void props.workspaceId;
+        void id;
+        void hostId;
+        void compact;
+        // @ts-expect-error openScreen takes { screenId, params? }
+        openScreen("inbox");
+        return (
+          <Pressable onPress={() => openScreen({ screenId: "inbox", params: { agentId } })}>
+            <Text style={{ color: theme.colors.foreground }}>{title ?? agentId}</Text>
+          </Pressable>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginChatFooterItemContribution = {
+          id: "questions",
+          Component: AgentFooter,
+        };
+        const remove = client.addChatFooterItem(contribution);
+        // @ts-expect-error id is required
+        client.addChatFooterItem({ Component: AgentFooter });
+        // @ts-expect-error Component is required
+        client.addChatFooterItem({ id: "missing-component" });
+        return remove;
       }
     `),
     ).toEqual([]);

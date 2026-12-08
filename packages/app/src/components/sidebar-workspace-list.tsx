@@ -60,6 +60,7 @@ import {
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { showsSidebarServiceStatus } from "@/constants/presentation";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useProjectIcons } from "@/projects/icons";
 import {
@@ -1099,7 +1100,7 @@ function WorkspaceRowInner({
   const isTouchPlatform = useRevealsWithoutHover();
   // Service status is row metadata, not a hover control: it follows the layout, not the pointer.
   const isCompact = useIsCompactFormFactor();
-  const showsServiceStatus = !(platformIsNative || isCompact);
+  const showsServiceStatus = showsSidebarServiceStatus && !isCompact;
   const interaction = useLongPressDragInteraction({
     drag,
     menuController,
@@ -1111,7 +1112,12 @@ function WorkspaceRowInner({
     ...dragAttributes
   } = dragHandleProps?.attributes ?? {};
 
-  const { onPress: handleNavigatePress, feedback } = useWorkspaceRowPress({
+  const {
+    onPress: handleNavigatePress,
+    onPressIn: handleNavigatePressIn,
+    delayPressIn,
+    feedback,
+  } = useWorkspaceRowPress({
     didLongPressRef: interaction.didLongPressRef,
     onPress,
     selected,
@@ -1120,6 +1126,7 @@ function WorkspaceRowInner({
   const { onPress: handleRowPress, onPressIn: handleRowPressIn } = useWorkspaceSelectionPress({
     workspaceKey: workspace.workspaceKey,
     onNavigate: handleNavigatePress,
+    onNavigatePressIn: handleNavigatePressIn,
     onPressIn: interaction.handlePressIn,
   });
 
@@ -1192,6 +1199,7 @@ function WorkspaceRowInner({
               style={workspaceRowStyle}
               highlightStyle={isEditingTitle ? undefined : styles.workspaceRowPressed}
               onHighlightChange={setIsHighlighted}
+              delayPressIn={delayPressIn}
               onPressIn={isEditingTitle ? undefined : handleRowPressIn}
               onTouchMove={disableDrag ? undefined : interaction.handleTouchMove}
               onPressOut={disableDrag ? undefined : interaction.handlePressOut}

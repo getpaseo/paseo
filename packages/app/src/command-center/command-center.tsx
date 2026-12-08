@@ -1,4 +1,8 @@
-import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import {
+  useHardwareKeyboardPresent,
+  useOverlayRegistration,
+  type KeyboardInputEvent,
+} from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
 import equal from "fast-deep-equal";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
@@ -51,6 +55,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { getScrollOffsetToRevealItem } from "@/components/ui/scroll-reveal";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Shortcut } from "@/components/ui/shortcut";
 import {
   IsolatedBottomSheetModal,
@@ -631,7 +636,7 @@ interface ResultRowProps {
   onSelect(result: CommandCenterResult): void;
 }
 
-const ResultRow = memo(function ResultRow({
+export const CommandCenterResultRow = memo(function ResultRow({
   result,
   height,
   query,
@@ -808,128 +813,172 @@ function DecorativeProjectIcon({ project }: { project: CommandCenterWorkspaceRes
   );
 }
 
-function ResultContent({
+function FileResultContent({ result, query }: { result: CommandCenterFileResult; query: string }) {
+  return (
+    <View style={styles.rowContent}>
+      <View style={[styles.rowMain, styles.rowMainSingleLine]}>
+        <View style={styles.iconSlot} testID="command-center-file-icon">
+          <MaterialFileIcon fileName={result.title} size={16} />
+        </View>
+        <Text style={styles.fileLine} numberOfLines={1} testID="command-center-file-line">
+          <QueryHighlightedText
+            query={query}
+            text={result.title}
+            style={styles.fileName}
+            testID="command-center-file-name"
+          />
+          {result.subtitle ? (
+            <Text style={styles.filePath} testID="command-center-file-path">
+              {" "}
+              <QueryHighlightedText query={query} text={result.subtitle} />
+            </Text>
+          ) : null}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function WorkspaceResultContent({
   result,
   query,
   backdrop,
 }: {
-  result: CommandCenterResult;
+  result: CommandCenterWorkspaceResult;
   query: string;
   backdrop: SurfaceBackdrop;
 }) {
-  if (result.kind === "file") {
-    return (
-      <View style={styles.rowContent}>
-        <View style={styles.rowMain}>
-          <View style={styles.iconSlot} testID="command-center-file-icon">
-            <MaterialFileIcon fileName={result.title} size={16} />
-          </View>
-          <Text style={styles.fileLine} numberOfLines={1} testID="command-center-file-line">
-            <QueryHighlightedText
-              query={query}
-              text={result.title}
-              style={styles.fileName}
-              testID="command-center-file-name"
-            />
-            {result.subtitle ? (
-              <Text style={styles.filePath} testID="command-center-file-path">
-                {" "}
-                <QueryHighlightedText query={query} text={result.subtitle} />
-              </Text>
-            ) : null}
-          </Text>
+  const key = result.id.slice("workspace:".length);
+  return (
+    <View style={styles.rowContent} testID={`command-center-workspace-${key}`}>
+      <View style={[styles.rowMain, styles.rowMainMultiLine]}>
+        <View style={[styles.iconSlot, styles.iconSlotMultiLine]}>
+          {/* An archived workspace runs nothing, so it has no status to show. */}
+          {result.archived ? (
+            <DecorativeProjectIcon project={result.project} />
+          ) : (
+            <WorkspaceResultIcon result={result} backdrop={backdrop} />
+          )}
         </View>
-      </View>
-    );
-  }
-  if (result.kind === "workspace") {
-    const key = result.id.slice("workspace:".length);
-    return (
-      <View style={styles.rowContent} testID={`command-center-workspace-${key}`}>
-        <View style={styles.rowMain}>
-          <View style={styles.iconSlot}>
-            {/* An archived workspace runs nothing, so it has no status to show. */}
-            {result.archived ? (
-              <DecorativeProjectIcon project={result.project} />
-            ) : (
-              <WorkspaceResultIcon result={result} backdrop={backdrop} />
-            )}
-          </View>
-          <View style={styles.textContent}>
-            <QueryHighlightedText
+        <View style={styles.textContent}>
+          <QueryHighlightedText
+            query={query}
+            text={result.title}
+            style={styles.title}
+            numberOfLines={1}
+          />
+          <SubtitleWithTimestamp
+            query={query}
+            subtitle={result.subtitle}
+            activityAt={result.activityAt}
+            testID="command-center-workspace-subtitle"
+          />
+          {result.matchedAgent ? (
+            <MatchedAgentLine
+              agent={result.matchedAgent}
+              serverId={result.serverId}
               query={query}
-              text={result.title}
-              style={styles.title}
-              numberOfLines={1}
             />
-            <SubtitleWithTimestamp
-              query={query}
-              subtitle={result.subtitle}
-              activityAt={result.activityAt}
-              testID="command-center-workspace-subtitle"
-            />
-            {result.matchedAgent ? (
-              <MatchedAgentLine
-                agent={result.matchedAgent}
-                serverId={result.serverId}
-                query={query}
-              />
-            ) : null}
-          </View>
-        </View>
-        {result.archived ? <ArchivedBadge /> : null}
-      </View>
-    );
-  }
-  const presentation = result.contribution.presentation;
-  const Icon = presentation.icon;
-  if (presentation.kind === "action") {
-    const hasSublist = Boolean(result.contribution.sublist);
-    const hasTrailing = Boolean(presentation.value || presentation.shortcutKeys || hasSublist);
-    return (
-      <View style={styles.rowContent}>
-        <View style={styles.rowMain}>
-          {Icon ? (
-            <View style={styles.iconSlot}>
-              <Icon size={16} />
-            </View>
           ) : null}
-          <View style={styles.textContent}>
+        </View>
+      </View>
+      {result.archived ? <ArchivedBadge /> : null}
+    </View>
+  );
+}
+
+function ActionResultContent({
+  result,
+  query,
+}: {
+  result: Extract<CommandCenterResult, { kind: "contribution" }>;
+  query: string;
+}) {
+  const shortcutsAvailable = useHardwareKeyboardPresent();
+  const presentation = result.contribution.presentation;
+  if (presentation.kind !== "action") return null;
+  const Icon = presentation.icon;
+  const hasSublist = Boolean(result.contribution.sublist);
+  const hasSubtitle = Boolean(presentation.subtitle);
+  const hasShortcut = Boolean(shortcutsAvailable && presentation.shortcutKeys);
+  const hasTrailing = Boolean(presentation.value || hasShortcut);
+  const titleStyle = hasSubtitle ? styles.title : styles.titleSingleLine;
+  return (
+    <View style={styles.rowContent}>
+      <View
+        style={[styles.rowMain, hasSubtitle ? styles.rowMainMultiLine : styles.rowMainSingleLine]}
+      >
+        {Icon ? (
+          <View style={[styles.iconSlot, hasSubtitle ? styles.iconSlotMultiLine : null]}>
+            <Icon size={16} />
+          </View>
+        ) : null}
+        <View style={styles.textContent}>
+          {hasSublist ? (
+            <View style={styles.titleRow}>
+              <QueryHighlightedText
+                query={query}
+                text={presentation.title}
+                style={titleStyle}
+                numberOfLines={1}
+              />
+              <View
+                style={styles.sublistChevron}
+                testID="command-center-sublist-chevron"
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                aria-hidden
+              >
+                <ThemedChevronRight size={14} strokeWidth={2} />
+              </View>
+            </View>
+          ) : (
             <QueryHighlightedText
               query={query}
               text={presentation.title}
-              style={styles.title}
+              style={titleStyle}
               numberOfLines={1}
             />
-            {presentation.subtitle ? (
-              <QueryHighlightedText
-                query={query}
-                text={presentation.subtitle}
-                style={styles.subtitle}
-                numberOfLines={1}
-              />
-            ) : null}
-          </View>
+          )}
+          {presentation.subtitle ? (
+            <QueryHighlightedText
+              query={query}
+              text={presentation.subtitle}
+              style={styles.subtitle}
+              numberOfLines={1}
+            />
+          ) : null}
         </View>
-        {hasTrailing ? (
-          <View style={styles.rowTrailing}>
-            {presentation.value ? (
-              <Text style={styles.rowValue} numberOfLines={1}>
-                {presentation.value}
-              </Text>
-            ) : null}
-            {presentation.shortcutKeys ? (
-              <Shortcut chord={presentation.shortcutKeys} style={styles.rowShortcut} />
-            ) : null}
-            {hasSublist ? <ThemedChevronRight size={14} strokeWidth={2} /> : null}
-          </View>
-        ) : null}
       </View>
-    );
-  }
+      {hasTrailing ? (
+        <View style={styles.rowTrailing} testID="command-center-row-trailing">
+          {presentation.value ? (
+            <Text style={styles.rowValue} numberOfLines={1}>
+              {presentation.value}
+            </Text>
+          ) : null}
+          {hasShortcut && presentation.shortcutKeys ? (
+            <Shortcut chord={presentation.shortcutKeys} style={styles.rowShortcut} />
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ChoiceResultContent({
+  result,
+  query,
+}: {
+  result: Extract<CommandCenterResult, { kind: "contribution" }>;
+  query: string;
+}) {
+  const presentation = result.contribution.presentation;
+  if (presentation.kind !== "choice") return null;
+  const Icon = presentation.icon;
   return (
     <View style={styles.rowContent}>
-      <View style={styles.rowMain}>
+      <View style={[styles.rowMain, styles.rowMainSingleLine]}>
         {Icon ? (
           <View style={styles.iconSlot}>
             <Icon size={16} />
@@ -946,7 +995,9 @@ function ResultContent({
                 query={query}
                 text={part}
                 style={
-                  index === presentation.path.length - 1 ? styles.title : styles.breadcrumbGroup
+                  index === presentation.path.length - 1
+                    ? styles.titleSingleLine
+                    : styles.breadcrumbGroup
                 }
                 numberOfLines={1}
               />
@@ -961,6 +1012,27 @@ function ResultContent({
       ) : null}
     </View>
   );
+}
+
+function ResultContent({
+  result,
+  query,
+  backdrop,
+}: {
+  result: CommandCenterResult;
+  query: string;
+  backdrop: SurfaceBackdrop;
+}) {
+  if (result.kind === "file") {
+    return <FileResultContent result={result} query={query} />;
+  }
+  if (result.kind === "workspace") {
+    return <WorkspaceResultContent result={result} query={query} backdrop={backdrop} />;
+  }
+  if (result.contribution.presentation.kind === "action") {
+    return <ActionResultContent result={result} query={query} />;
+  }
+  return <ChoiceResultContent result={result} query={query} />;
 }
 
 function SectionRow({ row }: { row: Extract<CommandCenterListRow, { kind: "section" }> }) {
@@ -1039,7 +1111,7 @@ export function CommandCenter() {
       item.kind === "section" ? (
         <SectionRow row={item} />
       ) : (
-        <ResultRow
+        <CommandCenterResultRow
           result={item.result}
           height={item.height}
           query={state.query}
@@ -1131,7 +1203,7 @@ export function CommandCenter() {
     onKeyDown: handleOverlayKeyDown,
   });
 
-  const tabOptions = useMemo<CommandCenterTabOption[]>(
+  const tabOptions = useMemo<SegmentedControlOption<CommandCenterTab>[]>(
     () =>
       state.tabs.map((tab) => ({
         value: tab,
@@ -1214,6 +1286,7 @@ export function CommandCenter() {
             <View
               ref={overlayHandle.ref}
               testID="command-center-panel"
+              tabIndex={isWeb ? -1 : undefined}
               style={styles.panel}
               onPointerMove={isWeb ? interaction.pointerMoved : undefined}
             >
@@ -1235,54 +1308,12 @@ export function CommandCenter() {
   );
 }
 
-interface CommandCenterTabOption {
-  value: CommandCenterTab;
-  label: string;
-  testID: string;
-}
-
-function CommandCenterTabPill({
-  option,
-  selected,
-  onSelect,
-  onLayoutPill,
-}: {
-  option: CommandCenterTabOption;
-  selected: boolean;
-  onSelect(tab: CommandCenterTab): void;
-  onLayoutPill(tab: CommandCenterTab, event: LayoutChangeEvent): void;
-}) {
-  const handlePress = useCallback(() => {
-    if (!selected) onSelect(option.value);
-  }, [onSelect, option.value, selected]);
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => onLayoutPill(option.value, event),
-    [onLayoutPill, option.value],
-  );
-  const accessibilityState = useMemo(() => ({ selected }), [selected]);
-  return (
-    <Button
-      variant={selected ? "secondary" : "ghost"}
-      size="sm"
-      numberOfLines={1}
-      accessibilityState={accessibilityState}
-      aria-selected={selected}
-      testID={option.testID}
-      onPress={handlePress}
-      onLayout={handleLayout}
-      style={styles.tabPill}
-    >
-      {option.label}
-    </Button>
-  );
-}
-
 function CommandCenterTabPills({
   options,
   value,
   onValueChange,
 }: {
-  options: readonly CommandCenterTabOption[];
+  options: SegmentedControlOption<CommandCenterTab>[];
   value: CommandCenterTab;
   onValueChange(tab: CommandCenterTab): void;
 }) {
@@ -1350,17 +1381,15 @@ function CommandCenterTabPills({
       style={styles.tabScroll}
       testID="command-center-tabs"
     >
-      <View style={styles.tabList}>
-        {options.map((option) => (
-          <CommandCenterTabPill
-            key={option.value}
-            option={option}
-            selected={option.value === value}
-            onSelect={onValueChange}
-            onLayoutPill={handlePillLayout}
-          />
-        ))}
-      </View>
+      <SegmentedControl
+        variant="pills"
+        size="sm"
+        options={options}
+        value={value}
+        onValueChange={onValueChange}
+        onOptionLayout={handlePillLayout}
+        style={styles.tabList}
+      />
     </ScrollView>
   );
 }
@@ -1462,14 +1491,8 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   tabList: {
-    flexDirection: "row",
-    alignItems: "center",
     flexShrink: 0,
-    gap: theme.spacing[1],
     paddingHorizontal: theme.spacing[4],
-  },
-  tabPill: {
-    flexShrink: 0,
   },
   sublistBar: {
     minHeight: CONTROL_HEIGHTS.sm,
@@ -1521,15 +1544,43 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     flexDirection: "row",
-    alignItems: "flex-start",
     gap: theme.spacing[3],
   },
+  rowMainSingleLine: {
+    alignItems: "center",
+  },
+  rowMainMultiLine: {
+    alignItems: "flex-start",
+  },
   textContent: { flex: 1, minWidth: 0 },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    minWidth: 0,
+  },
+  // Optical nudge: center the chevron glyph on the title text's x-height.
+  sublistChevron: {
+    width: 14,
+    height: 14,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 1,
+  },
   title: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     lineHeight: COMMAND_CENTER_LINE_HEIGHT.title,
     flexShrink: 1,
+    minWidth: 0,
+  },
+  titleSingleLine: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+    flexShrink: 1,
+    minWidth: 0,
   },
   fileLine: {
     flex: 1,
@@ -1560,6 +1611,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  iconSlotMultiLine: {
+    height: COMMAND_CENTER_LINE_HEIGHT.title,
+  },
   projectIconFallbackText: { fontSize: 9 },
   rowTrailing: {
     flexDirection: "row",
@@ -1573,6 +1627,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
     flexShrink: 1,
+    minWidth: 0,
   },
   rowShortcut: { flexShrink: 0 },
   breadcrumb: {
@@ -1587,6 +1642,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
     flexShrink: 1,
+    minWidth: 0,
   },
   breadcrumbGroup: {
     color: theme.colors.foregroundMuted,

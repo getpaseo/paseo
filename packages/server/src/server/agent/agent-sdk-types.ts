@@ -1,15 +1,18 @@
-import type {
-  AgentMetric,
-  AgentOptionControl,
-  AgentOptionSelectControl,
-  AgentOptionToggleControl,
-  AgentProviderNotice,
-  AgentTaskItem,
-  JsonValue,
-  ProviderOptions,
-  ProviderSwitchContextSummary,
-  ProviderSwitchTimelineItem,
-  ToolPolicy,
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentMetric,
+  type AgentModePermissionTier,
+  type AgentOptionControl,
+  type AgentOptionSelectControl,
+  type AgentOptionToggleControl,
+  type AgentProviderNotice,
+  type AgentTaskItem,
+  type JsonValue,
+  type McpToolIdentity,
+  type ProviderOptions,
+  type ProviderSwitchContextSummary,
+  type ProviderSwitchTimelineItem,
+  type ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
@@ -22,13 +25,16 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
+export { AGENT_MODE_PERMISSION_TIERS };
 export type {
   AgentMetric,
+  AgentModePermissionTier,
   AgentOptionControl,
   AgentOptionSelectControl,
   AgentOptionToggleControl,
   AgentProviderNotice,
   AgentTaskItem,
+  McpToolIdentity,
   ProviderSwitchContextSummary,
   ProviderSwitchTimelineItem,
 };
@@ -95,6 +101,7 @@ export interface AgentMode {
   description?: string;
   icon?: string;
   colorTier?: string;
+  permissionTier?: AgentModePermissionTier;
   isUnattended?: boolean;
 }
 
@@ -377,6 +384,7 @@ interface ToolCallBase {
   type: "tool_call";
   callId: string;
   name: string;
+  mcp?: McpToolIdentity;
   detail: ToolCallDetail;
   metadata?: Record<string, unknown>;
   /** Set when the row is a delivered agent message rather than a provider tool call. */
@@ -557,6 +565,7 @@ export interface AgentPermissionRequest {
   id: string;
   provider: AgentProvider;
   name: string;
+  mcp?: McpToolIdentity;
   kind: AgentPermissionRequestKind;
   title?: string;
   description?: string;

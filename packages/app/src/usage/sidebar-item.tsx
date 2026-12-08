@@ -29,14 +29,18 @@ import {
   resolvePinnedUsage,
   type PinnedUsageLayout,
   type PinnedUsageSource,
-  type PinnedUsageWindow,
+  type PinnedUsageValue,
 } from "./pinned";
 import { UsageModal } from "./usage-modal";
 
 const ThemedTriangleAlert = withUnistyles(TriangleAlert);
+
+// One line of the summary: the small text's line box, which the 14px source icon fits inside.
+const SUMMARY_LINE_HEIGHT = 16;
+const SUMMARY_ROW_GAP = 4;
 const errorIconColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
 
-/** Each summary window with data on the usage host, under its source; empty while none has. */
+/** Each pinned value with data on the usage host, under its source; empty while none has. */
 export function useUsageSummary(): readonly PinnedUsageSource[] {
   const { t } = useTranslation();
   const active = useRetainedPanelActive();
@@ -52,8 +56,8 @@ export function useUsageSummary(): readonly PinnedUsageSource[] {
 }
 
 /**
- * The sidebar footer's usage entry: each summary window's source icon and percent, and nothing
- * while no summary window has data, since the footer's Usage icon already opens Usage.
+ * The sidebar footer's usage entry: each pinned window's percent and balance's amount under its
+ * source's icon, and nothing while none has data, since the footer's Usage icon already opens Usage.
  * Pressing it opens the Usage modal.
  */
 export function UsageSidebarItem({ sources }: { sources: readonly PinnedUsageSource[] }) {
@@ -108,8 +112,8 @@ function pinnedUsageLabel(
   sources: readonly PinnedUsageSource[],
   errorLabel: string,
 ): string {
-  const windows = sources.flatMap((source) => source.windows);
-  const summary = windows.map((window) => window.label).join(", ");
+  const values = sources.flatMap((source) => source.values);
+  const summary = values.map((value) => value.label).join(", ");
   const error = sources.some((source) => source.hasError) ? `, ${errorLabel}` : "";
   return `${label}: ${summary}${error}`;
 }
@@ -123,9 +127,10 @@ function layoutWidth(event: LayoutChangeEvent): number {
 }
 
 /**
- * One line: each account's icon, then per window a meter and "31% 5h". Off-screen copies measure
- * the line with full labels, bare period shorthands, and percents alone; the richest layout that
- * fits is shown, and what it leaves out takes no space at all.
+ * One line: each account's icon, then per window a meter and "31% 5h", and per balance "$14/$50
+ * extra". Off-screen copies measure the line with full labels, bare period shorthands, and values
+ * alone; the richest layout that fits is shown, and what it leaves out takes no space at all. When
+ * even the values alone overflow, they wrap onto a second line, each account whole.
  */
 function PinnedUsageTrigger({
   label,
@@ -141,7 +146,7 @@ function PinnedUsageTrigger({
   const [available, setAvailable] = useState<number | null>(null);
   const [labelsWidth, setLabelsWidth] = useState<number | null>(null);
   const [compactWidth, setCompactWidth] = useState<number | null>(null);
-  const [percentsWidth, setPercentsWidth] = useState<number | null>(null);
+  const [valuesWidth, setValuesWidth] = useState<number | null>(null);
   const handleAvailableLayout = useCallback((event: LayoutChangeEvent) => {
     setAvailable(layoutWidth(event));
   }, []);
@@ -151,15 +156,18 @@ function PinnedUsageTrigger({
   const handleCompactLayout = useCallback((event: LayoutChangeEvent) => {
     setCompactWidth(layoutWidth(event));
   }, []);
-  const handlePercentsLayout = useCallback((event: LayoutChangeEvent) => {
-    setPercentsWidth(layoutWidth(event));
+  const handleValuesLayout = useCallback((event: LayoutChangeEvent) => {
+    setValuesWidth(layoutWidth(event));
   }, []);
   const layout = choosePinnedUsageLayout({
     available,
     labelsWidth,
     compactWidth,
-    percentsWidth,
-    windowCount: sources.reduce((count, source) => count + source.windows.length, 0),
+    valuesWidth,
+    meterCount: sources.reduce(
+      (count, source) => count + source.values.filter((value) => value.meter).length,
+      0,
+    ),
   });
   return (
     <PressHighlight
@@ -170,8 +178,14 @@ function PinnedUsageTrigger({
       highlightStyle={styles.triggerPressed}
       testID="sidebar-usage"
     >
-      <View style={styles.line} onLayout={handleAvailableLayout}>
-        <PinnedUsageLine sources={sources} layout={layout} />
+      <View
+        style={[
+          layout === "wrapped" ? styles.wrappedLine : styles.line,
+          !layout && styles.unmeasured,
+        ]}
+        onLayout={handleAvailableLayout}
+      >
+        <PinnedUsageLine sources={sources} layout={layout ?? "labels"} />
       </View>
       <View
         style={styles.measure}
@@ -186,23 +200,23 @@ function PinnedUsageTrigger({
         <View style={styles.measured} onLayout={handleCompactLayout}>
           <PinnedUsageLine sources={sources} layout="compact" measuring />
         </View>
-        <View style={styles.measured} onLayout={handlePercentsLayout}>
-          <PinnedUsageLine sources={sources} layout="percents" measuring />
+        <View style={styles.measured} onLayout={handleValuesLayout}>
+          <PinnedUsageLine sources={sources} layout="values" measuring />
         </View>
       </View>
     </PressHighlight>
   );
 }
 
-function windowSuffix(window: PinnedUsageWindow, layout: PinnedUsageLayout): string {
-  if (layout === "percents") return "";
-  if (layout === "compact") return window.compactLabel;
-  return window.shortLabel;
+function valueSuffix(value: PinnedUsageValue, layout: PinnedUsageLayout): string {
+  if (layout === "labels" || layout === "meters") return value.shortLabel;
+  if (layout === "compact") return value.compactLabel;
+  return "";
 }
 
 /**
- * The line's items as direct children of one row, so every meter shares the leftover width
- * equally.
+ * On one line the items are direct children of the row, so every meter shares the leftover width
+ * equally. Wrapped, each account is one group, so its icon never ends a line apart from its values.
  */
 function PinnedUsageLine({
   sources,
@@ -213,44 +227,55 @@ function PinnedUsageLine({
   layout: PinnedUsageLayout;
   measuring?: boolean;
 }) {
-  return sources.map((source, sourceIndex) => (
-    <Fragment key={source.key}>
-      <View
-        style={[styles.source, sourceIndex === 0 ? null : styles.sourceGap]}
-        testID={measuring ? undefined : "sidebar-usage-source"}
-      >
-        <UsageSourceIcon svg={source.icon} size={14} />
-        {source.hasError ? (
-          <ThemedTriangleAlert
-            size={12}
-            uniProps={errorIconColor}
-            testID={measuring ? undefined : "sidebar-usage-error"}
-          />
-        ) : null}
+  const wrapped = layout === "wrapped";
+  return sources.map((source, sourceIndex) => {
+    const items = (
+      <>
+        <View
+          style={[styles.source, sourceIndex === 0 || wrapped ? null : styles.sourceGap]}
+          testID={measuring ? undefined : "sidebar-usage-source"}
+        >
+          <UsageSourceIcon svg={source.icon} size={14} />
+          {source.hasError ? (
+            <ThemedTriangleAlert
+              size={12}
+              uniProps={errorIconColor}
+              testID={measuring ? undefined : "sidebar-usage-error"}
+            />
+          ) : null}
+        </View>
+        {source.values.map((value, valueIndex) => {
+          const leadStyle = valueIndex === 0 ? styles.iconGap : styles.valueGap;
+          const suffix = valueSuffix(value, layout);
+          const meter = layout === "meters" ? value.meter : null;
+          return (
+            <Fragment key={value.key}>
+              {meter ? (
+                <View style={[styles.meterSlot, leadStyle]}>
+                  <UsageMeter percent={meter.percent} tone={meter.tone} quiet />
+                </View>
+              ) : null}
+              <Text
+                style={[styles.value, meter ? null : leadStyle]}
+                numberOfLines={1}
+                testID={measuring ? undefined : "sidebar-usage-pinned-value"}
+              >
+                {value.valueText}
+                {suffix === "" ? null : <Text style={styles.valueLabel}>{` ${suffix}`}</Text>}
+              </Text>
+            </Fragment>
+          );
+        })}
+      </>
+    );
+    return wrapped ? (
+      <View key={source.key} style={styles.group}>
+        {items}
       </View>
-      {source.windows.map((window, windowIndex) => {
-        const leadStyle = windowIndex === 0 ? styles.iconGap : styles.windowGap;
-        const suffix = windowSuffix(window, layout);
-        return (
-          <Fragment key={window.key}>
-            {layout === "meters" ? (
-              <View style={[styles.meterSlot, leadStyle]}>
-                <UsageMeter percent={window.percent} tone={window.tone} quiet />
-              </View>
-            ) : null}
-            <Text
-              style={[styles.percent, layout === "meters" ? null : leadStyle]}
-              numberOfLines={1}
-              testID={measuring ? undefined : "sidebar-usage-pinned-window"}
-            >
-              {window.percentText}
-              {suffix === "" ? null : <Text style={styles.windowLabel}>{` ${suffix}`}</Text>}
-            </Text>
-          </Fragment>
-        );
-      })}
-    </Fragment>
-  ));
+    ) : (
+      <Fragment key={source.key}>{items}</Fragment>
+    );
+  });
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -278,6 +303,28 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     overflow: "hidden",
   },
+  // At most two lines: a third would start below the cap and is cut off. The gaps between groups
+  // match the one-line gap between accounts, and no group starts a line indented.
+  wrappedLine: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: theme.spacing[3],
+    rowGap: SUMMARY_ROW_GAP,
+    maxHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP,
+    overflow: "hidden",
+  },
+  group: {
+    height: SUMMARY_LINE_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  // Still measures the available width, but paints nothing until a layout is chosen.
+  unmeasured: {
+    opacity: 0,
+  },
   // Wide enough that nothing inside wraps or shrinks; each child reports its natural width.
   measure: {
     position: "absolute",
@@ -302,7 +349,7 @@ const styles = StyleSheet.create((theme) => ({
   iconGap: {
     marginLeft: theme.spacing[1.5],
   },
-  windowGap: {
+  valueGap: {
     marginLeft: theme.spacing[2],
   },
   // Every slot takes an equal share of the leftover width, so the line fills the row.
@@ -313,13 +360,14 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: MIN_METER_WIDTH,
     marginRight: METER_GAP,
   },
-  percent: {
+  value: {
     flexShrink: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
+    lineHeight: SUMMARY_LINE_HEIGHT,
     fontVariant: ["tabular-nums"],
   },
-  windowLabel: {
+  valueLabel: {
     color: theme.colors.foregroundMuted,
   },
 }));

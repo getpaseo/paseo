@@ -2,8 +2,8 @@
 title: Migrate a plugin to runtime entries
 description: Mechanical migration from a mixed plugin entry to explicit client and server entries.
 nav: Migration
-order: 48
-category: Plugins
+order: 50
+category: Reference
 ---
 
 # Migrate a plugin to runtime entries
@@ -93,6 +93,7 @@ Use this table as the complete registration checklist.
 | `plugin.addTimelineTransformer(transformer)` in the old root entry                            | `client.addTimelineTransformer(transformer)` in `index.client.tsx`                                                                                            |
 | `plugin.addTimelineRenderer(renderer)` in the old root entry                                  | `client.addTimelineRenderer(renderer)` in `index.client.tsx`                                                                                                  |
 | New pinned timeline footer                                                                    | `client.addTimelineFooter({ id, Component, replaces })` in `index.client.tsx`; see [pin content below the timeline](reference#pin-content-below-the-timeline) |
+| New chat footer item contribution                                                             | `client.addChatFooterItem({ id, Component })` in `index.client.tsx`; see [chat footer items](reference#chat-footer-items)                                     |
 | `import { defineRpc, defineAttachmentSource } from "@getpaseo/plugin/server"` in shared files | `import { defineRpc, defineAttachmentSource } from "@getpaseo/plugin"`                                                                                        |
 | `ZodOutput<typeof contract.input>` handler parameter types                                    | `RpcInput<typeof contract>` from `@getpaseo/plugin`; `RpcOutput` for return types                                                                             |
 
@@ -220,7 +221,9 @@ A plugin that reads `event.timeline` now fails typecheck. Read the turn from the
 const turn = await context.paseo.agents
   .ref(event.agent.id)
   .timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
-const items = turn.entries.filter((entry) => entry.turnId === event.turnId).map(({ item }) => item);
+const items = turn.entries
+  .filter((entry) => entry.turnId === event.turnId)
+  .map(({ item }) => item);
 ```
 
 The filter drops entries from a turn that started after this one ended, such as a follow-up another plugin sent. The list is empty when such a turn has already started, or when `event.turnId` is `null`.

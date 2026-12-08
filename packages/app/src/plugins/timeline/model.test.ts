@@ -53,6 +53,7 @@ function plugin(input: {
     timelineRenderers: [],
     timelineFooters: [],
     notificationOpenHandlers: [],
+    chatFooterItems: [],
   };
 }
 

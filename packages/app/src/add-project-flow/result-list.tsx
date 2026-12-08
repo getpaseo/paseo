@@ -198,6 +198,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: theme.spacing[3] * 2 + TITLE_LINE_HEIGHT + SUBTITLE_LINE_HEIGHT,
     paddingVertical: theme.spacing[3],
     justifyContent: "flex-start",
+    outlineOffset: -2,
     gap: theme.spacing[3],
   },
   rowActive: {

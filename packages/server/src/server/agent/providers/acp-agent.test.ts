@@ -50,6 +50,7 @@ import {
   transformCopilotConfigOptions,
   transformCopilotModeId,
   transformCopilotSessionResponse,
+  transformCopilotToolSnapshot,
   writeCopilotProviderMode,
 } from "./copilot-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
@@ -1182,6 +1183,152 @@ describe("ACP selection validity helpers", () => {
       hasAvailableModels: true,
     });
     expect(result.configOption?.id).toBe("model");
+  });
+});
+
+describe("ACP search tool details", () => {
+  function completedSearchDetail(
+    start: Record<string, unknown>,
+    end: Record<string, unknown>,
+  ): unknown {
+    const internals = asInternals<ACPSessionInternals>(createSession());
+    internals.translateSessionUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "ws-1",
+      kind: "search",
+      status: "in_progress",
+      title: "Web search:",
+      ...start,
+    } as SessionUpdate);
+    const events = internals.translateSessionUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "ws-1",
+      status: "completed",
+      ...end,
+    } as SessionUpdate);
+    const last = events.at(-1);
+    if (last?.type !== "timeline" || last.item.type !== "tool_call") {
+      throw new Error("Expected a tool call timeline item");
+    }
+    return last.item.detail;
+  }
+
+  test("reads a Grok web search query and its sources", () => {
+    const detail = completedSearchDetail(
+      { rawInput: { variant: "WebSearch", backend: true } },
+      {
+        title: "Web search:",
+        rawOutput: {
+          action: {
+            type: "search",
+            query: "react native onLayout nativeEvent",
+            sources: [
+              { type: "url", url: "https://reactnative.dev/docs/layoutevent" },
+              { type: "url", url: "https://stackoverflow.com/questions/56738500" },
+              { type: "url", url: "https://reactnative.dev/docs/layoutevent" },
+            ],
+          },
+          id: "ws-1",
+          status: "completed",
+        },
+      },
+    );
+    expect(detail).toEqual({
+      type: "search",
+      query: "react native onLayout nativeEvent",
+      toolName: "web_search",
+      webResults: [
+        {
+          title: "https://reactnative.dev/docs/layoutevent",
+          url: "https://reactnative.dev/docs/layoutevent",
+        },
+        {
+          title: "https://stackoverflow.com/questions/56738500",
+          url: "https://stackoverflow.com/questions/56738500",
+        },
+      ],
+    });
+  });
+
+  test("shows the page a Grok open_page action opened", () => {
+    const detail = completedSearchDetail(
+      { rawInput: { variant: "WebSearch", backend: true } },
+      {
+        rawOutput: {
+          action: { type: "open_page", url: "https://reactnative.dev/docs/view" },
+          id: "ws-1",
+          status: "completed",
+        },
+      },
+    );
+    expect(detail).toEqual({
+      type: "search",
+      query: "https://reactnative.dev/docs/view",
+      toolName: "web_search",
+      webResults: [
+        { title: "https://reactnative.dev/docs/view", url: "https://reactnative.dev/docs/view" },
+      ],
+    });
+  });
+
+  test("lists web resource_link content blocks as results", () => {
+    const detail = completedSearchDetail(
+      { title: "Search the web", rawInput: { query: "acp spec" } },
+      {
+        content: [
+          {
+            type: "content",
+            content: {
+              type: "resource_link",
+              uri: "https://agentclientprotocol.com/",
+              name: "ACP",
+            },
+          },
+          {
+            type: "content",
+            content: {
+              type: "resource_link",
+              uri: "https://github.com/agentclientprotocol",
+              name: "repo",
+              title: "ACP on GitHub",
+            },
+          },
+        ],
+      },
+    );
+    expect(detail).toEqual({
+      type: "search",
+      query: "acp spec",
+      toolName: "web_search",
+      content: "https://agentclientprotocol.com/\nACP on GitHub",
+      webResults: [
+        { title: "ACP", url: "https://agentclientprotocol.com/" },
+        { title: "ACP on GitHub", url: "https://github.com/agentclientprotocol" },
+      ],
+    });
+  });
+
+  test("keeps a file search as a plain search", () => {
+    const detail = completedSearchDetail(
+      { title: "Find a.ts", rawInput: { pattern: "*.ts" } },
+      {
+        content: [
+          {
+            type: "content",
+            content: { type: "resource_link", uri: "file:///repo/a.ts", name: "a.ts" },
+          },
+          { type: "content", content: { type: "text", text: "a.ts:1" } },
+        ],
+        locations: [{ path: "/repo/a.ts" }],
+      },
+    );
+    expect(detail).toEqual({
+      type: "search",
+      query: "*.ts",
+      toolName: "search",
+      content: "file:///repo/a.ts\na.ts:1",
+      filePaths: ["/repo/a.ts"],
+    });
   });
 });
 
@@ -6607,5 +6754,102 @@ lines.on("line", (line) => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("ACPAgentSession MCP tool identity", () => {
+  function createMcpSession(
+    toolSnapshotTransformer?: typeof transformCopilotToolSnapshot,
+  ): ACPAgentSession {
+    return new ACPAgentSession(
+      {
+        provider: "claude-acp",
+        cwd: "/tmp/paseo-acp-test",
+        mcpServers: { test_mcp: { type: "stdio", command: "echo-mcp" } },
+      },
+      {
+        provider: "claude-acp",
+        logger: createTestLogger(),
+        defaultCommand: ["claude", "--acp"],
+        defaultModes: [],
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: true,
+          supportsMcpServers: true,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+        },
+        toolSnapshotTransformer,
+      },
+    );
+  }
+
+  async function observeCall(
+    session: ACPAgentSession,
+    toolCall: Record<string, unknown>,
+    permissionToolCall: Record<string, unknown>,
+  ): Promise<AgentStreamEvent[]> {
+    const events: AgentStreamEvent[] = [];
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    session.subscribe((event) => events.push(event));
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: { sessionUpdate: "tool_call", toolCallId: "ping", ...toolCall },
+    } as never);
+    void session.requestPermission({
+      sessionId: "session-1",
+      toolCall: { toolCallId: "ping", ...permissionToolCall },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    } as never);
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: { sessionUpdate: "tool_call_update", toolCallId: "ping", status: "completed" },
+    });
+    return events;
+  }
+
+  function identities(events: AgentStreamEvent[]) {
+    return events.flatMap((event) => {
+      if (event.type === "permission_requested") return [event.request.mcp];
+      if (event.type === "timeline" && event.item.type === "tool_call") return [event.item.mcp];
+      return [];
+    });
+  }
+
+  test.each([
+    { source: "name", toolCall: { title: "Ping", name: "mcp__test_mcp__echo_ping" } },
+    // Zed's convention for agents built before ACP had `name`.
+    {
+      source: "_meta",
+      toolCall: { title: "Ping", _meta: { tool_name: "mcp_test_mcp_echo_ping" } },
+    },
+  ])("reads the server and tool from $source", async ({ toolCall }) => {
+    const events = await observeCall(createMcpSession(), toolCall, { title: "Ping" });
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+    expect(identities(events)).toEqual([mcp, mcp, mcp]);
+  });
+
+  test("reads Copilot's `<server>-<tool>` title and keeps it for the permission", async () => {
+    // Captured from Copilot CLI 1.0.121: only the first update names the server.
+    const events = await observeCall(
+      createMcpSession(transformCopilotToolSnapshot),
+      { title: "test_mcp-echo_ping", kind: "other" },
+      { title: "echo_ping", kind: "other" },
+    );
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+    expect(identities(events)).toEqual([mcp, mcp, mcp]);
+  });
+
+  test("leaves a built-in tool without an MCP identity", async () => {
+    const events = await observeCall(
+      createMcpSession(transformCopilotToolSnapshot),
+      { title: "test_mcp-notes.md", kind: "read" },
+      { title: "test_mcp-notes.md", kind: "read" },
+    );
+
+    expect(identities(events)).toEqual([undefined, undefined, undefined]);
   });
 });

@@ -32,7 +32,9 @@ class FakePluginRegistry implements PluginNotificationOpenRegistry {
 
   install(plugin: InstalledPlugin): void {
     this.plugins = [
-      ...this.plugins.filter((p) => !(p.serverId === plugin.serverId && p.id === plugin.id)),
+      ...this.plugins.filter(
+        (p) => !(p.serverId === plugin.serverId && p.id === plugin.id),
+      ),
       plugin,
     ];
     this.notify();
@@ -101,6 +103,7 @@ function makeInstalledPlugin(input: {
     timelineTransformers: [],
     timelineRenderers: [],
     timelineFooters: [],
+    chatFooterItems: [],
     notificationOpenHandlers: input.handlers ?? [],
   };
 }
@@ -110,7 +113,8 @@ function createHarness(registry = new FakePluginRegistry()) {
   const workspaces: Array<{ serverId: string; workspaceId: string }> = [];
   const routes: string[] = [];
   const focusedHosts: string[] = [];
-  const errors: Array<{ error: unknown; serverId: string; pluginId: string }> = [];
+  const errors: Array<{ error: unknown; serverId: string; pluginId: string }> =
+    [];
 
   return {
     registry,
@@ -159,7 +163,10 @@ describe("openPluginNotification", () => {
           ({ event, openScreen, navigation }) => {
             receivedEvents.push(event);
             if (typeof event.data?.agentId === "string") {
-              navigation.openAgent({ agentId: event.data.agentId, focusHost: true });
+              navigation.openAgent({
+                agentId: event.data.agentId,
+                focusHost: true,
+              });
             } else {
               openScreen({
                 screenId: "report",
@@ -176,7 +183,10 @@ describe("openPluginNotification", () => {
       serverId: "srv-1",
       pluginId: "ci-alerts",
       notificationId: "notif-42",
-      open: { type: "workspace", workspaceId: "ws-ignored-because-handler-ran" },
+      open: {
+        type: "workspace",
+        workspaceId: "ws-ignored-because-handler-ran",
+      },
       data: { buildId: 42 },
     });
 
@@ -187,7 +197,9 @@ describe("openPluginNotification", () => {
         data: { buildId: 42 },
       },
     ]);
-    expect(harness.routes).toEqual(["/h/srv-1/plugin/ci-alerts/surface/report?param.buildId=42"]);
+    expect(harness.routes).toEqual([
+      "/h/srv-1/plugin/ci-alerts/surface/report?param.buildId=42",
+    ]);
     expect(harness.workspaces).toEqual([]);
   });
 
@@ -219,7 +231,10 @@ describe("openPluginNotification", () => {
         handlers: [
           ({ event, navigation }) => {
             if (typeof event.data?.agentId === "string") {
-              navigation.openAgent({ agentId: event.data.agentId, focusHost: true });
+              navigation.openAgent({
+                agentId: event.data.agentId,
+                focusHost: true,
+              });
             }
           },
         ],
@@ -228,7 +243,9 @@ describe("openPluginNotification", () => {
     harness.registry.setCatalogStatus("srv-1", "ready");
 
     await pending;
-    expect(harness.agents).toEqual([{ serverId: "srv-1", agentId: "agent-99" }]);
+    expect(harness.agents).toEqual([
+      { serverId: "srv-1", agentId: "agent-99" },
+    ]);
     expect(harness.focusedHosts).toEqual(["srv-1"]);
   });
 
@@ -260,7 +277,9 @@ describe("openPluginNotification", () => {
       notificationId: "n-workspace",
       open: { type: "workspace", workspaceId: "ws-1" },
     });
-    expect(harness.workspaces).toEqual([{ serverId: "srv-1", workspaceId: "ws-1" }]);
+    expect(harness.workspaces).toEqual([
+      { serverId: "srv-1", workspaceId: "ws-1" },
+    ]);
 
     await harness.dispatch({
       kind: "plugin",
@@ -316,7 +335,9 @@ describe("openPluginNotification", () => {
     });
 
     expect(harness.errors).toHaveLength(1);
-    expect(harness.routes).toEqual(["/h/srv-1/plugin/buggy-plugin/surface/main"]);
+    expect(harness.routes).toEqual([
+      "/h/srv-1/plugin/buggy-plugin/surface/main",
+    ]);
   });
 
   it("falls back to declarative open when every registered onNotificationOpen handler throws", async () => {
@@ -343,6 +364,8 @@ describe("openPluginNotification", () => {
     });
 
     expect(harness.errors).toHaveLength(1);
-    expect(harness.agents).toEqual([{ serverId: "srv-1", agentId: "agent-fallback" }]);
+    expect(harness.agents).toEqual([
+      { serverId: "srv-1", agentId: "agent-fallback" },
+    ]);
   });
 });

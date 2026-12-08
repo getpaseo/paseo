@@ -1,9 +1,9 @@
 ---
 title: Hub triggers
 description: Connect events, schedules, and webhooks to agents running on your Paseo daemons.
-nav: Triggers
+nav: Overview
 order: 64
-category: Hub
+category: Triggers
 ---
 
 # Triggers

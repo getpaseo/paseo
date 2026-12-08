@@ -494,6 +494,7 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
     callId: data.callId,
     name: data.name,
     detail: data.detail,
+    ...(data.mcp ? { mcp: data.mcp } : {}),
     ...(data.metadata ? { metadata: data.metadata } : {}),
     ...(data.agentMessage ? { agentMessage: data.agentMessage } : {}),
   };
@@ -706,31 +707,34 @@ function deserializeBuiltinTimelineItem(
       };
     case "provider_switch":
       return deserializeProviderSwitchItem(base, item);
-    case "tool_call": {
-      const tool = item.item;
-      if (tool.type !== "tool_call") {
-        throw new Error("Stored tool call contains a non-tool timeline item");
-      }
+    case "tool_call":
       return {
         ...base,
         kind: item.kind,
         ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
-        payload: {
-          source: "agent",
-          data: {
-            provider: item.provider,
-            callId: tool.callId,
-            name: tool.name,
-            status: tool.status,
-            error: tool.error,
-            detail: tool.detail,
-            ...(tool.metadata ? { metadata: tool.metadata } : {}),
-            ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
-          },
-        },
+        payload: { source: "agent", data: deserializeAgentToolCall(item) },
       };
-    }
   }
+}
+
+function deserializeAgentToolCall(
+  stored: Extract<StoredTimelineItem, { kind: "tool_call" }>,
+): AgentToolCallData {
+  const tool = stored.item;
+  if (tool.type !== "tool_call") {
+    throw new Error("Stored tool call contains a non-tool timeline item");
+  }
+  return {
+    provider: stored.provider,
+    callId: tool.callId,
+    name: tool.name,
+    status: tool.status,
+    error: tool.error,
+    detail: tool.detail,
+    ...(tool.mcp ? { mcp: tool.mcp } : {}),
+    ...(tool.metadata ? { metadata: tool.metadata } : {}),
+    ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
+  };
 }
 
 function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"] {

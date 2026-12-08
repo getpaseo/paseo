@@ -16,6 +16,8 @@ const RESIDENT_VIEWPORT_HEIGHT = 800;
 const residentWebviewsByBrowserId = new Map<string, HTMLElement>();
 const residentSurfacesByBrowserId = new Map<string, HTMLElement>();
 const residentWebviewSizesByBrowserId = new Map<string, { width: number; height: number }>();
+const presentedSurfaces = new WeakSet<HTMLElement>();
+const pointerSuspensions = new Set<symbol>();
 
 interface BrowserWebviewElement extends HTMLElement {
   src: string;
@@ -133,6 +135,31 @@ function applyResidentHostParkingStyle(host: HTMLElement): void {
   host.style.transform = "";
 }
 
+function applySurfacePointerEvents(surface: HTMLElement): void {
+  surface.style.pointerEvents =
+    presentedSurfaces.has(surface) && pointerSuspensions.size === 0 ? "auto" : "none";
+}
+
+function applyAllSurfacePointerEvents(): void {
+  for (const surface of residentSurfacesByBrowserId.values()) {
+    applySurfacePointerEvents(surface);
+  }
+}
+
+/**
+ * A browser page runs out of process and takes the pointer events over it. An app drag that
+ * crosses browser surfaces holds them off until it calls the returned release.
+ */
+export function suspendBrowserSurfacePointerEvents(): () => void {
+  const suspension = Symbol();
+  pointerSuspensions.add(suspension);
+  applyAllSurfacePointerEvents();
+  return () => {
+    pointerSuspensions.delete(suspension);
+    applyAllSurfacePointerEvents();
+  };
+}
+
 function applyParkedBrowserSurfaceStyle(surface: HTMLElement): void {
   surface.setAttribute("aria-hidden", "true");
   surface.setAttribute("inert", "");
@@ -144,7 +171,8 @@ function applyParkedBrowserSurfaceStyle(surface: HTMLElement): void {
   surface.style.height = "1px";
   surface.style.overflow = "hidden";
   surface.style.opacity = "1";
-  surface.style.pointerEvents = "none";
+  presentedSurfaces.delete(surface);
+  applySurfacePointerEvents(surface);
   surface.style.display = "block";
   surface.style.visibility = "visible";
   surface.style.transform = "";
@@ -310,7 +338,12 @@ export function presentBrowserWebview(
   surface.style.height = `${Math.max(0, surfaceBottom - surfaceTop)}px`;
   surface.style.overflow = "hidden";
   surface.style.opacity = "1";
-  surface.style.pointerEvents = hasVisibleArea ? "auto" : "none";
+  if (hasVisibleArea) {
+    presentedSurfaces.add(surface);
+  } else {
+    presentedSurfaces.delete(surface);
+  }
+  applySurfacePointerEvents(surface);
   surface.style.display = "flex";
   surface.style.visibility = "visible";
   clearResidentWebviewParkingStyle(webview);

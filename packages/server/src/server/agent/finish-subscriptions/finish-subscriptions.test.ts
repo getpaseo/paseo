@@ -215,7 +215,8 @@ function outcome(
   };
 }
 async function until(check: () => boolean) {
-  await expect.poll(check).toBe(true);
+  // Notices follow real file writes, which can stall past the 1s poll default on Windows CI.
+  await expect.poll(check, { timeout: 10_000 }).toBe(true);
 }
 
 test("retains intent until parent dispatch acknowledgment, then restart sends nothing", async () => {
@@ -1860,6 +1861,9 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
         }),
       ).toContain("turn");
 
+      // Middle's watch on Sub ends after its notice is dispatched. Ending Middle's turn first would
+      // still count Sub as a delegate and report "still waiting" instead of Middle's final result.
+      await until(() => !daemon.finishSubscriptions.hasPendingForCaller(middle.id));
       middle.session.completeTurn("Middle final after mixed batch");
       await until(() => daemon.delivery.hasPending(parent.id));
       await daemon.tickTimers();

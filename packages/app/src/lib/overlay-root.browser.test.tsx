@@ -677,4 +677,78 @@ describe("an overlay registration covers the app while it holds focus", () => {
       teardown();
     }
   });
+
+  it("wraps plain Tab inside an overlay focus trap while letting Ctrl+Tab pass through", async () => {
+    const container = document.createElement("div");
+    const opener = document.createElement("button");
+    opener.textContent = "Open";
+    document.body.append(opener, container);
+    const root = createRegistriesRoot(container);
+
+    function TwoButtonOverlay({ active }: { active: boolean }) {
+      const overlay = useOverlayRegistration({
+        keys: ["Escape"],
+        active,
+        layer: 20,
+        onKeyDown: () => false,
+      });
+      return active ? (
+        <div
+          data-testid="modal-scope"
+          ref={overlay.ref as RefCallback<HTMLDivElement>}
+          tabIndex={-1}
+        >
+          <button data-testid="modal-first" type="button">
+            First
+          </button>
+          <button data-testid="modal-last" type="button">
+            Last
+          </button>
+        </div>
+      ) : null;
+    }
+
+    try {
+      opener.focus();
+
+      flushSync(() => root.render(<TwoButtonOverlay active />));
+      await nextFrame();
+
+      const first = document.querySelector<HTMLButtonElement>('[data-testid="modal-first"]')!;
+      const last = document.querySelector<HTMLButtonElement>('[data-testid="modal-last"]')!;
+      expect(document.activeElement).toBe(first);
+
+      // Plain Tab at the end of the overlay's focus order wraps to the first focusable element.
+      last.focus();
+      const tabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(tabEvent);
+      expect(tabEvent.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(first);
+
+      // Ctrl+Tab at the end of an overlay's focus order must not wrap focus.
+      last.focus();
+      const ctrlTabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(ctrlTabEvent);
+      expect(ctrlTabEvent.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(last);
+
+      // Closing the overlay restores focus to the opener.
+      flushSync(() => root.render(<TwoButtonOverlay active={false} />));
+      await nextFrame();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      root.unmount();
+      container.remove();
+      opener.remove();
+    }
+  });
 });
