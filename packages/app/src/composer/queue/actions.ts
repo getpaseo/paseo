@@ -162,8 +162,64 @@ function settleOptimisticPromotedSubmissions(
   }
 }
 
+/**
+ * Watches promoted rows after the host schedules delivery so optimistic timeline submissions roll
+ * back if delivery fails (host returns rows to a held queue) or only an earlier subgroup actually
+ * dispatches (e.g. a server-only session-mode boundary keeps a later row queued).
+ */
+function watchPromotedSubmissions(input: {
+  model: Pick<AgentQueueModel, "getSnapshot" | "subscribe">;
+  submission: MessageSubmissionWriter | undefined;
+  agentId: string | undefined;
+  batchIds: readonly string[];
+  optimisticIds: readonly string[];
+}): void {
+  const { model, submission, agentId, batchIds, optimisticIds } = input;
+  if (!submission || !agentId || optimisticIds.length === 0) return;
+
+  const remaining = new Set(optimisticIds);
+  let unsubscribe: (() => void) | null = null;
+
+  const reconcile = (): void => {
+    const snapshot = model.getSnapshot();
+    const byId = new Map(snapshot.items.map((item) => [item.id, item]));
+
+    for (let index = 0; index < batchIds.length; index += 1) {
+      const id = batchIds[index];
+      if (!remaining.has(id)) continue;
+      const item = byId.get(id);
+      if (!item) {
+        remaining.delete(id);
+        continue;
+      }
+      if (item.state !== "queued" || snapshot.busy.has(id)) {
+        continue;
+      }
+      const earlierAdvanced = batchIds.slice(0, index).some((earlierId) => {
+        const earlier = byId.get(earlierId);
+        return !earlier || earlier.state === "dispatching";
+      });
+      if (snapshot.held || earlierAdvanced) {
+        submission.reject(agentId, id);
+        remaining.delete(id);
+      }
+    }
+
+    if (remaining.size === 0 && unsubscribe) {
+      unsubscribe();
+      unsubscribe = null;
+    }
+  };
+
+  reconcile();
+  if (remaining.size > 0) {
+    unsubscribe = model.subscribe(reconcile);
+  }
+}
+
 export async function sendQueuedMessageNow(input: {
-  model: Pick<AgentQueueModel, "promote" | "getSnapshot">;
+  model: Pick<AgentQueueModel, "promote" | "getSnapshot"> &
+    Partial<Pick<AgentQueueModel, "subscribe">>;
   agentId?: string;
   messageId: string;
   sendBehavior: SendBehavior;
@@ -210,6 +266,15 @@ export async function sendQueuedMessageNow(input: {
       optimisticIds,
       result?.promoted ? "accept" : "reject",
     );
+    if (result?.promoted && input.model.subscribe) {
+      watchPromotedSubmissions({
+        model: { getSnapshot: input.model.getSnapshot, subscribe: input.model.subscribe },
+        submission: input.submission,
+        agentId: input.agentId,
+        batchIds: removeIds,
+        optimisticIds,
+      });
+    }
   } catch (error) {
     settleOptimisticPromotedSubmissions(input.submission, input.agentId, optimisticIds, "reject");
     throw error;

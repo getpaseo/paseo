@@ -19466,3 +19466,64 @@ test("finalizeForegroundTurn suppresses transient idle when a queued follow-up i
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("cancelAgentRun during a queued follow-up busy hold stops cleanly without inventing an autonomous run", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-stop-"));
+  const testLogger = createTestLogger();
+  let interruptCalls = 0;
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  session.interrupt = async () => {
+    interruptCalls += 1;
+  };
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), testLogger);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger: testLogger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  let readyFollowUp = true;
+  let stoppedAgentId: string | null = null;
+  manager.onStop((id) => {
+    stoppedAgentId = id;
+    readyFollowUp = false;
+  });
+  manager.setQueuedFollowUpHook({
+    hasReadyFollowUp: () => readyFollowUp,
+    onForegroundTurnFinalized: () => {},
+  });
+
+  try {
+    const stream = manager.streamAgent(agent.id, "Turn 1", { clientMessageId: "t1" });
+    const started = await stream.next();
+    expect(started.value?.type).toBe("turn_started");
+
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: started.value?.type === "turn_started" ? started.value.turnId : undefined,
+    });
+    for await (const _ of stream) {
+      // drain
+    }
+
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+
+    const cancelResult = await manager.cancelAgentRun(agent.id);
+    expect(cancelResult).toEqual({ status: "settled" });
+    expect(stoppedAgentId).toBe(agent.id);
+    expect(interruptCalls).toBe(0);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

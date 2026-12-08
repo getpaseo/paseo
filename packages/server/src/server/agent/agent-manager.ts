@@ -5086,7 +5086,6 @@ export class AgentManager {
       }
       this.heldBusyForQueuedFollowUp.delete(agent.id);
       const turnStartedAt = new Date();
-      this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
       agent.activeForegroundTurnId = turnId;
       this.openActiveTurn(agent, turnId, turnStartedAt);
       agent.attention = { requiresAttention: false };
@@ -5114,6 +5113,9 @@ export class AgentManager {
           options,
           stagedSubmittedPromptEcho,
         });
+        // Keep queued delivery's `started` signal behind prompt publication so queue removals
+        // cannot overtake a slow timeline write.
+        promptStart?.holdStartUntil(submittedPromptReady);
       } else {
         this.dispatchStream(
           agent.id,
@@ -5121,6 +5123,7 @@ export class AgentManager {
           { timestamp: turnStartedAt.toISOString() },
         );
       }
+      this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
       for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
         const isAcceptedTurnStart =
           stagedEvent.type === "turn_started" && getAgentStreamEventTurnId(stagedEvent) === turnId;
@@ -5827,6 +5830,23 @@ export class AgentManager {
     }
   }
 
+  private cancelHeldBusyQueuedFollowUp(
+    agent: ActiveManagedAgent,
+    cause: RunCancellationCause,
+  ): AgentRunCancellationResult {
+    const mutableAgent = agent;
+    if (cause === "stop") {
+      for (const listener of this.stopListeners) listener(agent.id);
+    }
+    this.heldBusyForQueuedFollowUp.delete(agent.id);
+    if (agent.lifecycle === "running") {
+      mutableAgent.lifecycle = agent.lastError ? "error" : "idle";
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
+    }
+    return cause === "stop" ? { status: "settled" } : { status: "not_running" };
+  }
+
   private async cancelAgentRunNow({
     agentId,
     cause,
@@ -5837,6 +5857,9 @@ export class AgentManager {
     stopEntry?: ActiveStopCancellation;
   }): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
+    if (this.heldBusyForQueuedFollowUp.has(agentId) && !this.runs.getRun(agentId)) {
+      return this.cancelHeldBusyQueuedFollowUp(agent, cause);
+    }
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);

@@ -284,6 +284,8 @@ function createVoiceAssistantWebSocketServer(params: {
     setAgentAttentionCallback() {},
     subscribe: () => () => {},
     onStop: () => () => {},
+    setQueuedFollowUpHook() {},
+    reconcileHeldBusyLifecycle() {},
     getMetricsSnapshot: () => ({
       total: 0,
       byLifecycle: {},

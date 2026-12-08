@@ -106,6 +106,14 @@ describe("turn activity", () => {
       }),
     ).toBe(closed);
 
+    // A stale stream_open (such as a late steered user_message) for the closed turn must not re-open it.
+    expect(
+      reduceTurnLiveness(closed, {
+        type: "stream_open",
+        turn: { turnId: "turn-1", startedAt },
+      }),
+    ).toBe(closed);
+
     // A snapshot for a different turn still opens immediately.
     const nextStartedAt = new Date("2026-07-31T10:01:00.000Z");
     expect(

@@ -269,4 +269,97 @@ describe("sendQueuedMessageNow", () => {
     expect(model.getSnapshot().held).toBe(true);
     expect(model.getSnapshot().items.map((item) => item.id)).toEqual(["a"]);
   });
+
+  it("rejects optimistic submissions if the host later returns rows to a held queue after promote", async () => {
+    const daemon = await startAgentQueueDaemon();
+    daemons.push(daemon);
+    await daemon.publish("agent", { held: true, items: [{ ...queued, held: true }] });
+    const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
+    model.subscribe(() => {});
+    await daemon.settle();
+
+    const accepted: string[] = [];
+    const rejected: string[] = [];
+    const submission: MessageSubmissionWriter = {
+      begin: () => {},
+      accept: (_agentId, id) => {
+        accepted.push(id);
+      },
+      reject: (_agentId, id) => {
+        rejected.push(id);
+        return "rejected";
+      },
+    };
+
+    await sendQueuedMessageNow({
+      model,
+      agentId: "agent",
+      messageId: "a",
+      sendBehavior: "steer",
+      submission,
+    });
+    expect(accepted).toEqual(["a"]);
+    expect(rejected).toEqual([]);
+
+    // Provider load fails after promote scheduled delivery; host returns the row to the held queue.
+    await daemon.publish("agent", { held: true, items: [{ ...queued, held: true }] });
+    await daemon.settle();
+
+    expect(rejected).toEqual(["a"]);
+    expect(model.getSnapshot().held).toBe(true);
+    expect(model.getSnapshot().items.map((item) => item.id)).toEqual(["a"]);
+  });
+
+  it("rejects only the trailing optimistic row when the host dispatches an earlier subgroup first", async () => {
+    const daemon = await startAgentQueueDaemon();
+    daemons.push(daemon);
+    const second: PaseoAgentQueueItem = {
+      ...queued,
+      id: "b",
+      seq: 2,
+      text: "second with conflicting session mode on host",
+      attachments: undefined,
+    };
+    await daemon.publish("agent", {
+      held: true,
+      items: [
+        { ...queued, held: true },
+        { ...second, held: true },
+      ],
+    });
+    const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
+    model.subscribe(() => {});
+    await daemon.settle();
+
+    const rejected: string[] = [];
+    const submission: MessageSubmissionWriter = {
+      begin: () => {},
+      accept: () => {},
+      reject: (_agentId, id) => {
+        rejected.push(id);
+        return "rejected";
+      },
+    };
+
+    await sendQueuedMessageNow({
+      model,
+      agentId: "agent",
+      messageId: "b",
+      sendBehavior: "steer",
+      submission,
+    });
+    expect(rejected).toEqual([]);
+
+    // Host dispatches row a first and leaves row b queued (e.g. server-side sessionMode boundary).
+    await daemon.publish("agent", {
+      held: false,
+      items: [
+        { ...queued, state: "dispatching", held: false },
+        { ...second, state: "queued", held: false },
+      ],
+    });
+    await daemon.settle();
+
+    expect(rejected).toEqual(["b"]);
+  });
 });

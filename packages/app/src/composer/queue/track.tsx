@@ -23,6 +23,7 @@ import { COMPOSER_PADDING_HORIZONTAL } from "@/composer/input/toolbar-rails";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
+import type { StreamItem } from "@/types/stream";
 import {
   cancelQueuedMessage,
   editQueuedMessage,
@@ -72,9 +73,11 @@ export function ComposerQueueTrack({
   const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
-  const hiddenIdsList = useSessionStore(
-    useShallow(selectDeliveredQueueIds(queue.items, serverId, agentId)),
+  const deliveredSelector = useMemo(
+    () => createDeliveredQueueIdsSelector(queue.items, serverId, agentId),
+    [agentId, queue.items, serverId],
   );
+  const hiddenIdsList = useSessionStore(deliveredSelector);
   const hiddenIds = useMemo(
     () => (hiddenIdsList.length > 0 ? new Set(hiddenIdsList) : undefined),
     [hiddenIdsList],
@@ -189,60 +192,95 @@ function selectSenderTitles(items: readonly PaseoAgentQueueItem[], hostId: strin
 
 const DELIVERED_TOOL_CALL_PREFIXES = ["paseo-agent-message:", "paseo-change-request:"] as const;
 const EMPTY_DELIVERED_QUEUE_IDS: string[] = [];
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+const streamDeliveredIdsCache = new WeakMap<readonly StreamItem[], ReadonlySet<string>>();
 
-function deliveredIdFromStreamEntry(
-  entry: import("@/types/stream").StreamItem,
-  queueIds: ReadonlySet<string>,
-): string | null {
-  if (entry.kind === "user_message") {
-    if (entry.clientMessageId && queueIds.has(entry.clientMessageId)) return entry.clientMessageId;
-    if (entry.messageId && queueIds.has(entry.messageId)) return entry.messageId;
-    return queueIds.has(entry.id) ? entry.id : null;
+function indexStreamDeliveredIds(stream: readonly StreamItem[] | undefined): ReadonlySet<string> {
+  if (!stream || stream.length === 0) return EMPTY_ID_SET;
+  const cached = streamDeliveredIdsCache.get(stream);
+  if (cached) return cached;
+  const ids = new Set<string>();
+  for (const entry of stream) {
+    if (entry.kind === "user_message") {
+      if (entry.clientMessageId) ids.add(entry.clientMessageId);
+      if (entry.messageId) ids.add(entry.messageId);
+      ids.add(entry.id);
+      continue;
+    }
+    if (entry.kind === "tool_call" && entry.payload.source === "agent") {
+      const callId = entry.payload.data.callId;
+      for (const prefix of DELIVERED_TOOL_CALL_PREFIXES) {
+        if (callId.startsWith(prefix)) {
+          ids.add(callId.slice(prefix.length));
+          break;
+        }
+      }
+    }
   }
-  if (entry.kind !== "tool_call" || entry.payload.source !== "agent") return null;
-  const callId = entry.payload.data.callId;
-  for (const prefix of DELIVERED_TOOL_CALL_PREFIXES) {
-    if (!callId.startsWith(prefix)) continue;
-    const id = callId.slice(prefix.length);
-    if (queueIds.has(id)) return id;
-  }
-  return null;
+  streamDeliveredIdsCache.set(stream, ids);
+  return ids;
 }
 
-function selectDeliveredQueueIds(
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function createDeliveredQueueIdsSelector(
   items: readonly PaseoAgentQueueItem[],
   serverId: string,
   agentId: string,
 ) {
-  return (state: ReturnType<typeof useSessionStore.getState>): string[] => {
-    if (items.length === 0) return EMPTY_DELIVERED_QUEUE_IDS;
-    const session = state.sessions[serverId];
-    if (!session) return EMPTY_DELIVERED_QUEUE_IDS;
-    const queueIds = new Set(items.map((item) => item.id));
-    const delivered = new Set<string>();
+  if (items.length === 0) {
+    return (): string[] => EMPTY_DELIVERED_QUEUE_IDS;
+  }
+  const queueIds = items.map((item) => item.id);
+  let lastHead: readonly StreamItem[] | undefined;
+  let lastTail: readonly StreamItem[] | undefined;
+  let lastSubmissions: unknown;
+  let lastResult: string[] = EMPTY_DELIVERED_QUEUE_IDS;
+  let hasCached = false;
 
-    const submissions = session.messageSubmissions.get(agentId);
-    if (submissions) {
-      for (const submission of submissions) {
-        if (queueIds.has(submission.clientMessageId)) {
-          delivered.add(submission.clientMessageId);
-        }
+  return (state: ReturnType<typeof useSessionStore.getState>): string[] => {
+    const session = state.sessions[serverId];
+    const head = session?.agentStreamHead.get(agentId);
+    const tail = session?.agentStreamTail.get(agentId);
+    const submissions = session?.messageSubmissions.get(agentId);
+    if (hasCached && head === lastHead && tail === lastTail && submissions === lastSubmissions) {
+      return lastResult;
+    }
+    lastHead = head;
+    lastTail = tail;
+    lastSubmissions = submissions;
+    hasCached = true;
+
+    if (!session) {
+      lastResult = EMPTY_DELIVERED_QUEUE_IDS;
+      return lastResult;
+    }
+
+    const submissionIds =
+      submissions && submissions.length > 0
+        ? new Set(submissions.map((submission) => submission.clientMessageId))
+        : EMPTY_ID_SET;
+    const headIds = indexStreamDeliveredIds(head);
+    const tailIds = indexStreamDeliveredIds(tail);
+
+    const delivered: string[] = [];
+    for (const id of queueIds) {
+      if (submissionIds.has(id) || headIds.has(id) || tailIds.has(id)) {
+        delivered.push(id);
       }
     }
 
-    const scanStream = (stream: readonly import("@/types/stream").StreamItem[] | undefined) => {
-      if (!stream || delivered.size === queueIds.size) return;
-      for (let index = stream.length - 1; index >= 0; index -= 1) {
-        const id = deliveredIdFromStreamEntry(stream[index], queueIds);
-        if (id) delivered.add(id);
-        if (delivered.size === queueIds.size) return;
-      }
-    };
-
-    scanStream(session.agentStreamHead.get(agentId));
-    scanStream(session.agentStreamTail.get(agentId));
-
-    return delivered.size === 0 ? EMPTY_DELIVERED_QUEUE_IDS : Array.from(delivered);
+    const next = delivered.length === 0 ? EMPTY_DELIVERED_QUEUE_IDS : delivered;
+    if (!sameStringList(lastResult, next)) {
+      lastResult = next;
+    }
+    return lastResult;
   };
 }
 

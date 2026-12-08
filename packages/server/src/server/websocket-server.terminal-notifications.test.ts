@@ -139,6 +139,8 @@ function createServer(
     setAgentAttentionCallback: vi.fn(),
     subscribe: vi.fn(() => () => {}),
     onStop: () => () => {},
+    setQueuedFollowUpHook: vi.fn(),
+    reconcileHeldBusyLifecycle: vi.fn(),
     getAgent: vi.fn(() => null),
     getLastAssistantMessage: vi.fn(async () => null),
     getMetricsSnapshot: vi.fn(() => ({

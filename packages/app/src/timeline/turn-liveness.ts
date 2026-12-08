@@ -180,5 +180,13 @@ export function reduceTurnLiveness(
     return openTurn(current, transition.activeTurn);
   }
 
+  if (
+    current.phase === "idle" &&
+    current.closedTurnId !== undefined &&
+    transition.turn.turnId !== null &&
+    transition.turn.turnId === current.closedTurnId
+  ) {
+    return current;
+  }
   return openTurn(current, transition.turn);
 }
