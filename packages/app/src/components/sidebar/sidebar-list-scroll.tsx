@@ -3,10 +3,19 @@ import {
   useCallback,
   useContext,
   useRef,
+  useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { ScrollView, View, type CellRendererProps } from "react-native";
+import {
+  ScrollView,
+  View,
+  type CellRendererProps,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
@@ -33,6 +42,104 @@ function measure(view: View | null): Promise<{ y: number; height: number } | nul
   });
 }
 
+/**
+ * How far the list's rows run past the bottom of its visible area, in pixels: negative when they
+ * end above it. The scroll writes it; whatever covers the list's bottom reads it.
+ */
+interface RowsPastBottom {
+  get: () => number;
+  set: (pixels: number) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createRowsPastBottom(): RowsPastBottom {
+  let pixels = 0;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => pixels,
+    set: (next) => {
+      if (next === pixels) return;
+      pixels = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+const RowsPastBottomContext = createContext<RowsPastBottom | null>(null);
+
+/** Shares the sidebar list's extent with what is drawn over its bottom, such as Archived. */
+export function SidebarListExtentProvider({ children }: { children: ReactNode }) {
+  const [rowsPastBottom] = useState(createRowsPastBottom);
+  return (
+    <RowsPastBottomContext.Provider value={rowsPastBottom}>
+      {children}
+    </RowsPastBottomContext.Provider>
+  );
+}
+
+// Layout rounds to fractions of a pixel; a row cut by less than this is not cut.
+const CUT_TOLERANCE = 1;
+
+/**
+ * Whether the list has rows out of sight under something covering the bottom `cover` pixels of
+ * its visible area. A scroll at its end with room to spare has none.
+ */
+export function useSidebarListRowsCutOff(cover: number): boolean {
+  const rowsPastBottom = useContext(RowsPastBottomContext);
+  const getSnapshot = useCallback(
+    () => (rowsPastBottom ? rowsPastBottom.get() > CUT_TOLERANCE - cover : false),
+    [rowsPastBottom, cover],
+  );
+  return useSyncExternalStore(
+    rowsPastBottom?.subscribe ?? subscribeToNothing,
+    getSnapshot,
+    getSnapshot,
+  );
+}
+
+function subscribeToNothing() {
+  return () => {};
+}
+
+/**
+ * Keeps the shared extent current: where the rows end, how tall the visible area is, and how far
+ * it is scrolled. Native lists report the scroll when it settles; their container owns `onScroll`.
+ */
+function useRowsPastBottomReporter() {
+  const rowsPastBottom = useContext(RowsPastBottomContext);
+  const extent = useRef({ rowsEnd: 0, viewport: 0, scrolled: 0 });
+  const report = useCallback(() => {
+    const { rowsEnd, viewport, scrolled } = extent.current;
+    rowsPastBottom?.set(rowsEnd - scrolled - viewport);
+  }, [rowsPastBottom]);
+  const onViewportLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      extent.current.viewport = event.nativeEvent.layout.height;
+      report();
+    },
+    [report],
+  );
+  const onRowsLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      extent.current.rowsEnd = event.nativeEvent.layout.y + event.nativeEvent.layout.height;
+      report();
+    },
+    [report],
+  );
+  const onScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      extent.current.scrolled = event.nativeEvent.contentOffset.y;
+      report();
+    },
+    [report],
+  );
+  return { onViewportLayout, onRowsLayout, onScroll };
+}
+
 /** The scrolling body of the sidebar list. */
 export function SidebarListScroll({
   children,
@@ -46,6 +153,7 @@ export function SidebarListScroll({
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
   const scrollRef = useRef<ScrollView>(null);
+  const extent = useRowsPastBottomReporter();
 
   const reveal = useCallback(async (block: View) => {
     const [viewport, content, group] = await Promise.all([
@@ -64,13 +172,22 @@ export function SidebarListScroll({
 
   const content = (
     <View ref={contentRef} style={FILL} collapsable={false}>
-      <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
+      {/* Measured on its own, without the fill and the room left for toasts: where the rows end.
+          Web reports a view's layout only when its size changes, so this is the rows' own box. */}
+      <View onLayout={extent.onRowsLayout} collapsable={false}>
+        <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
+      </View>
       <SidebarToastClearance />
     </View>
   );
 
   return (
-    <View ref={viewportRef} style={styles.viewport} collapsable={false}>
+    <View
+      ref={viewportRef}
+      style={styles.viewport}
+      collapsable={false}
+      onLayout={extent.onViewportLayout}
+    >
       {isNative ? (
         <NestableScrollContainer
           {...nativeScrollProps}
@@ -80,6 +197,8 @@ export function SidebarListScroll({
           style={styles.viewport}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          onScrollEndDrag={extent.onScroll}
+          onMomentumScrollEnd={extent.onScroll}
           testID={testID}
         >
           {content}
@@ -90,6 +209,8 @@ export function SidebarListScroll({
           style={styles.viewport}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          onScroll={extent.onScroll}
+          scrollEventThrottle={16}
           testID={testID}
         >
           {content}

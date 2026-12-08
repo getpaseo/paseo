@@ -94,7 +94,11 @@ import {
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
 import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { useToast } from "@/contexts/toast-context";
-import { SidebarListScroll, useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
+import {
+  SidebarListExtentProvider,
+  SidebarListScroll,
+  useSidebarGroupReveal,
+} from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarArchivedGroup } from "@/sidebar-archived-group";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
@@ -2096,14 +2100,16 @@ export function SidebarWorkspaceList({
   // toast stage ends on Archived's top edge, so a toast never covers it.
   return (
     <View style={styles.container} onLayout={handleLayout}>
-      <View style={styles.listArea}>{content}</View>
-      <SidebarArchivedGroup
-        space={space}
-        hostBadgeByServerId={hostBadgeByServerId}
-        onNavigate={onWorkspacePress}
-      >
-        <SidebarToastStage />
-      </SidebarArchivedGroup>
+      <SidebarListExtentProvider>
+        <View style={styles.listArea}>{content}</View>
+        <SidebarArchivedGroup
+          space={space}
+          hostBadgeByServerId={hostBadgeByServerId}
+          onNavigate={onWorkspacePress}
+        >
+          <SidebarToastStage />
+        </SidebarArchivedGroup>
+      </SidebarListExtentProvider>
     </View>
   );
 }

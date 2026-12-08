@@ -18,6 +18,8 @@ import {
 } from "@/archived-workspaces";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import { SidebarGroupLink } from "@/components/sidebar/sidebar-group-link";
+import { useSidebarListRowsCutOff } from "@/components/sidebar/sidebar-list-scroll";
+import { EdgeFade } from "@/components/ui/edge-fade";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -127,6 +129,7 @@ export function SidebarArchivedGroup({
       <View style={reservedStyle} />
       <View style={styles.overlay} pointerEvents="box-none">
         <View style={styles.aboveDock} pointerEvents="box-none">
+          {group ? <CutOffFade cover={expanded ? travel : 0} /> : null}
           {children}
         </View>
         {group ? (
@@ -230,6 +233,17 @@ function ArchivedDock({
       ) : null}
     </View>
   );
+}
+
+/**
+ * Dissolves the list's last visible rows into Archived's top edge when rows run on out of sight
+ * under it, so a row cut by the edge reads as more to come. `cover` is how far the open group
+ * reaches above the list's bottom.
+ */
+function CutOffFade({ cover }: { cover: number }) {
+  const cutOff = useSidebarListRowsCutOff(cover);
+  if (!cutOff) return null;
+  return <EdgeFade edge="bottom" solidFraction={0} backdrop="surfaceSidebar" style={styles.fade} />;
 }
 
 type SheetPhase = "open" | "closing" | "closed";
@@ -357,6 +371,13 @@ const styles = StyleSheet.create((theme) => ({
   aboveDock: {
     flex: 1,
     minHeight: 0,
+  },
+  fade: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: theme.spacing[6],
   },
   // It covers the list's bottom while open. A sidebar too short for even one row clips the dock
   // at its space rather than letting it draw over the footer. The dock itself is clear, so the
