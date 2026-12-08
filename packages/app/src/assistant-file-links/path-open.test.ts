@@ -17,7 +17,11 @@ it("distinguishes dotted and extensionless folders from files using the filesyst
   await writeFile(path.join(workspaceRoot, "Makefile"), "all:\n");
   await writeFile(path.join(workspaceRoot, "README.md"), "# Readme\n");
   const client = {
-    listDirectory: (root: string, file: string) => readdir(path.resolve(root, file)),
+    listDirectory: (root: string, file: string, requestId: undefined, options: unknown) => {
+      expect(requestId).toBeUndefined();
+      expect(options).toEqual({ probeOnly: true });
+      return readdir(path.resolve(root, file));
+    },
   };
   for (const file of ["docs/guides", "docs/reports.v1"]) {
     await expect(

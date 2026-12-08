@@ -314,7 +314,7 @@ describe("WorkspaceFilesSession", () => {
     ]);
   });
 
-  test("lists directory entries", async () => {
+  test.each([false, true])("lists directory entries with probeOnly=%s", async (probeOnly) => {
     const cwd = makeDir("workspace-files-list-");
     writeFileSync(join(cwd, "a.txt"), "alpha");
     const { subsystem, emitted } = makeSubsystem();
@@ -324,6 +324,7 @@ describe("WorkspaceFilesSession", () => {
       cwd,
       path: ".",
       mode: "list",
+      probeOnly,
       requestId: "req-list",
     });
 
@@ -333,7 +334,9 @@ describe("WorkspaceFilesSession", () => {
       throw new Error(`expected file_explorer_response, got ${message.type}`);
     }
     expect(message.payload.error).toBeNull();
-    expect(message.payload.directory).not.toBeNull();
+    expect(message.payload.directory?.entries.map((entry) => entry.name)).toEqual(
+      probeOnly ? [] : ["a.txt"],
+    );
   });
 
   test("reads file content inline when the client has no binary channel", async () => {

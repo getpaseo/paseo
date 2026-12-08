@@ -1,3 +1,4 @@
+import type { ListDirectoryForProbe } from "./path-open";
 import {
   createContext,
   useCallback,
@@ -17,7 +18,7 @@ export interface AssistantFileLinkDaemonClient {
   readFile?: import("@getpaseo/client/internal/daemon-client").DaemonClient["readFile"];
   getDirectorySuggestions: GetDirectorySuggestions;
   /** Without it, a link to a folder is taken for a file. */
-  listDirectory?: (root: string, path: string) => Promise<unknown>;
+  listDirectory?: ListDirectoryForProbe;
 }
 
 export interface AssistantFileLinkResolverConfig {

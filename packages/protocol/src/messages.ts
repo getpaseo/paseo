@@ -3371,6 +3371,7 @@ export const FileExplorerRequestSchema = z.object({
   requestId: z.string(),
   acceptBinary: z.boolean().optional(),
   maxBytes: z.number().int().positive().optional(),
+  probeOnly: z.boolean().optional(),
 });
 
 export const FileVersionSchema = z.discriminatedUnion("status", [
