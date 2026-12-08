@@ -434,10 +434,9 @@ function RemoveClientHostSection({
   const { t } = useTranslation();
   const { removeHost } = useHostMutations();
   const { updateSettings } = useDesktopSettings();
-  const { data: daemonStatusData, setStatus } = useDaemonStatus();
+  const { status: daemonStatus, setStatus } = useDaemonStatus();
   const [isConfirming, setIsConfirming] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
-  const daemonStatus = daemonStatusData?.status ?? null;
   const stopsOwnedDaemon = isLocalDaemon && daemonStatus?.ownedByDesktop === true;
 
   const removeHostHeader = useMemo<SheetHeader>(
