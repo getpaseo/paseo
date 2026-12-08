@@ -107,6 +107,24 @@ describe("file explorer tree", () => {
     expect(rows.at(rows.indexOfPath("trailing")).entry.name).toBe("trailing ");
   });
 
+  it("expands a directory when the path differs from its name sort key", () => {
+    const rows = indexExplorerTree({
+      directories: new Map([
+        [".", { path: ".", entries: [makeDirectoryEntry("trailing ", "trailing")] }],
+        [
+          "trailing",
+          { path: "trailing", entries: [makeDirectoryEntry("child", "trailing/child")] },
+        ],
+      ]),
+      expandedPaths: new Set([".", "trailing"]),
+      sortOption: "name",
+      showHiddenFiles: true,
+    });
+
+    expect(rows.length).toBe(2);
+    expect(rows.at(1).entry.path).toBe("trailing/child");
+  });
+
   it("flattens a deeply expanded tree without consuming the call stack", () => {
     const depth = 10_000;
     const directories = new Map<string, { path: string; entries: ExplorerEntry[] }>();
