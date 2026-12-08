@@ -7,7 +7,10 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import { buildProjects } from "@/utils/projects";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import {
+  createWorkspaceMapKeyResolver,
+  resolveWorkspaceMapKeyByIdentity,
+} from "@/utils/workspace-identity";
 import {
   indexWorkspaceSwitcherCandidates,
   selectWorkspaceSwitcherCandidates,
@@ -80,19 +83,19 @@ function* readLiveWorkspaceCandidates(
   }));
   const { projects } = buildProjects({ hosts: projectHosts });
 
+  const resolvers = new Map<string, ReturnType<typeof createWorkspaceMapKeyResolver>>();
   for (const project of projects) {
     for (const host of project.hosts) {
       const sessionWorkspaces = sessions[host.serverId]?.workspaces;
+      if (!sessionWorkspaces) continue;
+      let resolve = resolvers.get(host.serverId);
+      if (!resolve) {
+        resolve = createWorkspaceMapKeyResolver(sessionWorkspaces);
+        resolvers.set(host.serverId, resolve);
+      }
       for (const workspace of host.workspaces) {
-        const descriptor: WorkspaceDescriptor | undefined = sessionWorkspaces
-          ? (() => {
-              const mapKey = resolveWorkspaceMapKeyByIdentity({
-                workspaces: sessionWorkspaces,
-                workspaceId: workspace.id,
-              });
-              return mapKey ? sessionWorkspaces.get(mapKey) : undefined;
-            })()
-          : undefined;
+        const mapKey = resolve(workspace.id);
+        const descriptor = mapKey ? sessionWorkspaces.get(mapKey) : undefined;
         const prHint = descriptor?.githubRuntime?.pullRequest
           ? selectPrHintFromStatus(descriptor.githubRuntime.pullRequest, descriptor.forge)
           : null;
