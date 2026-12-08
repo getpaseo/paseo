@@ -1,36 +1,5 @@
-import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
-import { DensityIcon } from "@/components/ui/density-icon";
-import { densityIconBox } from "@/styles/density";
-
-/**
- * The trailing chevron of a group header (a project, or a status under Group: Status). A collapsed
- * group always shows it, so a folded group says so without a hover; an open one shows it only
- * while hovered, next to the header's other actions.
- */
-export function SidebarGroupChevron({
-  collapsed,
-  hovered,
-  testID,
-}: {
-  collapsed: boolean;
-  hovered: boolean;
-  testID?: string;
-}) {
-  if (!collapsed && !hovered) return null;
-  return (
-    <View style={sidebarGroupStyles.chevronSlot} pointerEvents="none" testID={testID}>
-      <DensityIcon
-        icon={collapsed ? ChevronRight : ChevronDown}
-        size="sm"
-        color="foregroundMuted"
-      />
-    </View>
-  );
-}
 
 /**
  * The shape both groupings share, so a project and a status group read as the same level.
@@ -66,14 +35,8 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
     opacity: 0.92,
     fontSize: 13,
     lineHeight: 16,
-    fontWeight: theme.fontWeight.semibold,
+    fontWeight: theme.fontWeight.medium,
     minWidth: 0,
     flexShrink: 1,
-  },
-  chevronSlot: {
-    width: densityIconBox("md"),
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
   },
 }));

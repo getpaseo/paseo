@@ -1,6 +1,8 @@
 import { ActivityIndicator, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { ProjectIconView } from "@/components/project-icon-view";
@@ -56,9 +58,8 @@ const needsInputColorMapping = (theme: Theme) => ({
 });
 
 /**
- * Leading slot of a sidebar project row: archive spinner while removing, otherwise the project
- * icon carrying the project's aggregate workspace status. The icon stays on hover; the row's
- * chevron sits on its right.
+ * Leading slot of a sidebar project row: chevron on hover, archive spinner while removing,
+ * otherwise the project icon carrying the project's aggregate workspace status.
  */
 export function ProjectLeadingVisual({
   displayName,
@@ -66,6 +67,8 @@ export function ProjectLeadingVisual({
   statusBucket,
   projectViewKey,
   backdrop,
+  chevron = null,
+  showChevron = false,
   isArchiving = false,
 }: {
   displayName: string;
@@ -75,8 +78,18 @@ export function ProjectLeadingVisual({
   projectViewKey: string;
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
+  chevron?: "expand" | "collapse" | null;
+  showChevron?: boolean;
   isArchiving?: boolean;
 }) {
+  if (showChevron && chevron !== null) {
+    return (
+      <View style={styles.projectLeadingVisualSlot}>
+        <ProjectInlineChevron chevron={chevron} />
+      </View>
+    );
+  }
+
   if (isArchiving) {
     return (
       <View style={styles.projectLeadingVisualSlot} testID="project-status-indicator-archiving">
@@ -241,6 +254,16 @@ function ProjectIcon({
       uniProps={projectIconProps}
     />
   );
+}
+
+function ProjectInlineChevron({ chevron }: { chevron: "expand" | "collapse" | null }) {
+  if (chevron === null) {
+    return null;
+  }
+  if (chevron === "collapse") {
+    return <ChevronDown size={14} color="#9ca3af" />;
+  }
+  return <ChevronRight size={14} color="#9ca3af" />;
 }
 
 function getStatusDotColorStyle(bucket: ProjectStatusBadgeDotBucket): ViewStyle {

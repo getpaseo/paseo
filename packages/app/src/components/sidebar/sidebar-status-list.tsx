@@ -29,6 +29,8 @@ import { StyleSheet } from "react-native-unistyles";
 import { density, densityIconBox, densityIconProps } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { withUnistyles } from "react-native-unistyles";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleDashed from "lucide-react-native/icons/circle-dashed";
@@ -68,7 +70,7 @@ import {
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
-import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
+import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
 import { selectSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
@@ -106,6 +108,8 @@ const waitingGroupIconProps = densityIconProps("sm", (theme) => ({
   color: getStatusDotColor({ theme, bucket: "waiting" }) ?? undefined,
 }));
 
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircleDashed = withUnistyles(CircleDashed);
@@ -576,19 +580,32 @@ function StatusGroupHeader({
         testID={`sidebar-status-group-${group.key}`}
       >
         <View style={styles.statusGroupLeadingVisualSlot}>
-          <StatusGroupIcon bucket={leading.bucket} />
+          <StatusGroupLeadingVisual leading={leading} collapsed={collapsed} showChevron={isHovered} />
         </View>
-        <Text style={[sidebarGroupStyles.name, styles.statusGroupTitle]} numberOfLines={1}>
+        <Text style={sidebarGroupStyles.name} numberOfLines={1}>
           {group.label}
         </Text>
-        <SidebarGroupChevron
-          collapsed={collapsed}
-          hovered={isHovered}
-          testID={`sidebar-status-group-chevron-${group.key}`}
-        />
       </Pressable>
     </View>
   );
+}
+
+function StatusGroupLeadingVisual({
+  leading,
+  collapsed,
+  showChevron,
+}: {
+  leading: NonNullable<SidebarWorkspaceGroup["leading"]>;
+  collapsed: boolean;
+  showChevron: boolean;
+}) {
+  if (!showChevron) {
+    return <StatusGroupIcon bucket={leading.bucket} />;
+  }
+  if (collapsed) {
+    return <ThemedChevronRight uniProps={mutedGroupIconProps} />;
+  }
+  return <ThemedChevronDown uniProps={mutedGroupIconProps} />;
 }
 
 function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
@@ -1189,10 +1206,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
-  },
-  // The name takes the free width, so the chevron stays on the right edge.
-  statusGroupTitle: {
-    flex: 1,
   },
   workspaceRowContainer: {
     position: "relative",
