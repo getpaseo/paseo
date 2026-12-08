@@ -22,7 +22,7 @@ import type { SheetTab } from "@/stores/workspace-layout-store";
 import { ParentAgentCallout } from "@/subagents/parent";
 import { type SubagentRow, useSubagentsForParent } from "@/subagents/select";
 import { useSubagentSheetTab } from "@/subagents/sheet-tab";
-import { SubagentsTrack } from "@/subagents/track";
+import { PaneSubagentsTrack } from "@/subagents/track";
 import {
   providerSubagentKey,
   providerSubagentLifecycleStatus,
@@ -65,7 +65,7 @@ function ProviderSubagentChildTrack({
   if (rows.length === 0) return null;
   return (
     <ComposerTrackBar>
-      <SubagentsTrack
+      <PaneSubagentsTrack
         serverId={serverId}
         rows={rows}
         onOpenSubagent={NOOP_SUBAGENT}

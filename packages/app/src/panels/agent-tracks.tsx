@@ -7,7 +7,7 @@ import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
 import { AgentTaskList } from "@/composer/task-list";
 import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { usePaneContext } from "@/panels/pane-context";
+import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSettings } from "@/hooks/use-settings";
 import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
 import { AgentHeartbeatsTrack } from "@/schedules/agent-heartbeats-track";
@@ -20,7 +20,7 @@ import {
   useSubagentsForParent,
 } from "@/subagents";
 import { ParentAgentPill } from "@/subagents/parent";
-import { SubagentsTrack } from "@/subagents/track";
+import { PaneSubagentsTrack, SubagentsTrack } from "@/subagents/track";
 import type { TodoEntry } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -39,11 +39,14 @@ export const AgentTracks = memo(function AgentTracks({
   workspaceId,
   agentId,
   parentAgentId,
+  tabId,
 }: {
   serverId: string;
   workspaceId: string;
   agentId: string;
   parentAgentId: string | null;
+  /** The pane's tab, or null in an embed, whose pills open in the workspace instead. */
+  tabId: string | null;
 }): ReactElement {
   const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
   const tasks = useSessionStore((state): TodoEntry[] | undefined =>
@@ -54,7 +57,6 @@ export const AgentTracks = memo(function AgentTracks({
     parentAgentId: agentId,
     rows: subagentRows,
   });
-  const { tabId } = usePaneContext();
   const backgroundWorkSummary = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
@@ -84,6 +86,10 @@ export const AgentTracks = memo(function AgentTracks({
   const detachSubagent = useDetachSubagent();
   const openSubagentTarget = useCallback(
     (target: WorkspaceTabTarget) => {
+      if (tabId === null) {
+        navigateToWorkspace({ serverId, workspaceId, target });
+        return;
+      }
       openPreferredWorkspaceTarget({
         workspaceKey,
         target,
@@ -92,7 +98,7 @@ export const AgentTracks = memo(function AgentTracks({
         parentTabId: tabId,
       });
     },
-    [openInSidePane, tabId, workspaceKey],
+    [openInSidePane, serverId, tabId, workspaceId, workspaceKey],
   );
   const handleOpenSubagent = useCallback(
     ({ serverId: targetServerId, agentId: subagentId }: AgentAddress) => {
@@ -120,10 +126,14 @@ export const AgentTracks = memo(function AgentTracks({
     },
     [openSubagentTarget],
   );
-  const sheetTabFor = useSubagentSheetTab(workspaceKey, tabId);
+  const sheetTabFor = useSubagentSheetTab(tabId === null ? null : workspaceKey, tabId ?? "");
   const trackViewportRef = useRef<View | null>(null);
   const handleOpenChanges = useCallback(() => {
     if (!workspaceKey) {
+      return;
+    }
+    if (tabId === null) {
+      navigateToWorkspace({ serverId, workspaceId, target: { kind: "working_diff" } });
       return;
     }
     openComposerChanges({
@@ -131,8 +141,10 @@ export const AgentTracks = memo(function AgentTracks({
       workspaceKey,
       preferences: openInSidePane,
     });
-  }, [isCompact, openInSidePane, workspaceKey]);
+  }, [isCompact, openInSidePane, serverId, tabId, workspaceId, workspaceKey]);
 
+  // Both are module-level components, so the choice never remounts the track.
+  const TrackOfSubagents = tabId === null ? SubagentsTrack : PaneSubagentsTrack;
   return (
     <ComposerTrackBar trackViewportRef={trackViewportRef}>
       <BackgroundWorkTrack
@@ -143,7 +155,7 @@ export const AgentTracks = memo(function AgentTracks({
       <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList tasks={tasks} />
-      <SubagentsTrack
+      <TrackOfSubagents
         serverId={serverId}
         rows={subagentRows}
         onOpenSubagent={handleOpenSubagent}

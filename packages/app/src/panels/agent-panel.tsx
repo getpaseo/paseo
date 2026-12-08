@@ -114,6 +114,7 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
+import { useActionHandler } from "@/actions";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { Theme } from "@/styles/theme";
 import type { PendingPermission } from "@/types/shared";
@@ -367,6 +368,8 @@ export type ConversationSurface =
       composer: EmbeddedComposer | null;
       /** The pane or screen around the embed is the one in front. */
       isActive: boolean;
+      /** Makes this embed the one that owns the composer's keys. */
+      claimFocus: () => void;
     };
 
 export interface EmbeddedComposer {
@@ -385,9 +388,12 @@ function surfaceClearsAttention(surface: ConversationSurface, isPaneFocused: boo
   return surface.kind === "embed" ? surface.composer !== null && surface.isActive : isPaneFocused;
 }
 
-/** The track's pills open tabs and sheets of the workspace, which an embed is not in. */
+/**
+ * A pane's pills open tabs and sheets beside it. An embed has no tab, so its pills open in the
+ * workspace; only a full composer gets them, as a message box has no chat context to act on.
+ */
 function surfaceShowsTrack(surface: ConversationSurface, hasActiveComposer: boolean): boolean {
-  return hasActiveComposer && surface.kind === "pane";
+  return hasActiveComposer && (surface.kind === "pane" || surface.composer?.inputMode === "chat");
 }
 
 function surfaceShowsComposer(surface: ConversationSurface): boolean {
@@ -1376,6 +1382,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           workspaceId={workspaceId}
           agentId={agentId}
           parentAgentId={parentPillAgentId}
+          tabId={surface.kind === "pane" ? surface.id : null}
         />
       ) : null}
     </View>
@@ -1822,7 +1829,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   };
   if (surface.kind === "embed") {
     return surface.composer ? (
-      <EmbeddedAgentComposer {...composer} options={surface.composer} />
+      <EmbeddedAgentComposer {...composer} options={surface.composer} surface={surface} />
     ) : null;
   }
   return <PaneAgentComposer {...composer} />;
@@ -2004,8 +2011,12 @@ function PaneAgentComposer(props: AgentComposerProps) {
  */
 function EmbeddedAgentComposer({
   options,
+  surface,
   ...props
-}: AgentComposerProps & { options: EmbeddedComposer }) {
+}: AgentComposerProps & {
+  options: EmbeddedComposer;
+  surface: Extract<ConversationSurface, { kind: "embed" }>;
+}) {
   const { agentId, serverId } = props;
   const workspaceId = useSessionStore(
     (state) => resolveChatAgentFromSession(state, serverId, agentId)?.workspaceId ?? null,
@@ -2030,6 +2041,19 @@ function EmbeddedAgentComposer({
       await archiveAgent({ serverId, agentId });
     },
     [agentId, archiveAgent, serverId],
+  );
+
+  // The composer's own Cmd+L handler runs only once this embed owns the keys, which a screen
+  // with no focused embed has not decided yet. This one sits in the surrounding scope, so the
+  // owning embed's handler still wins and this takes over only when none does.
+  const { editingSession } = props;
+  useActionHandler(
+    "paseo/message-input.focus",
+    () => {
+      surface.claimFocus();
+      editingSession.focus();
+    },
+    { enabled: surface.isActive },
   );
 
   return (
