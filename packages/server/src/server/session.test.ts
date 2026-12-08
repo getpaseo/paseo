@@ -7831,3 +7831,69 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 });
+
+test("resume_agent_request marks toolPolicy as saved only when inherited from a matched record", async () => {
+  const resumeAgentFromPersistence = vi.fn().mockRejectedValue(new Error("stop-after-options"));
+  const savedPolicy = { preapproved: [{ kind: "mcp" as const, server: "hub", tool: "reply" }] };
+  const matchedWithPolicy = createStoredAgentRecord({
+    id: "stored-pi-policy",
+    cwd: "/tmp/repo",
+    provider: "pi",
+    persistence: { provider: "pi", sessionId: "pi-sess-1" },
+    config: { provider: "pi", cwd: "/tmp/repo", toolPolicy: savedPolicy },
+  });
+  const matchedWithoutPolicy = createStoredAgentRecord({
+    id: "stored-pi-plain",
+    cwd: "/tmp/repo",
+    provider: "pi",
+    persistence: { provider: "pi", sessionId: "pi-sess-2" },
+    config: { provider: "pi", cwd: "/tmp/repo" },
+  });
+  const listByProviderSession = vi.fn(async (_provider: string, sessionId: string) => {
+    if (sessionId === "pi-sess-1") return [matchedWithPolicy];
+    if (sessionId === "pi-sess-2") return [matchedWithoutPolicy];
+    return [];
+  });
+  const session = createSessionForTest({
+    messages: [],
+    agentManager: {
+      resumeAgentFromPersistence,
+      unarchiveSnapshot: vi.fn().mockResolvedValue(false),
+    },
+    agentStorage: { listByProviderSession },
+  });
+
+  try {
+    await session.handleMessage({
+      type: "resume_agent_request",
+      requestId: "req-matched-saved",
+      handle: { provider: "pi", sessionId: "pi-sess-1" },
+    });
+    expect(resumeAgentFromPersistence.mock.calls[0]?.[3]).toMatchObject({ savedToolPolicy: true });
+
+    await session.handleMessage({
+      type: "resume_agent_request",
+      requestId: "req-matched-override",
+      handle: { provider: "pi", sessionId: "pi-sess-1" },
+      overrides: { toolPolicy: savedPolicy },
+    });
+    expect(resumeAgentFromPersistence.mock.calls[1]?.[3]).not.toHaveProperty("savedToolPolicy");
+
+    await session.handleMessage({
+      type: "resume_agent_request",
+      requestId: "req-matched-no-policy",
+      handle: { provider: "pi", sessionId: "pi-sess-2" },
+    });
+    expect(resumeAgentFromPersistence.mock.calls[2]?.[3]).not.toHaveProperty("savedToolPolicy");
+
+    await session.handleMessage({
+      type: "resume_agent_request",
+      requestId: "req-unmatched",
+      handle: { provider: "pi", sessionId: "never-seen" },
+      overrides: { cwd: "/tmp/repo", toolPolicy: savedPolicy },
+    });
+    expect(resumeAgentFromPersistence.mock.calls[3]?.[3]).not.toHaveProperty("savedToolPolicy");
+  } finally {
+    await session.cleanup();
+  }
+});

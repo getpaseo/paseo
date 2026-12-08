@@ -8,6 +8,7 @@ import { AgentManager, AgentProviderSwitchStartError } from "../agent-manager.js
 import { AgentStorage } from "../agent-storage.js";
 import { ensureAgentLoaded } from "../agent-loading.js";
 import { startAgentRun } from "../agent-prompt.js";
+import { buildProviderRegistry } from "../provider-registry.js";
 import {
   createStoredAgentTimeline,
   TimelineRewindSegmentBoundaryError,
@@ -190,6 +191,7 @@ class FakeSession implements AgentSession {
 class FakeClient implements AgentClient {
   readonly capabilities = BASE_CAPABILITIES;
   readonly createdSessions: FakeSession[] = [];
+  readonly openedConfigs: Partial<AgentSessionConfig>[] = [];
   resumeCalls = 0;
   available = true;
   failNextCreate: Error | null = null;
@@ -209,7 +211,8 @@ class FakeClient implements AgentClient {
     return this.available;
   }
 
-  async createSession(_config: AgentSessionConfig): Promise<AgentSession> {
+  async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+    this.openedConfigs.push(config);
     if (this.failNextCreate) {
       const error = this.failNextCreate;
       this.failNextCreate = null;
@@ -232,7 +235,11 @@ class FakeClient implements AgentClient {
     return session;
   }
 
-  async resumeSession(handle: AgentPersistenceHandle): Promise<AgentSession> {
+  async resumeSession(
+    handle: AgentPersistenceHandle,
+    overrides?: Partial<AgentSessionConfig>,
+  ): Promise<AgentSession> {
+    this.openedConfigs.push(overrides ?? {});
     this.resumeCalls += 1;
     const session = new FakeSession({
       id: handle.sessionId,
@@ -256,17 +263,24 @@ function createHarness() {
   const storage = new AgentStorage(dir, logger);
   const claude = new FakeClient("claude");
   const codex = new FakeClient("codex");
+  const pi = new FakeClient("pi");
+  const definitions = buildProviderRegistry(logger);
   const manager = new AgentManager({
     logger,
     registry: storage,
     timeline,
-    clients: { claude, codex },
+    clients: { claude, codex, pi },
+    providerDefinitions: {
+      claude: definitions.claude,
+      codex: definitions.codex,
+      pi: definitions.pi,
+    },
   });
   onTestFinished(async () => {
     await manager.flush().catch(() => undefined);
     await timeline.close().catch(() => undefined);
   });
-  return { dir, cwd, logger, db, timeline, storage, claude, codex, manager };
+  return { dir, cwd, logger, db, timeline, storage, claude, codex, pi, manager };
 }
 
 async function runAndWaitIdle(
@@ -419,6 +433,118 @@ describe("AgentManager provider switching", () => {
     expect(claude.resumeCalls).toBe(0);
     expect(renderProviderPromptText(switched.handoffPrompt)).toContain("Stored turn");
     expect(codex.createdSessions).toHaveLength(1);
+  });
+
+  it.each([
+    ["resumes its provider session", false],
+    ["has no provider session to resume", true],
+  ])(
+    "keeps saved tool preapprovals while a chat on a provider that cannot take them %s",
+    async (_label, initialPersistenceNull) => {
+      const { cwd, manager, storage, logger, claude, pi } = createHarness();
+      pi.initialPersistenceNull = initialPersistenceNull;
+      const mcpServers = { hub: { type: "http" as const, url: "https://hub.test/mcp" } };
+      const toolPolicy = { preapproved: [{ kind: "mcp" as const, server: "hub", tool: "reply" }] };
+      const created = await manager.createAgent(
+        { provider: "claude", cwd, mcpServers, toolPolicy },
+        randomUUID(),
+        {},
+      );
+      await runAndWaitIdle(manager, created.id, "On Claude", "msg-1");
+
+      await manager.switchAgentProvider(created.id, {
+        toProvider: "pi",
+        prompt: "Continue on Pi",
+        messageId: "msg-2",
+      });
+      await manager.closeAgent(created.id);
+      await ensureAgentLoaded(created.id, {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+      });
+      await manager.reloadAgentSession(created.id);
+
+      expect(pi.openedConfigs).toHaveLength(3);
+      for (const config of pi.openedConfigs) {
+        expect(config.mcpServers).toEqual(mcpServers);
+        expect(config.toolPolicy).toBeUndefined();
+      }
+
+      await runAndWaitIdle(manager, created.id, "On Pi", "msg-3");
+      await manager.switchAgentProvider(created.id, {
+        toProvider: "claude",
+        prompt: "Back to Claude",
+        messageId: "msg-4",
+      });
+      expect(claude.openedConfigs.at(-1)?.toolPolicy).toEqual(toolPolicy);
+    },
+  );
+
+  it("refuses a fresh toolPolicy supplied in resume or reload overrides on a provider that cannot take it", async () => {
+    const { cwd, manager, storage, pi } = createHarness();
+    const mcpServers = { hub: { type: "http" as const, url: "https://hub.test/mcp" } };
+    const toolPolicy = { preapproved: [{ kind: "mcp" as const, server: "hub", tool: "reply" }] };
+
+    await expect(
+      manager.resumeAgentFromPersistence(
+        { provider: "pi", sessionId: "unmatched-native-session" },
+        { cwd, mcpServers, toolPolicy },
+        undefined,
+        { approveProjectResources: true },
+        { purpose: "interactive" },
+      ),
+    ).rejects.toThrow(/cannot preapprove exact MCP tools/i);
+    expect(pi.openedConfigs).toHaveLength(0);
+    expect(await storage.listAll()).toHaveLength(0);
+
+    const existingPi = await manager.createAgent(
+      { provider: "pi", cwd, mcpServers },
+      randomUUID(),
+      {},
+    );
+    await expect(manager.reloadAgentSession(existingPi.id, { toolPolicy })).rejects.toThrow(
+      /cannot preapprove exact MCP tools/i,
+    );
+    expect(pi.openedConfigs).toHaveLength(1);
+    expect(manager.getAgent(existingPi.id)?.config.toolPolicy).toBeUndefined();
+
+    const handle = existingPi.persistence!;
+    await manager.closeAgent(existingPi.id);
+    await expect(
+      manager.resumeAgentFromPersistence(
+        handle,
+        { cwd, mcpServers, toolPolicy },
+        existingPi.id,
+        { approveProjectResources: true },
+        { purpose: "interactive" },
+      ),
+    ).rejects.toThrow(/cannot preapprove exact MCP tools/i);
+    expect(pi.openedConfigs).toHaveLength(1);
+
+    const resumedSaved = await manager.resumeAgentFromPersistence(
+      handle,
+      { cwd, mcpServers, toolPolicy },
+      undefined,
+      { approveProjectResources: true, savedToolPolicy: true },
+      { purpose: "interactive" },
+    );
+    expect(pi.openedConfigs).toHaveLength(2);
+    expect(pi.openedConfigs.at(-1)?.toolPolicy).toBeUndefined();
+    expect(resumedSaved.config.toolPolicy).toEqual(toolPolicy);
+
+    const differentPolicy = {
+      preapproved: [{ kind: "mcp" as const, server: "hub", tool: "other" }],
+    };
+    await manager.closeAgent(resumedSaved.id);
+    await expect(
+      manager.resumeAgentFromPersistence(
+        resumedSaved.persistence!,
+        { cwd, mcpServers, toolPolicy: differentPolicy },
+        resumedSaved.id,
+      ),
+    ).rejects.toThrow(/cannot preapprove exact MCP tools/i);
+    expect(pi.openedConfigs).toHaveLength(2);
   });
 
   it("heals crash recovery for marker_committed with null targetPersistence through ensureAgentLoaded and re-injects context on turn 1", async () => {

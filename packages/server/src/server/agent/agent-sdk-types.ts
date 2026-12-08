@@ -1024,6 +1024,8 @@ export interface AgentClient {
   supportsLaunchWrap?: boolean;
   /** Throw unless the live provider runtime can apply a wrap. Plugin providers connect to learn it. */
   requireLaunchWrap?(): Promise<void>;
+  /** Throw unless the live provider runtime can apply a tool policy. Plugin providers connect to learn it. */
+  requireToolPolicy?(): Promise<void>;
   /**
    * Create the agent with `config.providerOptions` (defaults already merged in). Emit nothing
    * about options while creating. If the agent ended up different from the options, say so in the

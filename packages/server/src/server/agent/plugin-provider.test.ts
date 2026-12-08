@@ -4280,6 +4280,58 @@ describe("plugin provider tool policy", () => {
     expect(result.opened).toHaveLength(1);
     expect(result.opened[0]).toMatchObject({ config: { toolPolicy } });
   });
+
+  test("a chat switched to a plugin without permission.tool_policy opens there without the saved policy and gets it back", async () => {
+    const logger = createTestLogger();
+    const granting = createProviderHarness({
+      capabilities: [...CAPABILITIES, "permission.tool_policy"],
+    });
+    const asking = createProviderHarness();
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([
+      { ...granting.registration, id: "plugin-grants" },
+      { ...asking.registration, id: "plugin-asks" },
+    ]);
+    const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+    const manager = new AgentManager({
+      logger,
+      clients: {
+        "plugin-grants": registry["plugin-grants"].createClient(logger),
+        "plugin-asks": registry["plugin-asks"].createClient(logger),
+      },
+      providerDefinitions: {
+        "plugin-grants": registry["plugin-grants"],
+        "plugin-asks": registry["plugin-asks"],
+      },
+    });
+    const openedConfig = (harness: typeof asking) =>
+      harness.inputs.findLast((input) => input.type === "session.open")?.config;
+    try {
+      const agent = await manager.createAgent(
+        { provider: "plugin-grants", cwd: tmpdir(), mcpServers: hubMcpServers, toolPolicy: grants },
+        undefined,
+        { workspaceId: undefined },
+      );
+
+      await manager.switchAgentProvider(agent.id, {
+        toProvider: "plugin-asks",
+        prompt: "continue",
+        messageId: "switch-away",
+      });
+      expect(openedConfig(asking)?.mcpServers).toEqual(hubMcpServers);
+      expect(openedConfig(asking)?.toolPolicy).toBeUndefined();
+
+      await manager.switchAgentProvider(agent.id, {
+        toProvider: "plugin-grants",
+        prompt: "continue",
+        messageId: "switch-back",
+      });
+      expect(openedConfig(granting)?.toolPolicy).toEqual(grants);
+    } finally {
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      await plugins.shutdown();
+    }
+  });
 });
 
 describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () => {

@@ -527,6 +527,7 @@ function bindClientDirectMethods(inner: AgentClient) {
     isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
     resolveUsageLaunch: inner.resolveUsageLaunch?.bind(inner),
     requireLaunchWrap: inner.requireLaunchWrap?.bind(inner),
+    requireToolPolicy: inner.requireToolPolicy?.bind(inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     getCatalogBinaryFingerprint: inner.getCatalogBinaryFingerprint?.bind(inner),
     checkAvailability: inner.checkAvailability?.bind(inner),

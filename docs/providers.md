@@ -99,6 +99,11 @@ Exact MCP preapproval is a separate daemon-owned contract. A new provider must f
 closed for Hub unattended execution until it can approve one exact injected MCP
 server and tool identity without approving native tools.
 
+A policy already saved on an agent can come from another provider. When a chat switches to, resumes
+on, or reloads on a provider that cannot take it, the daemon launches without it and keeps it saved.
+An adapter that only learns its support at runtime must report it from
+`AgentClient.requireToolPolicy()`; refusing at session open leaves the chat unable to open.
+
 ## Core adapter patterns
 
 ### ACP (Agent Client Protocol) -- recommended

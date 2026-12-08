@@ -5476,6 +5476,9 @@ export class Session {
             workspaceId: matched?.record.workspaceId,
             internal: matched?.record.internal,
             approveProjectResources: true,
+            ...(matched?.record.config?.toolPolicy && overrides?.toolPolicy === undefined
+              ? { savedToolPolicy: true }
+              : {}),
           },
           { purpose: "interactive" },
         );

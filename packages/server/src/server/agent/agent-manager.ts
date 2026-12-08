@@ -3,7 +3,11 @@ import type {
   PluginSessionsRuntime,
   SessionOpenAgentFacts,
 } from "../plugins/agent-tools.js";
-import { LaunchWrapUnsupportedError, ProviderOptionsValidationError } from "./provider-options.js";
+import {
+  LaunchWrapUnsupportedError,
+  ProviderOptionsValidationError,
+  ToolPolicyUnsupportedError,
+} from "./provider-options.js";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
@@ -17,6 +21,7 @@ import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   AGENT_LIFECYCLE_STATUSES,
   type AgentLifecycleStatus,
@@ -333,6 +338,7 @@ interface ResumeAgentOptions {
   attention?: AttentionState;
   internal?: boolean;
   approveProjectResources?: boolean;
+  savedToolPolicy?: boolean;
 }
 
 interface PluginToolCall {
@@ -378,6 +384,14 @@ interface NormalizeConfigOptions {
   env?: Record<string, string>;
   /** Defaults to interactive. A history load reads persisted state and runs nothing. */
   purpose?: AgentResumePurpose;
+}
+
+interface PrepareSessionConfigOptions extends NormalizeConfigOptions {
+  /**
+   * The toolPolicy was saved with the agent, possibly for another provider. One this provider cannot
+   * apply stays in storedConfig and is left out of launchConfig.
+   */
+  savedToolPolicy?: boolean;
 }
 
 interface TimeoutOptions {
@@ -975,6 +989,20 @@ function resolveResumeWorkspaceId({
   record: Pick<StoredAgentRecord, "workspaceId"> | null;
 }): string | undefined {
   return options?.workspaceId ?? record?.workspaceId;
+}
+
+function isSavedResumeToolPolicy({
+  options,
+  record,
+  toolPolicy,
+}: {
+  options: Pick<ResumeAgentOptions, "savedToolPolicy"> | undefined;
+  record: Pick<StoredAgentRecord, "config"> | null;
+  toolPolicy: ToolPolicy | undefined;
+}): boolean {
+  if (options?.savedToolPolicy === true) return true;
+  const saved = record?.config?.toolPolicy;
+  return saved !== undefined && isDeepStrictEqual(toolPolicy, saved);
 }
 
 function validateAgentId(agentId: string, source: string): string {
@@ -2207,7 +2235,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
       resolvedAgentId,
-      { env: options?.env },
+      { env: options?.env, savedToolPolicy: history === "keep" },
     );
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
@@ -2329,10 +2357,15 @@ export class AgentManager {
 
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
+    const savedToolPolicy = isSavedResumeToolPolicy({
+      options,
+      record,
+      toolPolicy: mergedConfig.toolPolicy,
+    });
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
       resolvedAgentId,
-      { purpose, env: launchEnv },
+      { purpose, env: launchEnv, savedToolPolicy },
     );
     const client = this.requireClient(handle.provider);
     const available = await client.isAvailable();
@@ -2912,7 +2945,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       targetConfig,
       agentId,
-      { env: source.launchEnv },
+      { env: source.launchEnv, savedToolPolicy: true },
     );
 
     let targetSession: AgentSession | undefined;
@@ -3138,7 +3171,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       refreshConfig,
       agentId,
-      { env: existing.launchEnv },
+      { env: existing.launchEnv, savedToolPolicy: overrides?.toolPolicy === undefined },
     );
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -8232,16 +8265,39 @@ export class AgentManager {
     return convertLegacyClaudeUltracode(config, this.adapterOf(config.provider));
   }
 
+  private async acceptsToolPolicy(config: AgentSessionConfig): Promise<boolean> {
+    try {
+      this.applyProviderConfiguration(config);
+      await this.clients.get(config.provider)?.requireToolPolicy?.();
+      return true;
+    } catch (error) {
+      if (error instanceof ToolPolicyUnsupportedError) return false;
+      throw error;
+    }
+  }
+
   private async prepareSessionConfig(
     config: AgentSessionConfig,
     agentId: string,
-    options: NormalizeConfigOptions = {},
+    options: PrepareSessionConfigOptions = {},
   ): Promise<PreparedSessionConfig> {
-    const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), {
-      env: options.env,
-      purpose: options.purpose,
-      resolveDefaultModel: options.resolveDefaultModel,
-    });
+    const withheldToolPolicy =
+      options.savedToolPolicy && config.toolPolicy && !(await this.acceptsToolPolicy(config))
+        ? config.toolPolicy
+        : undefined;
+    const normalized = await this.normalizeConfig(
+      stripInternalPaseoMcpServer(
+        withheldToolPolicy ? { ...config, toolPolicy: undefined } : config,
+      ),
+      {
+        env: options.env,
+        purpose: options.purpose,
+        resolveDefaultModel: options.resolveDefaultModel,
+      },
+    );
+    const storedConfig = withheldToolPolicy
+      ? { ...normalized, toolPolicy: withheldToolPolicy }
+      : normalized;
     const voiceActive = this.hasActiveVoiceTools(agentId);
     const paseoToolPolicy = this.paseoToolsEnabled
       ? this.resolvePaseoToolPolicy(storedConfig.provider)
@@ -8249,7 +8305,7 @@ export class AgentManager {
     const generalEnabled = this.paseoToolsEnabled && isPaseoToolPolicyEnabled(paseoToolPolicy);
     const launchConfig = this.applyDaemonAppendSystemPrompt(
       withRuntimePaseoMcpServer({
-        config: storedConfig,
+        config: normalized,
         agentId,
         mcpBaseUrl: generalEnabled || voiceActive ? this.mcpBaseUrl : null,
         mcpAuthToken: this.mcpAuthToken,

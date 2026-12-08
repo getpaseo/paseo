@@ -438,11 +438,8 @@ class ProviderRuntime {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
     const connection = await this.getConnection();
-    if (input.config.toolPolicy && !connection.capabilities.includes("permission.tool_policy")) {
-      throw new ToolPolicyUnsupportedError(
-        this.registration.id,
-        `Provider '${this.registration.id}' cannot preapprove exact MCP tools: its connection does not offer permission.tool_policy`,
-      );
+    if (input.config.toolPolicy) {
+      requireToolPolicyCapability(this.registration.id, connection.capabilities);
     }
     requireProviderCapabilities(connection.capabilities, {
       type: "session.open",
@@ -1176,6 +1173,14 @@ export class PluginAgentClientRegistry {
   }
 }
 
+function requireToolPolicyCapability(provider: string, capabilities: readonly string[]): void {
+  if (capabilities.includes("permission.tool_policy")) return;
+  throw new ToolPolicyUnsupportedError(
+    provider,
+    `Provider '${provider}' cannot preapprove exact MCP tools: its connection does not offer permission.tool_policy`,
+  );
+}
+
 function createPluginProviderDefinition(
   registration: ProviderRegistration,
   createClient: RegisteredProviderDefinition["createClient"],
@@ -1191,7 +1196,7 @@ function createPluginProviderDefinition(
     defaultModeId: null,
     modes: [],
     // Each connection negotiates permission.tool_policy, so the registry lets a policy through and
-    // ProviderRuntime.openSession refuses it with ToolPolicyUnsupportedError when it is not offered.
+    // requireToolPolicyCapability refuses it with ToolPolicyUnsupportedError when it is not offered.
     supportsExactMcpPreapproval: true,
     supportsLaunchWrap: registration.launchWrap === true,
     createClient,
@@ -1254,6 +1259,10 @@ class PluginAgentClient implements AgentClient {
         `Provider '${this.provider}' declares launch wrap support, but its connection does not offer session.launch_wrap`,
       );
     }
+  }
+
+  async requireToolPolicy(): Promise<void> {
+    requireToolPolicyCapability(this.provider, await this.runtime.connectedCapabilities());
   }
 
   async createSession(
