@@ -98,6 +98,28 @@ describe("pi-mcp-adapter adapter", () => {
     expect(mapping(parseToolArgs("test_mcp_search", {}), null, ["test_mcp"])).toBeUndefined();
   });
 
+  // Given the server, the adapter accepts its own prefixed name (`github_search` for `search`) and
+  // the tool's real name (a tool called `github_search`), so the request alone cannot tell them apart.
+  test("waits for the result when a requested name may or may not carry the server prefix", () => {
+    for (const toolCall of [
+      parseToolArgs("mcp__github", { tool: "github_search" }),
+      parseToolArgs("mcp", { server: "github", tool: "github_search" }),
+    ]) {
+      const running = mapping(toolCall, null, ["github"]);
+      expect(running?.name).toBe("github.github_search");
+      expect(running?.mcp).toBeUndefined();
+
+      const result = parseToolResult({
+        content: [{ type: "text", text: "found" }],
+        details: { mode: "call", server: "github", tool: "github_search" },
+      });
+      expect(mapping(toolCall, result, ["github"])?.mcp).toEqual({
+        server: "github",
+        tool: "github_search",
+      });
+    }
+  });
+
   // pi-mcp-adapter 2.32 registers one proxy per server, named `mcp__<server>` ("-" becomes "_").
   test("identifies a call through a server's own proxy tool, running and completed", () => {
     const toolCall = parseToolArgs("mcp__test_mcp", {
