@@ -6,7 +6,10 @@ import { StyleSheet } from "react-native-unistyles";
 import { useArchivedWorkspace, useArchivedWorkspaces } from "@/archived-workspaces";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import { SidebarGroupLink } from "@/components/sidebar/sidebar-group-link";
-import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import {
+  SidebarSectionHeader,
+  sidebarSectionBodyStyles,
+} from "@/components/sidebar/sidebar-section-header";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -64,7 +67,7 @@ export function SidebarArchivedGroup({
         testID="sidebar-archived-section-header"
       />
       {group.rows.length > 0 || group.showMore ? (
-        <View style={styles.body}>
+        <View style={sidebarSectionBodyStyles.body}>
           {group.rows.map((workspace) => (
             <ArchivedRow
               key={workspace.key}
@@ -96,8 +99,5 @@ const styles = StyleSheet.create((theme) => ({
   // back through it to draw its rule edge to edge.
   dock: {
     paddingHorizontal: theme.spacing[2],
-  },
-  body: {
-    paddingBottom: theme.spacing[2],
   },
 }));

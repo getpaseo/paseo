@@ -10,16 +10,17 @@ import { densityIconBox } from "@/styles/density";
 
 /** The sidebar list pads its rows by this much; a header reaches back through it. */
 const LIST_INSET = 8;
-/** The header's title and chevron sit this far from the sidebar's edges: the rows' icon rail. */
+/** The header's title and actions sit this far from the sidebar's edges: the rows' icon rail. */
 const EDGE_INSET = 16;
 
 /**
  * The header of a sidebar section: Pinned, Workspaces and Archived. A rule runs edge to edge on
- * top of it, the title and chevron sit on the rows' outer rails, and the whole bar collapses or
- * expands its section. Hover only brightens the title, icon and chevron.
+ * top of it, the title and actions sit on the rows' outer rails, and the whole bar collapses or
+ * expands its section. Hover brightens the title and icon, and shows the chevron.
  *
  * `ruled={false}` is for the first section, where the nav separator already draws the line.
- * `actions` sit before the chevron and take their own presses.
+ * `actions` sit on the right edge and take their own presses. The chevron follows the title and
+ * shows while the pointer is over the bar; touch has no hover, so there it always shows.
  */
 export function SidebarSectionHeader({
   title,
@@ -49,7 +50,9 @@ export function SidebarSectionHeader({
   const lit = pressed || (hovered && !revealsWithoutHover);
   const tone = lit ? "foreground" : "foregroundMuted";
 
-  // The toggle fills the bar under the content, and the title, spacer and chevron let presses
+  const chevronVisible = hovered || revealsWithoutHover;
+
+  // The toggle fills the bar under the content, and the title, chevron and spacer let presses
   // through, so a press anywhere that is not an action toggles the section. Hover is the
   // toggle's own: an action's menu is a portal that React counts as inside the header, so a
   // hover tracked on the outer view stays lit when that menu closes away from the pointer.
@@ -81,11 +84,13 @@ export function SidebarSectionHeader({
         >
           {title}
         </Text>
+        {chevronVisible ? (
+          <View pointerEvents="none" testID={`${testID}-chevron`}>
+            <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={tone} />
+          </View>
+        ) : null}
         <View style={styles.spacer} pointerEvents="none" />
         {actions ? <View style={styles.actions}>{actions}</View> : null}
-        <View pointerEvents="none" testID={`${testID}-chevron`}>
-          <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={tone} />
-        </View>
       </View>
     </View>
   );
@@ -153,3 +158,18 @@ const styles = StyleSheet.create((theme) => {
     },
   };
 });
+
+/**
+ * What sits under a section header. Every section body starts the same space below the bar,
+ * whatever its first item is, and a collapsed bar with nothing under it keeps none.
+ * `lead` is for a body whose items end themselves, such as the Workspaces groups.
+ */
+export const sidebarSectionBodyStyles = StyleSheet.create((theme) => ({
+  body: {
+    paddingTop: theme.spacing[1.5],
+    paddingBottom: theme.spacing[2],
+  },
+  lead: {
+    paddingTop: theme.spacing[1.5],
+  },
+}));

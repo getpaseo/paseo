@@ -29,8 +29,6 @@ import { StyleSheet } from "react-native-unistyles";
 import { density, densityIconBox, densityIconProps } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { withUnistyles } from "react-native-unistyles";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleDashed from "lucide-react-native/icons/circle-dashed";
@@ -68,9 +66,12 @@ import {
   SidebarWorkspaceContextMenu,
   SidebarWorkspaceMenu,
 } from "@/components/sidebar/sidebar-workspace-menu";
-import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import {
+  SidebarSectionHeader,
+  sidebarSectionBodyStyles,
+} from "@/components/sidebar/sidebar-section-header";
 import { SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
-import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
+import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
 import {
   selectCollapsedRow,
@@ -111,8 +112,6 @@ const waitingGroupIconProps = densityIconProps("sm", (theme) => ({
   color: getStatusDotColor({ theme, bucket: "waiting" }) ?? undefined,
 }));
 
-const ThemedChevronDown = withUnistyles(ChevronDown);
-const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircleDashed = withUnistyles(CircleDashed);
@@ -329,7 +328,7 @@ export function SidebarStatusWorkspaceList({
     />
   );
   const workspacesPeekBody = workspacesPeek ? (
-    <View style={styles.sectionBody}>{renderPinnedWorkspaceRow(workspacesPeek)}</View>
+    <View style={sidebarSectionBodyStyles.body}>{renderPinnedWorkspaceRow(workspacesPeek)}</View>
   ) : null;
   const content = (
     <>
@@ -343,7 +342,7 @@ export function SidebarStatusWorkspaceList({
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedWorkspace ? null : (
-            <View style={styles.sectionBody}>
+            <View style={sidebarSectionBodyStyles.body}>
               {leadingPinnedWorkspace ? renderPinnedWorkspaceRow(leadingPinnedWorkspace) : null}
               {pinnedCollapsed ? null : (
                 <DraggableList
@@ -372,7 +371,11 @@ export function SidebarStatusWorkspaceList({
         </View>
       ) : null}
       <WorkspacesSectionHeader ruled={pinnedWorkspaces.length > 0} />
-      {workspacesCollapsed ? workspacesPeekBody : groupList}
+      {workspacesCollapsed ? (
+        workspacesPeekBody
+      ) : (
+        <View style={sidebarSectionBodyStyles.lead}>{groupList}</View>
+      )}
     </>
   );
 
@@ -600,36 +603,15 @@ function StatusGroupHeader({
         testID={`sidebar-status-group-${group.key}`}
       >
         <View style={styles.statusGroupLeadingVisualSlot}>
-          <StatusGroupLeadingVisual
-            leading={leading}
-            collapsed={collapsed}
-            showChevron={isHovered}
-          />
+          <StatusGroupIcon bucket={leading.bucket} />
         </View>
         <Text style={sidebarGroupStyles.name} numberOfLines={1}>
           {group.label}
         </Text>
+        <SidebarGroupChevron collapsed={collapsed} />
       </Pressable>
     </View>
   );
-}
-
-function StatusGroupLeadingVisual({
-  leading,
-  collapsed,
-  showChevron,
-}: {
-  leading: NonNullable<SidebarWorkspaceGroup["leading"]>;
-  collapsed: boolean;
-  showChevron: boolean;
-}) {
-  if (!showChevron) {
-    return <StatusGroupIcon bucket={leading.bucket} />;
-  }
-  if (collapsed) {
-    return <ThemedChevronRight uniProps={mutedGroupIconProps} />;
-  }
-  return <ThemedChevronDown uniProps={mutedGroupIconProps} />;
 }
 
 function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
@@ -1218,10 +1200,6 @@ function getStatusWorkspaceRowStyle({
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
-  },
-  // Under a section header: Pinned's rows, or the open row a collapsed Workspaces keeps.
-  sectionBody: {
-    paddingBottom: theme.spacing[2],
   },
   statusWorkspaceListContainer: {},
   statusGroupLeadingVisualSlot: {

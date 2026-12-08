@@ -89,7 +89,7 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
-import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
+import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { useToast } from "@/contexts/toast-context";
 import { SidebarListScroll, useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarArchivedGroup } from "@/sidebar-archived-group";
@@ -104,7 +104,10 @@ import {
   SidebarWorkspaceMenu,
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
-import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import {
+  SidebarSectionHeader,
+  sidebarSectionBodyStyles,
+} from "@/components/sidebar/sidebar-section-header";
 import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
 import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import {
@@ -422,6 +425,7 @@ function ProjectRowTrailingActions({
   settingsTarget,
   projectPath,
   isHovered,
+  chevron,
   onBeginWorkspaceSetup,
   onRemoveProject,
   removeProjectStatus,
@@ -432,6 +436,7 @@ function ProjectRowTrailingActions({
   settingsTarget: { serverId: string; projectId: string } | null;
   projectPath: string;
   isHovered: boolean;
+  chevron: "expand" | "collapse" | null;
   onBeginWorkspaceSetup: () => void;
   onRemoveProject?: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
@@ -448,20 +453,17 @@ function ProjectRowTrailingActions({
           testID={`sidebar-project-new-worktree-${projectViewKey}`}
         />
       ) : null}
-      {onRemoveProject ? (
-        <View
-          style={!actionsVisible && styles.projectKebabButtonHidden}
-          pointerEvents={actionsVisible ? "auto" : "none"}
-        >
-          <ProjectKebabMenu
-            projectViewKey={projectViewKey}
-            settingsTarget={settingsTarget}
-            projectPath={projectPath}
-            onRemoveProject={onRemoveProject}
-            removeProjectStatus={removeProjectStatus}
-          />
-        </View>
+      {/* A pointer reaches the project menu by right-click; touch has no right-click. */}
+      {onRemoveProject && revealsWithoutHover ? (
+        <ProjectKebabMenu
+          projectViewKey={projectViewKey}
+          settingsTarget={settingsTarget}
+          projectPath={projectPath}
+          onRemoveProject={onRemoveProject}
+          removeProjectStatus={removeProjectStatus}
+        />
       ) : null}
+      {chevron === null ? null : <SidebarGroupChevron collapsed={chevron === "expand"} />}
     </View>
   );
 }
@@ -932,8 +934,6 @@ function ProjectHeaderRow({
           statusBucket={statusBucket}
           projectViewKey={project.viewKey}
           backdrop={getSidebarRowBackdrop({ isDragging, isHighlighted, selected, isHovered })}
-          chevron={chevron}
-          showChevron={isHovered && chevron !== null}
           isArchiving={isArchiving}
         />
 
@@ -950,6 +950,7 @@ function ProjectHeaderRow({
         settingsTarget={settingsTarget}
         projectPath={projectPath}
         isHovered={isHovered}
+        chevron={chevron}
         onBeginWorkspaceSetup={handleBeginWorkspaceSetup}
         onRemoveProject={onRemoveProject}
         removeProjectStatus={removeProjectStatus}
@@ -2611,8 +2612,13 @@ function ProjectModeList({
   // taking the only route back to the filter page.
   const workspacesBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
   const workspacesPeekBody = workspacesPeek ? (
-    <View style={styles.sectionBody}>{renderLabelledRow(workspacesPeek)}</View>
+    <View style={sidebarSectionBodyStyles.body}>{renderLabelledRow(workspacesPeek)}</View>
   ) : null;
+  const workspacesSectionBody = workspacesCollapsed ? (
+    workspacesPeekBody
+  ) : (
+    <View style={sidebarSectionBodyStyles.lead}>{workspacesBody}</View>
+  );
   const showWorkspacesHeader =
     unpinnedProjects.length > 0 ||
     hasActiveHostFilter ||
@@ -2630,7 +2636,7 @@ function ProjectModeList({
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedChat ? null : (
-            <View style={styles.sectionBody}>
+            <View style={sidebarSectionBodyStyles.body}>
               {leadingPinnedChat ? renderLabelledRow(leadingPinnedChat) : null}
               {pinnedCollapsed ? null : (
                 <DraggableList
@@ -2661,7 +2667,7 @@ function ProjectModeList({
         </View>
       ) : null}
       {showWorkspacesHeader ? <WorkspacesSectionHeader ruled={pinnedChats.length > 0} /> : null}
-      {showWorkspacesHeader && workspacesCollapsed ? workspacesPeekBody : workspacesBody}
+      {showWorkspacesHeader ? workspacesSectionBody : workspacesBody}
     </>
   );
 
@@ -2683,10 +2689,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   projectListContainer: {
     width: "100%",
-  },
-  // Under a section header: Pinned's rows, or the open row a collapsed Workspaces keeps.
-  sectionBody: {
-    paddingBottom: theme.spacing[2],
   },
   workspaceListContainer: {},
   // Layered over `sidebarGroupStyles.header`: the shortcut badge is placed against this row.
@@ -2751,9 +2753,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: 2,
     flexShrink: 0,
-    // MoreVertical paints only around the center of its 14px SVG. Keep the 24px controls,
-    // but pull their painted edge through the unused view-box space onto the row rail.
-    marginRight: -6,
   },
   projectKebabButton: {
     // Larger on touch so the kebab is an easy tap target. The negative margins keep its
@@ -2766,9 +2765,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
-  },
-  projectKebabButtonHidden: {
-    opacity: 0,
   },
   projectKebabButtonHovered: {
     backgroundColor: theme.colors.interactionHighlight,

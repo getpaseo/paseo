@@ -1,5 +1,9 @@
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
+import { DensityIcon } from "@/components/ui/density-icon";
 
 /**
  * The shape both groupings share, so a project and a status group read as the same level.
@@ -9,9 +13,9 @@ import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
  */
 export const sidebarGroupStyles = StyleSheet.create((theme) => ({
   // Every group block ends with the same space, open or folded, so the gap between two groups,
-  // and between the last group and the next section's rule, is this plus a row's own 2pt.
+  // and between the last group and the next section's rule, is this plus a row's own 2pt: 16.
   block: {
-    paddingBottom: theme.spacing[2],
+    paddingBottom: theme.spacing[3.5],
   },
   header: {
     minHeight: bySizing({ touch: TOUCH_TARGET, pointer: 30 }),
@@ -39,4 +43,24 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
   },
+  // Pushed to the header's right edge, past the name.
+  chevron: {
+    marginLeft: "auto",
+  },
 }));
+
+/**
+ * The fold state on a group header's right edge, always shown: it is what tells a group header
+ * from a row. Down while the group is open, right while it is folded.
+ */
+export function SidebarGroupChevron({ collapsed }: { collapsed: boolean }) {
+  return (
+    <View style={sidebarGroupStyles.chevron} pointerEvents="none" testID="sidebar-group-chevron">
+      <DensityIcon
+        icon={collapsed ? ChevronRight : ChevronDown}
+        size="sm"
+        color="foregroundMuted"
+      />
+    </View>
+  );
+}
