@@ -18281,6 +18281,70 @@ test("cancelAgentRun still force-cancels after 2s when an acknowledged non-ACP i
   }
 });
 
+test("second cancelAgentRun escalates to session.interrupt({ force: true }) while first Stop is waiting", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-second-stop-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const interruptCalls: Array<{ force?: boolean }> = [];
+  const firstEntered = deferred<void>();
+
+  class ForceStopSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "hung-stop-turn";
+      this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+      return { turnId };
+    }
+
+    override async interrupt(options?: { force?: boolean }): Promise<void> {
+      interruptCalls.push({ force: options?.force });
+      if (!options?.force) {
+        firstEntered.resolve();
+        await new Promise(() => {});
+      }
+      this.pushEvent({
+        type: "turn_canceled",
+        provider: this.provider,
+        turnId: "hung-stop-turn",
+        reason: "interrupted",
+      });
+    }
+  }
+
+  class ForceStopClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new ForceStopSession(config);
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new ForceStopClient() },
+    registry: storage,
+    logger,
+    rescueTimeouts: { interruptSessionMs: 5_000 },
+  });
+
+  try {
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const draining = drainAsyncGenerator(manager.streamAgent(created.id, "hang"));
+    await manager.waitForAgentRunStart(created.id);
+
+    const firstStop = manager.cancelAgentRun(created.id);
+    await firstEntered.promise;
+    const secondStop = manager.cancelAgentRun(created.id);
+
+    await expect(firstStop).resolves.toEqual({ status: "settled" });
+    await expect(secondStop).resolves.toEqual({ status: "settled" });
+    await draining;
+    expect(interruptCalls).toEqual([{ force: undefined }, { force: true }]);
+    expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
+  } finally {
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 describe("unattended Hub execution permission auto-deny", () => {
   function createPermissionPromptHarness() {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-hub-auto-deny-"));

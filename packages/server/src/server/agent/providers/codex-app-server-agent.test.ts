@@ -6446,12 +6446,14 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("retires Codex when it rejects a foreground turn interrupt", async () => {
+  test("does not kill app-server on a transient turn/interrupt RPC error", async () => {
     const appServer = createFakeCodexAppServer({
-      "turn/interrupt": async () => {
-        throw new Error("A foreground turn is already active");
-      },
+      "turn/interrupt": async () => ({
+        __jsonRpcError: { code: -32603, message: "internal interrupt failure" },
+      }),
     });
+    const exitSignals: Array<NodeJS.Signals | null> = [];
+    appServer.child.once("exit", (_code, signal) => exitSignals.push(signal));
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
       null,
@@ -6460,14 +6462,16 @@ describe("Codex app-server provider", () => {
     );
 
     try {
-      await session.startTurn("Wait for the child.");
-      const started = waitForNextEvent(session, "turn_started");
+      const resultPromise = session.run("Wait for the child.");
+      await appServer.waitForTurnStart();
       appServer.startsTurn({ threadId: "thread-1", turnId: "turn-waiting-for-child" });
-      await started;
-      const canceled = waitForNextEvent(session, "turn_canceled");
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
-      await expect(session.interrupt()).resolves.toBeUndefined();
-      await canceled;
+      await expect(session.interrupt()).rejects.toThrow("internal interrupt failure");
+      expect(exitSignals).toEqual([]);
+
+      appServer.completeTurn();
+      await resultPromise;
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -6504,7 +6508,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("waits for Codex to identify an accepted turn before interrupting it", async () => {
+  test("cancels startup with empty turnId before turn/started arrives", async () => {
     const interruptedTurns: unknown[] = [];
     const appServer = createFakeCodexAppServer({
       "turn/interrupt": async (params) => {
@@ -6519,18 +6523,78 @@ describe("Codex app-server provider", () => {
       async () => appServer.child,
     );
 
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
     try {
       const resultPromise = session.run("Start working.");
       await appServer.waitForTurnStart();
 
-      const interruptPromise = session.interrupt();
-      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });
+      let settled = false;
+      const interruptPromise = session.interrupt().finally(() => {
+        settled = true;
+      });
       await appServer.waitForRequest("turn/interrupt");
+      expect(interruptedTurns).toEqual([{ threadId: "thread-1", turnId: "" }]);
+      // Startup interrupt reply alone does not settle until terminal turn/completed.
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      expect(settled).toBe(false);
+
       appServer.completeTurn({ status: "interrupted" });
       await interruptPromise;
-
-      expect(interruptedTurns).toEqual([{ threadId: "thread-1", turnId: "turn-identified-late" }]);
       await resultPromise;
+      expect(events).toContainEqual(expect.objectContaining({ type: "turn_canceled" }));
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("does not treat no active turn to interrupt during startup as idle", async () => {
+    const interruptedTurns: unknown[] = [];
+    const appServer = createFakeCodexAppServer({
+      "turn/interrupt": (params) => {
+        interruptedTurns.push(params);
+        const turnId = (params as { turnId?: string }).turnId;
+        if (turnId === "") {
+          // Older Codex before turn/started landed on its listener.
+          return { __jsonRpcError: { code: -32600, message: "no active turn to interrupt" } };
+        }
+        return {};
+      },
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    try {
+      const resultPromise = session.run("Start working.");
+      await appServer.waitForTurnStart();
+
+      let interruptSettled = false;
+      const interruptPromise = session.interrupt().finally(() => {
+        interruptSettled = true;
+      });
+      await appServer.waitForRequest("turn/interrupt");
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      expect(interruptSettled).toBe(false);
+
+      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-identified-late" });
+      await expect.poll(() => interruptedTurns.length, { timeout: 1_000 }).toBe(2);
+      expect(interruptedTurns).toEqual([
+        { threadId: "thread-1", turnId: "" },
+        { threadId: "thread-1", turnId: "turn-identified-late" },
+      ]);
+      appServer.completeTurn({ status: "interrupted" });
+      await interruptPromise;
+      await resultPromise;
+      expect(events).toContainEqual(expect.objectContaining({ type: "turn_canceled" }));
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -6538,13 +6602,7 @@ describe("Codex app-server provider", () => {
   });
 
   test("acknowledges interruption when the accepted turn terminates before identification", async () => {
-    const interruptedTurns: unknown[] = [];
-    const appServer = createFakeCodexAppServer({
-      "turn/interrupt": async (params) => {
-        interruptedTurns.push(params);
-        return {};
-      },
-    });
+    const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
       null,
@@ -6561,7 +6619,6 @@ describe("Codex app-server provider", () => {
 
       await expect(interruptPromise).resolves.toBeUndefined();
       await resultPromise;
-      expect(interruptedTurns).toEqual([]);
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -10271,38 +10328,55 @@ describe("legacy empty additions", () => {
 });
 
 describe("Codex interrupt recovery", () => {
-  function setup(first = createFakeCodexAppServer({ "turn/interrupt": () => ({}) })) {
+  function countMethodRequests(server: FakeCodexAppServer, method: string): number {
+    return server.requests().filter((request) => request.method === method).length;
+  }
+
+  function setup(first = createFakeCodexAppServer()) {
     const replacement = createFakeCodexAppServer();
-    const children = [first.child, replacement.child];
+    const servers = [first, replacement];
+    let spawnCount = 0;
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
       null,
       createTestLogger(),
       async () => {
-        const child = children.shift();
-        if (!child) throw new Error("Unexpected Codex app-server spawn");
-        return child;
+        const server = servers.shift();
+        if (!server) throw new Error("Unexpected Codex app-server spawn");
+        spawnCount += 1;
+        return server.child;
       },
     );
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
     const exitSignals: NodeJS.Signals[] = [];
-    first.child.once("exit", (_code, signal: NodeJS.Signals) => {
-      exitSignals.push(signal);
+    first.child.on("exit", (_code, signal: NodeJS.Signals) => {
+      if (signal) exitSignals.push(signal);
       first.child.signalCode = signal;
     });
     const originalKill = first.child.kill;
 
     return {
+      first,
       session,
       replacement,
       exitSignals,
+      spawnCount: () => spawnCount,
       canceled: () => events.filter((event) => event.type === "turn_canceled"),
-      async startIdentifiedTurn() {
+      async startIdentifiedTurn(turnId = "native-A") {
         await session.startTurn("work");
         const started = waitForNextEvent(session, "turn_started");
-        first.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+        first.startsTurn({ threadId: "thread-1", turnId });
         await started;
+      },
+      ignoreSigterm() {
+        first.child.kill = ((signal?: NodeJS.Signals | number) => {
+          if (signal === "SIGTERM") {
+            exitSignals.push("SIGTERM");
+            return true;
+          }
+          return originalKill.call(first.child, signal);
+        }) as typeof first.child.kill;
       },
       refuseExit() {
         first.child.kill = () => true;
@@ -10314,61 +10388,236 @@ describe("Codex interrupt recovery", () => {
     };
   }
 
-  async function interruptWithinBudget(session: CodexAppServerAgentSession): Promise<string> {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    try {
-      const outcome = session.interrupt().then(
-        () => "resolved",
-        (error: unknown) => (error instanceof Error ? error.message : String(error)),
-      );
-      await vi.advanceTimersByTimeAsync(10_000);
-      return await Promise.race([outcome, Promise.resolve("pending")]);
-    } finally {
-      vi.useRealTimers();
-    }
-  }
-
-  async function expectRetired(harness: ReturnType<typeof setup>): Promise<void> {
-    expect(await interruptWithinBudget(harness.session)).toBe("resolved");
-    expect(harness.exitSignals).toEqual(["SIGKILL"]);
-    expect(harness.canceled()).toHaveLength(1);
-  }
-
-  test("retires Codex when an accepted turn is never identified", async ({ onTestFinished }) => {
-    const harness = setup();
-    onTestFinished(harness.close);
-    await harness.session.startTurn("work");
-    await expectRetired(harness);
-  });
-
-  test("retires Codex when it acknowledges an interrupt without ending the turn", async ({
+  test("waits cleanly for a 5-second healthy interrupt without killing app-server", async ({
     onTestFinished,
   }) => {
     const harness = setup();
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn();
-    await expectRetired(harness);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let settled = false;
+      const interruptPromise = harness.session.interrupt().finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settled).toBe(false);
+      expect(harness.exitSignals).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(settled).toBe(false);
+      expect(harness.exitSignals).toEqual([]);
+
+      harness.first.completeTurn({ status: "interrupted" });
+      await expect(interruptPromise).resolves.toBeUndefined();
+      expect(harness.exitSignals).toEqual([]);
+      expect(harness.canceled()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Follow-up turn stays on the exact same app-server process.
+    await harness.session.startTurn("follow-up");
+    expect(harness.spawnCount()).toBe(1);
+    expect(
+      harness.first.requests().filter((request) => request.method === "turn/start"),
+    ).toHaveLength(2);
+    harness.first.assertNoErrors();
   });
 
-  test("retires Codex when the interrupt RPC times out", async ({ onTestFinished }) => {
-    const harness = setup(
-      createFakeCodexAppServer({
-        "turn/interrupt": () => new Promise(() => {}),
+  test("keeps AgentManager Stop in flight through a 5-second healthy abort without refused error", async () => {
+    const appServer = createFakeCodexAppServer();
+    const exitSignals: NodeJS.Signals[] = [];
+    appServer.child.on("exit", (_code, signal: NodeJS.Signals) => {
+      if (signal) exitSignals.push(signal);
+    });
+    let spawnCount = 0;
+    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: createFakeCodexAppServerProcess(() => {
+        spawnCount += 1;
+        return appServer.child;
       }),
+    });
+    const manager = new AgentManager({
+      clients: { codex: provider },
+      logger: createTestLogger(),
+    });
+
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: process.cwd(), modeId: "auto", model: "gpt-5.4" },
+      undefined,
+      { workspaceId: undefined },
     );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const runPromise = manager.runAgent(agent.id, "slow abort work");
+      await vi.waitFor(() => expect(countMethodRequests(appServer, "turn/start")).toBe(1));
+      appServer.startsTurn({ threadId: "thread-1", turnId: "slow-native-turn" });
+      await manager.waitForAgentRunStart(agent.id);
+
+      let cancelResult: unknown = null;
+      const cancelPromise = manager.cancelAgentRun(agent.id).then((result) => {
+        cancelResult = result;
+        return result;
+      });
+      await vi.waitFor(() => expect(countMethodRequests(appServer, "turn/interrupt")).toBe(1));
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(cancelResult).toBeNull();
+      expect(exitSignals).toEqual([]);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+
+      appServer.completeTurn({ status: "interrupted" });
+      await expect(cancelPromise).resolves.toEqual({ status: "settled" });
+      await expect(runPromise).resolves.toMatchObject({ canceled: true });
+      expect(exitSignals).toEqual([]);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+      expect(spawnCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      await manager.closeAgent(agent.id);
+    }
+  });
+
+  test("retries turn/interrupt once on active turn id mismatch without killing", async ({
+    onTestFinished,
+  }) => {
+    const harness = setup();
+    onTestFinished(harness.close);
+    await harness.startIdentifiedTurn("native-A");
+    // Server has already rolled onto native-B while client still held native-A.
+    harness.first.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+    await vi.waitFor(() => expect(harness.session["currentTurnId"]).toBe("native-B"));
+    // Force mismatch: put client back to native-A while fake's activeTurnId is native-B.
+    (harness.session as unknown as { currentTurnId: string }).currentTurnId = "native-A";
+
+    const interruptPromise = harness.session.interrupt();
+    await vi.waitFor(() => expect(countMethodRequests(harness.first, "turn/interrupt")).toBe(2));
+    harness.first.completeTurn({ status: "interrupted" });
+    await expect(interruptPromise).resolves.toBeUndefined();
+    expect(harness.exitSignals).toEqual([]);
+    expect(
+      harness.first
+        .requests()
+        .filter((request) => request.method === "turn/interrupt")
+        .map((request) => (request.params as { turnId: string }).turnId),
+    ).toEqual(["native-A", "native-B"]);
+    harness.first.assertNoErrors();
+  });
+
+  test("second Stop terminates hung app-server with SIGTERM then SIGKILL and resumes in fresh process", async () => {
+    const first = createFakeCodexAppServer();
+    const replacement = createFakeCodexAppServer();
+    const children = [first.child, replacement.child];
+    const exitSignals: NodeJS.Signals[] = [];
+    const originalKill = first.child.kill;
+    first.child.kill = ((signal?: NodeJS.Signals | number) => {
+      if (signal === "SIGTERM") {
+        exitSignals.push("SIGTERM");
+        return true;
+      }
+      if (signal) exitSignals.push(signal);
+      return originalKill.call(first.child, signal);
+    }) as typeof first.child.kill;
+
+    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: createFakeCodexAppServerProcess(() => {
+        const child = children.shift();
+        if (!child) throw new Error("Unexpected Codex app-server spawn");
+        return child;
+      }),
+    });
+    const manager = new AgentManager({
+      clients: { codex: provider },
+      logger: createTestLogger(),
+    });
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: process.cwd(), modeId: "auto", model: "gpt-5.4" },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const firstRun = manager.runAgent(agent.id, "hung work");
+      await vi.waitFor(() => expect(countMethodRequests(first, "turn/start")).toBe(1));
+      first.startsTurn({ threadId: "thread-1", turnId: "hung-turn" });
+      await manager.waitForAgentRunStart(agent.id);
+
+      const firstStop = manager.cancelAgentRun(agent.id);
+      await vi.waitFor(() => expect(countMethodRequests(first, "turn/interrupt")).toBe(1));
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(exitSignals).toEqual([]);
+
+      // Second Stop escalates to SIGTERM -> SIGKILL.
+      const secondStop = manager.cancelAgentRun(agent.id);
+      await vi.advanceTimersByTimeAsync(2_100);
+      await expect(firstStop).resolves.toEqual({ status: "settled" });
+      await expect(secondStop).resolves.toEqual({ status: "settled" });
+      await expect(firstRun).resolves.toMatchObject({ canceled: true });
+      expect(exitSignals).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+
+      // Follow-up prompt resumes the saved thread in the replacement app-server.
+      const nextRun = manager.runAgent(agent.id, "later prompt");
+      await vi.waitFor(() => expect(countMethodRequests(replacement, "turn/start")).toBe(1));
+      expect(replacement.requests()).toContainEqual(
+        expect.objectContaining({
+          method: "thread/resume",
+          params: expect.objectContaining({ threadId: "thread-1" }),
+        }),
+      );
+      replacement.startsTurn({ threadId: "thread-1", turnId: "resumed-turn" });
+      replacement.completeTurn();
+      await expect(nextRun).resolves.toMatchObject({ canceled: false });
+    } finally {
+      vi.useRealTimers();
+      first.child.kill = originalKill;
+      await manager.closeAgent(agent.id);
+    }
+  });
+
+  test("second Stop stops cleanly on SIGTERM without SIGKILL when process honors SIGTERM", async ({
+    onTestFinished,
+  }) => {
+    const harness = setup();
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn();
-    await expectRetired(harness);
+
+    const firstStop = harness.session.interrupt();
+    await harness.first.waitForRequest("turn/interrupt");
+    await expect(harness.session.interrupt({ force: true })).resolves.toBeUndefined();
+    await expect(firstStop).resolves.toBeUndefined();
+    expect(harness.exitSignals).toEqual(["SIGTERM"]);
+    expect(harness.canceled()).toHaveLength(1);
+    expect(harness.canceled()[0]).toMatchObject({ turnId: expect.any(String) });
   });
 
-  test("rejects and keeps the foreground slot when exit is unconfirmed", async ({
+  test("rejects and keeps the foreground slot when exit is unconfirmed on second Stop", async ({
     onTestFinished,
   }) => {
     const harness = setup();
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn();
     harness.refuseExit();
-    expect(await interruptWithinBudget(harness.session)).toMatch(/did not report exit/);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const firstStop = harness.session.interrupt();
+      void firstStop.catch(() => undefined);
+      await vi.waitFor(() => expect(countMethodRequests(harness.first, "turn/interrupt")).toBe(1));
+      const forceStop = harness.session.interrupt({ force: true }).then(
+        () => "resolved",
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      );
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(forceStop).resolves.toMatch(/did not report exit/);
+    } finally {
+      vi.useRealTimers();
+    }
+
     expect(harness.exitSignals).toEqual([]);
     expect(harness.canceled()).toEqual([]);
     await expect(harness.session.startTurn("later prompt")).rejects.toThrow(
@@ -10376,21 +10625,26 @@ describe("Codex interrupt recovery", () => {
     );
   });
 
-  test("resumes the saved thread in a fresh Codex process", async ({ onTestFinished }) => {
+  test("settles interrupt and clears slot if app-server dies unexpectedly during first Stop", async ({
+    onTestFinished,
+  }) => {
     const harness = setup();
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn();
-    await expectRetired(harness);
 
-    await harness.session.startTurn("later prompt");
+    const firstStop = harness.session.interrupt();
+    await harness.first.waitForRequest("turn/interrupt");
+    harness.first.disconnect();
+
+    await expect(firstStop).resolves.toBeUndefined();
+    expect(harness.canceled()).toHaveLength(1);
+
+    await harness.session.startTurn("resumed prompt");
     expect(harness.replacement.requests()).toContainEqual(
       expect.objectContaining({
         method: "thread/resume",
         params: expect.objectContaining({ threadId: "thread-1" }),
       }),
-    );
-    expect(harness.replacement.requests()).toContainEqual(
-      expect.objectContaining({ method: "turn/start" }),
     );
   });
 });

@@ -172,7 +172,8 @@ import { withTimeout } from "../../utils/promise-timeout.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
-const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
+const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
+const FORCE_INTERRUPT_RESCUE_TIMEOUT_MS = 10_000;
 const INTERRUPT_SETTLEMENT_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
@@ -1278,6 +1279,17 @@ export class AgentManager {
   >();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
+  private readonly activeStopCancellations = new Map<
+    string,
+    {
+      forceRequested: boolean;
+      forcePromise: Promise<void> | null;
+      forceStarted: Promise<void>;
+      notifyForceStarted: () => void;
+      startForce: (() => Promise<void> | null) | null;
+      resultPromise: Promise<AgentRunCancellationResult>;
+    }
+  >();
   private readonly pendingSubmittedPrompts = new Map<
     string,
     { displayText: string; providerPromptText: string }
@@ -5599,14 +5611,50 @@ export class AgentManager {
     agentId: string,
     cause: RunCancellationCause,
   ): Promise<AgentRunCancellationResult> {
+    if (cause === "stop") {
+      const existingStop = this.activeStopCancellations.get(agentId);
+      if (existingStop) {
+        existingStop.forceRequested = true;
+        const forcePromise = existingStop.startForce?.();
+        const [result] = await Promise.all([
+          existingStop.resultPromise,
+          forcePromise?.catch(() => undefined),
+        ]);
+        return result;
+      }
+    }
+
+    let notifyForceStarted!: () => void;
+    const forceStarted = new Promise<void>((resolveForce) => {
+      notifyForceStarted = resolveForce;
+    });
+    const stopEntry =
+      cause === "stop"
+        ? {
+            forceRequested: false,
+            forcePromise: null as Promise<void> | null,
+            forceStarted,
+            notifyForceStarted,
+            startForce: null as (() => Promise<void> | null) | null,
+            resultPromise: undefined as unknown as Promise<AgentRunCancellationResult>,
+          }
+        : undefined;
+
     const cancellation = this.runForegroundMutation(agentId, () => {
       this.requireSessionAgent(agentId).pendingReplacement = false;
-      return this.cancelAgentRunNow(agentId, cause);
+      return this.cancelAgentRunNow(agentId, cause, stopEntry);
     });
+    if (stopEntry) {
+      stopEntry.resultPromise = cancellation;
+      this.activeStopCancellations.set(agentId, stopEntry);
+    }
     this.pendingCancellations.set(agentId, cancellation);
     try {
       return await cancellation;
     } finally {
+      if (stopEntry && this.activeStopCancellations.get(agentId) === stopEntry) {
+        this.activeStopCancellations.delete(agentId);
+      }
       if (this.pendingCancellations.get(agentId) === cancellation) {
         this.pendingCancellations.delete(agentId);
       }
@@ -5616,6 +5664,13 @@ export class AgentManager {
   private async cancelAgentRunNow(
     agentId: string,
     cause: RunCancellationCause,
+    stopEntry?: {
+      forceRequested: boolean;
+      forcePromise: Promise<void> | null;
+      forceStarted: Promise<void>;
+      notifyForceStarted: () => void;
+      startForce: (() => Promise<void> | null) | null;
+    },
   ): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     const run =
@@ -5630,7 +5685,7 @@ export class AgentManager {
       for (const listener of this.stopListeners) listener(agentId);
     }
 
-    const interruptAcknowledged = await this.interruptSession(agent.session, agentId);
+    const interruptAcknowledged = await this.interruptSession(agent.session, agentId, stopEntry);
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
       timeoutMs: Math.min(INTERRUPT_SETTLEMENT_TIMEOUT_MS, this.rescueTimeouts.interruptSessionMs),
@@ -5694,10 +5749,46 @@ export class AgentManager {
     }
   }
 
-  private async interruptSession(session: AgentSession, agentId: string): Promise<boolean> {
+  private async interruptSession(
+    session: AgentSession,
+    agentId: string,
+    stopEntry?: {
+      forceRequested: boolean;
+      forcePromise: Promise<void> | null;
+      forceStarted: Promise<void>;
+      notifyForceStarted: () => void;
+      startForce: (() => Promise<void> | null) | null;
+    },
+  ): Promise<boolean> {
+    const startForce = () => {
+      if (!stopEntry) return null;
+      stopEntry.forcePromise ??= this.forceInterruptSession(session, agentId);
+      stopEntry.notifyForceStarted();
+      return stopEntry.forcePromise;
+    };
+    if (stopEntry) {
+      stopEntry.startForce = startForce;
+      if (stopEntry.forceRequested) {
+        const forcePromise = startForce();
+        if (forcePromise) {
+          try {
+            await forcePromise;
+            return true;
+          } catch {
+            return false;
+          } finally {
+            stopEntry.startForce = null;
+          }
+        }
+      }
+    }
+
     try {
+      const interruptPromise = session.interrupt();
       const result = await this.waitWithTimeout({
-        operation: session.interrupt(),
+        operation: stopEntry
+          ? Promise.race([interruptPromise, stopEntry.forceStarted])
+          : interruptPromise,
         timeoutMs: this.rescueTimeouts.interruptSessionMs,
         onLateError: (error) => {
           this.logger.warn(
@@ -5706,6 +5797,16 @@ export class AgentManager {
           );
         },
       });
+
+      if (stopEntry?.forcePromise) {
+        void interruptPromise.catch(() => undefined);
+        try {
+          await stopEntry.forcePromise;
+          return true;
+        } catch {
+          return false;
+        }
+      }
 
       if (result === "timed_out") {
         this.logger.warn(
@@ -5716,8 +5817,44 @@ export class AgentManager {
       }
       return true;
     } catch (error) {
+      if (stopEntry?.forcePromise) {
+        try {
+          await stopEntry.forcePromise;
+          return true;
+        } catch {
+          return false;
+        }
+      }
       this.logger.error({ err: error, agentId }, "Failed to interrupt session");
       return false;
+    } finally {
+      if (stopEntry) {
+        stopEntry.startForce = null;
+      }
+    }
+  }
+
+  private async forceInterruptSession(session: AgentSession, agentId: string): Promise<void> {
+    const timeoutMs = Math.max(
+      this.rescueTimeouts.interruptSessionMs,
+      FORCE_INTERRUPT_RESCUE_TIMEOUT_MS,
+    );
+    const result = await this.waitWithTimeout({
+      operation: session.interrupt({ force: true }),
+      timeoutMs,
+      onLateError: (error) => {
+        this.logger.warn(
+          { err: error, agentId },
+          "Session force-interrupt failed after timeout during cancel",
+        );
+      },
+    });
+    if (result === "timed_out") {
+      this.logger.warn(
+        { agentId, timeoutMs },
+        "Timed out force-interrupting session during cancel",
+      );
+      throw new Error(`Timed out force-interrupting agent ${agentId}`);
     }
   }
 

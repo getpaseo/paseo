@@ -234,11 +234,15 @@ export class CodexAppServerClient {
   private disposing: Promise<void> | null = null;
   private stderrBuffer = "";
 
+  private readonly ownsProcessGroup: boolean;
+
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly logger: Logger,
     private readonly getTraceContext: () => CodexAppServerTraceContext = () => ({}),
+    options: { ownsProcessGroup?: boolean } = {},
   ) {
+    this.ownsProcessGroup = options.ownsProcessGroup ?? false;
     // Split only on LF: U+2028/U+2029 are valid raw characters inside Codex JSON.
     const reader = new ProviderLineReader(
       CODEX_PROVIDER_LINE_BYTES,
@@ -349,38 +353,32 @@ export class CodexAppServerClient {
     this.child.stdin.write(`${JSON.stringify(payload)}\n`);
   }
 
-  dispose(options: { force?: boolean } = {}): Promise<void> {
-    this.disposing ??= this.disposeProcess(options).finally(() => {
+  dispose(): Promise<void> {
+    this.disposing ??= this.disposeProcess().finally(() => {
       this.disposing = null;
     });
     return this.disposing;
   }
 
-  private async disposeProcess({ force = false }: { force?: boolean }): Promise<void> {
+  private async disposeProcess(): Promise<void> {
     this.disposed = true;
     this.unexpectedTerminationHandler = null;
     this.stdoutLineReader.close();
     this.rejectPending(new Error("Codex app-server client is closed"));
-    if (!force) {
-      try {
-        this.child.stdin.end();
-      } catch {
-        // ignore
-      }
+    try {
+      this.child.stdin.end();
+    } catch {
+      // ignore
     }
-    if (this.exited) return;
-    // A launcher can exit on SIGTERM while its stopped child remains alive.
-    // Send SIGKILL to the tree on the first pass when retiring a wedged runtime.
+    if (this.exited && !this.ownsProcessGroup) return;
     const result = await terminateWithTreeKill(this.child, {
-      gracefulSignal: force ? "SIGKILL" : "SIGTERM",
-      gracefulTimeoutMs: force
-        ? APP_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS
-        : APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+      gracefulTimeoutMs: APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: APP_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS,
+      ownsProcessGroup: this.ownsProcessGroup,
       onForceSignal: () => {
         this.logger.warn(
-          { force },
-          "Codex app-server did not exit after the first signal; sending SIGKILL",
+          { timeoutMs: APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS },
+          "Codex app-server did not exit after SIGTERM; sending SIGKILL",
         );
       },
     });
