@@ -1411,6 +1411,7 @@ export const ja: TranslationResources = {
       title: "アーカイブ済み",
       unarchive: "アーカイブを解除",
       unarchiving: "アーカイブを解除中",
+      showAll: "すべて表示",
     },
     pinned: {
       title: "固定済み",
@@ -1499,6 +1500,7 @@ export const ja: TranslationResources = {
         menu: "ワークスペースアクション",
         newWorkspace: "新しいワークスペース",
         showMore: "さらに表示",
+        showMoreCount: "さらに {{count}} 件表示",
         showLess: "表示を減らす",
         createWorkspaceFor: "{{projectName}}の新しいワークスペースを作成",
         copyPath: "パスをコピー",

@@ -1415,6 +1415,7 @@ export const ru: TranslationResources = {
       title: "Архив",
       unarchive: "Разархивировать",
       unarchiving: "Разархивирование",
+      showAll: "Показать все",
     },
     pinned: {
       title: "Закреплённые",
@@ -1503,6 +1504,7 @@ export const ru: TranslationResources = {
         menu: "Действия рабочего пространства",
         newWorkspace: "Новое рабочее пространство",
         showMore: "Показать ещё",
+        showMoreCount: "Показать ещё {{count}}",
         showLess: "Показать меньше",
         createWorkspaceFor: "Создать новое рабочее пространство для {{projectName}}",
         copyPath: "Копировать путь",

@@ -1404,6 +1404,7 @@ export const ko: TranslationResources = {
       title: "보관됨",
       unarchive: "보관 취소",
       unarchiving: "보관 취소 중",
+      showAll: "모두 보기",
     },
     pinned: {
       title: "고정됨",
@@ -1492,6 +1493,7 @@ export const ko: TranslationResources = {
         menu: "워크스페이스 작업",
         newWorkspace: "새 워크스페이스",
         showMore: "더 보기",
+        showMoreCount: "{{count}}개 더 보기",
         showLess: "간략히 보기",
         createWorkspaceFor: "{{projectName}}을(를) 위한 새 워크스페이스 생성",
         copyPath: "경로 복사",

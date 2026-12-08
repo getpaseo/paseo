@@ -22,6 +22,8 @@ export interface SidebarGroupVisibility<T> {
   leadingItem: T | null;
   visibleItems: T[];
   canToggle: boolean;
+  /** How many rows "Show more" reveals. */
+  hiddenCount: number;
 }
 
 export type SidebarGroupVisibilityPolicy<T> =
@@ -58,7 +60,7 @@ export function selectSidebarGroupVisibility<T extends SidebarGroupItem>(
   const limit = policy.kind === "pinned" ? 20 : 7;
   const baseline: T[] = [];
   let leadingItem: T | null = null;
-  let canToggle = false;
+  let hiddenCount = 0;
 
   items.forEach((item, index) => {
     const inBaseline =
@@ -68,17 +70,19 @@ export function selectSidebarGroupVisibility<T extends SidebarGroupItem>(
     } else if (leadingItem === null && isOpenWorkspace(item, selection)) {
       leadingItem = item;
     } else {
-      canToggle = true;
+      hiddenCount += 1;
     }
   });
+  const canToggle = hiddenCount > 0;
 
   if (expanded || !canToggle) {
-    return { leadingItem: null, visibleItems: items.slice(), canToggle };
+    return { leadingItem: null, visibleItems: items.slice(), canToggle, hiddenCount };
   }
 
   return {
     leadingItem,
     visibleItems: baseline,
     canToggle,
+    hiddenCount,
   };
 }

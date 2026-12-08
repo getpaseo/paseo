@@ -74,6 +74,9 @@ export function SidebarModelProvider({
     (state) => state.collapsedWorkspaceGroupKeys,
   );
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
+  const workspacesCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedWorkspaces,
+  );
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
   const toggleProjectCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleProjectCollapsed,
@@ -164,6 +167,7 @@ export function SidebarModelProvider({
       workspaceSort,
       workspaceSortSupported: list.workspaceSortSupported,
       pinnedCollapsed,
+      workspacesCollapsed,
       collapsedProjectKeys,
       collapsedWorkspaceGroupKeys,
       t,
@@ -177,6 +181,7 @@ export function SidebarModelProvider({
       list.projectNamesByViewKey,
       filteredProjects,
       pinnedCollapsed,
+      workspacesCollapsed,
       pinnedKeys,
       pinnedWorkspaceOrder,
       filteredWorkspaceEntriesByKey,

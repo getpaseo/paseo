@@ -11,6 +11,7 @@ import {
   setProjectCollapsed,
   toggleArchivedExpanded,
   togglePinnedCollapsed,
+  toggleWorkspacesCollapsed,
   toggleProjectCollapsed,
   toggleWorkspaceGroupCollapsed,
 } from "./state";
@@ -20,6 +21,7 @@ interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
   setProjectCollapsed: (projectKey: string, collapsed: boolean) => void;
   toggleWorkspaceGroupCollapsed: (workspaceGroupKey: string) => void;
   togglePinnedCollapsed: () => void;
+  toggleWorkspacesCollapsed: () => void;
   toggleArchivedExpanded: () => void;
 }
 
@@ -29,6 +31,7 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       collapsedProjectKeys: new Set(),
       collapsedWorkspaceGroupKeys: new Set(),
       collapsedPinned: false,
+      collapsedWorkspaces: false,
       expandedArchived: false,
       toggleProjectCollapsed: (projectKey) =>
         set((state) => toggleProjectCollapsed(state, projectKey)),
@@ -37,6 +40,7 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       toggleWorkspaceGroupCollapsed: (workspaceGroupKey) =>
         set((state) => toggleWorkspaceGroupCollapsed(state, workspaceGroupKey)),
       togglePinnedCollapsed: () => set((state) => togglePinnedCollapsed(state)),
+      toggleWorkspacesCollapsed: () => set((state) => toggleWorkspacesCollapsed(state)),
       toggleArchivedExpanded: () => set((state) => toggleArchivedExpanded(state)),
     }),
     {

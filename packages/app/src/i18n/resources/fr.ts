@@ -1427,6 +1427,7 @@ export const fr: TranslationResources = {
       title: "Archivés",
       unarchive: "Désarchiver",
       unarchiving: "Désarchivage",
+      showAll: "Tout afficher",
     },
     pinned: {
       title: "Épinglés",
@@ -1515,6 +1516,7 @@ export const fr: TranslationResources = {
         menu: "Actions de l’espace de travail",
         newWorkspace: "Nouvel espace de travail",
         showMore: "Afficher plus",
+        showMoreCount: "Afficher {{count}} de plus",
         showLess: "Afficher moins",
         createWorkspaceFor: "Créer un espace de travail pour {{projectName}}",
         copyPath: "Copier le chemin",

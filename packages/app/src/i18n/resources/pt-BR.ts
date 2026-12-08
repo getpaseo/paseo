@@ -1423,6 +1423,7 @@ export const ptBR: TranslationResources = {
       title: "Arquivados",
       unarchive: "Desarquivar",
       unarchiving: "Desarquivando",
+      showAll: "Mostrar tudo",
     },
     pinned: {
       title: "Fixados",
@@ -1511,6 +1512,7 @@ export const ptBR: TranslationResources = {
         menu: "Ações do workspace",
         newWorkspace: "Novo workspace",
         showMore: "Mostrar mais",
+        showMoreCount: "Mostrar mais {{count}}",
         showLess: "Mostrar menos",
         createWorkspaceFor: "Criar um novo workspace para {{projectName}}",
         copyPath: "Copiar caminho",

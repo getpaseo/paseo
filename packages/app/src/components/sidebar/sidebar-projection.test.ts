@@ -91,6 +91,7 @@ function projectionInput(options?: {
     workspaceSort: options?.workspaceSort ?? ("created" as const),
     workspaceSortSupported: true,
     pinnedCollapsed: options?.pinnedCollapsed ?? false,
+    workspacesCollapsed: false,
     collapsedProjectKeys: new Set<string>(),
     collapsedWorkspaceGroupKeys: new Set<string>(),
     t: i18n.t,

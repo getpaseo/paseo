@@ -1,7 +1,7 @@
 import type { ArchivedWorkspace } from "@/archived-workspaces";
 
-/** Rows the group shows before "Show more" takes over. */
-export const ARCHIVED_GROUP_LIMIT = 7;
+/** Rows the group shows before "Show all" takes over. */
+export const ARCHIVED_GROUP_LIMIT = 3;
 
 export interface ArchivedGroup {
   rows: ArchivedWorkspace[];

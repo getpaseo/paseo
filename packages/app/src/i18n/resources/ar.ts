@@ -1397,6 +1397,7 @@ export const ar: TranslationResources = {
       title: "المؤرشفة",
       unarchive: "إلغاء الأرشفة",
       unarchiving: "جارٍ إلغاء الأرشفة",
+      showAll: "عرض الكل",
     },
     pinned: {
       title: "المثبتة",
@@ -1485,6 +1486,7 @@ export const ar: TranslationResources = {
         menu: "إجراءات Workspace",
         newWorkspace: "مساحة عمل جديدة",
         showMore: "عرض المزيد",
+        showMoreCount: "عرض {{count}} أخرى",
         showLess: "عرض أقل",
         createWorkspaceFor: "قم بإنشاء مساحة عمل جديدة لـ{{projectName}}",
         copyPath: "نسخ المسار",

@@ -1,11 +1,11 @@
 import { useCallback, useMemo } from "react";
+import Archive from "lucide-react-native/icons/archive";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useArchivedWorkspace, useArchivedWorkspaces } from "@/archived-workspaces";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
-import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
-import { useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
+import { SidebarGroupLink } from "@/components/sidebar/sidebar-group-link";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -17,8 +17,9 @@ import { ARCHIVED_GROUP_LIMIT, selectArchivedGroup } from "./rows";
 import { useRowProjects } from "./use-row-projects";
 
 /**
- * The last item of the sidebar list: what was archived lately, whatever the list above it is
- * grouped by. Absent until something is archived.
+ * What was archived lately, whatever the list above it is grouped by. It sits under the list's
+ * scroll, above the footer, so it stays in place at every scroll position. Open, it is as tall
+ * as its rows: no scroll of its own. Absent until something is archived.
  */
 export function SidebarArchivedGroup({
   hostBadgeByServerId,
@@ -44,12 +45,6 @@ export function SidebarArchivedGroup({
     [expanded, hasMore, open, workspaces],
   );
   const projects = useRowProjects(group?.rows);
-  const groupReveal = useSidebarGroupReveal();
-  const handleToggle = useCallback(() => {
-    if (!expanded) groupReveal.expanding();
-    toggle();
-  }, [expanded, groupReveal, toggle]);
-
   const handleShowMore = useCallback(() => {
     onNavigate?.();
     useKeyboardShortcutsStore
@@ -60,45 +55,49 @@ export function SidebarArchivedGroup({
   if (!group) return null;
 
   return (
-    <View
-      ref={groupReveal.ref}
-      onLayout={groupReveal.onLayout}
-      collapsable={false}
-      style={styles.group}
-      testID="sidebar-archived-group"
-    >
+    <View style={styles.dock} testID="sidebar-archived-group">
       <SidebarSectionHeader
         title={t("sidebar.archived.title")}
+        icon={Archive}
         collapsed={!expanded}
-        onToggle={handleToggle}
+        onToggle={toggle}
         testID="sidebar-archived-section-header"
       />
-      {group.rows.map((workspace) => (
-        <ArchivedRow
-          key={workspace.key}
-          workspace={workspace}
-          project={projects.get(workspace.key)}
-          hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
-          selected={
-            selection?.serverId === workspace.serverId &&
-            selection.workspaceId === workspace.workspaceId
-          }
-          onNavigate={onNavigate}
-        />
-      ))}
-      {group.showMore ? (
-        <SidebarGroupToggleRow
-          expanded={false}
-          onPress={handleShowMore}
-          testID="sidebar-archived-show-more"
-        />
+      {group.rows.length > 0 || group.showMore ? (
+        <View style={styles.body}>
+          {group.rows.map((workspace) => (
+            <ArchivedRow
+              key={workspace.key}
+              workspace={workspace}
+              project={projects.get(workspace.key)}
+              hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
+              selected={
+                selection?.serverId === workspace.serverId &&
+                selection.workspaceId === workspace.workspaceId
+              }
+              onNavigate={onNavigate}
+            />
+          ))}
+          {group.showMore ? (
+            <SidebarGroupLink
+              label={t("sidebar.archived.showAll")}
+              onPress={handleShowMore}
+              testID="sidebar-archived-show-more"
+            />
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  group: {
-    paddingTop: theme.spacing[2],
+  // The list's horizontal inset, so the rows line up with the ones above; the header reaches
+  // back through it to draw its rule edge to edge.
+  dock: {
+    paddingHorizontal: theme.spacing[2],
+  },
+  body: {
+    paddingBottom: theme.spacing[2],
   },
 }));

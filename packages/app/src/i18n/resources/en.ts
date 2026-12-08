@@ -1408,6 +1408,7 @@ export const en = {
       title: "Archived",
       unarchive: "Unarchive",
       unarchiving: "Unarchiving",
+      showAll: "Show all",
     },
     pinned: {
       title: "Pinned",
@@ -1496,6 +1497,7 @@ export const en = {
         menu: "Workspace actions",
         newWorkspace: "New workspace",
         showMore: "Show more",
+        showMoreCount: "Show {{count}} more",
         showLess: "Show less",
         createWorkspaceFor: "Create a new workspace for {{projectName}}",
         copyPath: "Copy path",

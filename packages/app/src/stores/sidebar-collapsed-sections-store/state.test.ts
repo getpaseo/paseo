@@ -8,6 +8,7 @@ import {
   togglePinnedCollapsed,
   toggleProjectCollapsed,
   toggleWorkspaceGroupCollapsed,
+  toggleWorkspacesCollapsed,
 } from "@/stores/sidebar-collapsed-sections-store/state";
 
 function emptyState(): CollapsedProjectsState {
@@ -15,6 +16,7 @@ function emptyState(): CollapsedProjectsState {
     collapsedProjectKeys: new Set(),
     collapsedWorkspaceGroupKeys: new Set(),
     collapsedPinned: false,
+    collapsedWorkspaces: false,
     expandedArchived: false,
   };
 }
@@ -37,6 +39,7 @@ describe("sidebar collapsed projects transitions", () => {
       collapsedProjectKeys: new Set(["project-a", "project-b"]),
       collapsedWorkspaceGroupKeys: new Set(["running"]),
       collapsedPinned: true,
+      collapsedWorkspaces: true,
       expandedArchived: true,
     };
 
@@ -44,6 +47,7 @@ describe("sidebar collapsed projects transitions", () => {
       collapsedProjectKeys: ["project-a", "project-b"],
       collapsedWorkspaceGroupKeys: ["running"],
       collapsedPinned: true,
+      collapsedWorkspaces: true,
       expandedArchived: true,
     });
   });
@@ -54,6 +58,13 @@ describe("sidebar collapsed projects transitions", () => {
 
     const restored = mergePersistedCollapsedProjects({ collapsedPinned: true }, emptyState());
     expect(restored.collapsedPinned).toBe(true);
+  });
+
+  it("toggles and restores the Workspaces section collapse flag", () => {
+    expect(toggleWorkspacesCollapsed(emptyState()).collapsedWorkspaces).toBe(true);
+
+    const restored = mergePersistedCollapsedProjects({ collapsedWorkspaces: true }, emptyState());
+    expect(restored.collapsedWorkspaces).toBe(true);
   });
 
   it("starts with the archived group closed and remembers that it was opened", () => {

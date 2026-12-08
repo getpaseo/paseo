@@ -16,7 +16,6 @@ import {
   useState,
   useEffect,
   useRef,
-  type ReactElement,
   type ReactNode,
   type MutableRefObject,
   type Ref,
@@ -31,7 +30,7 @@ import {
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { density, densityIconBox, densityIconProps } from "@/styles/density";
+import { density, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
@@ -90,6 +89,7 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
+import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { useToast } from "@/contexts/toast-context";
 import { SidebarListScroll, useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarArchivedGroup } from "@/sidebar-archived-group";
@@ -105,7 +105,8 @@ import {
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
-import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
+import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
+import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import {
   createWorkspaceVisibilityPolicy,
   selectSidebarGroupVisibility,
@@ -137,7 +138,6 @@ import {
   SidebarWorkspaceTrailingContent,
   useSidebarWorkspaceTrailing,
 } from "@/components/sidebar/workspace-trailing";
-import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -248,10 +248,6 @@ interface SidebarWorkspaceListProps {
   onWorkspacePress?: () => void;
   onAddProject?: () => void;
   onImportSession?: () => void;
-  listFooterComponent?: ReactElement | null;
-  // Rendered inside the scroll area, below the Pinned section and above the workspace
-  // list. Holds the "Workspaces" section header so pinned items sit above it.
-  listHeaderComponent?: ReactElement | null;
   /** Gesture ref for coordinating with parent gestures (e.g., sidebar close) */
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
@@ -831,47 +827,16 @@ function NewWorkspaceGhostRow({
       }) as Href,
     );
   }, [displayName, onWorkspacePress, worktreeTarget]);
-  const rowStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.newWorkspaceGhostRow,
-      hovered && !pressed && styles.newWorkspaceGhostRowHovered,
-    ],
-    [],
-  );
-
   return (
-    <Pressable
-      accessibilityRole={platformIsWeb ? undefined : "button"}
+    <SidebarGroupLink
+      label={t("sidebar.workspace.actions.newWorkspace")}
+      icon={Plus}
       accessibilityLabel={t("sidebar.workspace.actions.createWorkspaceFor", {
         projectName: displayName,
       })}
       onPress={handlePress}
-      style={rowStyle}
-      highlightStyle={styles.newWorkspaceGhostRowPressed}
       testID={`sidebar-project-new-workspace-row-${project.viewKey}`}
-    >
-      {({ hovered, pressed }) => (
-        <>
-          <View style={styles.newWorkspaceGhostIconSlot}>
-            <DensityIcon
-              icon={Plus}
-              size="sm"
-              color={hovered || pressed ? "foreground" : "foregroundMuted"}
-            />
-          </View>
-          <Text
-            style={
-              hovered || pressed
-                ? styles.newWorkspaceGhostTextHovered
-                : styles.newWorkspaceGhostText
-            }
-            numberOfLines={1}
-          >
-            {t("sidebar.workspace.actions.newWorkspace")}
-          </Text>
-        </>
-      )}
-    </Pressable>
+    />
   );
 }
 
@@ -946,10 +911,11 @@ function ProjectHeaderRow({
 
   const projectRowStyle = useMemo(
     () => [
+      sidebarGroupStyles.header,
       styles.projectRow,
       isDragging && styles.projectRowDragging,
       selected && styles.sidebarRowSelected,
-      isHovered && styles.projectRowHovered,
+      isHovered && sidebarGroupStyles.headerHovered,
     ],
     [isDragging, selected, isHovered],
   );
@@ -963,13 +929,11 @@ function ProjectHeaderRow({
           statusBucket={statusBucket}
           projectViewKey={project.viewKey}
           backdrop={getSidebarRowBackdrop({ isDragging, isHighlighted, selected, isHovered })}
-          chevron={chevron}
-          showChevron={isHovered && chevron !== null}
           isArchiving={isArchiving}
         />
 
         <View style={styles.projectTitleGroup}>
-          <Text style={styles.projectTitle} numberOfLines={1}>
+          <Text style={sidebarGroupStyles.name} numberOfLines={1}>
             {displayName}
           </Text>
         </View>
@@ -984,6 +948,11 @@ function ProjectHeaderRow({
         onBeginWorkspaceSetup={handleBeginWorkspaceSetup}
         onRemoveProject={onRemoveProject}
         removeProjectStatus={removeProjectStatus}
+      />
+      <SidebarGroupChevron
+        collapsed={chevron === "expand"}
+        hovered={isHovered}
+        testID={`sidebar-project-chevron-${project.viewKey}`}
       />
       {showShortcutBadge && shortcutNumber !== null ? (
         <View style={styles.projectShortcutBadgeOverlay} pointerEvents="none">
@@ -1005,7 +974,7 @@ function ProjectHeaderRow({
         <PressHighlight
           accessibilityRole="button"
           style={projectRowStyle}
-          highlightStyle={styles.projectRowPressed}
+          highlightStyle={sidebarGroupStyles.headerPressed}
           onHighlightChange={setIsHighlighted}
           onPressIn={interaction.handlePressIn}
           onTouchMove={interaction.handleTouchMove}
@@ -1032,7 +1001,7 @@ function ProjectHeaderRow({
           enabledOnMobile={false}
           accessibilityRole="button"
           style={projectRowStyle}
-          highlightStyle={styles.projectRowPressed}
+          highlightStyle={sidebarGroupStyles.headerPressed}
           onHighlightChange={setIsHighlighted}
           onPressIn={interaction.handlePressIn}
           onTouchMove={interaction.handleTouchMove}
@@ -1635,6 +1604,7 @@ function ProjectBlock({
     leadingItem: leadingWorkspace,
     visibleItems: visibleWorkspaces,
     canToggle: canToggleWorkspaces,
+    hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
     items: project.workspaces,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
@@ -1829,8 +1799,9 @@ function ProjectBlock({
             </View>
           )}
           {canToggleWorkspaces ? (
-            <SidebarGroupToggleRow
+            <SidebarShowMoreLink
               expanded={workspacesExpanded}
+              hiddenCount={hiddenWorkspaceCount}
               onPress={handleToggleWorkspacesExpanded}
               testID={`sidebar-project-show-more-${project.viewKey}`}
             />
@@ -1856,7 +1827,7 @@ function ProjectBlock({
       collapsable={false}
       role="group"
       accessibilityLabel={displayName}
-      style={projectChildren ? styles.projectBlockExpanded : undefined}
+      style={sidebarGroupStyles.block}
     >
       <ProjectHeaderRow
         project={project}
@@ -1991,7 +1962,6 @@ export function SidebarWorkspaceList({
   onWorkspacePress,
   onAddProject,
   onImportSession,
-  listHeaderComponent,
   parentGestureRef,
   dragGestureHostActive,
 }: SidebarWorkspaceListProps) {
@@ -2038,16 +2008,6 @@ export function SidebarWorkspaceList({
   // that produced the rows, so the question "what is on screen" is answered once.
   const projectIconByProjectViewKey = useProjectIcons({ projects: projectIconTargets });
 
-  const archivedGroup = useMemo(
-    () => (
-      <SidebarArchivedGroup
-        hostBadgeByServerId={hostBadgeByServerId}
-        onNavigate={onWorkspacePress}
-      />
-    ),
-    [hostBadgeByServerId, onWorkspacePress],
-  );
-
   // A filter that matches nothing swaps the list's body and nothing above it. It used to replace
   // this whole subtree, which unmounted the header — and the header is where the display menu's
   // trigger lives, so filtering the last row away closed the menu you were filtering from.
@@ -2073,8 +2033,6 @@ export function SidebarWorkspaceList({
         supportsPinningByServerId={supportsPinningByServerId}
         onToggleWorkspacePin={onToggleWorkspacePin}
         onPinnedWorkspaceReorder={handlePinnedWorkspaceReorder}
-        listHeaderComponent={listHeaderComponent}
-        listFooterComponent={archivedGroup}
         sidebarFilterEmpty={sidebarFilterEmpty}
         parentGestureRef={parentGestureRef}
         dragGestureHostActive={dragGestureHostActive}
@@ -2091,8 +2049,6 @@ export function SidebarWorkspaceList({
         onWorkspacePress={onWorkspacePress}
         onAddProject={onAddProject}
         onImportSession={onImportSession}
-        listFooterComponent={archivedGroup}
-        listHeaderComponent={listHeaderComponent}
         sidebarFilterEmpty={sidebarFilterEmpty}
         hasActiveProjectFilter={hasActiveProjectFilter}
         parentGestureRef={parentGestureRef}
@@ -2106,7 +2062,16 @@ export function SidebarWorkspaceList({
       />
     );
 
-  return content;
+  // Archived sits outside the scroll, so it stays above the footer at every scroll position.
+  return (
+    <View style={styles.container}>
+      {content}
+      <SidebarArchivedGroup
+        hostBadgeByServerId={hostBadgeByServerId}
+        onNavigate={onWorkspacePress}
+      />
+    </View>
+  );
 }
 
 /**
@@ -2126,8 +2091,6 @@ function SidebarGroupedModeList({
   supportsPinningByServerId,
   onToggleWorkspacePin,
   onPinnedWorkspaceReorder,
-  listHeaderComponent,
-  listFooterComponent,
   sidebarFilterEmpty,
   parentGestureRef,
   dragGestureHostActive,
@@ -2142,8 +2105,6 @@ function SidebarGroupedModeList({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
-  listHeaderComponent?: ReactElement | null;
-  listFooterComponent: ReactElement;
   sidebarFilterEmpty: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
@@ -2170,8 +2131,6 @@ function SidebarGroupedModeList({
       supportsPinningByServerId={supportsPinningByServerId}
       onToggleWorkspacePin={onToggleWorkspacePin}
       onPinnedWorkspaceReorder={onPinnedWorkspaceReorder}
-      listHeaderComponent={listHeaderComponent}
-      listFooterComponent={listFooterComponent}
       sidebarFilterEmpty={sidebarFilterEmpty}
       parentGestureRef={parentGestureRef}
       dragGestureHostActive={dragGestureHostActive}
@@ -2190,8 +2149,6 @@ function ProjectModeList({
   onWorkspacePress,
   onAddProject,
   onImportSession,
-  listFooterComponent,
-  listHeaderComponent,
   sidebarFilterEmpty,
   hasActiveProjectFilter,
   parentGestureRef,
@@ -2232,6 +2189,9 @@ function ProjectModeList({
   const togglePinnedCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.togglePinnedCollapsed,
   );
+  const workspacesCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedWorkspaces,
+  );
 
   const manualSort = useSidebarViewStore((state) => state.workspaceSort === "manual");
   const getWorkspaceOrder = useSidebarOrderStore((state) => state.getWorkspaceOrder);
@@ -2265,6 +2225,7 @@ function ProjectModeList({
     leadingItem: leadingPinnedChat,
     visibleItems: visiblePinnedChats,
     canToggle: canTogglePinnedChats,
+    hiddenCount: hiddenPinnedChatCount,
   } = useLimitedSidebarGroup({
     items: pinnedChats,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
@@ -2273,6 +2234,7 @@ function ProjectModeList({
 
   const visibleOrderInputRef = useRef({
     pinnedCollapsed,
+    workspacesCollapsed,
     leadingPinnedChat,
     visiblePinnedChats,
     unpinnedProjects,
@@ -2284,6 +2246,7 @@ function ProjectModeList({
   });
   visibleOrderInputRef.current = {
     pinnedCollapsed,
+    workspacesCollapsed,
     leadingPinnedChat,
     visiblePinnedChats,
     unpinnedProjects,
@@ -2304,6 +2267,7 @@ function ProjectModeList({
           keys.push(item.workspaceKey);
         }
       }
+      if (current.workspacesCollapsed) return keys;
       const policy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
         current.workspaceEntriesByKey,
       );
@@ -2615,18 +2579,31 @@ function ProjectModeList({
       />
     );
 
+  // The header carries the display menu, which is the only way back out of a filter, so it
+  // stays for as long as a filter is what emptied the list. It is absent only when the sidebar is
+  // genuinely empty, where a section heading would sit over nothing. Every filter that can empty
+  // this branch needs a term here: a project filter pinned to a project whose chats are all
+  // pinned leaves `unpinnedProjects` empty, and without its term the header would go with it,
+  // taking the only route back to the filter page.
+  const workspacesBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
+  const showWorkspacesHeader =
+    unpinnedProjects.length > 0 ||
+    hasActiveHostFilter ||
+    hasActiveProjectFilter ||
+    sidebarFilterEmpty;
   const content = (
     <>
       {pinnedChats.length > 0 ? (
-        <View style={styles.pinnedSection} testID="sidebar-pinned-section">
+        <View testID="sidebar-pinned-section">
           <SidebarSectionHeader
             title={t("sidebar.pinned.title")}
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
+            ruled={false}
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed ? null : (
-            <>
+            <View style={styles.pinnedBody}>
               {leadingPinnedChat ? renderPinnedChatRow(leadingPinnedChat) : null}
               <DraggableList
                 testID="sidebar-pinned-list"
@@ -2643,36 +2620,25 @@ function ProjectModeList({
                 containerStyle={styles.workspaceListContainer}
               />
               {canTogglePinnedChats ? (
-                <SidebarGroupToggleRow
+                <SidebarShowMoreLink
                   expanded={pinnedChatsExpanded}
+                  hiddenCount={hiddenPinnedChatCount}
                   onPress={togglePinnedChatsExpanded}
                   testID="sidebar-pinned-show-more"
                 />
               ) : null}
-            </>
+            </View>
           )}
         </View>
       ) : null}
-      {/* The header carries the display menu, which is the only way back out of a filter, so it
-        stays for as long as a filter is what emptied the list. It is absent only when the
-        sidebar is genuinely empty, where a section heading would sit over nothing.
-        Every filter that can empty this branch needs a term here: a project filter pinned to a
-        project whose chats are all pinned leaves `unpinnedProjects` empty, and without its term
-        the header would go with it, taking the only route back to the filter page. */}
-      {unpinnedProjects.length > 0 ||
-      hasActiveHostFilter ||
-      hasActiveProjectFilter ||
-      sidebarFilterEmpty
-        ? listHeaderComponent
-        : null}
-      {sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody}
+      {showWorkspacesHeader ? <WorkspacesSectionHeader ruled={pinnedChats.length > 0} /> : null}
+      {showWorkspacesHeader && workspacesCollapsed ? null : workspacesBody}
     </>
   );
 
   return (
     <View style={styles.container}>
       <SidebarListScroll
-        footer={listFooterComponent}
         nativeScrollProps={nativeScrollGestureProps}
         testID="sidebar-project-workspace-list-scroll"
       >
@@ -2689,83 +2655,14 @@ const styles = StyleSheet.create((theme) => ({
   projectListContainer: {
     width: "100%",
   },
-  pinnedSection: {
-    marginBottom: theme.spacing[1],
-  },
-  // Three times the gap a row keeps from its neighbour, so the break between two groups reads as
-  // a break rather than as one more row of pitch. Kept equal to `statusGroupBlockExpanded` — the
-  // two groupings are the same list under a different heading and must not breathe differently.
-  //
-  // Padding on the block rather than margin, and only while it has children: the gap belongs to
-  // the rows underneath the header, so a collapsed project gives it back and a column of collapsed
-  // headers closes up to the pitch of a list instead of staying spaced for content that is gone.
-  projectBlockExpanded: {
-    paddingBottom: theme.spacing[3],
+  pinnedBody: {
+    paddingBottom: theme.spacing[2],
   },
   workspaceListContainer: {},
-  // Kept in step with `workspaceRow` above. It stands in a project's list where a workspace row
-  // would be, so it takes that row's geometry and both of its fills.
-  //
-  // The one departure is the extra left padding: it only ever renders under its project header, so
-  // the step in reads as belonging to that project. Padding rather than margin, so the hover and
-  // pressed fills stay the same box as every other row in the sidebar.
-  newWorkspaceGhostRow: {
-    minHeight: density.rowHeight,
-    marginBottom: theme.spacing[0.5],
-    paddingVertical: theme.spacing[2],
-    paddingLeft: theme.spacing[4],
-    paddingRight: theme.spacing[3],
-    borderRadius: theme.borderRadius.lg,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    userSelect: "none",
-  },
-  newWorkspaceGhostRowHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  newWorkspaceGhostRowPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-  // The width of a workspace row's status slot, so the label lands on the same rail as the
-  // titles above it.
-  newWorkspaceGhostIconSlot: {
-    width: densityIconBox("md"),
-    height: densityIconBox("md"),
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  newWorkspaceGhostText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  newWorkspaceGhostTextHovered: {
-    fontSize: theme.fontSize.base,
-    minWidth: 0,
-    flexShrink: 1,
-    color: theme.colors.foreground,
-  },
+  // Layered over `sidebarGroupStyles.header`: the shortcut badge is placed against this row.
   projectRow: {
     position: "relative",
-    minHeight: density.rowHeight,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
-    borderRadius: theme.borderRadius.lg,
-    marginBottom: theme.spacing[1],
-    flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
-    gap: theme.spacing[2],
-    userSelect: "none",
-  },
-  projectRowHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  projectRowPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   projectRowDragging: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
@@ -2788,13 +2685,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     flex: 1,
     minWidth: 0,
-  },
-  projectTitle: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: "400",
-    minWidth: 0,
-    flexShrink: 1,
   },
   projectActionButton: {
     flexDirection: "row",

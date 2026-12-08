@@ -1389,6 +1389,7 @@ export const zhCN: TranslationResources = {
       title: "已归档",
       unarchive: "取消归档",
       unarchiving: "正在取消归档",
+      showAll: "显示全部",
     },
     pinned: {
       title: "已置顶",
@@ -1475,6 +1476,7 @@ export const zhCN: TranslationResources = {
         menu: "Workspace 操作",
         newWorkspace: "新建 workspace",
         showMore: "显示更多",
+        showMoreCount: "再显示 {{count}} 个",
         showLess: "收起",
         createWorkspaceFor: "为 {{projectName}} 新建 workspace",
         copyPath: "复制路径",

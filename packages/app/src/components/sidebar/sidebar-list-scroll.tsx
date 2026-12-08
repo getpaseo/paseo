@@ -12,9 +12,6 @@ import { StyleSheet } from "react-native-unistyles";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { isNative } from "@/constants/platform";
 
-/** `listContent` pads its top by this much, which the scroll offset has to account for. */
-const CONTENT_TOP_INSET = 2;
-
 const RevealContext = createContext<((block: View) => Promise<void>) | null>(null);
 
 /** The native container is a one-cell list, and that cell has to fill it like the content does. */
@@ -36,18 +33,13 @@ function measure(view: View | null): Promise<{ y: number; height: number } | nul
   });
 }
 
-/**
- * The scrolling body of the sidebar list. `footer` is its last item, held against the bottom
- * edge while the list is shorter than the sidebar.
- */
+/** The scrolling body of the sidebar list. */
 export function SidebarListScroll({
   children,
-  footer,
   testID,
   nativeScrollProps,
 }: {
   children: ReactNode;
-  footer?: ReactNode;
   testID: string;
   nativeScrollProps?: object;
 }) {
@@ -66,16 +58,13 @@ export function SidebarListScroll({
     const hidden = group.y + group.height - (viewport.y + viewport.height);
     const distance = Math.min(hidden, group.y - viewport.y);
     if (distance <= 0) return;
-    const offset = viewport.y + CONTENT_TOP_INSET - content.y;
+    const offset = viewport.y - content.y;
     scrollRef.current?.scrollTo({ y: offset + distance, animated: true });
   }, []);
 
   const content = (
     <View ref={contentRef} style={FILL} collapsable={false}>
-      <RevealContext.Provider value={reveal}>
-        {children}
-        <View style={styles.footer}>{footer}</View>
-      </RevealContext.Provider>
+      <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
       <SidebarToastClearance />
     </View>
   );
@@ -137,14 +126,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   listContent: {
     flexGrow: 1,
-    paddingHorizontal: theme.spacing[2],
-    // Optical inset: aligns the visible Pinned/Workspaces glyph edge with the
-    // Schedules icon across the divider; their layout boxes have different insets.
-    paddingTop: CONTENT_TOP_INSET,
+    // Section headers and group blocks carry their own vertical space, so the list adds none.
     // Room for the sidebar toast comes from SidebarToastClearance at the end of the content.
-    paddingBottom: theme.spacing[4],
-  },
-  footer: {
-    marginTop: "auto",
+    paddingHorizontal: theme.spacing[2],
   },
 }));

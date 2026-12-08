@@ -51,6 +51,8 @@ export interface SidebarProjectionInput {
   /** False when a host predates the Created and Last prompt times. */
   workspaceSortSupported: boolean;
   pinnedCollapsed: boolean;
+  /** The Workspaces section is folded to its header, so none of its rows are reachable. */
+  workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   t: TFunction;
@@ -75,21 +77,9 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   if (!input.pinnedCollapsed) {
     sections.push({ workspaces: pinnedGroups.pinnedChats });
   }
-  if (input.groupMode === "project") {
-    sections.push(
-      ...pinnedGroups.unpinnedProjects.map((project) => ({
-        workspaces: project.workspaces,
-        collapsed: input.collapsedProjectKeys.has(project.viewKey),
-      })),
-    );
-  } else {
-    sections.push(
-      ...workspaceGroups.map((group) => ({
-        workspaces: group.rows,
-        // A headerless group has no control to collapse it.
-        collapsed: group.leading !== null && input.collapsedWorkspaceGroupKeys.has(group.key),
-      })),
-    );
+  // Nothing under a folded Workspaces header is on screen to walk to.
+  if (!input.workspacesCollapsed) {
+    sections.push(...workspaceSections(input, pinnedGroups, workspaceGroups));
   }
 
   return {
@@ -98,6 +88,24 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
     shortcutModel: buildSidebarShortcutSections({ sections }),
   };
+}
+
+function workspaceSections(
+  input: SidebarProjectionInput,
+  pinnedGroups: SidebarProjection["pinnedGroups"],
+  workspaceGroups: SidebarWorkspaceGroup[],
+): SidebarShortcutSection[] {
+  if (input.groupMode === "project") {
+    return pinnedGroups.unpinnedProjects.map((project) => ({
+      workspaces: project.workspaces,
+      collapsed: input.collapsedProjectKeys.has(project.viewKey),
+    }));
+  }
+  return workspaceGroups.map((group) => ({
+    workspaces: group.rows,
+    // A headerless group has no control to collapse it.
+    collapsed: group.leading !== null && input.collapsedWorkspaceGroupKeys.has(group.key),
+  }));
 }
 
 /**
