@@ -23,7 +23,7 @@ export interface PaneFocusSnapshot {
 export interface TabDepartureContext {
   pane: PaneFocusSnapshot;
   departingTabId: string;
-  openTabIds: ReadonlySet<string>;
+  openTabIds?: Pick<ReadonlySet<string>, "has">;
   parentTabIdByTabId?: Record<string, string>;
   paneFocusHistory?: PaneTabFocusHistory;
 }
@@ -43,7 +43,7 @@ const openParentTabAnywhere: TabSuccessorRule = (context) => {
   const parentTabId = context.parentTabIdByTabId?.[context.departingTabId] ?? null;
   return parentTabId &&
     parentTabId !== context.departingTabId &&
-    context.openTabIds.has(parentTabId)
+    context.openTabIds?.has(parentTabId)
     ? parentTabId
     : null;
 };

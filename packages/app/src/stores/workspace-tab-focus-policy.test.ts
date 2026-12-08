@@ -9,7 +9,6 @@ describe("workspace tab departure focus policy", () => {
     const successor = resolveTabDepartureSuccessor("relocate", {
       pane: { id: "main", tabIds: ["a", "b", "file"], focusedTabId: "file" },
       departingTabId: "file",
-      openTabIds: new Set(["a", "b", "file"]),
       parentTabIdByTabId: { file: "b" },
       paneFocusHistory: { main: ["file", "a", "b"] },
     });
@@ -21,7 +20,6 @@ describe("workspace tab departure focus policy", () => {
     const successor = resolveTabDepartureSuccessor("relocate", {
       pane: { id: "main", tabIds: ["a", "b", "file"], focusedTabId: "file" },
       departingTabId: "file",
-      openTabIds: new Set(["a", "b", "file"]),
       parentTabIdByTabId: { file: "a" },
     });
 
@@ -32,7 +30,6 @@ describe("workspace tab departure focus policy", () => {
     const successor = resolveTabDepartureSuccessor("relocate", {
       pane: { id: "main", tabIds: ["a", "b", "file"], focusedTabId: "file" },
       departingTabId: "file",
-      openTabIds: new Set(["other-pane-parent", "a", "b", "file"]),
       parentTabIdByTabId: { file: "other-pane-parent" },
     });
 
