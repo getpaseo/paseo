@@ -1,0 +1,5 @@
+- New sidebar sections: The sidebar now folds into Pinned, Workspaces and Archived, adds an ungrouped list, and lets you unarchive recent workspaces in place.
+- Waiting agent status: Workspaces now show when an agent is waiting on background work or other agents, with a count of what it is waiting on.
+- Named MCP approvals: MCP tool calls and approval cards now name the server and tool being used.
+
+Full notes: https://paseo.sh/changelog
