@@ -33,7 +33,6 @@ import { withUnistyles } from "react-native-unistyles";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleDashed from "lucide-react-native/icons/circle-dashed";
-import CircleDot from "lucide-react-native/icons/circle-dot";
 import CircleX from "lucide-react-native/icons/circle-x";
 import { useToast } from "@/contexts/toast-context";
 import { SidebarListScroll, useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
@@ -88,6 +87,7 @@ import {
 } from "@/sidebar-selection";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import { PieCircleIcon } from "@/components/icons/pie-circle-icon";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 
@@ -116,7 +116,10 @@ const waitingGroupIconProps = densityIconProps("sm", (theme) => ({
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircleDashed = withUnistyles(CircleDashed);
-const ThemedCircleDot = withUnistyles(CircleDot);
+// Half full, like a CI run still going: the agent is mid-way through its work.
+const ThemedHalfCircle = withUnistyles(function HalfCircle(props: { size: number; color: string }) {
+  return <PieCircleIcon {...props} fraction={0.5} />;
+});
 const ThemedCircleX = withUnistyles(CircleX);
 const EMPTY_SHORTCUT_INDEX = new Map<string, number>();
 
@@ -628,7 +631,7 @@ function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
     case "attention":
       return <ThemedCircleCheck uniProps={attentionGroupIconProps} />;
     case "running":
-      return <ThemedCircleDot uniProps={runningGroupIconProps} />;
+      return <ThemedHalfCircle uniProps={runningGroupIconProps} />;
     case "waiting":
       // The dashed circle teaches what the dashed ring on a waiting row means.
       return <ThemedCircleDashed uniProps={waitingGroupIconProps} />;
