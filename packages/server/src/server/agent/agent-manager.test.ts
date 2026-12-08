@@ -18345,6 +18345,64 @@ test("second cancelAgentRun escalates to session.interrupt({ force: true }) whil
   }
 });
 
+test("late cancelAgentRun after a timed-out Stop escalates to session.interrupt({ force: true })", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-late-stop-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const interruptCalls: Array<{ force?: boolean }> = [];
+
+  class LateForceStopSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "hung-late-stop-turn";
+      this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+      return { turnId };
+    }
+
+    override async interrupt(options?: { force?: boolean }): Promise<void> {
+      interruptCalls.push({ force: options?.force });
+      if (!options?.force) {
+        await new Promise(() => {});
+      }
+      this.pushEvent({
+        type: "turn_canceled",
+        provider: this.provider,
+        turnId: "hung-late-stop-turn",
+        reason: "interrupted",
+      });
+    }
+  }
+
+  class LateForceStopClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new LateForceStopSession(config);
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new LateForceStopClient() },
+    registry: storage,
+    logger,
+    rescueTimeouts: { interruptSessionMs: 25 },
+  });
+
+  try {
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const draining = drainAsyncGenerator(manager.streamAgent(created.id, "hang"));
+    await manager.waitForAgentRunStart(created.id);
+
+    await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "refused" });
+    await expect(manager.cancelAgentRun(created.id)).resolves.toEqual({ status: "settled" });
+    await draining;
+    expect(interruptCalls).toEqual([{ force: undefined }, { force: true }]);
+    expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
+  } finally {
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 describe("unattended Hub execution permission auto-deny", () => {
   function createPermissionPromptHarness() {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-hub-auto-deny-"));

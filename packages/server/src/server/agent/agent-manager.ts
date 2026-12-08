@@ -193,6 +193,15 @@ type TimeoutResult = "completed" | "timed_out";
 /** How settling an open rewind ended: nothing open, retired, abandoned unchanged, or still open. */
 type RewindSettlement = "none" | "retired" | "abandoned" | "open";
 
+interface ActiveStopCancellation {
+  forceRequested: boolean;
+  forcePromise: Promise<void> | null;
+  forceStarted: Promise<void>;
+  notifyForceStarted: () => void;
+  startForce: (() => Promise<void> | null) | null;
+  resultPromise: Promise<AgentRunCancellationResult>;
+}
+
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
     return prompt;
@@ -1279,17 +1288,8 @@ export class AgentManager {
   >();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
-  private readonly activeStopCancellations = new Map<
-    string,
-    {
-      forceRequested: boolean;
-      forcePromise: Promise<void> | null;
-      forceStarted: Promise<void>;
-      notifyForceStarted: () => void;
-      startForce: (() => Promise<void> | null) | null;
-      resultPromise: Promise<AgentRunCancellationResult>;
-    }
-  >();
+  private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
+  private readonly timedOutStopRuns = new WeakSet<object>();
   private readonly pendingSubmittedPrompts = new Map<
     string,
     { displayText: string; providerPromptText: string }
@@ -5395,7 +5395,7 @@ export class AgentManager {
         this.touchUpdatedAt(agent);
         this.emitState(agent);
         try {
-          const result = await this.cancelAgentRunNow(agent.id, "replace");
+          const result = await this.cancelAgentRunNow({ agentId: agent.id, cause: "replace" });
           if (result.status === "refused") {
             throw new AgentRunCancellationError(agent.id, "replace");
           }
@@ -5628,21 +5628,21 @@ export class AgentManager {
     const forceStarted = new Promise<void>((resolveForce) => {
       notifyForceStarted = resolveForce;
     });
-    const stopEntry =
+    const stopEntry: ActiveStopCancellation | undefined =
       cause === "stop"
         ? {
             forceRequested: false,
-            forcePromise: null as Promise<void> | null,
+            forcePromise: null,
             forceStarted,
             notifyForceStarted,
-            startForce: null as (() => Promise<void> | null) | null,
-            resultPromise: undefined as unknown as Promise<AgentRunCancellationResult>,
+            startForce: null,
+            resultPromise: Promise.resolve({ status: "settled" }),
           }
         : undefined;
 
     const cancellation = this.runForegroundMutation(agentId, () => {
       this.requireSessionAgent(agentId).pendingReplacement = false;
-      return this.cancelAgentRunNow(agentId, cause, stopEntry);
+      return this.cancelAgentRunNow({ agentId, cause, stopEntry });
     });
     if (stopEntry) {
       stopEntry.resultPromise = cancellation;
@@ -5661,17 +5661,15 @@ export class AgentManager {
     }
   }
 
-  private async cancelAgentRunNow(
-    agentId: string,
-    cause: RunCancellationCause,
-    stopEntry?: {
-      forceRequested: boolean;
-      forcePromise: Promise<void> | null;
-      forceStarted: Promise<void>;
-      notifyForceStarted: () => void;
-      startForce: (() => Promise<void> | null) | null;
-    },
-  ): Promise<AgentRunCancellationResult> {
+  private async cancelAgentRunNow({
+    agentId,
+    cause,
+    stopEntry,
+  }: {
+    agentId: string;
+    cause: RunCancellationCause;
+    stopEntry?: ActiveStopCancellation;
+  }): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     const run =
       this.runs.getRun(agentId) ??
@@ -5683,22 +5681,48 @@ export class AgentManager {
     }
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agentId);
+      if (stopEntry && this.timedOutStopRuns.has(run)) {
+        stopEntry.forceRequested = true;
+      }
     }
 
-    const interruptAcknowledged = await this.interruptSession(agent.session, agentId, stopEntry);
+    const interruptAcknowledged = await this.interruptSession({
+      session: agent.session,
+      agentId,
+      stopEntry,
+    });
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
       timeoutMs: Math.min(INTERRUPT_SETTLEMENT_TIMEOUT_MS, this.rescueTimeouts.interruptSessionMs),
     });
 
     if (!interruptAcknowledged) {
+      if (settlement === "timed_out" && cause === "stop") {
+        this.timedOutStopRuns.add(run);
+      }
       return { status: settlement === "completed" ? "settled" : "refused" };
     }
 
-    const runTurnId = this.runs.getTurnId(agentId);
-    if (settlement === "timed_out" && runTurnId) {
+    if (settlement === "timed_out") {
+      await this.forceSettleTimedOutRun(agent, run);
+    }
+
+    if (agent.pendingPermissions.size > 0) {
+      this.resolvePendingPermissionsForAgent(agent, agent.provider, undefined, "Interrupted");
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
+    }
+    return { status: "settled" };
+  }
+
+  private async forceSettleTimedOutRun(
+    agent: ActiveManagedAgent,
+    run: NonNullable<ReturnType<AgentRunState["getRun"]>>,
+  ): Promise<void> {
+    const runTurnId = this.runs.getTurnId(agent.id);
+    if (runTurnId) {
       this.logger.warn(
-        { agentId, turnId: runTurnId, kind: run.kind },
+        { agentId: agent.id, turnId: runTurnId, kind: run.kind },
         "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
       );
       await this.dispatchSessionEvent(agent, {
@@ -5708,35 +5732,30 @@ export class AgentManager {
         turnId: runTurnId,
       });
       await run.settledPromise;
-    } else if (settlement === "timed_out" && run.kind === "foreground") {
+      return;
+    }
+    if (run.kind === "foreground") {
       this.logger.warn(
-        { agentId, kind: run.kind },
+        { agentId: agent.id, kind: run.kind },
         "cancelAgentRun: acknowledged pending turn still active after timeout, clearing it",
       );
-      this.runs.settleForegroundRun(agentId, run.token);
+      this.runs.settleForegroundRun(agent.id, run.token);
       if (!agent.pendingReplacement) {
         agent.lifecycle = "idle";
         this.touchUpdatedAt(agent);
         this.emitState(agent);
       }
-    } else if (settlement === "timed_out" && run.kind === "autonomous") {
-      this.logger.warn(
-        { agentId, kind: run.kind },
-        "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
-      );
-      await this.dispatchSessionEvent(agent, {
-        type: "turn_canceled",
-        provider: agent.provider,
-        reason: "interrupted",
-      });
+      return;
     }
-
-    if (agent.pendingPermissions.size > 0) {
-      this.resolvePendingPermissionsForAgent(agent, agent.provider, undefined, "Interrupted");
-      this.touchUpdatedAt(agent);
-      this.emitState(agent);
-    }
-    return { status: "settled" };
+    this.logger.warn(
+      { agentId: agent.id, kind: run.kind },
+      "cancelAgentRun: acknowledged turn still active after timeout, force-canceling",
+    );
+    await this.dispatchSessionEvent(agent, {
+      type: "turn_canceled",
+      provider: agent.provider,
+      reason: "interrupted",
+    });
   }
 
   private async cancelAgentRunBefore(
@@ -5749,17 +5768,15 @@ export class AgentManager {
     }
   }
 
-  private async interruptSession(
-    session: AgentSession,
-    agentId: string,
-    stopEntry?: {
-      forceRequested: boolean;
-      forcePromise: Promise<void> | null;
-      forceStarted: Promise<void>;
-      notifyForceStarted: () => void;
-      startForce: (() => Promise<void> | null) | null;
-    },
-  ): Promise<boolean> {
+  private async interruptSession({
+    session,
+    agentId,
+    stopEntry,
+  }: {
+    session: AgentSession;
+    agentId: string;
+    stopEntry?: ActiveStopCancellation;
+  }): Promise<boolean> {
     const startForce = () => {
       if (!stopEntry) return null;
       stopEntry.forcePromise ??= this.forceInterruptSession(session, agentId);

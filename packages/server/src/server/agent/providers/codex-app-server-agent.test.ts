@@ -10484,14 +10484,25 @@ describe("Codex interrupt recovery", () => {
   test("retries turn/interrupt once on active turn id mismatch without killing", async ({
     onTestFinished,
   }) => {
-    const harness = setup();
+    let attempts = 0;
+    const appServer = createFakeCodexAppServer({
+      "turn/interrupt": (params) => {
+        attempts += 1;
+        const turnId = (params as { turnId?: string }).turnId;
+        if (attempts === 1) {
+          return {
+            __jsonRpcError: {
+              code: -32600,
+              message: `expected active turn id ${turnId} but found native-B`,
+            },
+          };
+        }
+        return {};
+      },
+    });
+    const harness = setup(appServer);
     onTestFinished(harness.close);
     await harness.startIdentifiedTurn("native-A");
-    // Server has already rolled onto native-B while client still held native-A.
-    harness.first.startsTurn({ threadId: "thread-1", turnId: "native-B" });
-    await vi.waitFor(() => expect(harness.session["currentTurnId"]).toBe("native-B"));
-    // Force mismatch: put client back to native-A while fake's activeTurnId is native-B.
-    (harness.session as unknown as { currentTurnId: string }).currentTurnId = "native-A";
 
     const interruptPromise = harness.session.interrupt();
     await vi.waitFor(() => expect(countMethodRequests(harness.first, "turn/interrupt")).toBe(2));

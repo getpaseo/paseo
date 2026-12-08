@@ -5977,7 +5977,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const turnId: string = overrideTurnId ?? this.currentTurnId ?? "";
       const sawTurnStartedAtSend = overrideTurnId !== null || this.currentTurnId !== null;
       try {
-        await this.sendTurnInterruptRequest(client, threadId, turnId);
+        await this.sendTurnInterruptRequest({ client, threadId, turnId });
         await settled;
         return;
       } catch (error) {
@@ -6018,11 +6018,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private sendTurnInterruptRequest(
-    client: CodexAppServerClient,
-    threadId: string,
-    turnId: string,
-  ): Promise<unknown> {
+  private sendTurnInterruptRequest({
+    client,
+    threadId,
+    turnId,
+  }: {
+    client: CodexAppServerClient;
+    threadId: string;
+    turnId: string;
+  }): Promise<unknown> {
     const interruptRequest = client.request("turn/interrupt", { threadId, turnId });
     // Register the cleanup before awaiting acknowledgement so the next start waits
     // for the interrupted turn's commands even if turn/completed arrives first.
