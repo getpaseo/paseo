@@ -103,13 +103,27 @@ function renderPill(args: RenderWorkspaceAttachmentPillArgs): ReactElement {
   );
 }
 
+export function useClearSentAttachments(scopeKeys: readonly string[]) {
+  const clearReviewDraft = useClearReviewDraft();
+  return useCallback(
+    (attachments: readonly ComposerAttachment[]) => {
+      for (const attachment of attachments) {
+        if (attachment.kind === "review") {
+          clearReviewDraft({ key: attachment.reviewDraftKey });
+        }
+      }
+      removeSentContextAttachments({ attachments, scopeKeys });
+    },
+    [clearReviewDraft, scopeKeys],
+  );
+}
+
 function useWorkspaceAttachmentBinding({
   scopeKeys = EMPTY_SCOPE_KEYS,
   normalAttachments,
   workspaceAttachments,
   onOpenWorkspaceAttachment,
 }: WorkspaceAttachmentBindingInput): ComposerWorkspaceAttachmentBinding {
-  const clearReviewDraft = useClearReviewDraft();
   const [suppressedKeys, setSuppressedKeys] = useState<readonly string[]>([]);
   const workspaceAttachmentKeys = useMemo(
     () => workspaceAttachments.map(getAttachmentKey),
@@ -153,17 +167,7 @@ function useWorkspaceAttachmentBinding({
     setSuppressedKeys((current) => (current.includes(key) ? current : [...current, key]));
   }, []);
 
-  const clearSentAttachments = useCallback(
-    (attachments: readonly ComposerAttachment[]) => {
-      for (const attachment of attachments) {
-        if (attachment.kind === "review") {
-          clearReviewDraft({ key: attachment.reviewDraftKey });
-        }
-      }
-      removeSentContextAttachments({ attachments, scopeKeys });
-    },
-    [clearReviewDraft, scopeKeys],
-  );
+  const clearSentAttachments = useClearSentAttachments(scopeKeys);
 
   const removeAttachment = useCallback(
     ({ selectedAttachments: current, index }: RemoveWorkspaceAttachmentInput) => {

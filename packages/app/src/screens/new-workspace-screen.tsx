@@ -4,6 +4,7 @@ import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import { draftCreations } from "@/composer/draft/creation-attempts";
 import {
+  checkpointHandedOffDraft,
   flushDraftPersistStorage,
   prepareDraftCreation,
   claimDraftCreation,
@@ -61,7 +62,12 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { normalizeWorkspaceDescriptor, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
-import { buildNewWorkspaceDraftKey, generateDraftId } from "@/stores/draft-keys";
+import { userAttachmentsOnly } from "@/attachments/workspace-attachment-utils";
+import {
+  buildDraftStoreKey,
+  buildNewWorkspaceDraftKey,
+  generateDraftId,
+} from "@/stores/draft-keys";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { isActiveCreateFlowForDraft, useCreateFlowStore } from "@/stores/create-flow-store";
 import {
@@ -149,7 +155,6 @@ import {
 } from "./workspace/terminals/state";
 import {
   captureWorkspaceDraftCleanup,
-  handOffDraftMetadata,
   handOffDraftContext,
   clearCopiedDraftContext,
 } from "./new-workspace/background-handoff";
@@ -616,7 +621,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     ...(imagePayload.attachments ?? []),
   ];
   let navigated = false;
-  const delivery: { outcome: SubmitOutcome } = { outcome: "background" };
+  let handoff: Promise<SubmitOutcome> = Promise.resolve("background");
   const initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
     config: {
       provider,
@@ -646,7 +651,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       provider,
       composerState,
     });
-    delivery.outcome = submitWorkspaceDraft({
+    handoff = submitWorkspaceDraft({
       clearConsumedDraft,
       draftKey: input.draftKey,
       draftContextScopeKey: input.draftContextScopeKey,
@@ -664,6 +669,8 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       supportsForgeSearch: input.supportsForgeSearch,
       agentCreation,
     });
+    // Readiness can precede the final receipt. The caller awaits this task on both outcomes.
+    void handoff.catch(() => undefined);
   };
   const execute = async (): Promise<AgentSnapshotPayload> => {
     const { workspace, agent } = await ensureWorkspace({
@@ -687,17 +694,18 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     await agentCreation.result;
   } catch (error) {
     // Once handed off to the workspace draft tab, that tab owns surfacing agent startup errors.
-    if (delivery.outcome === "navigated") return delivery.outcome;
+    if ((await handoff) === "navigated") return "navigated";
     throw error;
   }
+  const outcome = await handoff;
   await clearConsumedDraft();
-  if (delivery.outcome === "background") {
+  if (outcome === "background") {
     clearCopiedDraftContext({ draftId: input.draftId, sourceScopeKey: input.draftContextScopeKey });
   }
   await useWorkspaceAttachmentsStore.checkpoint();
   await workspaceDraftSetups.checkpoint();
   await flushDraftPersistStorage();
-  return delivery.outcome;
+  return outcome;
 }
 
 function buildComposerConfig(input: {
@@ -762,7 +770,7 @@ function resolveWorkspaceDraftSubmissionConfig(input: {
   };
 }
 
-function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
+async function submitWorkspaceDraft(input: SubmitDraftInput): Promise<SubmitOutcome> {
   const {
     serverId,
     draftId: draftIdInput,
@@ -789,6 +797,14 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     composerState,
     initialSetup,
   });
+  const saved = await checkpointHandedOffDraft({
+    serverId,
+    draftId,
+    draftKey: buildDraftStoreKey({ serverId, agentId: draftId, draftId }),
+    draft: { text, attachments: userAttachmentsOnly(attachments) },
+    metadata: composerState.metadata,
+  });
+  if (!saved || !input.isStillOnCreateScreen()) return "background";
   const started = useCreateFlowStore.getState().trySetPending({
     serverId,
     draftId,
@@ -819,7 +835,6 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     allowEmptyText: true,
     agentCreation: input.agentCreation,
   });
-  handOffDraftMetadata({ serverId, draftId, metadata: composerState.metadata });
   // The destination already owns the submission. Preserve the source draft if storage fails.
   void Promise.resolve(input.clearConsumedDraft("handoff")).catch((error) => {
     console.warn("[NewWorkspace] Could not clear the handed-off draft", error);

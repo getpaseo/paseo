@@ -1174,6 +1174,35 @@ test("an ordinary draft recovers its completed workspace with the submitted prof
   }
 });
 
+test("reloading a pending handed-off image opens the original agent", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  const client = await connectNewWorkspaceDaemonClient();
+  const prompt = "Continue with the handed-off image";
+  try {
+    await creation.openWorkspaceForm("local");
+    await attachComposerTestImage(page);
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
+    await creation.submitPrompt(prompt, "Create");
+    await creation.expectAgentStillStarting();
+    await page.reload();
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
+    await expect(composerLocator(page)).toHaveValue(prompt);
+    await startup.release();
+    await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    await expect(
+      page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+    ).toBeVisible();
+    expect((await client.fetchAgents()).entries).toHaveLength(1);
+  } finally {
+    await startup.release();
+    await client.close();
+  }
+});
+
 test("a handed-off retry restores its admitted model after reload", async ({
   creation,
   startup,
@@ -1880,8 +1909,8 @@ for (const correction of [
         await page.evaluate(() => {
           const write = Storage.prototype.setItem;
           Storage.prototype.setItem = function (key, value) {
-            if (key === "draft-workspace-context")
-              throw new Error("Context storage unavailable after dispatch");
+            if (key === "draft-workspace-context" || key === "paseo-drafts")
+              throw new Error("Draft storage unavailable after dispatch");
             return write.call(this, key, value);
           };
         });
@@ -1901,6 +1930,12 @@ for (const correction of [
         expect(submitted[1]).toMatchObject({
           attachments: [{ type: "review", comments: [{ body: "Corrected feedback" }] }],
         });
+      await expect(
+        page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId("composer-review-attachment-pill").filter({ visible: true }),
+      ).toHaveCount(0);
       await expect.poll(async () => (await project.client.fetchAgents()).entries.length).toBe(1);
     } finally {
       await peer?.close();

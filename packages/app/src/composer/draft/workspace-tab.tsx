@@ -1,3 +1,4 @@
+import { isWorkspaceAttachment } from "@/attachments/workspace-attachment-utils";
 import { DraftHydrationError } from "./hydration-error";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
@@ -13,14 +14,18 @@ import { Composer } from "@/composer";
 import { type ComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
-import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
+import { useClearSentAttachments } from "@/composer/attachments/workspace";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
-import { prepareDraftCreation, claimDraftCreation } from "@/stores/draft-store";
+import {
+  retireDraftCreation,
+  prepareDraftCreation,
+  claimDraftCreation,
+} from "@/stores/draft-store";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
@@ -150,6 +155,12 @@ function resolveDraftCreateConfig(input: {
   });
 }
 
+interface CompletedDraftStart {
+  agent: AgentSnapshotPayload;
+  creationId: string;
+  context: readonly WorkspaceComposerAttachment[];
+}
+
 async function submitDraftCreateRequest(input: {
   draftStoreKey: string;
   serverId: string;
@@ -175,7 +186,7 @@ async function submitDraftCreateRequest(input: {
   };
   hostDisconnectedMessage: string;
   selectModelMessage: string;
-}): Promise<{ agentId: string | null; result: AgentSnapshotPayload }> {
+}): Promise<{ agentId: string | null; result: CompletedDraftStart }> {
   const {
     attempt,
     text,
@@ -307,7 +318,7 @@ async function submitDraftCreateRequest(input: {
 
   return {
     agentId: result.id,
-    result,
+    result: { agent: result, creationId: creationDraftId, context: workspaceContext ?? [] },
   };
 }
 
@@ -525,9 +536,6 @@ export function WorkspaceDraftComposer({
     throw new Error("Workspace draft composer state is required");
   }
 
-  const clearDraftInput = draftInput.clear;
-  const replaceDraftText = draftInput.replaceText;
-  const setDraftAttachments = draftInput.setAttachments;
   const pendingAutoSubmit = useWorkspaceDraftSubmissionStore((state) => {
     const pending = state.pendingByDraftId[draftId] ?? null;
     return pending?.serverId === serverId && pending.workspaceId === workspaceId ? pending : null;
@@ -574,6 +582,7 @@ export function WorkspaceDraftComposer({
     () => [draftAttachmentScopeKey, workspaceAttachmentScopeKey].filter(Boolean),
     [draftAttachmentScopeKey, workspaceAttachmentScopeKey],
   );
+  const clearSentAttachments = useClearSentAttachments(attachmentScopeKeys);
   const clearWorkspaceAttachments = useWorkspaceAttachmentsStore(
     (state) => state.clearWorkspaceAttachments,
   );
@@ -592,7 +601,7 @@ export function WorkspaceDraftComposer({
   );
 
   const { formErrorMessage, isSubmitting, handleCreateFromInput, continueCreateFromAttempt } =
-    useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
+    useDraftAgentCreateFlow<Agent, CompletedDraftStart>({
       draftId,
       getPendingServerId: () => serverId,
       initialAttempt: initialCreateAttempt,
@@ -632,7 +641,14 @@ export function WorkspaceDraftComposer({
       createRequest: async ({ attempt, text, images, attachments, cwd }) => {
         if (pendingAutoSubmit?.agentCreation) {
           const result = await pendingAutoSubmit.agentCreation.result;
-          return { agentId: result.id, result };
+          return {
+            agentId: result.id,
+            result: {
+              agent: result,
+              creationId: draftId,
+              context: pendingAutoSubmit.attachments.filter(isWorkspaceAttachment),
+            },
+          };
         }
         return submitDraftCreateRequest({
           tabId,
@@ -654,10 +670,30 @@ export function WorkspaceDraftComposer({
         });
       },
       onCreateSuccess: async ({ result }) => {
-        await clearDraftInput("sent");
-        clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
-        useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
-        onCreated(result);
+        const cleanUp = () =>
+          retireDraftCreation(
+            {
+              serverId,
+              draftKey: draftStoreKey,
+              expectedId: result.creationId,
+            },
+            (store) => {
+              store.clearDraftInput({ draftKey: draftStoreKey, lifecycle: "sent" });
+              store.clearDraftMetadata({ draftKey: draftStoreKey });
+              clearSentAttachments(result.context);
+              clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
+              useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
+            },
+          );
+        try {
+          await cleanUp();
+        } catch (error) {
+          console.warn("[WorkspaceDraft] Could not retire completed creation", error);
+          void cleanUp().catch((retryError) =>
+            console.warn("[WorkspaceDraft] Cleanup retry failed", retryError),
+          );
+        }
+        onCreated(result.agent);
       },
     });
   const isReadyForPendingAutoSubmit = Boolean(
@@ -681,8 +717,6 @@ export function WorkspaceDraftComposer({
       return;
     }
     autoSubmitKeyRef.current = submitKey;
-    replaceDraftText("");
-    setDraftAttachments([]);
     const preparedAttempt =
       initialCreateAttempt?.clientMessageId === submission.clientMessageId
         ? initialCreateAttempt
@@ -698,8 +732,6 @@ export function WorkspaceDraftComposer({
           cwd: submission.cwd,
         });
     void createPromise.catch(() => {
-      replaceDraftText(submission.text);
-      setDraftAttachments(composerWorkspaceAttachment.userAttachmentsOnly(submission.attachments));
       autoSubmitKeyRef.current = null;
     });
   }, [
@@ -710,8 +742,6 @@ export function WorkspaceDraftComposer({
     initialCreateAttempt,
     isReadyForPendingAutoSubmit,
     serverId,
-    setDraftAttachments,
-    replaceDraftText,
     workspaceId,
   ]);
 

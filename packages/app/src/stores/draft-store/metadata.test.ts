@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   useDraftStore,
   prepareDraftCreation,
+  retireDraftCreation,
   claimDraftCreation,
   applyPersistedDraftStorageUpdate,
 } from "./index";
@@ -558,4 +559,15 @@ it("propagates consumed metadata and patch deletions without resurrecting them f
     ),
   ).toBe(true);
   expect(useDraftStore.getState().metadataByDraftKey[draftKey]).toBeUndefined();
+});
+
+it("delayed workspace success skips cleanup after another submission acquires the draft", async () => {
+  const identity = { serverId, draftKey: "draft:delayed-success" };
+  const first = await prepareDraftCreation({ ...identity, proposedId: "first" });
+  await retireDraftCreation({ ...identity, expectedId: first });
+  const successor = await prepareDraftCreation({ ...identity, proposedId: "next" });
+  const consume = vi.fn();
+  expect(await retireDraftCreation({ ...identity, expectedId: first }, consume)).toBe(false);
+  expect(consume).not.toHaveBeenCalled();
+  expect(useDraftStore.getState().getDraftCreationId(identity)).toBe(successor);
 });

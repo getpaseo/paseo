@@ -101,7 +101,7 @@ export async function submitAgentInput<TAttachment>(
     try {
       const deliver = shouldQueue ? input.queueMessage : input.submitMessage;
       await deliver({ message: trimmedMessage, attachments });
-      if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
+      if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
         input.clearDraft("sent");
       }
       input.setIsProcessing(false);

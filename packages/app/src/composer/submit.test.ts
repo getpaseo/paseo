@@ -159,7 +159,7 @@ describe("submitAgentInput", () => {
     deferred.resolve();
 
     await expect(submitPromise).resolves.toBe("submitted");
-    expect(clearDraft).toHaveBeenCalledWith("sent");
+    expect(clearDraft).not.toHaveBeenCalled();
   });
 
   function queueingComposer(queueMessage: () => Promise<void>) {
