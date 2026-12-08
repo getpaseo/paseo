@@ -659,11 +659,17 @@ export const AgentPermissionResponseSchema: z.ZodType<AgentPermissionResponse> =
     }),
   ]);
 
+const McpToolIdentitySchema = z.object({
+  server: z.string(),
+  tool: z.string(),
+});
+
 export const AgentPermissionRequestPayloadSchema: z.ZodType<AgentPermissionRequest, unknown> =
   z.object({
     id: z.string(),
     provider: AgentProviderSchema,
     name: z.string(),
+    mcp: McpToolIdentitySchema.optional(),
     kind: z.enum(["tool", "plan", "question", "mode", "other"]),
     title: z.string().optional(),
     description: z.string().optional(),
@@ -816,6 +822,7 @@ const ToolCallBasePayloadSchema = z.object({
   type: z.literal("tool_call"),
   callId: z.string(),
   name: z.string(),
+  mcp: McpToolIdentitySchema.optional(),
   detail: ToolCallDetailPayloadSchema,
   metadata: z.record(z.string(), z.unknown()).optional(),
 });

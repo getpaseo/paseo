@@ -268,6 +268,32 @@ describe("Provider protocol evolvability", () => {
     ).toBeNull();
   });
 
+  it("keeps the MCP identity on a tool call and its permission request", () => {
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+    const row: ProviderEvent = {
+      type: "timeline.item",
+      sessionId: "session-1",
+      item: {
+        id: "call-1",
+        type: "tool_call",
+        callId: "call-1",
+        name: "mcp_test_mcp_echo_ping",
+        mcp,
+        detail: { type: "unknown", input: {}, output: null },
+        status: "running",
+        error: null,
+      },
+    };
+    const permission: ProviderEvent = {
+      type: "session.permission",
+      sessionId: "session-1",
+      request: { id: "permission-1", name: "mcp_test_mcp_echo_ping", kind: "tool", mcp },
+    };
+
+    expect(ProviderEventSchema.parse(row)).toEqual(row);
+    expect(ProviderEventSchema.parse(permission)).toEqual(permission);
+  });
+
   it("still rejects a malformed event of a known kind", () => {
     expect(() => parseProviderEvent({ type: "session.turn", sessionId: "session-1" })).toThrow();
   });

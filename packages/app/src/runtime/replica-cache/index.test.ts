@@ -1436,6 +1436,7 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
           error: null,
           detail: { type: "plain_text", text: "Done" },
           metadata: { intent: "Deliver result" },
+          mcp: { server: "paseo", tool: "send_agent_message" },
           agentMessage: {
             event: "finished",
             sender: { id: "remote::worker", title: "Reviewer" },

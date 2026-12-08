@@ -144,6 +144,7 @@ export interface FakeCodexAppServer {
     serverName: string;
     message: string;
     requestedSchema: Record<string, unknown>;
+    _meta?: Record<string, unknown>;
   }): void;
   waitForMcpElicitationDecision(): Promise<unknown>;
   resolvesMcpElicitation(): void;
@@ -713,9 +714,9 @@ export function createFakeCodexAppServer(
           id: requestId,
           method: "mcpServer/elicitation/request",
           params: {
-            ...params,
             mode: "openai/form",
             _meta: null,
+            ...params,
           },
         })}\n`,
       );
