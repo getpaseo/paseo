@@ -109,6 +109,9 @@ export interface FakeCodexAppServer {
   completesSilentCommand(params: FakeSilentCommand): void;
   completesSilentLegacyCommand(params: FakeSilentCommand): void;
   startsTerminalCommand(params: FakeTerminalCommand): void;
+  /** Codex settles a command or file change the user denied as `declined`. */
+  declinesCommand(params: FakeTerminalCommand): void;
+  declinesFileChange(params: FakeFileChange): void;
   typesIntoTerminal(params: FakeTerminalInput): void;
   says(params: { threadId: string; itemId?: string; text: string; chunks?: string[] }): void;
   requestCommandApproval(params: {
@@ -141,6 +144,7 @@ export interface FakeCodexAppServer {
     serverName: string;
     message: string;
     requestedSchema: Record<string, unknown>;
+    _meta?: Record<string, unknown>;
   }): void;
   waitForMcpElicitationDecision(): Promise<unknown>;
   resolvesMcpElicitation(): void;
@@ -588,6 +592,34 @@ export function createFakeCodexAppServer(
         },
       });
     },
+    declinesCommand(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "commandExecution",
+          id: params.itemId,
+          status: "declined",
+          command: params.command,
+          aggregatedOutput: null,
+          exitCode: null,
+        },
+      });
+    },
+    declinesFileChange(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "fileChange",
+          id: params.callId,
+          status: "declined",
+          changes: [
+            { path: params.path, kind: { type: "update", move_path: null }, diff: params.diff },
+          ],
+        },
+      });
+    },
     typesIntoTerminal(params) {
       writeNotification("item/commandExecution/terminalInteraction", {
         threadId: params.threadId,
@@ -682,9 +714,9 @@ export function createFakeCodexAppServer(
           id: requestId,
           method: "mcpServer/elicitation/request",
           params: {
-            ...params,
             mode: "openai/form",
             _meta: null,
+            ...params,
           },
         })}\n`,
       );

@@ -1,6 +1,5 @@
-import type { ToolCallDetail } from "../../agent-sdk-types.js";
+import type { ToolCallDetail, McpToolIdentity } from "../../agent-sdk-types.js";
 import { parseOmpHtmlForm, type OmpFormField, type OmpHtmlForm } from "./html-form.js";
-import type { OmpBridgedToolIdentity } from "./mcp-bridge.js";
 import {
   extractTextFromToolResult,
   mapToolDetail as mapOmpCoreToolDetail,
@@ -14,7 +13,7 @@ export function mapOmpToolDetail(
   result: OmpToolResult,
   context?: {
     toolCallId: string;
-    bridgedTool?: OmpBridgedToolIdentity;
+    bridgedTool?: McpToolIdentity;
     mapSubagentDetail?: (baseDetail: ToolCallDetail) => ToolCallDetail;
   },
 ): ToolCallDetail | null {
