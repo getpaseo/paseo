@@ -2,10 +2,9 @@ import type { SpawnOptions } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 
-import { createEditorTargetRuntime } from "./runtime.js";
+import { createEditorTargetRuntime, type WindowsCommandFs } from "./runtime.js";
 
 interface SpawnRecord {
   command: string;
@@ -14,83 +13,216 @@ interface SpawnRecord {
   unrefed: boolean;
 }
 
+function createFakeWindowsCommandFs(input: {
+  directories: Record<string, readonly string[]>;
+  existingPaths?: ReadonlySet<string>;
+}): WindowsCommandFs {
+  const existing =
+    input.existingPaths ??
+    new Set(
+      Object.entries(input.directories).flatMap(([dir, names]) =>
+        names.map((name) => `${dir}/${name}`),
+      ),
+    );
+  return {
+    async readdir(directory) {
+      const entries = input.directories[directory];
+      if (!entries) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return entries;
+    },
+    async stat(candidate) {
+      if (!existing.has(candidate)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return {};
+    },
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
 describe("editor target runtime", () => {
-  it("lets queued microtasks run between Windows PATH probe batches", async () => {
-    const directories = Array.from({ length: 100 }, (_, index) => `C:/bin-${index}`);
-    const installed = "C:/bin-99/code.exe";
-    const observedTurns = new Set<number>();
-    let completedMicrotasks = 0;
+  it("scans deduplicated Windows PATH directories in batches of 32 and shares the scan across lookups", async () => {
+    const directories = Array.from({ length: 70 }, (_, index) => `C:/bin-${index}`);
+    const pending: Array<{ directory: string; resolve: (entries: readonly string[]) => void }> = [];
+    const seenDirectories: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
     const runtime = createEditorTargetRuntime({
       platform: "win32",
-      env: { PATH: directories.join(";") },
-      pathExists(candidate) {
-        observedTurns.add(completedMicrotasks);
-        queueMicrotask(() => {
-          completedMicrotasks += 1;
-        });
-        return candidate === installed;
+      env: { PATH: [directories[0], ...directories].join(";") },
+      windowsCommandFs: {
+        readdir(directory) {
+          seenDirectories.push(directory);
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise<readonly string[]>((resolve) => {
+            pending.push({
+              directory,
+              resolve(entries) {
+                inFlight -= 1;
+                resolve(entries);
+              },
+            });
+          });
+        },
+        async stat(candidate) {
+          if (candidate === "C:/bin-69/code.exe" || candidate === "C:/bin-0/cursor.cmd") return {};
+          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        },
       },
     });
 
-    expect(await runtime.resolveCommand(["code.exe"])).toBe(installed);
-    expect(observedTurns.size).toBeGreaterThanOrEqual(3);
+    const lookup = runtime.resolveCommand(["code"]);
+    expect(pending).toHaveLength(32);
+
+    const resolveBatch = async (expectedCount: number) => {
+      const batch = pending.splice(0, pending.length);
+      expect(batch).toHaveLength(expectedCount);
+      for (const item of batch) {
+        if (item.directory === "C:/bin-0") item.resolve(["cursor.cmd"]);
+        else if (item.directory === "C:/bin-69") item.resolve(["code.exe"]);
+        else item.resolve([]);
+      }
+      await flushMicrotasks();
+    };
+
+    await resolveBatch(32);
+    expect(pending).toHaveLength(32);
+    await resolveBatch(32);
+    expect(pending).toHaveLength(6);
+    await resolveBatch(6);
+
+    expect(await lookup).toBe("C:/bin-69/code.exe");
+    expect(await runtime.resolveCommand(["cursor"])).toBe("C:/bin-0/cursor.cmd");
+    expect(maxInFlight).toBe(32);
+    expect(seenDirectories).toEqual(directories);
   });
 
-  it("finds an editor after batches of misses and keeps PATH and extension priority", async () => {
+  it("handles case collisions, explicit extensions, absolute paths, and relative subpaths on Windows", async () => {
+    const readdirCalls: string[] = [];
+    const baseFs = createFakeWindowsCommandFs({
+      directories: {
+        "C:/dir-a": ["CODE.cmd", "code.cmd", "zed.bat"],
+        "C:/dir-b": ["code.exe"],
+      },
+      existingPaths: new Set([
+        "C:/dir-a/CODE.cmd",
+        "C:/dir-a/code.cmd",
+        "C:/dir-a/zed.bat",
+        "C:/dir-b/code.exe",
+        "C:/dir-b/sub/tool.cmd",
+        "C:/Installed/editor.exe",
+      ]),
+    });
+    const runtime = createEditorTargetRuntime({
+      platform: "win32",
+      env: { PATH: "C:/dir-a;C:/dir-b" },
+      windowsCommandFs: {
+        readdir(directory) {
+          readdirCalls.push(directory);
+          return baseFs.readdir(directory);
+        },
+        stat: baseFs.stat,
+      },
+    });
+
+    expect(await runtime.resolveCommand(["C:/Installed/editor.exe"])).toBe(
+      "C:/Installed/editor.exe",
+    );
+    expect(readdirCalls).toEqual([]);
+
+    expect(await runtime.resolveCommand(["C:/Missing/editor.exe", "code"])).toBe(
+      "C:/dir-a/code.cmd",
+    );
+    expect(await runtime.resolveCommand(["zed.bat"])).toBe("C:/dir-a/zed.bat");
+    expect(await runtime.resolveCommand(["zed.exe"])).toBeNull();
+    expect(await runtime.resolveCommand(["sub/tool"])).toBe("C:/dir-b/sub/tool.cmd");
+
+    const fallbackRuntime = createEditorTargetRuntime({
+      platform: "win32",
+      env: { PATH: "C:/dir-a" },
+      windowsCommandFs: createFakeWindowsCommandFs({
+        directories: { "C:/dir-a": ["CODE.cmd", "code.cmd"] },
+        existingPaths: new Set(["C:/dir-a/CODE.cmd"]),
+      }),
+    });
+    expect(await fallbackRuntime.resolveCommand(["code"])).toBe("C:/dir-a/CODE.cmd");
+  });
+
+  it("preserves Windows PATH, extension, junction, directory, and quote semantics on the real filesystem", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "paseo-editor-path-"));
     try {
-      const missingDirectories = Array.from({ length: 98 }, (_, index) =>
-        path.join(root, `missing-${index}`),
-      );
       const first = path.join(root, "first");
       const second = path.join(root, "second");
-      await mkdir(first);
-      await mkdir(second);
+      const junctionTarget = path.join(root, "junction-target");
+      const junctionDir = path.join(root, "junction-dir");
+      const quotedDir = path.join(root, "quoted-dir");
+      await Promise.all([mkdir(first), mkdir(second), mkdir(junctionTarget), mkdir(quotedDir)]);
+      await symlink(junctionTarget, junctionDir, "junction");
+      await symlink(path.join(first, "missing"), path.join(first, "code.exe"), "junction");
       await writeFile(path.join(first, "CoDe.CmD"), "");
       await writeFile(path.join(first, "code.bat"), "");
       await writeFile(path.join(first, "other.exe"), "");
       await writeFile(path.join(second, "code.exe"), "");
-      const directories = [
-        ...missingDirectories.slice(0, 64),
-        first,
-        ...missingDirectories.slice(64),
-        second,
-      ];
+      await writeFile(path.join(junctionTarget, "cursor.cmd"), "");
+      await mkdir(path.join(second, "zed.exe"));
+      await writeFile(path.join(quotedDir, "trae.cmd"), "");
+
       const runtime = createEditorTargetRuntime({
         platform: "win32",
-        env: { PATH: directories.join(";") },
+        env: {
+          PATH: [path.join(root, "missing"), first, second, junctionDir, `"${quotedDir}"`].join(
+            ";",
+          ),
+        },
       });
 
-      const lookup = runtime.resolveCommand(["code", "other"]);
-      expect(await Promise.race([lookup, setImmediate("event loop turn")])).toBe("event loop turn");
-      expect(await lookup).toBe(`${first}/CoDe.CmD`);
+      expect(await runtime.resolveCommand(["code", "other"])).toBe(`${first}/CoDe.CmD`);
+      expect(await runtime.resolveCommand(["code.bat"])).toBe(`${first}/code.bat`);
+      expect(await runtime.resolveCommand(["cursor"])).toBe(`${junctionDir}/cursor.cmd`);
+      expect(await runtime.resolveCommand(["zed"])).toBe(`${second}/zed.exe`);
+      expect(await runtime.resolveCommand(["trae"])).toBeNull();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it("continues Windows command discovery after a dangling link", async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), "paseo-editor-path-"));
-    try {
-      await symlink(path.join(directory, "missing"), path.join(directory, "code.exe"), "junction");
-      await writeFile(path.join(directory, "code.cmd"), "");
-      const runtime = createEditorTargetRuntime({ platform: "win32", env: { PATH: directory } });
+  it("resolves non-Windows commands sequentially through pathExists without Windows extensions", async () => {
+    const checked: string[] = [];
+    const runtime = createEditorTargetRuntime({
+      platform: "linux",
+      env: { PATH: "/first:/second" },
+      pathExists(candidate) {
+        checked.push(candidate);
+        return candidate === "/second/code";
+      },
+    });
 
-      expect(await runtime.resolveCommand(["code"])).toBe(`${directory}/code.cmd`);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    expect(await runtime.resolveCommand(["/missing/code", "code"])).toBe("/second/code");
+    expect(checked).toEqual([
+      "/missing/code",
+      "/first//missing/code",
+      "/second//missing/code",
+      "/first/code",
+      "/second/code",
+    ]);
   });
 
   it("resolves command aliases and safely launches Windows command scripts", async () => {
     const records: SpawnRecord[] = [];
+    const binDir = "C:/Program Files/Editors & Tools/bin";
     const runtime = createEditorTargetRuntime({
       platform: "win32",
       env: {
-        PATH: "C:/Program Files/Editors & Tools/bin",
+        PATH: binDir,
         ELECTRON_RUN_AS_NODE: "1",
       },
-      pathExists: (targetPath) => targetPath === "C:/Program Files/Editors & Tools/bin/code.cmd",
+      windowsCommandFs: createFakeWindowsCommandFs({
+        directories: { [binDir]: ["code.cmd"] },
+      }),
       spawn: (command, args, options) => {
         const record = { command, args, options, unrefed: false };
         records.push(record);
@@ -120,7 +252,7 @@ describe("editor target runtime", () => {
         args: ['"C:/repo & workspace"', '"C:/repo/src/file & calculator.ts"'],
         options: {
           detached: true,
-          env: { PATH: "C:/Program Files/Editors & Tools/bin" },
+          env: { PATH: binDir },
           shell: true,
           stdio: "ignore",
         },
