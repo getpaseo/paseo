@@ -465,7 +465,7 @@ function applyDaemonConfigStatus(input: {
 }
 
 class CheckoutDiffQueries {
-  private readonly buckets = new Map<string, Set<Query>>();
+  private readonly buckets = new Map<string, Query | Set<Query>>();
   private readonly keysByQuery = new WeakMap<Query, string[]>();
 
   constructor(private readonly serverId: string) {}
@@ -493,22 +493,25 @@ class CheckoutDiffQueries {
     if (previous?.length === keys.length && keys.every((key, index) => key === previous[index])) {
       return;
     }
-    if (!previous && keys.length === 0) return;
-    this.remove(query);
+    if (previous) this.remove(query);
     if (keys.length === 0) return;
     this.keysByQuery.set(query, keys);
     for (const key of keys) {
-      const bucket = this.buckets.get(key) ?? new Set<Query>();
-      bucket.add(query);
-      this.buckets.set(key, bucket);
+      const bucket = this.buckets.get(key);
+      if (bucket instanceof Set) bucket.add(query);
+      else this.buckets.set(key, bucket ? new Set([bucket, query]) : query);
     }
   }
 
   remove(query: Query): void {
     for (const key of this.keysByQuery.get(query) ?? []) {
       const bucket = this.buckets.get(key);
-      bucket?.delete(query);
-      if (bucket?.size === 0) this.buckets.delete(key);
+      if (bucket instanceof Set) {
+        bucket.delete(query);
+        if (bucket.size === 0) this.buckets.delete(key);
+      } else if (bucket === query) {
+        this.buckets.delete(key);
+      }
     }
     this.keysByQuery.delete(query);
   }
@@ -516,8 +519,17 @@ class CheckoutDiffQueries {
   matching(route: CheckoutDiffRoute): Set<Query> {
     const { mode, baseRef, ignoreWhitespace } = route.compare;
     const key = checkoutDiffQueryKey(route.serverId, route.cwd, mode, baseRef, ignoreWhitespace);
-    const queries = new Set(this.buckets.get(`key:${JSON.stringify(key)}`));
-    for (const query of this.buckets.get(`id:${route.subscriptionId}`) ?? []) queries.add(query);
+    const queries = new Set<Query>();
+    for (const bucket of [
+      this.buckets.get(`key:${JSON.stringify(key)}`),
+      this.buckets.get(`id:${route.subscriptionId}`),
+    ]) {
+      if (bucket instanceof Set) {
+        for (const query of bucket) queries.add(query);
+      } else if (bucket) {
+        queries.add(bucket);
+      }
+    }
     return queries;
   }
 

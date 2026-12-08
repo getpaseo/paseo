@@ -325,9 +325,13 @@ describe("server data push router", () => {
       }),
     });
     const unsubscribe = observer.subscribe(() => undefined);
+    if (large) globalThis.gc?.();
+    const beforeHeap = large ? process.memoryUsage().heapUsed : 0;
     const mountStarted = performance.now();
     const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
     const mountMs = performance.now() - mountStarted;
+    if (large) globalThis.gc?.();
+    const heapDeltaMiB = large ? (process.memoryUsage().heapUsed - beforeHeap) / 1024 ** 2 : 0;
     const scans = vi.spyOn(queryClient.getQueryCache(), "getAll");
     try {
       const subscriptionId = fake.subscribeCheckoutDiffCalls[0]!.subscriptionId;
@@ -346,6 +350,7 @@ describe("server data push router", () => {
             samples,
             scans: scans.mock.calls.length,
             mountMs,
+            heapDeltaMiB,
             durationMs,
           }) + "\n",
         );
@@ -354,6 +359,14 @@ describe("server data push router", () => {
       expect(queryClient.getQueryData(retainedKey)).toMatchObject({ cwd, diffTooLarge: false });
       expect(queryClient.getQueryData(unrelatedKey)).toEqual({ sentinel: true });
       expect(scans).not.toHaveBeenCalled();
+
+      queryClient.removeQueries({ queryKey: retainedKey, exact: true });
+      fake.emit({
+        type: "checkout_diff_update",
+        payload: { subscriptionId, cwd, files: [], error: null, diffTooLarge: true },
+      });
+      expect(queryClient.getQueryData(retainedKey)).toBeUndefined();
+      expect(queryClient.getQueryData(queryKey)).toMatchObject({ diffTooLarge: true });
     } finally {
       scans.mockRestore();
       unsubscribe();
