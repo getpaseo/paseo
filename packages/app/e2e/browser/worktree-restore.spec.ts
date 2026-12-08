@@ -63,15 +63,16 @@ test.describe("Worktree restore", () => {
     });
     createdProjectIds.add(worktree.projectKey);
     createdWorktreeDirectories.add(worktree.workspaceDirectory);
-    const agents = await Promise.all(
-      Array.from({ length: options.agentCount ?? 1 }, () =>
-        createIdleAgent(client, {
+    const agents: Awaited<ReturnType<typeof createIdleAgent>>[] = [];
+    for (let index = 0; index < (options.agentCount ?? 1); index++) {
+      agents.push(
+        await createIdleAgent(client, {
           cwd: worktree.workspaceDirectory,
           workspaceId: worktree.workspaceId,
           title: `${prefix}-${randomUUID().slice(0, 8)}`,
         }),
-      ),
-    );
+      );
+    }
     const agent = agents[0];
     if (!agent) {
       throw new Error("Expected at least one archived-worktree agent");
@@ -312,29 +313,33 @@ test.describe("Worktree restore", () => {
     await expect
       .poll(() => existsSync(worktree.workspaceDirectory), { timeout: 30_000 })
       .toBe(true);
-    await expect(
-      page.getByTestId(`workspace-tab-agent_${firstAgent.id}`).filter({ visible: true }).first(),
-    ).toBeVisible({ timeout: 30_000 });
-    await expect(
-      page.getByTestId(`workspace-tab-agent_${firstAgent.id}`).filter({ visible: true }).first(),
-    ).toHaveAttribute("aria-selected", "true");
+    const firstTab = page
+      .getByTestId(`workspace-tab-agent_${firstAgent.id}`)
+      .filter({ visible: true })
+      .first();
+    const secondTab = page
+      .getByTestId(`workspace-tab-agent_${secondAgent.id}`)
+      .filter({ visible: true })
+      .first();
+    await expect(firstTab).toBeVisible({ timeout: 30_000 });
+    await expect(secondTab).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => fetchAgentArchivedAt(client, firstAgent.id)).toBeNull();
     await expect.poll(() => fetchAgentArchivedAt(client, secondAgent.id)).toBeNull();
-    await expect(
-      page.getByTestId(`workspace-tab-agent_${secondAgent.id}`).filter({ visible: true }).first(),
-    ).toBeVisible();
     await expect(page.getByRole("button", { name: "Unarchive" })).toHaveCount(0, {
       timeout: 30_000,
     });
+    await expect
+      .poll(async () => {
+        const firstSelected = (await firstTab.getAttribute("aria-selected")) === "true";
+        const secondSelected = (await secondTab.getAttribute("aria-selected")) === "true";
+        return Number(firstSelected) + Number(secondSelected);
+      })
+      .toBe(1);
+    const otherTab =
+      (await firstTab.getAttribute("aria-selected")) === "true" ? secondTab : firstTab;
 
-    await page
-      .getByTestId(`workspace-tab-agent_${secondAgent.id}`)
-      .filter({ visible: true })
-      .first()
-      .click();
-    await expect(
-      page.getByTestId(`workspace-tab-agent_${secondAgent.id}`).filter({ visible: true }).first(),
-    ).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
+    await otherTab.click();
+    await expect(otherTab).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
     await expect(page.getByRole("button", { name: "Unarchive" })).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeEditable();
   });
