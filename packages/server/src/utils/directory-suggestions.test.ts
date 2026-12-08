@@ -10,10 +10,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import type { Dirent } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import { startPathContainmentMetrics, stopPathContainmentMetrics } from "./path.js";
@@ -22,6 +22,7 @@ import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
 } from "./directory-suggestions.js";
+import type { FilesystemEntry, ReadDirectory } from "./search-filesystem.js";
 
 const isWindows = isPlatform("win32");
 const filesystemRootDirectoryName = isWindows ? "Windows" : "usr";
@@ -1268,8 +1269,8 @@ describe("home-tree scan cost", () => {
 });
 
 // Every pending fs call holds one of libuv's shared threadpool threads (4 by default). A read that
-// never returns, such as one on a hung network mount, keeps its thread, so searches that pile up
-// while the user types must not be able to take every thread from the rest of the daemon.
+// never returns, such as one on a hung network mount, keeps its thread, so search must not make its
+// filesystem calls on the daemon's pool.
 describe("filesystem threads held by concurrent searches", () => {
   const SEARCHES = 8;
   let scanRoot: string;
@@ -1314,24 +1315,15 @@ describe("filesystem threads held by concurrent searches", () => {
     );
   }
 
-  it("leaves threadpool threads free for the rest of the daemon", async () => {
+  it("takes no threadpool thread from the daemon", async () => {
     const peak = await peakPendingFilesystemRequests(searchWhileTyping);
 
-    expect(peak).toBeLessThanOrEqual(2);
-  });
-
-  // Searches over one tree walk it in the same order, so searches stuck on one unreadable folder
-  // must hold one thread between them and leave the other for unrelated searches.
-  it("shares one filesystem request among searches waiting on the same path", async () => {
-    const peak = await peakPendingFilesystemRequests(searchWhileTyping);
-
-    expect(peak).toBe(1);
+    expect(peak).toBe(0);
   });
 });
 
-// A read on a dead network mount never returns, and a JS timeout cannot free the thread it holds.
-// A stalled read therefore keeps its slot until the OS call settles, the folder is skipped in the
-// meantime, and a search answers with what it found instead of hanging.
+// A read on a dead network mount never returns. The folder is skipped until the read settles, the
+// reads behind it carry on, and a search answers with what it found instead of hanging.
 describe("stalled folder reads", () => {
   const READ_TIMEOUT_MS = 150;
   const DEADLINE_MS = 2_000;
@@ -1339,20 +1331,16 @@ describe("stalled folder reads", () => {
   let stalledReads: Array<() => void>;
   let mountRecovered: boolean;
   let startedReads: string[];
-  let inFlightReads: number;
-  let peakInFlightReads: number;
 
   beforeEach(() => {
     scanRoot = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-scan-stalled-")));
     stalledReads = [];
     mountRecovered = false;
     startedReads = [];
-    inFlightReads = 0;
-    peakInFlightReads = 0;
   });
 
   afterEach(async () => {
-    // Settle every stalled read so its slot returns to the other tests in this file.
+    // Settle every stalled read so its path is not skipped by the other tests in this file.
     await recoverMount();
     rmSync(scanRoot, { recursive: true, force: true });
   });
@@ -1370,30 +1358,26 @@ describe("stalled folder reads", () => {
     return new Promise((resolve) => setImmediate(resolve));
   }
 
-  function readDirectoryStallingOn(stalled: string[]) {
+  function readDirectoryStallingOn(stalled: string[], delayMs = 0) {
     const stalledPaths = new Set(stalled.map((name) => path.join(scanRoot, name)));
-    return async function readDirectory(directory: string): Promise<Dirent[]> {
+    return async function readDirectory(directory: string): Promise<FilesystemEntry[]> {
       startedReads.push(path.basename(directory));
-      inFlightReads += 1;
-      peakInFlightReads = Math.max(peakInFlightReads, inFlightReads);
-      try {
-        if (mountRecovered || !stalledPaths.has(directory))
-          return await fsPromises.readdir(directory, { withFileTypes: true });
-        return await new Promise<Dirent[]>((resolve) => {
+      if (!mountRecovered && stalledPaths.has(directory))
+        return new Promise((resolve) => {
           stalledReads.push(() => resolve([]));
         });
-      } finally {
-        inFlightReads -= 1;
-      }
+      if (delayMs) await sleep(delayMs);
+      const entries = await fsPromises.readdir(directory, { withFileTypes: true });
+      return entries.map((entry) => ({
+        name: entry.name,
+        kind: entry.isDirectory() ? "directory" : "file",
+      }));
     };
   }
 
-  function search(options: {
-    readDirectory: (directory: string) => Promise<Dirent[]>;
-    deadlineMs?: number;
-  }) {
+  function search(options: { readDirectory: ReadDirectory; root?: string; deadlineMs?: number }) {
     return searchDirectoryEntries({
-      root: scanRoot,
+      root: path.join(scanRoot, options.root ?? "."),
       query: "match",
       pathFormat: "relative",
       pathQueryPolicy: "slashes",
@@ -1433,20 +1417,53 @@ describe("stalled folder reads", () => {
     });
   });
 
-  it("never runs more than two reads at once and answers with partial results at the deadline", async () => {
-    makeFolders(["a-stalled", "b-stalled", "c-match", "d-match"]);
-    const readDirectory = readDirectoryStallingOn(["a-stalled", "b-stalled"]);
+  it("keeps searching other trees after one walk meets two stalled folders", async () => {
+    makeFolders(["home/a-stalled", "home/b-stalled", "home/c-match", "project/src-match"]);
+    const readDirectory = readDirectoryStallingOn(["home/a-stalled", "home/b-stalled"]);
 
-    const found = await search({ readDirectory, deadlineMs: 1_000 });
+    await search({ root: "home", readDirectory, deadlineMs: 1_000 });
+    const project = await search({ root: "project", readDirectory, deadlineMs: 1_000 });
 
-    expect({
-      found,
-      peakInFlightReads,
-      startedStalled: startedReads.filter((name) => name.endsWith("stalled")),
-    }).toEqual({
-      found: ["c-match", "d-match"],
-      peakInFlightReads: 2,
-      startedStalled: ["a-stalled", "b-stalled"],
-    });
+    expect(project).toEqual(["src-match", "src-match/inner-match"]);
+  });
+
+  it("reads past more stalled folders than the daemon has threads", async () => {
+    const stalled = ["a-stalled", "b-stalled", "c-stalled", "d-stalled", "e-stalled"];
+    makeFolders([...stalled, "f-healthy"]);
+    const readDirectory = readDirectoryStallingOn(stalled);
+
+    const found = await search({ readDirectory });
+
+    expect(found).toEqual(["f-healthy/inner-match"]);
+  });
+
+  it("shares one read among searches waiting on the same folder", async () => {
+    makeFolders(["a-stalled", "b-healthy"]);
+    const readDirectory = readDirectoryStallingOn(["a-stalled"]);
+
+    await Promise.all(Array.from({ length: 8 }, () => search({ readDirectory })));
+
+    expect(startedReads.filter((name) => name === "a-stalled")).toHaveLength(1);
+  });
+
+  it("answers with partial results at the deadline", async () => {
+    makeFolders(["a-stalled", "b-match"]);
+    const readDirectory = readDirectoryStallingOn(["a-stalled"]);
+
+    const found = await search({ readDirectory, deadlineMs: 100 });
+
+    expect(found).toEqual(["b-match"]);
+  });
+
+  it("stops listing folders once the deadline has passed", async () => {
+    const names = Array.from({ length: 30 }, (_, index) => `empty-${index}`);
+    for (const name of names) mkdirSync(path.join(scanRoot, name));
+    const readDirectory = readDirectoryStallingOn([], 20);
+
+    await search({ readDirectory, deadlineMs: 150 });
+    const startedAtDeadline = startedReads.length;
+    await sleep(200);
+
+    expect(startedReads.length - startedAtDeadline).toBeLessThanOrEqual(1);
   });
 });

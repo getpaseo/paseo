@@ -1,10 +1,18 @@
-import type { Dirent, Stats } from "node:fs";
-import * as fs from "node:fs/promises";
 import path from "node:path";
-import pLimit from "p-limit";
 import { scorePathMatch, type MatchScore } from "@getpaseo/protocol/search/text-match";
 import { isPathInsideRoot } from "./path.js";
 import { runGitCommand } from "./run-git-command.js";
+import {
+  FilesystemWorkerError,
+  lstat,
+  readdir,
+  realpath,
+  StalledFilesystemCallError,
+  stat,
+  type FilesystemEntry,
+  type FilesystemInfo,
+  type ReadDirectory,
+} from "./search-filesystem.js";
 
 export type DirectorySuggestionKind = "file" | "directory";
 export type DirectorySuggestionPathFormat = "absolute" | "relative";
@@ -44,8 +52,6 @@ export interface SearchDirectoryEntriesOptions {
   // Lists a folder. Defaults to the filesystem.
   readDirectory?: ReadDirectory;
 }
-
-export type ReadDirectory = (directory: string) => Promise<Dirent[]>;
 
 interface QueryPlan {
   isPathQuery: boolean;
@@ -128,82 +134,7 @@ const NO_MATCH_OFFSET = Number.MAX_SAFE_INTEGER;
 const NO_FUZZY_SCORE = Number.MAX_SAFE_INTEGER;
 const NO_MATCH_TIER = 5;
 
-// Each pending fs call holds one of libuv's shared threadpool threads (4 by default), and a read on
-// a hung mount or a protected folder never returns. Searches pile up while the user types, so they
-// share two threads and leave the rest of the pool to the daemon. Searches over one tree walk it
-// in the same order and stop at the same stuck folder, so they share its pending call and hold one
-// thread between them instead of both.
-//
-// A timeout cannot free the thread of a read that never returns, so a stalled call keeps its slot
-// until the OS call settles. Callers stop waiting for it, and later calls for the same path fail
-// at once instead of queueing behind it.
-const DEFAULT_READ_TIMEOUT_MS = 2_000;
 const DEFAULT_SEARCH_DEADLINE_MS = 5_000;
-const filesystemCalls = pLimit(2);
-const pendingFilesystemCalls = new Map<string, Promise<unknown>>();
-const stalledFilesystemCalls = new Set<string>();
-
-class StalledFilesystemCallError extends Error {
-  constructor(public readonly key: string) {
-    super(`Filesystem call ${key} is stalled`);
-    this.name = "StalledFilesystemCallError";
-  }
-}
-
-interface SharedFilesystemCallOptions<T> {
-  key: string;
-  call: () => Promise<T>;
-  timeoutMs?: number;
-}
-
-function sharedFilesystemCall<T>({
-  key,
-  call,
-  timeoutMs = DEFAULT_READ_TIMEOUT_MS,
-}: SharedFilesystemCallOptions<T>): Promise<T> {
-  if (stalledFilesystemCalls.has(key)) return Promise.reject(new StalledFilesystemCallError(key));
-  const pending = pendingFilesystemCalls.get(key);
-  if (pending) return pending as Promise<T>;
-  const started = new Promise<T>((resolve, reject) => {
-    void filesystemCalls(async () => {
-      const stallTimer = setTimeout(() => {
-        stalledFilesystemCalls.add(key);
-        reject(new StalledFilesystemCallError(key));
-      }, timeoutMs);
-      try {
-        resolve(await call());
-      } catch (error) {
-        reject(error);
-      } finally {
-        clearTimeout(stallTimer);
-        stalledFilesystemCalls.delete(key);
-        pendingFilesystemCalls.delete(key);
-      }
-    });
-  });
-  pendingFilesystemCalls.set(key, started);
-  return started;
-}
-
-function readdir(directory: string, input: SearchInput): Promise<Dirent[]> {
-  return sharedFilesystemCall({
-    key: `readdir:${directory}`,
-    call: () => input.readDirectory(directory),
-    timeoutMs: input.readTimeoutMs,
-  });
-}
-
-function defaultReadDirectory(directory: string): Promise<Dirent[]> {
-  return fs.readdir(directory, { withFileTypes: true });
-}
-
-function realpath(target: string): Promise<string> {
-  return sharedFilesystemCall({ key: `realpath:${target}`, call: () => fs.realpath(target) });
-}
-
-function stat(target: string): Promise<Stats> {
-  return sharedFilesystemCall({ key: `stat:${target}`, call: () => fs.stat(target) });
-}
 
 export const WORKSPACE_SEARCH_HIDDEN_DIRECTORIES = [
   ".agents",
@@ -251,7 +182,7 @@ export async function searchDirectoryEntries(
   );
   const search = runSearch({ options, progress, signal: deadline.signal });
   try {
-    // A read queued behind stalled reads never starts, so the search itself may never come back.
+    // Stalled folders each cost a read timeout, so a walk can take longer than the caller waits.
     // Whatever it found by the deadline is the answer.
     return (await Promise.race([search, expired])) ?? collectResults(progress);
   } finally {
@@ -338,7 +269,7 @@ async function resolveTypedParent(input: SearchInput): Promise<WalkStart | null>
   const resolvedPath = await realpath(visiblePath).catch(() => null);
   if (!resolvedPath || !isPathInsideRoot(input.root, resolvedPath)) return null;
   const info = await stat(resolvedPath).catch(() => null);
-  if (!info?.isDirectory()) return null;
+  if (info?.kind !== "directory") return null;
   return {
     visiblePath: await withResolvedSpelling(visiblePath, resolvedPath),
     resolvedPath,
@@ -354,11 +285,8 @@ async function withResolvedSpelling(visiblePath: string, resolvedPath: string): 
   let resolved = resolvedPath;
   while (visible !== resolved && visible !== path.parse(visible).root) {
     const entryPath = visible;
-    const entry = await sharedFilesystemCall({
-      key: `lstat:${entryPath}`,
-      call: () => fs.lstat(entryPath),
-    }).catch(() => null);
-    if (!entry || entry.isSymbolicLink()) return visiblePath;
+    const entry = await lstat(entryPath).catch(() => null);
+    if (!entry || entry.kind === "symlink") return visiblePath;
     visible = path.dirname(visible);
     resolved = path.dirname(resolved);
   }
@@ -414,8 +342,8 @@ function buildSearchInput({
     confidentResultScanThreshold: options.confidentResultScanThreshold,
     gitIgnoredPaths,
     excludedDiscoveryPaths,
-    readDirectory: options.readDirectory ?? defaultReadDirectory,
-    readTimeoutMs: options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
+    readDirectory: options.readDirectory,
+    readTimeoutMs: options.readTimeoutMs,
     signal,
     found: [],
   };
@@ -455,8 +383,8 @@ interface SearchInput {
   confidentResultScanThreshold: number | undefined;
   gitIgnoredPaths: Set<string>;
   excludedDiscoveryPaths: Set<string>;
-  readDirectory: ReadDirectory;
-  readTimeoutMs: number;
+  readDirectory: ReadDirectory | undefined;
+  readTimeoutMs: number | undefined;
   // Aborts when the search deadline passes; walks stop and leave `found` as the answer.
   signal: AbortSignal;
   // Matches ranked so far, so a search cut off at its deadline still has them.
@@ -882,15 +810,20 @@ function isFilesystemRoot(inputPath: string): boolean {
 }
 
 async function resolveDirectory(inputPath: string): Promise<string | null> {
-  const resolved = await realpath(path.resolve(inputPath)).catch(() => null);
+  // A root that cannot be read has no matches. A broken worker is an error the caller must see.
+  const resolved = await realpath(path.resolve(inputPath)).catch((error: unknown) => {
+    if (error instanceof FilesystemWorkerError) throw error;
+    return null;
+  });
   if (!resolved) return null;
   const info = await stat(resolved).catch(() => null);
-  return info?.isDirectory() ? resolved : null;
+  return info?.kind === "directory" ? resolved : null;
 }
 
 async function* readChildren(directory: string, input: SearchInput): AsyncGenerator<ChildEntry> {
+  if (input.signal.aborted) return;
   const directoryInfo = await stat(directory).catch(() => null);
-  if (!directoryInfo?.isDirectory()) return;
+  if (directoryInfo?.kind !== "directory") return;
 
   const cached = CAN_VALIDATE_DIRECTORY_CACHE_FROM_METADATA
     ? directoryListCache.get(directory)
@@ -904,15 +837,19 @@ async function* readChildren(directory: string, input: SearchInput): AsyncGenera
   ) {
     rawEntries = cached.entries;
   } else {
-    // A stalled listing is unknown, not empty, so it is not cached and the folder is read again
-    // once the stalled call settles.
-    const dirents = await readdir(directory, input).catch((error: unknown) =>
-      error instanceof StalledFilesystemCallError ? null : ([] as Dirent[]),
+    // A listing with no answer is unknown, not empty, so it is not cached and the folder is read
+    // again next time.
+    const listing = await readdir(directory, {
+      read: input.readDirectory,
+      timeoutMs: input.readTimeoutMs,
+    }).catch((error: unknown) =>
+      error instanceof StalledFilesystemCallError || error instanceof FilesystemWorkerError
+        ? null
+        : ([] as FilesystemEntry[]),
     );
-    if (!dirents) return;
-    rawEntries = dirents
-      .map(toRawChildEntry)
-      .filter((entry): entry is RawChildEntry => entry !== null)
+    if (!listing) return;
+    rawEntries = listing
+      .filter((entry): entry is RawChildEntry => entry.kind !== "other")
       .sort((left, right) => left.name.localeCompare(right.name));
     if (CAN_VALIDATE_DIRECTORY_CACHE_FROM_METADATA) {
       directoryListCache.set(directory, {
@@ -972,13 +909,6 @@ function pruneGitIgnoredPathsCache(now: number): void {
   }
 }
 
-function toRawChildEntry(dirent: Dirent): RawChildEntry | null {
-  if (dirent.isDirectory()) return { name: dirent.name, kind: "directory" };
-  if (dirent.isFile()) return { name: dirent.name, kind: "file" };
-  if (dirent.isSymbolicLink()) return { name: dirent.name, kind: "symlink" };
-  return null;
-}
-
 async function resolveChild(directory: string, entry: RawChildEntry): Promise<ChildEntry | null> {
   const visiblePath = path.join(directory, entry.name);
   if (entry.kind !== "symlink") {
@@ -992,10 +922,8 @@ async function resolveChild(directory: string, entry: RawChildEntry): Promise<Ch
   return kind ? { name: entry.name, resolvedPath, kind, viaSymlink: true } : null;
 }
 
-function getEntryKind(info: Stats | null): DirectorySuggestionKind | null {
-  if (info?.isDirectory()) return "directory";
-  if (info?.isFile()) return "file";
-  return null;
+function getEntryKind(info: FilesystemInfo | null): DirectorySuggestionKind | null {
+  return info?.kind === "directory" || info?.kind === "file" ? info.kind : null;
 }
 
 // Reads already reject stale entries by expiry and by directory metadata, so this only has to
