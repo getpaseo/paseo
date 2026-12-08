@@ -256,6 +256,17 @@ describe("sidebar view store", () => {
     ).toMatchObject({ groupMode: "none", workspaceSort: "statusChange" });
   });
 
+  it("keeps the arrangement a newer build saved alongside a field this build does not know", () => {
+    expect(
+      migrateSidebarViewState({
+        groupMode: "status",
+        workspaceSort: "manual",
+        hostFilters: ["host-a"],
+        fieldFromANewerBuild: true,
+      }),
+    ).toMatchObject({ groupMode: "status", workspaceSort: "manual", hostFilters: ["host-a"] });
+  });
+
   it("keeps the stored sort when the grouping changes", () => {
     const store = useSidebarViewStore.getState();
     store.setWorkspaceSort("manual");

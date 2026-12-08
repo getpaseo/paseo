@@ -92,7 +92,9 @@ const PersistedSidebarGroupModeSchema = z.enum(["project", "status", "none", "la
 const SidebarLabelFilterSchema = z.object({
   labels: z.array(z.string()),
 });
-const SidebarViewPersistedStateSchema = z.strictObject({
+// Not strict: a newer build saves fields this one does not know, and a strict schema would
+// reset the whole arrangement when someone goes back a version.
+const SidebarViewPersistedStateSchema = z.object({
   workspaceSort: z.enum(["manual", "created", "lastPrompt", "statusChange"]).optional(),
   showBackground: z.boolean().optional(),
   groupMode: PersistedSidebarGroupModeSchema.optional(),

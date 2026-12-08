@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { StateStorage } from "zustand/middleware";
+import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import {
   type CollapsedProjectsState,
   mergePersistedCollapsedProjects,
+  PersistedCollapsedProjectsSchema,
   serializeCollapsedProjects,
   setProjectCollapsed,
   toggleArchivedExpanded,
@@ -92,5 +95,51 @@ describe("sidebar collapsed projects transitions", () => {
     expect(mergePersistedCollapsedProjects({ collapsedProjectKeys: [] }, currentState)).toBe(
       currentState,
     );
+  });
+});
+
+function storedCollapsedSections(state: Record<string, unknown>) {
+  const values = new Map([["sidebar-collapsed-sections", JSON.stringify({ state, version: 0 })]]);
+  const backing: StateStorage = {
+    getItem: (name) => values.get(name) ?? null,
+    setItem: (name, value) => void values.set(name, value),
+    removeItem: (name) => void values.delete(name),
+  };
+  return createValidatedPersistStorage(backing, PersistedCollapsedProjectsSchema);
+}
+
+async function restore(state: Record<string, unknown>): Promise<CollapsedProjectsState> {
+  const stored = await storedCollapsedSections(state).getItem("sidebar-collapsed-sections");
+  return mergePersistedCollapsedProjects(stored?.state, emptyState());
+}
+
+describe("sidebar collapsed sections across versions", () => {
+  it("keeps what v0.20 saved: folded projects, status groups and Pinned", async () => {
+    const restored = await restore({
+      collapsedProjectKeys: ["project-a"],
+      collapsedWorkspaceGroupKeys: ["done"],
+      collapsedPinned: true,
+    });
+
+    expect(Array.from(restored.collapsedProjectKeys)).toEqual(["project-a"]);
+    expect(Array.from(restored.collapsedWorkspaceGroupKeys)).toEqual(["done"]);
+    expect(restored.collapsedPinned).toBe(true);
+    expect(restored.collapsedWorkspaces).toBe(false);
+    expect(restored.expandedArchived).toBe(false);
+  });
+
+  it("keeps it all when a newer build saved a section this build does not know", async () => {
+    const restored = await restore({
+      collapsedProjectKeys: ["project-a"],
+      collapsedPinned: true,
+      collapsedWorkspaces: true,
+      expandedArchived: true,
+      collapsedSectionFromANewerBuild: true,
+    });
+
+    expect(Array.from(restored.collapsedProjectKeys)).toEqual(["project-a"]);
+    expect(restored.collapsedPinned).toBe(true);
+    expect(restored.collapsedWorkspaces).toBe(true);
+    expect(restored.expandedArchived).toBe(true);
   });
 });
