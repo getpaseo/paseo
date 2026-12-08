@@ -10,7 +10,7 @@ function withoutWaiting(workspace: WorkspaceDescriptorPayload): WorkspaceDescrip
  * Older clients reject a workspace whose `status` is "waiting" and drop it from lists and updates.
  * They showed this state as "running" before it had its own value, so they get "running".
  *
- * Only these two messages carry a computed status. Every other message that embeds a workspace
+ * Only these three messages carry a computed status. Every other message that embeds a workspace
  * descriptor (create, open, worktree responses) carries the record's initial "done".
  */
 export function workspaceStatusForClient(
@@ -22,6 +22,12 @@ export function workspaceStatusForClient(
     return {
       ...message,
       payload: { ...message.payload, entries: message.payload.entries.map(withoutWaiting) },
+    };
+  }
+  if (message.type === "fetch_workspace_response" && message.payload.workspace) {
+    return {
+      ...message,
+      payload: { ...message.payload, workspace: withoutWaiting(message.payload.workspace) },
     };
   }
   if (message.type === "workspace_update" && message.payload.kind === "upsert") {
