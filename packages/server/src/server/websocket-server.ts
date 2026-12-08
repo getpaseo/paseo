@@ -2692,6 +2692,8 @@ export class VoiceAssistantWebSocketServer {
         hopliteProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("hoplite"),
         // COMPAT(fxProvider): added after v0.15.3, remove after 2027-05-09 once host floor includes the bundled adapter.
         fxProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("fx"),
+        // COMPAT(freehandProvider): added after v0.20.1, remove after 2027-12-08 once host floor includes the bundled adapter.
+        freehandProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("freehand"),
         // COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once host floor includes the bundled adapter.
         gooseProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("goose"),
         // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once host floor includes the bundled adapter.

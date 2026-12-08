@@ -182,12 +182,13 @@ const CATALOG_DATA = [
   },
   {
     id: "freehand",
+    bundledProvider: { hostFeature: "freehandProvider" },
     title: "Freehand",
     description:
-      "Microsoft Research's minimalist coding agent harness — one bash tool, self-managed context, and ACP v1 over stdio.",
+      "Microsoft Research's minimalist coding agent harness — one bash tool, self-managed context, steering, and rewind.",
     version: "manual",
     iconId: "freehand",
-    installLink: "https://github.com/microsoft/FreeHand/blob/main/docs/acp.md",
+    installLink: "https://github.com/microsoft/FreeHand/blob/main/docs/usage.md",
     command: ["freehand", "acp"],
   },
   {

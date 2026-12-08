@@ -136,12 +136,15 @@ describe("ACP provider catalog", () => {
     });
   });
 
-  it("registers Freehand with its ACP command and currentColor mark", () => {
+  it("registers Freehand as bundled on capable hosts and falls back to ACP on older hosts", () => {
     const entry = findProvider("freehand");
-    const patch = buildAcpProviderConfigPatch(entry);
-
     expect(entry.iconSvg).toContain('fill="currentColor"');
-    expect(patch.providers?.freehand).toMatchObject({
+
+    const bundledPatch = buildAcpProviderConfigPatch(entry, (f) => f === "freehandProvider");
+    expect(bundledPatch).toEqual({ providers: { freehand: { enabled: true } } });
+
+    const fallbackPatch = buildAcpProviderConfigPatch(entry, () => false);
+    expect(fallbackPatch.providers?.freehand).toMatchObject({
       extends: "acp",
       label: "Freehand",
       command: ["freehand", "acp"],
