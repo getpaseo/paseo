@@ -315,8 +315,8 @@ export interface ArchivedEdgeFrame {
 }
 
 /**
- * Presses at `pointer` once per entry of `presses`, recording every frame painted until the group
- * has come to rest after each press.
+ * Presses at `pointer` `presses` times, recording every frame painted from just before each press
+ * until the group has come to rest after it.
  */
 export async function recordArchivedEdge(
   page: Page,
@@ -347,6 +347,15 @@ export async function recordArchivedEdge(
       };
       requestAnimationFrame(sample);
     }, press);
+    // A frame at rest before the press, so the recording starts where the group was.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __archivedEdge: ArchivedEdgeFrame[] }).__archivedEdge.length,
+        ),
+      )
+      .toBeGreaterThan(0);
     await page.mouse.click(pointer.x, pointer.y);
     // At rest once the edge has held still for a quarter of a second.
     await expect
@@ -373,12 +382,25 @@ export async function recordArchivedEdge(
 
 /**
  * The list's fade sits on Archived's top edge in every frame it paints, and is painted in every
- * frame where the list runs on under that edge: in all of them, or only while rows are up.
+ * frame where the list runs on under that edge: in all of them, or only while rows are up. Each
+ * press moves the edge and paints it part-way at least once, so the frames hold the slide itself.
  */
 export function expectFadeOnArchivedEdge(
   frames: readonly ArchivedEdgeFrame[],
   listRunsOnUnder: "always" | "while-rows-are-up",
 ): void {
+  for (const press of new Set(frames.map((frame) => frame.press))) {
+    const edges = frames.filter((frame) => frame.press === press).map((frame) => frame.edge);
+    const from = edges[0]!;
+    const to = edges[edges.length - 1]!;
+    expect(Math.abs(to - from), `press ${press + 1} moves Archived's edge`).toBeGreaterThan(1);
+    const partWay = edges.filter(
+      (edge) => edge > Math.min(from, to) + 1 && edge < Math.max(from, to) - 1,
+    );
+    expect(partWay.length, `frames of press ${press + 1} with the edge part-way`).toBeGreaterThan(
+      0,
+    );
+  }
   const detached = frames.filter(
     (frame) => frame.fadeBottom !== null && Math.abs(frame.fadeBottom - frame.edge) > 1,
   );
