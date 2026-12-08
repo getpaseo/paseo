@@ -80,18 +80,9 @@ test("PluginAgentTools.call passes notifications to tool execute", async () => {
     }),
   ]);
 
-  const result = await (
-    tools.call as (
-      requestId: string,
-      agent: unknown,
-      name: string,
-      input: unknown,
-      paseo: unknown,
-      notifications: PluginNotifications,
-    ) => Promise<{ text?: string; isError?: boolean }>
-  )(
-    "req-1",
-    {
+  const result = await tools.call({
+    requestId: "req-1",
+    agent: {
       id: "agent-1",
       workspaceId: "wks-1",
       parentAgentId: null,
@@ -101,11 +92,11 @@ test("PluginAgentTools.call passes notifications to tool execute", async () => {
       background: false,
       metadata: {},
     },
-    "notify_user",
-    { message: "All green" },
+    name: "notify_user",
+    input: { message: "All green" },
     paseo,
     notifications,
-  );
+  });
 
   expect(result.isError).not.toBe(true);
   expect(JSON.parse(result.text!)).toEqual({ status: "sent", notificationId: "notif-1" });

@@ -8489,28 +8489,30 @@ export class AgentManager {
     return this.paseoToolsEnabled && isPaseoToolPolicyEnabled(paseoToolPolicy);
   }
 
-  private resolveSessionToolSupport(
-    clientCapabilities: AgentCapabilityFlags,
-    paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
-    options: { voiceActive: boolean; purpose: PluginSessionOpenRequest["purpose"] },
-  ): {
+  private resolveSessionToolSupport(options: {
+    clientCapabilities: AgentCapabilityFlags;
+    paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
+    voiceActive: boolean;
+    purpose: PluginSessionOpenRequest["purpose"];
+  }): {
     isInteractive: boolean;
     generalEnabled: boolean;
     voiceActive: boolean;
     useNativeTools: boolean;
     capabilities: PluginSessionOpenCapabilities;
   } {
-    const isInteractive = options.purpose === "interactive";
+    const { clientCapabilities, paseoToolPolicy, voiceActive, purpose } = options;
+    const isInteractive = purpose === "interactive";
     const generalEnabled = this.isGeneralPaseoToolsEnabled(paseoToolPolicy);
     const supportsNativeTools = clientCapabilities.supportsNativePaseoTools === true;
-    const useNativeTools = (generalEnabled || options.voiceActive) && supportsNativeTools;
+    const useNativeTools = (generalEnabled || voiceActive) && supportsNativeTools;
     const deliversViaNative = supportsNativeTools && this.paseoToolCatalogFactory !== null;
     const deliversViaHttpMcp =
       supportsHttpMcpServers(clientCapabilities) && this.mcpBaseUrl !== null;
     return {
       isInteractive,
       generalEnabled,
-      voiceActive: options.voiceActive,
+      voiceActive,
       useNativeTools,
       capabilities: {
         tools: isInteractive && generalEnabled && (deliversViaNative || deliversViaHttpMcp),
@@ -8558,7 +8560,9 @@ export class AgentManager {
     let mcpServerOwners: Record<string, string> | undefined;
     let wrap: AgentLaunchContext["wrap"];
     const purpose = opening?.purpose ?? "interactive";
-    const toolSupport = this.resolveSessionToolSupport(client.capabilities, paseoToolPolicy, {
+    const toolSupport = this.resolveSessionToolSupport({
+      clientCapabilities: client.capabilities,
+      paseoToolPolicy,
       voiceActive: this.hasActiveVoiceTools(agentId),
       purpose,
     });
@@ -8600,7 +8604,7 @@ export class AgentManager {
         ...agentIdentityEnv({ agentId, cwd, opening }),
       },
     };
-    await this.attachLaunchPaseoTools(context, agentId, paseoToolPolicy, toolSupport);
+    await this.attachLaunchPaseoTools({ context, agentId, paseoToolPolicy, toolSupport });
     await this.attachProjectResourceApproval(context, cwd, opening);
     return context;
   }
@@ -8626,12 +8630,13 @@ export class AgentManager {
     }
   }
 
-  private async attachLaunchPaseoTools(
-    context: AgentLaunchContext,
-    agentId: string,
-    paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
-    toolSupport: ReturnType<AgentManager["resolveSessionToolSupport"]>,
-  ): Promise<void> {
+  private async attachLaunchPaseoTools(options: {
+    context: AgentLaunchContext;
+    agentId: string;
+    paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
+    toolSupport: ReturnType<AgentManager["resolveSessionToolSupport"]>;
+  }): Promise<void> {
+    const { context, agentId, paseoToolPolicy, toolSupport } = options;
     const { voiceActive, generalEnabled, useNativeTools } = toolSupport;
     if (
       this.paseoToolCatalogFactory &&
