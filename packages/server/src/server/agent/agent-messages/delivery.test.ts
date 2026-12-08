@@ -4166,3 +4166,63 @@ test("hasReadyFollowUp ignores collecting notifications, notifyTurnEnded preserv
 
   await delivery.close();
 });
+
+test("out-of-band command stays queued and retryable when store.markDispatching fails", async () => {
+  const baseStore = createMemoryAgentMessageQueueStore();
+  let failNextMark = true;
+  const store: AgentMessageQueueStore = {
+    ...baseStore,
+    async markDispatching(recipientId, messageIds, at) {
+      if (failNextMark) {
+        failNextMark = false;
+        throw new Error("transient store write failure");
+      }
+      return baseStore.markDispatching(recipientId, messageIds, at);
+    },
+  };
+  let running = true;
+  const errors: unknown[] = [];
+  const ran: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    isRunning: () => running,
+    dispatch: async () => "turn_started",
+    tryRunOutOfBand: async (request, onAccepted) => {
+      const admitted = await onAccepted?.();
+      if (admitted === false) return false;
+      ran.push(String(request.prompt).trim());
+      return true;
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+
+  const receipt = await delivery.enqueue({
+    recipientId: "agent-1",
+    messageId: "oob-retry-1",
+    text: "/status",
+    activeTurnBehavior: "queue",
+  });
+
+  // First out-of-band offer fails at store.markDispatching; command must NOT run or get stuck claimed.
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+  expect(ran).toEqual([]);
+  expect(await delivery.list("agent-1")).toMatchObject({
+    held: false,
+    items: [{ id: "oob-retry-1", state: "queued" }],
+  });
+
+  // Promoting later succeeds because the in-memory item is still queued and not marked declined.
+  const promoted = await delivery.promote("agent-1", "oob-retry-1", "steer");
+  expect(promoted.status).toBe("promoted");
+  if (promoted.status === "promoted") {
+    await expect(promoted.dispatched).resolves.toEqual(["oob-retry-1"]);
+  }
+  await expect(receipt.dispatched).resolves.toBe("out_of_band");
+  expect(ran).toEqual(["/status"]);
+  expect(await delivery.list("agent-1")).toEqual({ held: false, items: [] });
+
+  running = false;
+  await delivery.close();
+});

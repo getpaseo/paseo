@@ -866,10 +866,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       try {
         const accepted = await tryRunOutOfBand(request, async () => {
           acceptedByProvider = true;
-          if (!request.admit()) throw new Error("Queued agent message was withdrawn");
+          if (isWithdrawn(message) || stopped()) return false;
           const dispatching = await markDispatching(recipientId, [ready]);
           if (!dispatching.length) return false;
           marked = true;
+          if (!request.admit()) {
+            await handBack(recipientId, [message]);
+            return false;
+          }
           message.beforeDispatch?.();
           return true;
         });

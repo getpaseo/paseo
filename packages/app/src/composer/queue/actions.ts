@@ -66,8 +66,9 @@ export async function sendQueuedMessageNow(input: {
       input.sendBehavior === "interrupt" ? "interrupt" : "steer",
     );
     if (!result?.promoted) return;
-    // Hosts with atomic handoff report exact dispatched IDs: empty means stopped/failed before
-    // admission, so do not jump the scroll position.
+    // COMPAT(agentQueuePromoteDispatchedIds): added in v0.20.2, remove after 2027-06-01.
+    // Hosts that return `dispatchedIds` report exact admission: empty means stopped/failed before
+    // admission, so do not jump the scroll position; older hosts omit the field.
     if (result.dispatchedIds !== undefined && result.dispatchedIds.length === 0) return;
     notifySent();
   } finally {

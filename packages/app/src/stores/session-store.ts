@@ -627,7 +627,9 @@ function updateAgentTasks(
   return next;
 }
 
-const MAX_OBSERVED_DELIVERED_QUEUE_IDS = 64;
+// Must exceed the host queue's 100-item cap so a full-batch dispatch never evicts earlier IDs
+// before the server removes the batch from the queue.
+const MAX_OBSERVED_DELIVERED_QUEUE_IDS = 256;
 
 function mergeObservedDeliveredQueueIds(
   current: Map<string, ReadonlySet<string>>,

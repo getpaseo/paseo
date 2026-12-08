@@ -4715,7 +4715,7 @@ export class DaemonClientCore {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.queue.promote.response">({
         requestId: options.requestId,
-        timeout: options.timeout,
+        timeout: options.timeout ?? SEND_AGENT_MESSAGE_TIMEOUT_MS,
         message: {
           type: "agent.queue.promote.request",
           agentId,
