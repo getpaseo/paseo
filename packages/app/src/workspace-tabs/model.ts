@@ -85,3 +85,17 @@ export function parseWorkspaceTabPersistenceKey(
     workspaceId: workspaceKey.slice(separator + 1),
   };
 }
+
+export interface PaneTabOrderInput {
+  paneId: string;
+  tabIds: string[];
+  movedTabId: string;
+}
+export interface WorkspacePaneTabOrderInput extends PaneTabOrderInput {
+  workspaceKey: string;
+}
+export interface WorkspaceTabOrderInput {
+  workspaceKey: string;
+  tabIds: string[];
+  movedTabId: string;
+}
