@@ -127,7 +127,6 @@ import { polyfillCrypto } from "@/polyfills/crypto";
 import {
   getHostRuntimeStore,
   hasConfiguredLocalDaemonOverride,
-  useHostRegistryLoaded,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHosts,
@@ -769,48 +768,36 @@ let nextOpenProjectRequestId = 1;
 
 function OpenProjectListener() {
   const chooseHost = useHostChooser();
-  const hostRegistryLoaded = useHostRegistryLoaded();
+  const hasHosts = useHosts().length > 0;
+  const { isWaitingForHost } = useHostRuntimeBootstrapState();
   const [request, setRequest] = useState<PendingOpenProjectRequest | null>(null);
   const [pendingPath, setPendingPath] = useState<string | null>(null);
   const openProject = useOpenProject(request?.serverId ?? null);
+  const isHostConnected = useHostRuntimeIsConnected(request?.serverId ?? "");
 
-  const openPathOnChosenHost = useCallback(
-    (path: string) => {
-      const nextPath = path.trim();
-      if (!nextPath) {
-        return;
-      }
-
-      if (!hostRegistryLoaded) {
-        setPendingPath(nextPath);
-        return;
-      }
-
-      chooseHost({
-        title: "Choose host",
-        onChooseHost: (serverId) => {
-          setRequest({
-            id: nextOpenProjectRequestId++,
-            serverId,
-            path: nextPath,
-          });
-        },
-      });
-    },
-    [chooseHost, hostRegistryLoaded],
-  );
+  // A launch folder arrives while startup is still adding and connecting hosts,
+  // so it waits for each instead of being dropped.
+  const canChooseHost = hasHosts || !isWaitingForHost;
 
   useEffect(() => {
-    if (!hostRegistryLoaded || !pendingPath) {
+    if (!canChooseHost || !pendingPath) {
       return;
     }
-    const nextPath = pendingPath;
     setPendingPath(null);
-    openPathOnChosenHost(nextPath);
-  }, [hostRegistryLoaded, openPathOnChosenHost, pendingPath]);
+    chooseHost({
+      title: "Choose host",
+      onChooseHost: (serverId) => {
+        setRequest({
+          id: nextOpenProjectRequestId++,
+          serverId,
+          path: pendingPath,
+        });
+      },
+    });
+  }, [canChooseHost, chooseHost, pendingPath]);
 
   useEffect(() => {
-    if (!request) {
+    if (!request || !isHostConnected) {
       return;
     }
     let cancelled = false;
@@ -830,16 +817,24 @@ function OpenProjectListener() {
     return () => {
       cancelled = true;
     };
-  }, [openProject, request]);
+  }, [isHostConnected, openProject, request]);
 
+  // Reading the pending path consumes it, so this effect must not re-run and discard the reply.
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
+    function queuePath(path: string) {
+      const nextPath = path.trim();
+      if (!disposed && nextPath) {
+        setPendingPath(nextPath);
+      }
+    }
+
     void getDesktopHost()
       ?.getPendingOpenProject?.()
       ?.then((pending) => {
-        if (!disposed && pending) {
-          openPathOnChosenHost(pending);
+        if (pending) {
+          queuePath(pending);
         }
         return;
       })
@@ -847,11 +842,9 @@ function OpenProjectListener() {
 
     // Listen for hot-start paths relayed via the second-instance event.
     void listenToDesktopEvent<OpenProjectEventPayload>("open-project", (payload) => {
-      if (disposed) {
-        return;
+      if (typeof payload?.path === "string") {
+        queuePath(payload.path);
       }
-      const nextPath = typeof payload?.path === "string" ? payload.path.trim() : "";
-      openPathOnChosenHost(nextPath);
     })
       .then((dispose) => {
         if (disposed) {
@@ -867,7 +860,7 @@ function OpenProjectListener() {
       disposed = true;
       unlisten?.();
     };
-  }, [openPathOnChosenHost]);
+  }, []);
 
   return null;
 }
