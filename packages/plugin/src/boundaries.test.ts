@@ -638,21 +638,48 @@ describe("plugin agent tools SDK boundary", () => {
     expect(
       typeErrors(`
       import { z } from "zod";
-      import { defineAgentTool, type PluginServerContext, type AgentToolResult, type AgentToolContext, type AgentToolDefinition } from "@getpaseo/plugin/server";
+      import {
+        defineAgentTool,
+        type PluginServerContext,
+        type PluginSessionOpenCapabilities,
+        type AgentToolResult,
+        type AgentToolContext,
+        type AgentToolDefinition,
+      } from "@getpaseo/plugin/server";
       const tool: AgentToolDefinition = defineAgentTool({
         name: "create_issue",
         description: "Create an issue",
         input: z.object({ title: z.string(), count: z.string().transform(Number) }),
-        async execute(input, { agent, paseo, signal }) {
+        async execute(input, { agent, paseo, notifications, signal }) {
           const count: number = input.count;
           // @ts-expect-error input is inferred from the schema
           input.missing;
+          await notifications.send({
+            title: "Issue created",
+            body: input.title,
+            open: { type: "agent", agentId: agent.id },
+          });
           return { text: agent.id + input.title, structuredContent: { count } };
         },
       });
       export default function contribute(server: PluginServerContext) {
         server.addHook("agent.open.before", async ({ request }) => {
           const title: string | null = request.title;
+          const capabilities: PluginSessionOpenCapabilities = request.capabilities;
+          const toolsCap: boolean = capabilities.tools;
+          const disabled: readonly string[] = capabilities.disabledTools;
+          const promptCap: boolean = capabilities.appendSystemPrompt;
+          const mcpCap: boolean = capabilities.mcpServers;
+          void toolsCap;
+          void disabled;
+          void promptCap;
+          void mcpCap;
+          // @ts-expect-error capabilities is read-only
+          request.capabilities = capabilities;
+          // @ts-expect-error capabilities fields are read-only
+          request.capabilities.tools = false;
+          // @ts-expect-error disabledTools is read-only
+          request.capabilities.disabledTools.push("list_agents");
           // @ts-expect-error labels are read-only
           request.labels.x = "changed";
           if (request.labels.x !== "y") return;
@@ -665,7 +692,7 @@ describe("plugin agent tools SDK boundary", () => {
         server.addHook("agent.open.before", async ({ request }) => {
           const background: boolean = request.background;
           if (background) return;
-          // A hook written before background and metadata returns its own object without them.
+          // A hook written before background, metadata, and capabilities returns its own object without them.
           return {
             agentId: request.agentId, workspaceId: request.workspaceId, provider: request.provider,
             cwd: request.cwd, reason: request.reason, purpose: request.purpose, title: request.title,
@@ -831,7 +858,7 @@ describe("plugin subscription SDK boundary", () => {
   it("types contracts, overloaded handlers, the client hook, and the client entry handle", () => {
     expect(
       typeErrors(`
-      import { defineRpc, defineSubscription, type SubscriptionEvent, type SubscriptionInput } from "@getpaseo/plugin";
+      import { defineRpc, defineSubscription, type PluginCleanup, type SubscriptionEvent, type SubscriptionInput } from "@getpaseo/plugin";
       import type { PluginClientContext } from "@getpaseo/plugin/client";
       import { useRpc, useSubscription } from "@getpaseo/plugin/client";
       import type { PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
@@ -856,6 +883,13 @@ describe("plugin subscription SDK boundary", () => {
           void push({ path: 1, status: "modified" });
           signal.addEventListener("abort", () => undefined, { once: true });
         });
+        server.handle(diffWatch, () => {
+          const cleanup: PluginCleanup = () => undefined;
+          return cleanup;
+        });
+        server.handle(diffWatch, async () => {
+          return async () => undefined;
+        });
         server.handle(frames, async (_input, { push }) => {
           await push(new Uint8Array(4));
           await push({ type: "resized", width: 2 });
@@ -863,6 +897,8 @@ describe("plugin subscription SDK boundary", () => {
         server.handle(thumbnail, ({ path }) => new Uint8Array(path.length));
         // @ts-expect-error subscription handlers receive push, not an output
         server.handle(diffWatch, () => ({ path: "a", status: "added" as const }) as unknown as number);
+        // @ts-expect-error async subscription handlers cannot resolve to a non-cleanup value
+        server.handle(diffWatch, async () => 123);
       }
       function Panel() {
         const state = useSubscription(diffWatch, { a: "main", b: "HEAD" }, (change) => {
@@ -1046,6 +1082,12 @@ describe("plugin notifications SDK boundary", () => {
         if (result.status === "sent") {
           const id: string = result.notificationId;
           void id;
+        }
+        if (result.status === "suppressed") {
+          const reason: "focused" = result.reason;
+          void reason;
+          // @ts-expect-error a suppressed notification has no notificationId
+          void result.notificationId;
         }
         await server.notifications.send({
           title: "Agent ready",

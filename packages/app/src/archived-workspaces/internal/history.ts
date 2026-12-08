@@ -1,27 +1,8 @@
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
+import { latestArchiveFirst, type ArchivedWorkspace } from "./hosts";
 
-export interface ArchivedWorkspaceAgent {
-  id: string;
-  title: string | null;
-  provider: string;
-}
-
-/** A workspace the user archived, as agent history describes it. */
-export interface ArchivedWorkspace {
-  /** `serverId:workspaceId` */
-  key: string;
-  serverId: string;
-  workspaceId: string;
-  name: string;
-  projectName: string | null;
-  /** The host's project ID. */
-  projectKey: string | null;
-  branch: string | null;
-  /** The latest archive time among its agents. */
-  archivedAt: Date;
-  /** Its agents in this history page, most recently active first. Never empty. */
-  agents: ArchivedWorkspaceAgent[];
-}
+// COMPAT(workspaceArchiveList): added in v0.21.0, remove after 2027-06-07. A host without the
+// capability cannot list archived workspaces, so search infers them from its agent history.
 
 /** Which workspaces each host still lists as active. */
 export type ActiveWorkspaceIdsByServer = ReadonlyMap<string, ReadonlySet<string>>;
@@ -83,5 +64,5 @@ export function groupArchivedWorkspaces(input: {
   for (const { archivedAtOrNull, ...workspace } of byKey.values()) {
     if (archivedAtOrNull) archived.push({ ...workspace, archivedAt: archivedAtOrNull });
   }
-  return archived.sort((left, right) => right.archivedAt.getTime() - left.archivedAt.getTime());
+  return archived.sort(latestArchiveFirst);
 }

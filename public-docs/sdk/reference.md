@@ -76,7 +76,33 @@ workspace the call creates is background too. With a `parent` and no value, the 
 | `options`          | JSON object               | Provider-native settings, strictly validated. See [Provider options](/docs/sdk/provider-options). |
 | `systemPrompt`     | `string`                  | Additional system or developer instructions.                                                      |
 | `mcpServers`       | MCP server map            | Session-scoped MCP servers.                                                                       |
-| `toolPolicy`       | MCP tool policy           | Exact preapproval rules for MCP tools.                                                            |
+| `toolPolicy`       | Tool policy               | Answers permission requests without asking. See [Tool policy](#tool-policy).                      |
+
+### Tool policy
+
+```ts
+toolPolicy: {
+  preapproved: [
+    { kind: "mcp", server: "github", tool: "get_issue" },
+    { kind: "tool", name: "Bash" },
+  ],
+  unmatched: "deny",
+}
+```
+
+| Field         | Meaning                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------- |
+| `preapproved` | Requests to approve. `mcp` names a server and tool; `tool` is the provider's own tool name. |
+| `unmatched`   | `"ask"` (default) waits for a person. `"deny"` refuses every other tool and question.       |
+| `denyMessage` | What the agent is told when refused.                                                        |
+
+The policy applies on top of `modeId` and `options`, for every provider. It answers only what the
+provider asks about: a tool the provider allows or blocks on its own never reaches the policy. Use
+`unmatched: "deny"` for agents nobody watches. Subagents of such an agent refuse too, without
+inheriting its approvals.
+
+A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenCode). It never
+matches an MCP tool.
 
 ### Agent handle
 

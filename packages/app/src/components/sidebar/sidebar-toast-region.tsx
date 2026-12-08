@@ -31,14 +31,24 @@ interface SidebarToastCoverage {
   height: SharedValue<number>;
 }
 
+/** What a stage needs to paint the region's toasts. */
+interface SidebarToastStageState {
+  toast: ToastState | null;
+  persistentToast: ToastState | null;
+  dismiss: (id: number) => void;
+  onCoverageChange: (height: number) => void;
+}
+
 const SidebarToastCoverageContext = createContext<SidebarToastCoverage | null>(null);
+const SidebarToastStageContext = createContext<SidebarToastStageState | null>(null);
 const SidebarPersistentToastContext = createContext<((toast: ToastState | null) => void) | null>(
   null,
 );
 const SidebarAppToastContext = createContext<ToastApi | null>(null);
 
 /**
- * Shows toasts raised by the sidebar's list over its bottom edge, just above the footer.
+ * Holds the toasts raised by the sidebar's list. A `SidebarToastStage` inside it paints them over
+ * its own bottom edge, so what sits below the stage, such as the Archived group, stays in reach.
  *
  * A collapsed sidebar stays mounted and its rows still handle shortcuts, so while it is hidden
  * their toasts go to the app's host instead. The sidebar's API stays stable across open and close
@@ -81,6 +91,10 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
     },
     [coverageHeight],
   );
+  const stage = useMemo<SidebarToastStageState>(
+    () => ({ toast, persistentToast, dismiss, onCoverageChange: handleCoverageChange }),
+    [dismiss, handleCoverageChange, persistentToast, toast],
+  );
 
   return (
     <View style={styles.region}>
@@ -88,18 +102,36 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
         <SidebarAppToastContext.Provider value={appToast}>
           <SidebarPersistentToastContext.Provider value={setPersistentToast}>
             <SidebarToastCoverageContext.Provider value={coverage}>
-              {children}
+              <SidebarToastStageContext.Provider value={stage}>
+                {children}
+              </SidebarToastStageContext.Provider>
             </SidebarToastCoverageContext.Provider>
           </SidebarPersistentToastContext.Provider>
         </SidebarAppToastContext.Provider>
-        <ToastViewport
-          toast={toast}
-          persistentToast={persistentToast}
-          onDismiss={dismiss}
-          placement="sidebar"
-          onBottomCoverageChange={handleCoverageChange}
-        />
       </ToastApiProvider>
+    </View>
+  );
+}
+
+/**
+ * Where the region's toasts appear: over the stage's bottom edge. The stage fills the space it is
+ * given, around `children` or, without them, over whatever is under it, since it lets presses
+ * through. End it above what must never be covered.
+ */
+export function SidebarToastStage({ children }: { children?: ReactNode }) {
+  const stage = useContext(SidebarToastStageContext);
+  return (
+    <View style={styles.stage} pointerEvents="box-none">
+      {children}
+      {stage ? (
+        <ToastViewport
+          toast={stage.toast}
+          persistentToast={stage.persistentToast}
+          onDismiss={stage.dismiss}
+          placement="sidebar"
+          onBottomCoverageChange={stage.onCoverageChange}
+        />
+      ) : null}
     </View>
   );
 }
@@ -154,6 +186,10 @@ function AnimatedClearance({ coverage }: { coverage: SidebarToastCoverage }) {
 
 const styles = StyleSheet.create({
   region: {
+    flex: 1,
+    minHeight: 0,
+  },
+  stage: {
     position: "relative",
     flex: 1,
     minHeight: 0,

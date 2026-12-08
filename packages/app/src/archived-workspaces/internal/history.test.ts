@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
-import { groupArchivedWorkspaces } from "./group";
+import { groupArchivedWorkspaces } from "./history";
 
 const T0 = Date.parse("2026-11-01T10:00:00.000Z");
 const minutes = (count: number) => new Date(T0 + count * 60_000);

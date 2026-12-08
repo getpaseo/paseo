@@ -884,7 +884,6 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
     storeReady &&
     (pathname === "/open-project" ||
       pathname === "/new" ||
-      pathname === "/sessions" ||
       pathname === "/schedules" ||
       routeHasKnownHost);
 

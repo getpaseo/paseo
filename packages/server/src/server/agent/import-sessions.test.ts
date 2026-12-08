@@ -93,7 +93,7 @@ function makeManagedAgent(args: {
     pendingPermissions: new Map(),
     bufferedPermissionResolutions: new Map(),
     inFlightPermissionResponses: new Set(),
-    pendingReplacement: false,
+    pendingTurnClaim: null,
     persistence: {
       provider,
       sessionId: args.sessionId,

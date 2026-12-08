@@ -59,7 +59,27 @@ export function buildStatusGroups(
   return groups;
 }
 
-function compareStatusRows(
+const STATUS_BUCKET_RANK = new Map<StatusBucket, number>(
+  STATUS_BUCKET_ORDER.map((bucket, index) => [bucket, index]),
+);
+
+/**
+ * Single ordering owner shared by Status grouping and flat Status sort: status bucket order
+ * first (`STATUS_BUCKET_ORDER`), then `compareStatusRows` (`statusEnteredAt` descending).
+ */
+export function compareWorkspacesByStatus(
+  a: SidebarWorkspaceEntry,
+  b: SidebarWorkspaceEntry,
+  projectNamesByViewKey: Map<string, string>,
+): number {
+  const rankDiff =
+    (STATUS_BUCKET_RANK.get(a.statusBucket) ?? STATUS_BUCKET_ORDER.length) -
+    (STATUS_BUCKET_RANK.get(b.statusBucket) ?? STATUS_BUCKET_ORDER.length);
+  if (rankDiff !== 0) return rankDiff;
+  return compareStatusRows(a, b, projectNamesByViewKey);
+}
+
+export function compareStatusRows(
   a: SidebarWorkspaceEntry,
   b: SidebarWorkspaceEntry,
   projectNamesByViewKey: Map<string, string>,

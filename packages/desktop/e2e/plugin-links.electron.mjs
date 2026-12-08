@@ -10,7 +10,7 @@ const BLOCKED_FILE_URL = "file:///etc/passwd";
 const BLOCKED_MSDT_URL = "ms-msdt:/id%20PCWDiagnostic";
 const BLOCKED_PASEO_PAIR_URL = "paseo://pair#offer=evil-token";
 const INTERNAL_SETTINGS_URL = "paseo://settings/general";
-const INTERNAL_SESSIONS_URL = "paseo://sessions";
+const INTERNAL_OPEN_PROJECT_URL = "paseo://open-project";
 const INTERNAL_SCHEDULES_URL = "paseo://schedules";
 
 export function seedPluginLinks(paseoHome, workspaceId, url, remoteWorkspaceId) {
@@ -42,7 +42,7 @@ function Links({ navigation }) {
     <Pressable accessibilityRole="button" onPress={() => openExternalUrl(${JSON.stringify(VSCODE_SDK_OPEN_URL)})}><Text>Open vscode via openExternalUrl</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => { window.location.href = ${JSON.stringify(CURSOR_CANCELLED_URL)}; }}><Text>Open cursor via location</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => openExternalUrl(${JSON.stringify(INTERNAL_SETTINGS_URL)})}><Text>Open internal settings via openExternalUrl</Text></Pressable>
-    <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(INTERNAL_SESSIONS_URL)}, "_blank"); }}><Text>Open internal sessions via window.open</Text></Pressable>
+    <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(INTERNAL_OPEN_PROJECT_URL)}, "_blank"); }}><Text>Open internal home via window.open</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => { window.location.href = ${JSON.stringify(INTERNAL_SCHEDULES_URL)}; }}><Text>Open internal schedules via location</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => openExternalUrl(${JSON.stringify(BLOCKED_PASEO_PAIR_URL)})}><Text>Open blocked paseo pair via openExternalUrl</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => { window.open(${JSON.stringify(BLOCKED_PASEO_PAIR_URL)}, "_blank"); }}><Text>Open blocked paseo pair via window.open</Text></Pressable>
@@ -235,8 +235,8 @@ async function runCustomProtocolConsentChecks({
 
     await page.goBack();
     await expect(page).toHaveURL(/\/plugin\/link-check\//);
-    await clickPluginLink(page, "Open internal sessions via window.open");
-    await expect(page).toHaveURL(/\/sessions$/);
+    await clickPluginLink(page, "Open internal home via window.open");
+    await expect(page).toHaveURL(/\/open-project$/);
     expect(await page.evaluate(() => window.location.origin)).toBe(appOrigin);
 
     await page.goBack();
