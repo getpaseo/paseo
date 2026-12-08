@@ -7,6 +7,7 @@ import {
   selectWorkspaceChrome,
   computeWorkspaceTabLayout,
   retainWorkspaceTabMeasuredWidth,
+  resolveWorkspaceTabLayoutViewportWidth,
 } from "@/screens/workspace/workspace-tab-layout";
 
 const metrics = {
@@ -21,6 +22,21 @@ const metrics = {
   tabHorizontalPadding: 8,
   closeButtonWidth: 0,
 };
+
+it("reuses overflowing pointer tab widths until reaching the fit breakpoint", () => {
+  const tabLabelWidths = [56, 70, 49];
+  const input = { tabLabelWidths, metrics, compact: false };
+  const overflow = computeWorkspaceTabLayout({ ...input, viewportWidth: 0 });
+  for (const viewportWidth of [200, 300, 335]) {
+    expect(resolveWorkspaceTabLayoutViewportWidth(viewportWidth, 3, metrics, false)).toBe(0);
+    expect(computeWorkspaceTabLayout({ ...input, viewportWidth })).toEqual(overflow);
+  }
+  expect(resolveWorkspaceTabLayoutViewportWidth(336, 3, metrics, false)).toBe(336);
+  expect(
+    computeWorkspaceTabLayout({ ...input, viewportWidth: 336 }).requiresHorizontalScrollFallback,
+  ).toBe(false);
+  expect(resolveWorkspaceTabLayoutViewportWidth(200, 3, metrics, true)).toBe(200);
+});
 
 describe("computeWorkspaceTabLayout", () => {
   it("keeps each tab at its natural content width when space is available", () => {
