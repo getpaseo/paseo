@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.2 - 2026-12-08
+
+### 修复
+
+- 修复处于受控模式（如 Claude `auto`、`default` 或 `acceptEdits`）的 Agent 通过 MCP 工具创建 Pi 或跨提供商 Agent 时被拦截的问题，将跨 Agent 授权交由调用方自身权限机制处理，同时继续阻止 Agent 自我提权 ([#12446](https://github.com/getpaseo/paseo/pull/12446))
+
 ## 0.20.1 - 2026-12-07
 
 ### 修复
