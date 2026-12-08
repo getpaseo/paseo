@@ -35,6 +35,7 @@ import {
   failFirstUnarchive,
   expectArchiveTimeOnEveryRow,
   forgetArchivedWorkspaces,
+  listCutOffFade,
   liveListScrollOffset,
   pointAtArchivedHeader,
   liveRow,
@@ -345,6 +346,13 @@ test.describe("Sidebar Archived group", () => {
       await expect(archivedHeader(page)).toBeInViewport({ ratio: 1 });
     });
 
+    await test.step("the list fades into Archived only while rows run on under it", async () => {
+      await scrollLiveList(page, "top");
+      await expect(listCutOffFade(page)).toBeAttached();
+      await scrollLiveList(page, "end");
+      await expect(listCutOffFade(page)).toHaveCount(0);
+    });
+
     await test.step("Archived opens and closes under one pointer, and leaves the list where it was", async () => {
       const offset = await liveListScrollOffset(page);
       expect(offset).toBeGreaterThan(0);
@@ -353,9 +361,12 @@ test.describe("Sidebar Archived group", () => {
       await expectArchivedGroup(page, "open", ["Old task"]);
       await expect(archivedRow(page, archived)).toBeInViewport({ ratio: 1 });
       expect(await liveListScrollOffset(page)).toBe(offset);
+      // The open group covers the list's last rows.
+      await expect(listCutOffFade(page)).toBeAttached();
       await page.mouse.click(pointer.x, pointer.y);
       await expectArchivedGroup(page, "closed", []);
       expect(await liveListScrollOffset(page)).toBe(offset);
+      await expect(listCutOffFade(page)).toHaveCount(0);
     });
   });
 });

@@ -243,7 +243,15 @@ function ArchivedDock({
 function CutOffFade({ cover }: { cover: number }) {
   const cutOff = useSidebarListRowsCutOff(cover);
   if (!cutOff) return null;
-  return <EdgeFade edge="bottom" solidFraction={0} backdrop="surfaceSidebar" style={styles.fade} />;
+  return (
+    <EdgeFade
+      edge="bottom"
+      solidFraction={0}
+      backdrop="surfaceSidebar"
+      style={styles.fade}
+      testID="sidebar-list-cut-off-fade"
+    />
+  );
 }
 
 type SheetPhase = "open" | "closing" | "closed";

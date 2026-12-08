@@ -55,14 +55,15 @@ interface EdgeFadeProps {
   backdrop: EdgeFadeBackdrop;
   /** Position and size. Keep the fade inside its parent: Android clips overhanging children. */
   style: StyleProp<ViewStyle>;
+  testID?: string;
 }
 
 /** Dissolves content into the surface behind chrome that floats over it. */
-export function EdgeFade({ edge, solidFraction, backdrop, style }: EdgeFadeProps) {
+export function EdgeFade({ edge, solidFraction, backdrop, style, testID }: EdgeFadeProps) {
   // React-generated ids contain characters that are invalid inside SVG fragment references.
   const gradientId = `edge-fade-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (
-    <View style={style} pointerEvents="none">
+    <View style={style} pointerEvents="none" testID={testID}>
       <ThemedEdgeFadeSvg
         gradientId={gradientId}
         edge={edge}

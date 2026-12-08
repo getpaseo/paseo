@@ -173,6 +173,11 @@ export function liveListScrollOffset(page: Page): Promise<number> {
   return liveList(page).evaluate((element) => element.scrollTop);
 }
 
+/** The fade the list dissolves into above Archived while rows run on out of sight under it. */
+export function listCutOffFade(page: Page): Locator {
+  return page.getByTestId("sidebar-list-cut-off-fade");
+}
+
 /** Moves the pointer onto the Archived header and returns where it is, to press there again. */
 export async function pointAtArchivedHeader(page: Page): Promise<{ x: number; y: number }> {
   const box = await archivedHeader(page).boundingBox();
