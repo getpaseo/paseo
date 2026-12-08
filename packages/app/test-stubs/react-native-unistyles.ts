@@ -102,7 +102,9 @@ const testTheme = {
   },
 };
 
-type StyleFactory<T> = (theme: typeof testTheme) => T;
+const testRuntime = { insets: { top: 0, right: 0, bottom: 0, left: 0 } };
+
+type StyleFactory<T> = (theme: typeof testTheme, runtime: typeof testRuntime) => T;
 
 function isStyleFactory<T>(styles: T | StyleFactory<T>): styles is StyleFactory<T> {
   return typeof styles === "function";
@@ -156,7 +158,7 @@ function resolveStyles<T>(styles: T): T {
 export const StyleSheet = {
   absoluteFill: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 } as const,
   create: <T>(styles: T | StyleFactory<T>): T =>
-    resolveStyles(isStyleFactory(styles) ? styles(testTheme) : styles),
+    resolveStyles(isStyleFactory(styles) ? styles(testTheme, testRuntime) : styles),
 };
 
 type UniPropsMapping = (theme: typeof testTheme, runtime: object) => Record<string, unknown>;
