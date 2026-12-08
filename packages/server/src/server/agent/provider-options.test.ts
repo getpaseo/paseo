@@ -286,4 +286,23 @@ describe("configured provider options", () => {
       }),
     ).rejects.toThrow("providerOptions.sandbox.network.allowLocalBinding");
   });
+
+  test("ACP provider default and per-session supportsMcpServers resolve effective capabilities", () => {
+    const logger = createTestLogger();
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: {
+        "no-mcp-acp": {
+          extends: "acp",
+          label: "No MCP ACP",
+          command: ["no-mcp-acp", "serve"],
+          options: { supportsMcpServers: false },
+        },
+      },
+    });
+    const client = registry["no-mcp-acp"].createClient(logger);
+    expect(client.resolveCapabilities?.(undefined).supportsMcpServers).toBe(false);
+    expect(client.resolveCapabilities?.({ supportsMcpServers: true }).supportsMcpServers).toBe(
+      true,
+    );
+  });
 });

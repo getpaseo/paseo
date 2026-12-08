@@ -2266,6 +2266,7 @@ export class AgentManager {
         background: options.background,
         labels: options.labels ?? {},
         metadata: options.metadata ?? {},
+        providerOptions: storedConfig.providerOptions,
         approveProjectResources: options.approveProjectResources === true,
         internal: storedConfig.internal === true,
       },
@@ -2393,6 +2394,7 @@ export class AgentManager {
         title: record?.title ?? mergedConfig.title ?? null,
         background: options?.background,
         ...agentEntityData(record ?? options),
+        providerOptions: storedConfig.providerOptions,
         approveProjectResources: options?.approveProjectResources === true,
         internal: (record ?? options)?.internal,
       },
@@ -2484,6 +2486,7 @@ export class AgentManager {
         purpose: "interactive",
         workspaceId: input.workspaceId,
         labels: input.labels ?? {},
+        providerOptions: storedConfig.providerOptions,
         approveProjectResources: true,
       },
     );
@@ -2977,6 +2980,7 @@ export class AgentManager {
           background: source.background,
           labels: source.labels,
           metadata: source.metadata,
+          providerOptions: storedConfig.providerOptions,
           approveProjectResources: true,
           internal: source.internal,
         },
@@ -3195,6 +3199,7 @@ export class AgentManager {
         background: existing.background,
         labels: existing.labels,
         metadata: existing.metadata,
+        providerOptions: storedConfig.providerOptions,
         approveProjectResources: !existing.internal,
         internal: existing.internal === true,
       },
@@ -8551,6 +8556,7 @@ export class AgentManager {
       background?: boolean;
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
+      providerOptions?: ProviderOptions;
       approveProjectResources?: boolean;
       internal?: boolean;
     },
@@ -8560,8 +8566,14 @@ export class AgentManager {
     let mcpServerOwners: Record<string, string> | undefined;
     let wrap: AgentLaunchContext["wrap"];
     const purpose = opening?.purpose ?? "interactive";
+    const effectiveOptions = this.launchOptionsFor({
+      client,
+      own: opening?.providerOptions,
+    });
+    const clientCapabilities =
+      client.resolveCapabilities?.(effectiveOptions) ?? client.capabilities;
     const toolSupport = this.resolveSessionToolSupport({
-      clientCapabilities: client.capabilities,
+      clientCapabilities,
       paseoToolPolicy,
       voiceActive: this.hasActiveVoiceTools(agentId),
       purpose,

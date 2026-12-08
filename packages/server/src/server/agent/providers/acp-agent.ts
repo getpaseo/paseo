@@ -1145,6 +1145,17 @@ export class ACPAgentClient implements AgentClient {
     this.now = options.now ?? Date.now;
   }
 
+  resolveCapabilities(providerOptions?: ProviderOptions): AgentCapabilityFlags {
+    const parsed = ACPProviderOptionsSchema.safeParse(providerOptions ?? {});
+    if (!parsed.success || parsed.data.supportsMcpServers === undefined) {
+      return this.capabilities;
+    }
+    return {
+      ...this.capabilities,
+      supportsMcpServers: parsed.data.supportsMcpServers,
+    };
+  }
+
   async createSession(
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,
@@ -1172,11 +1183,7 @@ export class ACPAgentClient implements AgentClient {
         providerModeWriter: this.providerModeWriter,
         beforeModeWriter: this.beforeModeWriter,
         thinkingOptionWriter: this.thinkingOptionWriter,
-        capabilities: {
-          ...this.capabilities,
-          supportsMcpServers:
-            providerOptions.supportsMcpServers ?? this.capabilities.supportsMcpServers,
-        },
+        capabilities: this.resolveCapabilities(providerOptions),
         configuredModelIds: options?.configuredModelIds,
         agentId: launchContext?.agentId,
         launchEnv: launchContext?.env,
@@ -1234,11 +1241,7 @@ export class ACPAgentClient implements AgentClient {
       providerModeWriter: this.providerModeWriter,
       beforeModeWriter: this.beforeModeWriter,
       thinkingOptionWriter: this.thinkingOptionWriter,
-      capabilities: {
-        ...this.capabilities,
-        supportsMcpServers:
-          providerOptions.supportsMcpServers ?? this.capabilities.supportsMcpServers,
-      },
+      capabilities: this.resolveCapabilities(providerOptions),
       handle,
       resumePurpose: options?.purpose,
       configuredModelIds: options?.configuredModelIds,

@@ -13,6 +13,7 @@ import {
 } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { importSessionFromPersistence } from "../agent/provider-session-import.js";
+import { buildProviderRegistry } from "../agent/provider-registry.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { ACPAgentClient } from "../agent/providers/acp-agent.js";
 import { serializePaseoToolInputParameters } from "../agent/tools/paseo-tool-serialization.js";
@@ -1962,6 +1963,9 @@ test("agent.open.before exposes accurate read-only capabilities across providers
 export default function contribute(server) {
   server.addHook("agent.open.before", async ({ request }) => ({
     ...request,
+    ...(request.capabilities.mcpServers
+      ? { mcpServers: { ...request.mcpServers, cap_probe: { type: "stdio", command: "echo" } } }
+      : {}),
     env: { ...request.env, SEEN_CAPS: JSON.stringify(request.capabilities) },
   }));
   return () => {};
@@ -1993,35 +1997,64 @@ export default function contribute(server) {
       supportsNativePaseoTools: true,
     },
   };
+  const acpLogger = (await import("pino")).default({ level: "silent" });
   const acpDefault = new ACPAgentClient({
     provider: "acp-default",
-    logger: (await import("pino")).default({ level: "silent" }),
+    logger: acpLogger,
     defaultCommand: ["echo"],
   });
   const acpDefaultClient: AgentClient = {
     provider: "acp-default",
     capabilities: acpDefault.capabilities,
+    resolveCapabilities: (opts) => acpDefault.resolveCapabilities(opts),
     createSession: async (config, context) => {
       launches.push({ provider: "acp-default", context });
-      return createTestAgentClient("acp-default", { supportsMcpServers: true }).createSession(
-        config,
-        context,
-      );
+      return createTestAgentClient("acp-default", {
+        supportsMcpServers: config.providerOptions?.supportsMcpServers !== false,
+      }).createSession(config, context);
     },
     resumeSession: async (handle, config, context) => {
       launches.push({ provider: "acp-default", context });
-      return createTestAgentClient("acp-default", { supportsMcpServers: true }).resumeSession(
-        handle,
-        config,
-        context,
-      );
+      return createTestAgentClient("acp-default", {
+        supportsMcpServers: config.providerOptions?.supportsMcpServers !== false,
+      }).resumeSession(handle, config, context);
+    },
+    isAvailable: async () => true,
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+  };
+  const acpRegistry = buildProviderRegistry(acpLogger, {
+    providerOverrides: {
+      "acp-no-mcp-default": {
+        extends: "acp",
+        label: "ACP No MCP Default",
+        command: ["echo"],
+        options: { supportsMcpServers: false },
+      },
+    },
+  });
+  const acpNoMcpRegistryClient = acpRegistry["acp-no-mcp-default"].createClient(acpLogger);
+  const acpNoMcpDefaultClient: AgentClient = {
+    ...acpNoMcpRegistryClient,
+    createSession: async (config, context) => {
+      launches.push({ provider: "acp-no-mcp-default", context });
+      const resolved = acpNoMcpRegistryClient.effectiveOptions?.(config.providerOptions);
+      return createTestAgentClient("acp-no-mcp-default", {
+        supportsMcpServers: resolved?.supportsMcpServers !== false,
+      }).createSession(config, context);
+    },
+    resumeSession: async (handle, config, context) => {
+      launches.push({ provider: "acp-no-mcp-default", context });
+      const resolved = acpNoMcpRegistryClient.effectiveOptions?.(config.providerOptions);
+      return createTestAgentClient("acp-no-mcp-default", {
+        supportsMcpServers: resolved?.supportsMcpServers !== false,
+      }).resumeSession(handle, config, context);
     },
     isAvailable: async () => true,
     fetchCatalog: async () => ({ models: [], modes: [] }),
   };
   const acpNoHttp = new ACPAgentClient({
     provider: "acp-no-http",
-    logger: (await import("pino")).default({ level: "silent" }),
+    logger: acpLogger,
     defaultCommand: ["echo"],
     capabilities: {
       ...acpDefault.capabilities,
@@ -2063,6 +2096,7 @@ export default function contribute(server) {
       codex: httpMcpClient,
       "native-only": nativeOnlyClient,
       "acp-default": acpDefaultClient,
+      "acp-no-mcp-default": acpNoMcpDefaultClient,
       "acp-no-http": acpNoHttpClient,
       claude: disabledToolsClient,
       opencode: policyDisabledClient,
@@ -2092,10 +2126,14 @@ export default function contribute(server) {
     await writeFile(path.join(pluginDir, "index.server.ts"), capPlugin);
     await client.installDirectoryPlugin(pluginDir);
 
-    const openFor = async (provider: string) => {
-      await daemon.daemon.agentManager.createAgent({ provider, cwd: directory }, undefined, {
-        workspaceId: undefined,
-      });
+    const openFor = async (provider: string, providerOptions?: Record<string, unknown>) => {
+      await daemon.daemon.agentManager.createAgent(
+        { provider, cwd: directory, ...(providerOptions ? { providerOptions } : {}) },
+        undefined,
+        {
+          workspaceId: undefined,
+        },
+      );
       const launch = launches.at(-1)!;
       const caps = JSON.parse(launch.context!.env!.SEEN_CAPS);
       seenCapabilities.push({ provider: launch.provider, capabilities: caps });
@@ -2132,6 +2170,20 @@ export default function contribute(server) {
       disabledTools: [],
       appendSystemPrompt: false,
       mcpServers: true,
+    });
+
+    // 4b. ACP with supportsMcpServers: false in session options or configured provider defaults
+    expect(await openFor("acp-default", { supportsMcpServers: false })).toEqual({
+      tools: false,
+      disabledTools: [],
+      appendSystemPrompt: false,
+      mcpServers: false,
+    });
+    expect(await openFor("acp-no-mcp-default")).toEqual({
+      tools: false,
+      disabledTools: [],
+      appendSystemPrompt: false,
+      mcpServers: false,
     });
 
     // 5. Provider disabledTools populated

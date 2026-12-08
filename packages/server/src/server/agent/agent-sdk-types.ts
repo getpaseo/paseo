@@ -1082,6 +1082,11 @@ export interface AgentClient {
   listControls?(config: AgentSessionConfig): Promise<AgentDraftControls>;
   /** Effective options: provider defaults from `config.json` deep-merged with the agent's own. */
   effectiveOptions?(own: ProviderOptions | undefined): ProviderOptions;
+  /**
+   * Capabilities for a session opened with these provider options (defaults already merged in).
+   * Providers whose session capabilities depend on `providerOptions` implement this; others use `capabilities`.
+   */
+  resolveCapabilities?(providerOptions: ProviderOptions | undefined): AgentCapabilityFlags;
   listImportableSessions?(
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]>;
