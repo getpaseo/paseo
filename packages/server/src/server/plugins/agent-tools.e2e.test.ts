@@ -2165,8 +2165,27 @@ export default function contribute(server) {
       mcpServers: false,
     });
 
-    // 8. Older plugin omitting capabilities on return succeeds; mutating capabilities fails the open
+    // 8. History opens set tools, appendSystemPrompt, and mcpServers to false
     await client.patchDaemonConfig({ tools: { enabled: true } });
+    const historyAgent = await daemon.daemon.agentManager.createAgent(
+      { provider: "claude", cwd: directory },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await client.archiveAgent(historyAgent.id);
+    await daemon.daemon.agentManager.resumeAgentFromPersistence(
+      historyAgent.persistence!,
+      historyAgent.config,
+      historyAgent.id,
+    );
+    expect(JSON.parse(launches.at(-1)!.context!.env!.SEEN_CAPS)).toEqual({
+      tools: false,
+      disabledTools: ["list_agents", "create_agent"],
+      appendSystemPrompt: false,
+      mcpServers: false,
+    });
+
+    // 9. Older plugin omitting capabilities on return succeeds; mutating capabilities fails the open
     await writeFile(
       path.join(pluginDir, "index.server.ts"),
       `export default function contribute(server) {

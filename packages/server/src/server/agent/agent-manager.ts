@@ -14,7 +14,10 @@ import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
-import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import type {
+  PluginSessionOpenCapabilities,
+  PluginSessionOpenRequest,
+} from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
@@ -8491,26 +8494,31 @@ export class AgentManager {
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
     options: { voiceActive: boolean; purpose: PluginSessionOpenRequest["purpose"] },
   ): {
+    isInteractive: boolean;
     generalEnabled: boolean;
     voiceActive: boolean;
     useNativeTools: boolean;
-    deliversPluginTools: boolean;
-    disabledTools: readonly string[];
+    capabilities: PluginSessionOpenCapabilities;
   } {
+    const isInteractive = options.purpose === "interactive";
     const generalEnabled = this.isGeneralPaseoToolsEnabled(paseoToolPolicy);
     const supportsNativeTools = clientCapabilities.supportsNativePaseoTools === true;
     const useNativeTools = (generalEnabled || options.voiceActive) && supportsNativeTools;
     const deliversViaNative = supportsNativeTools && this.paseoToolCatalogFactory !== null;
     const deliversViaHttpMcp =
       supportsHttpMcpServers(clientCapabilities) && this.mcpBaseUrl !== null;
-    const deliversPluginTools =
-      options.purpose !== "history" && generalEnabled && (deliversViaNative || deliversViaHttpMcp);
     return {
+      isInteractive,
       generalEnabled,
       voiceActive: options.voiceActive,
       useNativeTools,
-      deliversPluginTools,
-      disabledTools: Object.freeze([...(paseoToolPolicy?.disabledTools ?? [])]),
+      capabilities: {
+        tools: isInteractive && generalEnabled && (deliversViaNative || deliversViaHttpMcp),
+        disabledTools: Object.freeze([...(paseoToolPolicy?.disabledTools ?? [])]),
+        appendSystemPrompt:
+          isInteractive && clientCapabilities.supportsAppendSystemPrompt !== false,
+        mcpServers: isInteractive && clientCapabilities.supportsMcpServers === true,
+      },
     };
   }
 
@@ -8566,19 +8574,14 @@ export class AgentManager {
         title: opening?.title ?? null,
         background: opening?.background === true,
         ...agentEntityData(opening),
-        capabilities: {
-          tools: toolSupport.deliversPluginTools,
-          disabledTools: toolSupport.disabledTools,
-          appendSystemPrompt: client.capabilities.supportsAppendSystemPrompt !== false,
-          mcpServers: client.capabilities.supportsMcpServers === true,
-        },
+        capabilities: toolSupport.capabilities,
         tools: [],
         mcpServers: {},
       };
       const transformed = await this.pluginSessions.openSession(request);
       env = transformed.env;
       wrap = transformed.wrap;
-      if (request.purpose === "interactive") {
+      if (toolSupport.isInteractive) {
         appendSystemPrompt = transformed.appendSystemPrompt;
         mcpServers = transformed.mcpServers;
         mcpServerOwners = transformed.mcpServerOwners;
