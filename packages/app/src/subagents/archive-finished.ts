@@ -21,11 +21,13 @@ export interface ArchiveFinishedOutcome {
 
 export type ManagedSubagentSnapshot = Pick<
   Agent,
-  "id" | "status" | "parentAgentId" | "archivedAt" | "backgroundWork"
->;
+  "id" | "status" | "turn" | "backgroundWork" | "parentAgentId" | "archivedAt"
+> &
+  Pick<SubagentRow, "hasActiveDescendants"> & { hasDescendantsWithWaitingWork?: boolean };
 
 export interface ArchiveFinishedSubagentsDeps {
   parentAgentId: string;
+  hydrateActivity: () => Promise<void>;
   getManagedSubagent: (address: AgentAddress) => ManagedSubagentSnapshot | undefined;
   archiveManagedSubagent: (address: AgentAddress) => Promise<void>;
   dismissProviderSubagents: (ids: string[]) => void;
@@ -45,8 +47,14 @@ function isArchivableManagedStatus(status: ManagedSubagentSnapshot["status"]): b
 }
 
 export function isFinishedSubagent(row: SubagentRow): boolean {
+  if (row.hasActiveDescendants) return false;
   if (row.kind === "paseo")
-    return isArchivableManagedStatus(row.status) && (row.backgroundWork?.count ?? 0) === 0;
+    return (
+      row.turn.phase !== "open" &&
+      isArchivableManagedStatus(row.status) &&
+      (row.backgroundWork?.count ?? 0) === 0 &&
+      !row.hasDescendantsWithWaitingWork
+    );
   return row.status === "completed" || row.status === "failed" || row.status === "canceled";
 }
 
@@ -57,6 +65,9 @@ function canArchiveManagedSubagent(
   return Boolean(
     agent &&
     !agent.archivedAt &&
+    !agent.hasActiveDescendants &&
+    !agent.hasDescendantsWithWaitingWork &&
+    agent.turn.phase !== "open" &&
     agent.parentAgentId === parentAgentId &&
     (agent.backgroundWork?.count ?? 0) === 0 &&
     isArchivableManagedStatus(agent.status),
@@ -141,12 +152,21 @@ export function createArchiveFinishedSubagents(
       eligibleCount: eligibleRows.length,
       status: { kind: "archiving", completedCount: 0, totalCount },
     });
-    return runArchiveFinished(snapshot, deps, (completedCount) => {
-      setState({
-        eligibleCount: eligibleRows.length,
-        status: { kind: "archiving", completedCount, totalCount },
-      });
-    }).then(({ outcome, retryableFailureIds }) => {
+    // Managed rows can arrive before unopened descendants' native lists.
+    const hydrated = deps.hydrateActivity().then(
+      () =>
+        runArchiveFinished(snapshot, deps, (completedCount) => {
+          setState({
+            eligibleCount: eligibleRows.length,
+            status: { kind: "archiving", completedCount, totalCount },
+          });
+        }),
+      (error: unknown) => ({
+        outcome: { ...emptyOutcome(), failures: snapshot.map((row) => ({ id: row.id, error })) },
+        retryableFailureIds: rowIdentities(snapshot),
+      }),
+    );
+    return hydrated.then(({ outcome, retryableFailureIds }) => {
       failedSignature =
         retryableFailureIds.size > 0 ? identitySignature(retryableFailureIds) : null;
       setState({

@@ -20,7 +20,12 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import { useSessionStore } from "@/stores/session-store";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { ParentAgentCallout } from "@/subagents/parent";
-import { type SubagentRow, useSubagentsForParent } from "@/subagents/select";
+import {
+  type SubagentRow,
+  useSubagentsForParent,
+  useHasActiveDescendants,
+} from "@/subagents/select";
+import { subagentActivityStatus } from "@/subagents/activity";
 import { useSubagentSheetTab } from "@/subagents/sheet-tab";
 import { SubagentsTrack } from "@/subagents/track";
 import {
@@ -97,6 +102,11 @@ function useProviderSubagentDescriptor(
   const parentProvider = useSessionStore(
     (state) => state.sessions[context.serverId]?.agents.get(target.parentAgentId)?.provider,
   );
+  const hasActiveDescendants = useHasActiveDescendants({
+    serverId: context.serverId,
+    parentAgentId: target.parentAgentId,
+    providerParentSubagentId: target.subagentId,
+  });
   const provider = descriptor?.provider ?? parentProvider ?? "agent";
   const subagentType = descriptor?.title?.trim();
   const label = providerSubagentTabLabel(descriptor);
@@ -109,7 +119,13 @@ function useProviderSubagentDescriptor(
     titleState: descriptor ? "ready" : "loading",
     icon: useProviderIcon(provider, context.serverId),
     statusBucket: descriptor
-      ? deriveSubagentStatusBucket(providerSubagentLifecycleStatus(descriptor.status))
+      ? deriveSubagentStatusBucket(
+          subagentActivityStatus({
+            status: providerSubagentLifecycleStatus(descriptor.status),
+            isSelfActive: descriptor.status === "running",
+            hasActiveDescendants,
+          }),
+        )
       : null,
   };
 }
