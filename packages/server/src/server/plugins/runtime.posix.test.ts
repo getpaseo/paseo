@@ -2241,6 +2241,7 @@ export default function contribute(plugin: any) {
     const runtime = createTestRuntime({
       spawnChild: () => child,
       sessionHost: {
+        ...sessions.host,
         async attachPluginSocket(pluginId, socket) {
           const attachment = await sessions.host.attachPluginSocket(pluginId, socket);
           attachments += 1;
