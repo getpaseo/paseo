@@ -3027,7 +3027,7 @@ function PullRequestAction({ theme }: PluginSurfaceProps) {
 
 如果要运行用户不需要看到的辅助任务，例如分类或摘要，请在已有工作区中把它创建为[后台 Agent](/docs/sdk/agents#run-a-helper-as-a-background-agent)。
 
-如需唤醒 Agent 或发送后续消息而不中断正在运行的轮次，请调用 `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`。省略 `activeTurnBehavior` 时，插件等非 Agent 调用方默认使用 `"interrupt"`。
+如需唤醒 Agent 或发送后续消息而不中断正在运行的轮次，请调用 `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`。省略 `activeTurnBehavior` 时，插件等非 Agent 调用方默认使用 `"interrupt"`。不支持非 Agent 排队的旧版主机即使在 Agent 空闲时也会拒绝 `{ activeTurnBehavior: "queue" }` 并返回更新主机错误。
 
 ### 发现主机并指定另一台主机 {#discover-hosts-and-target-another-host}
 
