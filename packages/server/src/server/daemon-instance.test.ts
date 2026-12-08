@@ -114,7 +114,7 @@ test("omits startupError from the fatal log line on non-excluded listen failures
     worker.on("message", (msg) => {
       ipcMessages.push(msg);
     });
-    const [exitCode] = (await once(worker, "exit")) as [number | null, NodeJS.Signals | null];
+    const [exitCode] = (await once(worker, "close")) as [number | null, NodeJS.Signals | null];
     expect(exitCode).toBe(1);
     expect(ipcMessages).toEqual([]);
 
