@@ -135,8 +135,8 @@ export function archivedHeader(page: Page): Locator {
   return page.getByTestId("sidebar-archived-section-header");
 }
 
-export function archivedRow(page: Page, workspaceId: string): Locator {
-  return page.getByTestId(`sidebar-archived-row-${getServerId()}:${workspaceId}`);
+export function archivedRow(page: Page, workspaceId: string, serverId = getServerId()): Locator {
+  return page.getByTestId(`sidebar-archived-row-${serverId}:${workspaceId}`);
 }
 
 export function liveRow(page: Page, workspaceId: string): Locator {

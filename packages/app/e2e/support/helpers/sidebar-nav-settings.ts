@@ -8,7 +8,6 @@ const APP_SETTINGS_KEY = "@paseo:app-settings";
 /** Persisted nav key -> the testID the app shell renders that item with. */
 const SHELL_ROW_TEST_IDS = {
   "new-workspace": "sidebar-global-new-workspace",
-  history: "sidebar-sessions",
   search: "sidebar-search",
   schedules: "sidebar-schedules",
 } as const;
@@ -33,7 +32,6 @@ function settingsRow(page: Page, key: SidebarNavKey): Locator {
 function itemLabel(key: SidebarNavKey): string {
   return {
     "new-workspace": "New workspace",
-    history: "History",
     search: "Search",
     schedules: "Schedules",
   }[key];

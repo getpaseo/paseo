@@ -11,10 +11,12 @@ import {
 } from "../support/helpers/new-workspace";
 import { getServerId } from "../support/helpers/server-id";
 import { expectWorkspaceAbsentFromSidebar } from "../support/helpers/sidebar";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
+import { openArchivedWorkspaceFromSidebar } from "../support/helpers/workspace-recovery";
 import {
   createMockIdleAgent,
   fetchAgentArchivedAt,
-  openSessions,
+  openArchivedAgent,
   openWorkspaceWithAgents,
 } from "../support/helpers/archive-tab";
 import { connectSeedClient } from "../support/helpers/seed-client";
@@ -396,8 +398,7 @@ test.describe("Workspace archive undo", () => {
 
       // Opening an agent that was already archived before the workspace archive still shows
       // the manual Unarchive callout rather than claiming it is unarchiving with the workspace.
-      await openSessions(page);
-      await page.getByTestId(`agent-row-${getServerId()}-${preArchivedAgent.id}`).click();
+      await openArchivedAgent(page, { agentId: preArchivedAgent.id, inApp: true });
       await expect(page.getByTestId("agent-archived-callout")).toBeVisible();
       await expect(page.getByRole("button", { name: "Unarchive", exact: true })).toBeVisible();
       await expect(
@@ -530,8 +531,7 @@ test.describe("Workspace archive undo", () => {
       await clearIndexedDbDatabases(page);
       await page.reload();
       await waitForSidebarHydration(page);
-      await openSessions(page);
-      await page.getByTestId(`agent-row-${getServerId()}-${agent1.id}`).click();
+      await openArchivedWorkspaceFromSidebar(page, project.workspaceId);
       await expect(page.getByTestId("workspace-recovery-action")).toContainText("Unarchive", {
         timeout: 30_000,
       });
@@ -715,8 +715,7 @@ test.describe("Workspace archive undo", () => {
 
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
-      await openSessions(page);
-      await page.getByTestId(`agent-row-${getServerId()}-${agent1.id}`).click();
+      await page.goto(buildHostAgentDetailRoute(getServerId(), agent1.id));
       const unarchiveBtn = page.getByRole("button", { name: "Unarchive", exact: true });
       await expect(unarchiveBtn).toBeVisible({ timeout: 30_000 });
       await expect(
