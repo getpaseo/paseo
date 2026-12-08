@@ -1049,8 +1049,14 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
       return git(writer, "rev-parse", "HEAD");
     };
     await client.connect();
+    const localToken = readLocalCredential(daemon.paseoHome);
+    if (!localToken) {
+      throw new Error("Expected daemon local-credential to be written on startup");
+    }
     await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`)),
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
+        requestInit: { headers: { Authorization: `Bearer ${localToken}` } },
+      }),
     );
     const firstTip = advance("first.txt");
     const created = await mcp.callTool({

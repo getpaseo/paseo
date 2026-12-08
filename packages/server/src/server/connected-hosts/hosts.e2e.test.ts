@@ -2263,11 +2263,7 @@ test(
     });
     const mcp = new Client({ name: "constrained-parent", version: "1" });
     cleanup.push(() => mcp.close());
-    await mcp.connect(
-      new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${a.port}/mcp/agents?callerAgentId=${parent.id}`),
-      ),
-    );
+    await mcp.connect(mcpTransport(a, parent.id));
 
     const created = await mcp.callTool({
       name: "create_agent",

@@ -201,13 +201,21 @@ describe("Agent MCP per-agent capability token authentication", () => {
       expect(toolNames).toContain("update_agent");
       expect(toolNames).toContain("set_agent_mode");
 
-      // Agent A cannot update unrelated Agent B (lineage enforced via token-bound callerAgentId).
-      const updateOther = await mcpA.callTool({
-        name: "update_agent",
-        arguments: { agentId: agentB.id, name: "hijacked" },
+      // Agent A cannot respond to permissions on unrelated Agent B (lineage enforced via token-bound callerAgentId).
+      const respondOther = await mcpA.callTool({
+        name: "respond_to_permission",
+        arguments: { agentId: agentB.id, requestId: "req-1", response: { behavior: "allow" } },
       });
-      expect(updateOther.isError).toBe(true);
-      expect(JSON.stringify(updateOther.content)).toMatch(/descendant/i);
+      expect(respondOther.isError).toBe(true);
+      expect(JSON.stringify(respondOther.content)).toMatch(/descendant/i);
+
+      // Agent A cannot write reserved `paseo.*` labels via update_agent.
+      const reservedLabel = await mcpA.callTool({
+        name: "update_agent",
+        arguments: { agentId: agentA.id, labels: { "paseo.parent": agentB.id } },
+      });
+      expect(reservedLabel.isError).toBe(true);
+      expect(JSON.stringify(reservedLabel.content)).toMatch(/reserved Paseo labels/i);
 
       // Agent A (in "plan" mode) cannot escalate its own mode to "bypassPermissions" (ceiling enforced).
       const escalateSelf = await mcpA.callTool({
