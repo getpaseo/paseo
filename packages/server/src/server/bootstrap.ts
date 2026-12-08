@@ -1622,6 +1622,7 @@ async function assemblePaseoDaemon({
       waitForResume: restartRecovery.waitForResume,
       serverId,
       logger,
+      holdPermissionNotices: () => pluginRuntime.hasHook("agent.permission.before"),
       messages: () => {
         if (!wsServer) throw new Error("Daemon is not accepting agent messages");
         return wsServer.agentMessages;
