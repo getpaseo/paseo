@@ -18,6 +18,12 @@ export interface AgentToolDefinition {
   name: string;
   title?: string;
   description: string;
+  /**
+   * Keep this tool's definition in the agent's context from the start. Claude Code otherwise
+   * defers MCP tools behind tool search, so the agent sees only the tool's name until it searches.
+   * Providers that load every tool upfront ignore it.
+   */
+  alwaysLoad?: boolean;
   input: z.ZodType;
   execute(input: unknown, context: AgentToolContext): AgentToolResult | Promise<AgentToolResult>;
 }
@@ -26,6 +32,7 @@ export function defineAgentTool<Input extends z.ZodType>(tool: {
   name: string;
   title?: string;
   description: string;
+  alwaysLoad?: boolean;
   input: Input;
   execute(
     input: z.output<Input>,

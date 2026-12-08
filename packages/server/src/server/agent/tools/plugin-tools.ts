@@ -41,6 +41,7 @@ export function registerPluginTools(options: {
       name: tool.name,
       title: tool.title,
       description: tool.description,
+      ...(tool.alwaysLoad ? { alwaysLoad: true } : {}),
       group: "plugin",
       scope: "agent",
       permission: PLUGIN_TOOL_PERMISSION,
