@@ -3,6 +3,7 @@ import Archive from "lucide-react-native/icons/archive";
 import { useTranslation } from "react-i18next";
 import { StyleSheet as RNStyleSheet, View } from "react-native";
 import Animated, {
+  cancelAnimation,
   Easing,
   ReduceMotion,
   useAnimatedStyle,
@@ -195,7 +196,6 @@ function ArchivedDock({
       {hasBody ? (
         <View style={revealStyles.clip} pointerEvents="box-none">
           <RevealSheet
-            key={sheet.phase}
             phase={sheet.phase}
             from={sheet.from}
             travel={sheet.travel}
@@ -301,8 +301,9 @@ function useSheet(group: ArchivedGroup, expanded: boolean, travel: number) {
 
 /**
  * The rows, sliding from `from` (pixels below their place) to theirs, or away from it while
- * closing. They lay out in place from the first frame, so an opening row takes presses at once;
- * a closing one takes none and is hidden from screen readers.
+ * closing. A press during a slide turns the rows around from where they are. They lay out in
+ * place from the first frame, so an opening row takes presses at once; a closing one takes none
+ * and is hidden from screen readers.
  */
 function RevealSheet({
   phase,
@@ -318,15 +319,25 @@ function RevealSheet({
   children: ReactNode;
 }) {
   const offset = useSharedValue(from);
+  const shownPhase = useRef<SheetPhase | null>(null);
   useLayoutEffect(() => {
-    if (phase === "open" && from !== 0) offset.value = withTiming(0, REVEAL);
+    const previous = shownPhase.current;
+    shownPhase.current = phase;
+    // Rows changing within a phase move nothing.
+    if (previous === phase) return;
+    if (phase === "open") {
+      if (previous !== "closing") offset.value = from;
+      offset.value = withTiming(0, REVEAL);
+    }
     if (phase === "closing") {
       offset.value = withTiming(travel, HIDE, (finished) => {
         if (finished) scheduleOnRN(onClosed);
       });
     }
-    // Each phase mounts its own sheet. Rows changing while open rerun this with the sheet
-    // already in place, which moves nothing.
+    if (phase === "closed") {
+      cancelAnimation(offset);
+      offset.value = 0;
+    }
   }, [phase, from, travel, offset, onClosed]);
   const motion = useAnimatedStyle(() => ({ transform: [{ translateY: offset.value }] }));
   const closing = phase === "closing";
