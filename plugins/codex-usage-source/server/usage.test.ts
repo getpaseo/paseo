@@ -605,7 +605,7 @@ test("a weekly pin means weekly after the provider moves it between slots", asyn
       report,
     };
     expect(resolvePinnedUsage([entry], preferences)).toMatchObject([
-      { windows: [{ key: "codex:account/weekly", percentText: "11%", shortLabel: "wk" }] },
+      { values: [{ key: "codex:account/weekly", valueText: "11%", shortLabel: "wk" }] },
     ]);
     // The old slot ID is ambiguous: do not silently retarget a saved Session pin.
     expect(
