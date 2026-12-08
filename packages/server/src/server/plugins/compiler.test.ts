@@ -12,6 +12,8 @@ import * as zod from "zod";
 import { ZodError } from "zod";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import {
+  CompileStallBreaker,
+  PluginCompileSkippedError,
   PluginCompileTimeoutError,
   PluginCompiler,
   compilePlugin,
@@ -1455,4 +1457,25 @@ process.on("message", () => {
       }
     }
   }, 20_000);
+});
+
+it("stops compiling only after back-to-back timeouts", async () => {
+  const breaker = new CompileStallBreaker();
+  const timeOut = () => Promise.reject(new PluginCompileTimeoutError());
+  const attempt = (compile: () => Promise<unknown>) =>
+    breaker.guard(compile).catch((error: unknown) => error);
+
+  await attempt(timeOut);
+  await attempt(async () => "built");
+  await attempt(timeOut);
+  expect(await attempt(async () => "built")).toBe("built");
+
+  await attempt(timeOut);
+  await attempt(() => Promise.reject(new Error("syntax error")));
+  await attempt(timeOut);
+  expect(await attempt(async () => "built")).toBe("built");
+
+  await attempt(timeOut);
+  await attempt(timeOut);
+  expect(await attempt(async () => "built")).toBeInstanceOf(PluginCompileSkippedError);
 });
