@@ -1713,6 +1713,8 @@ async function assemblePaseoDaemon({
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,
     projectRegistry,
+    workspaceRuntimeStore,
+    getArchivingAt: (workspaceId) => workspaceArchiveOperations.getArchivingAt(workspaceId),
     createDirectoryWorkspace: async (cwd, title, projectId, context) => {
       const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
         cwd,
