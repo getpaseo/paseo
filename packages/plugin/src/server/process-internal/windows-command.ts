@@ -39,11 +39,15 @@ export function windowsCommandShell(env: NodeJS.ProcessEnv): string {
   return readWindowsEnv(env, "ComSpec") || readWindowsEnv(process.env, "ComSpec") || "cmd.exe";
 }
 
-// Windows environment names ignore case, and a copied env object keeps whatever case it had.
+// Node's child_process keeps the lexicographically first spelling of a Windows env key.
 export function readWindowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const normalizedName = name.toLowerCase();
-  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === normalizedName);
-  return key === undefined ? undefined : env[key];
+  const normalizedName = name.toUpperCase();
+  let firstKey: string | undefined;
+  for (const key in env) {
+    if (key.toUpperCase() !== normalizedName) continue;
+    if (firstKey === undefined || key < firstKey) firstKey = key;
+  }
+  return firstKey === undefined ? undefined : env[firstKey];
 }
 
 export function stripWindowsPathQuotes(entry: string): string {

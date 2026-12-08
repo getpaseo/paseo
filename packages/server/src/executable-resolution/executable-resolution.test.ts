@@ -154,6 +154,31 @@ describe("findExecutable", () => {
       expectWindowsPathsEqual(await findExecutable("paseo-wrapper", { env }), script);
     });
 
+    test.each([
+      { firstKey: "Path", secondKey: "PATH", firstWins: false },
+      { firstKey: "PATH", secondKey: "Path", firstWins: true },
+      { firstKey: "Path", secondKey: "path", firstWins: true },
+      { firstKey: "path", secondKey: "Path", firstWins: false },
+    ])(
+      "uses Node's PATH precedence for $firstKey and $secondKey",
+      async ({ firstKey, secondKey, firstWins }) => {
+        const first = makeTempDir();
+        const second = makeTempDir();
+        const firstScript = writeExecutable(
+          path.join(first, "paseo-wrapper.cmd"),
+          "@exit /b 0\r\n",
+        );
+        const secondScript = writeExecutable(
+          path.join(second, "paseo-wrapper.cmd"),
+          "@exit /b 0\r\n",
+        );
+
+        const env = { [firstKey]: first, [secondKey]: second, PATHEXT: ".CMD" };
+        const resolved = await findExecutable("paseo-wrapper", { env, probe: false });
+        expectWindowsPathsEqual(resolved, firstWins ? firstScript : secondScript);
+      },
+    );
+
     test("does not search the daemon's PATH when the launch environment has an empty Path", async () => {
       const dir = makeTempDir();
       writeExecutable(path.join(dir, "paseo-daemon-only.cmd"), "@echo off\r\necho 0.1\r\n");

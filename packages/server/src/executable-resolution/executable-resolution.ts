@@ -15,7 +15,7 @@ function hasPathSeparator(value: string): boolean {
 
 function readExecutableEnv(env: ProcessEnvRecord | undefined, name: string): string | undefined {
   if (!env) return undefined;
-  return env[name] ?? (process.platform === "win32" ? readWindowsEnv(env, name) : undefined);
+  return process.platform === "win32" ? readWindowsEnv(env, name) : env[name];
 }
 
 function normalizeDirectory(dir: string): string {
