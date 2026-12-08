@@ -118,6 +118,11 @@ import { useFaviconStatus } from "@/hooks/use-favicon-status";
 import { reportNativeUserActivity } from "@/hooks/native-user-activity";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
+import {
+  canChooseOpenProjectHost,
+  createOpenProjectLaunchCoordinator,
+  getOpenProjectTargetServerId,
+} from "@/hooks/open-project-launch";
 import { useOpenProject } from "@/hooks/use-open-project";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
@@ -758,75 +763,45 @@ interface OpenProjectEventPayload {
   path?: unknown;
 }
 
-interface PendingOpenProjectRequest {
-  id: number;
-  serverId: string;
-  path: string;
-}
-
-let nextOpenProjectRequestId = 1;
-
 function OpenProjectListener() {
   const chooseHost = useHostChooser();
-  const hasHosts = useHosts().length > 0;
-  const { isWaitingForHost } = useHostRuntimeBootstrapState();
-  const [request, setRequest] = useState<PendingOpenProjectRequest | null>(null);
-  const [pendingPath, setPendingPath] = useState<string | null>(null);
-  const openProject = useOpenProject(request?.serverId ?? null);
-  const isHostConnected = useHostRuntimeIsConnected(request?.serverId ?? "");
+  const { isWaitingForHost, startupBlocker } = useHostRuntimeBootstrapState();
+  const daemonStartIsRunning = useDaemonStartIsRunning();
+  const [coordinator] = useState(createOpenProjectLaunchCoordinator);
+  const launchState = useSyncExternalStore(
+    coordinator.subscribe,
+    coordinator.getState,
+    coordinator.getState,
+  );
+  const targetServerId = getOpenProjectTargetServerId(launchState);
+  const openProject = useOpenProject(targetServerId);
+  const isHostConnected = useHostRuntimeIsConnected(targetServerId ?? "");
 
-  // A launch folder arrives while startup is still adding and connecting hosts,
-  // so it waits for each instead of being dropped.
-  const canChooseHost = hasHosts || !isWaitingForHost;
-
-  useEffect(() => {
-    if (!canChooseHost || !pendingPath) {
-      return;
-    }
-    setPendingPath(null);
-    chooseHost({
-      title: "Choose host",
-      onChooseHost: (serverId) => {
-        setRequest({
-          id: nextOpenProjectRequestId++,
-          serverId,
-          path: pendingPath,
-        });
-      },
-    });
-  }, [canChooseHost, chooseHost, pendingPath]);
+  // Wait for startup host sources and any managed-daemon error/retry to clear before
+  // choosing a host so a saved remote host cannot preempt the local daemon and Retry
+  // does not lose the launch path.
+  const canChooseHost = canChooseOpenProjectHost({
+    isWaitingForHost,
+    daemonStartIsRunning,
+    startupBlocker,
+  });
 
   useEffect(() => {
-    if (!request || !isHostConnected) {
-      return;
-    }
-    let cancelled = false;
-    void openProject(request.path).then((result) => {
-      if (cancelled) {
-        return null;
-      }
-
-      if (!result.ok) {
-        setRequest((current) => (current?.id === request.id ? null : current));
-        return null;
-      }
-
-      setRequest((current) => (current?.id === request.id ? null : current));
-      return null;
+    coordinator.sync({
+      canChooseHost,
+      isHostConnected,
+      chooseHost,
+      openProject,
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [isHostConnected, openProject, request]);
+  }, [canChooseHost, chooseHost, coordinator, isHostConnected, launchState, openProject]);
 
   // Reading the pending path consumes it, so this effect must not re-run and discard the reply.
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
     function queuePath(path: string) {
-      const nextPath = path.trim();
-      if (!disposed && nextPath) {
-        setPendingPath(nextPath);
+      if (!disposed) {
+        coordinator.queuePath(path);
       }
     }
 
@@ -840,7 +815,6 @@ function OpenProjectListener() {
       })
       .catch(() => undefined);
 
-    // Listen for hot-start paths relayed via the second-instance event.
     void listenToDesktopEvent<OpenProjectEventPayload>("open-project", (payload) => {
       if (typeof payload?.path === "string") {
         queuePath(payload.path);
@@ -860,7 +834,7 @@ function OpenProjectListener() {
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [coordinator]);
 
   return null;
 }
