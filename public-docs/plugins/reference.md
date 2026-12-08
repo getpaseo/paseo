@@ -1053,7 +1053,7 @@ Cleanup can be async. Release timers, watchers, sockets, and other resources cre
 
 ## Notifications {#notifications}
 
-**Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher to notify the user on their active desktop/web client or via mobile push when away.
+**Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher—or `notifications.send()` from an [agent tool](/docs/plugins/hooks#attach-tools-to-agents) via `AgentToolContext`—to notify the user on their active desktop/web client or via mobile push when away.
 
 ```ts
 // index.server.ts
@@ -1076,17 +1076,17 @@ export default function contribute(server: PluginServerContext) {
 
 ### Send input and limits
 
-| Field   | Required | Limit / behavior                                                                                                  |
-| ------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `title` | Yes      | Non-empty string after trimming; truncated to 160 characters if longer.                                           |
-| `body`  | Yes      | Trimmed string; truncated to 500 characters if longer.                                                            |
-| `key`   | No       | Trimmed string, 1–128 characters. An identical key in the same scope within 60 seconds returns `deduplicated`.    |
-| `open`  | No       | Declarative tap target (IDs up to 256 chars, serialized up to 1,024 UTF-8 bytes) used when no handler handles it. |
-| `data`  | No       | Plain JSON object up to 1,024 UTF-8 bytes when serialized, passed to `client.onNotificationOpen`.                 |
+| Field   | Required | Limit / behavior                                                                                                        |
+| ------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `title` | Yes      | Non-empty string after trimming; truncated to 160 characters if longer.                                                 |
+| `body`  | Yes      | Trimmed string; truncated to 500 characters if longer.                                                                  |
+| `key`   | No       | Trimmed string, 1–128 characters. A key already `sent` in the same scope in the last 60 seconds returns `deduplicated`. |
+| `open`  | No       | Declarative tap target (IDs up to 256 chars, serialized up to 1,024 UTF-8 bytes) used when no handler handles it.       |
+| `data`  | No       | Plain JSON object up to 1,024 UTF-8 bytes when serialized, passed to `client.onNotificationOpen`.                       |
 
 Declarative `open` targets require no client entry:
 
-- `{ type: "agent", agentId: string }` opens and focuses the agent. When an active visible client is already focused on that agent, Paseo suppresses the notification.
+- `{ type: "agent", agentId: string }` opens and focuses the agent. When the user is already looking at that agent, Paseo [suppresses the notification](#suppressed-notifications).
 - `{ type: "workspace", workspaceId: string }` opens the workspace.
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` opens your plugin's screen with URL params.
 
@@ -1094,11 +1094,21 @@ Deduplication and rate limits apply per scope. A notification with an `agent` ta
 
 `server.notifications.send()` resolves to one of:
 
-- `{ status: "sent", notificationId: string }` when accepted by the daemon for delivery (even if muted on a user's device).
+- `{ status: "sent", notificationId: string }` when accepted by the daemon for delivery. It does not confirm receipt: a user can have it muted, or have no device to receive it.
+- `{ status: "suppressed", reason: "focused" }` when the user is already looking at the agent in `open`.
 - `{ status: "deduplicated" }` when `key` matched a notification sent in the same scope within the last 60 seconds.
 - `{ status: "rate_limited" }` when the scope exceeds its token bucket (burst of 10, refilling 1 every 6 seconds), or an agent-targeted notification exceeds the shared ceiling.
 
 Invalid fields, an empty `title`, or `open`/`data` larger than 1,024 UTF-8 bytes reject the returned promise. Users can mute all plugin notifications or mute individual plugins in **Settings → Notifications**.
+
+### Suppressed notifications {#suppressed-notifications}
+
+Paseo suppresses a notification only when `open.type` is `"agent"` and a desktop or web app meets all of these:
+
+- It is visible and focused on that agent.
+- The user was active in it in the last 3 minutes.
+
+The iOS and Android apps do not count. A suppressed notification raises no system notification and sends no push. It counts against the rate limit and does not use up `key`, so the same send is delivered after the user looks away. Paseo does not retry it for you.
 
 ### Handle notification taps on the client
 
@@ -1127,7 +1137,7 @@ The handler receives `PluginCommandCapabilities` (`paseo`, `rpc`, `openScreen`, 
 
 ## Lifecycle hooks
 
-Register async handlers with `server.addHook(name, handler)`. See [Hooks](/docs/plugins/hooks) for names, payloads, ordering, errors, and complete examples.
+Register async handlers with `server.addHook(name, handler)`. `agent.open.before` passes read-only `request.capabilities` (`tools`, `disabledTools`, `appendSystemPrompt`, `mcpServers`) so plugins can check effective delivery before attaching tools or instructions, and `defineAgentTool` handlers receive `{ agent, paseo, notifications, signal }` (`AgentToolContext`). See [Hooks](/docs/plugins/hooks) for names, payloads, ordering, errors, and complete examples.
 
 ## Sidebar views
 
@@ -1384,7 +1394,7 @@ the workspace:
 | `tone`               | `"muted"` (default), `"success"`, `"warning"`, `"danger"`, or `"info"`.        |
 | `accessibilityLabel` | Defaults to `label`, then the item's `title`.                                  |
 
-The line adds no separator around your badges, and returning `null` leaves no gap. Render as many
+The line spaces your badges like its own items, and returning `null` leaves no gap. Render as many
 badges as you like. Every row
 renders the component, so share one query across rows instead of fetching per workspace: the
 plugin's React Query client is shared by all of its components on a host.
@@ -3848,12 +3858,12 @@ export const diffWatch = defineSubscription({
 });
 ```
 
-Handle it in `index.server.ts`. The handler receives `push` and an abort `signal` next to `paseo`:
+Handle it in `index.server.ts`. The handler receives `push` and an abort `signal` next to `paseo`, and can return a cleanup function:
 
 ```ts
-server.handle(diffWatch, ({ cwd, from }, { push, signal }) => {
+server.handle(diffWatch, ({ cwd, from }, { push }) => {
   const watcher = watchChanges(cwd, from, (files) => void push({ type: "changes", files }));
-  signal.addEventListener("abort", () => watcher.close(), { once: true });
+  return () => watcher.close();
 });
 ```
 
@@ -3880,12 +3890,16 @@ load.
 
 ### Handler lifetime
 
-| The handler...                                | Result                                                       |
-| --------------------------------------------- | ------------------------------------------------------------ |
-| Throws synchronously, or the input is invalid | The subscribe call fails with the error. No events are sent. |
-| Returns nothing                               | The subscription stays open until the client releases it.    |
-| Returns a promise that resolves               | The subscription closes.                                     |
-| Returns a promise that rejects                | The subscription closes with the error.                      |
+| The handler...                                        | Result                                                                                                                                                            |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Throws synchronously, or the input is invalid         | The subscribe call fails with the error. No events are sent.                                                                                                      |
+| Returns nothing                                       | The subscription stays open until the client releases it.                                                                                                         |
+| Returns a cleanup function                            | The subscription stays open until `signal` aborts, then runs the cleanup once.                                                                                    |
+| Returns a promise that resolves to a cleanup function | The subscription stays open until `signal` aborts, then runs the cleanup once. If `signal` already aborted while setup was running, the cleanup runs immediately. |
+| Returns a promise that resolves to `undefined`        | The subscription closes.                                                                                                                                          |
+| Returns a promise that rejects                        | The subscription closes with the error.                                                                                                                           |
+
+An `async` handler returning `undefined` closes the subscription on resolve, so a handler that performs async setup and should stay open must return its cleanup function instead of `undefined`. Cleanup runs at most once, and errors thrown or rejected by cleanup are logged without crashing the plugin process.
 
 `signal` aborts when the client releases the subscription, unmounts the hook, changes its input,
 disconnects, or the plugin stops. Pushes after the abort are dropped. `push` validates the event

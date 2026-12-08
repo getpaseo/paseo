@@ -10,6 +10,7 @@ import { WebSocket } from "ws";
 
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { readLocalCredential } from "../local-credential.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 const CREATED_AT = "2026-06-29T11:12:42.000Z";
@@ -347,9 +348,14 @@ test(
 
       // Connect as live caller agent in wks_alpha (different directory from wks_outside)
       mcp = new Client({ name: "phase2-e2e", version: "1.0.0" });
+      const localToken = readLocalCredential(localDaemon.paseoHome);
+      if (!localToken) {
+        throw new Error("Expected daemon local-credential to be written on startup");
+      }
       await mcp.connect(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${localDaemon.port}/mcp/agents?callerAgentId=${liveCaller.id}`),
+          { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
         ),
       );
 

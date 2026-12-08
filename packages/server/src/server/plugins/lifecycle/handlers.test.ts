@@ -631,3 +631,87 @@ test("describeHookWorkspace exposes untrusted based on untrustedSource", () => {
     }),
   ).toMatchObject({ id: "wks_1", untrusted: true });
 });
+
+test("agent.open.before preserves omitted capabilities and rejects mutating capabilities", async () => {
+  const capabilities = {
+    tools: true,
+    disabledTools: ["list_agents"],
+    appendSystemPrompt: true,
+    mcpServers: true,
+  };
+  const inputWithCaps = {
+    ...openInput,
+    background: false,
+    metadata: {},
+    capabilities,
+  };
+
+  // Omitting capabilities (older plugin) preserves capabilities for downstream hooks and result.
+  const hooks = new PluginHookHandlers(() => {});
+  const downstreamSeen: unknown[] = [];
+  hooks.addHook("agent.open.before", async ({ request }) => {
+    const { capabilities: _omitted, ...rest } = request as typeof request & {
+      capabilities?: unknown;
+    };
+    return { ...rest, env: { FIRST: "1" } } as never;
+  });
+  hooks.addHook("agent.open.before", async ({ request }) => {
+    downstreamSeen.push((request as typeof request & { capabilities?: unknown }).capabilities);
+    return undefined;
+  });
+  const preserved = await hooks.invoke("preserve-caps", "agent.open.before", inputWithCaps, paseo);
+  expect(downstreamSeen).toEqual([capabilities]);
+  expect(preserved).toMatchObject({ env: { FIRST: "1" }, capabilities });
+
+  // Returning modified capabilities is rejected.
+  const mutateReturn = new PluginHookHandlers(() => {});
+  mutateReturn.addHook("agent.open.before", async ({ request }) => {
+    const req = request as typeof request & { capabilities: typeof capabilities };
+    return {
+      ...req,
+      capabilities: { ...req.capabilities, tools: false },
+    } as never;
+  });
+  await expect(
+    mutateReturn.invoke("mutate-return", "agent.open.before", inputWithCaps, paseo),
+  ).rejects.toThrow(
+    "agent.open.before hooks can only change env, tools, mcpServers, appendSystemPrompt, and wrap",
+  );
+
+  // Returning mutated disabledTools is also rejected.
+  const mutateDisabled = new PluginHookHandlers(() => {});
+  mutateDisabled.addHook("agent.open.before", async ({ request }) => {
+    const req = request as typeof request & { capabilities: typeof capabilities };
+    return {
+      ...req,
+      capabilities: { ...req.capabilities, disabledTools: [] },
+    } as never;
+  });
+  await expect(
+    mutateDisabled.invoke("mutate-disabled", "agent.open.before", inputWithCaps, paseo),
+  ).rejects.toThrow(
+    "agent.open.before hooks can only change env, tools, mcpServers, appendSystemPrompt, and wrap",
+  );
+
+  // In-place mutation cannot affect the host's capabilities (either throws on frozen object or is ignored).
+  const mutateInPlace = new PluginHookHandlers(() => {});
+  mutateInPlace.addHook("agent.open.before", async ({ request }) => {
+    try {
+      const req = request as typeof request & {
+        capabilities: { tools: boolean; disabledTools: string[] };
+      };
+      req.capabilities.tools = false;
+      req.capabilities.disabledTools.push("extra");
+    } catch {
+      // Expected if frozen.
+    }
+    return undefined;
+  });
+  const afterInPlace = await mutateInPlace.invoke(
+    "mutate-in-place",
+    "agent.open.before",
+    inputWithCaps,
+    paseo,
+  );
+  expect(afterInPlace).toMatchObject({ capabilities });
+});

@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { expect, test } from "vitest";
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
 import { createDaemonTestContext } from "../test-utils/index.js";
+import { readLocalCredential } from "../local-credential.js";
 
 test("an attended MCP caller can discover and supply a cross-provider child mode", async () => {
   const artifacts = path.join(process.cwd(), ".artifacts");
@@ -19,9 +20,11 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
       modeId: "auto",
       title: "Attended parent",
     });
+    const localToken = readLocalCredential(ctx.daemon.paseoHome)!;
     await mcp.connect(
       new StreamableHTTPClientTransport(
         new URL(`http://127.0.0.1:${ctx.daemon.port}/mcp/agents?callerAgentId=${parent.id}`),
+        { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
       ),
     );
     const { tools } = await mcp.listTools();
@@ -102,11 +105,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
-async function connectAgentMcp(port: number, callerAgentId: string): Promise<Client> {
+async function connectAgentMcp(
+  daemon: { port: number; paseoHome: string },
+  callerAgentId: string,
+): Promise<Client> {
   const mcp = new Client({ name: "agent-caller-policy-test", version: "1" });
+  const localToken = readLocalCredential(daemon.paseoHome)!;
   await mcp.connect(
     new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${port}/mcp/agents?callerAgentId=${callerAgentId}`),
+      new URL(`http://127.0.0.1:${daemon.port}/mcp/agents?callerAgentId=${callerAgentId}`),
+      { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
     ),
   );
   return mcp;
@@ -140,7 +148,7 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
     });
     // The fake client rejects Claude's mode ids at creation but accepts them as a mode change.
     await ctx.client.setAgentMode(caller.id, "plan");
-    mcp = await connectAgentMcp(ctx.daemon.port, caller.id);
+    mcp = await connectAgentMcp(ctx.daemon, caller.id);
 
     // Nothing has loaded the Antigravity catalog for this directory when the caller asks.
     // A legacy relative child directory resolves against the caller's cwd before cold discovery.
@@ -219,7 +227,7 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
       title: "Parent",
     });
     await ctx1.client.setAgentMode(caller.id, "acceptEdits");
-    const mcp1 = await connectAgentMcp(ctx1.daemon.port, caller.id);
+    const mcp1 = await connectAgentMcp(ctx1.daemon, caller.id);
     clients.push(mcp1);
     const created = await callTool(mcp1, "create_agent", {
       provider: "antigravity/gemini",
@@ -237,7 +245,7 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
     ctx2 = await startDaemon();
     await ctx2.client.sendMessage(childId, "Reply with OK");
     expect((await ctx2.client.waitForFinish(childId, 5000)).status).toBe("idle");
-    const childMcp = await connectAgentMcp(ctx2.daemon.port, childId);
+    const childMcp = await connectAgentMcp(ctx2.daemon, childId);
     clients.push(childMcp);
 
     expect(
@@ -265,7 +273,7 @@ test("a resumed Antigravity agent cannot raise its own mode after a daemon resta
     ).toEqual({ success: true, newMode: "plan" });
 
     // The parent's harness decides what it does to another agent's mode.
-    const parentMcp = await connectAgentMcp(ctx2.daemon.port, caller.id);
+    const parentMcp = await connectAgentMcp(ctx2.daemon, caller.id);
     clients.push(parentMcp);
     expect(
       await callTool(parentMcp, "set_agent_mode", { agentId: childId, modeId: "auto" }),

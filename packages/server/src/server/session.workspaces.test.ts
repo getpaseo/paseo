@@ -366,7 +366,7 @@ function makeManagedAgent(input: {
     pendingPermissions: new Map(),
     bufferedPermissionResolutions: new Map(),
     inFlightPermissionResponses: new Set(),
-    pendingReplacement: false,
+    pendingTurnClaim: null,
     persistence: null,
     lastUserMessageAt: null,
     attention: {
