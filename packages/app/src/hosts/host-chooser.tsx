@@ -1,5 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useAddHost } from "@/hosts/add-host";
+import { useOpenAddHost } from "@/hosts/add-host";
 import { Modal } from "@/components/ui/modal";
 import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
@@ -24,6 +24,7 @@ type HostChoiceHandler = (serverId: string) => void | Promise<void>;
 export interface ChooseHostInput {
   title?: string;
   filter?: HostFilter;
+  requireExplicitChoice?: boolean;
   onChooseHost: HostChoiceHandler;
   onDismiss?: () => void;
   onNoHosts?: () => void;
@@ -63,7 +64,7 @@ function matchesHostQuery(host: HostProfile, query: string): boolean {
 }
 
 export function useHostChooser() {
-  const addHost = useAddHost();
+  const openAddHost = useOpenAddHost();
   const hosts = useHosts();
   const localServerId = useLocalDaemonServerId();
   const open = useHostChooserStore((state) => state.open);
@@ -75,11 +76,15 @@ export function useHostChooser() {
       );
 
       if (availableHosts.length === 0) {
-        (input.onNoHosts ?? addHost)();
+        if (input.onNoHosts) {
+          input.onNoHosts();
+        } else {
+          openAddHost({ onDismiss: input.onDismiss });
+        }
         return false;
       }
 
-      if (availableHosts.length === 1) {
+      if (availableHosts.length === 1 && !input.requireExplicitChoice) {
         void input.onChooseHost(availableHosts[0].serverId);
         return true;
       }
@@ -92,7 +97,7 @@ export function useHostChooser() {
       });
       return true;
     },
-    [hosts, localServerId, open, addHost],
+    [hosts, localServerId, open, openAddHost],
   );
 }
 

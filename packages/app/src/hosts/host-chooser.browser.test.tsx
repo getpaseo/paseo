@@ -65,22 +65,32 @@ function recordDismiss(): void {
   dismissCount += 1;
 }
 
+function onlyHost1(host: HostProfile): boolean {
+  return host.serverId === "srv_host_1";
+}
+
 function Harness({
   onChooseHost,
   onDismiss,
+  filter,
+  requireExplicitChoice,
 }: {
   onChooseHost: (serverId: string) => void;
   onDismiss?: () => void;
+  filter?: (host: HostProfile) => boolean;
+  requireExplicitChoice?: boolean;
 }) {
   const chooseHost = useHostChooser();
   const handleOpen = useCallback(
     () =>
       chooseHost({
         title: "Choose host",
+        filter,
+        requireExplicitChoice,
         onChooseHost,
         onDismiss,
       }),
-    [chooseHost, onChooseHost, onDismiss],
+    [chooseHost, filter, onChooseHost, onDismiss, requireExplicitChoice],
   );
   return (
     <>
@@ -257,5 +267,37 @@ describe("HostChooserModal combobox ARIA", () => {
 
     expect(chosenHosts).toEqual(["srv_host_1"]);
     expect(dismissCount).toBe(1);
+  });
+
+  it("opens the chooser modal for a single host when requireExplicitChoice is true", async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CoreRegistriesProvider>
+          <AddHostProvider>
+            <Harness
+              filter={onlyHost1}
+              requireExplicitChoice
+              onChooseHost={recordChosenHost}
+              onDismiss={recordDismiss}
+            />
+          </AddHostProvider>
+        </CoreRegistriesProvider>
+      </QueryClientProvider>,
+    );
+
+    const openBtn = document.querySelector<HTMLButtonElement>('[data-testid="open-host-chooser"]')!;
+    act(() => {
+      openBtn.click();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await nextFrame();
+
+    expect(chosenHosts).toEqual([]);
+    expect(document.querySelector('[data-testid="host-chooser-row-srv_host_1"]')).not.toBeNull();
+
+    await userEvent.keyboard("{Escape}");
+    await nextFrame();
+    expect(dismissCount).toBe(1);
+    expect(chosenHosts).toEqual([]);
   });
 });
