@@ -623,13 +623,231 @@ export function pluginRevisionBadge(
   return revision.kind;
 }
 
+const SLASH_CHAR_CODE = 47;
+const BOUNDED_RELATED_PLUGIN_LIMIT = 64;
+
+function hasPluginOwner(id: string, owner: string, ownerLen: number): boolean {
+  return (
+    (id.length === ownerLen || id.charCodeAt(ownerLen) === SLASH_CHAR_CODE) && id.startsWith(owner)
+  );
+}
+
 /** Number of plugins in the directory owned by the given namespace. */
 export function pluginAuthorCount(plugins: readonly Pick<PluginListing, "id">[], owner: string) {
+  if (owner.includes("/")) return 1;
+  const ownerLen = owner.length;
   let count = 0;
-  for (const candidate of plugins) {
-    if (candidate.id.split("/")[0] === owner) count += 1;
+  for (let i = 0; i < plugins.length; i += 1) {
+    if (hasPluginOwner(plugins[i].id, owner, ownerLen)) count += 1;
   }
-  return Math.max(count, 1);
+  return count > 1 ? count : 1;
+}
+
+function normalizeRelatedLimit(limit: number, pluginCount: number): number {
+  if (Number.isFinite(limit)) return Math.trunc(limit);
+  if (limit === Number.POSITIVE_INFINITY) return pluginCount;
+  return 0;
+}
+
+interface CategoryMatcher {
+  single: string | undefined;
+  second: string | undefined;
+  set: Set<string> | undefined;
+  hasCategories: boolean;
+}
+
+function createCategoryMatcher(categories: readonly string[]): CategoryMatcher {
+  const len = categories.length;
+  if (len === 0) {
+    return { single: undefined, second: undefined, set: undefined, hasCategories: false };
+  }
+  if (len === 1) {
+    return { single: categories[0], second: undefined, set: undefined, hasCategories: true };
+  }
+  if (len === 2) {
+    const first = categories[0];
+    const second = categories[1];
+    return {
+      single: first,
+      second: second !== first ? second : undefined,
+      set: undefined,
+      hasCategories: true,
+    };
+  }
+  const set = new Set(categories);
+  if (set.size === 1) {
+    return { single: categories[0], second: undefined, set: undefined, hasCategories: true };
+  }
+  if (set.size === 2) {
+    const iter = set.values();
+    return {
+      single: iter.next().value,
+      second: iter.next().value,
+      set: undefined,
+      hasCategories: true,
+    };
+  }
+  return { single: undefined, second: undefined, set, hasCategories: true };
+}
+
+function countSharedCategories(categories: readonly string[], matcher: CategoryMatcher): number {
+  const len = categories.length;
+  if (!matcher.hasCategories || len === 0) return 0;
+  let shared = 0;
+  if (matcher.set !== undefined) {
+    const set = matcher.set;
+    for (let j = 0; j < len; j += 1) {
+      if (set.has(categories[j])) shared += 1;
+    }
+    return shared;
+  }
+  const single = matcher.single;
+  const second = matcher.second;
+  if (second !== undefined) {
+    for (let j = 0; j < len; j += 1) {
+      const cat = categories[j];
+      if (cat === single || cat === second) shared += 1;
+    }
+    return shared;
+  }
+  for (let j = 0; j < len; j += 1) {
+    if (categories[j] === single) shared += 1;
+  }
+  return shared;
+}
+
+function selectRelatedPluginsSorted<
+  T extends { id: string; categories: readonly string[]; installs?: number },
+>(
+  plugins: readonly T[],
+  currentId: string,
+  currentOwner: string,
+  currentOwnerLen: number,
+  matcher: CategoryMatcher,
+  maxResults: number,
+  installsById?: Record<string, number>,
+): T[] {
+  const scored: { candidate: T; index: number; relevance: number; installs: number }[] = [];
+  for (let i = 0; i < plugins.length; i += 1) {
+    const candidate = plugins[i];
+    const id = candidate.id;
+    if (id === currentId) continue;
+
+    const sharedCategories = countSharedCategories(candidate.categories, matcher);
+    const sameOwner = hasPluginOwner(id, currentOwner, currentOwnerLen) ? 2 : 0;
+    const installs = installsById?.[id] ?? candidate.installs ?? 0;
+    scored.push({
+      candidate,
+      index: i,
+      relevance: sharedCategories * 4 + sameOwner,
+      installs,
+    });
+  }
+
+  scored.sort(
+    (left, right) =>
+      right.relevance - left.relevance ||
+      right.installs - left.installs ||
+      left.index - right.index,
+  );
+
+  const outLength = Math.min(maxResults, scored.length);
+  const result: T[] = [];
+  for (let i = 0; i < outLength; i += 1) {
+    result.push(scored[i].candidate);
+  }
+  return result;
+}
+
+function insertTopRelated<T>(
+  topItems: T[],
+  topRelevance: number[],
+  topInstalls: number[],
+  filled: number,
+  maxResults: number,
+  candidate: T,
+  relevance: number,
+  installs: number,
+): number {
+  let pos = filled < maxResults ? filled : maxResults - 1;
+  const nextFilled = filled < maxResults ? filled + 1 : filled;
+
+  while (pos > 0) {
+    const prev = pos - 1;
+    const prevRelevance = topRelevance[prev];
+    if (
+      relevance < prevRelevance ||
+      (relevance === prevRelevance && installs <= topInstalls[prev])
+    ) {
+      break;
+    }
+    topItems[pos] = topItems[prev];
+    topRelevance[pos] = prevRelevance;
+    topInstalls[pos] = topInstalls[prev];
+    pos = prev;
+  }
+
+  topItems[pos] = candidate;
+  topRelevance[pos] = relevance;
+  topInstalls[pos] = installs;
+  return nextFilled;
+}
+
+function selectRelatedPluginsBounded<
+  T extends { id: string; categories: readonly string[]; installs?: number },
+>(
+  plugins: readonly T[],
+  currentId: string,
+  currentOwner: string,
+  currentOwnerLen: number,
+  matcher: CategoryMatcher,
+  maxResults: number,
+  installsById?: Record<string, number>,
+): T[] {
+  const topItems: T[] = [];
+  const topRelevance: number[] = [];
+  const topInstalls: number[] = [];
+  let filled = 0;
+  let minRelevance = -1;
+  let minInstalls = Number.NEGATIVE_INFINITY;
+  const hasCategories = matcher.hasCategories;
+
+  for (let i = 0; i < plugins.length; i += 1) {
+    const candidate = plugins[i];
+    const id = candidate.id;
+    if (id === currentId) continue;
+
+    const categories = candidate.categories;
+    const isFull = filled === maxResults;
+    if (isFull && (hasCategories ? categories.length * 4 : 0) + 2 < minRelevance) continue;
+
+    const baseRelevance = countSharedCategories(categories, matcher) * 4;
+    if (isFull && baseRelevance + 2 < minRelevance) continue;
+
+    const relevance = baseRelevance + (hasPluginOwner(id, currentOwner, currentOwnerLen) ? 2 : 0);
+    if (isFull && relevance < minRelevance) continue;
+
+    const installs = installsById?.[id] ?? candidate.installs ?? 0;
+    if (isFull && relevance === minRelevance && installs <= minInstalls) continue;
+
+    filled = insertTopRelated(
+      topItems,
+      topRelevance,
+      topInstalls,
+      filled,
+      maxResults,
+      candidate,
+      relevance,
+      installs,
+    );
+
+    if (filled === maxResults) {
+      minRelevance = topRelevance[maxResults - 1];
+      minInstalls = topInstalls[maxResults - 1];
+    }
+  }
+
+  return topItems;
 }
 
 /**
@@ -639,31 +857,36 @@ export function pluginAuthorCount(plugins: readonly Pick<PluginListing, "id">[],
 export function selectRelatedPlugins<
   T extends { id: string; categories: readonly string[]; installs?: number },
 >(plugins: readonly T[], current: T, limit = 6, installsById?: Record<string, number>): T[] {
-  const currentCategories = new Set(current.categories);
-  const currentOwner = current.id.split("/")[0];
-  const scored = plugins
-    .filter((candidate) => candidate.id !== current.id)
-    .map((candidate, index) => {
-      let sharedCategories = 0;
-      for (const category of candidate.categories) {
-        if (currentCategories.has(category)) sharedCategories += 1;
-      }
-      const sameOwner = candidate.id.split("/")[0] === currentOwner ? 1 : 0;
-      const installs = installsById?.[candidate.id] ?? candidate.installs ?? 0;
-      return {
-        candidate,
-        index,
-        relevance: sharedCategories * 4 + sameOwner * 2,
-        installs,
-      };
-    });
-  scored.sort(
-    (left, right) =>
-      right.relevance - left.relevance ||
-      right.installs - left.installs ||
-      left.index - right.index,
+  const maxResults = normalizeRelatedLimit(limit, plugins.length);
+  if (maxResults <= 0 || plugins.length === 0) return [];
+
+  const currentId = current.id;
+  const slashIndex = currentId.indexOf("/");
+  const currentOwner = slashIndex === -1 ? currentId : currentId.slice(0, slashIndex);
+  const currentOwnerLen = currentOwner.length;
+  const matcher = createCategoryMatcher(current.categories);
+
+  if (maxResults > BOUNDED_RELATED_PLUGIN_LIMIT) {
+    return selectRelatedPluginsSorted(
+      plugins,
+      currentId,
+      currentOwner,
+      currentOwnerLen,
+      matcher,
+      maxResults,
+      installsById,
+    );
+  }
+
+  return selectRelatedPluginsBounded(
+    plugins,
+    currentId,
+    currentOwner,
+    currentOwnerLen,
+    matcher,
+    maxResults,
+    installsById,
   );
-  return scored.slice(0, limit).map(({ candidate }) => candidate);
 }
 
 /**

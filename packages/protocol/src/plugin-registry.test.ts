@@ -374,6 +374,151 @@ describe("plugin registry helpers", () => {
     ]);
   });
 
+  it("handles pluginAuthorCount edge cases without prefix collisions", () => {
+    const plugins = [
+      { id: "foo/a" },
+      { id: "foo/b/nested" },
+      { id: "foo" },
+      { id: "foobar/a" },
+      { id: "foo-bar/a" },
+      { id: "fo/a" },
+      { id: "" },
+      { id: "/leading" },
+      { id: "a/b/c" },
+    ];
+
+    const baselineCount = (list: readonly { id: string }[], owner: string) => {
+      let count = 0;
+      for (const item of list) {
+        if (item.id.split("/")[0] === owner) count += 1;
+      }
+      return Math.max(count, 1);
+    };
+
+    expect(pluginAuthorCount([], "foo")).toBe(1);
+    expect(pluginAuthorCount(plugins, "missing")).toBe(1);
+    expect(pluginAuthorCount(plugins, "foo")).toBe(3);
+    expect(pluginAuthorCount(plugins, "foobar")).toBe(1);
+    expect(pluginAuthorCount(plugins, "")).toBe(2);
+    expect(pluginAuthorCount(plugins, "a/b")).toBe(1);
+
+    for (const owner of ["foo", "foobar", "foo-bar", "fo", "", "a", "a/b", "missing"]) {
+      expect(pluginAuthorCount(plugins, owner)).toBe(baselineCount(plugins, owner));
+    }
+  });
+
+  it("preserves exact scoring, tie-breaking, installsById overrides, and limit edge cases in selectRelatedPlugins", () => {
+    interface Candidate {
+      id: string;
+      categories: readonly string[];
+      installs?: number;
+    }
+
+    const baselineSelect = (
+      plugins: readonly Candidate[],
+      current: Candidate,
+      limit = 6,
+      installsById?: Record<string, number>,
+    ) => {
+      const currentCategories = new Set(current.categories);
+      const currentOwner = current.id.split("/")[0];
+      const scored = plugins
+        .filter((candidate) => candidate.id !== current.id)
+        .map((candidate, index) => {
+          let sharedCategories = 0;
+          for (const category of candidate.categories) {
+            if (currentCategories.has(category)) sharedCategories += 1;
+          }
+          const sameOwner = candidate.id.split("/")[0] === currentOwner ? 1 : 0;
+          const installs = installsById?.[candidate.id] ?? candidate.installs ?? 0;
+          return {
+            candidate,
+            index,
+            relevance: sharedCategories * 4 + sameOwner * 2,
+            installs,
+          };
+        });
+      scored.sort(
+        (left, right) =>
+          right.relevance - left.relevance ||
+          right.installs - left.installs ||
+          left.index - right.index,
+      );
+      return scored.slice(0, limit).map(({ candidate }) => candidate);
+    };
+
+    // Edge cases: empty list, only current, limit = 0 / 1 / >N / NaN / Infinity
+    const current: Candidate = { id: "alice/core", categories: ["git", "git"], installs: 100 };
+    expect(selectRelatedPlugins([], current)).toEqual([]);
+    expect(selectRelatedPlugins([current], current)).toEqual([]);
+
+    const edgeCandidates: Candidate[] = [
+      current,
+      { id: "alice/a", categories: ["git"], installs: 50 },
+      { id: "alice/b", categories: ["git"], installs: 50 }, // exact tie with alice/a
+      { id: "alice2/c", categories: ["git"], installs: 999 }, // owner prefix collision
+      { id: "alice", categories: ["themes"], installs: 10 }, // no-slash same owner
+      { id: "bob/dup", categories: ["git", "git"], installs: 1 }, // duplicate candidate category counts twice
+      { id: "carol/zero-override", categories: ["git"], installs: 500 },
+      { id: "dave/no-installs", categories: ["git"] },
+    ];
+    const installsById = {
+      "carol/zero-override": 0, // 0 must override candidate.installs = 500
+      "dave/no-installs": 120,
+    };
+
+    expect(selectRelatedPlugins(edgeCandidates, current, 0, installsById)).toEqual([]);
+    expect(selectRelatedPlugins(edgeCandidates, current, -1, installsById)).toEqual([]);
+    expect(selectRelatedPlugins(edgeCandidates, current, Number.NaN, installsById)).toEqual([]);
+
+    for (const limit of [1, 2, 3, 6, 20, Number.POSITIVE_INFINITY]) {
+      expect(selectRelatedPlugins(edgeCandidates, current, limit, installsById)).toEqual(
+        baselineSelect(edgeCandidates, current, limit, installsById),
+      );
+    }
+
+    // Deterministic equivalence across small/large limits (bounded top-K + fallback sort) and category cardinalities
+    const owners = ["alice", "alice2", "bob", "carol", "dave", "eve", ""];
+    const catPool = ["git", "themes", "sidebar", "ai", "terminal", "search", "notes"];
+    const largePool: Candidate[] = [];
+    for (let i = 0; i < 120; i += 1) {
+      const owner = owners[i % owners.length];
+      const catCount = i % 4;
+      const categories: string[] = [];
+      for (let j = 0; j < catCount; j += 1) {
+        categories.push(catPool[(i * 3 + j * 2) % catPool.length]);
+      }
+      largePool.push({
+        id: owner ? `${owner}/plugin-${i}` : `/plugin-${i}`,
+        categories,
+        installs: i % 5 === 0 ? undefined : ((i * 37) % 11) * 10,
+      });
+    }
+    const largeInstalls: Record<string, number> = {};
+    for (let i = 0; i < largePool.length; i += 3) {
+      largeInstalls[largePool[i].id] = (i * 19) % 70;
+    }
+
+    const currents: Candidate[] = [
+      { id: "alice/plugin-0", categories: [] },
+      { id: "alice/plugin-7", categories: ["git"] },
+      { id: "bob/plugin-2", categories: ["git", "themes"] },
+      { id: "carol/plugin-3", categories: ["git", "themes", "ai", "search"] },
+      { id: "/plugin-6", categories: ["notes", "notes"] },
+    ];
+
+    for (const cur of currents) {
+      for (const limit of [0, 1, 6, 15, 64, 65, 100, 150]) {
+        expect(selectRelatedPlugins(largePool, cur, limit)).toEqual(
+          baselineSelect(largePool, cur, limit),
+        );
+        expect(selectRelatedPlugins(largePool, cur, limit, largeInstalls)).toEqual(
+          baselineSelect(largePool, cur, limit, largeInstalls),
+        );
+      }
+    }
+  });
+
   it("falls back to current artifact pin when revision history is omitted", () => {
     const gitRevisions = pluginRevisions({
       artifact: { kind: "git", commit: "0123456789abcdef0123456789abcdef01234567" },
