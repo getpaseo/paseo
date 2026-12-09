@@ -102,31 +102,6 @@ export function useSidebarListBottomInsets(): SidebarListBottomInsets {
   return useContext(BottomInsetsContext);
 }
 
-const FirstLineEndReserveContext = createContext(0);
-
-/**
- * Declares a control drawn over the end of the list's first line, such as the phone sidebar's
- * close button: `reserve` is how much of the line's end it covers.
- */
-export function SidebarListFirstLineReserveProvider({
-  reserve,
-  children,
-}: {
-  reserve: number;
-  children: ReactNode;
-}) {
-  return (
-    <FirstLineEndReserveContext.Provider value={reserve}>
-      {children}
-    </FirstLineEndReserveContext.Provider>
-  );
-}
-
-/** What the list's first row leaves free at its end, so nothing of it sits under that control. */
-export function useSidebarListFirstLineReserve(): number {
-  return useContext(FirstLineEndReserveContext);
-}
-
 /** Shares the sidebar list's extent with what is drawn over its bottom, such as Archived. */
 export function SidebarListExtentProvider({ children }: { children: ReactNode }) {
   const [rowsPastBottom] = useState(createRowsPastBottom);

@@ -1,5 +1,9 @@
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
-import { SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_TRAILING_CONTROL_BOXES,
+  SIDEBAR_TRAILING_CONTROL_GAP,
+} from "@/components/sidebar/sidebar-metrics";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -98,7 +102,6 @@ import {
   SidebarListExtentProvider,
   SidebarListScroll,
   useSidebarListBottomInsets,
-  useSidebarListFirstLineReserve,
   useSidebarGroupReveal,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarArchivedGroup } from "@/sidebar-archived-group";
@@ -2239,7 +2242,6 @@ function ProjectModeList({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
 }) {
-  const firstLineReserve = useSidebarListFirstLineReserve();
   const { t } = useTranslation();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
@@ -2670,7 +2672,6 @@ function ProjectModeList({
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
             ruled={false}
-            endReserve={firstLineReserve}
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedChat ? null : (
@@ -2705,10 +2706,7 @@ function ProjectModeList({
         </View>
       ) : null}
       {showWorkspacesHeader ? (
-        <WorkspacesSectionHeader
-          ruled={pinnedChats.length > 0}
-          endReserve={pinnedChats.length > 0 ? 0 : firstLineReserve}
-        />
+        <WorkspacesSectionHeader ruled={pinnedChats.length > 0} />
       ) : null}
       {showWorkspacesHeader ? workspacesSectionBody : workspacesBody}
     </>
@@ -2805,14 +2803,14 @@ const styles = StyleSheet.create((theme) => ({
   projectTrailingActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 2,
+    gap: SIDEBAR_TRAILING_CONTROL_GAP,
     flexShrink: 0,
   },
   projectKebabButton: {
     // Larger on touch so the kebab is an easy tap target. The negative margin keeps the row at
     // its 44px height.
-    width: bySizing({ touch: 32, pointer: 24 }),
-    height: bySizing({ touch: 32, pointer: 24 }),
+    width: bySizing(SIDEBAR_TRAILING_CONTROL_BOXES),
+    height: bySizing(SIDEBAR_TRAILING_CONTROL_BOXES),
     marginVertical: bySizing({ touch: -4, pointer: 0 }),
     borderRadius: theme.borderRadius.md,
     alignItems: "center",

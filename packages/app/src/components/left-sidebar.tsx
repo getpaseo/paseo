@@ -115,7 +115,7 @@ import {
 } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
-import { PhoneSidebarChrome, type PhoneListTop, type PhoneMoreActions } from "./sidebar/phone";
+import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 
 type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
@@ -654,19 +654,19 @@ function MobileSidebar({
   );
 
   // What stands in for the list has no scroller to put the leading rows in, so they sit above it.
-  const renderList = (top: PhoneListTop) => (
-    <SidebarViewSlot dismiss={handleWorkspacePress} aboveReplacement={top.aboveReplacement}>
+  const renderList = (top: ReactNode) => (
+    <SidebarViewSlot dismiss={handleWorkspacePress} aboveReplacement={top}>
       <SidebarToastRegion active={active}>
         {isInitialLoad && !hasActiveHostFilter ? (
           <>
-            {top.leading}
+            {top}
             <SidebarToastStage>
               <SidebarAgentListSkeleton />
             </SidebarToastStage>
           </>
         ) : (
           <SidebarWorkspaceList
-            leading={top.leading}
+            leading={top}
             collapsedProjectKeys={collapsedProjectKeys}
             onToggleProjectCollapsed={toggleProjectCollapsed}
             shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}

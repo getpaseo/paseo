@@ -37,7 +37,6 @@ import { useToast } from "@/contexts/toast-context";
 import {
   SidebarListScroll,
   useSidebarGroupReveal,
-  useSidebarListFirstLineReserve,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
@@ -321,7 +320,6 @@ export function SidebarStatusWorkspaceList({
       }),
     [renderPinnedWorkspaceRow],
   );
-  const firstLineReserve = useSidebarListFirstLineReserve();
   const groupList = sidebarFilterEmpty ? (
     <SidebarFilterEmptyState />
   ) : (
@@ -353,7 +351,6 @@ export function SidebarStatusWorkspaceList({
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
             ruled={false}
-            endReserve={firstLineReserve}
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedWorkspace ? null : (
@@ -385,10 +382,7 @@ export function SidebarStatusWorkspaceList({
           )}
         </View>
       ) : null}
-      <WorkspacesSectionHeader
-        ruled={pinnedWorkspaces.length > 0}
-        endReserve={pinnedWorkspaces.length > 0 ? 0 : firstLineReserve}
-      />
+      <WorkspacesSectionHeader ruled={pinnedWorkspaces.length > 0} />
       {workspacesCollapsed ? (
         workspacesPeekBody
       ) : (

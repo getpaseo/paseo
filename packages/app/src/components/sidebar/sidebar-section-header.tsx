@@ -6,8 +6,11 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressRow } from "@/components/ui/press-row";
 import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
+import { controlSizingForLayout } from "@/components/ui/control-geometry";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_TRAILING_CONTROL_GAP,
   SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
   SIDEBAR_SECTION_HEADER_HEIGHT,
   sectionBodyLead,
@@ -28,13 +31,13 @@ const EDGE_INSET = 16;
  * expands its section. Hover brightens the title and icon, and shows the chevron.
  *
  * `ruled={false}` is for the first section, where the nav separator already draws the line.
- * `actions` sit on the right edge and take their own presses. The chevron follows the title and
- * shows while the pointer is over the bar; touch has no hover, so there it always shows.
- * `chevron="trailing"` puts it on the right edge instead, on the group chevrons' rail, always
- * shown: for a section with no actions there, such as Archived.
+ * `actions` sit on the right edge and take their own presses.
  *
- * `endReserve` keeps the bar's end clear of a control drawn over it, such as the phone sidebar's
- * close button when this bar is the list's first line: the actions move in by that much.
+ * Touch-sized, the chevron is on the right edge, on the rail of the group chevrons and row kebabs,
+ * always shown, and the actions sit one slot in from it, on the column of a project header's
+ * kebab. Pointer-sized, `chevron` places it: `afterTitle` follows the title and shows while the
+ * pointer is over the bar; `trailing` puts it on the right edge, always shown, for a section with
+ * no actions there, such as Archived.
  *
  * `opens="up"` is for a section whose body sits above its bar, so the bar stays under the pointer
  * that opened it: open, the chevron points up at the rows. Render it after its body in reading
@@ -49,7 +52,6 @@ export function SidebarSectionHeader({
   actions,
   chevron = "afterTitle",
   opens = "down",
-  endReserve = 0,
   testID,
 }: {
   title: string;
@@ -60,7 +62,6 @@ export function SidebarSectionHeader({
   actions?: ReactNode;
   chevron?: "afterTitle" | "trailing";
   opens?: "down" | "up";
-  endReserve?: number;
   testID: string;
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
@@ -71,14 +72,21 @@ export function SidebarSectionHeader({
   const lit = hovered && !revealsWithoutHover;
   const tone = lit ? "foreground" : "foregroundMuted";
 
-  const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
+  const placement =
+    controlSizingForLayout(useIsCompactFormFactor()) === "touch" ? "trailing" : chevron;
+  const chevronAfterTitle = placement === "afterTitle" && (hovered || revealsWithoutHover);
   const actionSlot = useMemo(
-    () => (actions ? <View style={styles.actions}>{actions}</View> : null),
-    [actions],
+    () =>
+      actions ? (
+        <View style={[styles.actions, placement === "trailing" && styles.actionsBesideChevron]}>
+          {actions}
+        </View>
+      ) : null,
+    [actions, placement],
   );
   const trailingChevron = useMemo(
     () =>
-      chevron === "trailing" ? (
+      placement === "trailing" ? (
         <SidebarGroupChevron
           collapsed={collapsed}
           opens={opens}
@@ -86,14 +94,14 @@ export function SidebarSectionHeader({
           testID={`${testID}-chevron`}
         />
       ) : null,
-    [chevron, collapsed, opens, tone, testID],
+    [placement, collapsed, opens, tone, testID],
   );
 
   // Hover is the press target's own: an action's menu is a portal that React counts as inside the
   // header, so a hover tracked on the row stays lit when that menu closes away from the pointer.
   return (
     <PressRow
-      style={[ruled ? styles.ruledHeader : styles.header, styles.end(endReserve)]}
+      style={ruled ? styles.ruledHeader : styles.header}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={accessibilityState}
@@ -143,6 +151,8 @@ const styles = StyleSheet.create((theme) => {
     alignItems: "center",
     gap: theme.spacing[2],
     paddingLeft: EDGE_INSET,
+    // Ends where the rows' content ends, so the actions and chevron share their trailing rail.
+    paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     userSelect: "none",
   } as const;
   const title = {
@@ -158,10 +168,6 @@ const styles = StyleSheet.create((theme) => {
       borderTopWidth: 1,
       borderTopColor: theme.colors.border,
     },
-    // Ends where the rows' content ends, so the actions share their trailing rail.
-    end: (reserve: number) => ({
-      paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET + reserve,
-    }),
     // The rows' leading slot, so an icon lands on their icon rail and the title on their title rail.
     iconSlot: {
       width: densityIconBox("md"),
@@ -190,6 +196,11 @@ const styles = StyleSheet.create((theme) => {
       flexDirection: "row",
       alignItems: "center",
       gap: theme.spacing[0.5],
+    },
+    // Against the chevron as a project header's kebab is against its chevron, so an action in a
+    // trailing control's box lands on that kebab's column.
+    actionsBesideChevron: {
+      marginRight: SIDEBAR_TRAILING_CONTROL_GAP - theme.spacing[2],
     },
   };
 });

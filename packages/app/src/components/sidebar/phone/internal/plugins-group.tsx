@@ -15,14 +15,11 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 export function PhonePluginsGroup({
   items,
   ruled,
-  endReserve,
   onBeforeNavigate,
 }: {
   items: readonly PluginSidebarNavItem[];
   /** False when nothing above draws the rule. */
   ruled: boolean;
-  /** See `SidebarSectionHeader`. */
-  endReserve: number;
   onBeforeNavigate: () => void;
 }) {
   const { t } = useTranslation();
@@ -36,7 +33,6 @@ export function PhonePluginsGroup({
         collapsed={collapsed}
         onToggle={toggle}
         ruled={ruled}
-        endReserve={endReserve}
         testID="sidebar-plugins-header"
       />
       {collapsed ? null : (
