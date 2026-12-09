@@ -123,7 +123,7 @@ import {
   registerExternalQuitSignals,
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
-import { runDesktopStartup } from "./desktop-startup.js";
+import { classifySecondInstanceLaunch, runDesktopStartup } from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
@@ -1134,12 +1134,15 @@ function setupSingleInstanceLock(): boolean {
     return false;
   }
 
-  app.on("second-instance", (_event, _commandLine, workingDirectory, additionalData) => {
+  app.on("second-instance", (_event, commandLine, workingDirectory, additionalData) => {
     // Chromium reorders the command line it forwards and adds switches to it, which
-    // separates options from their values. The second process sends its own argv.
-    // It is null when that process is a build that sends none.
-    const forwardedArgs = (additionalData as { launchArgs: string[] } | null)?.launchArgs ?? [];
-    const secondLaunch = classifyInvocation({ argv: forwardedArgs, cwd: workingDirectory });
+    // separates options from their values. The second process sends its own argv;
+    // older builds send null, so fall back to commandLine without Chromium switches.
+    const secondLaunch = classifySecondInstanceLaunch({
+      commandLine,
+      workingDirectory,
+      additionalData,
+    });
     if (secondLaunch.kind === "internal-link") {
       void bootstrapComplete
         .then(() => desktopWindowOwner.openOrFocusNavigation(secondLaunch.target))
@@ -1149,7 +1152,7 @@ function setupSingleInstanceLock(): boolean {
       return;
     }
 
-    log.info("[open-project] second-instance launchArgs:", forwardedArgs);
+    log.info("[open-project] second-instance:", { additionalData, commandLine });
     const openProjectPath = secondLaunch.kind === "open-project" ? secondLaunch.resolvedPath : null;
     log.info("[open-project] second-instance openProjectPath:", openProjectPath);
     // Relaunching the app (CLI `paseo [path]`, double-click, etc.) opens a new
