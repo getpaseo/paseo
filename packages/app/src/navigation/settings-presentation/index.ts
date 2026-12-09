@@ -71,7 +71,9 @@ export function useSettingsRouteEntry(): void {
       if (action === "discard") {
         usePanelStore.getState().showMobileAgent();
       } else if (action === "restore") {
-        usePanelStore.getState().showMobileAgentList();
+        // An uncoordinated return already removed Settings, so snap the sidebar over the
+        // workspace before paint instead of sliding it in across an uncovered workspace frame.
+        usePanelStore.getState().snapMobileAgentList();
       }
     }
   }, [pathname, routeKey, workspaceServerId, isWorkspaceHydrated, isCompact]);

@@ -18,6 +18,7 @@ export interface MobilePanelCommit {
 
 export interface MobilePanelTransition {
   animationTarget?: MobilePanelView;
+  snapTarget?: MobilePanelView;
   commit?: MobilePanelCommit;
   state: MobilePanelMotionState;
 }
@@ -85,6 +86,20 @@ export function transitionMobilePanel(
     if (event.selection.revision <= state.revision) {
       return { state };
     }
+    if (event.selection.immediate) {
+      return {
+        snapTarget: event.selection.target,
+        state: {
+          ...state,
+          target: event.selection.target,
+          revision: event.selection.revision,
+          gesture: null,
+          motionTarget: event.selection.target,
+          settledTarget: event.selection.target,
+          settledRevision: event.selection.revision,
+        },
+      };
+    }
     // An interrupted drag left the position between anchors, so it moves back even when the
     // target is unchanged. Without a drag, the command adopts motion already heading there.
     const continuesCurrentMotion = !state.gesture && state.motionTarget === event.selection.target;
@@ -92,7 +107,8 @@ export function transitionMobilePanel(
       animationTarget: continuesCurrentMotion ? undefined : event.selection.target,
       state: {
         ...state,
-        ...event.selection,
+        target: event.selection.target,
+        revision: event.selection.revision,
         gesture: null,
         motionTarget: event.selection.target,
       },

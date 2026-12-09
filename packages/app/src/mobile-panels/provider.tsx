@@ -5,7 +5,6 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -33,6 +32,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import {
   usePanelStore,
@@ -165,6 +165,11 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const animateTransition = useCallback(
     (transition: MobilePanelTransition) => {
       "worklet";
+      if (transition.snapTarget) {
+        cancelAnimation(position);
+        position.value = getMobilePanelAnchor(transition.snapTarget);
+        return;
+      }
       if (!transition.animationTarget) {
         return;
       }
@@ -194,11 +199,18 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [animateTransition, motionState],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return subscribeMobilePanelSelection((selection) => {
+      if (selection.immediate) {
+        publishActivePanel(selection.target, selection.revision);
+        if (isWeb) {
+          applySelection(selection);
+          return;
+        }
+      }
       scheduleOnUI(applySelection, selection);
     });
-  }, [applySelection]);
+  }, [applySelection, publishActivePanel]);
 
   const beginGesture = useCallback(
     ({ origin }: BeginGestureInput): number => {

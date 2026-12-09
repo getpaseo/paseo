@@ -5,6 +5,7 @@ export type MobilePanelView = "agent" | "agent-list" | "file-explorer";
 export interface MobilePanelSelection {
   target: MobilePanelView;
   revision: number;
+  immediate?: boolean;
 }
 
 export interface DesktopSidebarState {
@@ -69,11 +70,17 @@ export function selectIsCompactFileExplorerOpen(state: PanelCoreState): boolean 
 export function setMobilePanelTarget(
   selection: MobilePanelSelection,
   target: MobilePanelView,
+  options?: { immediate?: boolean },
 ): MobilePanelSelection {
-  if (selection.target === target) {
+  const immediate = options?.immediate ?? false;
+  if (selection.target === target && !immediate) {
     return selection;
   }
-  return { target, revision: selection.revision + 1 };
+  return {
+    target,
+    revision: selection.revision + 1,
+    ...(immediate ? { immediate: true } : {}),
+  };
 }
 
 /**

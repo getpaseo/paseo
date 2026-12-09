@@ -338,3 +338,23 @@ it("publishes a new settled revision when a mid-slide reversal returns to the sa
     settledRevision: 3,
   });
 });
+
+it("snaps an immediate command to settled state without animating and allows subsequent gestures", () => {
+  const initial = createMobilePanelMotionState({ target: "agent", revision: 1 });
+  const snapped = transitionMobilePanel(initial, {
+    type: "command",
+    selection: { target: "agent-list", revision: 2, immediate: true },
+  });
+
+  expect(snapped.animationTarget).toBeUndefined();
+  expect(snapped.snapTarget).toBe("agent-list");
+  expect(snapped.state).toEqual({
+    target: "agent-list",
+    revision: 2,
+    gesture: null,
+    motionTarget: "agent-list",
+    settledTarget: "agent-list",
+    settledRevision: 2,
+  });
+  expect(canBeginMobilePanelGesture(snapped.state, "agent-list", -1)).toBe(true);
+});

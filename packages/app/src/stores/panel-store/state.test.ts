@@ -246,4 +246,24 @@ describe("panel-store wide navigation overlay", () => {
       expect(usePanelStore.getState().mobilePanel.revision).toBeGreaterThan(openedRevision);
     },
   );
+
+  it("publishes an immediate revision when snapping the mobile sidebar open", () => {
+    const panels = usePanelStore.getState();
+    panels.showMobileAgentList();
+    const opening = usePanelStore.getState().mobilePanel;
+
+    panels.snapMobileAgentList();
+    expect(usePanelStore.getState().mobilePanel).toEqual({
+      target: "agent-list",
+      revision: opening.revision + 1,
+      immediate: true,
+    });
+
+    // A normal selection afterward returns to animated transitions without retaining immediate.
+    panels.showMobileAgent();
+    expect(usePanelStore.getState().mobilePanel).toEqual({
+      target: "agent",
+      revision: opening.revision + 2,
+    });
+  });
 });

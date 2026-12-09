@@ -634,6 +634,7 @@ test.describe("Settings — compact master-detail", () => {
     await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await expectContextPreserved();
     await openSettingsFromCompactSidebar(page);
+    await expect(page.getByTestId("sidebar-close")).toBeHidden();
     const backFrames = await captureCompactSidebarReturn(page, async () => {
       await page.goBack();
     });
@@ -649,8 +650,7 @@ test.describe("Settings — compact master-detail", () => {
       (frame) => !frame.pathname.startsWith("/settings"),
     );
     expect(backWorkspaceFrames.length).toBeGreaterThan(0);
-    // Browser Back pops /settings immediately; `"restore"` then slides the sidebar open.
-    expect(backWorkspaceFrames.at(-1)?.sidebarVisible).toBe(true);
+    expect(backWorkspaceFrames.every((frame) => frame.sidebarVisible)).toBe(true);
     await expectCompactSidebarOpen(page);
     await closeCompactSidebar(page);
   });
