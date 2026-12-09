@@ -56,6 +56,7 @@ import {
   listingAuthorAvatar,
   listingImages,
   listingText,
+  installedPluginIcon,
 } from "./listing";
 import { PluginActionsMenu } from "./menus";
 import { updatePlugins, usePluginOperation, type PluginOperation } from "./operations";
@@ -380,7 +381,7 @@ function PluginIdentityHeader({
   const { t } = useTranslation();
   return (
     <View style={styles.identityHeader}>
-      <PluginTile name={model.name} icon={listing.icon} size="lg" />
+      <PluginTile name={model.name} icon={installedPluginIcon(plugin) ?? listing.icon} size="lg" />
       <View style={styles.identity}>
         <View style={styles.nameRow}>
           <Text style={styles.name} numberOfLines={2} testID="plugin-page-name">
@@ -570,7 +571,7 @@ function UnlistedPluginView({
         </View>
       )}
       <View style={styles.localHeader}>
-        <PluginTile name={model.name} size="lg" />
+        <PluginTile name={model.name} icon={installedPluginIcon(plugin)} size="lg" />
         <View style={styles.identity}>
           <View style={styles.nameRow}>
             <Text style={styles.name} numberOfLines={1} testID="plugin-page-name">
