@@ -3534,8 +3534,10 @@ export const es: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connect to this host to manage workspaces",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",

@@ -3496,8 +3496,10 @@ export const ja: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "ワークスペースを管理するにはこのホストに接続してください",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "ターミナルプロファイルを管理するにはこのホストに接続してください",
         sectionTitle: "ターミナルプロファイル",

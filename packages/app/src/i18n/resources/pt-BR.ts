@@ -3516,8 +3516,10 @@ export const ptBR: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Conecte-se a este host para gerenciar workspaces",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Conecte-se a este host para gerenciar perfis de terminal",
         sectionTitle: "Perfis de terminal",

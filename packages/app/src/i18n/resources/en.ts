@@ -3620,7 +3620,20 @@ export const en = {
         },
       },
       workspaces: {
+        archiveAfterMerge: {
+          label: "Archive merged PR workspaces",
+          description:
+            "Automatically archive clean Paseo workspaces after their pull request is merged",
+        },
         unavailable: "Connect to this host to manage workspaces",
+      },
+      terminalAgents: {
+        title: "Terminal agents",
+        hooks: {
+          label: "Enable terminal agent hooks",
+          description:
+            "Get notifications and status from terminal agents. This installs hooks in your agent config files.",
+        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",

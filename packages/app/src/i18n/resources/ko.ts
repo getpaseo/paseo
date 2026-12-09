@@ -3547,8 +3547,10 @@ export const ko: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "워크스페이스를 관리하려면 이 호스트에 연결하세요",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "터미널 프로필을 관리하려면 이 호스트에 연결하세요",
         sectionTitle: "터미널 프로필",
