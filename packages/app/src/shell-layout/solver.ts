@@ -466,10 +466,11 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   });
   const leadingWidth = canDockSidebars ? candidateLeadingWidth : viewport.width;
 
-  const workspaceRowWidth =
-    division && leadingDocked
-      ? division.contentWidth
-      : Math.max(0, usableWidth - (leadingDocked ? leadingWidth : 0));
+  // WindowLayoutDivisionGap reserves the hinge gap (plus the sidebar slot when hidden),
+  // so a live division always constrains workspaceRowWidth to division.contentWidth.
+  const workspaceRowWidth = division
+    ? division.contentWidth
+    : Math.max(0, usableWidth - (leadingDocked ? leadingWidth : 0));
 
   const trailingPlacement = resolveTrailingPlacement({
     chromeEnabled: intent.chromeEnabled,

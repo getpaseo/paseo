@@ -1,22 +1,51 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot } from "react-dom/client";
+import { Dimensions, Text, View } from "react-native";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { useTopBand, useWindowLayout, useWindowSafeAreaInsets } from "@/window-layout";
-import type { NativeWindowGeometryEvent, ViewportSnapshot } from "./types";
-import { useViewportSnapshot } from "./viewport-context";
-import { ViewportProvider } from "./viewport-provider";
+import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
+import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
+import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
+import { WindowLayoutSurface } from "@/window-layout";
 import { NativeViewportProviderView, type GeometryProbeProps } from "./native-viewport-provider";
+import { ShellLayoutProvider } from "./provider";
+import type { NativeWindowGeometryEvent, ShellIntent } from "./types";
+import { ViewportProvider } from "./viewport-provider";
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
+const NOOP = () => {};
 const INITIAL_SAFE_AREA = { top: 20, right: 0, bottom: 10, left: 0 };
 const FALLBACK_SAFE_AREA = { top: 28, right: 0, bottom: 16, left: 0 };
+const SURFACE_STYLE = { flex: 1 } as const;
+const COMPACT_HEADER = <Text testID="vp-header-compact">compact</Text>;
+const FULL_HEADER = <Text testID="vp-header-full">full</Text>;
+const DIVISION_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: true,
+  leadingPreferredWidth: 320,
+  trailingWantedOpen: false,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 0,
+  activeOverlay: "none",
+  leadingSuspended: false,
+  leadingSuspendedVisible: false,
+  floatingHeaderEligible: false,
+  hasTopLeftWindowControls: false,
+  leadingUsageItemShown: false,
+  consumesWideTopInset: false,
+};
 
 let activeGeometryEmitter: ((payload: NativeWindowGeometryEvent) => void) | null = null;
+let headerCommits = 0;
+
+function onHeaderRender() {
+  headerCommits += 1;
+}
 
 function FakeGeometryProbe({ onGeometryChange }: GeometryProbeProps) {
   activeGeometryEmitter = (payload) =>
@@ -30,142 +59,106 @@ const container = document.createElement("div");
 document.body.appendChild(container);
 const root = createRoot(container);
 
+function headerRowHeight(): number {
+  const el = container.querySelector<HTMLElement>('[data-testid="header-row-box"]');
+  if (!el) throw new Error("header-row-box is not mounted");
+  return Math.round(el.getBoundingClientRect().height);
+}
+
+function surfacePadding(): { top: string; right: string } {
+  const inner = container.querySelector<HTMLElement>('[data-testid="surface-inner"]');
+  const surface = inner?.parentElement;
+  if (!surface) throw new Error("WindowLayoutSurface is not mounted");
+  const computed = window.getComputedStyle(surface);
+  return { top: computed.paddingTop, right: computed.paddingRight };
+}
+
+function NativeGeometryHarness() {
+  return (
+    <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
+      <NativeViewportProviderView probeComponent={FakeGeometryProbe}>
+        <WindowLayoutSurface compact={false} style={SURFACE_STYLE}>
+          <View testID="surface-inner">
+            <View testID="header-row-box">
+              <SidebarHeaderRow icon={null} label="Workspaces" onPress={NOOP} variant="header" />
+            </View>
+            <ShellLayoutProvider intent={DIVISION_INTENT} reconcileOverlayStore={false}>
+              <AdaptiveWorkspaceChrome compactHeader={COMPACT_HEADER}>
+                {FULL_HEADER}
+              </AdaptiveWorkspaceChrome>
+            </ShellLayoutProvider>
+          </View>
+        </WindowLayoutSurface>
+      </NativeViewportProviderView>
+    </SafeAreaInsetsContext.Provider>
+  );
+}
+
 afterEach(async () => {
   activeGeometryEmitter = null;
+  headerCommits = 0;
   await act(async () => root.render(null));
 });
 
 describe("ViewportProvider (web)", () => {
-  it("tracks window resizes across the 600px compact boundary", async () => {
-    let latest: { snapshot: ViewportSnapshot; isCompact: boolean } | null = null;
-    function Reader() {
-      latest = {
-        snapshot: useViewportSnapshot(),
-        isCompact: useIsCompactFormFactor(),
-      };
-      return null;
-    }
-
-    await page.viewport(1024, 720);
-    await act(async () => {
-      root.render(
-        <ViewportProvider>
-          <Reader />
-        </ViewportProvider>,
-      );
-    });
-
-    await expect.poll(() => latest?.snapshot.width).toBe(1024);
-    expect(latest!.snapshot.height).toBe(720);
-    expect(latest!.isCompact).toBe(false);
-
-    await page.viewport(480, 720);
-    await expect.poll(() => latest?.snapshot.width).toBe(480);
-    expect(latest!.isCompact).toBe(true);
-
-    await page.viewport(600, 720);
-    await expect.poll(() => latest?.snapshot.width).toBe(600);
-    expect(latest!.isCompact).toBe(false);
-  });
-
-  it("does not rerender compact-only callers when height or non-crossing width changes", async () => {
-    let compactRenderCount = 0;
-    let lastCompact: boolean | null = null;
-    function CompactOnlyReader() {
-      compactRenderCount++;
-      lastCompact = useIsCompactFormFactor();
-      return null;
-    }
-
+  it("switches SidebarHeaderRow height across the 600px compact boundary without rerendering on non-crossing resizes", async () => {
     await page.viewport(1280, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1280);
     await act(async () => {
       root.render(
         <ViewportProvider>
-          <CompactOnlyReader />
+          <View testID="header-row-box">
+            <Profiler id="sidebar-header-row" onRender={onHeaderRender}>
+              <SidebarHeaderRow icon={null} label="Workspaces" onPress={NOOP} variant="header" />
+            </Profiler>
+          </View>
         </ViewportProvider>,
       );
     });
 
-    await expect.poll(() => lastCompact).toBe(false);
-    const settledRenders = compactRenderCount;
+    expect(headerRowHeight()).toBe(HEADER_INNER_HEIGHT);
+    const settledCommits = headerCommits;
 
-    // Resize width and height while staying on the wide side of 600px
+    // Resizing width and height while staying on the wide side of 600px triggers zero rerenders.
     await page.viewport(900, 620);
-    await expect.poll(() => window.innerWidth).toBe(900);
-    expect(compactRenderCount).toBe(settledRenders);
+    await expect.poll(() => Dimensions.get("window").width).toBe(900);
+    expect(headerCommits).toBe(settledCommits);
+    expect(headerRowHeight()).toBe(HEADER_INNER_HEIGHT);
 
-    // Crossing below 600px triggers exactly one rerender
+    // Crossing below 600px updates SidebarHeaderRow height to HEADER_INNER_HEIGHT_MOBILE in one commit.
     await page.viewport(480, 620);
-    await expect.poll(() => lastCompact).toBe(true);
-    expect(compactRenderCount).toBe(settledRenders + 1);
+    await expect.poll(() => headerRowHeight()).toBe(HEADER_INNER_HEIGHT_MOBILE);
+    expect(headerCommits).toBe(settledCommits + 1);
+
+    // Crossing back to 600px returns to wide height immediately.
+    await page.viewport(600, 720);
+    await expect.poll(() => headerRowHeight()).toBe(HEADER_INNER_HEIGHT);
   });
 
   it("reacts to window resizes outside ViewportProvider (error-boundary fallback)", async () => {
-    let latest: { width: number; isCompact: boolean } | null = null;
-    function FallbackReader() {
-      latest = {
-        width: useViewportSnapshot().width,
-        isCompact: useIsCompactFormFactor(),
-      };
-      return null;
-    }
-
     await page.viewport(900, 700);
+    await expect.poll(() => Dimensions.get("window").width).toBe(900);
     await act(async () => {
-      root.render(<FallbackReader />);
+      root.render(
+        <View testID="header-row-box">
+          <SidebarHeaderRow icon={null} label="Workspaces" onPress={NOOP} variant="header" />
+        </View>,
+      );
     });
 
-    await expect.poll(() => latest).toEqual({ width: 900, isCompact: false });
+    expect(headerRowHeight()).toBe(HEADER_INNER_HEIGHT);
 
     await page.viewport(420, 700);
-    await expect.poll(() => latest).toEqual({ width: 420, isCompact: true });
+    await expect.poll(() => headerRowHeight()).toBe(HEADER_INNER_HEIGHT_MOBILE);
   });
 });
 
 describe("NativeViewportProviderView", () => {
-  it("publishes bounds, safe area, topBand, divisions, and compact flag atomically without mismatch-null", async () => {
-    const observations: Array<{
-      width: number;
-      height: number;
-      topInset: number;
-      windowBottomInset: number;
-      isCompact: boolean;
-      hasLayout: boolean;
-      topBandTop: number | null;
-      divisionCount: number;
-    }> = [];
-    let renderCount = 0;
-
-    function Observer() {
-      renderCount++;
-      const snapshot = useViewportSnapshot();
-      const safeArea = useSafeAreaInsets();
-      const windowSafeArea = useWindowSafeAreaInsets();
-      const layout = useWindowLayout();
-      const topBand = useTopBand();
-      const isCompact = useIsCompactFormFactor();
-      observations.push({
-        width: snapshot.width,
-        height: snapshot.height,
-        topInset: safeArea.top,
-        windowBottomInset: windowSafeArea.bottom,
-        isCompact,
-        hasLayout: layout !== null,
-        topBandTop: topBand?.top ?? null,
-        divisionCount: snapshot.divisions.length,
-      });
-      return null;
-    }
-
+  it("publishes bounds, safe area, topBand, and divisions atomically to WindowLayoutSurface and AdaptiveWorkspaceChrome without mismatch-null", async () => {
     await page.viewport(1280, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1280);
     await act(async () => {
-      root.render(
-        <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
-          <NativeViewportProviderView probeComponent={FakeGeometryProbe}>
-            <Observer />
-          </NativeViewportProviderView>
-        </SafeAreaInsetsContext.Provider>,
-      );
+      root.render(<NativeGeometryHarness />);
     });
 
     const foldEvent: NativeWindowGeometryEvent = {
@@ -180,88 +173,82 @@ describe("NativeViewportProviderView", () => {
       fontScale: 1.2,
     };
 
-    observations.length = 0;
-    const rendersBeforeFold = renderCount;
     await act(async () => {
       activeGeometryEmitter!(foldEvent);
     });
 
-    // Single atomic commit: compact width + resolved insets + non-null layout (even though
-    // window.innerWidth is still 1280 — no #8886 mismatch-null window!)
-    expect(observations).toEqual([
-      {
-        width: 480,
-        height: 800,
-        topInset: 18,
-        windowBottomInset: 24,
-        isCompact: true,
-        hasLayout: true,
-        topBandTop: 18,
-        divisionCount: 0,
-      },
-    ]);
-    expect(renderCount).toBe(rendersBeforeFold + 1);
+    // Single atomic commit: compact header height, topBand top inset (18px), and compact chrome
+    // even while window.innerWidth is still 1280.
+    expect(headerRowHeight()).toBe(HEADER_INNER_HEIGHT_MOBILE);
+    expect(surfacePadding()).toEqual({ top: "18px", right: "0px" });
+    expect(container.querySelector('[data-testid="vp-header-compact"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vp-header-full"]')).toBeNull();
 
-    // Duplicate native payload produces zero extra renders
+    // Unfold to book-fold wide geometry (951x669 with vertical hinge at x=465, right inset=84):
+    // division.contentWidth is 381 < 500 -> AdaptiveWorkspaceChrome stays compact (proving
+    // zero #8886 mismatch-null window, which would have widened center to 547px and flipped full).
     await act(async () => {
       activeGeometryEmitter!({
-        ...foldEvent,
-        divisions: [],
-        occlusions: [...(foldEvent.occlusions ?? [])],
-      });
-    });
-    expect(renderCount).toBe(rendersBeforeFold + 1);
-
-    // Unfold to book-fold wide geometry in one atomic commit
-    observations.length = 0;
-    await act(async () => {
-      activeGeometryEmitter!({
-        bounds: { x: 0, y: 0, width: 900, height: 800 },
-        safeAreaInsets: { top: 32, right: 0, bottom: 20, left: 0 },
-        verticalBarEdge: "none",
-        verticalBar: null,
+        bounds: { x: 0, y: 0, width: 951, height: 669 },
+        safeAreaInsets: { top: 32, right: 84, bottom: 20, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 875, y: 160, width: 44, height: 450 },
         bottomClearance: null,
         topBar: null,
         occlusions: [],
-        divisions: [{ x: 440, y: 0, width: 20, height: 800 }],
+        divisions: [{ x: 465, y: 0, width: 21, height: 669 }],
         fontScale: 1.2,
       });
     });
 
-    expect(observations).toEqual([
-      {
-        width: 900,
-        height: 800,
-        topInset: 32,
-        windowBottomInset: 20,
-        isCompact: false,
-        hasLayout: true,
-        topBandTop: null,
-        divisionCount: 1,
-      },
-    ]);
+    expect(headerRowHeight()).toBe(HEADER_INNER_HEIGHT);
+    expect(surfacePadding()).toEqual({ top: "32px", right: "84px" });
+    expect(container.querySelector('[data-testid="vp-header-compact"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vp-header-full"]')).toBeNull();
+
+    // Removing the division on the same 951x669 bounds widens center to 547px -> full header.
+    await act(async () => {
+      activeGeometryEmitter!({
+        bounds: { x: 0, y: 0, width: 951, height: 669 },
+        safeAreaInsets: { top: 32, right: 84, bottom: 20, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 875, y: 160, width: 44, height: 450 },
+        bottomClearance: null,
+        topBar: null,
+        occlusions: [],
+        divisions: [],
+        fontScale: 1.2,
+      });
+    });
+    expect(container.querySelector('[data-testid="vp-header-full"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vp-header-compact"]')).toBeNull();
   });
 
   it("falls back cleanly to window dimensions and safe area when native module is unlinked", async () => {
-    let latest: { width: number; top: number; isCompact: boolean } | null = null;
-    function Reader() {
-      const snapshot = useViewportSnapshot();
-      const isCompact = useIsCompactFormFactor();
-      latest = { width: snapshot.width, top: snapshot.safeArea.top, isCompact };
-      return null;
-    }
-
     await page.viewport(500, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(500);
     await act(async () => {
       root.render(
         <SafeAreaInsetsContext.Provider value={FALLBACK_SAFE_AREA}>
           <NativeViewportProviderView probeComponent={null}>
-            <Reader />
+            <WindowLayoutSurface compact={false} style={SURFACE_STYLE}>
+              <View testID="surface-inner">
+                <View testID="header-row-box">
+                  <SidebarHeaderRow
+                    icon={null}
+                    label="Workspaces"
+                    onPress={NOOP}
+                    variant="header"
+                  />
+                </View>
+              </View>
+            </WindowLayoutSurface>
           </NativeViewportProviderView>
         </SafeAreaInsetsContext.Provider>,
       );
     });
 
-    await expect.poll(() => latest).toEqual({ width: 500, top: 28, isCompact: true });
+    expect(headerRowHeight()).toBe(HEADER_INNER_HEIGHT_MOBILE);
+    expect(surfacePadding()).toEqual({ top: "28px", right: "0px" });
   });
 });

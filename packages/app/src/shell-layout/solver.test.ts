@@ -254,6 +254,22 @@ describe("solveShellLayout", () => {
     expect(layout.center.chrome.headerVariant).toBe("compact");
     // In a topBand, CompactHeader uses the titlebar height (44 on touch) instead of 8 + 56.
     expect(layout.center.chrome.headerHeight).toBe(18 + 44);
+
+    // Entering focus mode hides the sidebar, but WindowLayoutDivisionGap still reserves
+    // sidebarWidth + gap on a divided window, so center stays 381pt compact.
+    const focusedOnDivision = solveShellLayout(
+      viewport,
+      makeIntent({
+        focusMode: true,
+        leadingWantedDocked: true,
+        trailingWantedOpen: false,
+        touchPrimaryPointer: true,
+      }),
+    );
+    expect(focusedOnDivision.leading.placement).toBe("hidden");
+    expect(focusedOnDivision.center.width).toBe(381);
+    expect(focusedOnDivision.center.chrome.headerVariant).toBe("compact");
+    expect(focusedOnDivision.center.chrome.showsTabRail).toBe(false);
   });
 
   it("keeps split-screen tab and overlay state consistent around the 600pt boundary (#11542)", () => {
