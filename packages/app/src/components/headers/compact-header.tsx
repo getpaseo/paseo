@@ -46,9 +46,9 @@ interface CompactHeaderProps {
  * The phone header: the navigation button and the screen's actions sit in islands, with the title
  * left-aligned between them. Neither the header nor its islands draw a background, so it reads the
  * same in flow and floating over content (see `FloatingHeaderLayout`, whose fade gives the icons
- * contrast). Its height matches the old flat header, so anything
- * offset by the header height still lines up. In a window's top band it takes the top bar's
- * place, like the full header. The column hosting it reserves any window-chrome corner it owns.
+ * contrast). The mobile row grows when the title needs more room at a larger text size.
+ * In a window's top band it takes the top bar's place, like the full header. The column hosting
+ * it reserves any window-chrome corner it owns.
  */
 export function CompactHeader({
   navigation,
@@ -167,7 +167,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
   },
   row: {
-    height: HEADER_INNER_HEIGHT_MOBILE,
+    minHeight: HEADER_INNER_HEIGHT_MOBILE,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
