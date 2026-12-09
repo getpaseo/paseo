@@ -121,6 +121,405 @@ export function normalizeImportAgentRequest(
   };
 }
 
+export interface SelectTopImportableSessionsOptions {
+  limit: number;
+  sinceTimestamp?: number | null;
+  matchesRequestCwd?: ((candidatePath: string) => boolean) | null;
+  importedHandles?: ReadonlySet<string>;
+}
+
+export interface SelectTopImportableSessionsResult {
+  sessions: ManagedImportableProviderSession[];
+  filteredAlreadyImportedCount: number;
+}
+
+const TOP_K_HEAP_LIMIT_THRESHOLD = 1024;
+
+function isWorseCandidate(timeA: number, indexA: number, timeB: number, indexB: number): boolean {
+  if (timeA !== timeB) {
+    if (timeA !== timeA) {
+      // NaN timestamps are ordered after all valid timestamps, preserving original order on ties.
+      return timeB === timeB || indexA > indexB;
+    }
+    if (timeB !== timeB) {
+      return false;
+    }
+    return timeA < timeB;
+  }
+  return indexA > indexB;
+}
+
+function siftDownMinHeap(
+  sessions: ManagedImportableProviderSession[],
+  times: Float64Array,
+  indices: Int32Array,
+  startIndex: number,
+  size: number,
+): void {
+  const session = sessions[startIndex]!;
+  const time = times[startIndex]!;
+  const index = indices[startIndex]!;
+  let pos = startIndex;
+  const half = size >>> 1;
+
+  while (pos < half) {
+    let worstChild = (pos << 1) + 1;
+    const rightChild = worstChild + 1;
+    if (
+      rightChild < size &&
+      isWorseCandidate(
+        times[rightChild]!,
+        indices[rightChild]!,
+        times[worstChild]!,
+        indices[worstChild]!,
+      )
+    ) {
+      worstChild = rightChild;
+    }
+
+    if (!isWorseCandidate(times[worstChild]!, indices[worstChild]!, time, index)) {
+      break;
+    }
+
+    sessions[pos] = sessions[worstChild]!;
+    times[pos] = times[worstChild]!;
+    indices[pos] = indices[worstChild]!;
+    pos = worstChild;
+  }
+
+  sessions[pos] = session;
+  times[pos] = time;
+  indices[pos] = index;
+}
+
+function buildMinHeap(
+  sessions: ManagedImportableProviderSession[],
+  times: Float64Array,
+  indices: Int32Array,
+  size: number,
+): void {
+  for (let i = (size >>> 1) - 1; i >= 0; i -= 1) {
+    siftDownMinHeap(sessions, times, indices, i, size);
+  }
+}
+
+function beatsCandidateThreshold(timestamp: number, worstTime: number): boolean {
+  return timestamp > worstTime || (worstTime !== worstTime && timestamp === timestamp);
+}
+
+function extractHeapDescending(
+  sessions: ManagedImportableProviderSession[],
+  times: Float64Array,
+  indices: Int32Array,
+  size: number,
+  heapified: boolean,
+): ManagedImportableProviderSession[] {
+  if (size === 0) {
+    return [];
+  }
+  if (size === 1) {
+    return [sessions[0]!];
+  }
+  if (!heapified) {
+    buildMinHeap(sessions, times, indices, size);
+  }
+
+  const result: ManagedImportableProviderSession[] = [];
+  result.length = size;
+  let remaining = size;
+  for (let outIndex = size - 1; outIndex >= 0; outIndex -= 1) {
+    result[outIndex] = sessions[0]!;
+    remaining -= 1;
+    if (remaining > 0) {
+      sessions[0] = sessions[remaining]!;
+      times[0] = times[remaining]!;
+      indices[0] = indices[remaining]!;
+      siftDownMinHeap(sessions, times, indices, 0, remaining);
+    }
+  }
+  return result;
+}
+
+function compareCollectedCandidates(
+  a: { time: number; index: number },
+  b: { time: number; index: number },
+): number {
+  const timeA = a.time;
+  const timeB = b.time;
+  if (timeA !== timeB) {
+    if (timeA !== timeA) {
+      return timeB === timeB ? 1 : a.index - b.index;
+    }
+    if (timeB !== timeB) {
+      return -1;
+    }
+    return timeB - timeA;
+  }
+  return a.index - b.index;
+}
+
+function countAlreadyImportedSessions(
+  sessions: readonly ManagedImportableProviderSession[],
+  sinceTimestamp: number | null,
+  matchesRequestCwd: ((candidatePath: string) => boolean) | null,
+  importedHandles: ReadonlySet<string>,
+): number {
+  let filteredAlreadyImportedCount = 0;
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i]!;
+    if (matchesRequestCwd && !matchesRequestCwd(session.cwd)) {
+      continue;
+    }
+    if (sinceTimestamp !== null && session.lastActivityAt.getTime() < sinceTimestamp) {
+      continue;
+    }
+    if (isMetadataGenerationSession(session)) {
+      continue;
+    }
+    if (
+      importedHandles.has(toProviderSessionHandleKey(session.provider, session.providerHandleId))
+    ) {
+      filteredAlreadyImportedCount += 1;
+    }
+  }
+  return filteredAlreadyImportedCount;
+}
+
+function selectTopSingleImportableSession(
+  sessions: readonly ManagedImportableProviderSession[],
+  sinceTimestamp: number | null,
+  matchesRequestCwd: ((candidatePath: string) => boolean) | null,
+  importedHandles: ReadonlySet<string> | undefined,
+): SelectTopImportableSessionsResult {
+  const hasImportedHandles = importedHandles !== undefined && importedHandles.size > 0;
+  let filteredAlreadyImportedCount = 0;
+  let bestSession: ManagedImportableProviderSession | null = null;
+  let bestTime = Number.NaN;
+
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i]!;
+    if (matchesRequestCwd && !matchesRequestCwd(session.cwd)) {
+      continue;
+    }
+    const timestamp = session.lastActivityAt.getTime();
+    if (sinceTimestamp !== null && timestamp < sinceTimestamp) {
+      continue;
+    }
+    if (
+      !hasImportedHandles &&
+      bestSession !== null &&
+      !beatsCandidateThreshold(timestamp, bestTime)
+    ) {
+      continue;
+    }
+    if (isMetadataGenerationSession(session)) {
+      continue;
+    }
+    if (
+      hasImportedHandles &&
+      importedHandles.has(toProviderSessionHandleKey(session.provider, session.providerHandleId))
+    ) {
+      filteredAlreadyImportedCount += 1;
+      continue;
+    }
+    if (bestSession === null || beatsCandidateThreshold(timestamp, bestTime)) {
+      bestSession = session;
+      bestTime = timestamp;
+    }
+  }
+
+  return {
+    sessions: bestSession ? [bestSession] : [],
+    filteredAlreadyImportedCount,
+  };
+}
+
+function selectTopKImportableSessionsWithHeap(
+  sessions: readonly ManagedImportableProviderSession[],
+  maxItems: number,
+  sinceTimestamp: number | null,
+  matchesRequestCwd: ((candidatePath: string) => boolean) | null,
+  importedHandles: ReadonlySet<string> | undefined,
+): SelectTopImportableSessionsResult {
+  const hasImportedHandles = importedHandles !== undefined && importedHandles.size > 0;
+  const heapSessions: ManagedImportableProviderSession[] = [];
+  heapSessions.length = maxItems;
+  const heapTimes = new Float64Array(maxItems);
+  const heapIndices = new Int32Array(maxItems);
+  let heapSize = 0;
+  let heapified = false;
+  let filteredAlreadyImportedCount = 0;
+
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i]!;
+    if (matchesRequestCwd && !matchesRequestCwd(session.cwd)) {
+      continue;
+    }
+    const timestamp = session.lastActivityAt.getTime();
+    if (sinceTimestamp !== null && timestamp < sinceTimestamp) {
+      continue;
+    }
+    if (heapified && !hasImportedHandles && !beatsCandidateThreshold(timestamp, heapTimes[0]!)) {
+      continue;
+    }
+    if (isMetadataGenerationSession(session)) {
+      continue;
+    }
+    if (
+      hasImportedHandles &&
+      importedHandles.has(toProviderSessionHandleKey(session.provider, session.providerHandleId))
+    ) {
+      filteredAlreadyImportedCount += 1;
+      continue;
+    }
+    if (!heapified) {
+      heapSessions[heapSize] = session;
+      heapTimes[heapSize] = timestamp;
+      heapIndices[heapSize] = i;
+      heapSize += 1;
+      if (heapSize === maxItems) {
+        buildMinHeap(heapSessions, heapTimes, heapIndices, maxItems);
+        heapified = true;
+      }
+      continue;
+    }
+    if (!beatsCandidateThreshold(timestamp, heapTimes[0]!)) {
+      continue;
+    }
+    heapSessions[0] = session;
+    heapTimes[0] = timestamp;
+    heapIndices[0] = i;
+    siftDownMinHeap(heapSessions, heapTimes, heapIndices, 0, maxItems);
+  }
+
+  return {
+    sessions: extractHeapDescending(heapSessions, heapTimes, heapIndices, heapSize, heapified),
+    filteredAlreadyImportedCount,
+  };
+}
+
+function selectAllImportableSessionsSorted(
+  sessions: readonly ManagedImportableProviderSession[],
+  maxItems: number,
+  hasFiniteLimit: boolean,
+  sinceTimestamp: number | null,
+  matchesRequestCwd: ((candidatePath: string) => boolean) | null,
+  importedHandles: ReadonlySet<string> | undefined,
+): SelectTopImportableSessionsResult {
+  const hasImportedHandles = importedHandles !== undefined && importedHandles.size > 0;
+  let filteredAlreadyImportedCount = 0;
+  const collected: Array<{
+    session: ManagedImportableProviderSession;
+    time: number;
+    index: number;
+  }> = [];
+
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i]!;
+    if (matchesRequestCwd && !matchesRequestCwd(session.cwd)) {
+      continue;
+    }
+    const timestamp = session.lastActivityAt.getTime();
+    if (sinceTimestamp !== null && timestamp < sinceTimestamp) {
+      continue;
+    }
+    if (isMetadataGenerationSession(session)) {
+      continue;
+    }
+    if (
+      hasImportedHandles &&
+      importedHandles.has(toProviderSessionHandleKey(session.provider, session.providerHandleId))
+    ) {
+      filteredAlreadyImportedCount += 1;
+      continue;
+    }
+    collected.push({ session, time: timestamp, index: i });
+  }
+
+  collected.sort(compareCollectedCandidates);
+  const resultCount = hasFiniteLimit && collected.length > maxItems ? maxItems : collected.length;
+  const result: ManagedImportableProviderSession[] = [];
+  result.length = resultCount;
+  for (let i = 0; i < resultCount; i += 1) {
+    result[i] = collected[i]!.session;
+  }
+
+  return {
+    sessions: result,
+    filteredAlreadyImportedCount,
+  };
+}
+
+export function selectTopImportableSessions(
+  sessions: readonly ManagedImportableProviderSession[],
+  options: SelectTopImportableSessionsOptions,
+): SelectTopImportableSessionsResult {
+  const count = sessions.length;
+  if (count === 0) {
+    return { sessions: [], filteredAlreadyImportedCount: 0 };
+  }
+
+  const sinceTimestamp = options.sinceTimestamp ?? null;
+  const matchesRequestCwd = options.matchesRequestCwd ?? null;
+  const importedHandles = options.importedHandles;
+  const rawLimit = options.limit;
+  const hasFiniteLimit = Number.isFinite(rawLimit);
+  let maxItems = count;
+  if (Number.isNaN(rawLimit) || rawLimit <= 0) {
+    maxItems = 0;
+  } else if (hasFiniteLimit) {
+    maxItems = Math.trunc(rawLimit);
+  }
+
+  if (maxItems === 0) {
+    if (!importedHandles || importedHandles.size === 0) {
+      return { sessions: [], filteredAlreadyImportedCount: 0 };
+    }
+    return {
+      sessions: [],
+      filteredAlreadyImportedCount: countAlreadyImportedSessions(
+        sessions,
+        sinceTimestamp,
+        matchesRequestCwd,
+        importedHandles,
+      ),
+    };
+  }
+
+  if (maxItems === 1) {
+    return selectTopSingleImportableSession(
+      sessions,
+      sinceTimestamp,
+      matchesRequestCwd,
+      importedHandles,
+    );
+  }
+
+  const useBoundedHeap =
+    hasFiniteLimit &&
+    maxItems < count &&
+    (maxItems <= TOP_K_HEAP_LIMIT_THRESHOLD || maxItems * 2 < count);
+
+  if (useBoundedHeap) {
+    return selectTopKImportableSessionsWithHeap(
+      sessions,
+      maxItems,
+      sinceTimestamp,
+      matchesRequestCwd,
+      importedHandles,
+    );
+  }
+
+  return selectAllImportableSessionsSorted(
+    sessions,
+    maxItems,
+    hasFiniteLimit,
+    sinceTimestamp,
+    matchesRequestCwd,
+    importedHandles,
+  );
+}
+
 export async function listImportableProviderSessions(
   input: ListImportableProviderSessionsInput,
 ): Promise<ListImportableProviderSessionsResult> {
@@ -144,36 +543,22 @@ export async function listImportableProviderSessions(
     providerFilter,
     cwd: request.cwd,
   });
-  let filteredAlreadyImportedCount = 0;
-  const candidates: ManagedImportableProviderSession[] = [];
   const matchesRequestCwd = request.cwd ? createRealpathAwarePathMatcher(request.cwd) : null;
-  for (const session of listing.sessions) {
-    if (matchesRequestCwd && !matchesRequestCwd(session.cwd)) {
-      continue;
-    }
-    if (sinceTimestamp !== null && session.lastActivityAt.getTime() < sinceTimestamp) {
-      continue;
-    }
-    if (isMetadataGenerationSession(session)) {
-      continue;
-    }
-    if (
-      importedHandles.has(toProviderSessionHandleKey(session.provider, session.providerHandleId))
-    ) {
-      filteredAlreadyImportedCount += 1;
-      continue;
-    }
-    candidates.push(session);
-  }
+  const { sessions: selectedSessions, filteredAlreadyImportedCount } = selectTopImportableSessions(
+    listing.sessions,
+    {
+      limit,
+      sinceTimestamp,
+      matchesRequestCwd,
+      importedHandles,
+    },
+  );
 
-  const entries = candidates
-    .sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime())
-    .slice(0, limit)
-    .map((descriptor) =>
-      toRecentProviderSessionDescriptorPayload(descriptor, {
-        providerLabel: providerSnapshotManager.getProviderLabel(descriptor.provider),
-      }),
-    );
+  const entries = selectedSessions.map((descriptor) =>
+    toRecentProviderSessionDescriptorPayload(descriptor, {
+      providerLabel: providerSnapshotManager.getProviderLabel(descriptor.provider),
+    }),
+  );
 
   return {
     entries,
