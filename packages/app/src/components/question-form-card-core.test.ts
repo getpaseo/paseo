@@ -5,6 +5,7 @@ import {
   parseQuestionFormQuestions,
   questionShowsTextInput,
   resolveDismissLabel,
+  resolveTextDirection,
   shouldSubmitEmptyOnDismiss,
 } from "./question-form-card-core";
 
@@ -171,5 +172,26 @@ describe("question form card core", () => {
       { label: "Tabs", description: "One tab per section", preview: "<Tabs>\n  <Tab />\n</Tabs>" },
       { label: "Single page", description: undefined, preview: undefined },
     ]);
+  });
+});
+
+describe("resolveTextDirection", () => {
+  test.each([
+    ["איזה מסד נתונים נשתמש בו?", "rtl"],
+    ["أي قاعدة بيانات نستخدم؟", "rtl"],
+    ["کدام پایگاه داده مناسب است؟", "rtl"],
+    ["Which database should we use?", "ltr"],
+    ["`code` איזה מסד נתונים נשתמש בו?", "rtl"],
+    ["Redis איזה מסד נתונים נשתמש בו?", "rtl"],
+    ["Which database for sessions (סשנים)?", "ltr"],
+    ["ראו https://example.com/long/path וגם src/very/long/file.ts כאן", "rtl"],
+    ["[בחירה בעברית](https://example.com/long/path) מתאימה", "rtl"],
+    ["123 ١٢٣ ۱۲۳ !?", "ltr"],
+    ["א a", "ltr"],
+    ["א ַّ١", "rtl"],
+    ["```typescript\nconst variable = true;\n``` איזה מסד נתונים נשתמש בו?", "rtl"],
+    ["", "ltr"],
+  ])("resolves %s as %s", (text, direction) => {
+    expect(resolveTextDirection(text)).toBe(direction);
   });
 });

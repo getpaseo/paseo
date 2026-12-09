@@ -189,3 +189,29 @@ describe("QuestionFormCard explicit navigation", () => {
     expect(card.onRespond).not.toHaveBeenCalled();
   });
 });
+
+describe("QuestionFormCard direction", () => {
+  it("sets direction on Hebrew question and option rows", () => {
+    const card = mountCard({
+      question: "איזה מסד נתונים נשתמש בו?",
+      header: "hebrew",
+      options: [{ label: "שמירה בזיכרון", description: "מהירה מאוד" }, { label: "קובץ מקומי" }],
+      multiSelect: false,
+    });
+    expect(card.view.getByTestId("question-form-current-question").getAttribute("dir")).toBe("rtl");
+    for (const label of ["שמירה בזיכרון", "קובץ מקומי"]) {
+      expect(
+        card.view.getByRole("radio", { name: label }).firstElementChild?.getAttribute("dir"),
+      ).toBe("rtl");
+    }
+  });
+  it("leaves English question and options without rtl direction", () => {
+    const card = mountCard(singleSelectQuestion);
+    expect(card.view.getByTestId("question-form-current-question").getAttribute("dir")).not.toBe(
+      "rtl",
+    );
+    expect(
+      card.view.getByRole("radio", { name: "Codex" }).firstElementChild?.getAttribute("dir"),
+    ).not.toBe("rtl");
+  });
+});

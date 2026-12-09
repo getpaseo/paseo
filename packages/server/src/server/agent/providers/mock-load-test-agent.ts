@@ -351,6 +351,54 @@ function parseMockQuestionPrompt(prompt: AgentPromptInput): MockQuestionPromptRe
     };
   }
 
+  if (/right[-\s]to[-\s]left/i.test(text)) {
+    return {
+      questions: [
+        {
+          header: "hebrew",
+          question: "איזה מסד נתונים נשתמש בו לשמירת הסשנים?",
+          options: [
+            { label: "שמירה בזיכרון", description: "מהירה מאוד, אבל הנתונים נמחקים בהפעלה מחדש." },
+            { label: "מסד נתונים רגיל", description: "יציב וקל לגיבוי." },
+            { label: "קובץ מקומי", description: "פשוט להתחלה, פחות מתאים להרבה משתמשים." },
+          ],
+          multiSelect: false,
+          allowOther: true,
+        },
+        {
+          header: "arabicLatin",
+          question: "Redis أم Postgres: أيهما أنسب لتخزين الجلسات؟",
+          options: [
+            {
+              label: "التخزين في الذاكرة",
+              description: "سريع جدًا، لكن البيانات تُفقد عند إعادة التشغيل.",
+            },
+            { label: "قاعدة بيانات عادية", description: "مستقرة وسهلة النسخ الاحتياطي." },
+          ],
+          multiSelect: false,
+        },
+        {
+          header: "arabicCode",
+          question: "`npm run build` فشل في الخطوة الأخيرة. هل نعيد المحاولة؟",
+          options: [
+            { label: "نعم، أعد المحاولة", description: "`npm run build` مرة أخرى مع سجل مفصل." },
+            { label: "لا، توقف هنا", description: "سأراجع الخطأ بنفسي." },
+          ],
+          multiSelect: true,
+        },
+        {
+          header: "englishControl",
+          question: "Which database should we use for sessions (סשנים)?",
+          options: [
+            { label: "In memory", description: "Fast, but data is lost on restart." },
+            { label: "Regular database", description: "Stable and easy to back up." },
+          ],
+          multiSelect: false,
+        },
+      ],
+    };
+  }
+
   if (/free[-\s]?write|freeform|text[-\s]?only/i.test(text)) {
     return {
       questions: [
