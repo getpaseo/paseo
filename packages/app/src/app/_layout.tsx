@@ -118,6 +118,12 @@ import { useFaviconStatus } from "@/hooks/use-favicon-status";
 import { reportNativeUserActivity } from "@/hooks/native-user-activity";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
+import {
+  createOpenProjectLaunchCoordinator,
+  getOpenProjectTargetServerId,
+  resolveOpenProjectHostChoiceMode,
+} from "@/hooks/open-project-launch";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useOpenProject } from "@/hooks/use-open-project";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
@@ -127,7 +133,6 @@ import { polyfillCrypto } from "@/polyfills/crypto";
 import {
   getHostRuntimeStore,
   hasConfiguredLocalDaemonOverride,
-  useHostRegistryLoaded,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHosts,
@@ -759,99 +764,78 @@ interface OpenProjectEventPayload {
   path?: unknown;
 }
 
-interface PendingOpenProjectRequest {
-  id: number;
-  serverId: string;
-  path: string;
-}
-
-let nextOpenProjectRequestId = 1;
-
 function OpenProjectListener() {
   const chooseHost = useHostChooser();
-  const hostRegistryLoaded = useHostRegistryLoaded();
-  const [request, setRequest] = useState<PendingOpenProjectRequest | null>(null);
-  const [pendingPath, setPendingPath] = useState<string | null>(null);
-  const openProject = useOpenProject(request?.serverId ?? null);
-
-  const openPathOnChosenHost = useCallback(
-    (path: string) => {
-      const nextPath = path.trim();
-      if (!nextPath) {
-        return;
-      }
-
-      if (!hostRegistryLoaded) {
-        setPendingPath(nextPath);
-        return;
-      }
-
-      chooseHost({
-        title: "Choose host",
-        onChooseHost: (serverId) => {
-          setRequest({
-            id: nextOpenProjectRequestId++,
-            serverId,
-            path: nextPath,
-          });
-        },
-      });
-    },
-    [chooseHost, hostRegistryLoaded],
+  const hosts = useHosts();
+  const hasHosts = hosts.length > 0;
+  const localDaemonServerId = useLocalDaemonServerId();
+  const isLocalHostRegistered =
+    localDaemonServerId !== null && hosts.some((host) => host.serverId === localDaemonServerId);
+  const { isWaitingForHost, startupBlocker } = useHostRuntimeBootstrapState();
+  const daemonStartIsRunning = useDaemonStartIsRunning();
+  const hasDaemonStartError = useDaemonStartLastError() !== null && !isLocalHostRegistered;
+  const [coordinator] = useState(createOpenProjectLaunchCoordinator);
+  const launchState = useSyncExternalStore(
+    coordinator.subscribe,
+    coordinator.getState,
+    coordinator.getState,
   );
+  const targetServerId = getOpenProjectTargetServerId(launchState);
+  const openProject = useOpenProject(targetServerId);
+  const isHostConnected = useHostRuntimeIsConnected(targetServerId ?? "");
+
+  // Wait for startup host sources and Retry blockers to clear. If local daemon startup
+  // failed while another host is online (no Retry screen), require explicit host choice
+  // so a local folder is never auto-sent to a remote host.
+  const hostChoiceMode = resolveOpenProjectHostChoiceMode({
+    isWaitingForHost,
+    daemonStartIsRunning,
+    hasDaemonStartError,
+    startupBlocker,
+  });
 
   useEffect(() => {
-    if (!hostRegistryLoaded || !pendingPath) {
-      return;
-    }
-    const nextPath = pendingPath;
-    setPendingPath(null);
-    openPathOnChosenHost(nextPath);
-  }, [hostRegistryLoaded, openPathOnChosenHost, pendingPath]);
-
-  useEffect(() => {
-    if (!request) {
-      return;
-    }
-    let cancelled = false;
-    void openProject(request.path).then((result) => {
-      if (cancelled) {
-        return null;
-      }
-
-      if (!result.ok) {
-        setRequest((current) => (current?.id === request.id ? null : current));
-        return null;
-      }
-
-      setRequest((current) => (current?.id === request.id ? null : current));
-      return null;
+    coordinator.sync({
+      hostChoiceMode,
+      hasHosts,
+      isHostConnected,
+      chooseHost,
+      openProject,
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [openProject, request]);
+  }, [
+    chooseHost,
+    coordinator,
+    hasHosts,
+    hostChoiceMode,
+    isHostConnected,
+    launchState,
+    openProject,
+  ]);
 
+  // Reading the pending path consumes it, so this effect must not re-run and discard the reply.
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
+    function queuePath(path: string) {
+      if (!disposed) {
+        coordinator.queuePath(path);
+      }
+    }
+
     void getDesktopHost()
       ?.getPendingOpenProject?.()
       ?.then((pending) => {
-        if (!disposed && pending) {
-          openPathOnChosenHost(pending);
+        if (pending) {
+          queuePath(pending);
         }
         return;
       })
       .catch(() => undefined);
 
-    // Listen for hot-start paths relayed via the second-instance event.
     void listenToDesktopEvent<OpenProjectEventPayload>("open-project", (payload) => {
-      if (disposed) {
-        return;
+      if (typeof payload?.path === "string") {
+        queuePath(payload.path);
       }
-      const nextPath = typeof payload?.path === "string" ? payload.path.trim() : "";
-      openPathOnChosenHost(nextPath);
     })
       .then((dispose) => {
         if (disposed) {
@@ -867,7 +851,7 @@ function OpenProjectListener() {
       disposed = true;
       unlisten?.();
     };
-  }, [openPathOnChosenHost]);
+  }, [coordinator]);
 
   return null;
 }

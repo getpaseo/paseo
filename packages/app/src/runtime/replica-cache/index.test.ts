@@ -1601,6 +1601,39 @@ it("retains a workspace's waiting count across reload and invalidates rows writt
   });
 });
 
+it("retains a workspace's heartbeat count across reload and invalidates rows written without it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const beating = normalizeWorkspaceDescriptor({ ...workspacePayload(), heartbeatCount: 2 });
+  baseline.workspaces.set(beating.id, beating);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.workspaces.get(beating.id)?.heartbeatCount).toBe(2);
+
+  // A row written before the count was stored would restore with no heartbeats while the cursor
+  // stayed current, so it must invalidate the workspace cursor instead.
+  const key = `${SERVER_ID}:workspace:${beating.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.heartbeatCount;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
 it("restores agent metadata for plugins when the directory cache reopens", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);

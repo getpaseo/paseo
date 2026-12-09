@@ -50,6 +50,7 @@ interface PluginRuntimePort {
   isToolPluginAvailable?: PluginRuntime["isToolPluginAvailable"];
   callTool?: PluginRuntime["callTool"];
   emit?: PluginLifecycle["emit"];
+  hasHook?(name: Parameters<PluginLifecycle["emit"]>[0]): boolean;
   drainEvents?: PluginRuntime["drainEvents"];
   before?: PluginLifecycle["before"];
   wait?: PluginLifecycle["wait"];
@@ -171,6 +172,10 @@ export class PluginService {
       if (error) this.errors.set(pluginId, error);
       this.notify(pluginId);
     });
+  }
+
+  hasHook(name: Parameters<PluginLifecycle["emit"]>[0]): boolean {
+    return this.runtime.hasHook?.(name) ?? false;
   }
 
   readonly emit: PluginLifecycle["emit"] = (name, event) => {

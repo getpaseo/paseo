@@ -38,6 +38,8 @@ export interface SidebarStatusWorkspacePlacement extends SidebarWorkspacePlaceme
   statusEnteredAt: Date | null;
   /** Everything the workspace's agents wait on, from the descriptor. 0 from an older daemon. */
   waitingOn: number;
+  /** The workspace's active heartbeats, from the descriptor. 0 from an older daemon. */
+  heartbeatCount: number;
 }
 
 export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
@@ -176,6 +178,7 @@ export function createSidebarWorkspaceEntry(input: {
     statusBucket: effectiveStatus.status,
     statusEnteredAt: effectiveStatus.enteredAt,
     waitingOn: input.workspace.waitingOn ?? 0,
+    heartbeatCount: input.workspace.heartbeatCount ?? 0,
     createdAt: input.workspace.createdAt,
     lastUserMessageAt: input.workspace.lastUserMessageAt,
     archivingAt: input.workspace.archivingAt,
