@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { EdgeFade, type EdgeFadeBackdrop } from "@/components/ui/edge-fade";
-import { KeyboardTranslateView } from "@/keyboard/shift";
 import { FLOATING_CONTROL_SIZE, FLOATING_GAP, FLOATING_RAIL } from "./floating-control";
 
 /** How far the scrim reaches above the bar's top, so rows dissolve before they reach it. */
@@ -27,14 +26,13 @@ export function floatingBarClearance(bottomInset: number, contentHeight: number)
 
 /**
  * Controls floating over the bottom of a scrolling list, over a light scrim that starts at the
- * screen's bottom edge. The list reserves `floatingBarClearance` at its end. A bar that rides the
- * keyboard keeps the same gap above it.
+ * screen's bottom edge. The list reserves `floatingBarClearance` at its end. To ride the keyboard,
+ * put the bar and its list in one `KeyboardTranslateView`; the bar then keeps the same gap above it.
  */
 export function FloatingBar({
   bottomInset,
   contentHeight,
   backdrop,
-  ridesKeyboard = false,
   children,
   testID,
 }: {
@@ -44,14 +42,13 @@ export function FloatingBar({
   contentHeight: number;
   /** The surface behind the list, which the scrim fades to. */
   backdrop: EdgeFadeBackdrop;
-  ridesKeyboard?: boolean;
   children: ReactNode;
   testID?: string;
 }) {
   const layerStyle = styles.layer(floatingBarClearance(bottomInset, contentHeight));
   const contentStyle = styles.content(bottomInset + FLOATING_GAP);
-  const layer = (
-    <>
+  return (
+    <View style={layerStyle} pointerEvents="box-none" testID={testID}>
       <View style={styles.scrim} pointerEvents="none">
         <EdgeFade
           edge="bottom"
@@ -64,18 +61,6 @@ export function FloatingBar({
       <View style={contentStyle} pointerEvents="box-none">
         {children}
       </View>
-    </>
-  );
-  if (ridesKeyboard) {
-    return (
-      <KeyboardTranslateView style={layerStyle} pointerEvents="box-none" testID={testID}>
-        {layer}
-      </KeyboardTranslateView>
-    );
-  }
-  return (
-    <View style={layerStyle} pointerEvents="box-none" testID={testID}>
-      {layer}
     </View>
   );
 }

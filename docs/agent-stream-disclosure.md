@@ -98,7 +98,9 @@ The keyboard never changes the list's size, padding or offset. `KeyboardTranslat
 and the composer together on the UI thread, and the composer viewport clips the top of the list
 while the keyboard is open. Do not add a keyboard-sized inset to keep that content reachable: it can
 only commit after the motion, and while detached or holding nothing corrects for it, so every row
-jumps by the keyboard height after the keyboard settles.
+jumps by the keyboard height after the keyboard settles. An inverted list, like the phone command
+center's, is the exception: it reserves the lift at its far end (`KeyboardReservation` as its footer),
+where growing moves no visible row, so the clipped end still scrolls into view.
 
 ### The hold
 

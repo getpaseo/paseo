@@ -1,18 +1,29 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, type ReactElement, type ReactNode } from "react";
 import { BackHandler, Keyboard, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingBar, floatingBarClearance } from "@/components/ui/floating-bar";
 import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
-import { KeyboardReservation } from "@/keyboard/shift";
+import { KeyboardReservation, KeyboardTranslateView } from "@/keyboard/shift";
+
+/** The two ends of the results list, which is inverted: its near end sits under the bar. */
+export interface CommandCenterListEnds {
+  /** The room the near end leaves under the floating bar. */
+  nearEndClearance: number;
+  /** Renders at the far end, so that end scrolls into view while the keyboard lifts the list. */
+  farEnd: ReactElement;
+}
 
 /**
  * The command center on a phone: the whole screen. The scope bar (tabs or a sub-list's Back) heads
  * it in a solid band under the status bar; the results fill the rest, under a floating bar (the
- * search field and close button) that rides the keyboard. It renders in the app tree rather than
- * a modal so the keyboard providers reach it. `children` renders the results with the clearance
- * their end leaves under the bar.
+ * search field and close button). It renders in the app tree rather than a modal so the keyboard
+ * providers reach it.
+ *
+ * The keyboard moves the results and the bar as one view, the way the chat moves its list and
+ * composer (docs/agent-stream-disclosure.md): it never resizes the list, so no row lays out during
+ * the motion. The band and the results frame stay put, and the frame clips what rises past it.
  */
 export function CommandCenterFullscreen({
   panelRef,
@@ -25,7 +36,7 @@ export function CommandCenterFullscreen({
   onRequestClose: () => void;
   scopeBar: ReactNode;
   fieldRow: ReactNode;
-  children: (endClearance: number) => ReactNode;
+  children: (ends: CommandCenterListEnds) => ReactNode;
 }) {
   const insets = useSafeAreaInsets();
   useEffect(() => {
@@ -44,21 +55,27 @@ export function CommandCenterFullscreen({
         {scopeBar}
       </View>
       <View style={styles.results}>
-        {children(floatingBarClearance(insets.bottom, FLOATING_CONTROL_SIZE))}
-        <KeyboardReservation />
+        <KeyboardTranslateView style={LIFTED_STYLE}>
+          {children({
+            nearEndClearance: floatingBarClearance(insets.bottom, FLOATING_CONTROL_SIZE),
+            farEnd: <KeyboardReservation />,
+          })}
+          <FloatingBar
+            bottomInset={insets.bottom}
+            contentHeight={FLOATING_CONTROL_SIZE}
+            backdrop="surface0"
+            testID="command-center-bar"
+          >
+            {fieldRow}
+          </FloatingBar>
+        </KeyboardTranslateView>
       </View>
-      <FloatingBar
-        bottomInset={insets.bottom}
-        contentHeight={FLOATING_CONTROL_SIZE}
-        backdrop="surface0"
-        ridesKeyboard
-        testID="command-center-bar"
-      >
-        {fieldRow}
-      </FloatingBar>
     </View>
   );
 }
+
+// A plain style: it lands on a Reanimated view, which must not carry Unistyles (docs/unistyles.md).
+const LIFTED_STYLE = { flex: 1 } as const;
 
 const styles = StyleSheet.create((theme) => ({
   frame: (top: number) => ({

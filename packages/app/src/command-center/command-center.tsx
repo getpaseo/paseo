@@ -321,13 +321,11 @@ function useWorkspaceRows(
     });
   }, [active, archivedWorkspaces, hosts, iconDataByProjectViewKey, projects, showHost]);
 
-  return {
-    active,
-    archived,
-    // Opening a workspace route loads that workspace before the rest of the directory, so rows
-    // are no sign that the list is complete.
-    loading: agentsLoading || projectsLoading || workspacesArriving,
-  };
+  // Opening a workspace route loads that workspace before the rest of the directory, so rows
+  // are no sign that the list is complete.
+  const loading = agentsLoading || projectsLoading || workspacesArriving;
+  // A new object would rebuild every section, and every mounted row, on each render.
+  return useMemo(() => ({ active, archived, loading }), [active, archived, loading]);
 }
 
 /**
@@ -1404,14 +1402,16 @@ export function CommandCenter() {
             scopeBar={scopeBar}
             fieldRow={fullscreenField}
           >
-            {(endClearance) => (
+            {({ nearEndClearance, farEnd }) => (
               <>
                 {searchError}
                 <FlatList
                   ref={listRef}
                   inverted
-                  contentContainerStyle={styles.fullscreenResults(endClearance)}
+                  contentContainerStyle={styles.fullscreenResults(nearEndClearance)}
+                  ListFooterComponent={farEnd}
                   {...commonListProps}
+                  initialNumToRender={FULLSCREEN_INITIAL_ROWS}
                 />
               </>
             )}
@@ -1654,6 +1654,13 @@ function FileSearchLoadingIndicator({ loading, label }: { loading: boolean; labe
   );
 }
 
+/**
+ * The phone list renders its whole first window as it opens, before the keyboard starts to rise.
+ * Rendered in batches, the last rows would commit during the keyboard's motion, and the list and
+ * bar would stall behind the keyboard for those frames.
+ */
+const FULLSCREEN_INITIAL_ROWS = 40;
+
 const styles = StyleSheet.create((theme) => ({
   overlay: {
     flex: 1,
@@ -1868,8 +1875,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
-  fullscreenResults: (endClearance: number) => ({
+  fullscreenResults: (nearEndClearance: number) => ({
     // The list is inverted, so its top padding is the end under the floating bar.
-    paddingTop: endClearance,
+    paddingTop: nearEndClearance,
   }),
 }));
