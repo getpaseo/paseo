@@ -158,9 +158,7 @@ function MetaItemNode({
     return <IdentityItem kind="project" name={item.name} />;
   }
   if (item.kind === "host") {
-    return hostBadge ? (
-      <HostBadge badge={hostBadge} yieldsFirst={item.yieldsFirst !== false} />
-    ) : null;
+    return hostBadge ? <HostBadge badge={hostBadge} /> : null;
   }
   if (item.kind === "changeRequest") {
     return <PullRequestItem hint={item.hint} />;

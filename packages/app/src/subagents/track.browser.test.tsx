@@ -276,7 +276,24 @@ describe("subagent rows in another workspace", () => {
     expect(byTestId("subagents-track-row-meta-same")).toBeNull();
   });
 
-  it("names the branch, change request, checks and diff of an open change request", () => {
+  it("leaves a git worktree in this project with no change request and no diff at two lines", () => {
+    const elsewhere = row("far", "workspace-far", "Quiet");
+    seed(
+      [
+        workspace(WORKSPACE_ID),
+        workspace("workspace-far", { gitRuntime: { currentBranch: "quiet-branch" } }),
+      ],
+      [elsewhere],
+    );
+    mountTrack([elsewhere]);
+    openPanel();
+
+    expect(byTestId("subagents-track-row-far")).not.toBeNull();
+    expect(byTestId("subagents-track-row-meta-far")).toBeNull();
+    expect(byTestId("subagents-track-row-far")?.textContent).not.toContain("quiet-branch");
+  });
+
+  it("names the change request, checks and diff of an open change request, and not the branch", () => {
     const elsewhere = row("far", "workspace-far", "Phase 2");
     seed(
       [
@@ -293,7 +310,7 @@ describe("subagent rows in another workspace", () => {
     mountTrack([elsewhere]);
     openPanel();
 
-    expect(metaText("far")).toBe("shell-layout-phase-212514passed+214-38");
+    expect(metaText("far")).toBe("12514passed+214-38");
   });
 
   it("says Merged for a merged change request and keeps its checks", () => {
@@ -311,10 +328,10 @@ describe("subagent rows in another workspace", () => {
     mountTrack([elsewhere]);
     openPanel();
 
-    expect(metaText("far")).toBe("phase-212481 Mergedpassed");
+    expect(metaText("far")).toBe("12481 Mergedpassed");
   });
 
-  it("shows branch and diff when there is no change request", () => {
+  it("shows the diff alone when there is no change request", () => {
     const elsewhere = row("far", "workspace-far", "Density");
     seed(
       [
@@ -329,7 +346,7 @@ describe("subagent rows in another workspace", () => {
     mountTrack([elsewhere]);
     openPanel();
 
-    expect(metaText("far")).toBe("density-tokens+86-12");
+    expect(metaText("far")).toBe("+86-12");
     expect(document.querySelector('[role="link"]')).toBeNull();
   });
 
@@ -364,7 +381,7 @@ describe("subagent rows in another workspace", () => {
     mountTrack([elsewhere]);
     openPanel();
 
-    expect(metaText("far")).toBe("pluginssdk-peer-range");
+    expect(metaText("far")).toBe("plugins");
   });
 
   it("names the host of a child on another host even when no host badge is configured", () => {
@@ -384,36 +401,7 @@ describe("subagent rows in another workspace", () => {
     mountTrack([remote]);
     openPanel();
 
-    expect(metaText("remote")).toBe(`${OTHER_SERVER_ID}appphase-2`);
-  });
-
-  it("shortens a long branch before the host name of a crowded row", () => {
-    const remote = row("remote", "workspace-remote", "Phase 2", OTHER_SERVER_ID);
-    seed([workspace(WORKSPACE_ID)], [remote]);
-    const store = useSessionStore.getState();
-    store.initializeSession(OTHER_SERVER_ID, null as unknown as DaemonClient);
-    store.setWorkspaces(
-      OTHER_SERVER_ID,
-      new Map([
-        [
-          "workspace-remote",
-          workspace("workspace-remote", {
-            gitRuntime: { currentBranch: `fix/${"very-long-branch-name-".repeat(30)}` },
-          }),
-        ],
-      ]),
-    );
-    mountTrack([remote]);
-    openPanel();
-
-    const meta = byTestId("subagents-track-row-meta-remote");
-    const texts = [...(meta?.querySelectorAll("div") ?? [])].filter(
-      (node) => node.children.length === 0,
-    );
-    const host = texts.find((node) => node.textContent === OTHER_SERVER_ID);
-    const branch = texts.find((node) => node.textContent?.startsWith("fix/"));
-    expect(host && host.scrollWidth <= host.clientWidth).toBe(true);
-    expect(branch && branch.scrollWidth > branch.clientWidth).toBe(true);
+    expect(metaText("remote")).toBe(`${OTHER_SERVER_ID}app`);
   });
 
   it("keeps the change request on the line when the host name is very long", () => {

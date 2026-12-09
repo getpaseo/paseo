@@ -19,17 +19,17 @@ export function isInOtherWorkspace(input: {
 
 /**
  * What a subagent row says about the workspace it runs in, when that is not this one: where it
- * lives, then the branch and its change request, CI and diff.
+ * lives, then its change request, CI and diff. The branch is left out; the row's title already
+ * says what the work is.
  *
- * A fixed set rather than the sidebar's display preferences. The sidebar hides the branch by
- * default because a row there already sits under its project; a subagent row has no such
- * context, so the branch is the thing that says which worktree this is.
+ * A fixed set rather than the sidebar's display preferences. An empty list means there is
+ * nothing to add, and the row stays two lines.
  *
  * `null` means the workspace is unknown to this client — archived, not yet loaded, or an older
  * daemon — and the row keeps the layout it had before it knew about workspaces.
  *
  * On compact a row has about 244pt for text. CI drops its word, and the diff gives way once a
- * change request is there to say what the work is, so the branch stays readable.
+ * change request is there to say what the work is.
  */
 export function selectSubagentMetaItems(input: {
   facts: WorkspaceMetaFacts | null;
@@ -44,14 +44,12 @@ export function selectSubagentMetaItems(input: {
   const otherProject = crossHost || facts.projectId !== currentProjectId;
 
   if (crossHost) {
-    items.push({ kind: "host", yieldsFirst: false });
+    items.push({ kind: "host" });
   }
   if (otherProject) {
     items.push({ kind: "project", name: facts.projectName });
   }
-  if (facts.currentBranch) {
-    items.push({ kind: "branch", name: facts.currentBranch });
-  } else if (!otherProject) {
+  if (!facts.currentBranch && !otherProject) {
     // A folder that is not a git repository has no branch, so its name is all there is to say.
     items.push({ kind: "project", name: facts.workspaceName });
   }

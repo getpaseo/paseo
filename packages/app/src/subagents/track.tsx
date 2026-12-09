@@ -384,6 +384,7 @@ function SubagentLocation({
   if (!items) {
     return <SubagentFacts rowId={row.id} text={crossHost ? hostLabel : ""} />;
   }
+  if (items.length === 0) return null;
   return (
     <View testID={`subagents-track-row-meta-${row.id}`}>
       <WorkspaceMetaLine items={items} hostBadge={badge} />

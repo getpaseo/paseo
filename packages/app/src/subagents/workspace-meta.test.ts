@@ -58,8 +58,8 @@ describe("isInOtherWorkspace", () => {
 });
 
 describe("selectSubagentMetaItems", () => {
-  it("reads branch, change request, checks, then diff for an open change request", () => {
-    expect(kinds(select())).toEqual(["branch", "changeRequest", "checks", "diff"]);
+  it("reads change request, checks, then diff for an open change request", () => {
+    expect(kinds(select())).toEqual(["changeRequest", "checks", "diff"]);
   });
 
   it.each([
@@ -80,20 +80,17 @@ describe("selectSubagentMetaItems", () => {
     }
   });
 
-  it("shows branch and diff when there is no change request", () => {
-    expect(kinds(select({ facts: { ...FACTS, prHint: null } }))).toEqual(["branch", "diff"]);
+  it("shows the diff alone when there is no change request", () => {
+    expect(kinds(select({ facts: { ...FACTS, prHint: null } }))).toEqual(["diff"]);
   });
 
-  it("shows the branch alone when the workspace has no changes", () => {
-    expect(kinds(select({ facts: { ...FACTS, prHint: null, diffStat: null } }))).toEqual([
-      "branch",
-    ]);
+  it("says nothing for a same-project git workspace with no change request and no diff", () => {
+    expect(select({ facts: { ...FACTS, prHint: null, diffStat: null } })).toEqual([]);
   });
 
   it("leads with the project when the child belongs to another project", () => {
     expect(kinds(select({ currentProjectId: "project-other" }))).toEqual([
       "project",
-      "branch",
       "changeRequest",
       "checks",
       "diff",
@@ -104,15 +101,10 @@ describe("selectSubagentMetaItems", () => {
     expect(kinds(select({ crossHost: true }))).toEqual([
       "host",
       "project",
-      "branch",
       "changeRequest",
       "checks",
       "diff",
     ]);
-  });
-
-  it("keeps the host from yielding space, so a long branch gives way first", () => {
-    expect(select({ crossHost: true })?.[0]).toEqual({ kind: "host", yieldsFirst: false });
   });
 
   it("names the project on another host even when its project id matches", () => {
@@ -151,14 +143,11 @@ describe("selectSubagentMetaItems", () => {
 describe("selectSubagentMetaItems on compact", () => {
   it("drops the checks word and the diff once there is a change request", () => {
     const items = select({ compact: true });
-    expect(kinds(items)).toEqual(["branch", "changeRequest", "checks"]);
+    expect(kinds(items)).toEqual(["changeRequest", "checks"]);
     expect(items?.find((item) => item.kind === "checks")).toMatchObject({ label: false });
   });
 
   it("keeps the diff when there is no change request", () => {
-    expect(kinds(select({ compact: true, facts: { ...FACTS, prHint: null } }))).toEqual([
-      "branch",
-      "diff",
-    ]);
+    expect(kinds(select({ compact: true, facts: { ...FACTS, prHint: null } }))).toEqual(["diff"]);
   });
 });

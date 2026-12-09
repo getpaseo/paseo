@@ -17,7 +17,7 @@ import type { WorkspaceServiceSummary } from "./service-summary";
 export type MetaRowItem =
   | { kind: "branch"; name: string }
   | { kind: "project"; name: string }
-  | { kind: "host"; yieldsFirst?: false }
+  | { kind: "host" }
   | { kind: "changeRequest"; hint: PrHint }
   | { kind: "checks"; summary: CheckSummary; label: boolean }
   | { kind: "diff"; additions: number; deletions: number }
