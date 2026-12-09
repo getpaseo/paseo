@@ -235,6 +235,16 @@ export interface SeedDaemonClient {
     handler: (event: { terminalId: string; type: string; data?: Uint8Array }) => void,
   ): () => void;
   killTerminal(terminalId: string): Promise<{ error: string | null }>;
+  scheduleCreate(input: {
+    name?: string;
+    prompt: string;
+    cadence: { type: "cron"; expression: string };
+    target: { type: "agent"; agentId: string };
+    runOnCreate?: boolean;
+  }): Promise<{ schedule: { id: string } | null; error: string | null }>;
+  schedulePause(input: { id: string }): Promise<unknown>;
+  scheduleResume(input: { id: string }): Promise<unknown>;
+  scheduleDelete(input: { id: string }): Promise<unknown>;
 }
 
 export async function connectSeedClient(options?: {

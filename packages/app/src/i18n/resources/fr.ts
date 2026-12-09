@@ -1343,6 +1343,8 @@ export const fr: TranslationResources = {
       projectUnavailable: "Ce projet n’est plus disponible",
     },
     statusGroupAccessibility: "Groupe {{label}}",
+    heartbeatCount_one: "{{count}} battement périodique",
+    heartbeatCount_other: "{{count}} battements périodiques",
     statusBucket: {
       needsInput: "Attend une réponse",
       failed: "Échec",
@@ -1386,6 +1388,7 @@ export const fr: TranslationResources = {
         services: "Services",
         labels: "Libellés",
         waitingCount: "Nombre en attente",
+        heartbeats: "Battements périodiques",
         diff: "Statistiques du diff",
         timestamp: "Dernière activité",
       },

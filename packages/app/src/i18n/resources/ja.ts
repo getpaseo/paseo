@@ -1327,6 +1327,8 @@ export const ja: TranslationResources = {
       projectUnavailable: "このプロジェクトは利用できなくなりました",
     },
     statusGroupAccessibility: "{{label}} グループ",
+    heartbeatCount_one: "ハートビート {{count}} 件",
+    heartbeatCount_other: "ハートビート {{count}} 件",
     statusBucket: {
       needsInput: "入力待ち",
       failed: "失敗",
@@ -1370,6 +1372,7 @@ export const ja: TranslationResources = {
         services: "サービス",
         labels: "ラベル",
         waitingCount: "待機数",
+        heartbeats: "ハートビート",
         diff: "差分統計",
         timestamp: "最終アクティビティ",
       },

@@ -1340,6 +1340,8 @@ export const ptBR: TranslationResources = {
       projectUnavailable: "O projeto não está mais disponível",
     },
     statusGroupAccessibility: "Grupo {{label}}",
+    heartbeatCount_one: "{{count}} batimento",
+    heartbeatCount_other: "{{count}} batimentos",
     statusBucket: {
       needsInput: "Precisa de resposta",
       failed: "Com falha",
@@ -1383,6 +1385,7 @@ export const ptBR: TranslationResources = {
         services: "Serviços",
         labels: "Etiquetas",
         waitingCount: "Contagem de espera",
+        heartbeats: "Batimentos",
         diff: "Estatísticas de diff",
         timestamp: "Última atividade",
       },

@@ -1306,6 +1306,8 @@ export const zhCN: TranslationResources = {
       projectUnavailable: "此项目已不可用",
     },
     statusGroupAccessibility: "{{label}} 分组",
+    heartbeatCount_one: "{{count}} 个心跳",
+    heartbeatCount_other: "{{count}} 个心跳",
     statusBucket: {
       needsInput: "需要输入",
       failed: "失败",
@@ -1349,6 +1351,7 @@ export const zhCN: TranslationResources = {
         services: "服务",
         labels: "标签",
         waitingCount: "等待数量",
+        heartbeats: "心跳",
         diff: "差异统计",
         timestamp: "最近活动",
       },
