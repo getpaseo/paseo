@@ -229,6 +229,11 @@ export function controlHeightForLayout(size: ControlSize, isCompact: boolean): n
   return CONTROL_SIZES[size][controlSizingForLayout(isCompact)];
 }
 
+/** The height of one segment of a segmented control of `size`, inset inside the control. */
+export function segmentHeightForLayout(size: ControlSize, isCompact: boolean): number {
+  return controlHeightForLayout(size, isCompact) - SEGMENTED_INSET * 2;
+}
+
 export const controlIconSize: Record<ControlSize, number> = {
   sm: ICON_SIZE.xs,
   md: ICON_SIZE.sm,

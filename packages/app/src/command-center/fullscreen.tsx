@@ -2,20 +2,17 @@ import { useEffect, type ReactNode } from "react";
 import { BackHandler, Keyboard, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
-import { controlHeightForLayout } from "@/components/ui/control-geometry";
 import { FloatingBar, floatingBarClearance } from "@/components/ui/floating-bar";
-import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "@/components/ui/floating-control";
+import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
+import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { KeyboardReservation } from "@/keyboard/shift";
 
-/** The scope bar (tabs or a sub-list's Back) is one small control tall; the field sits under it. */
-const SCOPE_BAR_HEIGHT = controlHeightForLayout("sm", true);
-const BAR_CONTENT_HEIGHT = SCOPE_BAR_HEIGHT + FLOATING_GAP + FLOATING_CONTROL_SIZE;
-
 /**
- * The command center on a phone: the whole screen, results under a floating bar (the scope bar
- * over the search field and close button) that rides the keyboard. It renders in the app tree
- * rather than a modal so the keyboard providers reach it. `children` renders the results with the
- * clearance their end leaves under the bar.
+ * The command center on a phone: the whole screen. The scope bar (tabs or a sub-list's Back) heads
+ * it in a solid band under the status bar; the results fill the rest, under a floating bar (the
+ * search field and close button) that rides the keyboard. It renders in the app tree rather than
+ * a modal so the keyboard providers reach it. `children` renders the results with the clearance
+ * their end leaves under the bar.
  */
 export function CommandCenterFullscreen({
   panelRef,
@@ -43,18 +40,20 @@ export function CommandCenterFullscreen({
   useEffect(() => () => Keyboard.dismiss(), []);
   return (
     <View ref={panelRef} testID="command-center-panel" style={styles.frame(insets.top)}>
+      <View style={styles.scopeBar} testID="command-center-scope-bar">
+        {scopeBar}
+      </View>
       <View style={styles.results}>
-        {children(floatingBarClearance(insets.bottom, BAR_CONTENT_HEIGHT))}
+        {children(floatingBarClearance(insets.bottom, FLOATING_CONTROL_SIZE))}
         <KeyboardReservation />
       </View>
       <FloatingBar
         bottomInset={insets.bottom}
-        contentHeight={BAR_CONTENT_HEIGHT}
+        contentHeight={FLOATING_CONTROL_SIZE}
         backdrop="surface0"
         ridesKeyboard
         testID="command-center-bar"
       >
-        <View style={styles.scopeBar}>{scopeBar}</View>
         {fieldRow}
       </FloatingBar>
     </View>
@@ -67,12 +66,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: top,
     backgroundColor: theme.colors.surface0,
   }),
+  // In the frame's flow above the results, so no row is ever drawn under it.
+  scopeBar: {
+    height: HEADER_INNER_HEIGHT_MOBILE,
+    justifyContent: "center",
+  },
   results: {
     flex: 1,
     minHeight: 0,
-  },
-  scopeBar: {
-    height: SCOPE_BAR_HEIGHT,
-    justifyContent: "center",
+    overflow: "hidden",
   },
 }));

@@ -1365,9 +1365,18 @@ export function CommandCenter() {
           options={tabOptions}
           value={state.tab}
           onValueChange={state.selectTab}
+          touchLine={showFullscreen}
         />
       ),
-    [state.activeSublist, state.exitSublist, state.selectTab, state.tab, t, tabOptions],
+    [
+      showFullscreen,
+      state.activeSublist,
+      state.exitSublist,
+      state.selectTab,
+      state.tab,
+      t,
+      tabOptions,
+    ],
   );
   const fullscreenField = useMemo(
     () => (
@@ -1453,10 +1462,13 @@ function CommandCenterTabPills({
   options,
   value,
   onValueChange,
+  touchLine,
 }: {
   options: SegmentedControlOption<CommandCenterTab>[];
   value: CommandCenterTab;
   onValueChange(tab: CommandCenterTab): void;
+  /** Standing alone on a phone, each tab takes presses across a full touch-target line. */
+  touchLine: boolean;
 }) {
   const scrollRef = useRef<NativeScrollView>(null);
   const viewportWidthRef = useRef(0);
@@ -1528,6 +1540,7 @@ function CommandCenterTabPills({
         options={options}
         value={value}
         onValueChange={onValueChange}
+        touchLine={touchLine}
         onOptionLayout={handlePillLayout}
         style={styles.tabList}
       />
@@ -1577,7 +1590,7 @@ function CommandCenterSearchHeader({
 
 /**
  * The phone's search field and close button, floating above the keyboard. The tabs or the
- * sub-list's Back above name the scope, so the field only says Search.
+ * sub-list's Back at the top name the scope, so the field only says Search.
  */
 function CommandCenterFullscreenField({
   inputRef,
