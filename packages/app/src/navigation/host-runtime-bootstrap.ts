@@ -1,4 +1,5 @@
 import type { AppState } from "react-native";
+import type { addNetworkStateListener } from "expo-network";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import type {
   DaemonStartCondition,
@@ -262,5 +263,20 @@ export function bindHostRuntimeAppState(
     store.setAppVisible(state === "active");
   });
   store.setAppVisible(appState.currentState === "active");
+  return () => subscription.remove();
+}
+
+export function bindHostRuntimeNetworkState(
+  store: { ensureConnectedAll: (options: { verify: boolean }) => void },
+  appState: Pick<typeof AppState, "currentState">,
+  subscribe: typeof addNetworkStateListener,
+): () => void {
+  const subscription = subscribe((state) => {
+    if (appState.currentState !== "active" || !state.isConnected) return;
+
+    // A VPN can report the same network type after a handoff, and a private
+    // host can be reachable without internet access. Let the daemon probe decide.
+    store.ensureConnectedAll({ verify: true });
+  });
   return () => subscription.remove();
 }
