@@ -7,6 +7,7 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeProjectDir } from "./project-dir.js";
 import { FakeClaudeSdk } from "./test-rewind-claude-sdk.js";
+import { realClaudeRewindSdk } from "./rewind.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 import {
   RewindNotAppliedError,
@@ -14,7 +15,7 @@ import {
   type ConversationRewindCut,
 } from "../../agent-sdk-types.js";
 
-const SESSION_ID = "session-1";
+const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
 /** Claude Code replies to a turn either with an assistant message or with nothing at all. */
 type TurnOutcome = { assistantMessageId: string; subagentMessageId?: string } | "no-response";
@@ -44,7 +45,11 @@ function assistantReply(uuid: string): Record<string, unknown> {
     type: "assistant",
     uuid,
     session_id: SESSION_ID,
-    message: { id: uuid, role: "assistant", content: [{ type: "text", text: "ok" }] },
+    message: {
+      id: uuid,
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+    },
   };
 }
 
@@ -59,7 +64,11 @@ function subagentReply(uuid: string): Record<string, unknown> {
     uuid,
     session_id: SESSION_ID,
     parent_tool_use_id: "toolu_subagent_1",
-    message: { id: uuid, role: "assistant", content: [{ type: "text", text: "subagent work" }] },
+    message: {
+      id: uuid,
+      role: "assistant",
+      content: [{ type: "text", text: "subagent work" }],
+    },
   };
 }
 
@@ -215,14 +224,19 @@ describe("Claude rewind across a turn that produced no response", () => {
     let cut: ConversationRewindCut | void;
     try {
       await runTurns(session, 3);
-      cut = await session.revertConversation?.({ messageId: conversation.userMessageIds[2] });
+      cut = await session.revertConversation?.({
+        messageId: conversation.userMessageIds[2],
+      });
     } finally {
       await session.close();
     }
 
     expect(rewindSdk.recordedForks).toEqual([{ upToMessageId: "assistant-1" }]);
     // The unanswered turn goes with the target, so the fork keeps only the first prompt.
-    expect(cut).toEqual({ kind: "after", retainedMessageId: conversation.userMessageIds[0] });
+    expect(cut).toEqual({
+      kind: "after",
+      retainedMessageId: conversation.userMessageIds[0],
+    });
   });
 
   test("starts a fresh session when no earlier turn produced a response", async () => {
@@ -233,7 +247,9 @@ describe("Claude rewind across a turn that produced no response", () => {
     let cut: ConversationRewindCut | void;
     try {
       await runTurns(session, 2);
-      cut = await session.revertConversation?.({ messageId: conversation.userMessageIds[1] });
+      cut = await session.revertConversation?.({
+        messageId: conversation.userMessageIds[1],
+      });
     } finally {
       await session.close();
     }
@@ -253,7 +269,9 @@ describe("Claude rewind across a turn that produced no response", () => {
     let cut: ConversationRewindCut | void;
     try {
       await runTurns(session, 2);
-      cut = await session.revertConversation?.({ messageId: conversation.userMessageIds[1] });
+      cut = await session.revertConversation?.({
+        messageId: conversation.userMessageIds[1],
+      });
     } finally {
       await session.close();
     }
@@ -275,7 +293,9 @@ describe("Claude rewind outcome", () => {
 
     try {
       await runTurns(session, 2);
-      const rewind = session.revertConversation?.({ messageId: conversation.userMessageIds[1] });
+      const rewind = session.revertConversation?.({
+        messageId: conversation.userMessageIds[1],
+      });
       await expect(rewind).rejects.toBeInstanceOf(RewindNotAppliedError);
       await expect(rewind).rejects.toThrow("transcript is locked");
       expect((await session.getRuntimeInfo()).sessionId).toBe(SESSION_ID);
@@ -310,7 +330,9 @@ describe("Claude rewind after a turn whose last assistant message came from a su
 
     try {
       await runTurns(session, 2);
-      await session.revertConversation?.({ messageId: conversation.userMessageIds[1] });
+      await session.revertConversation?.({
+        messageId: conversation.userMessageIds[1],
+      });
     } finally {
       await session.close();
     }
@@ -335,14 +357,25 @@ describe("Claude rewind to a message steered into a running turn", () => {
       const projectDir = await claudeProjectDir(process.cwd(), { configDir });
       mkdirSync(projectDir, { recursive: true });
       const entries = [
-        { type: "user", uuid: conversation.userMessageIds[0], parentUuid: null },
-        { type: "assistant", uuid: "assistant-1", parentUuid: conversation.userMessageIds[0] },
+        {
+          type: "user",
+          uuid: conversation.userMessageIds[0],
+          parentUuid: null,
+        },
+        {
+          type: "assistant",
+          uuid: "assistant-1",
+          parentUuid: conversation.userMessageIds[0],
+        },
         { type: "user", uuid: "tool-result-1", parentUuid: "assistant-1" },
         {
           type: "attachment",
           uuid: "queued-command-1",
           parentUuid: "tool-result-1",
-          attachment: { type: "queued_command", source_uuid: "steered-message-1" },
+          attachment: {
+            type: "queued_command",
+            source_uuid: "steered-message-1",
+          },
         },
       ];
       writeFileSync(
@@ -362,5 +395,151 @@ describe("Claude rewind to a message steered into a running turn", () => {
     }
 
     expect(rewindSdk.recordedForks).toEqual([{ upToMessageId: "tool-result-1" }]);
+  });
+});
+
+/** What Claude Code writes to disk for turns that all produced a response, plus unanswered ones. */
+function writeTranscript(
+  projectDir: string,
+  userIds: string[],
+  replies: Array<string | null>,
+): void {
+  mkdirSync(projectDir, { recursive: true });
+  const lines: Array<Record<string, unknown>> = [];
+  let parentUuid: string | null = null;
+  const entry = (type: "user" | "assistant", uuid: string) => ({
+    type,
+    uuid,
+    parentUuid,
+    sessionId: SESSION_ID,
+    timestamp: "2026-12-09T00:00:00.000Z",
+    cwd: process.cwd(),
+    isSidechain: false,
+    message: { role: type, content: [{ type: "text", text: uuid }] },
+  });
+  userIds.forEach((userId, index) => {
+    lines.push(entry("user", userId));
+    parentUuid = userId;
+    const reply = replies[index];
+    if (reply) {
+      lines.push(entry("assistant", reply));
+      parentUuid = reply;
+    }
+  });
+  writeFileSync(
+    path.join(projectDir, `${SESSION_ID}.jsonl`),
+    lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+  );
+}
+
+async function withClaudeConfigDir<T>(run: (configDir: string) => Promise<T>): Promise<T> {
+  const configDir = mkdtempSync(path.join(tmpdir(), "claude-rewind-fork-"));
+  const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = configDir;
+  try {
+    return await run(configDir);
+  } finally {
+    if (previousConfigDir === undefined) {
+      delete process.env.CLAUDE_CONFIG_DIR;
+    } else {
+      process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+    }
+    rmSync(configDir, { recursive: true, force: true });
+  }
+}
+
+describe("Claude rewind after an earlier rewind copied the messages under new ids", () => {
+  test("rewinds to a message the first fork copied", async () => {
+    await withClaudeConfigDir(async (configDir) => {
+      const conversation = createConversation([
+        { assistantMessageId: "assistant-1" },
+        { assistantMessageId: "assistant-2" },
+        { assistantMessageId: "assistant-3" },
+      ]);
+      const session = await createSession(conversation, realClaudeRewindSdk);
+      try {
+        await runTurns(session, 3);
+        const [userA, userB, userC] = conversation.userMessageIds;
+        const projectDir = await claudeProjectDir(process.cwd(), { configDir });
+        writeTranscript(
+          projectDir,
+          [userA, userB, userC],
+          ["assistant-1", "assistant-2", "assistant-3"],
+        );
+
+        const first = await session.revertConversation?.({ messageId: userC });
+        const afterFirst = (await session.getRuntimeInfo()).sessionId;
+        // User B is still in the conversation, now under the id the fork gave its copy.
+        const second = await session.revertConversation?.({ messageId: userB });
+        const afterSecond = (await session.getRuntimeInfo()).sessionId;
+
+        expect(first).toEqual({ kind: "at_target" });
+        expect(second).toEqual({ kind: "at_target" });
+        expect(afterFirst).not.toBe(SESSION_ID);
+        expect(afterSecond).not.toBe(afterFirst);
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
+  test("rewinds to a message copied by several successive forks", async () => {
+    await withClaudeConfigDir(async (configDir) => {
+      const conversation = createConversation([
+        { assistantMessageId: "assistant-1" },
+        { assistantMessageId: "assistant-2" },
+        { assistantMessageId: "assistant-3" },
+        { assistantMessageId: "assistant-4" },
+      ]);
+      const session = await createSession(conversation, realClaudeRewindSdk);
+      try {
+        await runTurns(session, 4);
+        const [userA, userB, userC, userD] = conversation.userMessageIds;
+        const projectDir = await claudeProjectDir(process.cwd(), { configDir });
+        writeTranscript(
+          projectDir,
+          [userA, userB, userC, userD],
+          ["assistant-1", "assistant-2", "assistant-3", "assistant-4"],
+        );
+
+        await session.revertConversation?.({ messageId: userD });
+        await session.revertConversation?.({ messageId: userC });
+        const cut = await session.revertConversation?.({ messageId: userB });
+
+        expect(cut).toEqual({ kind: "at_target" });
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
+  test("names the prompt it kept by the id the timeline knows it by", async () => {
+    await withClaudeConfigDir(async (configDir) => {
+      const conversation = createConversation([
+        { assistantMessageId: "assistant-1" },
+        "no-response",
+        { assistantMessageId: "assistant-3" },
+        { assistantMessageId: "assistant-4" },
+      ]);
+      const session = await createSession(conversation, realClaudeRewindSdk);
+      try {
+        await runTurns(session, 4);
+        const [userA, userB, userC, userD] = conversation.userMessageIds;
+        const projectDir = await claudeProjectDir(process.cwd(), { configDir });
+        writeTranscript(
+          projectDir,
+          [userA, userB, userC, userD],
+          ["assistant-1", null, "assistant-3", "assistant-4"],
+        );
+
+        await session.revertConversation?.({ messageId: userD });
+        // The unanswered turn B goes with the target, so the fork keeps only prompt A.
+        const cut = await session.revertConversation?.({ messageId: userC });
+
+        expect(cut).toEqual({ kind: "after", retainedMessageId: userA });
+      } finally {
+        await session.close();
+      }
+    });
   });
 });
