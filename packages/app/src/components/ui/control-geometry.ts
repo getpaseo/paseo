@@ -136,10 +136,12 @@ export function iconSizeFor(size: IconSize): SizingValue {
 
 /**
  * Glyph stroke, in Lucide's 24-unit space. Touch glyphs are larger and seen from further away, so
- * their stroke is heavier: 2 draws a 24pt glyph at 2pt.
+ * their stroke is heavier: 1.75 matches the weight of the 16pt labels beside them, where 1.5 reads
+ * lighter and 2 reads heavier. Self-drawn marks such as the tab count badge take it from
+ * `useIconStrokeWidth()`.
  */
 export const ICON_STROKE_WIDTHS = {
-  touch: 2,
+  touch: 1.75,
   pointer: ICON_STROKE_WIDTH,
 } satisfies SizingValue;
 
