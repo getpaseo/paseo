@@ -619,6 +619,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
       x,
       documentY,
       horizontalOffset: file ? (horizontalOffsetsRef.current.get(file.path) ?? 0) : 0,
+      scrollTop: scrollTopRef.current,
     });
   }, []);
   const pointHit = useCallback(

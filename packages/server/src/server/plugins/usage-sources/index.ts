@@ -27,6 +27,8 @@ export interface UsageSource {
   providers?: readonly string[];
   /** "manual" fetches only on an explicit refresh; absent means "automatic". */
   refresh?: "automatic" | "manual";
+  /** Per-source cache TTL for automatic fetches, in milliseconds; absent uses the registry default. */
+  cacheTtlMs?: number;
   discover(scope: UsageScope): Promise<unknown>;
   fetch(input: unknown): Promise<unknown>;
 }
@@ -109,6 +111,15 @@ export interface UsageObservation {
 // A failed fetch is retried sooner than a successful one is refreshed, doubling up to the TTL.
 // A failure with `retryAt` is not retried before then.
 const ERROR_RETRY_MS = 30_000;
+// A scheduled vendor backoff (retryAt) with a cached snapshot stays calm for this long before
+// promoting to a user-visible error.
+const TRANSIENT_BACKOFF_GRACE_MS = 30 * 60_000;
+
+interface BackoffState {
+  startedAt: number;
+  retryAt: number;
+  outcome: Pick<UsageReportEntry, "report" | "loginErrors">;
+}
 
 export interface ListUsageReportsOptions {
   forceRefresh?: boolean;
@@ -144,12 +155,14 @@ export class UsageSourceRegistry {
   private readonly successful = new Map<string, NonNullable<UsageReportEntry["lastSuccessful"]>>();
   private readonly pending = new Map<string, Promise<UsageReportEntry>>();
   private readonly failures = new Map<string, number>();
+  private readonly backoff = new Map<string, BackoffState>();
+  private readonly backoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly listeners = new Set<(entry: UsageReportEntry) => void>();
   // Agents whose account was resolved only to place an observation. Kept apart from `byAgent`,
   // which also decides the host list, so working does not add an agent's account to it.
   private readonly observedAgents = new Map<
     string,
-    { sessionKey: string; reports: Promise<Map<string, KnownReport>> }
+    Map<string, { sessionKey: string; reports: Promise<Map<string, KnownReport>> }>
   >();
 
   constructor(
@@ -179,6 +192,8 @@ export class UsageSourceRegistry {
     deletePrefixed(this.successful, prefix);
     deletePrefixed(this.pending, prefix);
     deletePrefixed(this.failures, prefix);
+    deletePrefixed(this.backoff, prefix);
+    this.clearPrefixedBackoffTimers(prefix);
     this.observedAgents.clear();
     this.byTarget.clear();
     this.targetDiscovery.clear();
@@ -199,9 +214,10 @@ export class UsageSourceRegistry {
    * With no app listening, only reports a client already listed take the observation.
    */
   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
+    if (!observationHasData(observation) || !this.hasMergeableCache(observation.sourceId)) return;
     const reports =
       this.listeners.size > 0 || this.byTarget.size > 0
-        ? await this.observedReports(agentId)
+        ? await this.observedReports(agentId, observation.sourceId)
         : (this.byAgent.get(agentId)?.reports ?? new Map<string, KnownReport>());
     for (const [id, report] of reports) {
       if (
@@ -212,7 +228,24 @@ export class UsageSourceRegistry {
     }
   }
 
-  private async observedReports(agentId: string): Promise<Map<string, KnownReport>> {
+  private hasMergeableCache(sourceId: string): boolean {
+    for (const [cacheKey, cached] of this.cache) {
+      if (cached.entry.sourceId !== sourceId) continue;
+      if (
+        cached.entry.report.status === "available" ||
+        (cached.entry.report.status === "error" &&
+          (cached.entry.lastSuccessful !== undefined || this.successful.has(cacheKey)))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async observedReports(
+    agentId: string,
+    sourceId: string,
+  ): Promise<Map<string, KnownReport>> {
     const listed = this.byAgent.get(agentId)?.reports;
     if (listed) return listed;
     const session = this.agents.usageSession(agentId);
@@ -220,33 +253,135 @@ export class UsageSourceRegistry {
       this.observedAgents.delete(agentId);
       return new Map();
     }
-    const observed = this.observedAgents.get(agentId);
+    let bySource = this.observedAgents.get(agentId);
+    const observed = bySource?.get(sourceId);
     if (observed?.sessionKey === session.sessionKey) return observed.reports;
-    const reports = this.discover({
+    const source = this.sources.get(sourceId);
+    if (!source) return new Map();
+    const reports = this.discoverSource(source, {
       scope: {
         kind: "session",
         provider: session.provider,
         model: session.model,
         env: session.env,
         launch: session.launch,
+        offline: true,
       },
     });
-    this.observedAgents.set(agentId, { sessionKey: session.sessionKey, reports });
-    return reports;
+    const entry = { sessionKey: session.sessionKey, reports };
+    if (!bySource) {
+      bySource = new Map();
+      this.observedAgents.set(agentId, bySource);
+    }
+    bySource.set(sourceId, entry);
+    try {
+      const resolved = await reports;
+      // Retry empty offline discovery results (e.g. rotated token before next online discovery)
+      // instead of caching the miss for the rest of the agent session.
+      if (resolved.size === 0 && bySource.get(sourceId) === entry) {
+        bySource.delete(sourceId);
+      }
+      return resolved;
+    } catch (error) {
+      if (bySource.get(sourceId) === entry) bySource.delete(sourceId);
+      throw error;
+    }
   }
 
   private mergeObservation(id: string, observation: UsageObservation): void {
-    for (const [cacheKey, cached] of this.cache) {
+    const now = this.now();
+    for (const [cacheKey, rawCached] of this.cache) {
+      if (rawCached.entry.id !== id) continue;
+      const cached = this.promoteCachedIfGraceElapsed(cacheKey, rawCached, now);
       const { entry } = cached;
-      if (entry.id !== id || entry.report.status !== "available") continue;
-      const report = mergeObservedReport(entry.report, observation);
-      if (!report) continue;
-      const at = new Date(this.now()).toISOString();
-      const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
-      this.cache.set(cacheKey, { ...cached, entry: next });
-      this.successful.set(cacheKey, { fetchedAt: at, report });
-      this.announce(next);
+      if (entry.report.status === "available") {
+        const report = mergeObservedReport(entry.report, observation);
+        if (!report) continue;
+        const at = new Date(now).toISOString();
+        const next: UsageReportEntry = { ...entry, fetchedAt: at, successfulAt: at, report };
+        this.cache.set(cacheKey, { ...cached, entry: next });
+        this.successful.set(cacheKey, { fetchedAt: at, report });
+        this.announce(next);
+      } else if (entry.report.status === "error") {
+        const prior = entry.lastSuccessful ?? this.successful.get(cacheKey);
+        if (!prior) continue;
+        const report = mergeObservedReport(prior.report, observation);
+        if (!report) continue;
+        const at = new Date(now).toISOString();
+        const lastSuccessful = { fetchedAt: at, report };
+        const next: UsageReportEntry = { ...entry, fetchedAt: at, lastSuccessful };
+        this.cache.set(cacheKey, { ...cached, entry: next });
+        this.successful.set(cacheKey, lastSuccessful);
+        if (!this.hasHealthyCacheForId(id, cacheKey)) this.announce(next);
+      }
     }
+  }
+
+  private hasHealthyCacheForId(id: string, excludeCacheKey: string): boolean {
+    for (const [key, cached] of this.cache) {
+      if (key === excludeCacheKey || cached.entry.id !== id) continue;
+      if (cached.entry.report.status === "available" && !cached.entry.refreshDeferred) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private promoteCachedIfGraceElapsed(
+    cacheKey: string,
+    cached: { at: number; staleAt: number; entry: UsageReportEntry },
+    now: number,
+  ): { at: number; staleAt: number; entry: UsageReportEntry } {
+    if (this.pending.has(cacheKey)) return cached;
+    if (cached.entry.report.status !== "available" || !cached.entry.refreshDeferred) return cached;
+    const activeBackoff = this.backoff.get(cacheKey);
+    if (!activeBackoff || now < activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS) return cached;
+    this.clearBackoffTimer(cacheKey);
+    const { refreshDeferred: _deferred, successfulAt: _successfulAt, ...base } = cached.entry;
+    const promoted: UsageReportEntry = {
+      ...base,
+      fetchedAt: new Date(now).toISOString(),
+      ...activeBackoff.outcome,
+      lastSuccessful: this.successful.get(cacheKey),
+    };
+    const nextCached = { at: now, staleAt: activeBackoff.retryAt, entry: promoted };
+    this.cache.set(cacheKey, nextCached);
+    return nextCached;
+  }
+
+  private clearBackoffTimer(cacheKey: string): void {
+    const timer = this.backoffTimers.get(cacheKey);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.backoffTimers.delete(cacheKey);
+  }
+
+  private clearPrefixedBackoffTimers(prefix: string): void {
+    for (const key of this.backoffTimers.keys()) {
+      if (key.startsWith(prefix)) this.clearBackoffTimer(key);
+    }
+  }
+
+  private syncBackoffTimer(cacheKey: string, entry: UsageReportEntry): void {
+    this.clearBackoffTimer(cacheKey);
+    if (entry.report.status !== "available" || !entry.refreshDeferred) return;
+    const activeBackoff = this.backoff.get(cacheKey);
+    if (!activeBackoff) return;
+    const graceExpiresAt = activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS;
+    const delay = Math.max(0, graceExpiresAt - this.now());
+    const timer = setTimeout(() => {
+      this.backoffTimers.delete(cacheKey);
+      if (this.pending.has(cacheKey)) return;
+      const cached = this.cache.get(cacheKey);
+      if (!cached) return;
+      const now = this.now();
+      const updated = this.promoteCachedIfGraceElapsed(cacheKey, cached, now);
+      if (updated !== cached && !this.hasHealthyCacheForId(updated.entry.id, cacheKey)) {
+        this.announce(updated.entry);
+      }
+    }, delay);
+    timer.unref?.();
+    this.backoffTimers.set(cacheKey, timer);
   }
 
   private announce(entry: UsageReportEntry): void {
@@ -584,7 +719,10 @@ export class UsageSourceRegistry {
       for (const [id, known] of current.reports) {
         if (this.sources.get(known.source.id) !== known.source) continue;
         const cacheKey = resultKey(id, known);
-        const exact = this.cache.get(cacheKey);
+        const rawExact = this.cache.get(cacheKey);
+        const exact = rawExact
+          ? this.promoteCachedIfGraceElapsed(cacheKey, rawExact, this.now())
+          : undefined;
         const shared = [...this.cache.values()].find(
           (cached) =>
             cached.entry.id === id &&
@@ -872,6 +1010,12 @@ export class UsageSourceRegistry {
     for (const key of this.successful.keys()) if (!active.has(key)) this.successful.delete(key);
     for (const key of this.cache.keys()) if (!active.has(key)) this.cache.delete(key);
     for (const key of this.failures.keys()) if (!active.has(key)) this.failures.delete(key);
+    for (const key of this.backoff.keys()) {
+      if (!active.has(key)) {
+        this.backoff.delete(key);
+        this.clearBackoffTimer(key);
+      }
+    }
   }
 
   private activeCacheKeys(): Set<string> {
@@ -947,6 +1091,7 @@ export class UsageSourceRegistry {
             provider: scope.provider,
             model: scope.model,
             env: scope.env,
+            ...(scope.offline ? { offline: true } : {}),
           }
         : scope;
     try {
@@ -1072,35 +1217,100 @@ export class UsageSourceRegistry {
     if (pending) return pending;
     if (!forceRefresh && known.source.refresh === "manual")
       return Promise.resolve(this.notFetched(id, known));
-    const request = (async () => {
-      const fetchedAt = new Date(this.now()).toISOString();
-      const outcome = await this.fetchWithFallback(known, discoveredReports);
-      const completedAt = new Date(this.now()).toISOString();
-      const entry: UsageReportEntry = {
+    const activeBackoff = this.backoff.get(cacheKey);
+    const nowMs = this.now();
+    if (
+      !forceRefresh &&
+      activeBackoff &&
+      nowMs < activeBackoff.retryAt &&
+      nowMs >= activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS
+    ) {
+      const promoted: UsageReportEntry = {
         id,
         sourceId: known.source.id,
         sourceLabel: known.source.label,
         icon: known.source.icon,
         account: { label: known.label },
-        fetchedAt,
-        ...outcome,
+        fetchedAt: new Date(nowMs).toISOString(),
+        ...activeBackoff.outcome,
+        lastSuccessful: this.successful.get(cacheKey),
       };
-      if (entry.report.status === "available") {
-        entry.successfulAt = completedAt;
-      } else {
-        entry.lastSuccessful = this.successful.get(cacheKey);
+      if (
+        this.sources.get(known.source.id) === known.source &&
+        this.activeCacheKeys().has(cacheKey)
+      ) {
+        this.clearBackoffTimer(cacheKey);
+        this.cache.set(cacheKey, { at: nowMs, staleAt: activeBackoff.retryAt, entry: promoted });
+      }
+      return Promise.resolve(promoted);
+    }
+    const request = (async () => {
+      const fetchedAt = new Date(this.now()).toISOString();
+      const outcome = await this.fetchWithFallback(known, discoveredReports);
+      const completedMs = this.now();
+      const completedAt = new Date(completedMs).toISOString();
+      const scheduled =
+        known.source.refresh === "manual" ? null : scheduledBackoff(outcome, completedMs);
+      const priorSuccessful = this.successful.get(cacheKey);
+      const priorBackoff = this.backoff.get(cacheKey);
+      const backoffStartedAt = scheduled ? (priorBackoff?.startedAt ?? completedMs) : undefined;
+      const transient =
+        scheduled !== null &&
+        priorSuccessful !== undefined &&
+        backoffStartedAt !== undefined &&
+        completedMs - backoffStartedAt < TRANSIENT_BACKOFF_GRACE_MS;
+
+      const entry: UsageReportEntry = transient
+        ? {
+            id,
+            sourceId: known.source.id,
+            sourceLabel: known.source.label,
+            icon: known.source.icon,
+            account: { label: known.label },
+            fetchedAt,
+            successfulAt: priorSuccessful.fetchedAt,
+            refreshDeferred: {
+              reason: scheduled.reason,
+              retryAt: new Date(scheduled.retryAt).toISOString(),
+            },
+            report: priorSuccessful.report,
+          }
+        : {
+            id,
+            sourceId: known.source.id,
+            sourceLabel: known.source.label,
+            icon: known.source.icon,
+            account: { label: known.label },
+            fetchedAt,
+            ...outcome,
+          };
+      if (!transient) {
+        if (entry.report.status === "available") {
+          entry.successfulAt = completedAt;
+        } else {
+          entry.lastSuccessful = priorSuccessful;
+        }
       }
       if (
         this.sources.get(known.source.id) === known.source &&
         this.activeCacheKeys().has(cacheKey)
       ) {
-        if (entry.report.status === "available") {
+        if (!transient && entry.report.status === "available") {
           this.successful.set(cacheKey, {
             fetchedAt: completedAt,
             report: entry.report,
           });
         }
-        if (entry.report.status === "error")
+        if (scheduled && backoffStartedAt !== undefined) {
+          this.backoff.set(cacheKey, {
+            startedAt: backoffStartedAt,
+            retryAt: scheduled.retryAt,
+            outcome,
+          });
+        } else {
+          this.backoff.delete(cacheKey);
+        }
+        if (outcome.report.status === "error")
           this.failures.set(cacheKey, (this.failures.get(cacheKey) ?? 0) + 1);
         else this.failures.delete(cacheKey);
         this.writeCache(cacheKey, entry, known.source);
@@ -1127,21 +1337,42 @@ export class UsageSourceRegistry {
     };
   }
 
+  private sourceTtlMs(source: UsageSource): number {
+    return source.cacheTtlMs !== undefined &&
+      Number.isFinite(source.cacheTtlMs) &&
+      source.cacheTtlMs > 0
+      ? source.cacheTtlMs
+      : this.ttlMs;
+  }
+
   /**
-   * How long a cached entry answers: the TTL, or a backoff from 30s after consecutive errors,
-   * extended to an error's `retryAt`. With several failed logins, the first one that may succeed
+   * How long a cached entry answers: the source TTL, or a backoff from 30s after consecutive
+   * errors, extended to an error's `retryAt`. A transiently deferred report re-evaluates at the
+   * earlier of `retryAt` and the end of the 30-minute grace window so it promotes to `error`
+   * without an extra vendor request. With several failed logins, the first one that may succeed
    * decides. A manual source's entry answers until the next explicit refresh.
    */
   private freshFor(cacheKey: string, entry: UsageReportEntry, source: UsageSource): number {
     if (source.refresh === "manual") return Number.POSITIVE_INFINITY;
-    if (entry.report.status !== "error") return this.ttlMs;
+    const ttlMs = this.sourceTtlMs(source);
+    if (entry.report.status === "available" && entry.refreshDeferred) {
+      const now = this.now();
+      const activeBackoff = this.backoff.get(cacheKey);
+      const retryAt = Date.parse(entry.refreshDeferred.retryAt);
+      const graceExpiresAt = activeBackoff
+        ? activeBackoff.startedAt + TRANSIENT_BACKOFF_GRACE_MS
+        : retryAt;
+      const nextCheck = Math.min(retryAt, graceExpiresAt);
+      return Number.isFinite(nextCheck) ? Math.max(0, nextCheck - now) : ttlMs;
+    }
+    if (entry.report.status !== "error") return ttlMs;
     const failures = Math.max(1, this.failures.get(cacheKey) ?? 1);
-    const backoff = Math.min(this.ttlMs, ERROR_RETRY_MS * 2 ** (failures - 1));
+    const backoff = Math.min(ttlMs, ERROR_RETRY_MS * 2 ** (failures - 1));
     const now = this.now();
     const reports = entry.loginErrors?.map((login) => login.report) ?? [entry.report];
     return Math.min(
       ...reports.map((report) => {
-        if (report.status !== "error") return this.ttlMs;
+        if (report.status !== "error") return ttlMs;
         const retryAt = report.retryAt === undefined ? Number.NaN : Date.parse(report.retryAt);
         return Number.isNaN(retryAt) ? backoff : Math.max(backoff, retryAt - now);
       }),
@@ -1151,6 +1382,7 @@ export class UsageSourceRegistry {
   private writeCache(id: string, entry: UsageReportEntry, source: UsageSource): void {
     const at = this.now();
     this.cache.set(id, { at, staleAt: at + this.freshFor(id, entry, source), entry });
+    this.syncBackoffTimer(id, entry);
   }
 
   private async fetchBeforeDeadline(source: UsageSource, input: unknown): Promise<UsageReport> {
@@ -1199,6 +1431,40 @@ export class UsageSourceRegistry {
       return { status: "error", error: error instanceof Error ? error.message : String(error) };
     }
   }
+}
+
+function observationHasData(observation: UsageObservation): boolean {
+  return (
+    observation.windows.some((window) => window.usedPct != null) ||
+    Boolean(observation.balances?.length) ||
+    observation.planLabel !== undefined
+  );
+}
+
+/**
+ * Returns the earliest scheduled retry when every failed login returned a future `retryAt`.
+ * Mixed outcomes (e.g. one rate-limited login and one HTTP 500 login) are not pure vendor
+ * backoffs and keep normal error semantics.
+ */
+function scheduledBackoff(
+  outcome: Pick<UsageReportEntry, "report" | "loginErrors">,
+  now: number,
+): { reason: string; retryAt: number } | null {
+  if (outcome.report.status !== "error") return null;
+  const reports = outcome.loginErrors?.map((login) => login.report) ?? [outcome.report];
+  if (reports.length === 0) return null;
+  let earliest = Number.POSITIVE_INFINITY;
+  let reason = outcome.report.error;
+  for (const report of reports) {
+    if (report.status !== "error" || report.retryAt === undefined) return null;
+    const at = Date.parse(report.retryAt);
+    if (!Number.isFinite(at) || at <= now) return null;
+    if (at < earliest) {
+      earliest = at;
+      reason = report.error;
+    }
+  }
+  return Number.isFinite(earliest) ? { reason, retryAt: earliest } : null;
 }
 
 function compareTargetReports(a: TargetUsageReport, b: TargetUsageReport): number {

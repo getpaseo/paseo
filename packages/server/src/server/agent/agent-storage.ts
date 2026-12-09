@@ -29,8 +29,13 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     toolPolicy: z
       .object({
         preapproved: z.array(
-          z.object({ kind: z.literal("mcp"), server: z.string(), tool: z.string() }).strict(),
+          z.discriminatedUnion("kind", [
+            z.object({ kind: z.literal("mcp"), server: z.string(), tool: z.string() }).strict(),
+            z.object({ kind: z.literal("tool"), name: z.string() }).strict(),
+          ]),
         ),
+        unmatched: z.enum(["ask", "deny"]).optional(),
+        denyMessage: z.string().optional(),
       })
       .strict()
       .nullable()
@@ -112,9 +117,21 @@ export type StoredAgentRecord = Omit<RawStoredAgentRecord, "config" | "features"
   config?: Omit<RawStoredAgentConfig, "featureValues"> | null;
 };
 
+// COMPAT(daemonOwnedToolPolicy): added in v0.21.0, remove after 2027-06-08.
+// A daemon-owned agent stored without `unmatched` was refused everything it had not been granted.
+function foldDaemonOwnedToolPolicy(record: RawStoredAgentRecord): RawStoredAgentRecord["config"] {
+  const { config, owner } = record;
+  if (owner?.kind !== "daemon" || config?.toolPolicy?.unmatched) return config;
+  return {
+    ...config,
+    toolPolicy: { preapproved: [], ...config?.toolPolicy, unmatched: "deny" },
+  };
+}
+
 // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.
 function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord {
-  const { features, config, controls, ...rest } = record;
+  const { features, config: _config, controls, ...rest } = record;
+  const config = foldDaemonOwnedToolPolicy(record);
   return {
     ...rest,
     ...(config ? { config: foldFeatureValues(config) } : { config }),

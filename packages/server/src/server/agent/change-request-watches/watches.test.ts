@@ -1,5 +1,9 @@
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  countedBackgroundWork,
+  deriveAgentStateBucket,
+} from "@getpaseo/protocol/agent-state-bucket";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import { createChangeRequestWatches } from "./index.js";
@@ -160,8 +164,15 @@ test("lists and stops each agent's subscription through the background work regi
       canStop: true,
     });
     expect(second).toMatchObject({ id: first.id, description: first.description });
-    expect(h.backgroundWork.summary("first")).toEqual({ count: 1, runningCount: 0 });
-    expect(h.backgroundWork.summary("second")).toEqual({ count: 1, runningCount: 0 });
+    expect(h.backgroundWork.summary("first")).toEqual({ count: 1 });
+    expect(h.backgroundWork.summary("second")).toEqual({ count: 1 });
+    expect(countedBackgroundWork(h.backgroundWork.summary("first"))).toBe(1);
+    expect(
+      deriveAgentStateBucket({
+        status: "idle",
+        backgroundWork: h.backgroundWork.summary("first"),
+      }),
+    ).toBe("waiting");
 
     await h.watches.subscribe("first", url);
     await h.observations.get(url)!.snapshot(initial);
@@ -179,6 +190,12 @@ test("lists and stops each agent's subscription through the background work regi
     expect(replacement.stopToken).not.toBe(first.stopToken);
     await h.backgroundWork.stopDaemon("first", replacement.id, replacement.stopToken!);
     expect(h.backgroundWork.summary("first")).toBeUndefined();
+    expect(
+      deriveAgentStateBucket({
+        status: "idle",
+        backgroundWork: h.backgroundWork.summary("first"),
+      }),
+    ).toBe("done");
     expect(h.backgroundWork.list("second")).toEqual([second]);
     expect(h.observations.size).toBe(1);
     await h.watches.unsubscribe("second", url);
@@ -901,7 +918,7 @@ test("recovers active watches even when pruning archived watchers cannot be writ
     });
     await h.watches.start();
     expect(h.backgroundWork.list("archived")).toEqual([]);
-    expect(h.backgroundWork.summary("active")).toEqual({ count: 1, runningCount: 0 });
+    expect(h.backgroundWork.summary("active")).toEqual({ count: 1 });
     await expect(h.watches.unsubscribe("archived", url)).resolves.toMatchObject({ removed: false });
     await expect(h.watches.subscribe("active", url)).resolves.toMatchObject({ subscribed: true });
     expect(await readFile(backup, "utf8")).toBe(stored);

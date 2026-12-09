@@ -11,6 +11,41 @@ const SNAPSHOT_DONE_10_30: BootstrapUpdateSnapshot = {
 };
 
 describe("shouldEmitPendingBootstrapUpdate", () => {
+  test("emits when only the heartbeat count changed (a heartbeat paused during the fetch)", () => {
+    expect(
+      shouldEmitPendingBootstrapUpdate({
+        snapshot: { ...SNAPSHOT_DONE_10_30, heartbeatCount: 2 },
+        update: { ...SNAPSHOT_DONE_10_30, heartbeatCount: 1 },
+      }),
+    ).toBe(true);
+    expect(
+      shouldEmitPendingBootstrapUpdate({
+        snapshot: { ...SNAPSHOT_DONE_10_30, heartbeatCount: 1 },
+        update: { ...SNAPSHOT_DONE_10_30, heartbeatCount: 1 },
+      }),
+    ).toBe(false);
+  });
+
+  test("emits when only the waiting count changed (a job ended during the fetch)", () => {
+    const waiting = {
+      status: "waiting",
+      statusEnteredAt: "2026-05-12T10:30:00.000Z",
+      activityAtMs: Date.parse("2026-05-12T10:00:00.000Z"),
+    };
+    expect(
+      shouldEmitPendingBootstrapUpdate({
+        snapshot: { ...waiting, waitingOn: 2 },
+        update: { ...waiting, waitingOn: 1 },
+      }),
+    ).toBe(true);
+    expect(
+      shouldEmitPendingBootstrapUpdate({
+        snapshot: { ...waiting, waitingOn: 2 },
+        update: { ...waiting, waitingOn: 2 },
+      }),
+    ).toBe(false);
+  });
+
   test("emits when there is no snapshot (first-time subscription)", () => {
     expect(
       shouldEmitPendingBootstrapUpdate({

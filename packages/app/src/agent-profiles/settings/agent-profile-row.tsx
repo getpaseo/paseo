@@ -33,7 +33,7 @@ import {
   mutedIconColorMapping,
 } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { PressRow } from "@/components/ui/press-row";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { settingsStyles } from "@/styles/settings";
@@ -47,6 +47,7 @@ export const ROSTER_COL_RUNTIME_WIDTH = 248;
 export const ROSTER_TRAILING_WIDTH = bySizing({ touch: TOUCH_TARGET + 14, pointer: 42 });
 
 const ROW_MIN_HEIGHT = bySizing({ touch: TOUCH_TARGET + 16, pointer: 56 });
+const KEBAB_WIDTH = bySizing(ICON_BUTTON_SIZES.small);
 const KEBAB_GLYPH_SIZE = ICON_SIZE.sm;
 // The kebab's hitbox is larger than its glyph; it overhangs the row so the glyph sits on the
 // card's trailing rail and the hitbox does not make the row taller.
@@ -233,7 +234,7 @@ function AgentProfileRowContent({
 
   if (isStacked) {
     return (
-      <View style={[styles.stackedMain, styles.passThrough]}>
+      <>
         {iconTile}
         <View style={styles.stackedContent}>
           <Text style={styles.nameText} numberOfLines={1}>
@@ -252,12 +253,12 @@ function AgentProfileRowContent({
             </Text>
           ) : null}
         </View>
-      </View>
+      </>
     );
   }
 
   return (
-    <View style={[styles.columns, styles.passThrough]}>
+    <>
       <View style={styles.colProfile}>
         {iconTile}
         <Text style={styles.nameText} numberOfLines={1}>
@@ -290,15 +291,15 @@ function AgentProfileRowContent({
           </Text>
         )}
       </View>
-    </View>
+    </>
   );
 }
 
 /**
  * Wide roster row (Profile | Model & runtime | When to use) that stacks on narrow panes.
  *
- * Follows docs/hover.md: hover lives on the outer plain View, tap lives on an
- * underlying PressHighlight, and the kebab menu's open state is lifted via
+ * Follows docs/hover.md: hover lives on the row, the tap on the `PressRow` press target
+ * under the content, and the kebab menu's open state is lifted via
  * `useOpenKebabMenuVisibility` so losing hover never unmounts an open menu.
  */
 export function AgentProfileRow({
@@ -389,25 +390,74 @@ export function AgentProfileRow({
     () => [styles.kebabSlot, !showRowAffordances && styles.affordanceHidden],
     [showRowAffordances],
   );
+  const stackedKebabStyle = useMemo(
+    () => [styles.kebabStacked, !showRowAffordances && styles.affordanceHidden],
+    [showRowAffordances],
+  );
+
+  const chevronColor = isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
+  const trailingChevron = useMemo(
+    () =>
+      isStacked ? null : (
+        <View {...HIDDEN_FROM_ASSISTIVE_TECH}>
+          <ThemedChevronRight size={ICON_SIZE.sm} uniProps={chevronColor} />
+        </View>
+      ),
+    [isStacked, chevronColor],
+  );
 
   return (
-    <View
+    <PressRow
       style={rowContainerStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID={`agent-profile-row-${profile.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={`${profile.name}, ${fullSummary}`}
+      onPress={handleEdit}
+      highlightStyle={styles.rowPressed}
+      pressTestID={`agent-profile-row-press-${profile.id}`}
+      contentStyle={isStacked ? styles.stackedMain : styles.columns}
+      actions={
+        <>
+          {/* A stacked row opens on tap like the wide one; the kebab alone ends it, on the
+              trailing rail. */}
+          <View
+            style={isStacked ? stackedKebabStyle : kebabVisibilityStyle}
+            pointerEvents={showRowAffordances ? "auto" : "none"}
+          >
+            <AgentProfileRowMenu
+              profileId={profile.id}
+              profileName={profile.name}
+              isFirst={isFirst}
+              isLast={isLast}
+              reorderable={reorderable}
+              menuProps={menuProps}
+              onEdit={handleEdit}
+              onDuplicate={handleDuplicate}
+              onMoveUp={handleMoveUp}
+              onMoveDown={handleMoveDown}
+              onMoveToTop={handleMoveToTop}
+              onRemove={handleRemove}
+            />
+          </View>
+          {reorderable ? (
+            <DraggableListHandle
+              accessibilityLabel={t("settings.host.agentProfiles.reorderProfile", {
+                name: profile.name,
+              })}
+              style={gripStyle}
+              testID={`agent-profile-drag-${profile.id}`}
+            >
+              <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
+            </DraggableListHandle>
+          ) : null}
+        </>
+      }
+      trailing={trailingChevron}
+      trailingStyle={styles.chevron}
     >
-      <PressHighlight
-        accessibilityRole="button"
-        accessibilityLabel={`${profile.name}, ${fullSummary}`}
-        onPress={handleEdit}
-        style={styles.pressTarget}
-        highlightStyle={styles.rowPressed}
-        testID={`agent-profile-row-press-${profile.id}`}
-      />
-
-      {selected ? <View style={styles.selectedIndicator} pointerEvents="none" /> : null}
-
+      {selected ? <View style={styles.selectedIndicator} /> : null}
       <AgentProfileRowContent
         serverId={serverId}
         profile={profile}
@@ -417,53 +467,18 @@ export function AgentProfileRow({
         fullSummary={fullSummary}
         isStacked={isStacked}
       />
-
-      {/* A stacked row opens on tap like the wide one; the kebab alone ends it, on the trailing rail. */}
-      <View style={isStacked ? styles.trailingStacked : styles.trailing}>
-        <View style={kebabVisibilityStyle} pointerEvents={showRowAffordances ? "auto" : "none"}>
-          <AgentProfileRowMenu
-            profileId={profile.id}
-            profileName={profile.name}
-            isFirst={isFirst}
-            isLast={isLast}
-            reorderable={reorderable}
-            menuProps={menuProps}
-            onEdit={handleEdit}
-            onDuplicate={handleDuplicate}
-            onMoveUp={handleMoveUp}
-            onMoveDown={handleMoveDown}
-            onMoveToTop={handleMoveToTop}
-            onRemove={handleRemove}
-          />
-        </View>
-        {isStacked ? null : (
-          <View style={[styles.chevron, styles.passThrough]} {...HIDDEN_FROM_ASSISTIVE_TECH}>
-            <ThemedChevronRight
-              size={ICON_SIZE.sm}
-              uniProps={isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping}
-            />
-          </View>
-        )}
-      </View>
-
-      {reorderable ? (
-        <DraggableListHandle
-          accessibilityLabel={t("settings.host.agentProfiles.reorderProfile", {
-            name: profile.name,
-          })}
-          style={gripStyle}
-          testID={`agent-profile-drag-${profile.id}`}
-        >
-          <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
-        </DraggableListHandle>
-      ) : null}
-    </View>
+    </PressRow>
   );
+}
+
+// The roster header's trailing column holds the kebab, a gap and the chevron's glyph. The kebab's
+// width follows the same sizing as the column, so each breakpoint gets its own leading space.
+function kebabLeadingSpace(columnWidth: number, kebabWidth: number, gap: number) {
+  return columnWidth - kebabWidth - gap - (ICON_SIZE.sm - gap);
 }
 
 const styles = StyleSheet.create((theme) => ({
   row: {
-    position: "relative",
     flexDirection: "row",
     alignItems: "center",
     minHeight: ROW_MIN_HEIGHT,
@@ -477,11 +492,13 @@ const styles = StyleSheet.create((theme) => ({
   rowSelected: {
     backgroundColor: theme.colors.surface3,
   },
+  // In the content, which spans the row inside its padding: the bar reaches back to the row's
+  // edge and ends a little inside its top and bottom.
   selectedIndicator: {
     position: "absolute",
-    left: 0,
-    top: theme.spacing[2],
-    bottom: theme.spacing[2],
+    left: -theme.spacing[4],
+    top: theme.spacing[2] - theme.spacing[3],
+    bottom: theme.spacing[2] - theme.spacing[3],
     width: theme.borderWidth[2],
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.accent,
@@ -491,12 +508,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   rowDragging: {
     backgroundColor: theme.colors.surface2,
-  },
-  pressTarget: {
-    ...StyleSheet.absoluteFill,
-  },
-  passThrough: {
-    pointerEvents: "none",
   },
   // The grip hangs in the row's leading padding, as on a Usage card, so the icon tile sits on the
   // card's rail with or without it and revealing it on hover moves nothing. It takes the padding's
@@ -525,6 +536,7 @@ const styles = StyleSheet.create((theme) => ({
   columns: {
     flex: 1,
     minWidth: 0,
+    alignSelf: "stretch",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[4],
@@ -579,6 +591,7 @@ const styles = StyleSheet.create((theme) => ({
   stackedMain: {
     flex: 1,
     minWidth: 0,
+    alignSelf: "stretch",
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[3],
@@ -598,25 +611,26 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     marginTop: theme.spacing[0.5],
   },
-  trailing: {
-    width: ROSTER_TRAILING_WIDTH,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: theme.spacing[1],
-    flexShrink: 0,
-  },
-  trailingStacked: {
-    flexShrink: 0,
-    marginRight: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
-    marginVertical: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
-  },
+  // The kebab and chevron end the row in the roster header's trailing column, the kebab a
+  // spacing[1] before the chevron.
   kebabSlot: {
+    marginLeft: {
+      xs: kebabLeadingSpace(ROSTER_TRAILING_WIDTH.xs, KEBAB_WIDTH.xs, theme.spacing[1]),
+      md: kebabLeadingSpace(ROSTER_TRAILING_WIDTH.md, KEBAB_WIDTH.md, theme.spacing[1]),
+    },
     alignItems: "center",
     justifyContent: "center",
   },
-  // Optical: matches SettingsRowHeader so the chevron sits on the card's trailing rail.
+  kebabStacked: {
+    marginRight: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
+    marginVertical: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // Optical: matches SettingsRowHeader so the chevron sits on the card's trailing rail. It sits a
+  // spacing[1] after the kebab, closer than the row's gap.
   chevron: {
+    marginLeft: theme.spacing[1] - theme.spacing[2],
     marginRight: -theme.spacing[1],
   },
 }));
