@@ -21,7 +21,7 @@ let cachedFallbackSnapshot: ViewportSnapshot | null = null;
 const fallbackListeners = new Set<() => void>();
 let dimensionsSubscription: { remove: () => void } | null = null;
 
-function readFallbackViewportSnapshot(): ViewportSnapshot {
+export function readFallbackViewportSnapshot(): ViewportSnapshot {
   const { width, height, fontScale } = Dimensions.get("window");
   const next = buildViewportSnapshotFromWeb({
     width,
@@ -40,7 +40,7 @@ function getFallbackIsCompact(): boolean {
   return isCompactViewportWidth(readFallbackViewportSnapshot().width);
 }
 
-function subscribeFallbackViewport(listener: () => void): () => void {
+export function subscribeFallbackViewport(listener: () => void): () => void {
   fallbackListeners.add(listener);
   if (dimensionsSubscription === null) {
     dimensionsSubscription = Dimensions.addEventListener("change", () => {

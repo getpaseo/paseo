@@ -4,16 +4,26 @@ import {
   WindowLayoutActionsHost,
   WindowLayoutSurface,
   WindowLayoutDivisionGap,
-  useWindowLayout,
-  resolveDesktopDivisionLayout,
 } from "@/window-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import {
+  mobilePanelTargetToShellOverlay,
+  ShellLayoutProvider,
+  useShellLayout,
+} from "@/shell-layout/provider";
+import type { ShellIntent } from "@/shell-layout/types";
 import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
+import { useExplorerActivePanelMinWidth } from "@/screens/workspace/explorer-sidebar/active-panel-min-width";
+import {
+  collectAllTabs,
+  findPaneById,
+  selectExplorerSidebarPaneId,
+  selectIsExplorerSidebarVisible,
+  useWorkspaceLayoutStore,
+} from "@/stores/workspace-layout-store";
+import { useUsageInSidebar } from "@/usage";
 import { ComposerEditingSessionsProvider } from "@/composer/editing-session";
 import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
 import "@/styles/unistyles";
@@ -28,7 +38,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -74,15 +83,12 @@ import { HostChooserModal, useHostChooser } from "@/hosts/host-chooser";
 import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
 import { ExternalProtocolPromptSheet } from "@/external-protocol";
 import { PluginExecutionApprovalSheet } from "@/plugins/execution-approval/sheet";
-import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import {
-  canDesktopAppSidebarShare,
-  resolveDesktopAppChromeLayout,
-  resolveDesktopAppContentMinimum,
-  resolveDesktopSidebarVisibility,
-  resolveSidebarActivity,
-  resolveLeftSidebarPresentation,
-} from "@/components/desktop-sidebar-layout";
+  HEADER_INNER_HEIGHT,
+  SETTINGS_DESKTOP_SPLIT_MIN_WIDTH,
+  useIsCompactFormFactor,
+} from "@/constants/layout";
+import { resolveSidebarActivity } from "@/components/desktop-sidebar-layout";
 import { isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
@@ -101,7 +107,7 @@ import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-rout
 import {
   resolveSettingsSidebarGesturesEnabled,
   useSettingsRouteEntry,
-  useSettingsSidebarPresentation,
+  useSettingsSidebarSuspension,
 } from "@/navigation/settings-presentation";
 import { AppRootStack } from "@/navigation/root-stack";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
@@ -145,7 +151,6 @@ import { flushDraftPersistStorage } from "@/stores/draft-store";
 import { getNextThemePreference } from "@/styles/theme";
 import { iconStrokeWidthForLayout } from "@/components/ui/control-geometry";
 import { useSessionStore } from "@/stores/session-store";
-import { WorkspaceLayoutModePublisher } from "@/workspace-tabs/layout-mode-publisher";
 import { installWebScrollbarStyles } from "@/styles/install-web-scrollbar-styles";
 import type { HostProfile } from "@/types/host-connection";
 import {
@@ -391,6 +396,111 @@ interface AppContainerProps {
 
 const WINDOW_SIDEBAR_TOGGLE_HORIZONTAL_PADDING = 12;
 
+const EMPTY_EXPLORER_TABS: never[] = [];
+
+function AppShellLayoutProvider({
+  chromeEnabled,
+  children,
+}: {
+  chromeEnabled: boolean;
+  children: ReactNode;
+}) {
+  const pathname = usePathname();
+  const isWorkspaceRoute = parseHostWorkspaceRouteFromPathname(pathname) !== null;
+  const isSettingsRoute = pathname.includes("/settings");
+  const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
+  const isWorkspaceFocusModeEnabled = isWorkspaceRoute && isFocusModeEnabled;
+  const leadingWantedDocked = usePanelStore((state) => state.desktop.agentListOpen);
+  const leadingPreferredWidth = usePanelStore((state) => state.sidebarWidth);
+  const mobilePanelTarget = usePanelStore((state) => state.mobilePanel.target);
+  const activeWorkspace = useActiveWorkspaceSelection();
+  const activeWorkspaceKey = activeWorkspace
+    ? `${activeWorkspace.serverId}:${activeWorkspace.workspaceId}`
+    : null;
+  const trailingPaneVisible = useWorkspaceLayoutStore((state) =>
+    activeWorkspaceKey ? selectIsExplorerSidebarVisible(state, activeWorkspaceKey) : false,
+  );
+  const trailingPreferredWidth = useWorkspaceLayoutStore(
+    (state) =>
+      (activeWorkspaceKey
+        ? state.explorerSidebarWidthByWorkspace[activeWorkspaceKey]
+        : undefined) ?? 320,
+  );
+  const activeWorkspaceLayout = useWorkspaceLayoutStore((state) =>
+    isWorkspaceRoute && activeWorkspaceKey && trailingPaneVisible
+      ? (state.layoutByWorkspace[activeWorkspaceKey] ?? null)
+      : null,
+  );
+  const activeExplorerPaneId = useWorkspaceLayoutStore((state) =>
+    isWorkspaceRoute && activeWorkspaceKey && trailingPaneVisible
+      ? selectExplorerSidebarPaneId(state, activeWorkspaceKey)
+      : null,
+  );
+  const activeExplorerPane = useMemo(
+    () =>
+      activeWorkspaceLayout && activeExplorerPaneId
+        ? findPaneById(activeWorkspaceLayout.root, activeExplorerPaneId)
+        : null,
+    [activeExplorerPaneId, activeWorkspaceLayout],
+  );
+  const activeExplorerTabs = useMemo(
+    () =>
+      activeWorkspaceLayout ? collectAllTabs(activeWorkspaceLayout.root) : EMPTY_EXPLORER_TABS,
+    [activeWorkspaceLayout],
+  );
+  const trailingMinWidth =
+    useExplorerActivePanelMinWidth({
+      serverId: activeWorkspace?.serverId ?? "",
+      workspaceId: activeWorkspace?.workspaceId ?? "",
+      pane: activeExplorerPane,
+      tabs: activeExplorerTabs,
+    }) ?? 240;
+  const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
+  const settingsSuspension = useSettingsSidebarSuspension();
+  const { inSidebar: leadingUsageItemShown } = useUsageInSidebar();
+  const hasMountedDesktopSidebar = useLatchedBoolean(chromeEnabled);
+
+  const intent = useMemo<ShellIntent>(
+    () => ({
+      chromeEnabled,
+      focusMode: isWorkspaceFocusModeEnabled,
+      leadingWantedDocked,
+      leadingPreferredWidth,
+      trailingWantedOpen: isWorkspaceRoute && trailingPaneVisible,
+      trailingPreferredWidth,
+      trailingMinWidth,
+      centerMinWidth: isSettingsRoute ? SETTINGS_DESKTOP_SPLIT_MIN_WIDTH : 0,
+      activeOverlay: mobilePanelTargetToShellOverlay(mobilePanelTarget),
+      leadingSuspended: settingsSuspension.suspended,
+      leadingSuspendedVisible: settingsSuspension.visible,
+      floatingHeaderEligible: isWorkspaceRoute,
+      hasTopLeftWindowControls,
+      leadingUsageItemShown,
+      leadingMounted: hasMountedDesktopSidebar && !isWorkspaceFocusModeEnabled,
+      consumesWideTopInset: isWeb,
+    }),
+    [
+      chromeEnabled,
+      hasMountedDesktopSidebar,
+      hasTopLeftWindowControls,
+      isSettingsRoute,
+      isWorkspaceFocusModeEnabled,
+      isWorkspaceRoute,
+      leadingPreferredWidth,
+      leadingUsageItemShown,
+      leadingWantedDocked,
+      mobilePanelTarget,
+      settingsSuspension.suspended,
+      settingsSuspension.visible,
+      trailingMinWidth,
+      trailingPaneVisible,
+      trailingPreferredWidth,
+    ],
+  );
+
+  return <ShellLayoutProvider intent={intent}>{children}</ShellLayoutProvider>;
+}
+
 function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppContainerProps) {
   const daemons = useHosts();
   const { settings, updateSettings } = useAppSettings();
@@ -398,24 +508,14 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
   const exitFocusMode = usePanelStore((state) => state.exitFocusMode);
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
-  const isDesktopAgentListOpen = usePanelStore((state) => state.desktop.agentListOpen);
-  const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
-  const { width: windowWidth, height: windowHeight } = useViewportSnapshot();
-  const insets = useSafeAreaInsets();
-  const viewportWidth = windowWidth - insets.left - insets.right;
-  const divisionLayout = resolveDesktopDivisionLayout({
-    geometry: useWindowLayout(),
-    windowWidth,
-    windowHeight,
-    leftInset: insets.left,
-    rightInset: insets.right,
-  });
+  const layout = useShellLayout();
+  const isCompactLayout = !layout.canDockSidebars;
+  const divisionLayout = layout.division;
 
   const cycleTheme = useCallback(() => {
     void updateSettings({ theme: getNextThemePreference(settings.theme) });
   }, [settings.theme, updateSettings]);
 
-  const isCompactLayout = useIsCompactFormFactor();
   useCompactWebViewportZoomLock(isCompactLayout);
   const pathname = usePathname();
   const isWorkspaceRoute = parseHostWorkspaceRouteFromPathname(pathname) !== null;
@@ -438,49 +538,15 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   });
   useGlobalNewWorkspaceAction();
 
-  const activeWorkspace = useActiveWorkspaceSelection();
-  const explorerVisible = useIsExplorerSidebarOpen({
-    isCompact: isCompactLayout,
-    workspaceKey: activeWorkspace
-      ? `${activeWorkspace.serverId}:${activeWorkspace.workspaceId}`
-      : null,
-  });
-  const appContentMinimumWidth = resolveDesktopAppContentMinimum({
-    explorerVisible: isWorkspaceRoute && explorerVisible,
-    isSettingsRoute: pathname.includes("/settings"),
-  });
   const desktopSidebarMounted = hasMountedDesktopSidebar && !isWorkspaceFocusModeEnabled;
-  const desktopSidebarVisible = resolveDesktopSidebarVisibility({
-    chromeEnabled,
-    isCompactLayout,
-    isMounted: desktopSidebarMounted,
-    isOpen: isDesktopAgentListOpen,
-    divisionLayout,
-    canShare: canDesktopAppSidebarShare({
-      contentMinimumWidth: appContentMinimumWidth,
-      requestedSidebarWidth: sidebarWidth,
-      viewportWidth,
-    }),
-  });
-  const sidebarPresentation = useSettingsSidebarPresentation(
-    resolveLeftSidebarPresentation({
-      chromeEnabled,
-      isCompactLayout,
-      isFocusModeEnabled: isWorkspaceFocusModeEnabled,
-      desktopSidebarVisible,
-    }),
-  );
-  const applyPanelLayout = usePanelStore((state) => state.applyPanelLayout);
-  // Publishes the layout to the store, which owns the panel targets each layout allows.
-  useLayoutEffect(() => {
-    applyPanelLayout({ isCompact: isCompactLayout, leftSidebar: sidebarPresentation });
-  }, [applyPanelLayout, isCompactLayout, sidebarPresentation]);
-  const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
-  const appChromeLayout = resolveDesktopAppChromeLayout({
-    desktopSidebarRendered: desktopSidebarVisible,
-    hasTopLeftWindowControls,
-    sidebarControlsEnabled: chromeEnabled && !isWorkspaceFocusModeEnabled,
-  });
+  const desktopSidebarVisible = layout.leading.placement === "dock";
+  const sidebarPresentation: LeftSidebarPresentation = layout.leading.suspended
+    ? "suspended"
+    : layout.leading.placement;
+  const sidebarCorners = layout.chromeCorners.leading;
+  const contentCorners =
+    !isCompactLayout && sidebarCorners === "top-left" ? ("top-right" as const) : ("both" as const);
+  const sidebarToggleOwner = layout.chromeCorners.sidebarToggleOwner;
   const sidebarChrome = (
     <SidebarChrome
       mounted={isCompactLayout ? chromeEnabled : desktopSidebarMounted}
@@ -494,11 +560,8 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   }
   const workspaceChrome = (
     <WindowLayoutSurface compact={isCompactLayout} style={rowStyle}>
-      <WorkspaceLayoutModePublisher />
       {!isCompactLayout ? (
-        <WindowChromeRegion corners={appChromeLayout.sidebarCorners}>
-          {themedSidebarChrome}
-        </WindowChromeRegion>
+        <WindowChromeRegion corners={sidebarCorners}>{themedSidebarChrome}</WindowChromeRegion>
       ) : null}
       <WindowLayoutDivisionGap
         layout={divisionLayout}
@@ -506,9 +569,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         compact={isCompactLayout}
       />
       <WorkspaceExplorerOpenGesture enabled={chromeEnabled && isCompactLayout}>
-        <WindowChromeRegion
-          corners={isCompactLayout && chromeEnabled ? "both" : appChromeLayout.contentCorners}
-        >
+        <WindowChromeRegion corners={contentCorners}>
           <View style={flexStyle}>{children}</View>
         </WindowChromeRegion>
       </WorkspaceExplorerOpenGesture>
@@ -524,7 +585,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       <HostRefusalSheetHost />
       <WorkspaceArchiveShortcutHandler />
       <AppearanceStyleBoundary>
-        {!isCompactLayout && appChromeLayout.sidebarToggleOwner === "window" ? (
+        {!isCompactLayout && sidebarToggleOwner === "window" ? (
           <WindowChromeRegion corners="top-left">
             <WindowChromeSafeArea
               placement="inline"
@@ -853,24 +914,6 @@ function OpenProjectListener() {
   return null;
 }
 
-function AppWithSidebar({ children }: { children: ReactNode }) {
-  useSettingsRouteEntry();
-  const pathname = usePathname();
-  const hosts = useHosts();
-  const storeReady = useStoreReady();
-  const routeServerId = useMemo(() => parseServerIdFromPathname(pathname), [pathname]);
-  const routeHasKnownHost =
-    routeServerId !== null && hosts.some((host) => host.serverId === routeServerId);
-  const shouldShowAppChrome =
-    storeReady &&
-    (pathname === "/open-project" ||
-      pathname === "/new" ||
-      pathname === "/schedules" ||
-      routeHasKnownHost);
-
-  return <AppContainer chromeEnabled={shouldShowAppChrome}>{children}</AppContainer>;
-}
-
 function FaviconStatusSync() {
   useFaviconStatus();
   return null;
@@ -896,17 +939,32 @@ function AppShell() {
   useEffect(() => {
     if (getDesktopHost()) void ensureOsNotificationPermission();
   }, []);
+  useSettingsRouteEntry();
+  const pathname = usePathname();
+  const hosts = useHosts();
+  const storeReady = useStoreReady();
+  const routeServerId = useMemo(() => parseServerIdFromPathname(pathname), [pathname]);
+  const routeHasKnownHost =
+    routeServerId !== null && hosts.some((host) => host.serverId === routeServerId);
+  const shouldShowAppChrome =
+    storeReady &&
+    (pathname === "/open-project" ||
+      pathname === "/new" ||
+      pathname === "/schedules" ||
+      routeHasKnownHost);
   return (
-    <MobilePanelsProvider>
-      <HorizontalScrollProvider>
-        <OpenProjectListener />
-        <AgentNavigationListener />
-        <AppWithSidebar>
-          <WorkspaceRouteNavigationBridge />
-          <RootStack />
-        </AppWithSidebar>
-      </HorizontalScrollProvider>
-    </MobilePanelsProvider>
+    <AppShellLayoutProvider chromeEnabled={shouldShowAppChrome}>
+      <MobilePanelsProvider>
+        <HorizontalScrollProvider>
+          <OpenProjectListener />
+          <AgentNavigationListener />
+          <AppContainer chromeEnabled={shouldShowAppChrome}>
+            <WorkspaceRouteNavigationBridge />
+            <RootStack />
+          </AppContainer>
+        </HorizontalScrollProvider>
+      </MobilePanelsProvider>
+    </AppShellLayoutProvider>
   );
 }
 

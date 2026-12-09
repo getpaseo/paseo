@@ -1,5 +1,13 @@
-import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import {
+  Dimensions,
   StyleSheet,
   useWindowDimensions,
   View,
@@ -8,6 +16,7 @@ import {
 } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { TopBandContext, WindowInsetsContext, WindowLayoutContext } from "@/window-layout/context";
+import { syncShellStoresForViewportWidth } from "./store-sync";
 import type { NativeWindowGeometryEvent } from "./types";
 import { CompactViewportContext, ViewportContext } from "./viewport-context";
 import {
@@ -24,6 +33,14 @@ export type GeometryProbeProps = ViewProps & {
 function FallbackNativeViewportProvider({ children }: { children: ReactNode }) {
   const { width, height, fontScale } = useWindowDimensions();
   const { top, right, bottom, left } = useSafeAreaInsets();
+
+  useEffect(() => {
+    syncShellStoresForViewportWidth(Dimensions.get("window").width);
+    const subscription = Dimensions.addEventListener("change", ({ window }) => {
+      syncShellStoresForViewportWidth(window.width);
+    });
+    return () => subscription.remove();
+  }, []);
   const { snapshot } = useMemo(
     () =>
       buildViewportSnapshotFromNative({
@@ -61,6 +78,9 @@ function AtomicNativeViewportProvider({
   const [nativeEvent, setNativeEvent] = useState<NativeWindowGeometryEvent | null>(null);
   const onGeometryChange = useCallback((event: NativeSyntheticEvent<NativeWindowGeometryEvent>) => {
     const next = event.nativeEvent;
+    if (next.bounds.width > 0 && next.bounds.height > 0) {
+      syncShellStoresForViewportWidth(next.bounds.width);
+    }
     setNativeEvent((current) => (areNativeGeometryEventsEqual(current, next) ? current : next));
   }, []);
 

@@ -83,6 +83,16 @@ export function useSettingsHostSelection(): string | null {
   return useStore(selection.store, (state) => state.selectedServerId);
 }
 
+export function useSettingsSidebarSuspension(): { suspended: boolean; visible: boolean } {
+  const hasSidebarVisit = useStore(selection.store, (state) => state.sidebarReturn !== null);
+  const pathname = usePathname();
+  const compact = useIsCompactFormFactor();
+  if (compact && hasSidebarVisit && (pathname === "/settings" || pathname.startsWith("/settings/"))) {
+    return { suspended: true, visible: true };
+  }
+  return { suspended: false, visible: false };
+}
+
 // Native layout precedes screen appearance; start sliding the sidebar away once the native
 // navigator begins presenting Settings, and slide it back in over the root before removal.
 export function useSettingsContentPresented(isRoot = false) {

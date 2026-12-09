@@ -17,14 +17,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet as RNStyleSheet,
-  Text,
-  View,
-  type LayoutChangeEvent,
-} from "react-native";
+import { Pressable, ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import {
   Gesture,
   type GestureType,
@@ -47,6 +40,7 @@ import {
   useWindowSafeAreaInsets,
   resolveDesktopDivisionLayout,
 } from "@/window-layout";
+import { useLeadingRegionLayout, useShellLayoutOptional } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
@@ -454,20 +448,29 @@ function SidebarFooter({
   const settingsKeys = useShortcutKeys("paseo/settings.toggle");
   const isCompactLayout = useIsCompactFormFactor();
   const { inSidebar: usageItemShown } = useUsageInSidebar();
-  const [rowWidth, setRowWidth] = useState(0);
-  const handleRowLayout = useCallback((event: LayoutChangeEvent) => {
-    setRowWidth(event.nativeEvent.layout.width);
-  }, []);
-  const { inline, overflow } = useMemo(
-    () =>
-      resolveSidebarFooterLayout({
-        rowWidth,
-        controlSize: TOOLBAR_CONTROL_SIZES[controlSizingForLayout(isCompactLayout)],
-        rowPadding: FOOTER_ROW_PADDING,
-        actions: sidebarFooterActions({ usageItemShown }),
-      }),
-    [rowWidth, isCompactLayout, usageItemShown],
-  );
+  const hasShellLayout = useShellLayoutOptional() !== null;
+  const leading = useLeadingRegionLayout();
+  const { inline, overflow } = useMemo(() => {
+    if (hasShellLayout) {
+      return {
+        inline: leading.footerInlineActions,
+        overflow: leading.footerOverflowActions,
+      };
+    }
+    return resolveSidebarFooterLayout({
+      rowWidth: leading.footerRowWidth,
+      controlSize: TOOLBAR_CONTROL_SIZES[controlSizingForLayout(isCompactLayout)],
+      rowPadding: FOOTER_ROW_PADDING,
+      actions: sidebarFooterActions({ usageItemShown }),
+    });
+  }, [
+    hasShellLayout,
+    isCompactLayout,
+    leading.footerInlineActions,
+    leading.footerOverflowActions,
+    leading.footerRowWidth,
+    usageItemShown,
+  ]);
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
   // One line of icons: Add project, Usage (unless the Usage item above opens it), Hosts, then Help
@@ -476,11 +479,7 @@ function SidebarFooter({
     <UsageSidebarRoot>
       <View style={styles.footerContainer} testID="sidebar-footer">
         <SidebarFooterRows onBeforeNavigate={onBeforeNavigate} />
-        <View
-          style={styles.sidebarFooter}
-          onLayout={handleRowLayout}
-          testID="sidebar-footer-bottom-line"
-        >
+        <View style={styles.sidebarFooter} testID="sidebar-footer-bottom-line">
           {isInline("add-project") ? (
             <FooterIconButton
               onPress={handleOpenProject}

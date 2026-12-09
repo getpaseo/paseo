@@ -1,10 +1,11 @@
-import { createContext, useContext, useCallback, useState, useId, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useId, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal, PortalHost } from "@gorhom/portal";
 import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { EdgeFade } from "@/components/ui/edge-fade";
+import { useCenterChromeLayout } from "@/shell-layout/provider";
 
 const OverlayClearanceContext = createContext(0);
 const OverlayHostContext = createContext<string | null>(null);
@@ -31,21 +32,51 @@ interface FloatingHeaderLayoutProps {
   header: ReactNode;
   /** Float only when the content supports visual-top clearance. */
   floating: boolean;
+  /** Optional explicit deterministic header height; defaults to `ShellLayout.center.chrome.headerHeight`. */
+  headerHeight?: number;
   children: (topOverlayInset: number) => ReactNode;
 }
 
 /**
  * Stacks a header above content, or floats it over the content behind a fade. Children keep the
  * same tree position in both modes, so toggling `floating` never remounts them.
+ * Derives deterministic initial height from `ShellLayout` so mount and rotation never bounce from 0.
  */
-export function FloatingHeaderLayout({ header, floating, children }: FloatingHeaderLayoutProps) {
+export function FloatingHeaderLayout({
+  header,
+  floating,
+  headerHeight: headerHeightProp,
+  children,
+}: FloatingHeaderLayoutProps) {
   const overlayHostName = useId();
-  const [headerHeight, setHeaderHeight] = useState(0);
-  const handleHeaderLayout = useCallback((event: LayoutChangeEvent) => {
-    setHeaderHeight(Math.round(event.nativeEvent.layout.height));
-  }, []);
+  const centerChrome = useCenterChromeLayout();
+  const expectedHeaderHeight = headerHeightProp ?? centerChrome.headerHeight;
+  const [measuredOverride, setMeasuredOverride] = useState<{
+    expected: number;
+    measured: number;
+  } | null>(null);
+  const handleHeaderLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const measured = Math.round(event.nativeEvent.layout.height);
+      if (measured <= 0) return;
+      if (Math.abs(measured - expectedHeaderHeight) <= 1) {
+        setMeasuredOverride((current) => (current === null ? null : null));
+        return;
+      }
+      setMeasuredOverride((current) =>
+        current?.expected === expectedHeaderHeight && current.measured === measured
+          ? current
+          : { expected: expectedHeaderHeight, measured },
+      );
+    },
+    [expectedHeaderHeight],
+  );
 
-  const overlayClearance = floating ? headerHeight : 0;
+  const resolvedHeaderHeight =
+    measuredOverride?.expected === expectedHeaderHeight
+      ? measuredOverride.measured
+      : expectedHeaderHeight;
+  const overlayClearance = floating ? resolvedHeaderHeight : 0;
 
   return (
     <View style={styles.root}>
@@ -53,7 +84,7 @@ export function FloatingHeaderLayout({ header, floating, children }: FloatingHea
       <View style={styles.content}>
         <OverlayClearanceContext.Provider value={overlayClearance}>
           <OverlayHostContext.Provider value={floating ? overlayHostName : null}>
-            {children(floating ? headerHeight : 0)}
+            {children(overlayClearance)}
           </OverlayHostContext.Provider>
         </OverlayClearanceContext.Provider>
       </View>

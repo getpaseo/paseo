@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { View, type LayoutChangeEvent } from "react-native";
+import { useCallback } from "react";
+import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   FileExplorerCloseGestureContext,
@@ -9,6 +9,7 @@ import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
+import { useTrailingRegionLayout } from "@/shell-layout/provider";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useExplorerGeometry } from "./geometry";
 import type { ExplorerFrameProps } from "./frame-props";
@@ -22,11 +23,8 @@ function ExplorerFrameBase({
   persistenceKey,
   minWidth,
 }: ExplorerFrameProps) {
-  const [containerWidth, setContainerWidth] = useState(0);
-  const measureContainer = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
-    const { width, height } = nativeEvent.layout;
-    if (width > 0 && height > 0) setContainerWidth(width);
-  }, []);
+  const trailing = useTrailingRegionLayout();
+  const containerWidth = trailing.containerWidth;
   const overlay = presentation === "overlay";
   const settledOpen = useIsMobilePanelActive("file-explorer");
   const active = isWorkspaceActive && (overlay ? settledOpen : isOpen);
@@ -73,7 +71,6 @@ function ExplorerFrameBase({
           </View>
         </MobilePanelOverlay>
       </FileExplorerCloseGestureContext>
-      <View pointerEvents="none" style={styles.measurement} onLayout={measureContainer} />
     </RetainedPanelActivity>
   );
 }
@@ -82,6 +79,4 @@ export const ExplorerFrame = withUnistyles(ExplorerFrameBase, (theme) => ({
 }));
 const styles = StyleSheet.create({
   content: { flex: 1, minHeight: 0 },
-  // Measure the workspace row even when the dock is closed. The gesture host stays in its slot.
-  measurement: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
 });

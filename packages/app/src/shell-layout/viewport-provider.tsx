@@ -1,9 +1,10 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { useWindowDimensions } from "react-native";
+import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { Dimensions, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import { resolveWindowChromeObstruction } from "@/utils/desktop-window";
 import { WindowInsetsContext } from "@/window-layout/context";
+import { syncShellStoresForViewportWidth } from "./store-sync";
 import { CompactViewportContext, ViewportContext } from "./viewport-context";
 import { buildViewportSnapshotFromWeb, isCompactViewportWidth } from "./viewport-model";
 
@@ -15,6 +16,14 @@ export function ViewportProvider({ children }: { children: ReactNode }) {
     desktopWindowChromeHost.getSnapshot,
     desktopWindowChromeHost.getSnapshot,
   );
+
+  useEffect(() => {
+    syncShellStoresForViewportWidth(Dimensions.get("window").width);
+    const subscription = Dimensions.addEventListener("change", ({ window }) => {
+      syncShellStoresForViewportWidth(window.width);
+    });
+    return () => subscription.remove();
+  }, []);
 
   const snapshot = useMemo(
     () =>

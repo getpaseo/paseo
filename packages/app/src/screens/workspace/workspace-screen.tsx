@@ -50,6 +50,7 @@ import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { FloatingHeaderLayout } from "@/components/floating-header";
+import { useCenterChromeLayout } from "@/shell-layout/provider";
 import { StreamTopOverlayProvider, supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
 import {
   CompactWorkspaceHeader,
@@ -1085,8 +1086,8 @@ function WorkspaceScreenContent({
 }: WorkspaceScreenContentProps) {
   const { t } = useTranslation();
   const _insets = useSafeAreaInsets();
-  const workspaceActionsInBar =
-    resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
+  const centerChrome = useCenterChromeLayout();
+  const workspaceActionsInBar = centerChrome.actionsPlacement === "vertical-bar";
   const toast = useToast();
   const isMobile = useIsCompactFormFactor();
   const canRenderDesktopPaneSplits = supportsDesktopPaneSplits();
@@ -3282,6 +3283,7 @@ function WorkspaceScreenContent({
       <FloatingHeaderLayout
         header={compactHeaderLayout.header}
         floating={compactHeaderLayout.floating}
+        headerHeight={centerChrome.headerHeight}
       >
         {(topOverlayInset) => (
           <StreamTopOverlayProvider value={topOverlayInset}>
@@ -3325,6 +3327,7 @@ function WorkspaceScreenContent({
                 onReorderTabs={handleReorderTabsInFocusedPane}
                 focusModeEnabled={desktopFocusModeEnabled}
                 onExitFocusMode={toggleFocusMode}
+                availableWidth={centerChrome.tabRailWidth}
               />
             </NewTabLauncherProvider>
           ) : null}

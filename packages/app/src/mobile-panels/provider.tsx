@@ -1,4 +1,5 @@
 import { useWindowLayout, resolveDesktopDivisionLayout } from "@/window-layout";
+import { useShellLayoutOptional } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { subscribeMobilePanelSelection } from "./selection";
 
@@ -87,6 +88,7 @@ const MobilePanelsContext = createContext<MobilePanelsRuntime | null>(null);
  * drag it all read this one value.
  */
 function useResolvedLeftPanelWidth(windowWidth: number): number {
+  const shellLayout = useShellLayoutOptional();
   const isCompact = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
@@ -98,6 +100,9 @@ function useResolvedLeftPanelWidth(windowWidth: number): number {
     leftInset: insets.left,
     rightInset: insets.right,
   });
+  if (shellLayout !== null) {
+    return shellLayout.leading.width;
+  }
   if (isCompact) return windowWidth;
   return (
     divisionLayout?.sidebarWidth ??
@@ -109,7 +114,9 @@ function useResolvedLeftPanelWidth(windowWidth: number): number {
 }
 
 export function MobilePanelsProvider({ children }: { children: ReactNode }) {
-  const { width: windowWidth } = useViewportSnapshot();
+  const shellLayout = useShellLayoutOptional();
+  const { width: viewportWidth } = useViewportSnapshot();
+  const windowWidth = shellLayout?.viewport.width ?? viewportWidth;
   const leftPanelWidth = useResolvedLeftPanelWidth(windowWidth);
   const initialSelection = useRef(usePanelStore.getState().mobilePanel).current;
   const position = useSharedValue(getMobilePanelAnchor(initialSelection.target));
