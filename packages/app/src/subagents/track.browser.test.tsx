@@ -416,6 +416,37 @@ describe("subagent rows in another workspace", () => {
     expect(branch && branch.scrollWidth > branch.clientWidth).toBe(true);
   });
 
+  it("keeps the change request on the line when the host name is very long", () => {
+    const longHost = `host-${"x".repeat(120)}`;
+    const remote = row("remote", "workspace-remote", "Phase 2", longHost);
+    seed([workspace(WORKSPACE_ID)], [remote]);
+    const store = useSessionStore.getState();
+    store.initializeSession(longHost, null as unknown as DaemonClient);
+    store.setWorkspaces(
+      longHost,
+      new Map([
+        [
+          "workspace-remote",
+          workspace("workspace-remote", {
+            gitRuntime: { currentBranch: "phase-2" },
+            githubRuntime: pullRequest(12514),
+            forge: "github",
+          }),
+        ],
+      ]),
+    );
+    mountTrack([remote]);
+    openPanel();
+
+    const meta = byTestId("subagents-track-row-meta-remote");
+    const link = meta?.querySelector('[role="link"]');
+    expect(link).not.toBeNull();
+    expect(link!.getBoundingClientRect().right).toBeLessThanOrEqual(
+      meta!.getBoundingClientRect().right,
+    );
+    useSessionStore.getState().clearSession(longHost);
+  });
+
   it("keeps today's row when the client does not know the workspace", () => {
     const elsewhere = row("far", "workspace-archived", "Gone");
     seed([workspace(WORKSPACE_ID)], [elsewhere]);

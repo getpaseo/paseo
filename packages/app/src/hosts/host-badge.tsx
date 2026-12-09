@@ -98,6 +98,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: 3,
     minWidth: HOST_BADGE_ICON_SIZE,
     flexShrink: 0,
+    // A hostname is whatever its owner typed. Capped, it truncates itself rather than pushing the
+    // facts after it off the line.
+    maxWidth: "50%",
   },
   icon: {
     flexShrink: 0,
