@@ -221,21 +221,25 @@ export function ShellLayoutProvider({
 
   // Reconcile transient overlay intent post-paint only when a region loses overlay eligibility
   // (never during render or layout-effect commit, preventing synchronous double renders).
-  const prevLeadingWasOverlayRef = useRef(leading.placement === "overlay");
+  // A suspended compact sidebar behind Settings retains its `agent-list` target for Back return.
+  const leadingRetainsOverlay = leading.placement === "overlay" || leading.suspended;
+  const prevLeadingRetainedOverlayRef = useRef(leadingRetainsOverlay);
   useEffect(() => {
     if (!reconcileOverlayStore) return;
-    const isLeadingOverlay = leading.placement === "overlay";
-    const wasLeadingOverlay = prevLeadingWasOverlayRef.current;
-    prevLeadingWasOverlayRef.current = isLeadingOverlay;
-    if (wasLeadingOverlay && !isLeadingOverlay) {
+    const wasRetained = prevLeadingRetainedOverlayRef.current;
+    prevLeadingRetainedOverlayRef.current = leadingRetainsOverlay;
+    if (wasRetained && !leadingRetainsOverlay) {
       usePanelStore.getState().dropLeadingOverlay();
-    } else if (!isLeadingOverlay && usePanelStore.getState().mobilePanel.target === "agent-list") {
+    } else if (
+      !leadingRetainsOverlay &&
+      usePanelStore.getState().mobilePanel.target === "agent-list"
+    ) {
       usePanelStore.getState().dropLeadingOverlay();
     }
     if (layout.canDockSidebars && usePanelStore.getState().mobilePanel.target === "file-explorer") {
       usePanelStore.getState().dropCompactTrailingOverlay();
     }
-  }, [leading.placement, layout.canDockSidebars, reconcileOverlayStore]);
+  }, [leadingRetainsOverlay, layout.canDockSidebars, reconcileOverlayStore]);
 
   return (
     <ShellLayoutContext.Provider value={layout}>

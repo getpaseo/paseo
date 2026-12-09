@@ -440,6 +440,7 @@ describe("solveShellLayout", () => {
     const covered = solveShellLayout(
       makeViewport({ width: 420, height: 800 }),
       makeIntent({
+        chromeEnabled: false,
         activeOverlay: "leading",
         leadingSuspended: true,
         leadingSuspendedVisible: false,

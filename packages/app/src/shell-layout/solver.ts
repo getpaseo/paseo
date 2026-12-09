@@ -163,9 +163,13 @@ function resolveTrailingWidth(input: {
 function resolveEffectiveOverlay(input: {
   activeOverlay: ActiveShellOverlay;
   leadingPlacement: RegionPlacement;
+  leadingSuspended: boolean;
   trailingPlacement: RegionPlacement;
 }): ActiveShellOverlay {
-  if (input.activeOverlay === "leading" && input.leadingPlacement === "overlay") {
+  if (
+    input.activeOverlay === "leading" &&
+    (input.leadingPlacement === "overlay" || input.leadingSuspended)
+  ) {
     return "leading";
   }
   if (input.activeOverlay === "trailing" && input.trailingPlacement === "overlay") {
@@ -489,6 +493,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   const effectiveOverlay = resolveEffectiveOverlay({
     activeOverlay: intent.activeOverlay,
     leadingPlacement,
+    leadingSuspended,
     trailingPlacement,
   });
   const leadingInsets = resolveLeadingInsets({
