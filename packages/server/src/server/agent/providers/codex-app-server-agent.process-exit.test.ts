@@ -690,3 +690,40 @@ test("session close disposes a provider that arrives from an in-flight reconnect
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("a failed app-server teardown does not leave a live agent with a closed session", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "codex-close-timeout-"));
+  const appServer = createFakeCodexAppServer();
+  // The app-server ignores SIGTERM and SIGKILL until the test lets it exit.
+  let ignoreSignals = true;
+  const realKill = appServer.child.kill.bind(appServer.child);
+  appServer.child.kill = ((signal?: NodeJS.Signals | number) => {
+    if (ignoreSignals) return true;
+    return realKill(signal);
+  }) as typeof appServer.child.kill;
+  const manager = new AgentManager({
+    clients: { codex: new ProcessExitCodexClient([appServer]) },
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, modeId: "auto", model: "gpt-5.4" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    // Idle cleanup reaches this through closeAgentRuntime(), which retains the agent on failure.
+    await expect(manager.closeAgent(agent.id)).rejects.toThrow(
+      "Codex app-server did not report exit after SIGKILL",
+    );
+    ignoreSignals = false;
+    appServer.child.emit("exit", null, "SIGKILL");
+
+    // Either the manager finished the close, or the retained agent still works.
+    const retained = manager.getAgent(agent.id);
+    if (retained) {
+      await expect(retained.session?.listCommands?.()).resolves.toBeDefined();
+    }
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+}, 30_000);
