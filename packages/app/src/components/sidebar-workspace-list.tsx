@@ -1,6 +1,7 @@
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import {
   SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_ROW_PADDING,
   SIDEBAR_TRAILING_CONTROL_BOXES,
   SIDEBAR_TRAILING_CONTROL_GAP,
 } from "@/components/sidebar/sidebar-metrics";
@@ -2672,6 +2673,7 @@ function ProjectModeList({
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
             ruled={false}
+            peek={leadingPinnedChat !== null}
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedChat ? null : (
@@ -2706,7 +2708,7 @@ function ProjectModeList({
         </View>
       ) : null}
       {showWorkspacesHeader ? (
-        <WorkspacesSectionHeader ruled={pinnedChats.length > 0} />
+        <WorkspacesSectionHeader ruled={pinnedChats.length > 0} peek={workspacesPeek !== null} />
       ) : null}
       {showWorkspacesHeader ? workspacesSectionBody : workspacesBody}
     </>
@@ -2844,7 +2846,7 @@ const styles = StyleSheet.create((theme) => ({
   workspaceRow: {
     minHeight: density.rowHeight,
     marginBottom: theme.spacing[0.5],
-    paddingVertical: theme.spacing[2],
+    paddingVertical: SIDEBAR_ROW_PADDING,
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,

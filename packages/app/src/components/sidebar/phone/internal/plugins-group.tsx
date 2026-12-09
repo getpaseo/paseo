@@ -2,7 +2,11 @@ import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import {
+  SidebarSectionBody,
+  SidebarSectionHeader,
+} from "@/components/sidebar/sidebar-section-header";
+import { SIDEBAR_ITEM_GAP } from "@/components/sidebar/sidebar-metrics";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import type { PluginSidebarNavItem } from "@/sidebar-nav";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -36,18 +40,20 @@ export function PhonePluginsGroup({
         testID="sidebar-plugins-header"
       />
       {collapsed ? null : (
-        <View ref={rowsRef} collapsable={false} style={styles.rows} testID="sidebar-plugins">
-          {items.map((item) => (
-            <PluginSidebarItem
-              key={item.key}
-              group={item.group}
-              section="header"
-              presentation="inline"
-              fallbackAnchorRef={rowsRef}
-              onBeforeNavigate={onBeforeNavigate}
-            />
-          ))}
-        </View>
+        <SidebarSectionBody first="headerRow" last="headerRow">
+          <View ref={rowsRef} collapsable={false} style={styles.rows} testID="sidebar-plugins">
+            {items.map((item) => (
+              <PluginSidebarItem
+                key={item.key}
+                group={item.group}
+                section="header"
+                presentation="inline"
+                fallbackAnchorRef={rowsRef}
+                onBeforeNavigate={onBeforeNavigate}
+              />
+            ))}
+          </View>
+        </SidebarSectionBody>
       )}
     </View>
   );
@@ -57,9 +63,9 @@ const styles = StyleSheet.create((theme) => ({
   group: {
     paddingHorizontal: theme.spacing[2],
   },
-  // The kit's header rows sit 2px apart.
+  // Spaced like the list's rows: each with the item gap under it.
   rows: {
-    rowGap: theme.spacing[0.5],
-    paddingBottom: theme.spacing[0.5],
+    rowGap: SIDEBAR_ITEM_GAP,
+    paddingBottom: SIDEBAR_ITEM_GAP,
   },
 }));

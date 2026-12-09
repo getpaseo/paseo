@@ -13,7 +13,11 @@ import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { PressRow } from "@/components/ui/press-row";
 import { Shortcut } from "@/components/ui/shortcut";
-import { density, densityIconBox, type DensityIconSizes } from "@/styles/density";
+import {
+  SIDEBAR_ITEM_HIT_SLOP,
+  SIDEBAR_ONE_LINE_ROW_HEIGHT,
+} from "@/components/sidebar/sidebar-metrics";
+import { densityIconBox, type DensityIconSizes } from "@/styles/density";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 
 type SidebarHeaderRowVariant = "header" | "compact" | "inline";
@@ -96,6 +100,7 @@ export function SidebarHeaderRow({
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
         onPress={onPress}
+        hitSlop={SIDEBAR_ITEM_HIT_SLOP}
         pressTestID={testID}
         nativeID={nativeID}
         accessible
@@ -187,9 +192,9 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: "row",
     alignItems: "center",
-    // Same row geometry as the settings sidebar items. Shorter than the header
-    // strip so the hover highlight clears the strip's bottom separator.
-    minHeight: density.tightRowHeight,
+    // A sidebar list's one-line row. Shorter than the header strip, so the hover highlight clears
+    // the strip's bottom separator.
+    minHeight: SIDEBAR_ONE_LINE_ROW_HEIGHT,
     borderRadius: theme.borderRadius.lg,
   },
   rowHighlighted: {
@@ -209,7 +214,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: density.tightRowHeight,
+    minHeight: SIDEBAR_ONE_LINE_ROW_HEIGHT,
     paddingVertical: theme.spacing[1],
     // Match the project rows' inner padding so the icons align on one vertical
     // edge with the list below.

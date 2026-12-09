@@ -7,11 +7,17 @@ import {
   type SidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
 import {
+  leadingLineGap,
   SIDEBAR_CONTENT_END_INSET,
   trailingRailMargin,
 } from "@/components/sidebar/sidebar-metrics";
-import { ICON_BUTTON_SIZES, mapLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
-import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
+import {
+  ICON_BUTTON_SIZES,
+  iconSizeFor,
+  mapLayout,
+  TOUCH_TARGET,
+} from "@/components/ui/control-geometry";
+import { SidebarSectionRule } from "@/components/sidebar/sidebar-section-header";
 import {
   shownSidebarItems,
   useSidebarArrangement,
@@ -99,7 +105,7 @@ const CLOSE_BUTTON_SIZE = TOUCH_TARGET;
  * Top of list, then the Plugins group, then the rule above the list. The close button sits at the
  * end of the first line, centred on the trailing glyph rail. A Top of list row leaves its end free
  * for it. Without one, the button keeps that line to itself, because the first section header's
- * chevron sits on the same rail.
+ * chevron sits on the same rail. Either way the first bar follows the line as it follows a section.
  */
 function PhoneListTopView({
   top,
@@ -116,18 +122,20 @@ function PhoneListTopView({
   const hasPlugins = top.plugins.length > 0;
   return (
     <View>
-      {hasLeading ? (
-        top.leading.map((item) => {
-          const Row = LIST_TOP_ROWS[item.id];
-          return (
-            <View key={item.key} style={styles.leadingRow}>
-              <Row />
-            </View>
-          );
-        })
-      ) : (
-        <View style={styles.closeLine} />
-      )}
+      <View style={styles.leadingLine}>
+        {hasLeading ? (
+          top.leading.map((item) => {
+            const Row = LIST_TOP_ROWS[item.id];
+            return (
+              <View key={item.key} style={styles.leadingRow}>
+                <Row />
+              </View>
+            );
+          })
+        ) : (
+          <View style={styles.closeLine} />
+        )}
+      </View>
       {hasPlugins ? (
         <PhonePluginsGroup
           items={top.plugins}
@@ -135,7 +143,7 @@ function PhoneListTopView({
           onBeforeNavigate={onBeforeNavigate}
         />
       ) : null}
-      {hasLeading || hasPlugins ? <SidebarSeparator testID="sidebar-nav-separator" /> : null}
+      {hasLeading || hasPlugins ? <SidebarSectionRule testID="sidebar-nav-separator" /> : null}
       {/* Drawn after the row it sits over, so it takes the presses there. */}
       <View style={styles.closeSlot(rightInset)}>{closeButton}</View>
     </View>
@@ -143,12 +151,14 @@ function PhoneListTopView({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  leadingLine: {
+    marginBottom: leadingLineGap(CLOSE_BUTTON_SIZE, iconSizeFor("md")),
+  },
   leadingRow: {
     minHeight: CLOSE_BUTTON_SIZE,
     justifyContent: "center",
     paddingLeft: theme.spacing[2],
     paddingRight: theme.spacing[2] + CLOSE_BUTTON_SIZE,
-    marginBottom: theme.spacing[1.5],
   },
   closeLine: {
     height: CLOSE_BUTTON_SIZE,

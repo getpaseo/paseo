@@ -21,16 +21,20 @@ import type { Theme } from "@/styles/theme";
 export type DensityIconSize = IconSize;
 
 /** A glyph that takes a different named size per sizing, such as a row icon. */
-export type DensityIconSizes = DensityIconSize | { touch: DensityIconSize; pointer: DensityIconSize };
+export type DensityIconSizes =
+  | DensityIconSize
+  | { touch: DensityIconSize; pointer: DensityIconSize };
 
 /** A list row such as a sidebar entry, for code that adds row heights up outside a stylesheet. */
 export const ROW_HEIGHTS = { touch: TOUCH_TARGET, pointer: 36 } satisfies SizingValue;
+/** A row in a tight group, for code that adds row heights up outside a stylesheet. */
+export const TIGHT_ROW_HEIGHTS = { touch: TOUCH_TARGET, pointer: 28 } satisfies SizingValue;
 
 export const density = {
   /** A list row such as a sidebar entry. */
   rowHeight: bySizing(ROW_HEIGHTS),
   /** A row in a tight group, such as the sidebar's navigation rows. Touch-sized it is a full row. */
-  tightRowHeight: bySizing({ touch: TOUCH_TARGET, pointer: 28 }),
+  tightRowHeight: bySizing(TIGHT_ROW_HEIGHTS),
   /** A square icon-only button that sits in a row or toolbar. */
   iconButton: TOOLBAR_CONTROL_HEIGHT,
   /**
