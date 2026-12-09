@@ -131,7 +131,7 @@ const styles = StyleSheet.create((theme) => {
   } as const;
   const title = {
     fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
+    fontWeight: theme.fontWeight.normal,
     lineHeight: 16,
     minWidth: 0,
     flexShrink: 1,
