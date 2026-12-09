@@ -393,6 +393,10 @@ function send(child: PluginChild, message: PluginProcessRequest): Promise<void> 
 
 export class PluginRuntime {
   private readonly plugins = new Map<string, LoadedPlugin>();
+  private readonly hooksByName = new Map<string, LoadedPlugin[]>();
+  private worktreeManagers: LoadedPlugin[] = [];
+  private worktreeRemoveCount = 0;
+  private worktreeRestoreCount = 0;
   private readonly pendingEvents = new Set<Promise<void>>();
   private readonly logTails = new Map<string, PluginLogTail>();
   private readonly logger: pino.Logger;
@@ -460,7 +464,7 @@ export class PluginRuntime {
       await this.stopPlugin(loaded);
       throw new Error(`Plugin start cancelled: ${pluginId}`);
     }
-    this.plugins.set(pluginId, loaded);
+    this.registerPlugin(loaded);
     this.appendLog(pluginId, "stdout", "[paseo] Plugin ready");
   }
 
@@ -479,7 +483,7 @@ export class PluginRuntime {
       bundle: "",
       clientBundle: bundles.clientBundle ?? "",
     });
-    this.plugins.set(input.id, loaded);
+    this.registerPlugin(loaded);
     this.appendLog(input.id, "stdout", "[paseo] Plugin ready");
   }
 
@@ -490,7 +494,7 @@ export class PluginRuntime {
   async stopPluginById(pluginId: string): Promise<boolean> {
     const loaded = this.plugins.get(pluginId);
     if (!loaded) return false;
-    this.plugins.delete(pluginId);
+    this.unregisterPlugin(loaded);
     this.notifications.clearPlugin(pluginId);
     this.rejectPending(loaded, `Plugin stopped: ${pluginId}`);
     await this.stopPlugin(loaded);
@@ -836,10 +840,9 @@ export class PluginRuntime {
   }
 
   emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void {
-    for (const loaded of this.plugins.values()) {
-      if (!loaded.hooks.includes(name)) {
-        continue;
-      }
+    const subscribers = this.hooksByName.get(name);
+    if (!subscribers) return;
+    for (const loaded of subscribers) {
       const request = this.request(loaded, {
         type: "hook",
         requestId: randomUUID(),
@@ -867,10 +870,9 @@ export class PluginRuntime {
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
   ): Promise<void> {
-    const plugins = [...this.plugins.values()].sort((left, right) =>
-      left.id.localeCompare(right.id),
-    );
-    for (const loaded of plugins) {
+    const subscribers = this.hooksByName.get(name);
+    if (!subscribers) return;
+    for (const loaded of subscribers) {
       if (!loaded.hooks.includes(name)) continue;
       try {
         await this.request(loaded, { type: "hook", requestId: randomUUID(), name, input: payload });
@@ -887,13 +889,10 @@ export class PluginRuntime {
     input: PluginWireBeforeRequests[Name],
   ): Promise<PluginWireBeforeRequests[Name]> {
     let request = validateBeforeRequest(name, input);
-    const plugins = [...this.plugins.values()].sort((left, right) => {
-      return left.id.localeCompare(right.id);
-    });
-    for (const loaded of plugins) {
-      if (!loaded.hooks.includes(name)) {
-        continue;
-      }
+    const subscribers = this.hooksByName.get(name);
+    if (!subscribers) return request;
+    for (const loaded of subscribers) {
+      if (!loaded.hooks.includes(name)) continue;
       try {
         const output = await this.request(loaded, {
           type: "hook",
@@ -923,28 +922,24 @@ export class PluginRuntime {
     preferredPluginId?: string;
   }): boolean {
     const operation = options?.operation ?? "create";
-    const supports = (manager: PluginWorktreeManagerCapabilities | null): boolean => {
+    if (options?.preferredPluginId) {
+      const manager = this.plugins.get(options.preferredPluginId)?.worktreeManager ?? null;
       if (!manager) return false;
       if (operation === "remove") return manager.hasRemove;
       if (operation === "restore") return manager.hasRestore;
       return true;
-    };
-    if (options?.preferredPluginId) {
-      return supports(this.plugins.get(options.preferredPluginId)?.worktreeManager ?? null);
     }
-    for (const loaded of this.plugins.values()) {
-      if (supports(loaded.worktreeManager)) return true;
-    }
-    return false;
+    if (operation === "remove") return this.worktreeRemoveCount > 0;
+    if (operation === "restore") return this.worktreeRestoreCount > 0;
+    return this.worktreeManagers.length > 0;
   }
 
   async createWorktree(
     request: PluginWorktreeCreateInput,
     options?: { signal?: AbortSignal },
   ): Promise<{ pluginId: string; path: string } | null> {
-    const plugins = [...this.plugins.values()]
-      .filter((plugin) => plugin.worktreeManager !== null)
-      .sort((left, right) => left.id.localeCompare(right.id));
+    const plugins = this.worktreeManagers;
+    if (plugins.length === 0) return null;
     // All create callbacks share one timeout budget.
     const deadline = Date.now() + WORKTREE_MANAGER_TIMEOUT_MS;
     for (const loaded of plugins) {
@@ -1044,10 +1039,12 @@ export class PluginRuntime {
   }
 
   private sessionOpenPlugins(): SessionOpenPlugin[] {
-    return [...this.plugins.values()]
-      .filter((loaded) => loaded.child && loaded.hooks.includes("agent.open.before"))
-      .sort((left, right) => left.id.localeCompare(right.id))
-      .map((loaded) => ({
+    const subscribers = this.hooksByName.get("agent.open.before");
+    if (!subscribers) return [];
+    const result: SessionOpenPlugin[] = [];
+    for (const loaded of subscribers) {
+      if (!loaded.child) continue;
+      result.push({
         id: loaded.id,
         instanceId: loaded.instanceId,
         open: async (input) => {
@@ -1063,7 +1060,9 @@ export class PluginRuntime {
           if (loaded.child)
             void send(loaded.child, { type: "tools.detach", agentId }).catch(() => {});
         },
-      }));
+      });
+    }
+    return result;
   }
 
   private detachTools(agentId: string): void {
@@ -1179,6 +1178,10 @@ export class PluginRuntime {
   async stopAll(): Promise<void> {
     const loaded = [...this.plugins.values()];
     this.plugins.clear();
+    this.hooksByName.clear();
+    this.worktreeManagers = [];
+    this.worktreeRemoveCount = 0;
+    this.worktreeRestoreCount = 0;
     this.notifications.clearAll();
     for (const plugin of loaded) {
       this.rejectPending(plugin, `Plugin stopped: ${plugin.id}`);
@@ -1424,11 +1427,11 @@ export class PluginRuntime {
 
   private handleChildMessage(loaded: LoadedPlugin, message: PluginProcessMessage): void {
     if (message.type === "hooks.changed") {
-      loaded.hooks = message.hooks;
+      this.setPluginHooks(loaded, message.hooks);
       return;
     }
     if (message.type === "worktree_manager.changed") {
-      loaded.worktreeManager = message.worktreeManager;
+      this.setPluginWorktreeManager(loaded, message.worktreeManager);
       return;
     }
     if (this.handleTunnelMessage(loaded, message)) return;
@@ -1807,7 +1810,7 @@ export class PluginRuntime {
     loaded.sessionSocket?.peerClosed();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
     if (wasPublished) {
-      this.plugins.delete(loaded.id);
+      this.unregisterPlugin(loaded);
     }
     this.notifications.clearPlugin(loaded.id);
     this.rejectPending(loaded, `Plugin process exited: ${loaded.id}`);
@@ -1825,6 +1828,110 @@ export class PluginRuntime {
     }
     await loaded.sessionClosed;
     if (wasPublished) this.notify(loaded.id, `Plugin process exited: ${loaded.id}`);
+  }
+
+  private registerPlugin(loaded: LoadedPlugin): void {
+    const existing = this.plugins.get(loaded.id);
+    if (existing) {
+      this.unregisterPlugin(existing);
+    }
+    this.plugins.set(loaded.id, loaded);
+    for (const hook of new Set(loaded.hooks)) {
+      this.addHookSubscriber(hook, loaded);
+    }
+    if (loaded.worktreeManager !== null) {
+      this.updatePluginWorktreeManager(loaded, null, loaded.worktreeManager);
+    }
+  }
+
+  private unregisterPlugin(loaded: LoadedPlugin): void {
+    this.plugins.delete(loaded.id);
+    for (const hook of new Set(loaded.hooks)) {
+      this.removeHookSubscriber(hook, loaded);
+    }
+    if (loaded.worktreeManager !== null) {
+      this.updatePluginWorktreeManager(loaded, loaded.worktreeManager, null);
+    }
+  }
+
+  private addHookSubscriber(hook: string, loaded: LoadedPlugin): void {
+    const existing = this.hooksByName.get(hook);
+    if (!existing) {
+      this.hooksByName.set(hook, [loaded]);
+      return;
+    }
+    this.hooksByName.set(hook, insertSortedPlugin(existing, loaded));
+  }
+
+  private removeHookSubscriber(hook: string, loaded: LoadedPlugin): void {
+    const existing = this.hooksByName.get(hook);
+    if (!existing) return;
+    const next = removeSortedPlugin(existing, loaded);
+    if (!next) return;
+    if (next.length === 0) {
+      this.hooksByName.delete(hook);
+    } else {
+      this.hooksByName.set(hook, next);
+    }
+  }
+
+  private setPluginHooks(loaded: LoadedPlugin, nextHooks: string[]): void {
+    const previousHooks = loaded.hooks;
+    loaded.hooks = nextHooks;
+    if (this.plugins.get(loaded.id) === loaded) {
+      this.updatePluginHooks(loaded, previousHooks, nextHooks);
+    }
+  }
+
+  private setPluginWorktreeManager(
+    loaded: LoadedPlugin,
+    next: PluginWorktreeManagerCapabilities | null,
+  ): void {
+    const previous = loaded.worktreeManager;
+    loaded.worktreeManager = next;
+    if (this.plugins.get(loaded.id) === loaded) {
+      this.updatePluginWorktreeManager(loaded, previous, next);
+    }
+  }
+
+  private updatePluginHooks(
+    loaded: LoadedPlugin,
+    previousHooks: readonly string[],
+    nextHooks: readonly string[],
+  ): void {
+    const prevSet = new Set(previousHooks);
+    const nextSet = new Set(nextHooks);
+    for (const hook of prevSet) {
+      if (!nextSet.has(hook)) {
+        this.removeHookSubscriber(hook, loaded);
+      }
+    }
+    for (const hook of nextSet) {
+      if (!prevSet.has(hook)) {
+        this.addHookSubscriber(hook, loaded);
+      }
+    }
+  }
+
+  private updatePluginWorktreeManager(
+    loaded: LoadedPlugin,
+    previous: PluginWorktreeManagerCapabilities | null,
+    next: PluginWorktreeManagerCapabilities | null,
+  ): void {
+    if (previous) {
+      if (previous.hasRemove) this.worktreeRemoveCount -= 1;
+      if (previous.hasRestore) this.worktreeRestoreCount -= 1;
+    }
+    if (next) {
+      if (next.hasRemove) this.worktreeRemoveCount += 1;
+      if (next.hasRestore) this.worktreeRestoreCount += 1;
+    }
+    if (previous === null && next !== null) {
+      this.worktreeManagers = insertSortedPlugin(this.worktreeManagers, loaded);
+    } else if (previous !== null && next === null) {
+      const updated = removeSortedPlugin(this.worktreeManagers, loaded);
+      if (updated) this.worktreeManagers = updated;
+    }
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
@@ -1909,6 +2016,34 @@ export class PluginRuntime {
   private notify(pluginId: string, error?: string): void {
     for (const listener of this.listeners) listener(pluginId, error);
   }
+}
+
+function insertSortedPlugin(list: readonly LoadedPlugin[], plugin: LoadedPlugin): LoadedPlugin[] {
+  let low = 0;
+  let high = list.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (list[mid]!.id.localeCompare(plugin.id) <= 0) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  const next = list.slice();
+  next.splice(low, 0, plugin);
+  return next;
+}
+
+function removeSortedPlugin(
+  list: readonly LoadedPlugin[],
+  plugin: LoadedPlugin,
+): LoadedPlugin[] | null {
+  const index = list.indexOf(plugin);
+  if (index === -1) return null;
+  if (list.length === 1) return [];
+  const next = list.slice();
+  next.splice(index, 1);
+  return next;
 }
 
 function isSessionHelloFrame(input: { frame: string | Uint8Array; isBinary: boolean }): boolean {
