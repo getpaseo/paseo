@@ -556,8 +556,9 @@ test("a summary that wrapped onto two lines holds both while it loads again", as
   await page.reload();
   await expectUsageItemLoading(page);
   await qaScreenshot(page, "usage-item-loading-two-lines", { kind: "footer" });
+  // The first source alone is not the summary: the item keeps loading until the list is complete.
   reports.releaseFirst();
-  await expectPinnedUsage(page, [/^31%/, /^54%/, /^\$14\/\$50/]);
+  await expectUsageItemLoading(page);
   reports.releaseRest();
   await expectPinnedUsage(page, twoLines);
   await expectUsageItemHeldItsPlace(page, "summary");
