@@ -422,10 +422,13 @@ function toolSnapshotStatus(
   return "running";
 }
 
-function invokeMatchScore(
-  candidate: AcpInvokeInvocation,
-  args: { role?: string; typeName?: string; prompt?: string },
-): number {
+interface InvocationDescriptor {
+  role?: string;
+  typeName?: string;
+  prompt?: string;
+}
+
+function invokeMatchScore(candidate: InvocationDescriptor, args: InvocationDescriptor): number {
   let score = 0;
   if (args.prompt && candidate.prompt) {
     if (candidate.prompt === args.prompt) score += 8;
@@ -531,8 +534,41 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       finishedAt: status === "running" ? null : (existing?.finishedAt ?? Date.now()),
     };
     this.acpInvocations.set(toolCall.id, invocation);
-    this.emitMatchedInvocation(invocation);
+    this.reconcileAcpInvocation(invocation);
     this.requestPollAfterActivity();
+  }
+
+  /**
+   * Links an invocation to a child the transcript already opened, which happens when polling is
+   * active for another child and the transcript exposes the new child before its ACP call arrives.
+   */
+  private reconcileAcpInvocation(invocation: AcpInvokeInvocation): void {
+    if (invocation.matchedChildId === null) {
+      const child = this.findUnlinkedChild(invocation);
+      if (child) {
+        invocation.matchedChildId = child.id;
+        child.toolCallId = invocation.toolCallId;
+      }
+    }
+    this.emitMatchedInvocation(invocation);
+  }
+
+  private findUnlinkedChild(invocation: AcpInvokeInvocation): ChildState | null {
+    let best: ChildState | null = null;
+    let bestScore = 0;
+    for (const child of this.children.values()) {
+      if (child.toolCallId !== null || child.parentId !== this.rootOwner.id) continue;
+      const score = invokeMatchScore(invocation, {
+        role: child.role,
+        typeName: child.typeName,
+        prompt: child.prompt,
+      });
+      if (score > bestScore) {
+        best = child;
+        bestScore = score;
+      }
+    }
+    return best;
   }
 
   private emitMatchedInvocation(invocation: AcpInvokeInvocation): void {
@@ -554,11 +590,14 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   }
 
   private async wakeChild(childId: string): Promise<void> {
+    const turnBefore = this.children.get(childId)?.turnNumber ?? 0;
     await this.pollAll(false);
     const child = this.children.get(childId);
     if (!child || child.closed) return;
     this.ensureChildOpened(child);
-    if (!child.running) this.startChildTurn(child);
+    // The poll can consume the follow-up reply and finish its turn; starting another would leave
+    // the child stuck running with no further transcript records to settle it.
+    if (!child.running && child.turnNumber === turnBefore) this.startChildTurn(child);
     await this.pollAll(false);
   }
 

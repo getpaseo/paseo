@@ -182,6 +182,8 @@ if (input.type === "request.cancel") {
 
 `session.open` 包含完整的启动配置：工作目录、环境变量、系统提示词、MCP 服务器、工具策略、模型、模式、`providerOptions` 以及持久化偏好。
 
+`config.toolPolicy` 列出无需询问即可批准的 MCP 工具。Paseo 只把它发给支持 `permission.tool_policy` 的连接。如果你的 Agent 会不经询问就拦截工具，请添加该能力。否则不用添加：Paseo 会自行依据策略回应你的权限请求。为 MCP 工具的权限请求设置 `mcp`，以便策略匹配。
+
 对于持久化的、作用于主机的插件设置，请使用 `server.registerSettings()` 返回的句柄。在目录和会话回调中读取它；当 Provider 在内存中保留配置时，订阅它。`read()` 和 `subscribe()` 的契约见[设置](./reference.md#persisted-values)。
 
 用选中的目录值创建原生会话，然后发布它实际生效的状态：

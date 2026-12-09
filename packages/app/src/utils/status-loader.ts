@@ -1,4 +1,10 @@
-export type StatusLoaderBucket = "needs_input" | "failed" | "running" | "attention" | "done";
+export type StatusLoaderBucket =
+  | "needs_input"
+  | "failed"
+  | "running"
+  | "waiting"
+  | "attention"
+  | "done";
 
 export function shouldRenderSyncedStatusLoader(input: {
   bucket: StatusLoaderBucket | null | undefined;

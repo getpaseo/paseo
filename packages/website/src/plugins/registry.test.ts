@@ -2,15 +2,18 @@ import { createHash } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { describe, expect, it } from "vitest";
 import { getTranslator } from "~/i18n";
+import { pageMeta } from "~/meta";
 import {
   addedAgo,
   featuredPlugins,
+  firstMediaImage,
   formatInstalls,
   installCommand,
   mostInstalled,
   newestFirst,
   type Plugin,
   pluginListing,
+  pluginLocalizedMedia,
   pluginOverview,
   readmeBody,
   recentlyUpdated,
@@ -303,6 +306,65 @@ describe("plugin registry", () => {
     });
     expect(pluginListing(translated, "en")).toEqual({ name: "Example", description: "An example" });
     expect(pluginListing(plugin, "zh-CN")).toEqual({ name: "Example", description: "An example" });
+
+    const baseTagged: Plugin = {
+      ...plugin,
+      translations: { zh: { name: "基础标签" } },
+    };
+    expect(pluginListing(baseTagged, "zh-CN")).toEqual({
+      name: "基础标签",
+      description: "An example",
+    });
+  });
+
+  it("resolves localized media and card/OG thumbnail images per locale", () => {
+    const enImg = "https://cdn.jsdelivr.net/npm/paseo-example@1.0.0/en.png";
+    const zhImg = "https://cdn.jsdelivr.net/npm/paseo-example@1.0.0/zh-CN.png";
+    const zhVid = "https://cdn.jsdelivr.net/npm/paseo-example@1.0.0/zh-CN.mp4";
+    const translated: Plugin = {
+      ...plugin,
+      media: [enImg],
+      translations: { "zh-CN": { media: [zhVid, zhImg] } },
+    };
+    expect(pluginLocalizedMedia(translated, "en")).toEqual([enImg]);
+    expect(pluginLocalizedMedia(translated, "zh-CN")).toEqual([zhVid, zhImg]);
+    expect(firstMediaImage(translated, "en")).toBe(enImg);
+    expect(firstMediaImage(translated, "zh-CN")).toBe(zhImg);
+
+    const videoOnlyLocalized: Plugin = {
+      ...plugin,
+      media: [enImg],
+      translations: { "zh-CN": { media: [zhVid] } },
+    };
+    expect(pluginLocalizedMedia(videoOnlyLocalized, "zh-CN")).toEqual([zhVid]);
+    expect(firstMediaImage(videoOnlyLocalized, "zh-CN")).toBe(enImg);
+
+    const enHead = pageMeta({
+      title: "Example",
+      description: "An example",
+      path: "/plugins/acme/example",
+      locale: "en",
+      image: firstMediaImage(translated, "en"),
+    });
+    const zhHead = pageMeta({
+      title: "示例",
+      description: "An example",
+      path: "/plugins/acme/example",
+      locale: "zh-CN",
+      image: firstMediaImage(translated, "zh-CN"),
+    });
+    expect(enHead.meta).toEqual(
+      expect.arrayContaining([
+        { property: "og:image", content: enImg },
+        { name: "twitter:image", content: enImg },
+      ]),
+    );
+    expect(zhHead.meta).toEqual(
+      expect.arrayContaining([
+        { property: "og:image", content: zhImg },
+        { name: "twitter:image", content: zhImg },
+      ]),
+    );
   });
 
   it("shows a translated overview whole, or the whole English README when there is none", () => {

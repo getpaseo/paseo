@@ -19,6 +19,7 @@ export interface PaseoSubagentRow {
   subtitle: null;
   status: Agent["status"];
   backgroundWork?: Agent["backgroundWork"];
+  waitingOn?: Agent["waitingOn"];
   turn: Agent["turn"];
   requiresAttention: Agent["requiresAttention"];
   createdAt: Agent["createdAt"];
@@ -67,6 +68,7 @@ function toSubagentRow(agent: Agent): SubagentRow {
     subtitle: null,
     status: agent.status,
     backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     turn: agent.turn,
     requiresAttention: agent.requiresAttention,
     createdAt: agent.createdAt,

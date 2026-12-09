@@ -10,6 +10,7 @@ import {
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 
 const PLUGIN_ID = "agent-chat-focus-e2e";
@@ -135,6 +136,7 @@ async function withEmbeds(
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(directory);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await page.getByRole("button", { name: SCREEN_TITLE, exact: true }).click();
     const embed = (agentId: string) => page.getByTestId(`embed-${agentId}`);
     for (const agent of agents) {
@@ -259,7 +261,7 @@ async function pickCurrentMode(page: Page, embed: ReturnType<Page["getByTestId"]
   await trigger.click();
   const popup = page.getByTestId("combobox-desktop-container").last();
   await expect(popup).toBeVisible({ timeout: 10_000 });
-  await popup.getByRole("button", { name: label, exact: true }).click();
+  await popup.getByRole("option", { name: label, exact: true }).click();
   await expect(page.getByTestId("combobox-desktop-container")).toHaveCount(0);
 }
 

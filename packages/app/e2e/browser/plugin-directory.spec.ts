@@ -13,6 +13,7 @@ import {
   openFromInstalledTab,
   openListingPage,
   uninstallFromPage,
+  verifyLocalizedMediaInDirectory,
 } from "../support/helpers/plugin-directory";
 
 test("installs a listed plugin from Browse and uninstalls it from either of its pages", async ({
@@ -169,4 +170,12 @@ test("opens plugin pages without empty markdown collapse, stacked back flash, or
   await expectInstantPrefetchedRelatedOpen(page, directoryHost);
   await expectStableDesktopBackToListing(page);
   await expectStackedFirstFrameOnNarrowDesktop(page);
+});
+
+test("shows localized featured card and detail screenshots when the app language changes", async ({
+  page,
+  directoryHost,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await verifyLocalizedMediaInDirectory(page, directoryHost);
 });

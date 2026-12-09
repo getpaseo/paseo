@@ -71,7 +71,7 @@ function bundle(id: string, register: string) {
   return {
     id,
     requirements: { paseo: ">=0.8.0" },
-    clientBundle: `(function() { return { default: function(plugin) {
+    clientBundle: `(function(require) { return { default: function(plugin) {
       const Component = function() { return null; };
       ${register}
       return function() {};
@@ -342,6 +342,30 @@ describe("reading the layout", () => {
     unsubscribe();
     layout.explorer.show();
     expect(events).toHaveLength(2);
+  });
+
+  it("reflects dynamic tab title overrides and resets to static title when cleared", () => {
+    const layout = handle();
+    const { tabId } = layout.open({ panelId: "overview" });
+    const events: unknown[] = [];
+    const unsubscribe = layout.subscribe((event) => events.push(event));
+    expect(tab(layout, tabId).title).toBe("overview");
+
+    setPanelInstanceAttributes(
+      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
+      { modified: false, title: "Overview (3)" },
+    );
+    expect(tab(layout, tabId).title).toBe("Overview (3)");
+    expect(events).toEqual([{ type: "changed" }]);
+
+    setPanelInstanceAttributes(
+      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
+      { modified: false },
+    );
+    expect(tab(layout, tabId).title).toBe("overview");
+    expect(events).toHaveLength(2);
+
+    unsubscribe();
   });
 
   it("hands out one handle per workspace", () => {
@@ -1025,6 +1049,10 @@ describe("reaching the handle outside a panel", () => {
   async function select(itemId: string): Promise<void> {
     const errors: unknown[] = [];
     const contributions = buildPluginCommandCenterContributions({
+      shortcutKeys: () => null,
+      pluginName: (pluginId) => pluginId,
+      canDispatch: () => true,
+      dispatch() {},
       plugins: [installedPlugin()],
       state: createPluginClientStateSource(SERVER_ID),
       workspaceId: WORKSPACE_ID,
@@ -1036,7 +1064,7 @@ describe("reaching the handle outside a panel", () => {
     if (item?.presentation.kind !== "action" || !("run" in item)) {
       throw new Error(`No Command Center item ${itemId}`);
     }
-    await item.run();
+    await item.run?.();
     expect(errors).toEqual([]);
   }
 
@@ -1079,5 +1107,183 @@ describe("reaching the handle outside a panel", () => {
     layout.explorer.hide();
 
     expect(events).toHaveLength(heard);
+  });
+});
+
+describe("author-defined panel params and identity", () => {
+  const PARAMETERIZED_PANELS = `
+    const { z } = require("zod");
+    plugin.addWorkspacePanel({
+      id: "decisions",
+      title: "Decisions",
+      icon: "Square",
+      locations: ["explorer"],
+      params: z.object({ decisionId: z.string() }),
+      Component,
+    });
+    plugin.addWorkspacePanel({
+      id: "pr",
+      title: "PR",
+      icon: "Square",
+      params: z.object({ prNumber: z.number(), commentId: z.string().optional() }),
+      identity: (p) => String(p.prNumber),
+      Component,
+    });
+    plugin.addWorkspacePanel({
+      id: "nested-bad",
+      title: "NestedBad",
+      icon: "Square",
+      params: z.object({ nested: z.object({ a: z.string() }) }),
+      Component,
+    });
+    plugin.addWorkspacePanel({
+      id: "bool-bad",
+      title: "BoolBad",
+      icon: "Square",
+      params: z.object({ flag: z.boolean() }),
+      Component,
+    });
+    plugin.addAgentPanel({
+      id: "agent-pr",
+      title: "Agent PR",
+      icon: "Square",
+      params: z.object({ prNumber: z.number(), commentId: z.string().optional() }),
+      identity: (p) => \`\${p.agentId}:\${p.prNumber}\`,
+      Component,
+    });
+  `;
+
+  beforeEach(() => {
+    install(PARAMETERIZED_PANELS);
+  });
+
+  it("reuses a single tab when identity is omitted and updates params in place", () => {
+    const layout = handle();
+    const first = layout.open({ panelId: "decisions", params: { decisionId: "D1" } });
+    expect(tab(layout, first.tabId).params).toEqual({ decisionId: "D1" });
+    expect(
+      useWorkspaceLayoutStore.getState().panelRevisionByWorkspace[WORKSPACE_KEY]?.[first.tabId],
+    ).toBe(1);
+
+    const second = layout.open({ panelId: "decisions", params: { decisionId: "D2" } });
+    expect(second).toEqual(first);
+    expect(layout.get().tabs.filter((open) => open.panelId === "review/decisions")).toHaveLength(1);
+    expect(tab(layout, first.tabId).params).toEqual({ decisionId: "D2" });
+    expect(
+      useWorkspaceLayoutStore.getState().panelRevisionByWorkspace[WORKSPACE_KEY]?.[first.tabId],
+    ).toBe(2);
+
+    const background = layout.open(
+      { panelId: "decisions", params: { decisionId: "D3" } },
+      { intent: "background" },
+    );
+    expect(background).toEqual(first);
+    expect(tab(layout, first.tabId).params).toEqual({ decisionId: "D3" });
+    expect(
+      useWorkspaceLayoutStore.getState().panelRevisionByWorkspace[WORKSPACE_KEY]?.[first.tabId],
+    ).toBe(3);
+  });
+
+  it("coalesces keyed tabs by identity(params) and opens separate tabs for distinct keys", () => {
+    const layout = handle();
+    const pr1 = layout.open({ panelId: "pr", params: { prNumber: 1, commentId: "a" } });
+    expect(tab(layout, pr1.tabId).params).toEqual({ prNumber: 1, commentId: "a" });
+
+    const pr1Updated = layout.open({ panelId: "pr", params: { prNumber: 1, commentId: "b" } });
+    expect(pr1Updated).toEqual(pr1);
+    expect(tab(layout, pr1.tabId).params).toEqual({ prNumber: 1, commentId: "b" });
+    expect(
+      useWorkspaceLayoutStore.getState().panelRevisionByWorkspace[WORKSPACE_KEY]?.[pr1.tabId],
+    ).toBe(2);
+
+    const pr2 = layout.open({ panelId: "pr", params: { prNumber: 2, commentId: "a" } });
+    expect(pr2.tabId).not.toBe(pr1.tabId);
+    expect(layout.get().tabs.filter((open) => open.panelId === "review/pr")).toHaveLength(2);
+    expect(tab(layout, pr1.tabId).params).toEqual({ prNumber: 1, commentId: "b" });
+    expect(tab(layout, pr2.tabId).params).toEqual({ prNumber: 2, commentId: "a" });
+
+    const pr1Duplicate = layout.open(
+      { panelId: "pr", params: { prNumber: 1, commentId: "c" } },
+      { intent: "new" },
+    );
+    expect(pr1Duplicate.tabId).not.toBe(pr1.tabId);
+    expect(tab(layout, pr1Duplicate.tabId).params).toEqual({ prNumber: 1, commentId: "c" });
+  });
+
+  it("supports extra params and identity on agent panels alongside required agentId", () => {
+    const layout = handle();
+    const first = layout.open({
+      panelId: "agent-pr",
+      params: { agentId: "a1", prNumber: 10, commentId: "c1" },
+    });
+    expect(tab(layout, first.tabId).params).toEqual({
+      agentId: "a1",
+      prNumber: 10,
+      commentId: "c1",
+    });
+
+    const updated = layout.open({
+      panelId: "agent-pr",
+      params: { agentId: "a1", prNumber: 10, commentId: "c2" },
+    });
+    expect(updated).toEqual(first);
+    expect(tab(layout, first.tabId).params).toEqual({
+      agentId: "a1",
+      prNumber: 10,
+      commentId: "c2",
+    });
+
+    const other = layout.open({
+      panelId: "agent-pr",
+      params: { agentId: "a1", prNumber: 11 },
+    });
+    expect(other.tabId).not.toBe(first.tabId);
+    expect(tab(layout, other.tabId).params).toEqual({ agentId: "a1", prNumber: 11 });
+  });
+
+  it("rejects invalid, missing, non-flat, or non-primitive params cleanly", () => {
+    const layout = handle();
+    const before = layout.get();
+
+    for (const target of [
+      { panelId: "decisions" },
+      { panelId: "decisions", params: { decisionId: 42 } },
+      { panelId: "pr", params: { prNumber: "1" } },
+      { panelId: "pr", params: { prNumber: Number.NaN } },
+      {
+        panelId: "nested-bad",
+        params: { nested: { a: "x" } } as unknown as PluginPanelTarget["params"],
+      },
+      { panelId: "bool-bad", params: { flag: true } as unknown as PluginPanelTarget["params"] },
+      { panelId: "agent-pr", params: { prNumber: 1 } },
+      { panelId: "agent-pr", params: { agentId: "   ", prNumber: 1 } },
+    ] satisfies PluginPanelTarget[]) {
+      expect(() => layout.open(target)).toThrow("does not accept these params");
+    }
+    expect(layout.get()).toBe(before);
+  });
+
+  it("caches parsed params and keeps generated defaults aligned with identity across reads and reveals", () => {
+    install(`
+      const { z } = require("zod");
+      let count = 0;
+      plugin.addWorkspacePanel({
+        id: "generated-default",
+        title: "Generated",
+        icon: "Square",
+        params: z.object({ token: z.string().default(() => String(++count)) }),
+        identity: (p) => p.token,
+        Component,
+      });
+    `);
+    const layout = handle();
+    const opened = layout.open({ panelId: "generated-default" });
+    const first = layout.get();
+    const second = layout.get();
+    expect(second).toBe(first);
+    expect(tab(layout, opened.tabId).params).toEqual({ token: "1" });
+    expect(layout.open({ panelId: "generated-default", params: { token: "1" } }).tabId).toBe(
+      opened.tabId,
+    );
   });
 });

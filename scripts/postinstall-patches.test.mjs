@@ -49,6 +49,136 @@ for (const platform of ["ios", "android"]) {
   });
 }
 
+test(
+  "the native paste fallback distinguishes dictated text and truncated headers from image bytes",
+  { skip: process.platform !== "darwin" },
+  () => {
+    const output = mkdtempSync(path.join(tmpdir(), "paste-input-mime-"));
+    const ios = path.resolve("node_modules/@mattermost/react-native-paste-input/ios");
+    const binary = path.join(output, "test");
+    try {
+      const compiled = spawnSync(
+        "xcrun",
+        [
+          "clang",
+          "-fobjc-arc",
+          "-x",
+          "objective-c",
+          "-",
+          path.join(ios, "NSData+MimeType.m"),
+          "-I",
+          ios,
+          "-framework",
+          "Foundation",
+          "-o",
+          binary,
+        ],
+        {
+          encoding: "utf8",
+          input: `#import "NSData+MimeType.h"
+static BOOL expectEmpty(NSData *data) {
+  return data.extension.length == 0 && data.mimeType.length == 0;
+}
+static BOOL expectMatch(NSData *data, NSString *ext, NSString *mime) {
+  return [data.extension isEqualToString:ext] && [data.mimeType isEqualToString:mime];
+}
+int main(void) {
+  @autoreleasepool {
+    for (NSString *text in @[
+      @"I'm using Flow ", @"Meet me", @"Good morning", @"Git status",
+      @"II", @"MM", @"GIF", @"GIF8", @"GIF87", @"GIF89", @"GIF80a", @"GIF87b", @""
+    ]) {
+      if (!expectEmpty([text dataUsingEncoding:NSUTF8StringEncoding])) {
+        fprintf(stderr, "unexpected match for text: %s\\n", text.UTF8String);
+        return 1;
+      }
+    }
+
+    const uint8_t utf16LeBom[] = {0xFF, 0xFE};
+    const uint8_t utf16LeText[] = {0xFF, 0xFE, 'H', 0x00};
+    const uint8_t truncJpeg1[] = {0xFF};
+    const uint8_t truncJpeg2[] = {0xFF, 0xD8};
+    const uint8_t badJpeg3[] = {0xFF, 0xD8, 0x00};
+    const uint8_t truncPng1[] = {0x89};
+    const uint8_t truncPng4[] = {0x89, 0x50, 0x4E, 0x47};
+    const uint8_t truncPng7[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A};
+    const uint8_t badPng8[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x00};
+    const uint8_t truncGif1[] = {'G'};
+    const uint8_t truncGif5[] = {'G', 'I', 'F', '8', '9'};
+    const uint8_t truncTiff1[] = {'I'};
+    const uint8_t truncTiff3[] = {'I', 'I', 42};
+    const uint8_t badTiff4[] = {'I', 'I', 44, 0};
+    const uint8_t truncTiffM3[] = {'M', 'M', 0};
+    const uint8_t badTiffM4[] = {'M', 'M', 0, 44};
+
+    const struct { const uint8_t *bytes; size_t len; } nonImages[] = {
+      {utf16LeBom, sizeof(utf16LeBom)},
+      {utf16LeText, sizeof(utf16LeText)},
+      {truncJpeg1, sizeof(truncJpeg1)},
+      {truncJpeg2, sizeof(truncJpeg2)},
+      {badJpeg3, sizeof(badJpeg3)},
+      {truncPng1, sizeof(truncPng1)},
+      {truncPng4, sizeof(truncPng4)},
+      {truncPng7, sizeof(truncPng7)},
+      {badPng8, sizeof(badPng8)},
+      {truncGif1, sizeof(truncGif1)},
+      {truncGif5, sizeof(truncGif5)},
+      {truncTiff1, sizeof(truncTiff1)},
+      {truncTiff3, sizeof(truncTiff3)},
+      {badTiff4, sizeof(badTiff4)},
+      {truncTiffM3, sizeof(truncTiffM3)},
+      {badTiffM4, sizeof(badTiffM4)},
+    };
+    for (size_t i = 0; i < sizeof(nonImages) / sizeof(nonImages[0]); ++i) {
+      NSData *data = [NSData dataWithBytes:nonImages[i].bytes length:nonImages[i].len];
+      if (!expectEmpty(data)) {
+        fprintf(stderr, "unexpected match for nonImages[%zu]\\n", i);
+        return 2;
+      }
+    }
+
+    const uint8_t jpeg3[] = {0xFF, 0xD8, 0xFF};
+    const uint8_t jpeg4[] = {0xFF, 0xD8, 0xFF, 0xE0};
+    const uint8_t png8[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    const uint8_t gif87a[] = {'G', 'I', 'F', '8', '7', 'a'};
+    const uint8_t gif89a[] = {'G', 'I', 'F', '8', '9', 'a'};
+    const uint8_t tiffLe[] = {'I', 'I', 42, 0};
+    const uint8_t tiffBe[] = {'M', 'M', 0, 42};
+    const uint8_t bigTiffLe[] = {'I', 'I', 43, 0};
+    const uint8_t bigTiffBe[] = {'M', 'M', 0, 43};
+
+    const struct { const uint8_t *bytes; size_t len; NSString *ext; NSString *mime; } valid[] = {
+      {jpeg3, sizeof(jpeg3), @"jpg", @"image/jpeg"},
+      {jpeg4, sizeof(jpeg4), @"jpg", @"image/jpeg"},
+      {png8, sizeof(png8), @"png", @"image/png"},
+      {gif87a, sizeof(gif87a), @"gif", @"image/gif"},
+      {gif89a, sizeof(gif89a), @"gif", @"image/gif"},
+      {tiffLe, sizeof(tiffLe), @"tiff", @"image/tiff"},
+      {tiffBe, sizeof(tiffBe), @"tiff", @"image/tiff"},
+      {bigTiffLe, sizeof(bigTiffLe), @"tiff", @"image/tiff"},
+      {bigTiffBe, sizeof(bigTiffBe), @"tiff", @"image/tiff"},
+    };
+    for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); ++i) {
+      NSData *data = [NSData dataWithBytes:valid[i].bytes length:valid[i].len];
+      if (!expectMatch(data, valid[i].ext, valid[i].mime)) {
+        fprintf(stderr, "expected %s/%s for valid[%zu]\\n", valid[i].ext.UTF8String, valid[i].mime.UTF8String, i);
+        return 3;
+      }
+    }
+  }
+  return 0;
+}`,
+        },
+      );
+      assert.equal(compiled.status, 0, compiled.stderr);
+      const result = spawnSync(binary, [], { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  },
+);
+
 function createCheckout() {
   const root = mkdtempSync(path.join(tmpdir(), "postinstall-patches-"));
   writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "checkout" }));

@@ -905,7 +905,7 @@ index 120ff60..5e724b2 100644
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
-index 305fa49..c6f5fb6 100644
+index 305fa49..d80c331 100644
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
 @@ -35,10 +35,17 @@ class UnistylesRuntime {
@@ -928,7 +928,26 @@ index 305fa49..c6f5fb6 100644
          return _types.ColorScheme.Dark;
        default:
          return _types.ColorScheme.Unspecified;
-@@ -190,7 +197,6 @@ class UnistylesRuntime {
+@@ -166,9 +173,16 @@ class UnistylesRuntime {
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme((0, _utils.schemeToTheme)(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = (0, _utils.schemeToTheme)(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([_NativePlatform.UnistyleDependency.Theme, _NativePlatform.UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if ((0, _utils.isServer)()) {
+@@ -190,7 +204,6 @@ class UnistylesRuntime {
          return (0, _utils.convertTheme)(key, value);
        })));
        this.services.registry.css.addTheme(themeName, newTheme);
@@ -1615,7 +1634,7 @@ index 6362f43..31e3190 100644
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
 diff --git a/node_modules/react-native-unistyles/lib/module/web/runtime.js b/node_modules/react-native-unistyles/lib/module/web/runtime.js
-index 7f13a06..a4b6570 100644
+index 7f13a06..190d9c5 100644
 --- a/node_modules/react-native-unistyles/lib/module/web/runtime.js
 +++ b/node_modules/react-native-unistyles/lib/module/web/runtime.js
 @@ -31,10 +31,17 @@ export class UnistylesRuntime {
@@ -1638,7 +1657,26 @@ index 7f13a06..a4b6570 100644
          return ColorScheme.Dark;
        default:
          return ColorScheme.Unspecified;
-@@ -186,7 +193,6 @@ export class UnistylesRuntime {
+@@ -162,9 +169,16 @@ export class UnistylesRuntime {
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme(schemeToTheme(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = schemeToTheme(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if (isServer()) {
+@@ -186,7 +200,6 @@ export class UnistylesRuntime {
          return convertTheme(key, value);
        })));
        this.services.registry.css.addTheme(themeName, newTheme);
@@ -2468,7 +2506,7 @@ index 39e0d9d..a21ba95 100644
          this.dependenciesMap.clear()
          this.disposeListenersMap.clear()
 diff --git a/node_modules/react-native-unistyles/src/web/runtime.ts b/node_modules/react-native-unistyles/src/web/runtime.ts
-index a16dac0..5236f38 100644
+index a16dac0..7ba3ea8 100644
 --- a/node_modules/react-native-unistyles/src/web/runtime.ts
 +++ b/node_modules/react-native-unistyles/src/web/runtime.ts
 @@ -39,10 +39,18 @@ export class UnistylesRuntime {
@@ -2492,7 +2530,28 @@ index a16dac0..5236f38 100644
                  return ColorScheme.Dark
              default:
                  return ColorScheme.Unspecified
-@@ -239,7 +247,6 @@ export class UnistylesRuntime {
+@@ -202,9 +210,18 @@ export class UnistylesRuntime {
+             return
+         }
+ 
+-        this.rootElement?.classList.remove(this.themeName ?? '')
+-        this.setTheme(schemeToTheme(this.colorScheme) as AppThemeName)
++        // Drop the manual theme's class and publish the adaptive state before the theme changes,
++        // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++        const manualTheme = this.themeName
++        const adaptiveTheme = schemeToTheme(this.colorScheme) as AppThemeName
++
++        this.rootElement?.classList.remove(manualTheme ?? '')
++        this.services.state.themeName = adaptiveTheme
+         this.services.state.hasAdaptiveThemes = isEnabled
++
++        if (adaptiveTheme !== manualTheme) {
++            this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName])
++        }
+     }
+ 
+     setRootViewBackgroundColor = (color: string) => {
+@@ -239,7 +256,6 @@ export class UnistylesRuntime {
                  ) as UnistylesTheme,
              )
              this.services.registry.css.addTheme(themeName, newTheme)

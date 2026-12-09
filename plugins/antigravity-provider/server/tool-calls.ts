@@ -1,11 +1,20 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { AcpToolCallSnapshot, AcpTransformer } from "@getpaseo/plugin/server/acp";
+import {
+  parseMcpToolName,
+  type AcpToolCallSnapshot,
+  type AcpTransformer,
+} from "@getpaseo/plugin/server/acp";
 import type {
   ProviderTimelineItem,
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
+const wrappedMcpInput = z.object({
+  ServerName: z.string().min(1),
+  ToolName: z.string().min(1),
+  Arguments: z.json().optional(),
+});
 const shellInput = z.object({ CommandLine: z.string() });
 const shellOutput = z.object({
   output: z.string().optional(),
@@ -76,6 +85,13 @@ export interface AntigravitySendMessageInput {
 export interface AntigravityManageSubagentsInput {
   action?: string;
   conversationIds?: string[];
+}
+
+/** The ACP `rawOutput` as text for a plain-text detail, matching the unknown detail's output. */
+function toolOutputText(output: JsonValue): string | undefined {
+  if (typeof output === "string") return nonEmpty(output);
+  if (output === null) return undefined;
+  return nonEmpty(JSON.stringify(output));
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -395,6 +411,10 @@ function readLineLimit(offset: number | undefined, end: number | undefined): num
 }
 
 export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, context) => {
+  if (call.name === "call_mcp_tool") {
+    const wrapped = wrappedMcpInput.safeParse(call.input).data;
+    if (wrapped) return mapWrappedMcpCall(call, wrapped);
+  }
   if (call.name?.startsWith("mcp_")) {
     return mapMcpCall(call, call.name, context.mcpServerNames ?? []);
   }
@@ -404,7 +424,7 @@ export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, conte
 
 const subagentNativeDetails: Record<
   string,
-  (input: JsonValue) => ProviderToolCallDetail | undefined
+  (input: JsonValue, outputText?: string) => ProviderToolCallDetail | undefined
 > = {
   invoke_subagent: invokeSubagentPlainTextDetail,
   send_message: sendMessagePlainTextDetail,
@@ -415,7 +435,7 @@ const subagentNativeDetails: Record<
 function mapNativeDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
   const name = call.name;
   if (name !== undefined && Object.hasOwn(subagentNativeDetails, name)) {
-    return subagentNativeDetails[name](call.input);
+    return subagentNativeDetails[name](call.input, toolOutputText(call.output));
   }
   const detail = mapNamedNativeDetail(call);
   if (detail) return detail;
@@ -468,21 +488,35 @@ function mapReadDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | unde
   return { type: "read", filePath, offset, limit: readLineLimit(offset, end) };
 }
 
+function mapWrappedMcpCall(
+  call: AcpToolCallSnapshot,
+  wrapped: z.infer<typeof wrappedMcpInput>,
+): AcpToolCallSnapshot {
+  const mcp = { server: wrapped.ServerName, tool: wrapped.ToolName };
+  return {
+    ...call,
+    name: `${mcp.server}.${mcp.tool}`,
+    mcp,
+    detail: { type: "unknown", input: wrapped.Arguments ?? null, output: call.output },
+  };
+}
+
 function mapMcpCall(
   call: AcpToolCallSnapshot,
   wireName: string,
   serverNames: readonly string[],
 ): AcpToolCallSnapshot {
-  const qualifiedName = wireName.slice("mcp_".length);
-  // The wire uses the same separator inside names and between the server and tool.
   // Paseo's own server can also appear when replaying with MCP disabled.
-  const matchingServers = [...new Set([...serverNames, "paseo"])].filter((name) =>
-    qualifiedName.startsWith(`${name}_`),
-  );
-  const server = matchingServers.length === 1 ? matchingServers[0] : undefined;
+  const mcp = parseMcpToolName(wireName, [...serverNames, "paseo"]);
+  let input = call.input;
+  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+    const { toolSummary: _summary, ...args } = input;
+    input = args;
+  }
   return {
     ...call,
-    name: server ? `${server}.${qualifiedName.slice(server.length + 1)}` : wireName,
-    detail: { type: "unknown", input: stripToolSummary(call.input), output: call.output },
+    name: mcp ? `${mcp.server}.${mcp.tool}` : wireName,
+    mcp,
+    detail: { type: "unknown", input, output: call.output },
   };
 }

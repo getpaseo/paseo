@@ -16,7 +16,7 @@ import { useTranslation } from "react-i18next";
 import { MOBILE_PAGE_BLEED_CLASS } from "~/components/page-frame";
 
 const TILE_CLASS =
-  "relative block aspect-video w-[85%] flex-shrink-0 overflow-hidden rounded-xl border border-white/10 bg-white/[0.03] sm:w-[60%]";
+  "relative block aspect-video w-[85%] flex-shrink-0 overflow-hidden rounded-xl border border-hairline bg-surface-subtle sm:w-[60%]";
 // Two tiles fill the row; with more, a third peeks at the right edge to show the strip scrolls.
 const FILLING_TILE_CLASS = `${TILE_CLASS} md:w-[calc(50%-0.375rem)]`;
 const PEEKING_TILE_CLASS = `${TILE_CLASS} md:w-[42%]`;

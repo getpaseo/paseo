@@ -2,10 +2,10 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { router } from "expo-router";
-import { ArrowLeft } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import {
@@ -77,30 +77,31 @@ export function CompactHeader({
 
   return (
     <IconButtonChromeProvider value="header-island">
-      <WindowChromeSafeArea placement="inline" style={styles.chromeContainer}>
-        <TitlebarDragRegion />
-        <View style={rootStyle}>
-          <View
-            style={[
-              usesTitlebarHeight ? styles.titlebarRow : styles.row,
-              inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
-            ]}
-          >
-            <View style={styles.island}>
-              {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
+      <TitlebarDragSurface style={styles.chromeContainer}>
+        <WindowChromeSafeArea placement="inline">
+          <View style={rootStyle}>
+            <View
+              style={[
+                usesTitlebarHeight ? styles.titlebarRow : styles.row,
+                inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
+              ]}
+            >
+              <View style={styles.island}>
+                {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
+              </View>
+              <View style={styles.titleGroup}>
+                <CompactHeaderTitle
+                  loading={loading}
+                  title={title}
+                  titleTestID={titleTestID}
+                  subtitle={subtitle}
+                />
+              </View>
+              {actions ? <View style={styles.island}>{actions}</View> : null}
             </View>
-            <View style={styles.titleGroup}>
-              <CompactHeaderTitle
-                loading={loading}
-                title={title}
-                titleTestID={titleTestID}
-                subtitle={subtitle}
-              />
-            </View>
-            {actions ? <View style={styles.island}>{actions}</View> : null}
           </View>
-        </View>
-      </WindowChromeSafeArea>
+        </WindowChromeSafeArea>
+      </TitlebarDragSurface>
     </IconButtonChromeProvider>
   );
 }

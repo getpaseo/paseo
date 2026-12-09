@@ -18,9 +18,12 @@ function kindKey(kind: string): "shell" | "monitor" | "heartbeat" | "other" {
 export function BackgroundWorkTrack({
   model,
   count,
+  bucket,
 }: {
   model: ReturnType<typeof createHostBackgroundWorkModel>;
   count: number;
+  /** `running` while the agent's turn runs; `waiting` once only its background work is alive. */
+  bucket: "running" | "waiting";
 }) {
   const { t } = useTranslation();
   const { items, status, stops } = useSyncExternalStore(
@@ -40,7 +43,7 @@ export function BackgroundWorkTrack({
       panelTitle={t("message.backgroundWork.title")}
       segments={[
         {
-          bucket: "running",
+          bucket,
           text:
             visibleCount === 1
               ? t("message.backgroundWork.pillOne")

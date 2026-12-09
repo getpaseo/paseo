@@ -139,3 +139,152 @@ export async function openSecondClient(
   await openAgentRoute(second, agent);
   return { page: second, close: () => context.close() };
 }
+
+export interface QueuedHandoffSample {
+  inQueue: boolean;
+  inTimeline: boolean;
+  pausedVisible: boolean;
+  workingVisible: boolean;
+  rowCount: number;
+  anchorTop: number | null;
+  distanceFromBottom: number | null;
+}
+
+/**
+ * Watches every animation frame while a queued prompt moves into the transcript and checks that
+ * no painted frame loses the message, duplicates it across queue and timeline, drops the paused
+ * notice ahead of the row, starts a working indicator before the prompt is on screen, or shifts
+ * the transcript downward during the handoff.
+ */
+export async function startQueuedHandoffRecorder(
+  page: Page,
+  promptText: string,
+): Promise<{ finish: () => Promise<QueuedHandoffSample[]> }> {
+  await page.evaluate((text) => {
+    const isVisible = (el: Element | null | undefined) => Boolean(el?.checkVisibility());
+    const samples: QueuedHandoffSample[] = [];
+    const controller = { active: true, samples };
+    (window as unknown as Record<string, unknown>).__paseoQueueHandoffRec = controller;
+
+    const tick = () => {
+      if (!controller.active) return;
+      const scroller = Array.from(
+        document.querySelectorAll('[data-testid="agent-chat-scroll"]'),
+      ).find((el) => isVisible(el));
+      const queueList = document.querySelector('[role="list"][aria-label="Queued messages"]');
+      const rows =
+        queueList && isVisible(queueList)
+          ? Array.from(queueList.querySelectorAll('[role="listitem"]')).filter((el) =>
+              isVisible(el),
+            )
+          : [];
+      const inQueue = rows.some((row) => row.textContent?.includes(text));
+      const userMessages = Array.from(
+        scroller?.querySelectorAll('[data-testid="user-message"]') ?? [],
+      ).filter((el) => isVisible(el));
+      const inTimeline = userMessages.some((el) => el.textContent?.includes(text));
+      const anchor = userMessages.toReversed().find((el) => !el.textContent?.includes(text));
+      const anchorTop = anchor ? Math.round(anchor.getBoundingClientRect().top) : null;
+      const distanceFromBottom = scroller
+        ? Math.max(
+            0,
+            Math.round(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight),
+          )
+        : null;
+      const pausedVisible = Boolean(
+        Array.from(document.querySelectorAll("div,span")).find(
+          (el) =>
+            el.childElementCount === 0 &&
+            el.textContent?.trim() === "Queue paused until you send a message" &&
+            isVisible(el),
+        ),
+      );
+      const workingVisible = Boolean(
+        scroller?.querySelector('[data-testid="turn-working-indicator"]'),
+      );
+      samples.push({
+        inQueue,
+        inTimeline,
+        pausedVisible,
+        workingVisible,
+        rowCount: rows.length,
+        anchorTop,
+        distanceFromBottom,
+      });
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, promptText);
+
+  return {
+    finish: async () => {
+      try {
+        await expectDeliveredOnce(page, promptText);
+        await page.waitForTimeout(150);
+      } finally {
+        await page.evaluate(() => {
+          const controller = (window as unknown as Record<string, { active?: boolean } | undefined>)
+            .__paseoQueueHandoffRec;
+          if (controller) controller.active = false;
+        });
+      }
+      return page.evaluate(() => {
+        const controller = (
+          window as unknown as Record<string, { samples?: QueuedHandoffSample[] } | undefined>
+        ).__paseoQueueHandoffRec;
+        return controller?.samples ?? [];
+      });
+    },
+  };
+}
+
+export function expectAtomicQueuedHandoff(
+  samples: readonly QueuedHandoffSample[],
+  options: {
+    startedPaused?: boolean;
+    expectMonotonicUp?: boolean;
+    expectPinnedOnLanding?: boolean;
+    expectContinuousWorking?: boolean;
+  } = {},
+): void {
+  expect(samples.length).toBeGreaterThan(0);
+  const vanishedFrames = samples.filter((frame) => !frame.inQueue && !frame.inTimeline);
+  const duplicateFrames = samples.filter((frame) => frame.inQueue && frame.inTimeline);
+  expect(vanishedFrames, "queued message vanished between tray and timeline").toEqual([]);
+  expect(duplicateFrames, "queued message duplicated in tray and timeline").toEqual([]);
+  if (options.startedPaused) {
+    const prematureUnpause = samples.filter((frame) => frame.inQueue && !frame.pausedVisible);
+    const spinnerWithoutPrompt = samples.filter(
+      (frame) => frame.workingVisible && !frame.inTimeline,
+    );
+    expect(prematureUnpause, "paused notice vanished before the row left the tray").toEqual([]);
+    expect(
+      spinnerWithoutPrompt,
+      "running indicator appeared before the promoted prompt entered the timeline",
+    ).toEqual([]);
+  }
+  if (options.expectContinuousWorking) {
+    const idleFlashFrames = samples.filter((frame) => !frame.workingVisible);
+    expect(idleFlashFrames, "working indicator flashed off between turns").toEqual([]);
+  }
+  if (options.expectMonotonicUp) {
+    const downwardDrops: Array<{ from: number; to: number }> = [];
+    let prevTop: number | null = null;
+    for (const frame of samples) {
+      if (frame.anchorTop === null) continue;
+      if (prevTop !== null && frame.anchorTop - prevTop > 2) {
+        downwardDrops.push({ from: prevTop, to: frame.anchorTop });
+      }
+      prevTop = frame.anchorTop;
+    }
+    expect(downwardDrops, "transcript shifted downward during queued handoff").toEqual([]);
+  }
+  if (options.expectPinnedOnLanding) {
+    const landedFrame = samples.find((frame) => frame.inTimeline);
+    expect(landedFrame, "promoted prompt never landed in timeline").toBeDefined();
+    expect(
+      landedFrame?.distanceFromBottom ?? Number.POSITIVE_INFINITY,
+      "scrolled-up Send now did not pin to bottom on the landing frame",
+    ).toBeLessThanOrEqual(2);
+  }
+}
