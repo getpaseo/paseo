@@ -1,5 +1,6 @@
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
+import Settings from "lucide-react-native/icons/settings";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -36,9 +37,10 @@ export function phoneFloatingControlsInsets(bottomSafeArea: number): SidebarList
 }
 
 const ThemedSearch = withUnistyles(Search);
+const ThemedSettings = withUnistyles(Settings);
 
 /**
- * Search and More in a capsule on the left, New workspace as a plus button on the right, floating
+ * Search, Settings and More in a capsule on the left, New workspace as a plus button on the right, floating
  * over the list. Rows scroll behind all of it.
  */
 export function PhoneFloatingControls({
@@ -73,6 +75,15 @@ export function PhoneFloatingControls({
             testID="sidebar-search"
           >
             <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
+          </ToolbarButton>
+          <ToolbarButton
+            size="floating"
+            compact
+            label={t("sidebar.actions.settings")}
+            onPress={actions.onSettings}
+            testID="sidebar-settings"
+          >
+            <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
           </ToolbarButton>
           <PhoneMoreSheet
             placement={placement}

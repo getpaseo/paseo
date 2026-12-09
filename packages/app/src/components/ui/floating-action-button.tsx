@@ -12,7 +12,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
-  FLOATING_CAPSULE_WIDTH,
+  FLOATING_CAPSULE_END_INSET,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
@@ -103,8 +103,9 @@ export const FloatingActionButton = forwardRef<View, FloatingActionButtonProps>(
 );
 
 /**
- * Two icon buttons sharing one floating chrome. Style each with the `floating` icon-button chrome
- * so it fills the chrome's height and its glyph centres half a control in from the end.
+ * Icon buttons sharing one floating chrome, sized by its buttons. Style each with the `floating`
+ * icon-button chrome: one pitch wide and the chrome's height, so the buttons meet edge to edge and
+ * the end glyphs centre half a control in from the chrome's ends.
  */
 export function FloatingCapsule({ children, testID }: { children: ReactNode; testID?: string }) {
   return (
@@ -128,11 +129,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   capsule: {
     ...floatingChrome(theme),
-    width: FLOATING_CAPSULE_WIDTH,
     height: FLOATING_CONTROL_SIZE,
+    paddingHorizontal: FLOATING_CAPSULE_END_INSET,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
   },
   labeled: {
     width: "auto",

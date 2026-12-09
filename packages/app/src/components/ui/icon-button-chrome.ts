@@ -10,6 +10,7 @@ import {
   type SizingValue,
 } from "@/components/ui/control-geometry";
 import type { LayoutValue } from "@/components/ui/control-sizing";
+import { FLOATING_CONTROL_CONTENT_SIZE } from "@/components/ui/floating-control";
 import { ICON_SIZE } from "@/styles/theme";
 
 export { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -168,7 +169,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   floating: {
     width: ICON_BUTTON_SIZES.floating.touch,
-    height: ICON_BUTTON_SIZES.floating.touch,
+    height: FLOATING_CONTROL_CONTENT_SIZE,
     padding: 0,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",

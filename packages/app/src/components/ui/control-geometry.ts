@@ -1,6 +1,6 @@
 import type { StyleProp, ViewStyle } from "react-native";
 import { ICON_SIZE, ICON_STROKE_WIDTH, type Theme } from "@/styles/theme";
-import { FLOATING_CONTROL_CONTENT_SIZE } from "./floating-control";
+import { FLOATING_CAPSULE_PITCH } from "./floating-control";
 import {
   bySizing,
   controlSizingForLayout,
@@ -80,13 +80,13 @@ export const HEADER_CONTROL_HEIGHT = bySizing({
 
 /**
  * Square icon-only buttons. Touch-sized, every icon button is one touch target; pointer-sized,
- * header buttons are larger than toolbar buttons. A floating button fills the floating chrome
- * it sits in, such as the phone sidebar's capsule.
+ * header buttons are larger than toolbar buttons. A floating button is one pitch of a floating
+ * capsule wide, and as tall as the chrome it sits in, such as the phone sidebar's capsule.
  */
 export const ICON_BUTTON_SIZES = {
   large: { touch: TOUCH_TARGET, pointer: POINTER_HEADER_CONTROL_HEIGHT },
   small: { touch: TOUCH_TARGET, pointer: 20 },
-  floating: { touch: FLOATING_CONTROL_CONTENT_SIZE, pointer: FLOATING_CONTROL_CONTENT_SIZE },
+  floating: { touch: FLOATING_CAPSULE_PITCH, pointer: FLOATING_CAPSULE_PITCH },
 } satisfies Record<"large" | "small" | "floating", SizingValue>;
 
 /**

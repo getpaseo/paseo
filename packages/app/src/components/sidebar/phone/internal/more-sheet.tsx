@@ -6,7 +6,6 @@ import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Server from "lucide-react-native/icons/server";
-import Settings from "lucide-react-native/icons/settings";
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
@@ -37,6 +36,7 @@ import { buildSchedulesRoute } from "@/utils/host-routes";
 export interface PhoneMoreActions {
   closeSidebar: () => void;
   onAddProject: () => void;
+  /** The capsule's Settings button runs this; the sheet has no Settings row. */
   onSettings: () => void;
   onAddHost: () => void;
   onManageHosts: () => void;
@@ -50,7 +50,6 @@ const usageLeading = <DensityIcon icon={CircleGauge} size="sm" color="foreground
 const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregroundMuted" />;
 const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;
-const settingsLeading = <DensityIcon icon={Settings} size="sm" color="foregroundMuted" />;
 
 const HOSTS_PAGE_ID = "hosts";
 const HELP_PAGE_ID = "help";
@@ -75,8 +74,7 @@ export function PhoneMoreSheet({
   const triggerRef = useRef<View | null>(null);
   const openUsage = useOpenSidebarUsage();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
-  const { closeSidebar, onAddProject, onSettings, onAddHost, onManageHosts, onOpenHostSettings } =
-    actions;
+  const { closeSidebar, onAddProject, onAddHost, onManageHosts, onOpenHostSettings } = actions;
   const helpLabel = t("sidebar.help.trigger");
   const hostsLabel = t("sidebar.actions.hosts");
 
@@ -199,9 +197,6 @@ export function PhoneMoreSheet({
         <DropdownMenuSubTrigger id={HELP_PAGE_ID} testID="sidebar-help" leading={helpLeading}>
           {helpLabel}
         </DropdownMenuSubTrigger>
-        <DropdownMenuItem testID="sidebar-settings" leading={settingsLeading} onSelect={onSettings}>
-          {t("sidebar.actions.settings")}
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
