@@ -145,3 +145,279 @@ it("opens a binary PDF with its plugin by its selector alone", () => {
     resolveFilePanel({ file: pdfFile, candidates: [markdown, pdf], associations: {} }).panel,
   ).toBe(pdf);
 });
+
+describe("resolveFilePanel indexed matching and equivalence", () => {
+  function baselineResolveFilePanel<Candidate extends FilePanelCandidate>(input: {
+    file: FilePanelFile;
+    candidates: readonly Candidate[];
+    associations: Readonly<Record<string, string>>;
+    choice?: string | null;
+  }) {
+    const { file: targetFile, associations } = input;
+    const trimmed = targetFile.path.trim();
+    const filename = trimmed.slice(
+      Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1,
+    );
+    const dot = filename.lastIndexOf(".");
+    const extension = dot < 0 ? "" : filename.slice(dot + 1).toLowerCase();
+    const matching = input.candidates.filter(
+      (candidate) =>
+        (candidate.fileKind === undefined || candidate.fileKind === targetFile.kind) &&
+        (candidate.files === "all" ||
+          Boolean(candidate.files.filenames?.includes(filename)) ||
+          candidate.files.extensions.some((entry) => entry.toLowerCase() === extension)),
+    );
+    const claimedByBuiltin = matching.some(
+      (candidate) => candidate.builtin && candidate.files !== "all",
+    );
+    const candidates = claimedByBuiltin
+      ? matching.filter((candidate) => !(candidate.builtin && candidate.files === "all"))
+      : matching;
+    const matchedFilename = candidates.some(
+      (candidate) =>
+        candidate.files !== "all" && Boolean(candidate.files.filenames?.includes(filename)),
+    );
+    const selectorKey = matchedFilename ? `name:${filename}` : `ext:${extension}`;
+    const associated = candidates.find((candidate) => candidate.id === associations[selectorKey]);
+    const chosen = candidates.find((candidate) => candidate.id === input.choice);
+    const panel = chosen ?? associated ?? candidates[0] ?? null;
+    return { panel, candidates, selectorKey, associatedPanelId: associated?.id ?? null };
+  }
+
+  it("deduplicates a candidate matching both filename and extension and preserves catalog order", () => {
+    const floor: FilePanelCandidate = {
+      id: "builtin:source",
+      builtin: true,
+      files: "all",
+      fileKind: "text",
+    };
+    const pluginAll: FilePanelCandidate = {
+      id: "plugin:all",
+      builtin: false,
+      files: "all",
+    };
+    const dual: FilePanelCandidate = {
+      id: "plugin:dual",
+      builtin: false,
+      files: {
+        extensions: ["md", "MD", "md"],
+        filenames: ["README.MD", "README.MD"],
+      },
+    };
+    const extOnly: FilePanelCandidate = {
+      id: "plugin:ext",
+      builtin: false,
+      files: { extensions: ["MD"] },
+    };
+    const candidates = [pluginAll, dual, extOnly, floor];
+
+    const result = resolveFilePanel({
+      file: { path: "/repo/README.MD", kind: "text" },
+      candidates,
+      associations: { "name:README.MD": extOnly.id },
+    });
+
+    expect(result).toEqual({
+      panel: extOnly,
+      candidates: [pluginAll, dual, extOnly, floor],
+      selectorKey: "name:README.MD",
+      associatedPanelId: extOnly.id,
+    });
+  });
+
+  it("excludes built-in floor when a built-in claims by filename while keeping plugin all-panels", () => {
+    const floor: FilePanelCandidate = {
+      id: "builtin:source",
+      builtin: true,
+      files: "all",
+      fileKind: "text",
+    };
+    const builtinNamed: FilePanelCandidate = {
+      id: "builtin:dockerfile",
+      builtin: true,
+      files: { extensions: [], filenames: ["Dockerfile"] },
+      fileKind: "text",
+    };
+    const pluginAll: FilePanelCandidate = {
+      id: "plugin:any",
+      builtin: false,
+      files: "all",
+    };
+    const candidates = [floor, pluginAll, builtinNamed];
+
+    expect(
+      resolveFilePanel({
+        file: { path: "/app/Dockerfile", kind: "text" },
+        candidates,
+        associations: {},
+      }),
+    ).toEqual({
+      panel: pluginAll,
+      candidates: [pluginAll, builtinNamed],
+      selectorKey: "name:Dockerfile",
+      associatedPanelId: null,
+    });
+  });
+
+  it("returns consistent results across warm cached lookups and fresh candidate arrays", () => {
+    const shared = [
+      markdown,
+      alternative,
+      {
+        id: "plugin:json",
+        builtin: false,
+        files: { extensions: ["JSON", "jsonc"] },
+      } satisfies FilePanelCandidate,
+    ];
+
+    const first = resolveFilePanel({
+      file: { path: "/a/config.json", kind: "text" },
+      candidates: shared,
+      associations: {},
+    });
+    const second = resolveFilePanel({
+      file: { path: "/a/config.json", kind: "text" },
+      candidates: shared,
+      associations: { "ext:json": "plugin:json" },
+    });
+    expect(first.panel?.id).toBe("plugin:json");
+    expect(second.panel?.id).toBe("plugin:json");
+    expect(second.associatedPanelId).toBe("plugin:json");
+
+    // Fresh array with different order and panels
+    const fresh = [alternative, markdown];
+    const third = resolveFilePanel({
+      file: { path: "/a/README.md", kind: "text" },
+      candidates: fresh,
+      associations: {},
+    });
+    expect(third.panel).toBe(alternative);
+    expect(third.candidates).toEqual([alternative, markdown]);
+
+    // In-place mutation of a cached array invalidates the cached index
+    const mutable: FilePanelCandidate[] = [markdown];
+    expect(
+      resolveFilePanel({
+        file: { path: "/a/README.md", kind: "text" },
+        candidates: mutable,
+        associations: {},
+      }).candidates,
+    ).toEqual([markdown]);
+    mutable.splice(1, 0, alternative);
+    expect(
+      resolveFilePanel({
+        file: { path: "/a/README.md", kind: "text" },
+        candidates: mutable,
+        associations: {},
+      }).candidates,
+    ).toEqual([markdown, alternative]);
+  });
+
+  it("matches baseline resolveFilePanel across a full matrix of catalogs, files, kinds, associations, and choices", () => {
+    const dupCandidate: FilePanelCandidate = {
+      id: "plugin:dup",
+      builtin: false,
+      files: { extensions: ["md", "MD"], filenames: ["README.MD"] },
+    };
+    const catalog: readonly FilePanelCandidate[] = [
+      { id: "builtin:floor-first", builtin: true, files: "all", fileKind: "text" },
+      { id: "plugin:all-any", builtin: false, files: "all" },
+      {
+        id: "builtin:md",
+        builtin: true,
+        files: { extensions: ["md", "MARKDOWN"] },
+        fileKind: "text",
+      },
+      dupCandidate,
+      {
+        id: "builtin:named-text",
+        builtin: true,
+        files: { extensions: [], filenames: ["README.MD", "Makefile"] },
+        fileKind: "text",
+      },
+      {
+        id: "builtin:img",
+        builtin: true,
+        files: { extensions: ["png", "JPG"] },
+        fileKind: "image",
+      },
+      {
+        id: "plugin:pdf",
+        builtin: false,
+        files: { extensions: ["pdf", "PDF"] },
+      },
+      {
+        id: "plugin:empty-ext",
+        builtin: false,
+        files: { extensions: [""] },
+      },
+      {
+        id: "plugin:empty-selector",
+        builtin: false,
+        files: { extensions: [] },
+      },
+      {
+        id: "plugin:dockerfile",
+        builtin: false,
+        files: { extensions: ["dockerfile"], filenames: ["Dockerfile", "Dockerfile"] },
+      },
+      dupCandidate,
+      { id: "builtin:floor-last", builtin: true, files: "all", fileKind: "text" },
+      { id: "builtin:image-floor", builtin: true, files: "all", fileKind: "image" },
+    ];
+
+    const paths = [
+      "/docs/README.MD",
+      "/docs/readme.md",
+      "C:\\src\\Dockerfile",
+      "  /repo/Makefile  ",
+      "/repo/no-extension",
+      "/repo/doc.PDF",
+      "/repo/photo.PNG",
+      "/repo/unknown.xyz",
+      "/repo/",
+      "",
+    ];
+    const kinds: readonly FilePanelFile["kind"][] = ["text", "image", "binary"];
+    const associationSets: readonly Readonly<Record<string, string>>[] = [
+      {},
+      { "ext:md": "plugin:dup", "name:README.MD": "builtin:named-text", "ext:pdf": "plugin:pdf" },
+      {
+        "ext:md": "plugin:missing",
+        "name:Dockerfile": "plugin:all-any",
+        "ext:": "plugin:empty-ext",
+      },
+    ];
+    const choices: readonly (string | null | undefined)[] = [
+      undefined,
+      null,
+      "plugin:dup",
+      "builtin:floor-last",
+      "plugin:missing",
+    ];
+
+    // Warm pass (reusing `catalog` to exercise WeakMap cache)
+    for (const path of paths) {
+      for (const kind of kinds) {
+        for (const associations of associationSets) {
+          for (const choice of choices) {
+            const input = { file: { path, kind }, candidates: catalog, associations, choice };
+            expect(resolveFilePanel(input)).toEqual(baselineResolveFilePanel(input));
+          }
+        }
+      }
+    }
+
+    // Cold pass (fresh shallow copy per call)
+    for (const path of paths) {
+      const freshCatalog = [...catalog];
+      const input = {
+        file: { path, kind: "text" as const },
+        candidates: freshCatalog,
+        associations: { "name:README.MD": "plugin:dup", "ext:md": "builtin:md" },
+        choice: null,
+      };
+      expect(resolveFilePanel(input)).toEqual(baselineResolveFilePanel(input));
+    }
+  });
+});
