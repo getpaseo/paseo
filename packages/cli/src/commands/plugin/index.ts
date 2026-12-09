@@ -63,6 +63,23 @@ const pluginSchema: OutputSchema<PluginListItem> = {
   ],
 };
 
+interface OfflinePluginItem {
+  id: string;
+  enabled: boolean;
+  required?: boolean;
+  path: string;
+}
+
+const offlinePluginSchema: OutputSchema<OfflinePluginItem> = {
+  idField: "id",
+  columns: [
+    { header: "PLUGIN", field: "id", width: 20 },
+    { header: "ENABLED", field: (plugin) => (plugin.enabled ? "yes" : "no"), width: 8 },
+    { header: "REQUIRED", field: (plugin) => (plugin.required ? "yes" : "no"), width: 9 },
+    { header: "DIRECTORY", field: "path", width: 40 },
+  ],
+};
+
 const scaffoldSchema: OutputSchema<PluginScaffold> = {
   idField: "id",
   columns: [
@@ -210,7 +227,7 @@ export async function runPluginSetRequiredCommand(
   pluginId: string,
   required: boolean,
   options: PluginOptions,
-): Promise<SingleResult<PluginListItem>> {
+): Promise<SingleResult<PluginListItem> | SingleResult<OfflinePluginItem>> {
   if (options.offline) {
     if (options.daemonTarget.kind !== "instance") {
       throw new Error("Offline plugin configuration requires a local daemon (--home), not --host");
@@ -242,9 +259,8 @@ export async function runPluginSetRequiredCommand(
         path: nextSource.path,
         enabled: nextSource.enabled !== false,
         required,
-        status: "disabled",
       },
-      schema: pluginSchema,
+      schema: offlinePluginSchema,
     };
   }
   try {
@@ -345,8 +361,9 @@ export function createPluginCommand(): Command {
       .argument("<id>")
       .option("--offline", "Edit local config.json directly when the daemon is stopped"),
   ).action(
-    withOutput((id: string, options: PluginOptions, _command: Command) =>
-      runPluginSetRequiredCommand(id, true, options),
+    withOutput<PluginListItem | OfflinePluginItem, [string]>(
+      (id: string, options: PluginOptions, _command: Command) =>
+        runPluginSetRequiredCommand(id, true, options),
     ),
   );
   addJsonAndDaemonHostOptions(
@@ -356,8 +373,9 @@ export function createPluginCommand(): Command {
       .argument("<id>")
       .option("--offline", "Edit local config.json directly when the daemon is stopped"),
   ).action(
-    withOutput((id: string, options: PluginOptions, _command: Command) =>
-      runPluginSetRequiredCommand(id, false, options),
+    withOutput<PluginListItem | OfflinePluginItem, [string]>(
+      (id: string, options: PluginOptions, _command: Command) =>
+        runPluginSetRequiredCommand(id, false, options),
     ),
   );
   addJsonAndDaemonHostOptions(

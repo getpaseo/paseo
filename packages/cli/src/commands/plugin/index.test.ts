@@ -443,14 +443,25 @@ describe("plugin require and unrequire commands", () => {
         daemonTarget: localTarget,
         offline: true,
       });
-      expect(requiredResult.data).toMatchObject({ id: "guard", required: true });
+      expect(requiredResult.data).toEqual({
+        id: "guard",
+        path: "/plugins/guard",
+        enabled: true,
+        required: true,
+      });
+      expect(render(requiredResult, { noColor: true })).not.toContain("STATUS");
       expect(readPersistedConfig(home).plugins?.guard?.required).toBe(true);
 
       const unrequiredResult = await runPluginSetRequiredCommand("guard", false, {
         daemonTarget: localTarget,
         offline: true,
       });
-      expect(unrequiredResult.data).toMatchObject({ id: "guard", required: false });
+      expect(unrequiredResult.data).toEqual({
+        id: "guard",
+        path: "/plugins/guard",
+        enabled: true,
+        required: false,
+      });
       expect(readPersistedConfig(home).plugins?.guard?.required).toBeUndefined();
     } finally {
       await rm(home, { recursive: true, force: true });
