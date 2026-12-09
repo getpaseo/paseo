@@ -7833,6 +7833,230 @@ test("setAgentParent reparents a stored-only agent and rejects self, cycles, mis
   });
 });
 
+test("setAgentParent does not deadlock with concurrent parent archive when child ID sorts before parent ID", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-set-parent-archive-deadlock-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  // Explicit UUIDs with child < parent to exercise the archive cascade lane order.
+  const parent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Parent Z" },
+    "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    { workspaceId: undefined },
+  );
+  const child = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Child A" },
+    "00000000-0000-4000-8000-000000000001",
+    { workspaceId: undefined },
+  );
+  await manager.setAgentParent(child.id, {
+    parentAgentId: parent.id,
+    localServerId: "srv_local",
+  });
+
+  // 1) Pause setAgentParent while it holds child's lane, start archiveAgent(parent)
+  // concurrently so parent holds its lane and waits to cascade to child.
+  let enteredChildRead!: () => void;
+  const childReadEntered = new Promise<void>((resolve) => {
+    enteredChildRead = resolve;
+  });
+  let releaseChildRead!: () => void;
+  const childReadGate = new Promise<void>((resolve) => {
+    releaseChildRead = resolve;
+  });
+  const originalGet = storage.get.bind(storage);
+  let pausedOnce = false;
+  const getSpy = vi.spyOn(storage, "get").mockImplementation(async (id) => {
+    if (!pausedOnce && id === child.id) {
+      pausedOnce = true;
+      enteredChildRead();
+      await childReadGate;
+    }
+    return originalGet(id);
+  });
+
+  const reattachPromise = manager.setAgentParent(child.id, {
+    parentAgentId: parent.id,
+    localServerId: "srv_local",
+  });
+  await childReadEntered;
+
+  const archivePromise = manager.archiveAgent(parent.id);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  releaseChildRead();
+
+  const [reattachResult, archiveResult] = await Promise.allSettled([
+    reattachPromise,
+    archivePromise,
+  ]);
+  getSpy.mockRestore();
+
+  expect(reattachResult.status).toBe("fulfilled");
+  expect(archiveResult.status).toBe("fulfilled");
+  expect((await storage.get(parent.id))?.archivedAt).toBeTruthy();
+  expect((await storage.get(child.id))?.archivedAt).toBeTruthy();
+});
+
+test("setAgentParent rejects promptly while parent archive is in flight and never orphans a child under an archived parent", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-set-parent-archive-inflight-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  const parent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Parent Z" },
+    "ffffffff-ffff-4fff-8fff-fffffffffffe",
+    { workspaceId: undefined },
+  );
+  const existingChild = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Child A" },
+    "00000000-0000-4000-8000-000000000002",
+    { workspaceId: undefined },
+  );
+  const standalone = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Standalone B" },
+    "00000000-0000-4000-8000-000000000003",
+    { workspaceId: undefined },
+  );
+  await manager.setAgentParent(existingChild.id, {
+    parentAgentId: parent.id,
+    localServerId: "srv_local",
+  });
+
+  let closeStarted!: () => void;
+  const closeStartedPromise = new Promise<void>((resolve) => {
+    closeStarted = resolve;
+  });
+  let releaseClose!: () => void;
+  const closeGate = new Promise<void>((resolve) => {
+    releaseClose = resolve;
+  });
+  const originalClose = parent.session.close.bind(parent.session);
+  vi.spyOn(parent.session, "close").mockImplementation(async () => {
+    closeStarted();
+    await closeGate;
+    await originalClose();
+  });
+
+  const archivePromise = manager.archiveAgent(parent.id);
+  await closeStartedPromise;
+
+  // Both reattaching an existing child (ID < parent) and attaching a new standalone agent
+  // must fail closed immediately without waiting for archive cascade.
+  await expect(
+    manager.setAgentParent(existingChild.id, {
+      parentAgentId: parent.id,
+      localServerId: "srv_local",
+    }),
+  ).rejects.toThrow("Cannot attach to an archived parent agent");
+  await expect(
+    manager.setAgentParent(standalone.id, {
+      parentAgentId: parent.id,
+      localServerId: "srv_local",
+    }),
+  ).rejects.toThrow("Cannot attach to an archived parent agent");
+
+  releaseClose();
+  await archivePromise;
+
+  expect((await storage.get(parent.id))?.archivedAt).toBeTruthy();
+  expect((await storage.get(existingChild.id))?.archivedAt).toBeTruthy();
+  const standaloneRecord = await storage.get(standalone.id);
+  expect(standaloneRecord?.archivedAt).toBeFalsy();
+  expect(standaloneRecord?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+});
+
+test("concurrent opposing setAgentParent calls on disjoint endpoints cannot persist a cycle", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-set-parent-concurrent-cycle-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  const a = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "A" },
+    "00000000-0000-4000-8000-00000000000a",
+    { workspaceId: undefined },
+  );
+  const b = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "B" },
+    "00000000-0000-4000-8000-00000000000b",
+    { workspaceId: undefined },
+  );
+  const c = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "C" },
+    "00000000-0000-4000-8000-00000000000c",
+    { workspaceId: undefined },
+  );
+  const d = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "D" },
+    "00000000-0000-4000-8000-00000000000d",
+    { workspaceId: undefined },
+  );
+
+  // Use stored-only agents so ancestor walks exercise async storage reads.
+  for (const agent of [a, b, c, d]) {
+    await manager.closeAgent(agent.id);
+  }
+
+  // Initial links: B -> A and D -> C.
+  await manager.setAgentParent(b.id, { parentAgentId: a.id, localServerId: "srv_local" });
+  await manager.setAgentParent(d.id, { parentAgentId: c.id, localServerId: "srv_local" });
+
+  // Delay the first ancestor lookup on D so without hierarchy serialization both
+  // A -> D and C -> B would observe acyclic snapshots and persist A -> D -> C -> B -> A.
+  const originalGet = storage.get.bind(storage);
+  let delayedFirstD = false;
+  const getSpy = vi.spyOn(storage, "get").mockImplementation(async (id) => {
+    if (!delayedFirstD && id === d.id) {
+      delayedFirstD = true;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    return originalGet(id);
+  });
+
+  const results = await Promise.allSettled([
+    manager.setAgentParent(a.id, { parentAgentId: d.id, localServerId: "srv_local" }),
+    manager.setAgentParent(c.id, { parentAgentId: b.id, localServerId: "srv_local" }),
+  ]);
+  getSpy.mockRestore();
+
+  const fulfilled = results.filter((r) => r.status === "fulfilled");
+  const rejected = results.filter((r) => r.status === "rejected");
+  expect(fulfilled).toHaveLength(1);
+  expect(rejected).toHaveLength(1);
+  expect(String(rejected[0].reason)).toContain("would create a cycle");
+
+  // Confirm the persisted parent graph has no cycle from any node.
+  const allIds = [a.id, b.id, c.id, d.id];
+  const parentOf = new Map<string, string | null>();
+  for (const id of allIds) {
+    const rec = await storage.get(id);
+    parentOf.set(id, rec?.labels[PARENT_AGENT_ID_LABEL] ?? null);
+  }
+  for (const start of allIds) {
+    const seen = new Set<string>();
+    let cursor: string | null = start;
+    while (cursor) {
+      expect(seen.has(cursor)).toBe(false);
+      seen.add(cursor);
+      cursor = parentOf.get(cursor) ?? null;
+    }
+  }
+});
+
 test("runAgent persists finished attention and idle status without an external snapshot subscriber", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-finished-attention-"));
   const storagePath = join(workdir, "agents");

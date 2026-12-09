@@ -4221,6 +4221,7 @@ export class DaemonClientCore {
     parentAgentId: string,
     options?: { parentServerId?: string },
   ): Promise<void> {
+    this.requireAgentSetParentSupport();
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.parent.set.response">({
       message: {
         type: "agent.parent.set.request",
@@ -8460,6 +8461,13 @@ export class DaemonClientCore {
     // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
     if (this.lastServerInfoMessage?.features?.daemonPasswordManagement !== true) {
       throw new Error("Update the host to manage the daemon password.");
+    }
+  }
+
+  private requireAgentSetParentSupport(): void {
+    // COMPAT(agentSetParent): added after v0.20.0, keep gate until older daemons age out.
+    if (this.lastServerInfoMessage?.features?.agentSetParent !== true) {
+      throw new Error("Update the host to reparent agents.");
     }
   }
 

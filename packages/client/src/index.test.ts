@@ -2446,3 +2446,13 @@ test("agent queue asks for a host update when the daemon lacks agentMessageQueue
   expect(() => handle.queue.subscribe(() => {})).toThrow("Update the host");
   await client.close();
 });
+
+test("agent setParent asks for a host update when the daemon lacks agentSetParent", async () => {
+  const { client, ws } = await connectClient({ ownedSubscriptions: true });
+  const before = ws.sent.length;
+  const handle = client.agents.ref("agent-a");
+
+  await expect(handle.setParent("parent-a")).rejects.toThrow("Update the host to reparent agents.");
+  expect(ws.sent).toHaveLength(before);
+  await client.close();
+});

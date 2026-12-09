@@ -549,6 +549,7 @@ export interface PaseoAgentHandle {
    * Attaches or reparents this agent under `parentAgentId` without stopping or moving it.
    * Omit `parentServerId` when the parent lives on the same host.
    */
+  /** Attach or reparent this agent under another agent. Needs a host with `agentSetParent`. */
   setParent(parentAgentId: string, options?: PaseoAgentSetParentOptions): Promise<void>;
   subscribe(handler: (update: PaseoAgentUpdate) => void): () => void;
 }

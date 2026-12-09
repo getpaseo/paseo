@@ -7336,7 +7336,7 @@ test("sends agent.parent.set.request and handles accepted and rejected responses
   clients.push(client);
 
   const connectPromise = client.connect();
-  mock.triggerOpen();
+  mock.triggerOpen({ features: { agentSetParent: true } });
   await connectPromise;
 
   const okPromise = client.setAgentParent("child-agent", "parent-agent", {
@@ -7386,6 +7386,29 @@ test("sends agent.parent.set.request and handles accepted and rejected responses
     }),
   );
   await expect(errPromise).rejects.toThrow("would create a cycle");
+});
+
+test("setAgentParent needs a host that advertises agentSetParent and sends nothing to one that does not", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+
+  await expect(client.setAgentParent("child-agent", "parent-agent")).rejects.toThrow(
+    "Update the host to reparent agents.",
+  );
+  expect(mock.sent).toHaveLength(0);
 });
 
 test("sends active-scoped fetch_agents_request", async () => {
