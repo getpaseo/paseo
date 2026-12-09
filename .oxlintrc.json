@@ -557,7 +557,7 @@
     {
       "files": [
         "packages/app/src/components/ui/text-input/**/*.{ts,tsx}",
-        "packages/app/src/agent-stream/scroll-keyboard-dismiss/use-scroll-keyboard-dismiss.ts"
+        "packages/app/src/keyboard/flick-dismiss/internal/use-flick-keyboard-dismiss.ts"
       ],
       "rules": {
         // These files may import raw TextInput; the Lucide rule still applies.

@@ -1401,17 +1401,19 @@ export function CommandCenter() {
             onRequestClose={state.requestClose}
             scopeBar={scopeBar}
             fieldRow={fullscreenField}
+            onListScroll={handleListScroll}
+            onListScrollBeginDrag={interaction.beginManualScroll}
           >
-            {({ nearEndClearance, farEnd }) => (
+            {({ nearEndClearance, scroll }) => (
               <>
                 {searchError}
                 <FlatList
                   ref={listRef}
                   inverted
                   contentContainerStyle={styles.fullscreenResults(nearEndClearance)}
-                  ListFooterComponent={farEnd}
                   {...commonListProps}
                   initialNumToRender={FULLSCREEN_INITIAL_ROWS}
+                  {...scroll}
                 />
               </>
             )}
