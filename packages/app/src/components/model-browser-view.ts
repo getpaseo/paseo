@@ -1,9 +1,12 @@
-import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
+import { tokenizeQuery } from "@getpaseo/protocol/search/text-match";
 import { getNextActiveIndex } from "@/components/ui/combobox-keyboard";
 import {
+  compareLocaleStrings,
   filterAndRankModelRows,
   getAllProviderModelRows,
   getProviderModelRows,
+  preparedSearchScore,
+  scorePreparedTwoFields,
   type ProviderSelectionModelRow,
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
@@ -48,19 +51,156 @@ export interface SearchableProfileRow {
   summary: string;
 }
 
+interface PreparedProfileEntry<T extends SearchableProfileRow> {
+  row: T;
+  f0: string;
+  f1: string;
+}
+
+const MAX_CACHED_PROFILE_QUERY_RESULTS = 32;
+
+interface ProfileSearchCache<T extends SearchableProfileRow> {
+  length: number;
+  entries: PreparedProfileEntry<T>[];
+  lastKey: string;
+  lastMatches: PreparedProfileEntry<T>[];
+  resultsByKey: Map<string, T[]>;
+}
+
+interface ScoredProfileRow<T extends SearchableProfileRow> {
+  row: T;
+  tier: number;
+  offset: number;
+  spread: number;
+}
+
+const profileSearchCacheByRows = new WeakMap<
+  readonly SearchableProfileRow[],
+  ProfileSearchCache<SearchableProfileRow>
+>();
+
+function getProfileSearchCache<T extends SearchableProfileRow>(
+  rows: readonly T[],
+): ProfileSearchCache<T> | undefined {
+  const cached = profileSearchCacheByRows.get(rows) as ProfileSearchCache<T> | undefined;
+  return cached && cached.length === rows.length ? cached : undefined;
+}
+
+function rememberProfileResult<T>(map: Map<string, T[]>, key: string, value: T[]): void {
+  if (map.size >= MAX_CACHED_PROFILE_QUERY_RESULTS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function compareScoredProfileRows<T extends SearchableProfileRow>(
+  a: ScoredProfileRow<T>,
+  b: ScoredProfileRow<T>,
+): number {
+  if (a.tier !== b.tier) return a.tier - b.tier;
+  if (a.offset !== b.offset) return a.offset - b.offset;
+  if (a.spread !== b.spread) return a.spread - b.spread;
+  return compareLocaleStrings(a.row.name, b.row.name);
+}
+
 /** Profiles matching the query, best first. An empty query keeps every profile in order. */
 export function filterAndRankProfileRows<T extends SearchableProfileRow>(
   rows: readonly T[],
   normalizedQuery: string,
 ): T[] {
   if (!normalizedQuery) return [...rows];
-  return rows
-    .map((row) => ({ row, score: scoreTextFields(normalizedQuery, [row.name, row.summary]) }))
-    .filter((entry): entry is { row: T; score: NonNullable<typeof entry.score> } =>
-      Boolean(entry.score),
-    )
-    .sort((a, b) => compareMatchScores(a.score, b.score) || a.row.name.localeCompare(b.row.name))
-    .map((entry) => entry.row);
+  if (rows.length === 0) return [];
+  const tokens = tokenizeQuery(normalizedQuery);
+  if (tokens.length === 0) {
+    return [...rows].sort((a, b) => compareLocaleStrings(a.name, b.name));
+  }
+
+  const key = tokens.length === 1 ? tokens[0] : tokens.join(" ");
+  const existing = getProfileSearchCache(rows);
+  const cachedRanked = existing?.resultsByKey.get(key);
+  if (cachedRanked) return cachedRanked;
+
+  const firstChars: string[] = [];
+  const lastChars: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    firstChars.push(token[0]);
+    lastChars.push(token[token.length - 1]);
+  }
+
+  const scored: ScoredProfileRow<T>[] = [];
+  const matches: PreparedProfileEntry<T>[] = [];
+  let entries: PreparedProfileEntry<T>[];
+
+  if (existing) {
+    entries = existing.entries;
+    const source =
+      existing.lastKey.length > 0 && key.startsWith(existing.lastKey)
+        ? existing.lastMatches
+        : entries;
+    for (let i = 0; i < source.length; i += 1) {
+      const entry = source[i];
+      if (scorePreparedTwoFields(tokens, firstChars, lastChars, entry.f0, entry.f1)) {
+        scored.push({
+          row: entry.row,
+          tier: preparedSearchScore.tier,
+          offset: preparedSearchScore.offset,
+          spread: preparedSearchScore.spread,
+        });
+        matches.push(entry);
+      }
+    }
+  } else {
+    entries = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const f0 = row.name.toLowerCase();
+      const f1 = row.summary.toLowerCase();
+      const entry: PreparedProfileEntry<T> = { row, f0, f1 };
+      entries.push(entry);
+      if (scorePreparedTwoFields(tokens, firstChars, lastChars, f0, f1)) {
+        scored.push({
+          row,
+          tier: preparedSearchScore.tier,
+          offset: preparedSearchScore.offset,
+          spread: preparedSearchScore.spread,
+        });
+        matches.push(entry);
+      }
+    }
+  }
+
+  let ranked: T[];
+  if (scored.length === 0) {
+    ranked = [];
+  } else if (scored.length === 1) {
+    ranked = [scored[0].row];
+  } else {
+    scored.sort(compareScoredProfileRows);
+    ranked = [];
+    for (let i = 0; i < scored.length; i += 1) {
+      ranked.push(scored[i].row);
+    }
+  }
+
+  if (existing) {
+    existing.lastKey = key;
+    existing.lastMatches = matches;
+    rememberProfileResult(existing.resultsByKey, key, ranked);
+  } else {
+    const resultsByKey = new Map<string, T[]>();
+    resultsByKey.set(key, ranked);
+    profileSearchCacheByRows.set(rows, {
+      length: rows.length,
+      entries,
+      lastKey: key,
+      lastMatches: matches,
+      resultsByKey,
+    } as ProfileSearchCache<SearchableProfileRow>);
+  }
+
+  return ranked;
 }
 
 /** What the root view shows: the provider drill-down, or ranked cross-provider results. */
