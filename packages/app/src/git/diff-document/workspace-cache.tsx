@@ -14,9 +14,22 @@ const MAX_TYPOGRAPHY_RESOURCES = 4;
 
 interface ModelVariant {
   measureText: TextMeasurer;
-  key: string;
-  exactKey: string;
+  layout: BuildDiffDocumentModelInput["layout"];
+  wrapLines: boolean;
+  viewportWidth: number;
+  typographyKey: string;
+  paletteKey: string;
+  binaryLabel: string;
+  tooLargeLabel: string;
+  windowTop: number | undefined;
+  windowHeight: number | undefined;
+  anchorPath: string | undefined;
+  anchorHunkIndex: number | undefined;
+  anchorLineIndex: number | undefined;
+  anchorSide: "old" | "new" | undefined;
   model: DiffDocumentModel;
+  files: BuildDiffDocumentModelInput["files"];
+  collapsedFilePaths: ReadonlySet<string>;
   models: DiffDocumentModel[];
 }
 
@@ -39,37 +52,42 @@ export interface DiffDocumentWorkspaceCache {
 }
 
 export function createDiffDocumentWorkspaceCache(): DiffDocumentWorkspaceCache {
-  let variants: ModelVariant[] = [];
+  const variants: ModelVariant[] = [];
   const typographyResources = new Map<string, DiffTypographyResource>();
 
   return {
     buildModel(input) {
-      const key = modelVariantKey(input);
-      const exactKey = exactModelKey(input);
-      const variantIndex = variants.findIndex(
-        (candidate) => candidate.key === key && candidate.measureText === input.measureText,
-      );
+      const tKey = typographyKey(input.typography);
+      const pKey = paletteKey(input.palette);
+      const reviewGeometry = reviewGeometryKey(input.reviewActions);
+      let variantIndex = -1;
+      for (let i = 0; i < variants.length; i++) {
+        if (matchesVariant(variants[i]!, input, tKey, pKey)) {
+          variantIndex = i;
+          break;
+        }
+      }
       const variant = variantIndex === -1 ? undefined : variants[variantIndex];
       if (
-        variant?.exactKey === exactKey &&
-        variant.model.files.length === input.files.length &&
-        variant.model.files.every((file, index) => file.file === input.files[index])
+        variant &&
+        variant.model.reviewGeometryKey === reviewGeometry &&
+        (variant.model.rows.length === 0 || matchesMaterialization(variant, input)) &&
+        samePaths(variant.collapsedFilePaths, input.collapsedFilePaths) &&
+        sameFiles(variant.files, input.files)
       ) {
-        variants.splice(variantIndex, 1);
-        variants.unshift(variant);
+        variant.files = input.files;
+        variant.collapsedFilePaths = input.collapsedFilePaths;
+        if (variantIndex > 0) {
+          variants.splice(variantIndex, 1);
+          variants.unshift(variant);
+        }
         return variant.model;
       }
       const model = buildDiffDocumentModel({ ...input, reuseFrom: variant?.models });
-      const nextVariant = {
-        measureText: input.measureText,
-        key,
-        exactKey,
-        model,
-        models: retainReusableModels(variant?.models, model),
-      };
+      const nextVariant = createModelVariant(input, tKey, pKey, model, variant?.models);
       if (variantIndex !== -1) variants.splice(variantIndex, 1);
       variants.unshift(nextVariant);
-      variants = variants.slice(0, MAX_MODEL_VARIANTS);
+      if (variants.length > MAX_MODEL_VARIANTS) variants.length = MAX_MODEL_VARIANTS;
       return model;
     },
     typography(input) {
@@ -110,56 +128,179 @@ function createTypographyResource(input: TypographyResourceInput): DiffTypograph
   };
 }
 
-function modelVariantKey(input: Omit<BuildDiffDocumentModelInput, "reuseFrom">): string {
-  return JSON.stringify([
-    input.layout,
-    input.wrapLines,
-    input.viewportWidth,
-    typographyKey(input.typography),
-    paletteKey(input.palette),
-    input.labels.binary,
-    input.labels.tooLarge,
-  ]);
+interface TypographyKeyCacheEntry {
+  family: string;
+  size: number;
+  lineHeight: number;
+  key: string;
 }
 
-function exactModelKey(input: Omit<BuildDiffDocumentModelInput, "reuseFrom">): string {
-  const collapsedFilePaths = [...input.collapsedFilePaths].sort();
-  const reviewGeometry = reviewGeometryKey(input.reviewActions);
-  const materializationWindow = input.materializationWindow
-    ? [input.materializationWindow.top, input.materializationWindow.height]
-    : null;
+const typographyKeyCache = new WeakMap<DiffTypography, TypographyKeyCacheEntry>();
+const syntaxKeyCache = new WeakMap<Record<string, string>, string>();
+const paletteKeyCache = new WeakMap<DiffPalette, { syntax: Record<string, string>; key: string }>();
+
+function createModelVariant(
+  input: Omit<BuildDiffDocumentModelInput, "reuseFrom">,
+  tKey: string,
+  pKey: string,
+  model: DiffDocumentModel,
+  previousModels: readonly DiffDocumentModel[] | undefined,
+): ModelVariant {
   const anchor = input.materializationAnchor;
-  const anchoredRow = anchor?.kind === "text" ? [anchor.path, anchor.sourceIdentity] : null;
-  return JSON.stringify([collapsedFilePaths, reviewGeometry, materializationWindow, anchoredRow]);
+  const isTextAnchor = anchor?.kind === "text";
+  return {
+    measureText: input.measureText,
+    layout: input.layout,
+    wrapLines: input.wrapLines,
+    viewportWidth: input.viewportWidth,
+    typographyKey: tKey,
+    paletteKey: pKey,
+    binaryLabel: input.labels.binary,
+    tooLargeLabel: input.labels.tooLarge,
+    windowTop: input.materializationWindow?.top,
+    windowHeight: input.materializationWindow?.height,
+    anchorPath: isTextAnchor ? anchor.path : undefined,
+    anchorHunkIndex: isTextAnchor ? anchor.sourceIdentity.hunkIndex : undefined,
+    anchorLineIndex: isTextAnchor ? anchor.sourceIdentity.lineIndex : undefined,
+    anchorSide: isTextAnchor ? anchor.sourceIdentity.side : undefined,
+    model,
+    files: input.files,
+    collapsedFilePaths: input.collapsedFilePaths,
+    models: retainReusableModels(previousModels, model),
+  };
+}
+
+function matchesVariant(
+  candidate: ModelVariant,
+  input: Omit<BuildDiffDocumentModelInput, "reuseFrom">,
+  tKey: string,
+  pKey: string,
+): boolean {
+  return (
+    candidate.measureText === input.measureText &&
+    candidate.viewportWidth === input.viewportWidth &&
+    candidate.layout === input.layout &&
+    candidate.wrapLines === input.wrapLines &&
+    candidate.typographyKey === tKey &&
+    candidate.paletteKey === pKey &&
+    candidate.binaryLabel === input.labels.binary &&
+    candidate.tooLargeLabel === input.labels.tooLarge
+  );
+}
+
+function matchesMaterialization(
+  variant: ModelVariant,
+  input: Omit<BuildDiffDocumentModelInput, "reuseFrom">,
+): boolean {
+  const materializationWindow = input.materializationWindow;
+  if (
+    variant.windowTop !== materializationWindow?.top ||
+    variant.windowHeight !== materializationWindow?.height
+  ) {
+    return false;
+  }
+  const anchor = input.materializationAnchor;
+  if (anchor?.kind !== "text") {
+    return variant.anchorPath === undefined;
+  }
+  const id = anchor.sourceIdentity;
+  return (
+    variant.anchorPath === anchor.path &&
+    variant.anchorHunkIndex === id.hunkIndex &&
+    variant.anchorLineIndex === id.lineIndex &&
+    variant.anchorSide === id.side
+  );
+}
+
+function sameFiles(
+  left: BuildDiffDocumentModelInput["files"],
+  right: BuildDiffDocumentModelInput["files"],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function samePaths(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const path of left) {
+    if (!right.has(path)) return false;
+  }
+  return true;
 }
 
 function typographyKey(typography: DiffTypography): string {
-  return JSON.stringify([typography.family, typography.size, typography.lineHeight]);
+  const cached = typographyKeyCache.get(typography);
+  if (
+    cached &&
+    cached.family === typography.family &&
+    cached.size === typography.size &&
+    cached.lineHeight === typography.lineHeight
+  ) {
+    return cached.key;
+  }
+  const key = `${typography.size}\0${typography.lineHeight}\0${typography.family}`;
+  typographyKeyCache.set(typography, {
+    family: typography.family,
+    size: typography.size,
+    lineHeight: typography.lineHeight,
+    key,
+  });
+  return key;
+}
+
+function syntaxKey(syntax: Record<string, string>): string {
+  const cached = syntaxKeyCache.get(syntax);
+  if (cached !== undefined) return cached;
+  const names = Object.keys(syntax);
+  if (names.length > 1) names.sort();
+  let result = "";
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i]!;
+    const value = syntax[name];
+    result +=
+      value === undefined
+        ? `${name.length}:${name}=u;`
+        : `${name.length}:${name}=s${value.length}:${value};`;
+  }
+  syntaxKeyCache.set(syntax, result);
+  return result;
+}
+
+function encodeLengthPrefixed(value: string): string {
+  return `${value.length}:${value}`;
 }
 
 function paletteKey(palette: DiffPalette): string {
-  const syntax = Object.keys(palette.syntax)
-    .sort()
-    .map((name) => [name, palette.syntax[name]]);
-  return JSON.stringify([
-    palette.surface,
-    palette.headerSurface,
-    palette.border,
-    palette.foreground,
-    palette.foregroundMuted,
-    palette.addition,
-    palette.deletion,
-    palette.additionBackground,
-    palette.deletionBackground,
-    palette.emptyBackground,
-    palette.selection,
-    palette.headerActiveSurface,
-    palette.headerBorder,
-    palette.statusSuccess,
-    palette.statusDanger,
-    palette.statusWarning,
-    syntax,
-  ]);
+  const cached = paletteKeyCache.get(palette);
+  if (cached && cached.syntax === palette.syntax) {
+    return cached.key;
+  }
+  const sKey = syntaxKey(palette.syntax);
+  const key =
+    `${encodeLengthPrefixed(palette.surface)}|` +
+    `${encodeLengthPrefixed(palette.headerSurface)}|` +
+    `${encodeLengthPrefixed(palette.border)}|` +
+    `${encodeLengthPrefixed(palette.foreground)}|` +
+    `${encodeLengthPrefixed(palette.foregroundMuted)}|` +
+    `${encodeLengthPrefixed(palette.addition)}|` +
+    `${encodeLengthPrefixed(palette.deletion)}|` +
+    `${encodeLengthPrefixed(palette.additionBackground)}|` +
+    `${encodeLengthPrefixed(palette.deletionBackground)}|` +
+    `${encodeLengthPrefixed(palette.emptyBackground)}|` +
+    `${encodeLengthPrefixed(palette.selection)}|` +
+    `${encodeLengthPrefixed(palette.headerActiveSurface)}|` +
+    `${encodeLengthPrefixed(palette.headerBorder)}|` +
+    `${encodeLengthPrefixed(palette.statusSuccess)}|` +
+    `${encodeLengthPrefixed(palette.statusDanger)}|` +
+    `${encodeLengthPrefixed(palette.statusWarning)}|` +
+    `${sKey.length}:${sKey}`;
+  paletteKeyCache.set(palette, { syntax: palette.syntax, key });
+  return key;
 }
 
 const WorkspaceCacheContext = createContext<DiffDocumentWorkspaceCache | null>(null);
