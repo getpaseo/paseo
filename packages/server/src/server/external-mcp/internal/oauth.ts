@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { DaemonPermission } from "@getpaseo/protocol/messages";
+import { isHttpsOrLoopback } from "./origins.js";
 
 /**
  * The OAuth 2.1 authorization server for External MCP: stateless dynamic client registration,
@@ -14,7 +15,6 @@ const MAX_REDIRECT_URIS = 10;
 const MAX_REDIRECT_URI_LENGTH = 512;
 const MAX_CLIENT_ID_LENGTH = 8_192;
 const DEFAULT_CLIENT_NAME = "MCP client";
-const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const CODE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/;
 const RESOURCE_NAME = "Paseo";
@@ -141,9 +141,7 @@ function parseRedirect(value: string): URL | null {
   } catch {
     return null;
   }
-  const allowed =
-    url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTNAMES.has(url.hostname));
-  return allowed && url.username === "" && url.password === "" ? url : null;
+  return isHttpsOrLoopback(url) && url.username === "" && url.password === "" ? url : null;
 }
 
 /** Loopback redirects ignore the port (RFC 8252 §7.3); HTTPS redirects match exactly. */

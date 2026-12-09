@@ -4,6 +4,17 @@ import { networkInterfaces } from "node:os";
 const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]"]);
 const LOOPBACK_ALIASES = ["127.0.0.1", "localhost", "[::1]"];
 
+/**
+ * Whether traffic to `url` is protected in transit: HTTPS, or plain HTTP that never leaves this
+ * computer.
+ */
+export function isHttpsOrLoopback(url: URL): boolean {
+  return (
+    url.protocol === "https:" ||
+    (url.protocol === "http:" && LOOPBACK_ALIASES.includes(url.hostname))
+  );
+}
+
 export interface KnownOriginsInput {
   listenHost: string;
   port: number;

@@ -14,11 +14,15 @@ listener (always, while enabled)   http://127.0.0.1:6770/mcp     listenHost, por
 + public URL (optional)            https://mcp.example.com/mcp     reverse proxy, own domain
 ```
 
-All addresses work at the same time. A tunnel only adds one. Binding `0.0.0.0` or a LAN address exposes the listener directly; that is the owner's choice and nothing blocks it. The default port is fixed so a reverse proxy or saved app config keeps working across restarts.
+All addresses work at the same time. A tunnel only adds one. Binding `0.0.0.0` or a LAN address exposes the listener directly over plain HTTP, so bearer tokens and tool calls cross that network unencrypted. That is the owner's choice and nothing blocks it. The default port is fixed so a reverse proxy or saved app config keeps working across restarts.
+
+A public URL must use `https://`. Only `localhost`, `127.0.0.1`, and `[::1]` may use `http://`, because that traffic never leaves the computer.
 
 The listener resolves each request's origin against the allowlist built from the listener and public URL (`internal/origins.ts`). OAuth metadata, the issuer, and the protected resource all name that origin. `X-Forwarded-Host` is tried first because reverse proxies rewrite `Host`, but only a value already on the allowlist is accepted. A request for any other host gets `421`. Never derive the issuer from a header that is not on the allowlist: a spoofed host would mint tokens for an attacker's issuer.
 
 A tunnel does not reach the listener. External MCP opens a second socket on `127.0.0.1` with a free port, exposes that port through the tunnel, and answers every request on it as the tunnel's public origin. Tunnels that rewrite `Host` and send no `X-Forwarded-Host` work without a public URL, and a request that names another host on the tunnel socket still gets the tunnel origin, never one taken from its headers.
+
+A Cloudflare quick tunnel ends TLS at Cloudflare and forwards each request to the tunnel socket, so bearer tokens and tool payloads pass through Cloudflare in transit, the same as through any reverse proxy.
 
 ## Sign-in
 

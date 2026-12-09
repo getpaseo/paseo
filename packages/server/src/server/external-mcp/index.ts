@@ -21,7 +21,7 @@ import { Approvals, ApprovalLimitError } from "./internal/approvals.js";
 import { CredentialLimitError, CredentialStore } from "./internal/credential-store.js";
 import { createExternalMcpRequestListener } from "./internal/http-server.js";
 import { OAuthServer } from "./internal/oauth.js";
-import { knownOrigins, resolveRequestOrigin } from "./internal/origins.js";
+import { isHttpsOrLoopback, knownOrigins, resolveRequestOrigin } from "./internal/origins.js";
 import { loadSigningKey } from "./internal/signing-key.js";
 
 const TUNNEL_EXPOSURE_ID = "external-mcp";
@@ -124,8 +124,11 @@ function normalizePublicUrl(value: string): string {
   } catch {
     throw new ExternalMcpError("invalid_config", "The public URL is not a valid URL.");
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new ExternalMcpError("invalid_config", "The public URL must start with https://.");
+  if (!isHttpsOrLoopback(url)) {
+    throw new ExternalMcpError(
+      "invalid_config",
+      "The public URL must start with https://, or http:// for localhost.",
+    );
   }
   if (url.username || url.password || url.search || url.hash || url.pathname !== "/") {
     throw new ExternalMcpError(

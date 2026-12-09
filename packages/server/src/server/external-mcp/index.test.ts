@@ -275,6 +275,23 @@ describe("ExternalMcp", () => {
     expect(status.mcpUrls[0]).toBe("https://mcp.example.com/mcp");
   });
 
+  test("a public URL uses https unless it points at this computer", async () => {
+    for (const publicUrl of ["http://mcp.example.com", "http://192.168.1.20:8080"]) {
+      await expect(externalMcp.configure({ publicUrl })).rejects.toMatchObject({
+        code: "invalid_config",
+      });
+    }
+    for (const publicUrl of [
+      "https://mcp.example.com",
+      "http://localhost:8080",
+      "http://127.0.0.1:9000",
+      "http://[::1]:7000",
+    ]) {
+      await externalMcp.configure({ publicUrl });
+      expect(config.publicUrl).toBe(publicUrl);
+    }
+  });
+
   test("rejects a public URL with a path", async () => {
     await expect(
       externalMcp.configure({ publicUrl: "https://mcp.example.com/paseo" }),
