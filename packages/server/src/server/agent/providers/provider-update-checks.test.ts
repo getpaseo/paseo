@@ -335,38 +335,37 @@ test("Copilot reports the copy on the provider's PATH", async () => {
 });
 
 /**
- * A fake `pi` that answers `--version` with `version` and `doctor --json` with the given report,
- * the way pi-rust answers both.
+ * A fake `pi` that is a Node script, the way upstream pi installs via npm.
  */
-async function piRustCli(version: string, report: unknown): Promise<[string, string]> {
+async function upstreamPiCli(banner: string): Promise<[string, string]> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-pi-"));
+  roots.push(root);
+  const script = path.join(root, "pi");
+  await fs.writeFile(script, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(banner)});\n`, {
+    mode: 0o755,
+  });
+  return [script];
+}
+
+/**
+ * A fake `pi` that is a native binary, the way pi-rust is a single native executable. It is a
+ * copy of the node executable, which answers `--version` with its own version.
+ */
+async function piRustCli(): Promise<[string, string]> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-pi-rust-"));
   roots.push(root);
-  const script = path.join(root, "pi.mjs");
-  await fs.writeFile(
-    script,
-    [
-      `const args = process.argv.slice(2);`,
-      `if (args.includes("doctor")) {`,
-      `  if (${JSON.stringify(typeof report)} === "string") { console.log(${JSON.stringify(report)}); process.exit(0); }`,
-      `  console.log(${JSON.stringify(JSON.stringify(report))}); process.exit(0);`,
-      `}`,
-      `console.log(${JSON.stringify(version)});`,
-    ].join("\n"),
-  );
-  return [process.execPath, script];
+  const fakePi = path.join(root, "pi");
+  await fs.copyFile(process.execPath, fakePi);
+  await fs.chmod(fakePi, 0o755);
+  return [fakePi];
 }
 
 test("Pi detects pi-rust and checks its own release channel", async () => {
-  const argv = await piRustCli("0.12.41", {
-    ok: true,
-    version: "0.12.41",
-    target: "aarch64-apple-darwin",
-    install: { method: "homebrew", executable: "/opt/homebrew/bin/pi" },
-  });
+  const argv = await piRustCli();
   const piRustLookups: string[] = [];
   const piRustLookup: LatestReleaseLookup = async ({ executablePath }) => {
     piRustLookups.push(executablePath);
-    return "0.13.0";
+    return "99.9.9";
   };
   const upstreamLookups: string[] = [];
   const upstreamLookup: LatestReleaseLookup = async ({ executablePath }) => {
@@ -379,32 +378,16 @@ test("Pi detects pi-rust and checks its own release channel", async () => {
     lookupLatestRelease: upstreamLookup,
     lookupLatestPiRustRelease: piRustLookup,
   });
-  await expect(check(client)).resolves.toEqual({ status: "available", versions: ["0.13.0"] });
-  expect(piRustLookups).toEqual([await fs.realpath(process.execPath)]);
+  await expect(check(client)).resolves.toEqual({ status: "available", versions: ["99.9.9"] });
+  expect(piRustLookups).toEqual([argv[0]]);
   expect(upstreamLookups).toEqual([]);
   await client.installation?.prepare?.();
   expect(client.installation?.installUrl).toBe("https://pi-rust.com/install/");
   expect(client.installation?.updateUrl).toBe("https://pi-rust.com/install/");
 });
 
-test("Pi treats a pi-rust-looking report without a target as upstream pi", async () => {
-  const argv = await piRustCli("0.12.41", { version: "0.12.41" });
-  const upstreamLookups: string[] = [];
-  const upstreamLookup: LatestReleaseLookup = async ({ executablePath }) => {
-    upstreamLookups.push(executablePath);
-    return "1.8.0";
-  };
-  const client = new PiRpcAgentClient({
-    logger: createTestLogger(),
-    runtimeSettings: { command: { mode: "replace", argv } },
-    lookupLatestRelease: upstreamLookup,
-  });
-  await expect(check(client)).resolves.toEqual({ status: "available", versions: ["1.8.0"] });
-  expect(upstreamLookups).toEqual([await fs.realpath(process.execPath)]);
-});
-
-test("Pi treats an unreadable doctor answer as upstream pi", async () => {
-  const argv = await piRustCli("1.3.0", "not json at all");
+test("Pi treats a Node script as upstream pi", async () => {
+  const argv = await upstreamPiCli("1.3.0");
   const upstreamLookups: string[] = [];
   const upstreamLookup: LatestReleaseLookup = async ({ executablePath }) => {
     upstreamLookups.push(executablePath);
@@ -416,12 +399,13 @@ test("Pi treats an unreadable doctor answer as upstream pi", async () => {
     lookupLatestRelease: upstreamLookup,
   });
   await expect(check(client)).resolves.toEqual({ status: "available", versions: ["1.5.2"] });
+  expect(upstreamLookups).toEqual([argv[0]]);
   await client.installation?.prepare?.();
   expect(client.installation?.installUrl).toBe("https://pi.dev/docs/latest/quickstart");
 });
 
 test("Pi checks the release its own update check reads", async () => {
-  const argv = await versionCommand("1.3.0");
+  const argv = await upstreamPiCli("1.3.0");
   const { lookup, lookups } = releases("1.5.2");
   const client = new PiRpcAgentClient({
     logger: createTestLogger(),
@@ -429,7 +413,7 @@ test("Pi checks the release its own update check reads", async () => {
     lookupLatestRelease: lookup,
   });
   await expect(check(client)).resolves.toEqual({ status: "available", versions: ["1.5.2"] });
-  expect(lookups).toEqual([await fs.realpath(process.execPath)]);
+  expect(lookups).toEqual([argv[0]]);
 });
 
 describe("Oh My Pi update check", () => {

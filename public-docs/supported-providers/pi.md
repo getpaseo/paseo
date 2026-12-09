@@ -22,7 +22,7 @@ Pi appears in Paseo when the daemon can launch `pi`. If `pi` is outside your dae
 
 ## Pi Rust
 
-Paseo detects [pi-rust](https://pi-rust.com/) — a Rust port of pi that installs as the same `pi` binary — by asking `pi doctor --json`. A detected pi-rust install checks the pi-rust release channel (the GitHub releases of `yannelli/pi-rust`) instead of upstream pi's, and the install link points to the pi-rust install docs. `pi update --self` still updates pi-rust itself. An unreadable or non-pi-rust answer is treated as upstream pi.
+Paseo detects [pi-rust](https://pi-rust.com/) — a Rust port of pi that installs as the same `pi` binary — by reading the executable's own format: pi-rust is a single native binary (Mach-O, ELF or PE), while upstream pi is an npm-installed Node script. A detected pi-rust install checks the pi-rust release channel (the GitHub releases of `yannelli/pi-rust`) instead of upstream pi's, and the install link points to the pi-rust install docs. `pi update --self` still updates pi-rust itself. Anything else is treated as upstream pi.
 
 ## Modes and sessions
 

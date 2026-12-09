@@ -56,7 +56,7 @@ import {
   resolveCliInstallation,
   type InstalledCli,
 } from "../cli-installation.js";
-import { lookupLatestPiRustRelease, PI_RUST_INSTALL_URL, readPiRustDoctor } from "./pi-rust.js";
+import { isPiRustExecutable, lookupLatestPiRustRelease, PI_RUST_INSTALL_URL } from "./pi-rust.js";
 import {
   compareWithLatestRelease,
   fetchReleaseField,
@@ -2810,8 +2810,11 @@ export class PiRpcAgentClient implements AgentClient {
       runtimeSettings: options.runtimeSettings,
       installUrl: PI_INSTALL_URL,
       updateUrl: PI_INSTALL_URL,
+      // Versions may print with a leading "v" (such as a Node binary); the release channel
+      // publishes bare numbers, so normalize before comparing.
+      versionLabel: (output) => output.split("\n")[0]?.trim().replace(/^v/i, "") || undefined,
       checkForUpdates: async ({ cli, installedVersion, signal }) => {
-        const piRust = await this.detectPiRust(cli, signal);
+        const piRust = await this.detectPiRust(cli);
         const releaseLookup = piRust ? piRustLookup : lookup;
         return compareWithLatestRelease({
           installed: installedVersion,
@@ -2838,10 +2841,10 @@ export class PiRpcAgentClient implements AgentClient {
   }
 
   /**
-   * Whether the installed `pi` is pi-rust, asked once per client. pi-rust answers
-   * `doctor --json` with its own target; anything else (or nothing) is upstream pi.
+   * Whether the installed `pi` is pi-rust, asked once per client. pi-rust is a native binary
+   * and upstream pi is a Node script, so the executable's own format decides.
    */
-  private detectPiRust(cli?: InstalledCli, signal?: AbortSignal): Promise<boolean> {
+  private detectPiRust(cli?: InstalledCli): Promise<boolean> {
     return (this.piRustDetection ??= (async () => {
       try {
         const resolved =
@@ -2851,11 +2854,7 @@ export class PiRpcAgentClient implements AgentClient {
             runtimeSettings: this.runtimeSettings,
           }));
         if (!resolved) return false;
-        const piRust = await readPiRustDoctor({
-          cli: resolved,
-          runtimeSettings: this.runtimeSettings,
-          signal: signal ?? AbortSignal.timeout(15_000),
-        });
+        const piRust = await isPiRustExecutable(resolved.command);
         this.cachedInstallUrl = piRust ? PI_RUST_INSTALL_URL : PI_INSTALL_URL;
         return piRust;
       } catch {
