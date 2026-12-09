@@ -195,6 +195,130 @@ describe("streaming Markdown split", () => {
     expect(split("[a]: /b\n\nOther.\n").head).toEqual([]);
     expect(split("Fresh.\n\nText.\n").head).toEqual(["Fresh.\n\n"]);
   });
+  it("reuses the exact head array identity whenever the sealed boundary is unchanged", () => {
+    const split = createStreamingMarkdownSplitter();
+    const empty0 = split("");
+    const empty1 = split("hello");
+    const empty2 = split("hello world");
+    expect(empty0.head).toEqual([]);
+    expect(empty1.head).toBe(empty0.head);
+    expect(empty2.head).toBe(empty0.head);
+
+    const settled = split("First.\n\nSecond");
+    expect(settled.head).toBe(empty0.head);
+
+    const committed = split("First.\n\nSecond\n");
+    expect(committed.head).toEqual(["First.\n\n"]);
+    expect(committed.tail).toBe("Second\n");
+
+    // Identical string returns cached result and exact head reference.
+    const repeated = split("First.\n\nSecond\n");
+    expect(repeated).toBe(committed);
+    expect(repeated.head).toBe(committed.head);
+
+    // Appending within the unfinished line keeps the exact same head array reference.
+    const sameLine1 = split("First.\n\nSecond\nmore");
+    const sameLine2 = split("First.\n\nSecond\nmore text");
+    expect(sameLine1.head).toBe(committed.head);
+    expect(sameLine2.head).toBe(committed.head);
+    expect(sameLine2.tail).toBe("Second\nmore text");
+
+    // Adding lines inside an unclosed fenced code block does not advance boundary or allocate head.
+    const fenceOpen = split("First.\n\nSecond\n\n```ts\nconst a = 1;\n");
+    expect(fenceOpen.head).not.toBe(committed.head);
+    const fenceMore = split("First.\n\nSecond\n\n```ts\nconst a = 1;\nconst b = 2;\n");
+    expect(fenceMore.head).toBe(fenceOpen.head);
+  });
+  it("handles empty and single-line inputs across appends and resets", () => {
+    const split = createStreamingMarkdownSplitter();
+    expect(split("")).toEqual({ head: [], tail: "" });
+    expect(split("single line")).toEqual({ head: [], tail: "single line" });
+    expect(split("single line\n")).toEqual({ head: [], tail: "single line\n" });
+    expect(split("# Heading\n")).toEqual({ head: [], tail: "# Heading\n" });
+    expect(split("   \n")).toEqual({ head: [], tail: "   \n" });
+    expect(split("")).toEqual({ head: [], tail: "" });
+  });
+  it("resets cleanly on same-length, mid-prefix, and definition-toggle non-prefix edits", () => {
+    const split = createStreamingMarkdownSplitter();
+    const a = split("First.\n\nSecond.\n");
+    expect(a).toEqual({ head: ["First.\n\n"], tail: "Second.\n" });
+
+    // Same length and same completeEnd, different prefix content.
+    const b = split("Other.\n\nSecond.\n");
+    expect(b).toEqual({ head: ["Other.\n\n"], tail: "Second.\n" });
+    expect(b.head).not.toBe(a.head);
+
+    // Stream multiple sealed head parts (> 2000 chars), then mutate one character in sealed head[0].
+    const longText = longReply(8);
+    let beforeMutation = split("");
+    for (let end = 256; end < longText.length; end += 256) {
+      beforeMutation = split(longText.slice(0, end));
+    }
+    beforeMutation = split(longText);
+    expect(beforeMutation.head.length).toBeGreaterThan(1);
+    const mutated = `X${longText.slice(1)}`;
+    const afterMutation = split(mutated);
+    expect(afterMutation.head.join("") + afterMutation.tail).toBe(mutated);
+    expect(afterMutation.head[0].startsWith("X")).toBe(true);
+    expect(afterMutation.head.join("")).toBe(splitOnce(mutated).head);
+
+    // Shrink back to a single line with no newline.
+    expect(split("short")).toEqual({ head: [], tail: "short" });
+
+    // Definition stays collapsed on further appends, then resets if edited away.
+    expect(split("Ref [x].\n\n[x]: https://example.com\n").head).toEqual([]);
+    expect(split("Ref [x].\n\n[x]: https://example.com\n\nMore.\n\nTail.\n").head).toEqual([]);
+    expect(split("No ref.\n\nNext.\n").head).toEqual(["No ref.\n\n"]);
+
+    // Escaped-bracket link definition collapses head to [] just like from-scratch parse.
+    expect(split("Ref [a\\]].\n\n[a\\]]: https://example.com\n\nTail.\n").head).toEqual([]);
+  });
+  it("reuses head identity without re-parsing when only the unfinished trailing line changes", () => {
+    const parsed: string[] = [];
+    const split = createStreamingMarkdownSplitter((completeLines) => {
+      parsed.push(completeLines);
+      return fromMarkdown(completeLines);
+    });
+    const committed = split("First.\n\nSecond\nmore text");
+    expect(committed).toEqual({ head: ["First.\n\n"], tail: "Second\nmore text" });
+    parsed.length = 0;
+
+    // Backspace / edit on unfinished trailing line keeps head identity and avoids re-parsing.
+    const shortened = split("First.\n\nSecond\n");
+    expect(shortened.head).toBe(committed.head);
+    expect(shortened.tail).toBe("Second\n");
+    expect(parsed).toEqual([]);
+
+    const rewritten = split("First.\n\nSecond\nreplaced");
+    expect(rewritten.head).toBe(committed.head);
+    expect(rewritten.tail).toBe("Second\nreplaced");
+    expect(parsed).toEqual([]);
+  });
+  it("matches from-scratch splits across fenced code blocks, tables, lists, blockquotes, and HTML", () => {
+    const cases = [
+      // Backtick & tilde fences, 4-backtick nested fence, unclosed -> closed -> next block
+      "Intro.\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\n````md\n```js\n1\n```\n````\n\n~~~py\nprint(1)\n~~~\n\nAfter.\n",
+      // GFM tables with blank-line termination and non-table pipe lines
+      "Before.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n| C | D |\n| --- | --- |\n| 3 | 4 |\n\nDone.\n",
+      // Bullet list interrupted by thematic break `- - -` and nested indented items
+      "Lead.\n\n- one\n  - nested\n- two\n- - -\n\nAfter break.\n\nTail.\n",
+      // Blockquotes, thematic breaks, and setext headings
+      "> quote 1\n> quote 2\n\nTitle\n---\n\n***\n\nParagraph.\n",
+      // Inline code containing `<tag>` vs real inline HTML
+      "Safe `<div>` code.\n\nNext.\n\nReal <span>html</span> here.\n\nAfter html.\n\nEnd.\n",
+      // Fenced math block with interior blank lines
+      "Before math.\n\n```math\na = 1\n\nb = 2\n```\n\nAfter math.\n",
+    ];
+    for (const source of cases) {
+      for (const { text, head, tail } of streamSplits(source)) {
+        const expected = splitOnce(text);
+        expect(head, `head mismatch at prefix ${text.length} of ${JSON.stringify(source)}`).toBe(
+          expected.head,
+        );
+        expect(tail, `tail mismatch at prefix ${text.length}`).toBe(expected.tail);
+      }
+    }
+  });
 });
 
 const STREAM_FLAGS = { latexMath: false, hardSoftBreaks: true, admonitions: true };
