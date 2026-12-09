@@ -17382,6 +17382,7 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
     expect(manager.getAgentBackgroundWorkSummary(created.id)).toEqual({
       count: 2,
       runningCount: 1,
+      heartbeatCount: 1,
     });
     expect(
       deriveAgentStateBucket({
@@ -17422,6 +17423,7 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
     expect(manager.getAgentBackgroundWorkSummary(created.id)).toEqual({
       count: 1,
       runningCount: 0,
+      heartbeatCount: 1,
     });
     expect(
       deriveAgentStateBucket({
