@@ -234,9 +234,11 @@ at-least-once wakeup, without turn attribution or exactly-once delivery.
 A turn end is not always a settled child. A child can end its turn with work that will start its next
 turn by itself: a running turn, queued messages, a pending provider wake-up
 (`AgentSession.hasPendingWakeup`: Claude background tasks, task notifications, and one-shot
-wake-ups), or the child's own outstanding finish subscriptions as a caller. Heartbeats, recurring
-crons, change-request watches, and other daemon background items never count: they are external
-triggers, not work the caller is waiting for.
+wake-ups), or the child's own outstanding finish subscriptions as a caller. Queued finish notices
+(`agent-notification`) and turns started only by finish notices do not count as pending work
+unless a real prompt is batched into or steered into the turn. Heartbeats, recurring crons,
+change-request watches, and other daemon background items never count: they are external triggers,
+not work the caller is waiting for.
 
 Every turn end reports `finished` at once, unless the child already sent an agent message to its
 caller during that turn and started no further tool work afterwards. In that case the child's
@@ -245,8 +247,9 @@ ends silently, and a watch with pending work keeps following silently until a la
 the work drains. Starting another non-reporting tool call or a new turn clears that mark (plain text output after the
 message does not), and errors, permission requests, cancellations, and closes are never suppressed. When work is still
 pending on an unreported turn end, the notice names it and the subscription follows the child: each
-later turn end reports `finished` again, and the child settling with nothing pending sends a final
-`finished` and removes the subscription, even when the work drains without another turn. Reporting
+later turn end reports `finished` again, except that a turn started only by finish notices while
+already following keeps following without another interim notice; the child settling with nothing
+pending still sends the final `finished` and removes the subscription, even when the work drains without another turn. Reporting
 at once keeps a long-lived task, such as a dev server, from leaving the caller without the child's
 reply. Following is what lets the caller hear the reply a background task wakes up later
 ([#6346](https://github.com/getpaseo/paseo/issues/6346)). A work change that leaves work pending
@@ -333,7 +336,7 @@ Cascade is what keeps subagent fleets from outliving their orchestrator.
 
 Workspace archive is a separate lifecycle. Archiving or removing a worktree can close a surviving
 agent record without setting the agent's `archivedAt`, while its `workspaceId` still points at the
-archived workspace. History navigation must not infer workspace lifecycle from `agent.archivedAt`
+archived workspace. Agent navigation must not infer workspace lifecycle from `agent.archivedAt`
 or mutate either lifecycle. The workspace route asks the daemon for authoritative recovery state;
 the route exposes explicit Unarchive and Restore actions.
 
@@ -358,7 +361,7 @@ hides the row by the latest local intent, so a late remove or upsert from a supe
 does not flip it back. Tabs and layout are purged only once the undo window closes with the
 archive committed.
 
-History navigation opens the selected agent without changing either archive state. Workspace
+Opening an archived agent shows it without changing either archive state. Workspace
 **Unarchive**, **Restore**, Undo, and reopening the directory recover the agents closed by that
 workspace archive, including
 after a daemon restart or after the toast expires. Agents archived individually beforehand stay
@@ -369,7 +372,7 @@ history hydration.
 Opening an agent is a navigation choice, independent of whether its details are cached. The
 layout retains that choice across reload while the panel fetches the agent from the daemon.
 Once the daemon reports the agent active, its tab follows normal archive propagation again.
-An empty active list cannot cancel an explicit History selection. Agent-detail loading does
+An empty active list cannot cancel an explicit agent selection. Agent-detail loading does
 not own selection or release the explicit open.
 
 Persisted resume, native restore, and both live and stored-only archive enter the same per-agent

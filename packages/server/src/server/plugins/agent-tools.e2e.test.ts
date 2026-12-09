@@ -12,8 +12,11 @@ import {
   type TestAgentClientOptions,
 } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { readLocalCredential } from "../local-credential.js";
 import { importSessionFromPersistence } from "../agent/provider-session-import.js";
+import { buildProviderRegistry } from "../agent/provider-registry.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
+import { ACPAgentClient } from "../agent/providers/acp-agent.js";
 import { serializePaseoToolInputParameters } from "../agent/tools/paseo-tool-serialization.js";
 import type {
   AgentClient,
@@ -146,14 +149,24 @@ async function setup(
     async mcp(agentId?: string) {
       const server = recorder.launches.at(-1)!.config.mcpServers?.paseo;
       let url: string;
-      if (agentId) url = `http://127.0.0.1:${daemon.port}/mcp/agents?callerAgentId=${agentId}`;
-      else {
+      let headers: Record<string, string> | undefined;
+      if (agentId) {
+        url = `http://127.0.0.1:${daemon.port}/mcp/agents?callerAgentId=${agentId}`;
+        const localToken = readLocalCredential(daemon.paseoHome);
+        headers = localToken ? { Authorization: `Bearer ${localToken}` } : undefined;
+      } else {
         if (server?.type !== "http") throw new Error("Expected HTTP server");
         url = server.url;
+        headers = server.headers;
       }
       const mcp = new Client({ name: "plugin-tools-test", version: "1" });
       mcps.push(mcp);
-      await mcp.connect(new StreamableHTTPClientTransport(new URL(url)));
+      await mcp.connect(
+        new StreamableHTTPClientTransport(
+          new URL(url),
+          headers ? { requestInit: { headers } } : undefined,
+        ),
+      );
       return mcp;
     },
     async close() {
@@ -469,7 +482,7 @@ test("structured tool results get model-visible text when text is omitted", asyn
         .at(-1)!
         .context!.paseoTools!.executeTool("plugin_echo", { text: "structured" }),
     ).toEqual({
-      content: [{ type: "text", text: JSON.stringify({ status: "created" }, null, 2) }],
+      content: [{ type: "text", text: JSON.stringify({ status: "created" }) }],
       structuredContent: { status: "created" },
       isError: undefined,
     });
@@ -731,9 +744,8 @@ test("a busy agent's MCP lists and calls a restarted plugin's tools without reop
   }
 }, 60_000);
 
-function subagentStatuses(h: Awaited<ReturnType<typeof setup>>, agentId: string) {
-  return h.daemon.daemon.agentManager
-    .listProviderSubagentActivity()
+async function subagentStatuses(h: Awaited<ReturnType<typeof setup>>, agentId: string) {
+  return (await h.daemon.daemon.agentManager.listProviderSubagentActivity())
     .filter((subagent) => subagent.parentAgentId === agentId)
     .map((subagent) => subagent.status);
 }
@@ -743,11 +755,11 @@ test("reloading a plugin keeps an agent it does not target on its provider sessi
   try {
     const b = await h.create();
     await sendAndFinish(h, b.id, "Emit a provider child");
-    expect(subagentStatuses(h, b.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, b.id)).toEqual(["running"]);
     await h.client.reloadPlugin("tools-test");
     await sendAndFinish(h, b.id, "after reload");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, b.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, b.id)).toEqual(["running"]);
   } finally {
     await h.close();
   }
@@ -761,7 +773,7 @@ test("a restarted plugin that attaches the same tools keeps the agent's session,
     await h.client.reloadPlugin("tools-test");
     await sendAndFinish(h, a.id, "after reload");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
     // The restarted instance counts the one replayed open.
     const mcp = await h.mcp(a.id);
     expect(await mcp.callTool({ name: "other_opens", arguments: {} })).toMatchObject({
@@ -792,7 +804,7 @@ test("reverting a plugin's tool edit lets the agent keep its session, with its s
     expect(await description()).toBe("How often this plugin saw the session open");
     await sendAndFinish(h, a.id, "after revert");
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
   } finally {
     await h.close();
   }
@@ -1101,7 +1113,7 @@ test("an idle prompt during a plugin restart keeps the agent's session, with its
     await reloading;
     await prompting;
     expect(h.launches).toHaveLength(1);
-    expect(subagentStatuses(h, a.id)).toEqual(["running"]);
+    expect(await subagentStatuses(h, a.id)).toEqual(["running"]);
     expect(
       await (await h.mcp(a.id)).callTool({ name: "other_opens", arguments: {} }),
     ).toMatchObject({ content: [{ type: "text", text: "1" }] });
@@ -1869,5 +1881,418 @@ test("session-open MCP configs are validated before a provider launches", async 
     expect(h.launches).toHaveLength(0);
   } finally {
     await h.close();
+  }
+}, 60_000);
+
+test("agent tool execute receives context.notifications and delivers plugin.notification", async () => {
+  const notifySource = `
+import { z } from "zod";
+import { defineAgentTool } from "@getpaseo/plugin/server";
+const notifyTool = defineAgentTool({
+  name: "notify_done",
+  description: "Notify the user via context.notifications",
+  input: z.object({ message: z.string().min(1) }),
+  async execute(input, { agent, notifications }) {
+    const sent = await notifications.send({
+      title: "Tool finished",
+      body: input.message,
+      open: { type: "agent", agentId: agent.id },
+    });
+    return { text: JSON.stringify(sent), structuredContent: sent };
+  },
+});
+export default function contribute(server) {
+  server.addHook("agent.open.before", async ({ request }) => ({
+    ...request,
+    tools: [...request.tools, notifyTool],
+  }));
+  return () => {};
+}
+`;
+  const h = await setup(false, notifySource);
+  try {
+    const received: Array<{
+      pluginId: string;
+      notificationId: string;
+      title: string;
+      body: string;
+      open?: unknown;
+      shouldNotify: boolean;
+    }> = [];
+    const feed = h.client.observeEvents(["plugin.notification"], { notifications: true });
+    feed.subscribe({
+      snapshot: () => undefined,
+      update: (message) => {
+        if (message.type === "plugin.notification") {
+          received.push(message.payload);
+        }
+      },
+    });
+    await feed.ready;
+
+    h.client.sendHeartbeat({
+      deviceType: "web",
+      focusedAgentId: "other-agent",
+      lastActivityAt: new Date().toISOString(),
+      appVisible: true,
+    });
+
+    const a = await h.create();
+    const mcpA = await h.mcp();
+    const result = await mcpA.callTool({
+      name: "notify_done",
+      arguments: { message: "Deployment finished" },
+    });
+    expect(result.isError).not.toBe(true);
+    const parsed = JSON.parse((result.content as { text: string }[])[0].text) as {
+      status: string;
+      notificationId?: string;
+    };
+    expect(parsed).toEqual({
+      status: "sent",
+      notificationId: expect.any(String),
+    });
+
+    await expect.poll(() => received.length).toBe(1);
+    expect(received[0]).toMatchObject({
+      pluginId: "tools-test",
+      notificationId: parsed.notificationId,
+      title: "Tool finished",
+      body: "Deployment finished",
+      open: { type: "agent", agentId: a.id },
+      shouldNotify: true,
+    });
+  } finally {
+    await h.close();
+  }
+}, 60_000);
+
+test("agent.open.before exposes accurate read-only capabilities across providers and policies", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-open-caps-"));
+  const seenCapabilities: Array<{ provider: string; capabilities: unknown }> = [];
+  const capPlugin = `
+export default function contribute(server) {
+  server.addHook("agent.open.before", async ({ request }) => ({
+    ...request,
+    ...(request.capabilities.mcpServers
+      ? { mcpServers: { ...request.mcpServers, cap_probe: { type: "stdio", command: "echo" } } }
+      : {}),
+    env: { ...request.env, SEEN_CAPS: JSON.stringify(request.capabilities) },
+  }));
+  return () => {};
+}
+`;
+  const launches: Array<{ provider: string; context?: AgentLaunchContext }> = [];
+  const wrapClient = (client: AgentClient): AgentClient => ({
+    provider: client.provider,
+    capabilities: client.capabilities,
+    createSession: async (config, context, options) => {
+      launches.push({ provider: client.provider, context });
+      return client.createSession(config, context, options);
+    },
+    resumeSession: async (handle, config, context, options) => {
+      launches.push({ provider: client.provider, context });
+      return client.resumeSession(handle, config, context, options);
+    },
+    isAvailable: () => client.isAvailable(),
+    fetchCatalog: (options) => client.fetchCatalog(options),
+  });
+
+  const httpMcpClient = wrapClient(createTestAgentClient("codex", { supportsMcpServers: true }));
+  const nativeOnlyInner = createTestAgentClient("native-only", { supportsMcpServers: false });
+  const nativeOnlyClient: AgentClient = {
+    ...wrapClient(nativeOnlyInner),
+    capabilities: {
+      ...nativeOnlyInner.capabilities,
+      supportsMcpServers: false,
+      supportsNativePaseoTools: true,
+    },
+  };
+  const acpLogger = (await import("pino")).default({ level: "silent" });
+  const acpDefault = new ACPAgentClient({
+    provider: "acp-default",
+    logger: acpLogger,
+    defaultCommand: ["echo"],
+  });
+  const acpDefaultClient: AgentClient = {
+    provider: "acp-default",
+    capabilities: acpDefault.capabilities,
+    resolveCapabilities: (opts) => acpDefault.resolveCapabilities(opts),
+    createSession: async (config, context) => {
+      launches.push({ provider: "acp-default", context });
+      return createTestAgentClient("acp-default", {
+        supportsMcpServers: config.providerOptions?.supportsMcpServers !== false,
+      }).createSession(config, context);
+    },
+    resumeSession: async (handle, config, context) => {
+      launches.push({ provider: "acp-default", context });
+      return createTestAgentClient("acp-default", {
+        supportsMcpServers: config.providerOptions?.supportsMcpServers !== false,
+      }).resumeSession(handle, config, context);
+    },
+    isAvailable: async () => true,
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+  };
+  const acpRegistry = buildProviderRegistry(acpLogger, {
+    providerOverrides: {
+      "acp-no-mcp-default": {
+        extends: "acp",
+        label: "ACP No MCP Default",
+        command: ["echo"],
+        options: { supportsMcpServers: false },
+      },
+    },
+  });
+  const acpNoMcpRegistryClient = acpRegistry["acp-no-mcp-default"].createClient(acpLogger);
+  const acpNoMcpDefaultClient: AgentClient = {
+    ...acpNoMcpRegistryClient,
+    createSession: async (config, context) => {
+      launches.push({ provider: "acp-no-mcp-default", context });
+      const resolved = acpNoMcpRegistryClient.effectiveOptions?.(config.providerOptions);
+      return createTestAgentClient("acp-no-mcp-default", {
+        supportsMcpServers: resolved?.supportsMcpServers !== false,
+      }).createSession(config, context);
+    },
+    resumeSession: async (handle, config, context) => {
+      launches.push({ provider: "acp-no-mcp-default", context });
+      const resolved = acpNoMcpRegistryClient.effectiveOptions?.(config.providerOptions);
+      return createTestAgentClient("acp-no-mcp-default", {
+        supportsMcpServers: resolved?.supportsMcpServers !== false,
+      }).resumeSession(handle, config, context);
+    },
+    isAvailable: async () => true,
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+  };
+  const acpNoHttp = new ACPAgentClient({
+    provider: "acp-no-http",
+    logger: acpLogger,
+    defaultCommand: ["echo"],
+    capabilities: {
+      ...acpDefault.capabilities,
+      supportsHttpMcpServers: false,
+    },
+  });
+  const acpNoHttpClient: AgentClient = {
+    provider: "acp-no-http",
+    capabilities: acpNoHttp.capabilities,
+    createSession: async (config, context) => {
+      launches.push({ provider: "acp-no-http", context });
+      return createTestAgentClient("acp-no-http", { supportsMcpServers: true }).createSession(
+        config,
+        context,
+      );
+    },
+    resumeSession: async (handle, config, context) => {
+      launches.push({ provider: "acp-no-http", context });
+      return createTestAgentClient("acp-no-http", { supportsMcpServers: true }).resumeSession(
+        handle,
+        config,
+        context,
+      );
+    },
+    isAvailable: async () => true,
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+  };
+
+  const disabledToolsClient = wrapClient(
+    createTestAgentClient("claude", { supportsMcpServers: true }),
+  );
+  const policyDisabledClient = wrapClient(
+    createTestAgentClient("opencode", { supportsMcpServers: true }),
+  );
+
+  const daemon = await createTestPaseoDaemon({
+    daemonVersion: "0.18.0",
+    agentClients: {
+      codex: httpMcpClient,
+      "native-only": nativeOnlyClient,
+      "acp-default": acpDefaultClient,
+      "acp-no-mcp-default": acpNoMcpDefaultClient,
+      "acp-no-http": acpNoHttpClient,
+      claude: disabledToolsClient,
+      opencode: policyDisabledClient,
+    },
+    mcpEnabled: true,
+    providerOverrides: {
+      claude: { paseoTools: { disabledTools: ["list_agents", "create_agent"] } },
+      opencode: { paseoTools: { enabled: false } },
+    },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.18.0",
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+
+    const pluginDir = path.join(directory, "cap-observer");
+    await mkdir(pluginDir);
+    await writeFile(
+      path.join(pluginDir, "paseo-plugin.json"),
+      JSON.stringify({ id: "cap-observer", requirements: { paseo: ">=0.18.0" } }),
+    );
+    await writeFile(path.join(pluginDir, "index.server.ts"), capPlugin);
+    await client.installDirectoryPlugin(pluginDir);
+
+    const openFor = async (provider: string, providerOptions?: Record<string, unknown>) => {
+      await daemon.daemon.agentManager.createAgent(
+        { provider, cwd: directory, ...(providerOptions ? { providerOptions } : {}) },
+        undefined,
+        {
+          workspaceId: undefined,
+        },
+      );
+      const launch = launches.at(-1)!;
+      const caps = JSON.parse(launch.context!.env!.SEEN_CAPS);
+      seenCapabilities.push({ provider: launch.provider, capabilities: caps });
+      return caps;
+    };
+
+    // 1. Tools enabled + HTTP MCP provider
+    expect(await openFor("codex")).toEqual({
+      tools: true,
+      disabledTools: [],
+      appendSystemPrompt: true,
+      mcpServers: true,
+    });
+
+    // 2. Tools enabled + native tools provider (no MCP)
+    expect(await openFor("native-only")).toEqual({
+      tools: true,
+      disabledTools: [],
+      appendSystemPrompt: true,
+      mcpServers: false,
+    });
+
+    // 3. ACP default: supports HTTP MCP, does NOT apply appendSystemPrompt
+    expect(await openFor("acp-default")).toEqual({
+      tools: true,
+      disabledTools: [],
+      appendSystemPrompt: false,
+      mcpServers: true,
+    });
+
+    // 4. ACP without HTTP MCP: tools false, mcpServers true, appendSystemPrompt false
+    expect(await openFor("acp-no-http")).toEqual({
+      tools: false,
+      disabledTools: [],
+      appendSystemPrompt: false,
+      mcpServers: true,
+    });
+
+    // 4b. ACP with supportsMcpServers: false in session options or configured provider defaults
+    expect(await openFor("acp-default", { supportsMcpServers: false })).toEqual({
+      tools: false,
+      disabledTools: [],
+      appendSystemPrompt: false,
+      mcpServers: false,
+    });
+    expect(await openFor("acp-no-mcp-default")).toEqual({
+      tools: false,
+      disabledTools: [],
+      appendSystemPrompt: false,
+      mcpServers: false,
+    });
+
+    // 5. Provider disabledTools populated
+    expect(await openFor("claude")).toEqual({
+      tools: true,
+      disabledTools: ["list_agents", "create_agent"],
+      appendSystemPrompt: true,
+      mcpServers: true,
+    });
+
+    // 6. Provider paseoTools disabled
+    expect(await openFor("opencode")).toEqual({
+      tools: false,
+      disabledTools: [],
+      appendSystemPrompt: true,
+      mcpServers: true,
+    });
+
+    // 7. daemon.tools.enabled === false -> capabilities.tools === false even on HTTP MCP & native providers
+    await client.patchDaemonConfig({ tools: { enabled: false } });
+    expect(await openFor("codex")).toEqual({
+      tools: false,
+      disabledTools: [],
+      appendSystemPrompt: true,
+      mcpServers: true,
+    });
+    expect(await openFor("native-only")).toEqual({
+      tools: false,
+      disabledTools: [],
+      appendSystemPrompt: true,
+      mcpServers: false,
+    });
+
+    // 8. History opens set tools, appendSystemPrompt, and mcpServers to false
+    await client.patchDaemonConfig({ tools: { enabled: true } });
+    const historyAgent = await daemon.daemon.agentManager.createAgent(
+      { provider: "claude", cwd: directory },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await client.archiveAgent(historyAgent.id);
+    await daemon.daemon.agentManager.resumeAgentFromPersistence(
+      historyAgent.persistence!,
+      historyAgent.config,
+      historyAgent.id,
+    );
+    expect(JSON.parse(launches.at(-1)!.context!.env!.SEEN_CAPS)).toEqual({
+      tools: false,
+      disabledTools: ["list_agents", "create_agent"],
+      appendSystemPrompt: false,
+      mcpServers: false,
+    });
+
+    // 9. Older plugin omitting capabilities on return succeeds; mutating capabilities fails the open
+    await writeFile(
+      path.join(pluginDir, "index.server.ts"),
+      `export default function contribute(server) {
+  server.addHook("agent.open.before", async ({ request }) => ({
+    agentId: request.agentId,
+    workspaceId: request.workspaceId,
+    provider: request.provider,
+    cwd: request.cwd,
+    reason: request.reason,
+    purpose: request.purpose,
+    title: request.title,
+    labels: request.labels,
+    tools: request.tools,
+    env: { ...request.env, OMITTED_CAPS: "ok" },
+    mcpServers: request.mcpServers,
+  }));
+  return () => {};
+}`,
+    );
+    await client.reloadPlugin("cap-observer");
+    await daemon.daemon.agentManager.createAgent({ provider: "codex", cwd: directory }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(launches.at(-1)!.context!.env!.OMITTED_CAPS).toBe("ok");
+
+    await writeFile(
+      path.join(pluginDir, "index.server.ts"),
+      `export default function contribute(server) {
+  server.addHook("agent.open.before", async ({ request }) => ({
+    ...request,
+    capabilities: { ...request.capabilities, tools: false },
+  }));
+  return () => {};
+}`,
+    );
+    await client.reloadPlugin("cap-observer");
+    await expect(
+      daemon.daemon.agentManager.createAgent({ provider: "codex", cwd: directory }, undefined, {
+        workspaceId: undefined,
+      }),
+    ).rejects.toThrow(/Plugin cap-observer agent\.open\.before failed/);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);

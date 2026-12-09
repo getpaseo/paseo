@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, type ComponentType, type RefObject } from "react";
-import { Check } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
 import { Text, View, type ScrollView as NativeScrollView } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -198,6 +198,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: theme.spacing[3] * 2 + TITLE_LINE_HEIGHT + SUBTITLE_LINE_HEIGHT,
     paddingVertical: theme.spacing[3],
     justifyContent: "flex-start",
+    outlineOffset: -2,
     gap: theme.spacing[3],
   },
   rowActive: {

@@ -4,20 +4,23 @@ import type {
   PluginPanelTarget,
   PluginPanelTargetParams,
 } from "@getpaseo/plugin/client";
-import { z } from "zod";
 import {
   findPublicPanel,
   panelPublicReference,
   type PanelOpenRequest,
 } from "@/panels/panel-manifest";
 import { panelTargetSupportsHost } from "@/plugins/workspace-panels/locations";
+import {
+  buildPluginPanelTarget,
+  describePluginPanelParams,
+  parseRegisteredPluginPanelParams,
+  resolvePluginWorkspacePanel,
+} from "@/plugins/workspace-panels/resolution";
 import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
-import type { PluginWorkspaceTabTarget, WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { pluginRegistry } from "../../registry";
 
 const PASEO_NAMESPACE = "paseo";
-const workspacePanelParams = z.strictObject({});
-const agentPanelParams = z.strictObject({ agentId: z.string().trim().min(1) });
 
 export interface ResolvedPanel extends PanelOpenRequest {
   /** Always qualified. */
@@ -45,14 +48,42 @@ export function resolvePanel(
   return { ...request, panelId };
 }
 
-export function describePanel(target: WorkspaceTabTarget): {
+export function describePanel(
+  serverId: string,
+  target: WorkspaceTabTarget,
+): {
   panelId: string;
   params: PluginPanelTargetParams;
 } {
   if (target.kind !== "plugin") return panelPublicReference(target);
+  const plugin =
+    pluginRegistry
+      .getSnapshot()
+      .find((candidate) => candidate.serverId === serverId && candidate.id === target.pluginId) ??
+    null;
+  const contribution = resolvePluginWorkspacePanel(plugin, target);
+  if (contribution) {
+    try {
+      const parsed = parseRegisteredPluginPanelParams(contribution, target);
+      if (parsed.ok) {
+        return {
+          panelId: `${target.pluginId}/${target.panelId}`,
+          params:
+            parsed.context === "agent"
+              ? { ...parsed.params, agentId: parsed.agentId }
+              : parsed.params,
+        };
+      }
+    } catch (error) {
+      console.warn(
+        `[WorkspaceLayout] Failed to parse params for "${target.pluginId}/${target.panelId}":`,
+        error,
+      );
+    }
+  }
   return {
     panelId: `${target.pluginId}/${target.panelId}`,
-    params: target.context === "agent" ? { agentId: target.agentId } : {},
+    params: describePluginPanelParams(target),
   };
 }
 
@@ -86,16 +117,8 @@ function resolvePluginPanel(
     ?.workspacePanels.find((candidate) => candidate.id === panelId);
   if (!panel) throw notRegistered(qualified);
 
-  const base = { kind: "plugin", pluginId, panelId } as const;
-  let target: PluginWorkspaceTabTarget;
-  if (panel.context === "agent") {
-    const parsed = agentPanelParams.safeParse(params);
-    if (!parsed.success) throw rejectedParams(qualified);
-    target = { ...base, context: "agent", agentId: parsed.data.agentId };
-  } else {
-    if (!workspacePanelParams.safeParse(params).success) throw rejectedParams(qualified);
-    target = { ...base, context: "workspace" };
-  }
+  const target = buildPluginPanelTarget(pluginId, panel, params);
+  if (!target) throw rejectedParams(qualified);
   const normalized = normalizeWorkspaceTabTarget(target);
   if (!normalized) throw notRegistered(qualified);
   return { target: normalized };

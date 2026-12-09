@@ -30,7 +30,6 @@ import {
   closeUsage,
   expectPinnedUsage,
   openCompactSidebar,
-  openUsageFromIcon,
   openUsageFromItem,
   pinRow,
   openUsageOptions,
@@ -453,7 +452,7 @@ test.describe("usage modal", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoAppShell(page);
     await openCompactSidebar(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await usage.waitForListRequests(1);
 
     const group = page.getByTestId(`usage-host-${serverId}`);
@@ -468,7 +467,7 @@ test.describe("usage modal", () => {
 
     await gotoAppShell(page);
     // Without reports the footer has no Usage item; its Usage icon opens Usage.
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
 
     await expect(
       page.getByTestId(`usage-host-${serverId}`).getByText(/^Update .+ to see usage$/),
@@ -600,7 +599,7 @@ test("expired login refreshes to windows with visible pin toggles", async ({ pag
   });
   try {
     await gotoAppShell(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await expect(
       page.getByText("Claude: Login expired 1h ago. Run claude to refresh it.", { exact: true }),
     ).toBeVisible();
@@ -647,7 +646,7 @@ test("compact usage rows always show the pin glyph", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoAppShell(page);
     await openCompactSidebar(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     const card = page.getByTestId("usage-report-login-journey:account");
     await expect(card.getByTestId("usage-pin-glyph-pinned")).toHaveCount(2);
     await expect(card.getByTestId("usage-pin-glyph-pinned").nth(0)).toHaveCSS("opacity", "1");
@@ -722,7 +721,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.setViewportSize(viewport);
       await gotoAppShell(page);
       if (size === "compact") await openCompactSidebar(page);
-      await openUsageFromIcon(page);
+      await openUsageFromItem(page);
       const screen = page.getByTestId(`usage-host-${getServerId()}`);
       await expect(screen.getByText("Claude", { exact: true })).toBeVisible({ timeout: 30_000 });
       const settings = page.getByTestId("usage-options-menu");
@@ -784,7 +783,7 @@ test("an account with all logins failing shows each harness and remedy, then onl
   ]);
   try {
     await gotoAppShell(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await expectLoginErrors(page, [
       "Codex: Usage API returned 500. Try again.",
       "OpenCode: Login rejected (HTTP 401). Run opencode to refresh it.",
@@ -831,7 +830,7 @@ for (const compact of [false, true]) {
       );
       await gotoAppShell(page);
       if (compact) await openCompactSidebar(page);
-      await openUsageFromIcon(page);
+      await openUsageFromItem(page);
       await expectLoginErrors(page, ["Claude: Initial failure"]);
       await test.step("developer errors do not interrupt freshness inspection", async () => {
         await page.evaluate(() => console.error("E2E: developer toast while Usage is open"));
@@ -911,11 +910,6 @@ async function switchToJapanese(page: Page) {
   await page.getByRole("button", { name: "戻る", exact: true }).click();
 }
 
-async function openJapaneseUsage(page: Page) {
-  await page.getByRole("button", { name: "使用状況", exact: true }).click();
-  await expect(page.getByTestId("usage-modal").first()).toBeVisible();
-}
-
 test("usage percentages state their meaning and follow the selected language", async ({ page }) => {
   test.setTimeout(120_000);
   const login = await installLoginUsage({
@@ -924,11 +918,11 @@ test("usage percentages state their meaning and follow the selected language", a
   });
   try {
     await gotoAppShell(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await expect(page.getByText("70% used", { exact: true })).toBeVisible();
     await switchToJapanese(page);
-    await expect(usageItem(page)).toHaveAccessibleName(/Claude セッション 70% 使用済み/);
-    await openJapaneseUsage(page);
+    await expect(usageItem(page)).toHaveAccessibleName(/^使用状況: Claude セッション 70% 使用済み/);
+    await openUsageFromItem(page);
     await expect(page.getByText("70% 使用済み", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "すべて更新", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "設定", exact: true }).last().click();
@@ -1091,9 +1085,140 @@ async function openCompactUsageWithClock(page: Page, now: Date) {
   await page.clock.install({ time: now });
   await gotoAppShell(page);
   await openCompactSidebar(page);
-  await openUsageFromIcon(page);
+  await openUsageFromItem(page);
 }
 
 async function advanceUsageClock(page: Page, milliseconds: number) {
   await page.clock.fastForward(milliseconds);
 }
+
+test("transient rate-limit backoff stays calm until explicitly refreshed, and sustained backoff shows Error", async ({
+  page,
+}) => {
+  const now = Date.now();
+  const twelveMinutesAgo = new Date(now - 12 * 60_000).toISOString();
+  const tenMinutesFromNow = new Date(now + 10 * 60_000 + 30_000).toISOString();
+  const fiveDaysFromNow = new Date(now + 5 * 24 * 60 * 60_000).toISOString();
+  const [claudeTemplate] = claudeAndCodexReports();
+
+  const availableSnapshot: Extract<UsageReport, { status: "available" }> = {
+    status: "available",
+    planLabel: "Max 20x",
+    windows: [
+      {
+        id: "weekly",
+        label: "Weekly",
+        shortLabel: "wk",
+        summary: true,
+        usedPct: 34,
+        remainingPct: 66,
+        durationSeconds: 7 * 86_400,
+        resetsAt: fiveDaysFromNow,
+        tone: "ok",
+      },
+      {
+        id: "weekly_model_fable",
+        label: "Weekly · Fable",
+        shortLabel: "wk Fable",
+        usedPct: 29,
+        remainingPct: 71,
+        durationSeconds: 7 * 86_400,
+        resetsAt: fiveDaysFromNow,
+        tone: "ok",
+      },
+    ],
+    details: [{ id: "extra_usage", label: "Extra usage", value: "Disabled" }],
+  };
+
+  let mode: "deferred" | "sustained" = "deferred";
+  const makeEntry = (fetchedAt: string): UsageReportEntry =>
+    mode === "deferred"
+      ? {
+          id: "claude:default",
+          account: { label: "dev@example.com" },
+          fetchedAt,
+          successfulAt: twelveMinutesAgo,
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          icon: claudeTemplate!.icon,
+          refreshDeferred: {
+            reason: "Rate limited by Claude.",
+            retryAt: tenMinutesFromNow,
+          },
+          report: availableSnapshot,
+        }
+      : {
+          id: "claude:default",
+          account: { label: "dev@example.com" },
+          fetchedAt,
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          icon: claudeTemplate!.icon,
+          report: {
+            status: "error",
+            error: "Rate limited by Claude.",
+            retryAt: tenMinutesFromNow,
+          },
+          lastSuccessful: {
+            fetchedAt: twelveMinutesAgo,
+            report: availableSnapshot,
+          },
+          loginErrors: [
+            {
+              harness: "Claude",
+              report: {
+                status: "error",
+                error: "Rate limited by Claude.",
+                retryAt: tenMinutesFromNow,
+              },
+            },
+          ],
+        };
+
+  let seq = 0;
+  await installUsageReportsFixture(page, {
+    lists: [
+      () => {
+        seq += 1;
+        return [makeEntry(new Date(now + seq * 1_000).toISOString())];
+      },
+    ],
+  });
+
+  await gotoAppShell(page);
+  // Sidebar stays calm with no red alert triangle during transient backoff.
+  await expectPinnedUsage(page, ["34% wk"]);
+  await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
+
+  // Usage card stays calm: no Error badge, no red banner, no inline notice yet.
+  await openUsageFromItem(page);
+  const card = usageModal(page).getByTestId("usage-report-claude:default");
+  await expect(card).toBeVisible();
+  await expect(card.getByText("Error", { exact: true })).toHaveCount(0);
+  await expect(card.getByTestId("usage-login-error")).toHaveCount(0);
+  await expect(card.getByTestId("usage-notice")).toHaveCount(0);
+
+  // Hovering Refresh shows freshness + muted retry countdown.
+  const refreshButton = card.getByRole("button", { name: "Refresh Claude", exact: true });
+  await refreshButton.hover();
+  await expect(page.getByTestId("usage-freshness-tooltip")).toHaveText(
+    /^Updated 1[23]m ago · Retrying in (9|10)m$/,
+  );
+
+  // Clicking Refresh during cooldown shows subtle muted inline notice, still without red error chrome.
+  await refreshButton.click();
+  await expect(card.getByTestId("usage-notice")).toHaveText(/^Rate limited · retrying in (9|10)m$/);
+  await expect(card.getByText("Error", { exact: true })).toHaveCount(0);
+  await expect(card.getByTestId("usage-login-error")).toHaveCount(0);
+
+  // Once sustained (>30m), server promotes to error -> red Error badge, red banner, and sidebar alert.
+  mode = "sustained";
+  await refreshButton.click();
+  await expect(card.getByText("Error", { exact: true })).toBeVisible();
+  await expect(card.getByTestId("usage-login-error")).toHaveText(
+    /^Claude: Rate limited by Claude\. Retrying in (9|10)m$/,
+  );
+  await expect(card.getByTestId("usage-notice")).toHaveCount(0);
+  await closeUsage(page);
+  await expect(usageItem(page).getByTestId("sidebar-usage-error")).toBeVisible();
+});

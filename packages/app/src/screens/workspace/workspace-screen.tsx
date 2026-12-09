@@ -17,6 +17,7 @@ import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { ExplorerSidebarDock } from "@/screens/workspace/explorer-sidebar";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { ExplorerFrame } from "./explorer-sidebar/frame";
+import { useExplorerActivePanelMinWidth } from "./explorer-sidebar/active-panel-min-width";
 import { WorkspaceTabDragScope } from "@/components/workspace-tab-drag-scope";
 import {
   WorkspaceComposerEditingSessionsProvider,
@@ -106,12 +107,7 @@ import {
   type WorkspaceTabTarget,
 } from "@/workspace-tabs/model";
 import { useSettings } from "@/hooks/use-settings";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import { buildWorkspaceKeyboardHandlerId } from "@/keyboard/handler-id";
-import type {
-  KeyboardActionDefinition,
-  WorkspacePanelTarget,
-} from "@/keyboard/keyboard-action-dispatcher";
+import { type ActionDeclined, type ActionInvocation, useActionHandler } from "@/actions";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { normalizeWorkspaceTabTarget, workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import { useVisibleAgentIds } from "./visible-agent-ids";
@@ -151,7 +147,7 @@ import {
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
-import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
+import { WindowChromeRegion } from "@/utils/desktop-window";
 import {
   resolveWorkspaceHeaderRenderState,
   type WorkspaceHeaderCheckoutState,
@@ -162,18 +158,19 @@ import {
 } from "@/screens/workspace/workspace-route-state";
 import {
   canSyncVisibleAgents,
-  usePostRestoreWorkspaceRouteState,
-} from "@/screens/workspace/use-post-restore-handoff";
+  usePostUnarchiveWorkspaceRouteState,
+} from "@/screens/workspace/use-post-unarchive-handoff";
 import {
-  type PostRestoreRevealHolds,
-  PostRestoreRevealHoldsProvider,
-} from "@/screens/workspace/post-restore-reveal-holds";
+  type PostUnarchiveRevealHolds,
+  PostUnarchiveRevealHoldsProvider,
+} from "@/screens/workspace/post-unarchive-reveal-holds";
 import {
   renderWorkspaceRouteGate,
   WorkspaceLoading,
 } from "@/screens/workspace/workspace-route-state-views";
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
+import { useArchivedWorkspace, type ArchivedWorkspaceLookup } from "@/archived-workspaces";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
 import {
@@ -453,6 +450,7 @@ interface WorkspaceHeaderTitleBarProps {
   isSubtitleDistinct: boolean;
   currentBranchName: string | null;
   normalizedServerId: string;
+  normalizedWorkspaceId: string;
   showWorkspaceSetup: boolean;
   importAgentDisabled: boolean;
   copyPathDisabled: boolean;
@@ -469,6 +467,7 @@ function WorkspaceHeaderTitleBar({
   isSubtitleDistinct,
   currentBranchName,
   normalizedServerId,
+  normalizedWorkspaceId,
   showWorkspaceSetup,
   importAgentDisabled,
   copyPathDisabled,
@@ -497,6 +496,8 @@ function WorkspaceHeaderTitleBar({
       {actionsInBar ? null : (
         <View style={styles.compactHeaderMenuCluster}>
           <WorkspaceHeaderMenuDesktop
+            normalizedServerId={normalizedServerId}
+            normalizedWorkspaceId={normalizedWorkspaceId}
             currentBranchName={currentBranchName}
             showWorkspaceSetup={showWorkspaceSetup}
             importAgentDisabled={importAgentDisabled}
@@ -513,6 +514,27 @@ function WorkspaceHeaderTitleBar({
 }
 
 type PaneDirection = "left" | "right" | "up" | "down";
+
+const DECLINED: ActionDeclined = { handled: false };
+
+type WorkspacePanelTarget = "changes" | "files" | "pull-request";
+type WorkspacePanelPlacement = "supporting" | "side-pane" | "focused-pane";
+
+const PANEL_OPEN_ACTIONS: Readonly<
+  Partial<Record<string, { target: WorkspacePanelTarget; placement: WorkspacePanelPlacement }>>
+> = {
+  "paseo/workspace.tab.open.changes": { target: "changes", placement: "supporting" },
+  "paseo/workspace.tab.open.files": { target: "files", placement: "supporting" },
+  "paseo/workspace.tab.open.pull-request": { target: "pull-request", placement: "supporting" },
+  "paseo/workspace.tab.open.pull-request.side-pane": {
+    target: "pull-request",
+    placement: "side-pane",
+  },
+  "paseo/workspace.tab.open.pull-request.focused-pane": {
+    target: "pull-request",
+    placement: "focused-pane",
+  },
+};
 
 function parsePaneDirection(actionId: string): PaneDirection | null {
   const direction = actionId.split(".").pop();
@@ -713,6 +735,7 @@ function useResolvedWorkspaceRouteState(input: {
   workspace: WorkspaceDescriptor | null;
   hasHydratedWorkspaces: boolean;
   recovery: WorkspaceRecoveryModel;
+  isLookingUpArchive: boolean;
 }): WorkspaceRouteState {
   const hostSnapshot = useHostRuntimeSnapshot(input.serverId);
   const hasRestoredCachedDirectory = useSessionStore(
@@ -729,6 +752,7 @@ function useResolvedWorkspaceRouteState(input: {
         hasHydratedWorkspaces: input.hasHydratedWorkspaces,
         hasRestoredCachedDirectory,
         recovery: input.recovery,
+        isLookingUpArchive: input.isLookingUpArchive,
       }),
     [
       input.hostName,
@@ -739,16 +763,21 @@ function useResolvedWorkspaceRouteState(input: {
       input.hasHydratedWorkspaces,
       hasRestoredCachedDirectory,
       input.recovery,
+      input.isLookingUpArchive,
     ],
   );
 }
 
-function shouldInspectWorkspaceRecovery(
-  hasHydratedWorkspaces: boolean,
-  workspace: WorkspaceDescriptor | null,
-  pendingOpenTarget: WorkspaceTabTarget | null,
-): boolean {
-  return pendingOpenTarget?.kind === "agent" && hasHydratedWorkspaces && workspace === null;
+function shouldInspectWorkspaceRecovery(input: {
+  hasHydratedWorkspaces: boolean;
+  workspace: WorkspaceDescriptor | null;
+  pendingOpenTarget: WorkspaceTabTarget | null;
+  archive: ArchivedWorkspaceLookup;
+}): boolean {
+  if (!input.hasHydratedWorkspaces || input.workspace !== null) return false;
+  // A lookup the host failed leaves the question open, and inspection can ask it again.
+  if (input.archive.workspace !== null || input.archive.failed) return true;
+  return input.pendingOpenTarget?.kind === "agent";
 }
 
 function WorkspaceScreenGateFrame({ children }: { children: ReactNode }) {
@@ -1024,6 +1053,14 @@ function DesktopCenterColumnChrome({
   );
 }
 
+function isFocusedWorkspaceRoute(input: {
+  isRouteFocused: boolean;
+  serverId: string;
+  workspaceId: string;
+}): boolean {
+  return input.isRouteFocused && input.serverId !== "" && input.workspaceId !== "";
+}
+
 function WorkspaceScreenContent({
   serverId,
   workspaceId,
@@ -1150,14 +1187,20 @@ function WorkspaceScreenContent({
     hasHydratedWorkspaces,
     workspaceExists: workspaceDescriptor !== null,
   });
+  const archive = useArchivedWorkspace(
+    workspaceDescriptor
+      ? null
+      : { serverId: normalizedServerId, workspaceId: normalizedWorkspaceId },
+  );
   const workspaceRecovery = useWorkspaceRecovery({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
-    enabled: shouldInspectWorkspaceRecovery(
+    enabled: shouldInspectWorkspaceRecovery({
       hasHydratedWorkspaces,
-      workspaceDescriptor,
+      workspace: workspaceDescriptor,
       pendingOpenTarget,
-    ),
+      archive,
+    }),
   });
 
   const selectWorkspaceAgentVisibility = useMemo(
@@ -1249,6 +1292,7 @@ function WorkspaceScreenContent({
     workspace: workspaceDescriptor,
     hasHydratedWorkspaces,
     recovery: workspaceRecovery.state,
+    isLookingUpArchive: archive.pending,
   });
   const workspaceHeaderCheckoutState = buildWorkspaceHeaderCheckoutState({
     isCheckoutStatusLoading,
@@ -1446,7 +1490,7 @@ function WorkspaceScreenContent({
     isHoldingHandoff,
     isPaneRouteFocused,
     effectivePaneFocusSuspended,
-  } = usePostRestoreWorkspaceRouteState({
+  } = usePostUnarchiveWorkspaceRouteState({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
     persistenceKey,
@@ -2117,37 +2161,38 @@ function WorkspaceScreenContent({
   );
 
   const handleWorkspacePanelOpenAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      if (action.id !== "workspace.tab.open") return false;
-      if (!persistenceKey) return true;
+    (invocation: ActionInvocation): void | ActionDeclined => {
+      const panel = PANEL_OPEN_ACTIONS[invocation.actionId];
+      if (!panel) return DECLINED;
+      if (!persistenceKey) return;
 
-      const target = resolveCommandCenterPanelTarget(action.target);
-      if (action.placement === "supporting") {
-        if (action.target === "files" || action.target === "changes") {
+      const target = resolveCommandCenterPanelTarget(panel.target);
+      if (panel.placement === "supporting") {
+        if (panel.target === "files" || panel.target === "changes") {
           openExplorerSidebarView({
             isCompact: isMobile,
             workspaceKey: persistenceKey,
-            view: action.target === "files" ? "files" : "changes",
+            view: panel.target === "files" ? "files" : "changes",
           });
-          return true;
+          return;
         }
-        if (action.target === "pull-request") {
+        if (panel.target === "pull-request") {
           openWorkspacePullRequest({
             isCompact: isMobile,
             workspaceKey: persistenceKey,
             destination: pullRequestOpenLocation,
           });
-          return true;
+          return;
         }
         openWorkspaceTabFocused(persistenceKey, target, FOCUSED_PANE_PLACEMENT);
-        return true;
+        return;
       }
-      if (action.placement === "side-pane") {
+      if (panel.placement === "side-pane") {
         openWorkspaceTargetBeside({
           workspaceKey: persistenceKey,
           target,
         });
-        return true;
+        return;
       }
       const focusedPaneId = focusedPaneTabState.pane?.id;
       openWorkspaceTabFocused(
@@ -2155,7 +2200,7 @@ function WorkspaceScreenContent({
         target,
         focusedPaneId ? { mode: "pane", paneId: focusedPaneId } : undefined,
       );
-      return true;
+      return;
     },
     [
       focusedPaneTabState.pane?.id,
@@ -2167,30 +2212,30 @@ function WorkspaceScreenContent({
   );
 
   const handleWorkspaceCurrentTabMetadataAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
+    (invocation: ActionInvocation): void | ActionDeclined => {
       const descriptor = activeTab?.descriptor;
-      switch (action.id) {
-        case "workspace.tab.rename-current":
+      switch (invocation.actionId) {
+        case "paseo/workspace.tab.rename-current":
           if (descriptor) handleRenameTab(descriptor);
-          return true;
-        case "workspace.tab.reload-current":
+          return;
+        case "paseo/workspace.tab.reload-current":
           if (descriptor?.target.kind === "agent")
             void handleReloadAgent(descriptor.target.agentId);
-          return true;
-        case "workspace.tab.copy-resume-command":
+          return;
+        case "paseo/workspace.tab.copy-resume-command":
           if (descriptor?.target.kind === "agent") {
             void handleCopyResumeCommand(descriptor.target.agentId);
           }
-          return true;
-        case "workspace.tab.copy-id":
+          return;
+        case "paseo/workspace.tab.copy-id":
           if (descriptor?.target.kind === "agent")
             void handleCopyAgentId(descriptor.target.agentId);
           if (descriptor?.target.kind === "terminal") {
             void handleCopyTerminalId(descriptor.target.terminalId);
           }
-          return true;
+          return;
         default:
-          return false;
+          return DECLINED;
       }
     },
     [
@@ -2204,86 +2249,82 @@ function WorkspaceScreenContent({
   );
 
   const handleWorkspaceCurrentTabFileAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
+    (invocation: ActionInvocation): void | ActionDeclined => {
       const target = activeTab?.descriptor.target;
-      if (target?.kind !== "file") return true;
-      if (action.id === "workspace.tab.copy-file-path") void fileActions.copyPath(target.path);
-      if (action.id === "workspace.tab.reveal-in-files") {
+      if (target?.kind !== "file") return;
+      if (invocation.actionId === "paseo/workspace.tab.copy-file-path")
+        void fileActions.copyPath(target.path);
+      if (invocation.actionId === "paseo/workspace.tab.reveal-in-files") {
         void fileActions.revealInFiles(target.path);
       }
-      return true;
+      return;
     },
     [activeTab, fileActions],
   );
 
   const handleWorkspaceCurrentTabCloseAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      if (!activeTabId) return true;
-      if (action.id === "workspace.tab.close-left") {
+    (invocation: ActionInvocation): void | ActionDeclined => {
+      if (!activeTabId) return;
+      if (invocation.actionId === "paseo/workspace.tab.close-left") {
         void handleCloseTabsToLeft(activeTabId);
-        return true;
+        return;
       }
-      if (action.id === "workspace.tab.close-right") {
+      if (invocation.actionId === "paseo/workspace.tab.close-right") {
         void handleCloseTabsToRight(activeTabId);
-        return true;
+        return;
       }
-      if (action.id === "workspace.tab.close-others") {
+      if (invocation.actionId === "paseo/workspace.tab.close-others") {
         void handleCloseOtherTabs(activeTabId);
-        return true;
+        return;
       }
-      return false;
+      return DECLINED;
     },
     [activeTabId, handleCloseOtherTabs, handleCloseTabsToLeft, handleCloseTabsToRight],
   );
 
   const handleWorkspaceTabAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      switch (action.id) {
-        case "workspace.agent.new":
-          handleCreateDraftTab();
-          return true;
-        case "workspace.terminal.new":
+    (invocation: ActionInvocation): void | ActionDeclined => {
+      switch (invocation.actionId) {
+        case "paseo/workspace.terminal.new":
           handleCreateTerminal();
-          return true;
-        case "workspace.browser.new":
-          handleCreateBrowserTab();
-          return true;
-        case "workspace.tab.menu.open":
+          return;
+        case "paseo/workspace.tab.menu.open":
           handleCreateNewTab({ paneId: focusedPaneTabState.pane?.id });
-          return true;
-        case "workspace.tab.close-current":
+          return;
+        case "paseo/workspace.tab.close-current":
           if (activeTabId) {
             void handleCloseTabById(activeTabId);
           }
-          return true;
-        case "workspace.tab.navigate-index": {
-          const next = tabs[action.index - 1] ?? null;
+          return;
+        case "paseo/workspace.tab.navigate.index": {
+          if (invocation.index === undefined) return DECLINED;
+          const next = tabs[invocation.index - 1] ?? null;
           if (next?.tabId) {
             navigateToTabId(next.tabId);
           }
-          return true;
+          return;
         }
-        case "workspace.tab.navigate-relative": {
+        case "paseo/workspace.tab.previous":
+        case "paseo/workspace.tab.next": {
           if (tabs.length > 0) {
+            const delta = invocation.actionId === "paseo/workspace.tab.next" ? 1 : -1;
             const currentIndex = tabs.findIndex((tab) => tab.tabId === activeTabId);
             const fromIndex = currentIndex >= 0 ? currentIndex : 0;
-            const nextIndex = (fromIndex + action.delta + tabs.length) % tabs.length;
+            const nextIndex = (fromIndex + delta + tabs.length) % tabs.length;
             const next = tabs[nextIndex] ?? null;
             if (next?.tabId) {
               navigateToTabId(next.tabId);
             }
           }
-          return true;
+          return;
         }
         default:
-          return false;
+          return DECLINED;
       }
     },
     [
       activeTabId,
       handleCloseTabById,
-      handleCreateDraftTab,
-      handleCreateBrowserTab,
       handleCreateNewTab,
       handleCreateTerminal,
       focusedPaneTabState.pane?.id,
@@ -2293,16 +2334,16 @@ function WorkspaceScreenContent({
   );
 
   const handleWorkspaceDirectTargetAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
+    (invocation: ActionInvocation): void | ActionDeclined => {
       const paneId = focusedPaneTabState.pane?.id;
-      switch (action.id) {
-        case "workspace.tab.target.agent":
+      switch (invocation.actionId) {
+        case "paseo/workspace.tab.target.agent":
           handleCreateDraftTab({ paneId });
-          return true;
-        case "workspace.tab.target.browser":
+          return;
+        case "paseo/workspace.tab.target.browser":
           handleCreateBrowserTab({ paneId });
-          return true;
-        case "workspace.tab.target.changes":
+          return;
+        case "paseo/workspace.tab.target.changes":
           if (persistenceKey && isGitCheckout) {
             openExplorerSidebarView({
               isCompact: isMobile,
@@ -2310,8 +2351,8 @@ function WorkspaceScreenContent({
               view: "changes",
             });
           }
-          return true;
-        case "workspace.tab.target.files":
+          return;
+        case "paseo/workspace.tab.target.files":
           if (persistenceKey) {
             openExplorerSidebarView({
               isCompact: isMobile,
@@ -2319,9 +2360,9 @@ function WorkspaceScreenContent({
               view: "files",
             });
           }
-          return true;
+          return;
         default:
-          return false;
+          return DECLINED;
       }
     },
     [
@@ -2335,13 +2376,13 @@ function WorkspaceScreenContent({
   );
 
   const handleWorkspaceSidebarAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      if (action.id === "sidebar.toggle.right") {
+    (invocation: ActionInvocation): void | ActionDeclined => {
+      if (invocation.actionId === "paseo/sidebar.toggle.right") {
         handleToggleExplorerSidebar();
-        return true;
+        return;
       }
-      if (action.id !== "sidebar.toggle.both") {
-        return false;
+      if (invocation.actionId !== "paseo/sidebar.toggle.both") {
+        return DECLINED;
       }
       // This screen owns the layout key and the checkout, so it is the only
       // place that can read "is the explorer open" correctly.
@@ -2356,56 +2397,56 @@ function WorkspaceScreenContent({
         closeAgentList: () => panel.closeAgentListForLayout({ isCompact: isMobile }),
         toggleExplorer: handleToggleExplorerSidebar,
       });
-      return true;
+      return;
     },
     [handleToggleExplorerSidebar, isMobile, persistenceKey],
   );
 
   const handleWorkspacePaneAction = useCallback(
-    (action: KeyboardActionDefinition): boolean => {
-      if (action.id === "workspace.focus.toggle") {
+    (invocation: ActionInvocation): void | ActionDeclined => {
+      if (invocation.actionId === "paseo/workspace.focus.toggle") {
         toggleFocusMode();
-        return true;
+        return;
       }
 
       if (!persistenceKey || !workspaceLayout) {
-        return true;
+        return;
       }
 
       const focusedPane = focusedPaneTabState.pane;
       if (!focusedPane) {
-        return true;
+        return;
       }
 
-      if (action.id === "workspace.pane.split.right") {
+      if (invocation.actionId === "paseo/workspace.pane.split.right") {
         handleCreateEmptySplit({
           targetPaneId: focusedPane.id,
           position: "right",
         });
-        return true;
+        return;
       }
 
-      if (action.id === "workspace.pane.split.down") {
+      if (invocation.actionId === "paseo/workspace.pane.split.down") {
         handleCreateEmptySplit({
           targetPaneId: focusedPane.id,
           position: "bottom",
         });
-        return true;
+        return;
       }
 
-      if (action.id.startsWith("workspace.pane.focus.")) {
-        const direction = parsePaneDirection(action.id);
+      if (invocation.actionId.startsWith("paseo/workspace.pane.focus.")) {
+        const direction = parsePaneDirection(invocation.actionId);
         if (direction) {
           const adjacentPaneId = findAdjacentPane(workspaceLayout.root, focusedPane.id, direction);
           if (adjacentPaneId) {
             focusWorkspacePane(persistenceKey, adjacentPaneId);
           }
         }
-        return true;
+        return;
       }
 
-      if (action.id.startsWith("workspace.pane.move-tab.")) {
-        const direction = parsePaneDirection(action.id);
+      if (invocation.actionId.startsWith("paseo/workspace.pane.move-tab.")) {
+        const direction = parsePaneDirection(invocation.actionId);
         if (direction) {
           const activePaneTabId = focusedPaneTabState.activeTabId;
           const adjacentPaneId = findAdjacentPane(workspaceLayout.root, focusedPane.id, direction);
@@ -2417,15 +2458,15 @@ function WorkspaceScreenContent({
             });
           }
         }
-        return true;
+        return;
       }
 
-      if (action.id === "workspace.pane.close") {
+      if (invocation.actionId === "paseo/workspace.pane.close") {
         void handleClosePane(focusedPane.id);
-        return true;
+        return;
       }
 
-      return false;
+      return DECLINED;
     },
     [
       focusWorkspacePane,
@@ -2441,163 +2482,91 @@ function WorkspaceScreenContent({
   );
 
   // Shared by every handler below: these actions only exist on a focused workspace route.
-  const workspaceActionsEnabled = Boolean(
-    isRouteFocused && normalizedServerId && normalizedWorkspaceId,
+  const workspaceActionsEnabled = isFocusedWorkspaceRoute({
+    isRouteFocused,
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+  });
+
+  const workspaceHandlerOptions = { enabled: workspaceActionsEnabled };
+  useActionHandler(
+    [
+      "paseo/workspace.tab.close-current",
+      "paseo/workspace.tab.navigate.index",
+      "paseo/workspace.tab.previous",
+      "paseo/workspace.tab.next",
+      "paseo/workspace.terminal.new",
+      "paseo/workspace.tab.menu.open",
+    ],
+    handleWorkspaceTabAction,
+    workspaceHandlerOptions,
   );
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: "workspace-tab-actions",
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-    }),
-    actions: [
-      "workspace.agent.new",
-      "workspace.tab.close-current",
-      "workspace.tab.navigate-index",
-      "workspace.tab.navigate-relative",
-      "workspace.terminal.new",
-      "workspace.browser.new",
-      "workspace.tab.menu.open",
-    ] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspaceTabAction,
-  });
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: "workspace-direct-target-actions",
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-    }),
-    actions: [
-      "workspace.tab.target.agent",
-      "workspace.tab.target.browser",
-      "workspace.tab.target.changes",
-      "workspace.tab.target.files",
-    ] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspaceDirectTargetAction,
-  });
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: "workspace-panel-open-actions",
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-    }),
-    actions: ["workspace.tab.open"] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspacePanelOpenAction,
-  });
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: "workspace-current-tab-metadata-actions",
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-    }),
-    actions: [
-      "workspace.tab.rename-current",
-      "workspace.tab.reload-current",
-      "workspace.tab.copy-resume-command",
-      "workspace.tab.copy-id",
-    ] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspaceCurrentTabMetadataAction,
-  });
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: "workspace-current-tab-file-actions",
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-    }),
-    actions: ["workspace.tab.copy-file-path", "workspace.tab.reveal-in-files"] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspaceCurrentTabFileAction,
-  });
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: "workspace-current-tab-close-actions",
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-    }),
-    actions: [
-      "workspace.tab.close-left",
-      "workspace.tab.close-right",
-      "workspace.tab.close-others",
-    ] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspaceCurrentTabCloseAction,
-  });
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: "workspace-pane-actions",
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-    }),
-    actions: [
-      "workspace.pane.split.right",
-      "workspace.pane.split.down",
-      "workspace.pane.focus.left",
-      "workspace.pane.focus.right",
-      "workspace.pane.focus.up",
-      "workspace.pane.focus.down",
-      "workspace.pane.move-tab.left",
-      "workspace.pane.move-tab.right",
-      "workspace.pane.move-tab.up",
-      "workspace.pane.move-tab.down",
-      "workspace.pane.close",
-      "workspace.focus.toggle",
-    ] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspacePaneAction,
-  });
-
-  useKeyboardActionHandler({
-    handlerId: buildWorkspaceKeyboardHandlerId({
-      name: "workspace-sidebar-actions",
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
-    }),
-    actions: ["sidebar.toggle.right", "sidebar.toggle.both"] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => true,
-    handle: handleWorkspaceSidebarAction,
-  });
-
+  useActionHandler(
+    [
+      "paseo/workspace.tab.target.agent",
+      "paseo/workspace.tab.target.browser",
+      "paseo/workspace.tab.target.changes",
+      "paseo/workspace.tab.target.files",
+    ],
+    handleWorkspaceDirectTargetAction,
+    workspaceHandlerOptions,
+  );
+  useActionHandler(
+    Object.keys(PANEL_OPEN_ACTIONS),
+    handleWorkspacePanelOpenAction,
+    workspaceHandlerOptions,
+  );
+  useActionHandler(
+    [
+      "paseo/workspace.tab.rename-current",
+      "paseo/workspace.tab.reload-current",
+      "paseo/workspace.tab.copy-resume-command",
+      "paseo/workspace.tab.copy-id",
+    ],
+    handleWorkspaceCurrentTabMetadataAction,
+    workspaceHandlerOptions,
+  );
+  useActionHandler(
+    ["paseo/workspace.tab.copy-file-path", "paseo/workspace.tab.reveal-in-files"],
+    handleWorkspaceCurrentTabFileAction,
+    workspaceHandlerOptions,
+  );
+  useActionHandler(
+    [
+      "paseo/workspace.tab.close-left",
+      "paseo/workspace.tab.close-right",
+      "paseo/workspace.tab.close-others",
+    ],
+    handleWorkspaceCurrentTabCloseAction,
+    workspaceHandlerOptions,
+  );
+  useActionHandler(
+    [
+      "paseo/workspace.pane.split.right",
+      "paseo/workspace.pane.split.down",
+      "paseo/workspace.pane.focus.left",
+      "paseo/workspace.pane.focus.right",
+      "paseo/workspace.pane.focus.up",
+      "paseo/workspace.pane.focus.down",
+      "paseo/workspace.pane.move-tab.left",
+      "paseo/workspace.pane.move-tab.right",
+      "paseo/workspace.pane.move-tab.up",
+      "paseo/workspace.pane.move-tab.down",
+      "paseo/workspace.pane.close",
+      "paseo/workspace.focus.toggle",
+    ],
+    handleWorkspacePaneAction,
+    workspaceHandlerOptions,
+  );
+  useActionHandler(
+    ["paseo/sidebar.toggle.right", "paseo/sidebar.toggle.both"],
+    handleWorkspaceSidebarAction,
+    workspaceHandlerOptions,
+  );
   // Gated on the same predicate as the header menu item, so the command center never lists a
   // Show setup entry the menu would hide.
-  // Gated by isActive so the handler is only dispatched when the workspace has visible setup;
-  // the command center contribution is separately gated by canShowSetup in workspace-registration.
-  useKeyboardActionHandler({
-    handlerId: `workspace-setup-show:${normalizedServerId}:${normalizedWorkspaceId}`,
-    actions: ["workspace.setup.show"] as const,
-    enabled: workspaceActionsEnabled,
-    priority: 100,
-    isActive: () => showWorkspaceSetup,
-    handle: () => {
-      handleOpenSetupTab();
-      return true;
-    },
+  useActionHandler("paseo/workspace.setup.show", handleOpenSetupTab, {
+    enabled: workspaceActionsEnabled && showWorkspaceSetup,
   });
 
   const activeTabDescriptor = useMemo(() => activeTab?.descriptor ?? null, [activeTab]);
@@ -2895,11 +2864,12 @@ function WorkspaceScreenContent({
   const workspaceScreenGate = renderWorkspaceRouteGate({
     serverId: normalizedServerId,
     state: displayedWorkspaceRouteState,
+    isRouteFocused,
     actions: {
       onRetryHost: handleRetryHost,
       onManageHost: handleManageHost,
       onDismissMissingWorkspace: handleDismissMissingWorkspace,
-      onRecoverWorkspace: workspaceRecovery.restore,
+      onUnarchiveWorkspace: workspaceRecovery.unarchive,
       onRetryRecoveryInspection: workspaceRecovery.retryInspection,
     },
   });
@@ -3011,6 +2981,7 @@ function WorkspaceScreenContent({
                 isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
                 currentBranchName={currentBranchName}
                 normalizedServerId={normalizedServerId}
+                normalizedWorkspaceId={normalizedWorkspaceId}
                 showWorkspaceSetup={showWorkspaceSetup}
                 importAgentDisabled={!canOpenImportSheet}
                 copyPathDisabled={!workspaceDirectory}
@@ -3033,6 +3004,7 @@ function WorkspaceScreenContent({
       headerRight,
       isWorkspaceHeaderLoading,
       normalizedServerId,
+      normalizedWorkspaceId,
       openImportSheet,
       showScreenHeader,
       showWorkspaceSetup,
@@ -3182,11 +3154,7 @@ function WorkspaceScreenContent({
     },
   };
   const compactWorkspaceHeader = renderCompactWorkspaceHeader(workspaceCompactHeaderTabs);
-  // SplitContainer reserves the corner around its own compact headers; this is the column's.
-  const centerColumnCompactHeader = useMemo(
-    () => <WindowChromeSafeArea placement="inline">{compactWorkspaceHeader}</WindowChromeSafeArea>,
-    [compactWorkspaceHeader],
-  );
+  const centerColumnCompactHeader = compactWorkspaceHeader;
   const fullWorkspaceActions = renderCompactWorkspaceHeader(workspaceCompactHeaderTabs, true);
   const desktopSplitContent = useMemo(() => {
     if (!canRenderDesktopPaneSplits || !workspaceLayout || !persistenceKey) {
@@ -3279,11 +3247,7 @@ function WorkspaceScreenContent({
     [shouldRenderDesktopPaneFallback, isRouteFocused],
   );
   useWorkspaceNewTabKeyboardAction({
-    handlerName: "workspace-chrome-new-tab",
     ownsKeyboardShortcuts: ownsFallbackKeyboardShortcuts,
-    normalizedServerId,
-    normalizedWorkspaceId,
-    paneId: focusedPaneIdOrUndefined,
     createNewTab: createFallbackTab,
   });
   const compactHeaderLayout = resolveCompactHeaderLayout({
@@ -3352,10 +3316,22 @@ function WorkspaceScreenContent({
     </DesktopCenterColumnChrome>
   );
 
+  const explorerPane = useMemo(
+    () =>
+      workspaceLayout && explorerSidebarPaneId
+        ? findPaneById(workspaceLayout.root, explorerSidebarPaneId)
+        : null,
+    [workspaceLayout, explorerSidebarPaneId],
+  );
+  const explorerMinWidth = useExplorerActivePanelMinWidth({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    pane: explorerPane,
+    tabs: uiTabs,
+  });
+
   const sharedExplorer = useMemo(() => {
-    if (!workspaceLayout || !explorerSidebarPaneId || !persistenceKey) return null;
-    const explorerPane = findPaneById(workspaceLayout.root, explorerSidebarPaneId);
-    if (!explorerPane) return null;
+    if (!explorerPane || !persistenceKey) return null;
     const dock = (
       <ExplorerSidebarDock
         pane={explorerPane}
@@ -3390,13 +3366,13 @@ function WorkspaceScreenContent({
         isWorkspaceActive={isRouteFocused}
         persistenceKey={persistenceKey}
         isOpen={isExplorerSidebarShowing && !desktopFocusModeEnabled}
+        minWidth={explorerMinWidth}
       >
         {dock}
       </ExplorerFrame>
     );
   }, [
-    workspaceLayout,
-    explorerSidebarPaneId,
+    explorerPane,
     persistenceKey,
     isMobile,
     uiTabs,
@@ -3424,6 +3400,7 @@ function WorkspaceScreenContent({
     buildDesktopPaneContentModel,
     explorerControls.dockAction,
     desktopFocusModeEnabled,
+    explorerMinWidth,
   ]);
 
   const { revealDirectory } = useFileExplorerActions({
@@ -3523,7 +3500,7 @@ function WorkspaceScreenContent({
   );
 
   return (
-    <PostRestoreOverlayShell
+    <PostUnarchiveOverlayShell
       isHoldingHandoff={isHoldingHandoff}
       revealHolds={revealHolds}
       overlay={gatedWorkspaceScreen}
@@ -3542,12 +3519,12 @@ function WorkspaceScreenContent({
       >
         {renderedWorkspaceScreen}
       </WorkspaceMarkdownLinks>
-    </PostRestoreOverlayShell>
+    </PostUnarchiveOverlayShell>
   );
 }
 
-/** Keeps mounted workspace chrome hidden beneath the restoring gate during layout settle. */
-function PostRestoreOverlayShell({
+/** Keeps mounted workspace chrome hidden beneath the unarchiving gate during layout settle. */
+function PostUnarchiveOverlayShell({
   isHoldingHandoff,
   revealHolds,
   overlay,
@@ -3556,7 +3533,7 @@ function PostRestoreOverlayShell({
   children,
 }: {
   isHoldingHandoff: boolean;
-  revealHolds: PostRestoreRevealHolds;
+  revealHolds: PostUnarchiveRevealHolds;
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
@@ -3564,17 +3541,19 @@ function PostRestoreOverlayShell({
 }) {
   const showContent = !overlay || isHoldingHandoff;
   return (
-    <View style={styles.postRestoreOverlayHost}>
+    <View style={styles.postUnarchiveOverlayHost}>
       {showContent ? (
         <View
           style={
-            isHoldingHandoff ? styles.postRestoreHiddenContent : styles.postRestoreVisibleContent
+            isHoldingHandoff
+              ? styles.postUnarchiveHiddenContent
+              : styles.postUnarchiveVisibleContent
           }
           pointerEvents={isHoldingHandoff ? "none" : "auto"}
           accessibilityElementsHidden={isHoldingHandoff}
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
-          <PostRestoreRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
+          <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
             <WorkspaceContentProviders
               key={workspaceKey}
               workspaceKey={workspaceKey}
@@ -3582,10 +3561,10 @@ function PostRestoreOverlayShell({
             >
               {children}
             </WorkspaceContentProviders>
-          </PostRestoreRevealHoldsProvider>
+          </PostUnarchiveRevealHoldsProvider>
         </View>
       ) : null}
-      {overlay ? <View style={styles.postRestoreOverlay}>{overlay}</View> : null}
+      {overlay ? <View style={styles.postUnarchiveOverlay}>{overlay}</View> : null}
     </View>
   );
 }
@@ -3817,23 +3796,23 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     backgroundColor: theme.colors.surface0,
   },
-  postRestoreOverlayHost: {
+  postUnarchiveOverlayHost: {
     flex: 1,
     minHeight: 0,
     position: "relative",
     // Isolate the overlay stacking context so the left sidebar overlay stays above gated screens on web.
     zIndex: 0,
   },
-  postRestoreVisibleContent: {
+  postUnarchiveVisibleContent: {
     flex: 1,
     minHeight: 0,
   },
-  postRestoreHiddenContent: {
+  postUnarchiveHiddenContent: {
     flex: 1,
     minHeight: 0,
     ...(isWeb ? ({ visibility: "hidden" } as const) : { opacity: 0 }),
   },
-  postRestoreOverlay: {
+  postUnarchiveOverlay: {
     ...StyleSheet.absoluteFill,
     zIndex: 1,
     backgroundColor: theme.colors.surface0,

@@ -1,7 +1,7 @@
 ---
 title: Hub 配置
 description: 使用 Paseo CLI 从仓库编写、校验和部署自包含触发器。
-nav: 配置
+nav: 概览
 ---
 
 # Hub 配置 {#hub-configuration}

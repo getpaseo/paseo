@@ -1,5 +1,7 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
-import { memo, useCallback, useMemo, type ReactElement } from "react";
+import { isAgentBusy, isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
+import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
+import type { View } from "react-native";
 import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
 import { AgentTaskList } from "@/composer/task-list";
@@ -7,8 +9,9 @@ import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
-import { PluginComposerPills } from "@/plugins";
-import { useSessionStore } from "@/stores/session-store";
+import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
+import { AgentHeartbeatsTrack } from "@/schedules/agent-heartbeats-track";
+import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
   useArchiveFinishedSubagents,
   useArchiveSubagent,
@@ -52,10 +55,20 @@ export const AgentTracks = memo(function AgentTracks({
     rows: subagentRows,
   });
   const { tabId } = usePaneContext();
-  const backgroundWorkCount = useSessionStore((state) => {
+  const backgroundWorkSummary = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return agent?.backgroundWork?.count ?? 0;
+    return agent?.backgroundWork;
+  });
+  // The same turn state the tab reads, so a follow-up being sent turns both marks to running.
+  const backgroundWorkBucket = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    const turnRunning =
+      selectAgentTurnPresentation(session, agentId).isActive ||
+      isAgentTurnRunning({ status: agent?.status });
+    if (turnRunning) return "running";
+    return agent && isAgentBusy(agent) ? "waiting" : null;
   });
   const backgroundModel = useMemo(
     () => createHostBackgroundWorkModel(serverId, agentId),
@@ -108,6 +121,7 @@ export const AgentTracks = memo(function AgentTracks({
     [openSubagentTarget],
   );
   const sheetTabFor = useSubagentSheetTab(workspaceKey, tabId);
+  const trackViewportRef = useRef<View | null>(null);
   const handleOpenChanges = useCallback(() => {
     if (!workspaceKey) {
       return;
@@ -120,8 +134,13 @@ export const AgentTracks = memo(function AgentTracks({
   }, [isCompact, openInSidePane, workspaceKey]);
 
   return (
-    <ComposerTrackBar>
-      <BackgroundWorkTrack model={backgroundModel} count={backgroundWorkCount} />
+    <ComposerTrackBar trackViewportRef={trackViewportRef}>
+      <BackgroundWorkTrack
+        model={backgroundModel}
+        summary={backgroundWorkSummary}
+        bucket={backgroundWorkBucket}
+      />
+      <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList tasks={tasks} />
       <SubagentsTrack
@@ -134,6 +153,12 @@ export const AgentTracks = memo(function AgentTracks({
         onArchiveFinished={archiveFinishedSubagents.archiveFinished}
         archiveFinishedStatus={archiveFinishedSubagents.status}
         onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
+      />
+      <PluginComposerPillItems
+        serverId={serverId}
+        workspaceId={workspaceId}
+        agentId={agentId}
+        fallbackAnchorRef={trackViewportRef}
       />
       <PluginComposerPills
         serverId={serverId}

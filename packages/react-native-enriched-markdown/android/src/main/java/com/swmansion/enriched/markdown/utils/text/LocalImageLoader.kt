@@ -2,11 +2,15 @@ package com.swmansion.enriched.markdown.utils.text
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import java.io.FileNotFoundException
 import java.io.InputStream
+import java.util.concurrent.Executors
 
 /**
  * Loads markdown images from non-network sources (issue #377).
@@ -34,6 +38,77 @@ object LocalImageLoader {
   private const val ASSET_PATH_PREFIX = "/android_asset/"
   private const val RES_PATH_PREFIX = "/android_res/"
   private const val BASE64_MARKER = "base64,"
+
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val decodeExecutor = Executors.newFixedThreadPool(2)
+  private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
+
+  /**
+   * Decodes local image bounds only (`inJustDecodeBounds = true`) without allocating pixel memory.
+   * Used during ShadowNode measurement for dynamic-height images (`maxHeight`).
+   */
+  fun decodeBounds(
+    context: Context,
+    source: String,
+  ): Pair<Int, Int>? {
+    return try {
+      val uri = Uri.parse(source)
+      val filePath =
+        when (uri.scheme?.lowercase()) {
+          null -> source.takeIf { it.startsWith('/') }
+          "file" -> uri.path?.takeIf { !it.startsWith(ASSET_PATH_PREFIX) && !it.startsWith(RES_PATH_PREFIX) }
+          else -> null
+        } ?: return null
+      val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(filePath, opts)
+      if (opts.outWidth > 0 && opts.outHeight > 0) {
+        opts.outWidth to opts.outHeight
+      } else {
+        null
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to decode bounds for local image: $source", e)
+      null
+    }
+  }
+
+  /**
+   * Loads a local image asynchronously on a bounded background pool, deduplicating concurrent
+   * decodes for the same URI and posting the decoded bitmap back to the main thread.
+   */
+  fun loadAsync(
+    context: Context,
+    source: String,
+    maxDimension: Int? = null,
+    callback: (Bitmap?) -> Unit,
+  ) {
+    ImageCache.getOriginal(source)?.let { cached ->
+      callback(cached)
+      return
+    }
+
+    val requestKey = if (maxDimension == null) source else "$source#max=$maxDimension"
+    synchronized(inFlight) {
+      val existing = inFlight[requestKey]
+      if (existing != null) {
+        existing.add(callback)
+        return
+      }
+      inFlight[requestKey] = mutableListOf(callback)
+    }
+
+    val appContext = context.applicationContext ?: context
+    decodeExecutor.execute {
+      val bitmap = load(appContext, source, maxDimension)
+      if (bitmap != null && maxDimension == null) {
+        ImageCache.putOriginal(source, bitmap)
+      }
+      val callbacks = synchronized(inFlight) { inFlight.remove(requestKey) } ?: return@execute
+      mainHandler.post {
+        callbacks.forEach { it(bitmap) }
+      }
+    }
+  }
 
   fun load(
     context: Context,

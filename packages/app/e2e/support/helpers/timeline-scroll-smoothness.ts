@@ -4,6 +4,7 @@ import { expect, type Page, type TestInfo } from "@playwright/test";
 import { seedMockAgentWorkspace, openAgentRoute, type MockAgentWorkspace } from "./mock-agent";
 import { openAgentTimeline, expectTimelinePromptVisible } from "./timeline-pagination";
 import { holdAssistantStream } from "./agent-timeline-gate";
+import { createWsTextFrameDecoder } from "./ws-frames";
 
 export const scrollCadences = [
   { name: "slow", delta: 160, intervalMs: 50, steps: 1000 },
@@ -229,10 +230,28 @@ export async function withVariedTimeline(
 export function observeTimelinePages(page: Page, agentId: string): TimelinePage[] {
   const pages: TimelinePage[] = [];
   page.on("websocket", (socket) => {
+    const decode = createWsTextFrameDecoder();
     socket.on("framereceived", ({ payload }) => {
-      const envelope = JSON.parse(String(payload));
+      const text = decode(payload);
+      if (text === null) return;
+      let envelope: {
+        message?: {
+          type?: unknown;
+          payload?: {
+            agentId?: unknown;
+            direction: TimelinePage["direction"];
+            entries: unknown[];
+            hasOlder: boolean;
+          };
+        };
+      };
+      try {
+        envelope = JSON.parse(text);
+      } catch {
+        return;
+      }
       const message = envelope.message;
-      if (message?.type !== "fetch_agent_timeline_response" || message.payload.agentId !== agentId)
+      if (message?.type !== "fetch_agent_timeline_response" || message.payload?.agentId !== agentId)
         return;
       pages.push({
         direction: message.payload.direction,

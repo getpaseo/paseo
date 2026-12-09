@@ -88,24 +88,34 @@ export const en = {
       close: "Close menu",
     },
     commandCenter: {
-      placeholder: "Search workspaces, files, and actions...",
-      placeholderWithoutFiles: "Search workspaces and actions...",
+      placeholder: "Search workspaces and actions...",
       filePlaceholder: "Search files...",
+      modelPlaceholder: "Search models...",
+      profilePlaceholder: "Search profiles...",
+      themePlaceholder: "Search themes...",
       workspacePlaceholder: "Search workspaces...",
       actionPlaceholder: "Search actions...",
       searchingFiles: "Searching files...",
       noMatches: "No matches",
       actions: "Actions",
+      agent: "Agent",
       files: "Files",
       workspaces: "Workspaces",
       recentWorkspaces: "Recent workspaces",
+      archivedWorkspaces: "Archived workspaces",
+      archivedPlaceholder: "Search archived workspaces...",
+      archivedCut: "Latest {{count}} shown. Type to search all.",
+      archivedMatchesCut: "Latest {{count}} matches shown. Type more to narrow.",
       tabs: {
         all: "All",
         workspaces: "Workspaces",
-        files: "Files",
         actions: "Actions",
       },
       newAgent: "New agent",
+      searchFiles: "Search files",
+      switchModel: "Switch model",
+      applyProfile: "Apply profile",
+      changeTheme: "Change theme",
       open: "Open {{name}}",
       openInSidePane: "Open {{name}} in side pane",
       openInFocusedPane: "Open {{name}} in focused pane",
@@ -118,6 +128,7 @@ export const en = {
       profileSearchKeywords: "profile apply profile agent profile preset",
       modelGroupLabel: "Model",
       modelSearchKeywords: "switch model change model set model select model",
+      themeSearchKeywords: "theme change theme switch theme appearance color",
       thinkingGroupLabel: "Thinking",
       thinkingSearchKeywords: "reasoning effort thinking think",
       modeGroupLabel: "Mode",
@@ -197,6 +208,7 @@ export const en = {
       addFile: "Upload file",
       addIssueOrPr: "Add issue or PR",
       addIssueOrPr_mr: "Add issue or MR",
+      attachPluginSource: "Attach {{source}}",
       dropImagesHere: "Drop images here",
       dropFilesHere: "Drop files here",
       openImage: "Open image attachment",
@@ -325,44 +337,18 @@ export const en = {
       unarchiving: "Unarchiving...",
     },
   },
-  sessions: {
-    title: "History",
-    empty: "No sessions yet",
-    noMatches: "No sessions match",
-    tooManyMatches: "Too many matches — narrow your search",
-    hostLoadFailed: "{{host}}: Could not load history",
-    searchPlaceholder: "Search history",
-    actions: {
-      loadMore: "Load more",
-      clearSearch: "Clear search",
-    },
+  archivedAgents: {
+    title: "Archived agents",
+    placeholder: "Search archived agents...",
+    empty: "No archived agents",
+    showAll: "Show all",
+    loading: "Loading...",
+    loadFailed: "Could not load archived agents: {{message}}",
   },
   agentList: {
     fallbackTitle: "New session",
-    dateSections: {
-      recent: "Recent",
-      today: "Today",
-      yesterday: "Yesterday",
-      thisWeek: "This week",
-      thisMonth: "This month",
-      older: "Older",
-    },
-    status: {
-      initializing: "Starting",
-      idle: "Idle",
-      running: "Running",
-      error: "Error",
-      closed: "Closed",
-    },
     badges: {
       archived: "Archived",
-      pending: "{{count}} pending",
-      attention: "Attention",
-    },
-    archiveSheet: {
-      hostOffline: "Host offline",
-      runningAgent: "This agent is still running. Archiving it will stop the agent.",
-      archive: "Archive",
     },
   },
   message: {
@@ -432,8 +418,19 @@ export const en = {
       answerPlaceholder: "Type your answer...",
       otherPlaceholder: "Other...",
     },
+    waitingOnAgents: "Waiting on agents",
+    agentHeartbeats: {
+      title: "Heartbeats",
+      pillOne: "1 heartbeat",
+      pillMany: "{{count}} heartbeats",
+      next: "next {{time}}",
+      paused: "Paused",
+      runNow: "Run now",
+      pause: "Pause",
+      resume: "Resume",
+      manage: "Manage heartbeats",
+    },
     backgroundWork: {
-      heartbeat: "Heartbeat",
       pillOne: "1 background task",
       pillMany: "{{count}} background tasks",
       notRunning: "No longer running",
@@ -525,18 +522,14 @@ export const en = {
       hostOffline: "{{hostName}} is offline",
       cannotReachHost: "Cannot reach {{hostName}}",
       hostStatus: "Host status: {{status}}",
-      needsHostUpgrade: "Update your host to restore this workspace",
+      needsHostUpgrade: "Update your host to unarchive this workspace",
       manageHost: "Manage host",
       recovery: {
-        archivedTitle: "Workspace archived",
-        restoreDescription:
-          "Restore {{workspaceName}} to return to its agents. Its worktree will use branch {{branch}}.",
-        restoreWithoutBranchDescription: "Restore {{workspaceName}} to return to its agents.",
-        unarchiveDescription: "{{workspaceName}} is archived. Unarchive it to open it again.",
-        restoreAction: "Restore",
+        archived: "Archived",
+        archivedAgo: "Archived {{time}}",
+        branch: "Branch",
         unarchiveAction: "Unarchive",
-        restoringTitle: "Restoring workspace",
-        restoringAction: "Restoring...",
+        unarchivingAction: "Unarchiving...",
         unavailableTitle: "Workspace unavailable",
         checkFailedTitle: "Couldn't check workspace",
       },
@@ -550,8 +543,10 @@ export const en = {
     linkActions: {
       openInPaseo: "Open in Paseo",
       openInDefaultBrowser: "Open in default browser",
+      openInExternalApp: "Open in external app",
       copyLink: "Copy link",
       linkCopiedLabel: "Link",
+      openFailed: "Couldn't open link",
     },
     fileActions: {
       revealInFiles: "Reveal in Files",
@@ -1330,11 +1325,14 @@ export const en = {
       projectUnavailable: "Project is no longer available",
     },
     statusGroupAccessibility: "{{label}} group",
+    heartbeatCount_one: "{{count}} heartbeat",
+    heartbeatCount_other: "{{count}} heartbeats",
     statusBucket: {
       needsInput: "Needs input",
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
+      waiting: "Waiting",
       done: "Done",
     },
     display: {
@@ -1346,12 +1344,15 @@ export const en = {
         created: "Created",
         manual: "Manual",
         lastPrompt: "Last prompt",
+        status: "Status",
+        statusChange: "Status change",
         updateHost: "Update hosts to sort workspaces",
       },
       grouping: {
         label: "Grouping",
         project: "Project",
         status: "Status",
+        none: "None",
         labels: "Labels",
       },
       titleSource: {
@@ -1368,6 +1369,8 @@ export const en = {
         checks: "Checks",
         services: "Services",
         labels: "Labels",
+        waitingCount: "Waiting count",
+        heartbeats: "Heartbeats",
         diff: "Diff stats",
         timestamp: "Last activity",
       },
@@ -1389,6 +1392,12 @@ export const en = {
       title: "No workspaces match",
       description: "Change or clear the sidebar filters to see workspaces.",
       clear: "Clear filters",
+    },
+    archived: {
+      title: "Archived",
+      unarchive: "Unarchive",
+      unarchiving: "Unarchiving",
+      showAll: "Show all",
     },
     pinned: {
       title: "Pinned",
@@ -1421,7 +1430,6 @@ export const en = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "History",
       search: "Search",
       schedules: "Schedules",
     },
@@ -1477,6 +1485,7 @@ export const en = {
         menu: "Workspace actions",
         newWorkspace: "New workspace",
         showMore: "Show more",
+        showMoreCount: "Show {{count}} more",
         showLess: "Show less",
         createWorkspaceFor: "Create a new workspace for {{projectName}}",
         copyPath: "Copy path",
@@ -1487,6 +1496,8 @@ export const en = {
         select: "Select",
         archive: "Archive",
         archiveWorkspace: "Archive workspace",
+        markAsRead: "Mark as read",
+        markAsUnread: "Mark as unread",
         hideFromSidebar: "Hide from sidebar",
         archiving: "Archiving...",
         hiding: "Hiding...",
@@ -2101,16 +2112,16 @@ export const en = {
       },
     },
     connected: {
-      title: "Connected clients",
+      title: "Devices",
       thisDevice: "This device",
-      loading: "Loading connected clients...",
-      empty: "No connected clients",
-      unavailable: "Unable to load connected clients",
-      updateTitle: "Update this host to view connected clients",
-      updateHint: "This host does not report connected clients yet",
+      loading: "Loading devices...",
+      empty: "No connected devices",
+      unavailable: "Unable to load devices",
+      updateTitle: "Update this host to view connected devices",
+      updateHint: "This host does not report connected devices yet",
       permissionTitle: "Access management required",
-      permissionHint: "Your session does not have permission to view connected clients",
-      errorTitle: "Could not load connected clients",
+      permissionHint: "Your session does not have permission to view connected devices",
+      errorTitle: "Could not load devices",
     },
     hosts: {
       title: "Connected hosts",
@@ -2143,8 +2154,21 @@ export const en = {
       hub: "Hub",
       plugin: "Plugin",
       client: "Client",
+      host: "Host",
+    },
+    auth: {
+      localMachine: "Local machine",
+      password: "Password",
+      openAccess: "Open access",
+      hub: "Hub",
     },
     details: {
+      device: "Device",
+      app: "App",
+      connection: "Connection",
+      ipAddress: "IP address",
+      auth: "Auth",
+      access: "Access",
       permissions: "Permissions",
       connected: "Connected",
       lastSeen: "Last online",
@@ -2436,6 +2460,7 @@ export const en = {
     pillLabelOne: "1 subagent",
     pillLabelMany: "{{count}} subagents",
     pillLabelWorking: "{{count}} working",
+    pillLabelWaiting: "{{count}} waiting",
     pillLabelFailed: "{{count}} failed",
     pillLabelNeedsInputOne: "1 needs input",
     pillLabelNeedsInputMany: "{{count}} need input",
@@ -2448,6 +2473,9 @@ export const en = {
     archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
   },
   panels: {
+    renderError: {
+      title: "Unable to show this panel",
+    },
     draft: {
       newAgent: "New Agent",
       creatingAgent: "Creating agent",
@@ -2675,6 +2703,7 @@ export const en = {
       resettingNow: "resetting now",
       resetsIn: "resets in {{duration}}",
       retryingIn: "Retrying in {{duration}}",
+      deferredRetry: "Rate limited · retrying in {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limit reached",
@@ -2700,6 +2729,7 @@ export const en = {
     },
     backToWorkspace: "Back",
     addHost: "Add host",
+    manageHosts: "Manage hosts",
     enableBuiltInDaemon: "Enable built-in daemon",
     projects: "Projects",
     projectList: {
@@ -3042,6 +3072,15 @@ export const en = {
           "Any connected host can run plugin code inside Paseo and reach your other connected hosts. Only turn this on if you trust every host you connect to.",
         confirmAction: "Turn on",
       },
+      externalAppLinks: {
+        label: "External app links",
+        empty: "Ask before opening custom app links",
+        allowed: "Always allowed: {{schemes}}",
+        reset: "Reset",
+        resetSuccess: "External app link approvals reset",
+        loadFailed: "Unable to load approved external app links",
+        resetFailed: "Unable to reset approved external app links",
+      },
       browserData: {
         title: "Browser data",
         profilesTitle: "Browser profiles",
@@ -3300,6 +3339,8 @@ export const en = {
       unavailableOnMobile: "Keyboard shortcuts are only available on desktop",
       capturePrompt: "Press shortcut...",
       captureIndexPrompt: "End with a number from 1 to 9.",
+      captureRefused: "This shortcut works while typing, so it needs Ctrl, Cmd or Alt.",
+      collidesWith: "Also used by {{actions}}",
       unassigned: "Not set",
       actions: {
         menu: "Actions for {{name}}",
@@ -3326,6 +3367,8 @@ export const en = {
         newTab: "New tab",
         closeCurrentTab: "Close current tab",
         jumpToWorkspace: "Jump to workspace",
+        switchRecentWorkspace: "Switch recent workspace",
+        switchRecentWorkspaceReverse: "Switch recent workspace (reverse)",
         jumpToTab: "Jump to tab",
         previousWorkspace: "Previous workspace",
         nextWorkspace: "Next workspace",
@@ -3944,6 +3987,25 @@ export const en = {
       },
     },
   },
+  externalProtocolPrompt: {
+    title: "Open external link",
+    message: 'Open "{{protocol}}" link in another app?',
+    destinationLabel: "Link",
+    alwaysAllow: "Always allow {{protocol}} links",
+    open: "Open",
+  },
+  workspaceSwitcher: {
+    title: "Recent workspaces",
+    empty: "No recent workspaces",
+    hints: {
+      cycleKey: "Tab",
+      cycle: "cycle",
+      jump: "jump",
+      releaseKey: "Release {{modifier}}",
+      switch: "switch",
+      cancel: "cancel",
+    },
+  },
 } as const;
 
 type WidenStringLeaves<T> = {
@@ -3954,6 +4016,7 @@ type TranslationResourcesBase = WidenStringLeaves<typeof en>;
 type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 type DurationPluralKey = `${"days" | "hours" | "minutes"}_${PluralCategory}`;
 type AgoPluralKey = `${"daysAgo" | "hoursAgo" | "minutesAgo"}_${PluralCategory}`;
+type HeartbeatCountPluralKey = `heartbeatCount_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -3964,4 +4027,5 @@ export type TranslationResources = TranslationResourcesBase & {
     timing: TranslationResourcesBase["providerUsage"]["timing"] &
       Partial<Record<AgoPluralKey, string>>;
   };
+  sidebar: TranslationResourcesBase["sidebar"] & Partial<Record<HeartbeatCountPluralKey, string>>;
 };
