@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -14,14 +14,14 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 export function PhonePluginsGroup({
   items,
   ruled,
-  headerActions,
+  endReserve,
   onBeforeNavigate,
 }: {
   items: readonly PluginSidebarNavItem[];
   /** False when nothing above draws the rule. */
   ruled: boolean;
-  /** Sits on the header's trailing edge, such as the sidebar's close button. */
-  headerActions?: ReactNode;
+  /** See `SidebarSectionHeader`. */
+  endReserve: number;
   onBeforeNavigate: () => void;
 }) {
   const { t } = useTranslation();
@@ -35,7 +35,7 @@ export function PhonePluginsGroup({
         collapsed={collapsed}
         onToggle={toggle}
         ruled={ruled}
-        actions={headerActions}
+        endReserve={endReserve}
         testID="sidebar-plugins-header"
       />
       {collapsed ? null : (

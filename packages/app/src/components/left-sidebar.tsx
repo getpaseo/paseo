@@ -111,7 +111,7 @@ import {
 } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
-import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
+import { PhoneSidebarChrome, type PhoneListTop, type PhoneMoreActions } from "./sidebar/phone";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 
 type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
@@ -616,7 +616,6 @@ function MobileSidebar({
   insetsTop,
   closeSidebar,
 }: MobileSidebarProps) {
-  const insets = useSafeAreaInsets();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const { gesture: closeGesture, gestureRef: closeGestureRef } = useCloseAgentListGesture();
 
@@ -631,10 +630,9 @@ function MobileSidebar({
         onPress={closeSidebar}
         testID="sidebar-close"
         nativeID="sidebar-close"
-        style={styles.mobileCloseButton(insets.right)}
       />
     ),
-    [labels.closeSidebar, closeSidebar, insets.right],
+    [labels.closeSidebar, closeSidebar],
   );
 
   // The list runs to the screen's bottom edge, under the system navigation area; the controls
@@ -667,19 +665,19 @@ function MobileSidebar({
   );
 
   // What stands in for the list has no scroller to put the leading rows in, so they sit above it.
-  const renderList = (leading: ReactNode) => (
-    <SidebarViewSlot dismiss={handleWorkspacePress} aboveReplacement={leading}>
+  const renderList = (top: PhoneListTop) => (
+    <SidebarViewSlot dismiss={handleWorkspacePress} aboveReplacement={top.aboveReplacement}>
       <SidebarToastRegion active={active}>
         {isInitialLoad && !hasActiveHostFilter ? (
           <>
-            {leading}
+            {top.leading}
             <SidebarToastStage>
               <SidebarAgentListSkeleton />
             </SidebarToastStage>
           </>
         ) : (
           <SidebarWorkspaceList
-            leading={leading}
+            leading={top.leading}
             collapsedProjectKeys={collapsedProjectKeys}
             onToggleProjectCollapsed={toggleProjectCollapsed}
             shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
@@ -1016,9 +1014,6 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-  mobileCloseButton: (rightInset: number) => ({
-    marginRight: theme.spacing[2] + rightInset,
-  }),
   desktopSidebarBorder: (hasDivision: boolean) => ({
     borderRightWidth: hasDivision ? 0 : 1,
     borderRightColor: theme.colors.border,

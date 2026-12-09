@@ -33,6 +33,9 @@ const EDGE_INSET = 16;
  * `chevron="trailing"` puts it on the right edge instead, on the group chevrons' rail, always
  * shown: for a section with no actions there, such as Archived.
  *
+ * `endReserve` keeps the bar's end clear of a control drawn over it, such as the phone sidebar's
+ * close button when this bar is the list's first line: the actions move in by that much.
+ *
  * `opens="up"` is for a section whose body sits above its bar, so the bar stays under the pointer
  * that opened it: open, the chevron points up at the rows. Render it after its body in reading
  * order and let the container reverse them; see `SidebarSectionBody`.
@@ -46,6 +49,7 @@ export function SidebarSectionHeader({
   actions,
   chevron = "afterTitle",
   opens = "down",
+  endReserve = 0,
   testID,
 }: {
   title: string;
@@ -56,6 +60,7 @@ export function SidebarSectionHeader({
   actions?: ReactNode;
   chevron?: "afterTitle" | "trailing";
   opens?: "down" | "up";
+  endReserve?: number;
   testID: string;
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
@@ -88,7 +93,7 @@ export function SidebarSectionHeader({
   // header, so a hover tracked on the row stays lit when that menu closes away from the pointer.
   return (
     <PressRow
-      style={ruled ? styles.ruledHeader : styles.header}
+      style={[ruled ? styles.ruledHeader : styles.header, styles.end(endReserve)]}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={accessibilityState}
@@ -138,8 +143,6 @@ const styles = StyleSheet.create((theme) => {
     alignItems: "center",
     gap: theme.spacing[2],
     paddingLeft: EDGE_INSET,
-    // Ends where the rows' content ends, so the actions share their trailing rail.
-    paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     userSelect: "none",
   } as const;
   const title = {
@@ -155,6 +158,10 @@ const styles = StyleSheet.create((theme) => {
       borderTopWidth: 1,
       borderTopColor: theme.colors.border,
     },
+    // Ends where the rows' content ends, so the actions share their trailing rail.
+    end: (reserve: number) => ({
+      paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET + reserve,
+    }),
     // The rows' leading slot, so an icon lands on their icon rail and the title on their title rail.
     iconSlot: {
       width: densityIconBox("md"),

@@ -98,6 +98,7 @@ import {
   SidebarListExtentProvider,
   SidebarListScroll,
   useSidebarListBottomInsets,
+  useSidebarListFirstLineReserve,
   useSidebarGroupReveal,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarArchivedGroup } from "@/sidebar-archived-group";
@@ -2238,6 +2239,7 @@ function ProjectModeList({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
 }) {
+  const firstLineReserve = useSidebarListFirstLineReserve();
   const { t } = useTranslation();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
@@ -2668,6 +2670,7 @@ function ProjectModeList({
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
             ruled={false}
+            endReserve={firstLineReserve}
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedChat ? null : (
@@ -2701,7 +2704,12 @@ function ProjectModeList({
           )}
         </View>
       ) : null}
-      {showWorkspacesHeader ? <WorkspacesSectionHeader ruled={pinnedChats.length > 0} /> : null}
+      {showWorkspacesHeader ? (
+        <WorkspacesSectionHeader
+          ruled={pinnedChats.length > 0}
+          endReserve={pinnedChats.length > 0 ? 0 : firstLineReserve}
+        />
+      ) : null}
       {showWorkspacesHeader ? workspacesSectionBody : workspacesBody}
     </>
   );

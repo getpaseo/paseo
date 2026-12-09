@@ -4,8 +4,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import {
   SidebarListBottomInsetsProvider,
+  SidebarListFirstLineReserveProvider,
   type SidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  trailingRailMargin,
+} from "@/components/sidebar/sidebar-metrics";
+import { ICON_BUTTON_SIZES, mapLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { placeSidebarNavItemsForPhone, type PhonePlacement } from "@/sidebar-nav/phone-placement";
 import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
@@ -19,11 +25,22 @@ import { PhonePluginsGroup } from "./internal/plugins-group";
 
 export type { PhoneMoreActions };
 
+/** What leads the phone sidebar's list, in the two places the list can be. */
+export interface PhoneListTop {
+  /** Leads the list. The list's first row shares the close button's line. */
+  leading: ReactNode;
+  /**
+   * Leads what a plugin puts in the list's place. That view is the plugin's to draw, so when no
+   * row of ours leads it, the close button keeps its line to itself and the view starts below.
+   */
+  aboveReplacement: ReactNode;
+}
+
 /**
  * The phone sidebar's chrome around its list: what leads the list (Usage, the plugin items, and
  * the close button), and the controls floating over the list's bottom (Search, More, and New
- * workspace). `children` renders the list with the leading content it is given; the list leaves
- * room at its end for the controls.
+ * workspace). `children` renders the list with what leads it; the list leaves room at its end for
+ * the controls.
  */
 export function PhoneSidebarChrome({
   closeButton,
@@ -32,7 +49,7 @@ export function PhoneSidebarChrome({
 }: {
   closeButton: ReactNode;
   actions: PhoneMoreActions;
-  children: (leading: ReactNode) => ReactNode;
+  children: (top: PhoneListTop) => ReactNode;
 }) {
   const insets = useSafeAreaInsets();
   const placement = usePhonePlacement();
@@ -40,17 +57,23 @@ export function PhoneSidebarChrome({
     () => phoneFloatingControlsInsets(insets.bottom),
     [insets.bottom],
   );
-  const leading = (
-    <PhoneListTop
-      placement={placement}
-      closeButton={closeButton}
-      onBeforeNavigate={actions.closeSidebar}
-    />
-  );
+  const leadsWithRow = placement.usage || placement.plugins.length > 0;
+  const topProps = {
+    placement,
+    closeButton,
+    rightInset: insets.right,
+    onBeforeNavigate: actions.closeSidebar,
+  };
+  const top: PhoneListTop = {
+    leading: <PhoneListTopView {...topProps} closeKeepsLine={false} />,
+    aboveReplacement: <PhoneListTopView {...topProps} closeKeepsLine />,
+  };
   return (
     <UsageSidebarRoot>
       <SidebarListBottomInsetsProvider insets={bottomInsets}>
-        {children(leading)}
+        <SidebarListFirstLineReserveProvider reserve={leadsWithRow ? 0 : CLOSE_BUTTON_SIZE}>
+          {children(top)}
+        </SidebarListFirstLineReserveProvider>
       </SidebarListBottomInsetsProvider>
       <PhoneFloatingControls
         placement={placement}
@@ -67,52 +90,76 @@ function usePhonePlacement(): PhonePlacement {
   return useMemo(() => placeSidebarNavItemsForPhone(header, footer), [header, footer]);
 }
 
+/** The close button's frame: one touch target, on the list's first line. */
+const CLOSE_BUTTON_SIZE = TOUCH_TARGET;
+
 /**
- * Usage, then the Plugins group. The close button rides the first row's trailing edge: Usage, else
- * the Plugins header, else a row of its own.
+ * Usage, then the Plugins group, then the rule above the list. The close button has one frame
+ * whatever comes first: it is drawn over the end of the list's first line, centred on the
+ * trailing glyph rail, and that line's row leaves its end free for it. Usage and the Plugins
+ * header leave it here; the list's first section header reads it from the list's first-line
+ * reserve. `closeKeepsLine` gives the button its line to itself, for content that cannot leave
+ * room for it.
  */
-function PhoneListTop({
+function PhoneListTopView({
   placement,
   closeButton,
+  rightInset,
+  closeKeepsLine,
   onBeforeNavigate,
 }: {
   placement: PhonePlacement;
   closeButton: ReactNode;
+  rightInset: number;
+  closeKeepsLine: boolean;
   onBeforeNavigate: () => void;
 }) {
   const hasPlugins = placement.plugins.length > 0;
-  const closeOnPlugins = !placement.usage && hasPlugins;
-  return (
+  const leadsWithRow = placement.usage || hasPlugins;
+  const content = (
     <>
-      {closeOnPlugins ? null : (
-        <View style={styles.firstRow}>
-          <View style={styles.firstRowItem}>{placement.usage ? <UsageSidebarItem /> : null}</View>
-          {closeButton}
+      {placement.usage ? (
+        <View style={styles.usageRow}>
+          <UsageSidebarItem />
         </View>
-      )}
+      ) : null}
       {hasPlugins ? (
         <PhonePluginsGroup
           items={placement.plugins}
-          ruled={!closeOnPlugins}
-          headerActions={closeOnPlugins ? closeButton : undefined}
+          ruled={placement.usage}
+          endReserve={placement.usage ? 0 : CLOSE_BUTTON_SIZE}
           onBeforeNavigate={onBeforeNavigate}
         />
       ) : null}
-      <SidebarSeparator testID="sidebar-nav-separator" />
+      {leadsWithRow ? <SidebarSeparator testID="sidebar-nav-separator" /> : null}
+      {!leadsWithRow && closeKeepsLine ? <View style={styles.closeLine} /> : null}
+      {/* Drawn after the rows it sits over, and raised above the list's rows that follow. */}
+      <View style={styles.closeSlot(rightInset)}>{closeButton}</View>
     </>
   );
+  // Over the list, the button reaches down onto the list's first row, so it stays in the list's
+  // content. Above a plugin's view it is kept to its own box, which the view starts below.
+  return closeKeepsLine ? <View>{content}</View> : content;
 }
 
 const styles = StyleSheet.create((theme) => ({
-  firstRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingTop: theme.spacing[2],
-    paddingBottom: theme.spacing[1.5],
+  usageRow: {
+    minHeight: CLOSE_BUTTON_SIZE,
+    justifyContent: "center",
+    paddingLeft: theme.spacing[2],
+    paddingRight: theme.spacing[2] + CLOSE_BUTTON_SIZE,
+    marginBottom: theme.spacing[1.5],
   },
-  firstRowItem: {
-    flex: 1,
-    minWidth: 0,
-    paddingHorizontal: theme.spacing[2],
+  closeLine: {
+    height: CLOSE_BUTTON_SIZE,
   },
+  closeSlot: (rightInset: number) => ({
+    position: "absolute",
+    top: 0,
+    right: mapLayout(
+      trailingRailMargin(ICON_BUTTON_SIZES.large),
+      (margin) => theme.spacing[2] + SIDEBAR_CONTENT_END_INSET + margin + rightInset,
+    ),
+    zIndex: 1,
+  }),
 }));

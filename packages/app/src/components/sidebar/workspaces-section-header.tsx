@@ -14,7 +14,14 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
  * filter, so a list that a filter emptied still shows it. `ruled` is false when nothing sits
  * above it in the list and the nav separator already draws the line.
  */
-export function WorkspacesSectionHeader({ ruled }: { ruled: boolean }) {
+export function WorkspacesSectionHeader({
+  ruled,
+  endReserve,
+}: {
+  ruled: boolean;
+  /** See `SidebarSectionHeader`. */
+  endReserve?: number;
+}) {
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
   return (
@@ -23,6 +30,7 @@ export function WorkspacesSectionHeader({ ruled }: { ruled: boolean }) {
       collapsed={collapsed}
       onToggle={toggle}
       ruled={ruled}
+      endReserve={endReserve}
       testID="sidebar-workspaces-section-header"
       actions={displayMenuAction}
     />
