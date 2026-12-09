@@ -1,5 +1,10 @@
 export const DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT = 120;
 
+export function resolveIosKeyboardMinHeight(hasHardwareKeyboard: boolean): number {
+  "worklet";
+  return hasHardwareKeyboard ? 0 : DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT;
+}
+
 /** Reserve both endpoints during motion so content cannot grow into a closing IME. */
 export function reserveKeyboardLayoutShift(input: {
   current: number;

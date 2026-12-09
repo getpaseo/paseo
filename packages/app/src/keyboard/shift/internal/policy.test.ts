@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT,
+  resolveIosKeyboardMinHeight,
   shouldReconcileHiddenKeyboardEnd,
   resolveKeyboardLift,
   resolveKeyboardShift,
@@ -75,9 +77,23 @@ describe("resolveKeyboardShift", () => {
         keyboardProgress: 1,
         bottomInset: 0,
         isIos: true,
-        iosMinHeight: 120,
+        iosMinHeight: resolveIosKeyboardMinHeight(false),
       }),
     ).toBe(0);
+    expect(resolveIosKeyboardMinHeight(false)).toBe(DEFAULT_IOS_KEYBOARD_INSET_MIN_HEIGHT);
+  });
+
+  it("keeps small iOS shortcut bar heights when a hardware keyboard is present", () => {
+    expect(resolveIosKeyboardMinHeight(true)).toBe(0);
+    expect(
+      resolveKeyboardShift({
+        rawKeyboardHeight: 70,
+        keyboardProgress: 1,
+        bottomInset: 20,
+        isIos: true,
+        iosMinHeight: resolveIosKeyboardMinHeight(true),
+      }),
+    ).toBe(50);
   });
 });
 
