@@ -92,10 +92,75 @@ describe("collapseTurns", () => {
     expect([...expanded.nestedItemIds]).toEqual(["acknowledgment", "call"]);
   });
 
-  it("folds intermediate plugin replies even without tool calls", () => {
-    const result = collapse([user("prompt"), pluginReply("intermediate"), pluginReply("final")]);
-    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "math/final/0"]);
-    expect(result.hostIdByFoldedMessageId.get("intermediate")).toBe("prompt");
+  it("does not fold replies when no tool calls ran before them", () => {
+    const items = [user("prompt"), pluginReply("first"), pluginReply("second")];
+    const result = collapse(items);
+    expect(result.tail).toBe(items);
+    expect(result.summaryRowsByHostId.size).toBe(0);
+    expect(result.hostIdByFoldedMessageId.size).toBe(0);
+  });
+
+  it("keeps trailing replies visible when only reasoning separates them after the last tool call", () => {
+    const items = [
+      user("prompt"),
+      reply("narration"),
+      shell("call"),
+      reply("answer"),
+      thought("bg-task-done"),
+      reply("confirmed"),
+    ];
+    const result = collapse(items);
+    expect(ids(result.tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "answer",
+      "bg-task-done",
+      "confirmed",
+    ]);
+    expect(result.hostIdByFoldedMessageId.get("narration")).toBe("prompt");
+    expect(result.hostIdByFoldedMessageId.has("answer")).toBe(false);
+    expect(result.hostIdByFoldedMessageId.has("confirmed")).toBe(false);
+
+    const expanded = collapse(items, { expandedHostIds: new Set(["prompt"]) });
+    expect(ids(expanded.tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "narration",
+      "call",
+      "answer",
+      "bg-task-done",
+      "confirmed",
+    ]);
+    expect([...expanded.nestedItemIds]).toEqual(["narration", "call"]);
+  });
+
+  it("keeps both halves of a trailing reply split by a turn-trigger notification", () => {
+    const finished = shell("finished");
+    if (finished.payload.source !== "agent") throw new Error("Expected agent tool");
+    finished.payload.data.name = "agent_finished";
+    finished.payload.data.detail = {
+      type: "plain_text",
+      label: "Helper",
+      text: "Finished",
+      icon: "bot",
+    };
+    const items: StreamItem[] = [
+      user("prompt"),
+      shell("work"),
+      reply("first-half"),
+      finished,
+      reply("second-half"),
+    ].map((item) => Object.assign(item, { turnId: "same-run" }));
+    const result = collapse(items);
+    expect(ids(result.tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "first-half",
+      "finished",
+      "second-half",
+    ]);
+    expect(result.hostIdByFoldedMessageId.has("first-half")).toBe(false);
+    expect(result.hostIdByFoldedMessageId.has("second-half")).toBe(false);
   });
 
   it.each([undefined, thought("card"), shell("card")])(

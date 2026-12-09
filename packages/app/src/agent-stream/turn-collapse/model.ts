@@ -109,27 +109,54 @@ function staysVisibleWhenCollapsed(item: StreamItem): boolean {
   return isTurnTrigger(item) || item.kind === "compaction" || item.kind === "provider_switch";
 }
 
-function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {
+function isWorkItem(
+  item: StreamItem,
+  getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
+): boolean {
+  const source = item.kind === "plugin" ? item.source : item;
+  if (!source || (source.kind !== "tool_call" && source.kind !== "thought")) return false;
+  if (isTurnTrigger(source)) return false;
+  const calls = getGroupedCalls(source.id) ?? [source];
+  return calls.some((call) => call.kind === "tool_call" && !isTurnTrigger(call));
+}
+
+function findTrailingReplyStart(
+  tail: StreamItem[],
+  start: number,
+  end: number,
+  getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
+): number {
+  let lastReplyIndex = -1;
   for (let index = end - 1; index >= start; index -= 1) {
-    const item = tail[index]!;
-    if (!getAssistantReply(item)) continue;
-    const messageId = getStreamItemMessageId(item);
-    // A transformer can split one reply into several cards; keep the whole reply visible.
-    while (index > start) {
-      const previous = tail[index - 1]!;
-      if (!getAssistantReply(previous) || getStreamItemMessageId(previous) !== messageId) break;
-      index -= 1;
+    if (getAssistantReply(tail[index]!)) {
+      lastReplyIndex = index;
+      break;
     }
-    return index;
   }
-  return -1;
+  if (lastReplyIndex === -1) return -1;
+
+  let lastWorkIndex = -1;
+  for (let index = lastReplyIndex - 1; index >= start; index -= 1) {
+    if (isWorkItem(tail[index]!, getGroupedCalls)) {
+      lastWorkIndex = index;
+      break;
+    }
+  }
+  if (lastWorkIndex === -1) return -1;
+
+  for (let index = lastWorkIndex + 1; index <= lastReplyIndex; index += 1) {
+    if (getAssistantReply(tail[index]!)) {
+      return index;
+    }
+  }
+  return lastReplyIndex;
 }
 
 /**
  * Folds each answered turn behind a summary row under its user message: everything the agent
- * did before its last message collapses into that row, and the last message stays in the chat.
- * A turn folds only once it is complete, its user message is loaded, and it sent messages or
- * called tools before its reply. Reasoning is revealed only when the turn opens.
+ * did up through its last tool call collapses into that row, and any assistant replies after
+ * the last tool call stay in the chat. A turn folds only once it is complete, its user message
+ * is loaded, and it called tools before its reply. Reasoning is revealed only when the turn opens.
  */
 export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const { tail } = input;
@@ -143,7 +170,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const flushRun = (runEnd: number) => {
     const host = tail[runStart - 1];
     const isClosed = runEnd < tail.length || !input.isLatestTurnOpen;
-    const replyIndex = findLastReplyIndex(tail, runStart, runEnd);
+    const replyIndex = findTrailingReplyStart(tail, runStart, runEnd, input.getGroupedCalls);
     if (
       !host ||
       (host.kind !== "user_message" && host.kind !== "tool_call") ||
@@ -155,7 +182,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     }
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
-    if (!hasWork(tools) && !folded.some((item) => getAssistantReply(item))) {
+    if (!hasWork(tools)) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }
