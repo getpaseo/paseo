@@ -1315,6 +1315,8 @@ export const en = {
       projectUnavailable: "Project is no longer available",
     },
     statusGroupAccessibility: "{{label}} group",
+    heartbeatCount_one: "{{count}} heartbeat",
+    heartbeatCount_other: "{{count}} heartbeats",
     statusBucket: {
       needsInput: "Needs input",
       failed: "Failed",
@@ -1358,6 +1360,7 @@ export const en = {
         services: "Services",
         labels: "Labels",
         waitingCount: "Waiting count",
+        heartbeats: "Heartbeats",
         diff: "Diff stats",
         timestamp: "Last activity",
       },

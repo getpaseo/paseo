@@ -80,6 +80,7 @@ function toRowSubject(
     workspaceKind: "directory",
     labels: NO_LABELS,
     waitingOn: 0,
+    heartbeatCount: 0,
     prHint: null,
   };
 }

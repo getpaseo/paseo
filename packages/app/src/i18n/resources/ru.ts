@@ -1321,6 +1321,8 @@ export const ru: TranslationResources = {
       projectUnavailable: "Проект больше недоступен",
     },
     statusGroupAccessibility: "Группа «{{label}}»",
+    heartbeatCount_one: "Периодических сигналов: {{count}}",
+    heartbeatCount_other: "Периодических сигналов: {{count}}",
     statusBucket: {
       needsInput: "Ожидает ввода",
       failed: "Ошибка",
@@ -1364,6 +1366,7 @@ export const ru: TranslationResources = {
         services: "Сервисы",
         labels: "Метки",
         waitingCount: "Число ожидаемых",
+        heartbeats: "Периодические сигналы",
         diff: "Статистика изменений",
         timestamp: "Последняя активность",
       },
