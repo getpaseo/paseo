@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { fork } from "node:child_process";
+import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
@@ -10,7 +10,7 @@ import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/serve
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
-import { PluginRuntime } from "./runtime.js";
+import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
@@ -1718,6 +1718,33 @@ export default function contribute(server: { registerProvider(provider: Provider
     expect(runtime.catalog()[0]?.clientBundle).toContain("addTheme");
     expect(runtime.catalog()[0]?.clientBundleHash).toBe(sha256(runtime.catalog()[0]?.clientBundle));
     await runtime.stopAll();
+  });
+
+  it("forks the plugin subprocess with windowsHide enabled", async () => {
+    const directory = await createPlugin(
+      "windows-hide-probe",
+      `export default function contribute() { return () => undefined; }`,
+    );
+    const observedOptions: Array<ForkOptions | undefined> = [];
+    const runtime = createTestRuntime({
+      spawnChild: () =>
+        spawnPluginChild((modulePath, args, options) => {
+          observedOptions.push(options);
+          return fork(modulePath, args, options);
+        }),
+    });
+
+    try {
+      await runtime.startPlugin("windows-hide-probe", directory);
+      expect(observedOptions).toEqual([
+        expect.objectContaining({
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+          windowsHide: true,
+        }),
+      ]);
+    } finally {
+      await runtime.stopAll();
+    }
   });
 
   it("loads separate entries, exposes the client bundle, and invokes the server RPC", async () => {
