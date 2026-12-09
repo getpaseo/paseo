@@ -42,6 +42,7 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuLabel,
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
@@ -122,6 +123,7 @@ const TAB_MODIFIED_DOT_SIZE = 8;
 const TAB_RAIL_GLYPH_SIZE = paneContentToolbarIconSize(false);
 const TAB_MIN_WIDTH = 64;
 const TAB_MAX_WIDTH = 160;
+const TOUCH_ACTIVE_TAB_MAX_WIDTH = 240;
 const TAB_CLOSE_BUTTON_RESERVED_WIDTH = 0;
 const TAB_LABEL_LAYOUT_ALLOWANCE = 4;
 const AGENT_TOOLTIP_TITLE_MAX_LENGTH = 80;
@@ -994,8 +996,13 @@ function TabChip({
           align="start"
           minWidth={DROPDOWN_WIDTH}
           pages={openWith.pages}
+          scrollable
           testID={contextMenuTestId}
         >
+          <ContextMenuLabel testID={`workspace-tab-title-${testIdentity}`}>
+            {accessibilityLabel}
+          </ContextMenuLabel>
+          <ContextMenuSeparator />
           {tabMenuEntries.map((entry) => {
             if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
             if (entry.kind === "file-actions") {
@@ -1128,6 +1135,7 @@ function ResolvedWorkspaceDesktopTabsRow({
   const [tabsContainerWidth, setTabsContainerWidth] = useState<number>(0);
   const [exitFocusModeWidth, setExitFocusModeWidth] = useState<number>(0);
   const tabScrollBoundary = useHorizontalScrollBoundary();
+  const { onContentSizeChange } = tabScrollBoundary;
   const measurementCache = useContext(TabMeasurementCache);
   const [labelMeasurements, setLabelMeasurements] = useState(() => new Map(measurementCache ?? []));
   useLayoutEffect(() => {
@@ -1287,16 +1295,17 @@ function ResolvedWorkspaceDesktopTabsRow({
     });
   }, [tabLabels, tabs, trackSnapshot]);
 
+  const { activeTab, activeTabKey, prioritizeActiveTab } = useMemo(
+    () => resolveActiveTabFocus(displayedTabs, isCompact),
+    [displayedTabs, isCompact],
+  );
   const { layout } = useWorkspaceTabLayout({
+    activeTab,
     tabLabelWidths: trackSnapshot?.labelWidths ?? [],
     viewportWidthOverride: tabsContainerWidth > 0 ? tabsContainerWidth : null,
     metrics: layoutMetrics,
     compact: isCompact,
   });
-  const activeTabKey = useMemo(() => {
-    const activeTab = displayedTabs.find((item) => item.isActive);
-    return activeTab ? tabKeyExtractor(activeTab) : null;
-  }, [displayedTabs]);
   const tabsScrollRef = useWorkspaceTabsScroll(
     layout.requiresHorizontalScrollFallback,
     activeTabKey,
@@ -1309,6 +1318,15 @@ function ResolvedWorkspaceDesktopTabsRow({
       tabsScrollRef.current?.scrollTo({ x: 0, animated: false });
     }
   }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
+
+  const handleTabsContentSizeChange = useActiveTabReveal({
+    activeTab,
+    layout,
+    prioritizeActiveTab,
+    tabsContainerWidth,
+    tabsScrollRef,
+    onContentSizeChange,
+  });
 
   const handleDragEnd = useCallback(
     (nextTabs: ResolvedWorkspaceDesktopTabRowItem[]) => {
@@ -1454,7 +1472,7 @@ function ResolvedWorkspaceDesktopTabsRow({
           contentContainerStyle={styles.tabsContent}
           showsHorizontalScrollIndicator={false}
           onLayout={tabScrollBoundary.onLayout}
-          onContentSizeChange={tabScrollBoundary.onContentSizeChange}
+          onContentSizeChange={handleTabsContentSizeChange}
           onScroll={tabScrollBoundary.onScroll}
           scrollEventThrottle={16}
         >
@@ -1508,6 +1526,64 @@ function ResolvedWorkspaceDesktopTabsRow({
   );
 
   return <RenderProfile id="WorkspaceDesktopTabsRow">{row}</RenderProfile>;
+}
+
+function resolveActiveTabFocus(
+  displayedTabs: ResolvedWorkspaceDesktopTabRowItem[],
+  isCompact: boolean,
+) {
+  const prioritizeActiveTab = isNative && !isCompact;
+  const activeTabIndex = displayedTabs.findIndex((item) => item.isActive);
+  const activeTab =
+    prioritizeActiveTab && activeTabIndex >= 0
+      ? { index: activeTabIndex, maxWidth: TOUCH_ACTIVE_TAB_MAX_WIDTH }
+      : null;
+  const activeTabKey = activeTabIndex >= 0 ? tabKeyExtractor(displayedTabs[activeTabIndex]!) : null;
+  return { activeTab, activeTabKey, prioritizeActiveTab };
+}
+
+function useActiveTabReveal({
+  activeTab,
+  layout,
+  prioritizeActiveTab,
+  tabsContainerWidth,
+  tabsScrollRef,
+  onContentSizeChange,
+}: {
+  activeTab: { index: number; maxWidth: number } | null;
+  layout: { items: Array<{ width: number }>; requiresHorizontalScrollFallback: boolean };
+  prioritizeActiveTab: boolean;
+  tabsContainerWidth: number;
+  tabsScrollRef: ReturnType<typeof useWorkspaceTabsScroll>;
+  onContentSizeChange: (width: number) => void;
+}) {
+  const activeTabOffset = useMemo(() => {
+    if (!activeTab) return 0;
+    return layout.items
+      .slice(0, activeTab.index)
+      .reduce((offset, item) => offset + item.width + TAB_CHIP_GAP, 0);
+  }, [activeTab, layout.items]);
+  const revealActiveTab = useCallback(() => {
+    if (!prioritizeActiveTab || tabsContainerWidth <= 0) return;
+    const x = layout.requiresHorizontalScrollFallback ? activeTabOffset : 0;
+    tabsScrollRef.current?.scrollTo({ x, animated: false });
+  }, [
+    activeTabOffset,
+    layout.requiresHorizontalScrollFallback,
+    prioritizeActiveTab,
+    tabsContainerWidth,
+    tabsScrollRef,
+  ]);
+  useEffect(() => {
+    revealActiveTab();
+  }, [revealActiveTab]);
+  return useCallback(
+    (width: number) => {
+      onContentSizeChange(width);
+      revealActiveTab();
+    },
+    [revealActiveTab, onContentSizeChange],
+  );
 }
 function ResolvedDesktopTabChip({
   serverId,
