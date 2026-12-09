@@ -48,7 +48,9 @@ import {
   seedRepo,
   toggleArchivedGroup,
   type SeededRepo,
+  archivedResult,
 } from "../support/helpers/sidebar-archived";
+import { openArchivedFromPhoneMore } from "../support/helpers/phone-sidebar";
 import { undoButton } from "../support/helpers/workspace-archive-undo";
 import { archivedWorkspaceName, unarchiveButton } from "../support/helpers/workspace-recovery";
 
@@ -293,7 +295,7 @@ test.describe("Sidebar Archived group", () => {
     await expect(liveRow(page, receipts)).toBeVisible({ timeout: 30_000 });
   });
 
-  test("a phone shows the tapped workspace, and search keeps its archive time whole", async ({
+  test("a phone opens Archived from More, shows the tapped workspace, and keeps archive times whole", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -303,10 +305,21 @@ test.describe("Sidebar Archived group", () => {
     await archiveInOrder(repo.client, [billing, receipts]);
     await gotoAppShell(page);
     await openMobileAgentSidebar(page);
-    await toggleArchivedGroup(page);
+
+    await test.step("More opens the Archived list, latest first", async () => {
+      const panel = await openArchivedFromPhoneMore(page);
+      await expectCommandCenterSublist(
+        panel,
+        "Archived workspaces",
+        "Search archived workspaces...",
+      );
+      await expectArchivedList(panel, ["Receipt export", "Billing cleanup"]);
+      await expectResultTimesUncut(panel, 2);
+    });
 
     await test.step("one with a chat", async () => {
-      await archivedRow(page, billing).click();
+      await archivedResult(page, billing).click();
+      await expect(page.getByTestId("command-center-panel")).toBeHidden();
       await expectMobileAgentSidebarHidden(page);
       await expect(archivedWorkspaceName(page)).toHaveText("Billing cleanup", { timeout: 30_000 });
     });
@@ -314,7 +327,8 @@ test.describe("Sidebar Archived group", () => {
     await test.step("one without", async () => {
       await openMobileAgentSidebar(page);
       await expectMobileAgentSidebarVisible(page);
-      await archivedRow(page, receipts).click();
+      await openArchivedFromPhoneMore(page);
+      await archivedResult(page, receipts).click();
       await expectMobileAgentSidebarHidden(page);
       await expect(archivedWorkspaceName(page)).toHaveText("Receipt export", { timeout: 30_000 });
     });
