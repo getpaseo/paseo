@@ -186,3 +186,98 @@ new file mode 100644
 +    }
 +  }
 +}
+diff --git a/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java
+new file mode 100644
+--- /dev/null
++++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java
+@@ -0,0 +1,51 @@
++package com.horcrux.svg;
++
++import androidx.test.ext.junit.runners.AndroidJUnit4;
++import androidx.test.platform.app.InstrumentationRegistry;
++import com.facebook.react.bridge.BridgeReactContext;
++import com.facebook.react.bridge.DynamicFromObject;
++import com.facebook.react.soloader.OpenSourceMergedSoMapping;
++import com.facebook.react.uimanager.DisplayMetricsHolder;
++import com.facebook.soloader.SoLoader;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++
++@RunWith(AndroidJUnit4.class)
++public class SvgLengthTest {
++  // Untrusted SVG (a repository's own logo.svg) reaches these setters on the Android UI thread,
++  // where an uncaught exception takes the whole app down. Inkscape writes `-inf` and `inf` into
++  // filter regions, and Double.valueOf rejects both.
++  @Test
++  public void filterRegionIgnoresLengthsThatAreNotNumbers() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = reactContext();
++      FilterView filter = new FilterView(context);
++      filter.setX(new DynamicFromObject("-inf"));
++      filter.setY(new DynamicFromObject("-0.2"));
++      filter.setWidth(new DynamicFromObject("inf"));
++      filter.setHeight(new DynamicFromObject("NaN"));
++    });
++  }
++
++  @Test
++  public void shapeLengthsIgnoreValuesThatAreNotNumbers() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = reactContext();
++      RectView rectangle = new RectView(context);
++      rectangle.setWidth(new DynamicFromObject("inf"));
++      rectangle.setHeight(new DynamicFromObject("12abc%"));
++      rectangle.setX(new DynamicFromObject("-inf%"));
++    });
++  }
++
++  private static BridgeReactContext reactContext() {
++    android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
++    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
++    try {
++      SoLoader.init(app, OpenSourceMergedSoMapping.INSTANCE);
++    } catch (java.io.IOException exception) {
++      throw new RuntimeException(exception);
++    }
++    return new BridgeReactContext(app);
++  }
++}
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
+@@ -97,14 +97,24 @@ class SVGLength {
+       case Number:
+         return new SVGLength(dynamic.asDouble());
+       case String:
+-        return new SVGLength(dynamic.asString());
++        return from(dynamic.asString());
+       default:
+         return new SVGLength();
+     }
+   }
+ 
+   static SVGLength from(String string) {
+-    return string != null ? new SVGLength(string) : new SVGLength();
++    if (string == null) {
++      return new SVGLength();
++    }
++    try {
++      return new SVGLength(string);
++    } catch (NumberFormatException e) {
++      // SVG from a repository is untrusted, and exporters write values such as `inf` that
++      // Double.valueOf rejects. Treat a length that is not a number as no length, like "normal",
++      // instead of throwing on the UI thread.
++      return new SVGLength();
++    }
+   }
+ 
+   static SVGLength from(Double value) {
+@@ -148,7 +158,7 @@ class SVGLength {
+           String[] strings = stringValue.split(" ");
+           ArrayList<SVGLength> list = new ArrayList<>(strings.length);
+           for (String length : strings) {
+-            list.add(new SVGLength(length));
++            list.add(from(length));
+           }
+           return list;
+         }

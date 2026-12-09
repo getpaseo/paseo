@@ -73,6 +73,12 @@ ANDROID_SERIAL=emulator-5562 ./gradlew :react-native-svg:connectedDebugAndroidTe
   --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
 ```
 
+The same patch makes `SVGLength` read a length that is not a number, such as the `-inf` Inkscape writes
+into filter regions, as no length. Without it, a repository `logo.svg` containing one throws
+`NumberFormatException` on the Android UI thread and closes the app when the workspace sidebar
+renders. `SvgLengthTest` covers it. Run it with `--tests com.horcrux.svg.SvgLengthTest` in place of the
+class argument above. Remove the hunk when the installed `react-native-svg` ignores invalid lengths.
+
 The locked `expo-modules-core@57.0.23` needs the patch installed by `npm install`.
 It backports
 [Expo's Activity-result launcher fix](https://github.com/expo/expo/pull/49634): changing
