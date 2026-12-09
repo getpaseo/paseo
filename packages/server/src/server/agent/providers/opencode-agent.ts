@@ -1084,17 +1084,15 @@ async function collectOpenCodeImportableSessionsFromSdk(
     throw new Error(`Failed to list OpenCode sessions: ${JSON.stringify(response.error)}`);
   }
 
-  return selectOpenCodeSessionsForWorkspace(response.data ?? [], options?.cwd)
-    .sort((left, right) => getOpenCodeSessionTimestamp(right) - getOpenCodeSessionTimestamp(left))
-    .slice(0, limit)
-    .map((session) => ({
-      providerHandleId: session.id,
-      cwd: session.directory,
-      title: normalizeOpenCodeSessionTitle(session.title),
-      firstPromptPreview: null,
-      lastPromptPreview: null,
-      lastActivityAt: new Date(getOpenCodeSessionTimestamp(session)),
-    }));
+  const workspaceSessions = selectOpenCodeSessionsForWorkspace(response.data ?? [], options?.cwd);
+  return selectTopOpenCodeSessions(workspaceSessions, limit).map((session) => ({
+    providerHandleId: session.id,
+    cwd: session.directory,
+    title: normalizeOpenCodeSessionTitle(session.title),
+    firstPromptPreview: null,
+    lastPromptPreview: null,
+    lastActivityAt: new Date(getOpenCodeSessionTimestamp(session)),
+  }));
 }
 
 function selectOpenCodeSessionsForWorkspace(
@@ -1121,8 +1119,167 @@ function normalizeOpenCodeSessionTitle(title: string | null | undefined): string
   return normalized ? normalized : null;
 }
 
-function getOpenCodeSessionTimestamp(session: OpenCodePersistedSession): number {
+export interface OpenCodeSessionTimestampSource {
+  time?: { updated?: number; created?: number } | undefined;
+}
+
+export function getOpenCodeSessionTimestamp(session: OpenCodeSessionTimestampSource): number {
   return session.time?.updated ?? session.time?.created ?? 0;
+}
+
+function sortOpenCodeSessionsFallback<TSession extends OpenCodeSessionTimestampSource>(
+  sessions: readonly TSession[],
+  limit?: number,
+): TSession[] {
+  const sorted = sessions
+    .slice()
+    .sort((left, right) => getOpenCodeSessionTimestamp(right) - getOpenCodeSessionTimestamp(left));
+  return limit === undefined ? sorted : sorted.slice(0, limit);
+}
+
+function siftDownOpenCodeSessionHeap(
+  heapTimes: Float64Array,
+  heapIndices: Uint32Array,
+  size: number,
+  startPos: number,
+  time: number,
+  index: number,
+): void {
+  let pos = startPos;
+  const half = size >>> 1;
+  while (pos < half) {
+    let child = (pos << 1) + 1;
+    let childTime = heapTimes[child]!;
+    let childIndex = heapIndices[child]!;
+    const right = child + 1;
+    if (right < size) {
+      const rightTime = heapTimes[right]!;
+      const rightIndex = heapIndices[right]!;
+      if (rightTime < childTime || (rightTime === childTime && rightIndex > childIndex)) {
+        child = right;
+        childTime = rightTime;
+        childIndex = rightIndex;
+      }
+    }
+    if (time < childTime || (time === childTime && index > childIndex)) {
+      break;
+    }
+    heapTimes[pos] = childTime;
+    heapIndices[pos] = childIndex;
+    pos = child;
+  }
+  heapTimes[pos] = time;
+  heapIndices[pos] = index;
+}
+
+function selectTopOneOpenCodeSession<TSession extends OpenCodeSessionTimestampSource>(
+  sessions: readonly TSession[],
+): TSession[] {
+  let bestIndex = 0;
+  let bestTime = getOpenCodeSessionTimestamp(sessions[0]!);
+  if (Number.isNaN(bestTime)) {
+    return sortOpenCodeSessionsFallback(sessions, 1);
+  }
+  for (let i = 1; i < sessions.length; i += 1) {
+    const time = getOpenCodeSessionTimestamp(sessions[i]!);
+    if (time <= bestTime) continue;
+    if (Number.isNaN(time)) {
+      return sortOpenCodeSessionsFallback(sessions, 1);
+    }
+    bestTime = time;
+    bestIndex = i;
+  }
+  return [sessions[bestIndex]!];
+}
+
+function selectTopKOpenCodeSessionsHeap<TSession extends OpenCodeSessionTimestampSource>(
+  sessions: readonly TSession[],
+  k: number,
+): TSession[] {
+  const heapTimes = new Float64Array(k);
+  const heapIndices = new Uint32Array(k);
+  for (let i = 0; i < k; i += 1) {
+    const time = getOpenCodeSessionTimestamp(sessions[i]!);
+    if (Number.isNaN(time)) {
+      return sortOpenCodeSessionsFallback(sessions, k);
+    }
+    heapTimes[i] = time;
+    heapIndices[i] = i;
+  }
+  for (let i = (k >>> 1) - 1; i >= 0; i -= 1) {
+    siftDownOpenCodeSessionHeap(heapTimes, heapIndices, k, i, heapTimes[i]!, heapIndices[i]!);
+  }
+  let rootTime = heapTimes[0]!;
+  for (let i = k; i < sessions.length; i += 1) {
+    const time = getOpenCodeSessionTimestamp(sessions[i]!);
+    if (time <= rootTime) continue;
+    if (Number.isNaN(time)) {
+      return sortOpenCodeSessionsFallback(sessions, k);
+    }
+    siftDownOpenCodeSessionHeap(heapTimes, heapIndices, k, 0, time, i);
+    rootTime = heapTimes[0]!;
+  }
+  const result: TSession[] = [];
+  for (let pos = k - 1; pos > 0; pos -= 1) {
+    result.push(sessions[heapIndices[0]!]!);
+    siftDownOpenCodeSessionHeap(heapTimes, heapIndices, pos, 0, heapTimes[pos]!, heapIndices[pos]!);
+  }
+  result.push(sessions[heapIndices[0]!]!);
+  result.reverse();
+  return result;
+}
+
+function selectTopKOpenCodeSessionsFull<TSession extends OpenCodeSessionTimestampSource>(
+  sessions: readonly TSession[],
+  k: number,
+): TSession[] {
+  const len = sessions.length;
+  const times = new Float64Array(len);
+  const indices = new Uint32Array(len);
+  for (let i = 0; i < len; i += 1) {
+    const time = getOpenCodeSessionTimestamp(sessions[i]!);
+    if (Number.isNaN(time)) {
+      return sortOpenCodeSessionsFallback(sessions, k);
+    }
+    times[i] = time;
+    indices[i] = i;
+  }
+  indices.sort((left, right) => times[right]! - times[left]! || left - right);
+  const result: TSession[] = [];
+  for (let i = 0; i < k; i += 1) {
+    result.push(sessions[indices[i]!]!);
+  }
+  return result;
+}
+
+export function selectTopOpenCodeSessions<TSession extends OpenCodeSessionTimestampSource>(
+  sessions: readonly TSession[],
+  limit?: number,
+): TSession[] {
+  const len = sessions.length;
+  if (len === 0) {
+    return [];
+  }
+  let k: number;
+  if (limit === undefined) {
+    k = len;
+  } else {
+    const maxResults = Math.floor(limit);
+    if (!(maxResults > 0)) {
+      return [];
+    }
+    k = maxResults < len ? maxResults : len;
+  }
+  if (len === 1) {
+    return [sessions[0]!];
+  }
+  if (k === 1) {
+    return selectTopOneOpenCodeSession(sessions);
+  }
+  if (k < len && k <= len >>> 1) {
+    return selectTopKOpenCodeSessionsHeap(sessions, k);
+  }
+  return selectTopKOpenCodeSessionsFull(sessions, k);
 }
 
 function resolveOpenCodeReplayTimestamp(params: {
