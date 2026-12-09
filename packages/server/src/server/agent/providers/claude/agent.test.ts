@@ -1699,6 +1699,7 @@ describe("ClaudeAgentSession features", () => {
             { toolUseID: approvedCall },
           );
           const [proposal] = session.getPendingPermissions();
+          expect(session.getDeferredPlanApprovalId?.()).toBeUndefined();
           const events: AgentStreamEvent[] = [];
           session.subscribe((event) => events.push(event));
           const defer = () =>
@@ -1714,6 +1715,7 @@ describe("ClaudeAgentSession features", () => {
           expect(session.getPendingPermissions()).toEqual([proposal]);
           expect(events.filter(isPermissionResolvedEvent)).toEqual([]);
           await session.interrupt();
+          expect(session.getDeferredPlanApprovalId?.()).toBe(proposal!.id);
           await session.setMode("acceptEdits");
           const launch = session as unknown as { ensureQuery(): Promise<unknown> };
           vi.spyOn(launch, "ensureQuery").mockRejectedValueOnce(
@@ -1733,6 +1735,7 @@ describe("ClaudeAgentSession features", () => {
           expect(session.describePersistence()?.metadata?.annotatedPlanApprovals).toBeUndefined();
 
           await session.startTurn("Implement with notes", options);
+          expect(session.getDeferredPlanApprovalId?.()).toBeUndefined();
           expect(session.getPendingPermissions()).toEqual([]);
           handle = session.describePersistence();
           expect(handle?.metadata?.annotatedPlanApprovals).toEqual([approvedCall]);

@@ -1315,6 +1315,7 @@ export class AgentManager {
     string,
     { agent: ActiveManagedAgent; requestId: string; startup: AbortController }
   >();
+  private readonly planReviewPreparations = new WeakSet<PendingForegroundRun>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
@@ -5687,6 +5688,11 @@ export class AgentManager {
         // its prompt, so wait for it outside the lane, where Stop can still reach it. A start
         // that outlasts the rescue timeout is canceled like any other run.
         const starting = this.runs.getPendingRun(agent.id);
+        if (starting && this.planReviewPreparations.has(starting)) {
+          this.abortPlanReviewStart(agentId);
+          if (starting === stalledStart) throw new AgentRunCancellationError(agentId, "replace");
+          return { status: "starting" as const, run: starting };
+        }
         if (starting && starting.start.status !== "started" && starting !== stalledStart) {
           return { status: "starting" as const, run: starting };
         }
@@ -6056,8 +6062,15 @@ export class AgentManager {
       });
     };
     const reserveStartup = async () => {
-      if (mode === "implement")
-        return this.startPlanImplementation(agent, review.provider, reserve);
+      if (mode === "implement") {
+        return this.startPlanImplementation({
+          agent,
+          provider: review.provider,
+          permissionRequestId,
+          signal,
+          reserve,
+        });
+      }
       const stream = await this.runForegroundMutation(agentId, async () => reserve());
       return { started: this.startPlanReviewTurn(agentId, stream) };
     };
@@ -6073,14 +6086,22 @@ export class AgentManager {
     return { disposition: "turn_started", started };
   }
 
-  private readPlanReview(
+  private requirePlanProposal(
     agent: ActiveManagedAgent,
     permissionRequestId: string,
-  ): { provider: "claude" | "codex"; plan: string } {
+  ): AgentPermissionRequest {
     const request = agent.session
       .getPendingPermissions()
       .find((pending) => pending.id === permissionRequestId && pending.kind === "plan");
     if (!request) throw new Error("This plan is no longer awaiting review.");
+    return request;
+  }
+
+  private readPlanReview(
+    agent: ActiveManagedAgent,
+    permissionRequestId: string,
+  ): { provider: "claude" | "codex"; plan: string } {
+    const request = this.requirePlanProposal(agent, permissionRequestId);
     // The permission belongs to the underlying adapter, including for custom profiles.
     const { provider } = request;
     if (provider !== "claude" && provider !== "codex") {
@@ -6132,37 +6153,72 @@ export class AgentManager {
     });
   }
 
-  private async startPlanImplementation(
-    agent: ActiveManagedAgent,
-    provider: "claude" | "codex",
-    reserve: () => AsyncGenerator<AgentStreamEvent>,
-  ): Promise<{ started: Promise<void> }> {
-    const { id: agentId } = agent;
-    // Reload acquires lifecycle before foreground. Reserve and configure in that same order.
-    const { stream, restoreMode } = await this.runLifecycleMutation(agentId, () =>
-      this.runForegroundMutation(agentId, async () => {
-        const iterator = reserve();
-        const pending = this.runs.getPendingRun(agentId);
-        try {
-          const rollback = await this.preparePlanImplementation(agent, provider);
-          return { stream: iterator, restoreMode: rollback };
-        } catch (error) {
-          if (pending) this.runs.settleForegroundRun(agentId, pending.token);
-          throw error;
-        }
-      }),
-    );
-    const started = this.startPlanReviewTurn(agentId, stream).catch(async (error: unknown) => {
-      await this.runLifecycleMutation(agentId, async () => {
-        if (this.agents.get(agentId) === agent && !this.hasInFlightRun(agentId)) {
-          await restoreMode();
-        }
-      }).catch((restoreError: unknown) => {
-        this.logger.warn({ err: restoreError, agentId }, "Failed to restore plan mode");
-      });
-      throw error;
+  private async startPlanImplementation(input: {
+    agent: ActiveManagedAgent;
+    provider: "claude" | "codex";
+    permissionRequestId: string;
+    signal: AbortSignal;
+    reserve: () => AsyncGenerator<AgentStreamEvent>;
+  }): Promise<{ started: Promise<void> }> {
+    const { agent, provider, permissionRequestId, signal, reserve } = input;
+    const agentId = agent.id;
+    let markReserved!: () => void;
+    const reserved = new Promise<void>((resolveReservation) => {
+      markReserved = resolveReservation;
     });
+    // Match reload's lock order. Once the run is reserved, release both the foreground
+    // and delivery lanes. The lifecycle lane still serializes provider settings and reload.
+    const preparation = this.runLifecycleMutation(agentId, async () => {
+      const { stream, pending } = await this.runForegroundMutation(agentId, async () => {
+        const iterator = reserve();
+        const run = this.runs.getPendingRun(agentId);
+        if (!run) throw new Error("The plan review turn was not reserved.");
+        this.planReviewPreparations.add(run);
+        return { stream: iterator, pending: run };
+      });
+      markReserved();
+
+      let restoreMode: (() => Promise<void>) | undefined;
+      try {
+        signal.throwIfAborted();
+        restoreMode = await this.preparePlanImplementation(agent, provider);
+        signal.throwIfAborted();
+        if (this.agents.get(agentId) !== agent || this.runs.getPendingRun(agentId) !== pending) {
+          throw new Error("The agent changed before the plan review could start.");
+        }
+        this.requirePlanProposal(agent, permissionRequestId);
+        this.planReviewPreparations.delete(pending);
+        return { admission: this.startPlanReviewTurn(agentId, stream), restoreMode };
+      } catch (error) {
+        if (restoreMode) await this.restorePlanReviewMode(agentId, restoreMode);
+        this.runs.settleForegroundRun(agentId, pending.token);
+        throw signal.reason ?? error;
+      }
+    });
+    const started = preparation.then(async ({ admission, restoreMode }) => {
+      try {
+        return await admission;
+      } catch (error) {
+        await this.restorePlanReviewMode(agentId, () =>
+          this.runLifecycleMutation(agentId, async () => {
+            if (this.agents.get(agentId) === agent && !this.hasInFlightRun(agentId)) {
+              await restoreMode();
+            }
+          }),
+        );
+        throw error;
+      }
+    });
+    await Promise.race([reserved, started]);
     return { started };
+  }
+
+  private async restorePlanReviewMode(agentId: string, restoreMode: () => Promise<void>) {
+    try {
+      await restoreMode();
+    } catch (err) {
+      this.logger.warn({ err, agentId }, "Failed to restore plan mode");
+    }
   }
 
   private async preparePlanImplementation(
@@ -6295,6 +6351,12 @@ export class AgentManager {
     return cause === "stop" ? { status: "settled" } : { status: "not_running" };
   }
 
+  private abortPlanReviewStart(agentId: string): void {
+    this.planReviewStarts
+      .get(agentId)
+      ?.startup.abort(new AgentTurnStartCanceledError(PLAN_REVIEW_CANCELED_MESSAGE));
+  }
+
   private async cancelAgentRunNow({
     agentId,
     cause,
@@ -6304,9 +6366,7 @@ export class AgentManager {
     cause: RunCancellationCause;
     stopEntry?: ActiveStopCancellation;
   }): Promise<AgentRunCancellationResult> {
-    this.planReviewStarts
-      .get(agentId)
-      ?.startup.abort(new AgentTurnStartCanceledError(PLAN_REVIEW_CANCELED_MESSAGE));
+    this.abortPlanReviewStart(agentId);
     const agent = this.requireSessionAgent(agentId);
     const run =
       this.runs.getRun(agentId) ??
@@ -6327,6 +6387,12 @@ export class AgentManager {
           stopEntry.forceRequested = true;
         }
       }
+    }
+
+    if (run.kind === "foreground" && this.planReviewPreparations.has(run)) {
+      // No provider turn has been sent. Keep the reservation until mode rollback finishes so a
+      // new prompt cannot run with the canceled review's permissions.
+      return { status: cause === "stop" ? "settled" : "refused" };
     }
 
     const interruptAcknowledged = await this.interruptSession({
@@ -8428,13 +8494,14 @@ export class AgentManager {
     const review = this.planReviewStarts.get(agent.id);
     // Terminal events during startup belong to a different turn than a proposal still
     // held by the provider. Keep it actionable if the review never reaches admission.
-    const preservedRequestId =
+    const inFlightReviewId =
       review?.agent === agent &&
       agent.session.getPendingPermissions().some((request) => request.id === review.requestId)
         ? review.requestId
         : undefined;
+    const deferredApprovalId = agent.session.getDeferredPlanApprovalId?.();
     for (const [requestId] of agent.pendingPermissions) {
-      if (requestId === preservedRequestId) continue;
+      if (requestId === inFlightReviewId || requestId === deferredApprovalId) continue;
       agent.pendingPermissions.delete(requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(agent.id, {

@@ -896,6 +896,8 @@ export interface AgentSession {
   getCurrentMode(): Promise<string | null>;
   setMode(modeId: string): Promise<void | AgentProviderNotice>;
   getPendingPermissions(): AgentPermissionRequest[];
+  /** A provider-held plan approval whose native request was released and survives turn termination. */
+  getDeferredPlanApprovalId?(): string | undefined;
   respondToPermission(
     requestId: string,
     response: AgentPermissionResponse,

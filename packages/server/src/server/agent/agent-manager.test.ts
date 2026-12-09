@@ -13102,12 +13102,17 @@ test.each([
   ["codex", "codex", "startup failed"],
   ["codex", "codex", "stopped"],
   ["claude", "claude", "stopped"],
+  ["claude", "claude", "stop during mode preparation"],
+  ["claude", "claude", "replace during mode preparation"],
+  ["claude", "claude", "stop after deferral timeout"],
   ["claude", "claude", "reloaded"],
 ] as const)(
   "plan review for %s as %s with outcome %s",
   async (provider, configuredProvider, outcome) => {
     const startingRevision = deferred<void>();
     const releaseRevision = deferred<void>();
+    const preparingMode = deferred<void>();
+    const releaseMode = deferred<void>();
     const startingImplementation = deferred<AbortSignal>();
     const releaseImplementation = deferred<void>();
     const releasePlanningTurn = deferred<void>();
@@ -13120,7 +13125,10 @@ test.each([
     });
     let mode = "plan";
     let implementationAttempts = 0;
-    const replacing = outcome.startsWith("replace ");
+    let deferredPlanApprovalId: string | undefined;
+    let planningInterrupted = false;
+    const slowPreparation = outcome.endsWith("during mode preparation");
+    const replacing = outcome.endsWith("startup");
     let request: AgentPermissionRequest | undefined = {
       id: "plan-request",
       provider,
@@ -13143,8 +13151,16 @@ test.each([
       }
 
       override async setMode(modeId = "acceptEdits") {
+        if (modeId === "acceptEdits" && slowPreparation) {
+          preparingMode.resolve();
+          await releaseMode.promise;
+        }
         mode = modeId;
         calls.push(`mode:${mode}`);
+      }
+
+      getDeferredPlanApprovalId() {
+        return deferredPlanApprovalId;
       }
 
       async applyOptions(options: ProviderOptions) {
@@ -13156,12 +13172,17 @@ test.each([
           if (request) this.pushEvent({ type: "permission_requested", provider, request });
           void (async () => {
             await releasePlanningTurn.promise;
-            this.pushEvent({ type: "turn_completed", provider, turnId: "planning" });
+            this.pushEvent({
+              type: planningInterrupted ? "turn_canceled" : "turn_completed",
+              provider,
+              turnId: "planning",
+            });
           })();
           return { turnId: "planning" };
         }
         if (prompt === "Composer replacement") {
           calls.push(prompt);
+          if (slowPreparation) expect(mode).toBe("plan");
           this.pushEvent({ type: "turn_completed", provider, turnId: "replacement" });
           return { turnId: "replacement" };
         }
@@ -13192,6 +13213,7 @@ test.each([
       }
 
       override async interrupt() {
+        planningInterrupted = outcome === "stop after deferral timeout";
         releasePlanningTurn.resolve();
         releaseImplementation.resolve();
       }
@@ -13204,6 +13226,7 @@ test.each([
         if (!request || !response) throw new Error("No permission response available");
         if (options?.deferPlanApproval) {
           expect(response).toMatchObject({ behavior: "deny", interrupt: true });
+          deferredPlanApprovalId = request.id;
           permissionAnswered.resolve();
           return;
         }
@@ -13214,6 +13237,7 @@ test.each([
           resolution: response,
         });
         request = undefined;
+        deferredPlanApprovalId = undefined;
       }
     }
 
@@ -13316,6 +13340,100 @@ test.each([
         "Composer replacement",
       ]);
     };
+    const input = {
+      agentId: agent.id,
+      permissionRequestId: "plan-request",
+      action: "implement_with_notes" as const,
+      text: "Use the replacement text.",
+    };
+    const expectRetryAfterDeferralTimeout = async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const timedOut = expect(manager.reviewPlan(input, delivery)).rejects.toThrow(
+          "The planning turn did not finish in time.",
+        );
+        await permissionAnswered.promise;
+        await vi.advanceTimersByTimeAsync(15_000);
+        await timedOut;
+      } finally {
+        vi.useRealTimers();
+      }
+      const proposal = request;
+      expect(manager.getPendingPermissions(agent.id)).toEqual([proposal]);
+      await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+      await planning;
+      expect(manager.getPendingPermissions(agent.id)).toEqual([proposal]);
+      expect(events).not.toContainEqual(
+        expect.objectContaining({ type: "permission_resolved", requestId: "plan-request" }),
+      );
+      releaseImplementation.resolve();
+      await manager.reviewPlan(input, delivery);
+      expect(calls).toEqual(["mode:acceptEdits", expect.stringContaining(input.text)]);
+      expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+    };
+    const expectCancellationDuringPreparation = async (outcomeCheck: Promise<void>) => {
+      await preparingMode.promise;
+      if (outcome === "replace during mode preparation") {
+        const dispatchingReplacement = deferred<void>();
+        const replacement = delivery.sendDirect(
+          {
+            recipientId: agent.id,
+            prompt: "Composer replacement",
+            activeTurnBehavior: "interrupt",
+          },
+          (joined) => {
+            dispatchingReplacement.resolve();
+            return startAgentRun(manager, agent.id, joined.prompt, logger, {
+              replaceRunning: true,
+            });
+          },
+        );
+        await dispatchingReplacement.promise;
+        // Let the replacement reach its foreground admission while the mode RPC is pending.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        releaseMode.resolve();
+        const result = await replacement;
+        expect(result.disposition).toBe("turn_started");
+        if (result.disposition === "turn_started") await result.started;
+        await outcomeCheck;
+        expect(calls).toEqual(["mode:acceptEdits", "mode:plan", "Composer replacement"]);
+        return;
+      }
+      await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+      expect(calls).toEqual([]);
+      expect(implementationAttempts).toBe(0);
+      releaseMode.resolve();
+      await outcomeCheck;
+      expect(calls).toEqual(["mode:acceptEdits", "mode:plan"]);
+      expect(manager.getPendingPermissions(agent.id)).toEqual([request]);
+      releaseImplementation.resolve();
+      await manager.reviewPlan(input, delivery);
+      expect(calls.at(-1)).toContain(input.text);
+      expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+    };
+    const expectRetryAfterRejectedImplementation = async () => {
+      expect(calls).toEqual(
+        provider === "claude"
+          ? ["mode:acceptEdits", "mode:plan"]
+          : ["plan-mode:false", "plan-mode:true"],
+      );
+      expect(manager.getPendingPermissions(agent.id)).toEqual([request]);
+      if (outcome === "stopped") {
+        expect(manager.getAgent(agent.id)).toMatchObject({
+          lifecycle: "idle",
+          lastError: undefined,
+        });
+        expect(
+          events.filter((event) => event.type === "turn_canceled" || event.type === "turn_failed"),
+        ).toEqual([expect.objectContaining({ type: "turn_canceled", reason: "interrupted" })]);
+        expect(
+          (await manager.getTimeline(agent.id)).filter((item) => item.type === "assistant_message"),
+        ).toEqual([]);
+      }
+      await manager.reviewPlan(input, delivery);
+      expect(calls.at(-1)).toContain("Use the replacement text.");
+      expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+    };
     const planning = manager.runAgent(agent.id, planningPrompt);
     try {
       await vi.waitFor(() => expect(agent.pendingPermissions.has("plan-request")).toBe(true));
@@ -13382,16 +13500,11 @@ test.each([
         return;
       }
 
-      const input = {
-        agentId: agent.id,
-        permissionRequestId: "plan-request",
-        action: "implement_with_notes" as const,
-        text: "Use the replacement text.",
-      };
       await expect(manager.reviewPlan({ ...input, text: "  " }, delivery)).rejects.toThrow(
         "Enter feedback",
       );
       if (outcome === "success") await queueScreenshot();
+      if (outcome === "stop after deferral timeout") return await expectRetryAfterDeferralTimeout();
       const review = manager.reviewPlan(input, delivery);
       const outcomeCheck =
         outcome === "success"
@@ -13416,6 +13529,7 @@ test.each([
         releasePlanningTurn.resolve();
         await planning;
       }
+      if (slowPreparation) return await expectCancellationDuringPreparation(outcomeCheck);
       const signal = await startingImplementation.promise;
       await expect(
         manager.respondToPermission(agent.id, "plan-request", { behavior: "deny" }),
@@ -13427,34 +13541,7 @@ test.each([
         releaseImplementation.resolve();
       }
       await outcomeCheck;
-      if (outcome !== "success") {
-        expect(calls).toEqual(
-          provider === "claude"
-            ? ["mode:acceptEdits", "mode:plan"]
-            : ["plan-mode:false", "plan-mode:true"],
-        );
-        expect(manager.getPendingPermissions(agent.id)).toEqual([request]);
-        if (outcome === "stopped") {
-          expect(manager.getAgent(agent.id)).toMatchObject({
-            lifecycle: "idle",
-            lastError: undefined,
-          });
-          expect(
-            events.filter(
-              (event) => event.type === "turn_canceled" || event.type === "turn_failed",
-            ),
-          ).toEqual([expect.objectContaining({ type: "turn_canceled", reason: "interrupted" })]);
-          expect(
-            (await manager.getTimeline(agent.id)).filter(
-              (item) => item.type === "assistant_message",
-            ),
-          ).toEqual([]);
-        }
-        await manager.reviewPlan(input, delivery);
-        expect(calls.at(-1)).toContain("Use the replacement text.");
-        expect(manager.getPendingPermissions(agent.id)).toEqual([]);
-        return;
-      }
+      if (outcome !== "success") return await expectRetryAfterRejectedImplementation();
       await expect(manager.reviewPlan(input, delivery)).rejects.toThrow(
         "no longer awaiting review",
       );
@@ -13472,6 +13559,7 @@ test.each([
       );
     } finally {
       unsubscribe();
+      releaseMode.resolve();
       releaseRevision.resolve();
       releaseImplementation.resolve();
       releasePlanningTurn.resolve();

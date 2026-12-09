@@ -3391,6 +3391,10 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
+  getDeferredPlanApprovalId(): string | undefined {
+    return this.deferredPlanApproval?.request.id;
+  }
+
   getPendingPermissions(): AgentPermissionRequest[] {
     const pending = Array.from(this.pendingPermissions.values()).map((entry) => entry.request);
     if (this.deferredPlanApproval) pending.push(this.deferredPlanApproval.request);
