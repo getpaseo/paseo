@@ -8,10 +8,10 @@ export {
   ShellLayoutProvider,
   useCenterChromeLayout,
   useCenterRegionLayout,
+  useLeadingPresentation,
   useLeadingRegionLayout,
   useShellChromeCorners,
   useShellLayout,
-  useShellLayoutOptional,
   useTrailingRegionLayout,
   type ShellLayoutProviderProps,
 } from "./provider";

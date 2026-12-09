@@ -1,5 +1,4 @@
-import { useWindowLayout, resolveDesktopDivisionLayout } from "@/window-layout";
-import { useShellLayoutOptional } from "@/shell-layout/provider";
+import { useLeadingRegionLayout } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { subscribeMobilePanelSelection } from "./selection";
 
@@ -30,11 +29,13 @@ import {
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
+<<<<<<< HEAD
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
+=======
+>>>>>>> b8e2f5b789 (fix(app): address Phase 2 shell layout review findings)
 import { hasSoftwareKeyboard } from "@/keyboard";
 import {
   usePanelStore,
@@ -82,42 +83,11 @@ interface FinishGestureInput {
 
 const MobilePanelsContext = createContext<MobilePanelsRuntime | null>(null);
 
-/**
- * The left sidebar's width: the full window for the compact drawer, the saved sidebar width
- * clamped to the safe viewport on wide layouts. The wide dock, its overlay, and the gestures that
- * drag it all read this one value.
- */
-function useResolvedLeftPanelWidth(windowWidth: number): number {
-  const shellLayout = useShellLayoutOptional();
-  const isCompact = useIsCompactFormFactor();
-  const insets = useSafeAreaInsets();
-  const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
-  const { height: windowHeight } = useViewportSnapshot();
-  const divisionLayout = resolveDesktopDivisionLayout({
-    geometry: useWindowLayout(),
-    windowWidth,
-    windowHeight,
-    leftInset: insets.left,
-    rightInset: insets.right,
-  });
-  if (shellLayout !== null) {
-    return shellLayout.leading.width;
-  }
-  if (isCompact) return windowWidth;
-  return (
-    divisionLayout?.sidebarWidth ??
-    resolveDesktopSidebarWidth({
-      requestedWidth: sidebarWidth,
-      viewportWidth: windowWidth - insets.left - insets.right,
-    })
-  );
-}
-
 export function MobilePanelsProvider({ children }: { children: ReactNode }) {
-  const shellLayout = useShellLayoutOptional();
-  const { width: viewportWidth } = useViewportSnapshot();
-  const windowWidth = shellLayout?.viewport.width ?? viewportWidth;
-  const leftPanelWidth = useResolvedLeftPanelWidth(windowWidth);
+  const leading = useLeadingRegionLayout();
+  const { width: windowWidth } = useViewportSnapshot();
+  const leftPanelWidth = leading.width;
+  const leadingDisallowsOverlay = !leading.suspended && leading.placement !== "overlay";
   const initialSelection = useRef(usePanelStore.getState().mobilePanel).current;
   const position = useSharedValue(getMobilePanelAnchor(initialSelection.target));
   const motionState = useSharedValue(createMobilePanelMotionState(initialSelection));
@@ -206,6 +176,22 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     },
     [animateTransition, motionState],
   );
+
+  const snapLeadingClosedOnUI = useCallback(() => {
+    "worklet";
+    if (motionState.value.target === "agent-list" || position.value < 0) {
+      cancelAnimation(position);
+      position.value = 0;
+    }
+  }, [motionState, position]);
+
+  // When a rotation or toggle docks/hides the leading sidebar, snap any stale left overlay anchor
+  // to 0 before first paint (pure worklet update — zero React state change or double render).
+  useLayoutEffect(() => {
+    if (leadingDisallowsOverlay) {
+      scheduleOnUI(snapLeadingClosedOnUI);
+    }
+  }, [leadingDisallowsOverlay, snapLeadingClosedOnUI]);
 
   useLayoutEffect(() => {
     return subscribeMobilePanelSelection((selection) => {

@@ -5,6 +5,7 @@ export type MobilePanelView = "agent" | "agent-list" | "file-explorer";
 export interface MobilePanelSelection {
   target: MobilePanelView;
   revision: number;
+  /** True when motion must snap immediately without animating (e.g. uncoordinated back or layout drop). */
   immediate?: boolean;
 }
 
@@ -29,11 +30,6 @@ export interface PanelLayoutInput {
 
 /** Sidebar presentation; suspended retains an overlay while Settings covers it. */
 export type LeftSidebarPresentation = "overlay" | "dock" | "hidden" | "suspended";
-
-/** The panels app chrome presents, which decide the mobile panel targets that can stay selected. */
-export interface PanelLayout extends PanelLayoutInput {
-  leftSidebar: LeftSidebarPresentation;
-}
 
 export interface PanelCoreState {
   mobilePanel: MobilePanelSelection;
@@ -92,26 +88,8 @@ export function dropOverlayAgentList(selection: MobilePanelSelection): MobilePan
   return {
     target: selection.target === "agent-list" ? "agent" : selection.target,
     revision: selection.revision + 1,
+    immediate: true,
   };
-}
-
-/**
- * Keeps only the targets the layout presents. The `file-explorer` target exists on compact layouts
- * only; a wide layout docks the Explorer instead, and a stale target there would block the
- * navigation swipe, which begins only from `agent`.
- */
-export function reconcileMobilePanel(
-  selection: MobilePanelSelection,
-  layout: PanelLayout,
-): MobilePanelSelection {
-  const sidebarReconciled =
-    layout.leftSidebar === "overlay" || layout.leftSidebar === "suspended"
-      ? selection
-      : dropOverlayAgentList(selection);
-  if (!layout.isCompact && sidebarReconciled.target === "file-explorer") {
-    return setMobilePanelTarget(sidebarReconciled, "agent");
-  }
-  return sidebarReconciled;
 }
 
 const ExplorerTabSchema = z.enum(["changes", "files", "pr"]);

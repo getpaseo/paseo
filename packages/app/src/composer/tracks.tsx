@@ -410,7 +410,10 @@ const styles = StyleSheet.create((theme) => {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: bySizing({ touch: resolveLayoutValue(MENU_ITEM_HEIGHT, true), pointer: 32 }),
+    minHeight: bySizing({
+      touch: resolveLayoutValue(MENU_ITEM_HEIGHT, { compactLayout: true }),
+      pointer: 32,
+    }),
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: bySizing({ touch: theme.spacing[2], pointer: theme.spacing[1] }),

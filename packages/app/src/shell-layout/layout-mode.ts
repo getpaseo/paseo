@@ -8,7 +8,11 @@ import { isCompactViewportWidth } from "./viewport-model";
  */
 export type WorkspaceLayoutMode = "compact" | "single-pane" | "split-panes";
 
-export function resolveWorkspaceLayoutMode(canDockSidebars: boolean): WorkspaceLayoutMode {
+export function resolveWorkspaceLayoutMode({
+  canDockSidebars,
+}: {
+  canDockSidebars: boolean;
+}): WorkspaceLayoutMode {
   if (!canDockSidebars) return "compact";
   return supportsDesktopPaneSplits() ? "split-panes" : "single-pane";
 }
@@ -16,7 +20,7 @@ export function resolveWorkspaceLayoutMode(canDockSidebars: boolean): WorkspaceL
 export function resolveInitialWorkspaceLayoutMode(): WorkspaceLayoutMode {
   const width = Dimensions.get("window").width;
   if (!Number.isFinite(width) || width <= 0) {
-    return resolveWorkspaceLayoutMode(true);
+    return resolveWorkspaceLayoutMode({ canDockSidebars: true });
   }
-  return resolveWorkspaceLayoutMode(!isCompactViewportWidth(width));
+  return resolveWorkspaceLayoutMode({ canDockSidebars: !isCompactViewportWidth(width) });
 }

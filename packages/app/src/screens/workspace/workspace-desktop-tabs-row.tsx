@@ -1203,9 +1203,43 @@ function useWorkspaceTabTrackSnapshot(input: {
   return synchronousTrackSnapshot ?? retainedTrackSnapshot;
 }
 
-function useResolvedTabRailWidth(availableWidth: number | undefined): number {
+function useResolvedTabRailWidth(availableWidth: number | undefined): {
+  tabsContainerWidth: number;
+  handleTabsContainerLayout: (event: LayoutChangeEvent) => void;
+} {
   const centerChrome = useCenterChromeLayout();
-  return availableWidth ?? centerChrome.tabRailWidth;
+  const baseWidth = availableWidth ?? centerChrome.tabRailWidth;
+  // Seed synchronously from ShellLayout (zero blank-frame barrier on Frame 1), while tracking live
+  // interactive resize deltas during split-divider or Explorer drags before pointer release commits.
+  const [dragOverride, setDragOverride] = useState<{
+    baseWidth: number;
+    measuredWidth: number;
+  } | null>(null);
+  const tabsContainerWidth =
+    dragOverride !== null && dragOverride.baseWidth === baseWidth
+      ? dragOverride.measuredWidth
+      : baseWidth;
+
+  const handleTabsContainerLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const nextWidth = Math.floor(event.nativeEvent.layout.width);
+      if (nextWidth <= 0) {
+        return;
+      }
+      setDragOverride((current) => {
+        if (nextWidth === baseWidth) {
+          return null;
+        }
+        if (current?.baseWidth === baseWidth && current.measuredWidth === nextWidth) {
+          return current;
+        }
+        return { baseWidth, measuredWidth: nextWidth };
+      });
+    },
+    [baseWidth],
+  );
+
+  return { tabsContainerWidth, handleTabsContainerLayout };
 }
 
 function ResolvedWorkspaceDesktopTabsRow({
@@ -1246,7 +1280,7 @@ function ResolvedWorkspaceDesktopTabsRow({
 }: ResolvedWorkspaceDesktopTabsRowProps) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const tabsContainerWidth = useResolvedTabRailWidth(availableWidth);
+  const { tabsContainerWidth, handleTabsContainerLayout } = useResolvedTabRailWidth(availableWidth);
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const tabScrollBoundary = useHorizontalScrollBoundary();
   const { labelMeasurements, handleTabLabelLayout } = useTabLabelMeasurements(expectedTabKeys);
@@ -1462,6 +1496,7 @@ function ResolvedWorkspaceDesktopTabsRow({
     <View
       style={[styles.tabsContainer, onSidebar && styles.tabsContainerSidebar]}
       testID="workspace-tabs-row"
+      onLayout={handleTabsContainerLayout}
     >
       <View
         style={styles.tabLabelMeasurements}

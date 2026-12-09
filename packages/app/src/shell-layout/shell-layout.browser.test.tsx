@@ -8,6 +8,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
+import { SidebarFooter } from "@/components/left-sidebar";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
@@ -23,6 +24,7 @@ import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/la
 import {
   ShellLayoutProvider,
   useCenterChromeLayout,
+  useLeadingPresentation,
   useLeadingRegionLayout,
   useTrailingRegionLayout,
 } from "./provider";
@@ -82,6 +84,38 @@ function makeIntent(overrides: Partial<ShellIntent> = {}): ShellIntent {
     consumesWideTopInset: true,
     ...overrides,
   };
+}
+
+const FOOTER_LABELS = {
+  addProject: "Add project",
+  hosts: "Hosts",
+  settings: "Settings",
+  searchHosts: "Search hosts",
+  usage: "Usage",
+};
+const FOOTER_TEST_INTENT = makeIntent({
+  leadingPreferredWidth: 200,
+  touchPrimaryPointer: true,
+  leadingUsageItemShown: false,
+});
+
+function SidebarFooterHarness({ queryClient }: { queryClient: QueryClient }) {
+  return (
+    <TabRailProviders queryClient={queryClient}>
+      <ViewportProvider>
+        <ShellLayoutProvider intent={FOOTER_TEST_INTENT} reconcileOverlayStore={false}>
+          <SidebarFooter
+            handleOpenProject={NOOP}
+            handleSettings={NOOP}
+            labels={FOOTER_LABELS}
+            handleAddHost={NOOP}
+            handleManageHosts={NOOP}
+            handleOpenHostSettings={NOOP}
+          />
+        </ShellLayoutProvider>
+      </ViewportProvider>
+    </TabRailProviders>
+  );
 }
 
 const TAB_RAIL_INTENT = makeIntent({ trailingWantedOpen: true });
@@ -200,44 +234,22 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="header-compact"]')).toBeNull();
   });
 
-  it("provides Frame-1 SidebarFooter inline/overflow actions without an empty rowWidth=0 pass", async () => {
+  it("renders real SidebarFooter inline buttons and overflow trigger on Frame 1 without an empty rowWidth=0 pass", async () => {
     await setBrowserViewport(600, 800);
-
-    const observedInlineCounts: number[] = [];
-    let latestActions: { inline: readonly string[]; overflow: readonly string[] } | null = null;
-
-    function FooterProbe() {
-      const leading = useLeadingRegionLayout();
-      observedInlineCounts.push(leading.footerInlineActions.length);
-      latestActions = {
-        inline: leading.footerInlineActions,
-        overflow: leading.footerOverflowActions,
-      };
-      return null;
-    }
-
-    const intent = makeIntent({
-      leadingPreferredWidth: 200,
-      touchPrimaryPointer: true,
-      leadingUsageItemShown: false,
-    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     await act(async () => {
-      root.render(
-        <ViewportProvider>
-          <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
-            <FooterProbe />
-          </ShellLayoutProvider>
-        </ViewportProvider>,
-      );
+      root.render(<SidebarFooterHarness queryClient={queryClient} />);
     });
 
-    // Zero blank-footer (0-action) first render
-    expect(observedInlineCounts).toEqual([3]);
-    expect(latestActions).toEqual({
-      inline: ["add-project", "hosts", "settings"],
-      overflow: ["usage", "help"],
-    });
+    // At 200px wide on touch (44px controls, 1px right border -> 199px), Frame 1 immediately
+    // renders add-project, hosts, overflow trigger, and settings without waiting for onLayout.
+    expect(container.querySelector('[data-testid="sidebar-add-project"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-footer-overflow"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-settings"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-help"]')).toBeNull();
   });
 
   it("mounts FloatingHeaderLayout with deterministic Frame-1 topOverlayInset (never bounces from 0)", async () => {
@@ -276,6 +288,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     let centerChromeRenders = 0;
     let trailingRenders = 0;
     let leadingRenders = 0;
+    let presentationRenders = 0;
 
     const CenterProbe = React.memo(function CenterProbe() {
       centerChromeRenders++;
@@ -292,6 +305,11 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       const leading = useLeadingRegionLayout();
       return <Text testID="footer-count">{leading.footerInlineActions.length}</Text>;
     });
+    const PresentationProbe = React.memo(function PresentationProbe() {
+      presentationRenders++;
+      const presentation = useLeadingPresentation();
+      return <Text testID="leading-presentation">{presentation}</Text>;
+    });
 
     function Harness({ usageItemShown }: { usageItemShown: boolean }) {
       const intent = makeIntent({
@@ -302,6 +320,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
         <ViewportProvider>
           <ShellLayoutProvider intent={intent}>
             <LeadingProbe />
+            <PresentationProbe />
             <CenterProbe />
             <TrailingProbe />
           </ShellLayoutProvider>
@@ -316,24 +335,37 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="tab-rail-width"]')?.textContent).toBe("640");
     expect(container.querySelector('[data-testid="trailing-width"]')?.textContent).toBe("320");
     expect(container.querySelector('[data-testid="footer-count"]')?.textContent).toBe("5");
+    expect(container.querySelector('[data-testid="leading-presentation"]')?.textContent).toBe(
+      "dock",
+    );
     expect(useWorkspaceLayoutStore.getState().layoutMode).toBe("split-panes");
 
     const centerBefore = centerChromeRenders;
     const trailingBefore = trailingRenders;
     const leadingBefore = leadingRenders;
+    const presentationBefore = presentationRenders;
 
-    // Toggling usageItemShown only changes LeadingRegionContext; center & trailing do not rerender
+    // Toggling usageItemShown only changes LeadingRegionContext; center, trailing, and
+    // presentation-only workspace row subscribers do not rerender.
     await act(async () => {
       root.render(<Harness usageItemShown={true} />);
     });
     expect(leadingRenders).toBe(leadingBefore + 1);
+    expect(presentationRenders).toBe(presentationBefore);
     expect(centerChromeRenders).toBe(centerBefore);
     expect(trailingRenders).toBe(trailingBefore);
     expect(container.querySelector('[data-testid="footer-count"]')?.textContent).toBe("4");
 
+    // Changing viewport height while presentation stays docked does not rerender presentation subscribers.
+    await setBrowserViewport(1280, 900);
+    expect(presentationRenders).toBe(presentationBefore);
+
     // Crossing below 600px updates workspaceLayoutStore.layoutMode synchronously via ViewportProvider
     await setBrowserViewport(480, 800);
     await expect.poll(() => useWorkspaceLayoutStore.getState().layoutMode).toBe("compact");
+    expect(container.querySelector('[data-testid="leading-presentation"]')?.textContent).toBe(
+      "overlay",
+    );
 
     // Widening back above 600px drops stale compact file-explorer overlay and restores split-panes
     act(() => {
@@ -344,6 +376,23 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     await setBrowserViewport(1280, 800);
     await expect.poll(() => useWorkspaceLayoutStore.getState().layoutMode).toBe("split-panes");
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(usePanelStore.getState().mobilePanel.immediate).toBe(true);
+
+    // Portrait with agent-list overlay open -> landscape with docked sidebar drops agent-list
+    // with immediate: true so MobilePanelsProvider snaps instead of animating from stale anchor.
+    await setBrowserViewport(480, 800);
+    act(() => {
+      usePanelStore.getState().openDesktopAgentList();
+      usePanelStore.getState().showMobileAgentList();
+    });
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
+
+    await setBrowserViewport(1280, 800);
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(usePanelStore.getState().mobilePanel.immediate).toBe(true);
+    act(() => {
+      usePanelStore.getState().closeDesktopAgentList();
+    });
   });
 
   it("reconciles stale leading overlay target and bumps revision when leading docks", async () => {

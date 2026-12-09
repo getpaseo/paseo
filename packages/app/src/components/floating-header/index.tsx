@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useId, useState, type ReactNode } from "react";
-import { View, type LayoutChangeEvent } from "react-native";
+import { createContext, useContext, useId, type ReactNode } from "react";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal, PortalHost } from "@gorhom/portal";
 import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
@@ -40,7 +40,7 @@ interface FloatingHeaderLayoutProps {
 /**
  * Stacks a header above content, or floats it over the content behind a fade. Children keep the
  * same tree position in both modes, so toggling `floating` never remounts them.
- * Derives deterministic initial height from `ShellLayout` so mount and rotation never bounce from 0.
+ * Header height is owned authoritatively by `ShellLayout` so mount and rotation never bounce from 0.
  */
 export function FloatingHeaderLayout({
   header,
@@ -50,32 +50,7 @@ export function FloatingHeaderLayout({
 }: FloatingHeaderLayoutProps) {
   const overlayHostName = useId();
   const centerChrome = useCenterChromeLayout();
-  const expectedHeaderHeight = headerHeightProp ?? centerChrome.headerHeight;
-  const [measuredOverride, setMeasuredOverride] = useState<{
-    expected: number;
-    measured: number;
-  } | null>(null);
-  const handleHeaderLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const measured = Math.round(event.nativeEvent.layout.height);
-      if (measured <= 0) return;
-      if (Math.abs(measured - expectedHeaderHeight) <= 1) {
-        setMeasuredOverride((current) => (current === null ? null : null));
-        return;
-      }
-      setMeasuredOverride((current) =>
-        current?.expected === expectedHeaderHeight && current.measured === measured
-          ? current
-          : { expected: expectedHeaderHeight, measured },
-      );
-    },
-    [expectedHeaderHeight],
-  );
-
-  const resolvedHeaderHeight =
-    measuredOverride?.expected === expectedHeaderHeight
-      ? measuredOverride.measured
-      : expectedHeaderHeight;
+  const resolvedHeaderHeight = headerHeightProp ?? centerChrome.headerHeight;
   const overlayClearance = floating ? resolvedHeaderHeight : 0;
 
   return (
@@ -96,12 +71,7 @@ export function FloatingHeaderLayout({
             backdrop="surfaceWorkspace"
             style={styles.fade}
           />
-          <View
-            testID="floating-header"
-            collapsable={false}
-            pointerEvents="box-none"
-            onLayout={handleHeaderLayout}
-          >
+          <View testID="floating-header" collapsable={false} pointerEvents="box-none">
             {header}
           </View>
         </View>

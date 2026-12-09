@@ -1,5 +1,10 @@
 import type { EdgeInsets } from "react-native-safe-area-context";
-import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
+import { MIN_DESKTOP_CENTER_WIDTH } from "@/components/desktop-sidebar-layout";
+import {
+  MIN_EXPLORER_SIDEBAR_WIDTH,
+  MIN_WORKSPACE_BODY_WIDTH,
+  resolveExplorerSidebarWidth,
+} from "@/components/explorer-sidebar-layout";
 import {
   resolveSidebarFooterLayout,
   sidebarFooterActions,
@@ -7,9 +12,16 @@ import {
 import {
   controlSizingForLayout,
   resolveControlSizing,
-  TOUCH_TARGET,
-} from "@/components/ui/control-sizing";
+  TOOLBAR_CONTROL_SIZES,
+} from "@/components/ui/control-geometry";
+import {
+  BAR_HEIGHT,
+  COMPACT_CONTENT_WIDTH,
+  HEADER_INNER_HEIGHT_MOBILE,
+  HEADER_TOP_PADDING_MOBILE,
+} from "@/constants/layout";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
+import { SPACING } from "@/styles/theme";
 import {
   resolveDesktopDivisionLayout,
   resolveWorkspaceActionPlacement,
@@ -30,15 +42,7 @@ import type {
 } from "./types";
 import { isCompactViewportWidth, ZERO_SAFE_AREA_INSETS } from "./viewport-model";
 
-const MIN_CENTER_WITH_LEADING = 400;
-const MIN_WORKSPACE_CENTER_WIDTH = 360;
-const MIN_TRAILING_WIDTH = 240;
-const COMPACT_HEADER_MAX_WIDTH = 500;
-const WIDE_HEADER_INNER_HEIGHTS = { touch: TOUCH_TARGET, pointer: 36 } as const;
-const COMPACT_HEADER_INNER_HEIGHT = 56;
-const COMPACT_HEADER_TOP_PADDING = 8;
-const FOOTER_ROW_PADDING = 8;
-const FOOTER_CONTROL_SIZES = { touch: TOUCH_TARGET, pointer: 28 } as const;
+const FOOTER_ROW_PADDING = SPACING[2];
 
 function toWindowLayout(viewport: ViewportSnapshot): WindowLayout | null {
   if (
@@ -62,7 +66,7 @@ function toWindowLayout(viewport: ViewportSnapshot): WindowLayout | null {
 function clampLeadingWidth(requestedWidth: number, usableWidth: number): number {
   const maximumVisibleWidth = Math.max(
     MIN_SIDEBAR_WIDTH,
-    Math.min(MAX_SIDEBAR_WIDTH, usableWidth - MIN_CENTER_WITH_LEADING),
+    Math.min(MAX_SIDEBAR_WIDTH, usableWidth - MIN_DESKTOP_CENTER_WIDTH),
   );
   return Math.max(MIN_SIDEBAR_WIDTH, Math.min(maximumVisibleWidth, requestedWidth));
 }
@@ -96,7 +100,13 @@ function resolveTopObstructionWidths(viewport: ViewportSnapshot): {
   return { topLeft, topRight };
 }
 
-function resolveSizing(compact: boolean, touchPrimaryPointer: boolean | undefined) {
+function resolveSizing({
+  compact,
+  touchPrimaryPointer,
+}: {
+  compact: boolean;
+  touchPrimaryPointer: boolean | undefined;
+}) {
   if (touchPrimaryPointer === undefined) {
     return controlSizingForLayout(compact);
   }
@@ -105,9 +115,9 @@ function resolveSizing(compact: boolean, touchPrimaryPointer: boolean | undefine
 
 function resolveEffectiveTrailingMinWidth(minWidth: number): number {
   if (Number.isFinite(minWidth) && minWidth > 0) {
-    return Math.max(MIN_TRAILING_WIDTH, minWidth);
+    return Math.max(MIN_EXPLORER_SIDEBAR_WIDTH, minWidth);
   }
-  return MIN_TRAILING_WIDTH;
+  return MIN_EXPLORER_SIDEBAR_WIDTH;
 }
 
 function resolveLeadingPlacement(input: {
@@ -252,19 +262,22 @@ function resolveCenterChrome(input: {
   obstructions: { topLeft: number; topRight: number };
 }): CenterChromeGeometry {
   const headerVariant =
-    !input.canDockSidebars || input.centerWidth < COMPACT_HEADER_MAX_WIDTH ? "compact" : "full";
+    !input.canDockSidebars || input.centerWidth < COMPACT_CONTENT_WIDTH ? "compact" : "full";
   const showsTabRail = headerVariant === "full";
   const floatingHeader = !input.canDockSidebars && input.intent.floatingHeaderEligible;
 
-  const wideSizing = resolveSizing(false, input.intent.touchPrimaryPointer);
-  const wideHeaderInnerHeight = WIDE_HEADER_INNER_HEIGHTS[wideSizing];
+  const wideSizing = resolveSizing({
+    compact: false,
+    touchPrimaryPointer: input.intent.touchPrimaryPointer,
+  });
+  const wideHeaderInnerHeight = BAR_HEIGHT[wideSizing];
   const usesCompactTitlebarHeight =
     input.viewport.topBand !== null ||
     (input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode);
 
   let headerHeight = input.centerTopInset + wideHeaderInnerHeight;
   if (headerVariant === "compact" && !usesCompactTitlebarHeight) {
-    headerHeight = input.centerTopInset + COMPACT_HEADER_TOP_PADDING + COMPACT_HEADER_INNER_HEIGHT;
+    headerHeight = input.centerTopInset + HEADER_TOP_PADDING_MOBILE + HEADER_INNER_HEIGHT_MOBILE;
   }
 
   const centerTabRailObstruction =
@@ -287,16 +300,14 @@ function resolveLeadingVisibility(input: {
   placement: RegionPlacement;
   suspended: boolean;
   suspendedVisible: boolean;
-  effectiveOverlay: ActiveShellOverlay;
 }): { visible: boolean; interactive: boolean } {
   if (input.suspended) {
     return { visible: input.suspendedVisible, interactive: true };
   }
-  if (input.placement === "dock") {
+  // An overlay host stays mounted and visible so MobilePanelOverlay can drive
+  // opening/closing swipe gestures from its animated Reanimated position.
+  if (input.placement === "dock" || input.placement === "overlay") {
     return { visible: true, interactive: true };
-  }
-  if (input.placement === "overlay") {
-    return { visible: input.effectiveOverlay === "leading", interactive: true };
   }
   return { visible: false, interactive: false };
 }
@@ -321,7 +332,7 @@ function resolveLeadingDockState(input: {
   const requiredCenterAndTrailing = input.trailingDocked
     ? Math.max(
         input.intent.centerMinWidth,
-        MIN_WORKSPACE_CENTER_WIDTH + input.effectiveTrailingMinWidth,
+        MIN_WORKSPACE_BODY_WIDTH + input.effectiveTrailingMinWidth,
       )
     : input.intent.centerMinWidth;
 
@@ -381,7 +392,12 @@ function resolveLeadingFooter(input: {
     input.leadingWidth - input.leadingInsets.left - input.leadingInsets.right - leadingBorderWidth,
   );
   const footerControlSize =
-    FOOTER_CONTROL_SIZES[resolveSizing(!input.canDockSidebars, input.touchPrimaryPointer)];
+    TOOLBAR_CONTROL_SIZES[
+      resolveSizing({
+        compact: !input.canDockSidebars,
+        touchPrimaryPointer: input.touchPrimaryPointer,
+      })
+    ];
   const footerLayout = resolveSidebarFooterLayout({
     rowWidth: footerRowWidth,
     controlSize: footerControlSize,
@@ -530,7 +546,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     placement: leadingPlacement,
     suspended: leadingSuspended,
     suspendedVisible: intent.leadingSuspendedVisible,
-    effectiveOverlay,
   });
   const trailingVisible = resolveTrailingVisible(trailingPlacement, effectiveOverlay);
 

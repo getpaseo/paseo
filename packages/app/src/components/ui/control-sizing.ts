@@ -76,7 +76,10 @@ export function mapLayout(value: LayoutValue, map: (height: number) => number): 
 }
 
 /** Resolves a scalar or breakpoint layout value for code outside a stylesheet. */
-export function resolveLayoutValue(value: LayoutValue, compactLayout: boolean): number {
+export function resolveLayoutValue(
+  value: LayoutValue,
+  { compactLayout }: { compactLayout: boolean },
+): number {
   if (typeof value === "number") return value;
   return compactLayout ? value.xs : value.md;
 }

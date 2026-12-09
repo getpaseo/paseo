@@ -4,19 +4,10 @@ import { commitsPressOnPointerDown } from "@/constants/touch-timing";
 import { isNative } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { isMousePress } from "@/keyboard";
-import { useShellLayoutOptional } from "@/shell-layout/provider";
+import { useLeadingPresentation } from "@/shell-layout/provider";
 import { usePanelStore, type LeftSidebarPresentation } from "@/stores/panel-store";
 import { acceptWorkspaceRowPress, acceptsWorkspaceRowPressDown } from "../accept";
 import { RowFeedback, type RowFeedbackHandle } from "./feedback";
-
-function resolveLeftSidebarPresentation(
-  shellLayout: ReturnType<typeof useShellLayoutOptional>,
-  fallback: LeftSidebarPresentation,
-): LeftSidebarPresentation {
-  if (!shellLayout) return fallback;
-  if (shellLayout.leading.suspended) return "suspended";
-  return shellLayout.leading.placement;
-}
 
 export function useWorkspaceRowPress({
   didLongPressRef,
@@ -28,9 +19,7 @@ export function useWorkspaceRowPress({
   selected: boolean;
 }) {
   const feedback = useRef<RowFeedbackHandle>(null);
-  const shellLayout = useShellLayoutOptional();
-  const fallbackLeftSidebar = usePanelStore((state) => state.layout.leftSidebar);
-  const leftSidebar = resolveLeftSidebarPresentation(shellLayout, fallbackLeftSidebar);
+  const leftSidebar = useLeadingPresentation();
   const leftSidebarRef = useRef<LeftSidebarPresentation>(leftSidebar);
   leftSidebarRef.current = leftSidebar;
   const docked = leftSidebar === "dock";

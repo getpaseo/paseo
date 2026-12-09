@@ -1990,7 +1990,7 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   },
   itemWide: {
     gap: theme.spacing[2],
-    minHeight: resolveLayoutValue(density.tightRowHeight, false),
+    minHeight: resolveLayoutValue(density.tightRowHeight, { compactLayout: false }),
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
     backgroundColor: "transparent",
@@ -2030,7 +2030,7 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   },
   pickerTriggerWide: {
     gap: theme.spacing[2],
-    minHeight: resolveLayoutValue(density.tightRowHeight, false),
+    minHeight: resolveLayoutValue(density.tightRowHeight, { compactLayout: false }),
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
     backgroundColor: "transparent",

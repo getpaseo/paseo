@@ -24,7 +24,14 @@ import {
   useSidebarSelectionStore,
   useWorkspaceSelectionPress,
 } from "@/sidebar-selection";
-import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, usePanelStore } from "@/stores/panel-store";
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  type LeftSidebarPresentation,
+} from "@/stores/panel-store";
+import { ShellLayoutProvider } from "@/shell-layout/provider";
+import type { ShellIntent } from "@/shell-layout/types";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useWorkspaceRowPress } from "../../../modules/paseo-press-feedback";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 
@@ -165,6 +172,40 @@ function SidebarProbe({
   );
 }
 
+let setHostSidebarPresentation: ((presentation: LeftSidebarPresentation) => void) | null = null;
+
+function intentForSidebarPresentation(presentation: LeftSidebarPresentation): ShellIntent {
+  return {
+    chromeEnabled: presentation !== "hidden",
+    focusMode: false,
+    leadingWantedDocked: presentation === "dock",
+    leadingPreferredWidth: DEFAULT_SIDEBAR_WIDTH,
+    trailingWantedOpen: false,
+    trailingPreferredWidth: 320,
+    trailingMinWidth: 240,
+    centerMinWidth: 0,
+    activeOverlay: presentation === "overlay" ? "leading" : "none",
+    leadingSuspended: presentation === "suspended",
+    leadingSuspendedVisible: false,
+    floatingHeaderEligible: false,
+    hasTopLeftWindowControls: false,
+    leadingUsageItemShown: false,
+  };
+}
+
+function TestShellWrapper({ children }: { children: React.ReactNode }) {
+  const [presentation, setPresentation] = React.useState<LeftSidebarPresentation>("hidden");
+  setHostSidebarPresentation = setPresentation;
+  const intent = React.useMemo(() => intentForSidebarPresentation(presentation), [presentation]);
+  return (
+    <ViewportProvider>
+      <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+        {children}
+      </ShellLayoutProvider>
+    </ViewportProvider>
+  );
+}
+
 function mountHost(
   entries: readonly SidebarWorkspaceEntry[],
   sidebarWidth = DEFAULT_SIDEBAR_WIDTH,
@@ -186,12 +227,14 @@ function mountHost(
       <QueryClientProvider client={queryClient}>
         <I18nextProvider i18n={i18n}>
           <SafeAreaProvider>
-            <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
-              <FallbackArchiveProbe />
-              <ToastProvider>
-                <SidebarProbe entries={entries} entriesByKey={entriesByKey} />
-              </ToastProvider>
-            </ActionRegistryProvider>
+            <TestShellWrapper>
+              <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
+                <FallbackArchiveProbe />
+                <ToastProvider>
+                  <SidebarProbe entries={entries} entriesByKey={entriesByKey} />
+                </ToastProvider>
+              </ActionRegistryProvider>
+            </TestShellWrapper>
           </SafeAreaProvider>
         </I18nextProvider>
       </QueryClientProvider>,
@@ -202,13 +245,13 @@ function mountHost(
 afterEach(() => {
   core = null;
   capturedSidebarToast = null;
+  setHostSidebarPresentation = null;
   fallbackArchiveCount = 0;
   navigatedKeys = [];
   archivedKeys = [];
   disabledKeys = new Set();
   rowLongPressRefs.clear();
   act(() => {
-    usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "hidden" });
     useSidebarSelectionStore.getState().exit();
   });
   releaseVisibleKeys?.();
@@ -397,7 +440,7 @@ function touchTap(element: HTMLElement) {
 
 function dockSidebar() {
   act(() => {
-    usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "dock" });
+    setHostSidebarPresentation?.("dock");
   });
 }
 
@@ -510,7 +553,7 @@ describe("sidebar workspace row presses on the docked sidebar", () => {
     for (const leftSidebar of ["overlay", "hidden"] as const) {
       navigatedKeys = [];
       act(() => {
-        usePanelStore.getState().applyPanelLayout({ isCompact: true, leftSidebar });
+        setHostSidebarPresentation?.(leftSidebar);
       });
       const press = mouse(row("a"));
       act(() => press.down());

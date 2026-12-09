@@ -405,6 +405,24 @@ describe("solveShellLayout", () => {
     expect(windowsDocked.trailing.tabRailWidth).toBe(320 - 138);
   });
 
+  it("keeps unsuspended compact overlay host visible when activeOverlay is none so opening swipes stay visible", () => {
+    const idleCompact = solveShellLayout(
+      makeViewport({ width: 420, height: 800 }),
+      makeIntent({ activeOverlay: "none", chromeEnabled: true }),
+    );
+    expect(idleCompact.leading.placement).toBe("overlay");
+    expect(idleCompact.leading.visible).toBe(true);
+    expect(idleCompact.leading.interactive).toBe(true);
+
+    const noChromeCompact = solveShellLayout(
+      makeViewport({ width: 420, height: 800 }),
+      makeIntent({ activeOverlay: "none", chromeEnabled: false }),
+    );
+    expect(noChromeCompact.leading.placement).toBe("hidden");
+    expect(noChromeCompact.leading.visible).toBe(false);
+    expect(noChromeCompact.leading.interactive).toBe(false);
+  });
+
   it("preserves suspended compact leading overlay behind pushed Settings screen", () => {
     const opening = solveShellLayout(
       makeViewport({ width: 420, height: 800 }),

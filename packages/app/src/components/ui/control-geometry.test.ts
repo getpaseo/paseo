@@ -97,10 +97,10 @@ describe("control sizing gate", () => {
     expect(mapLayout(44, (value) => value + 8)).toBe(52);
     expect(mapLayout({ xs: 44, md: 32 }, (value) => value + 8)).toEqual({ xs: 52, md: 40 });
     expect(mapLayout({ xs: 44, md: 32 }, () => 10)).toBe(10);
-    expect(resolveLayoutValue(44, true)).toBe(44);
-    expect(resolveLayoutValue(44, false)).toBe(44);
-    expect(resolveLayoutValue({ xs: 44, md: 32 }, true)).toBe(44);
-    expect(resolveLayoutValue({ xs: 44, md: 32 }, false)).toBe(32);
+    expect(resolveLayoutValue(44, { compactLayout: true })).toBe(44);
+    expect(resolveLayoutValue(44, { compactLayout: false })).toBe(44);
+    expect(resolveLayoutValue({ xs: 44, md: 32 }, { compactLayout: true })).toBe(44);
+    expect(resolveLayoutValue({ xs: 44, md: 32 }, { compactLayout: false })).toBe(32);
   });
 
   it("keeps a device without a touch primary pointer on pointer sizes from md up", () => {
@@ -256,14 +256,16 @@ describe("control geometry", () => {
     for (const compact of [true, false]) {
       expect(
         geometry.fieldTextSm.lineHeight +
-          resolveLayoutValue(geometry.fieldControlSm.paddingVertical, compact) * 2 +
+          resolveLayoutValue(geometry.fieldControlSm.paddingVertical, { compactLayout: compact }) *
+            2 +
           borderWidth * 2,
-      ).toBe(resolveLayoutValue(geometry.fieldControlSm.minHeight, compact));
+      ).toBe(resolveLayoutValue(geometry.fieldControlSm.minHeight, { compactLayout: compact }));
       expect(
         geometry.fieldTextMd.lineHeight +
-          resolveLayoutValue(geometry.fieldControlMd.paddingVertical, compact) * 2 +
+          resolveLayoutValue(geometry.fieldControlMd.paddingVertical, { compactLayout: compact }) *
+            2 +
           borderWidth * 2,
-      ).toBe(resolveLayoutValue(geometry.fieldControlMd.minHeight, compact));
+      ).toBe(resolveLayoutValue(geometry.fieldControlMd.minHeight, { compactLayout: compact }));
     }
 
     // Inline actions (clear, password reveal) take the full touch target on touch without
@@ -271,14 +273,16 @@ describe("control geometry", () => {
     expect(geometry.fieldInlineActionMd.width).toEqual({ xs: TOUCH_TARGET, md: 24 });
     expect(geometry.fieldInlineActionMd.height).toEqual({ xs: TOUCH_TARGET, md: 24 });
     expect(
-      resolveLayoutValue(geometry.fieldInlineActionMd.height, true) +
-        resolveLayoutValue(geometry.fieldInlineActionMd.marginVertical, true) * 2,
+      resolveLayoutValue(geometry.fieldInlineActionMd.height, { compactLayout: true }) +
+        resolveLayoutValue(geometry.fieldInlineActionMd.marginVertical, { compactLayout: true }) *
+          2,
     ).toBe(geometry.fieldTextMd.lineHeight);
     expect(geometry.fieldInlineActionSm.width).toEqual({ xs: 32, md: 20 });
     expect(geometry.fieldInlineActionSm.height).toEqual({ xs: 32, md: 20 });
     expect(
-      resolveLayoutValue(geometry.fieldInlineActionSm.height, true) +
-        resolveLayoutValue(geometry.fieldInlineActionSm.marginVertical, true) * 2,
+      resolveLayoutValue(geometry.fieldInlineActionSm.height, { compactLayout: true }) +
+        resolveLayoutValue(geometry.fieldInlineActionSm.marginVertical, { compactLayout: true }) *
+          2,
     ).toBe(geometry.fieldTextSm.lineHeight);
   });
 
@@ -330,7 +334,7 @@ describe("control geometry", () => {
     );
     for (const compact of [true, false]) {
       expect(geometry.segmentedSegmentMd.paddingHorizontal).toBeLessThan(
-        resolveLayoutValue(geometry.buttonMd.paddingHorizontal, compact),
+        resolveLayoutValue(geometry.buttonMd.paddingHorizontal, { compactLayout: compact }),
       );
     }
   });

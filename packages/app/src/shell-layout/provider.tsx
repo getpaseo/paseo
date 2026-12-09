@@ -9,7 +9,12 @@ import {
 } from "react";
 import type { EdgeInsets } from "react-native-safe-area-context";
 import { isWeb } from "@/constants/platform";
-import { DEFAULT_SIDEBAR_WIDTH, usePanelStore, type MobilePanelView } from "@/stores/panel-store";
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  usePanelStore,
+  type LeftSidebarPresentation,
+  type MobilePanelView,
+} from "@/stores/panel-store";
 import type { DesktopDivisionLayout } from "@/window-layout/model";
 import { solveShellLayout } from "./solver";
 import type {
@@ -31,6 +36,7 @@ import {
 
 const ShellLayoutContext = createContext<ShellLayout | null>(null);
 const LeadingRegionContext = createContext<LeadingRegionGeometry | null>(null);
+const LeadingPresentationContext = createContext<LeftSidebarPresentation | null>(null);
 const CenterRegionContext = createContext<CenterRegionGeometry | null>(null);
 const CenterChromeContext = createContext<CenterChromeGeometry | null>(null);
 const TrailingRegionContext = createContext<TrailingRegionGeometry | null>(null);
@@ -178,6 +184,9 @@ export function ShellLayoutProvider({
   const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
 
   const leading = useStableValue(solved.leading, areLeadingRegionsEqual);
+  const leadingPresentation: LeftSidebarPresentation = leading.suspended
+    ? "suspended"
+    : leading.placement;
   const centerChrome = useStableValue(solved.center.chrome, areCenterChromeEqual);
   const center = useStableValue(
     useMemo(() => ({ ...solved.center, chrome: centerChrome }), [solved.center, centerChrome]),
@@ -231,15 +240,17 @@ export function ShellLayoutProvider({
   return (
     <ShellLayoutContext.Provider value={layout}>
       <LeadingRegionContext.Provider value={leading}>
-        <CenterRegionContext.Provider value={center}>
-          <CenterChromeContext.Provider value={centerChrome}>
-            <TrailingRegionContext.Provider value={trailing}>
-              <ShellChromeCornersContext.Provider value={chromeCorners}>
-                {children}
-              </ShellChromeCornersContext.Provider>
-            </TrailingRegionContext.Provider>
-          </CenterChromeContext.Provider>
-        </CenterRegionContext.Provider>
+        <LeadingPresentationContext.Provider value={leadingPresentation}>
+          <CenterRegionContext.Provider value={center}>
+            <CenterChromeContext.Provider value={centerChrome}>
+              <TrailingRegionContext.Provider value={trailing}>
+                <ShellChromeCornersContext.Provider value={chromeCorners}>
+                  {children}
+                </ShellChromeCornersContext.Provider>
+              </TrailingRegionContext.Provider>
+            </CenterChromeContext.Provider>
+          </CenterRegionContext.Provider>
+        </LeadingPresentationContext.Provider>
       </LeadingRegionContext.Provider>
     </ShellLayoutContext.Provider>
   );
@@ -262,9 +273,9 @@ function noopSubscribe(): () => void {
   return () => {};
 }
 
-/** Reads `ShellLayout` if inside `ShellLayoutProvider`, or `null` in isolated subtrees. */
-export function useShellLayoutOptional(): ShellLayout | null {
-  return useContext(ShellLayoutContext);
+function readFallbackLeadingPresentation(): LeftSidebarPresentation {
+  const leading = readFallbackShellLayout().leading;
+  return leading.suspended ? "suspended" : leading.placement;
 }
 
 /** Reads the full synchronous `ShellLayout`, falling back cleanly outside `ShellLayoutProvider`. */
@@ -274,6 +285,20 @@ export function useShellLayout(): ShellLayout {
     layout !== null ? noopSubscribe : subscribeFallbackViewport,
     layout !== null ? () => layout : readFallbackShellLayout,
     layout !== null ? () => layout : readFallbackShellLayout,
+  );
+}
+
+/**
+ * Subscribes strictly to the leading sidebar's primitive presentation mode
+ * (`"dock" | "overlay" | "hidden" | "suspended"`), so workspace rows never rerender on
+ * unrelated window size or panel width changes.
+ */
+export function useLeadingPresentation(): LeftSidebarPresentation {
+  const presentation = useContext(LeadingPresentationContext);
+  return useSyncExternalStore(
+    presentation !== null ? noopSubscribe : subscribeFallbackViewport,
+    presentation !== null ? () => presentation : readFallbackLeadingPresentation,
+    presentation !== null ? () => presentation : readFallbackLeadingPresentation,
   );
 }
 
