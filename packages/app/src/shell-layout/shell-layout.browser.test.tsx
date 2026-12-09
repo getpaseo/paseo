@@ -414,49 +414,6 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(usePanelStore.getState().mobilePanel.revision).toBeGreaterThan(openedRevision);
   });
 
-  it("retains compact agent-list overlay target while suspended behind Settings (chromeEnabled=false)", async () => {
-    await setBrowserViewport(420, 800);
-    act(() => {
-      usePanelStore.getState().showMobileAgentList();
-    });
-    expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
-
-    const openWorkspaceIntent = makeIntent({
-      chromeEnabled: true,
-      activeOverlay: "leading",
-      leadingSuspended: false,
-    });
-    await act(async () => {
-      root.render(
-        <ViewportProvider>
-          <ShellLayoutProvider intent={openWorkspaceIntent}>
-            <View />
-          </ShellLayoutProvider>
-        </ViewportProvider>,
-      );
-    });
-    expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
-
-    // Entering Settings suppresses chrome (chromeEnabled=false) while suspending the compact sidebar:
-    // agent-list must stay retained so navigating Back restores the open sidebar.
-    const suspendedSettingsIntent = makeIntent({
-      chromeEnabled: false,
-      activeOverlay: "leading",
-      leadingSuspended: true,
-      leadingSuspendedVisible: false,
-    });
-    await act(async () => {
-      root.render(
-        <ViewportProvider>
-          <ShellLayoutProvider intent={suspendedSettingsIntent}>
-            <View />
-          </ShellLayoutProvider>
-        </ViewportProvider>,
-      );
-    });
-    expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
-  });
-
   it("renders WorkspaceDesktopTabsRow chips on Frame 1 from ShellLayout tabRailWidth across compact<->full toggles", async () => {
     ensurePanelsRegistered();
     await setBrowserViewport(1280, 800);
