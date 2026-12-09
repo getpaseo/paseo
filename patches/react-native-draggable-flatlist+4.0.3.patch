@@ -65,10 +65,15 @@ index 2abb4a2..c60dedf 100644
      onAnimValInit?: (animVals: ReturnType<typeof useAnimatedValues>) => void;
      itemEnteringAnimation?: AnimateProps<Animated.View>["entering"];
 diff --git a/node_modules/react-native-draggable-flatlist/src/components/CellRendererComponent.tsx b/node_modules/react-native-draggable-flatlist/src/components/CellRendererComponent.tsx
-index e4e861a..f485139 100644
+index e4e861a..f3bee68 100644
 --- a/node_modules/react-native-draggable-flatlist/src/components/CellRendererComponent.tsx
 +++ b/node_modules/react-native-draggable-flatlist/src/components/CellRendererComponent.tsx
-@@ -8,6 +8,7 @@ import {
+@@ -4,10 +4,12 @@ import {
+   LayoutChangeEvent,
+   MeasureLayoutOnSuccessCallback,
+   StyleProp,
++  View,
+   ViewStyle,
  } from "react-native";
  import Animated, {
    runOnUI,
@@ -76,7 +81,7 @@ index e4e861a..f485139 100644
    useAnimatedStyle,
    useSharedValue,
  } from "react-native-reanimated";
-@@ -40,12 +41,12 @@ function CellRendererComponent<T>(props: Props<T>) {
+@@ -40,12 +42,12 @@ function CellRendererComponent<T>(props: Props<T>) {
      keyExtractor,
      horizontal,
      layoutAnimationDisabled,
@@ -90,7 +95,7 @@ index e4e861a..f485139 100644
  
    const translate = useCellTranslate({
      cellOffset: offset,
-@@ -55,20 +56,6 @@ function CellRendererComponent<T>(props: Props<T>) {
+@@ -55,20 +57,6 @@ function CellRendererComponent<T>(props: Props<T>) {
  
    const isActive = activeKey === key;
  
@@ -111,7 +116,7 @@ index e4e861a..f485139 100644
    const updateCellMeasurements = useStableCallback(() => {
      const onSuccess: MeasureLayoutOnSuccessCallback = (x, y, w, h) => {
        if (isWeb && horizontal) x += scrollOffset.value;
-@@ -99,7 +86,6 @@ function CellRendererComponent<T>(props: Props<T>) {
+@@ -99,7 +87,6 @@ function CellRendererComponent<T>(props: Props<T>) {
    });
  
    const onCellLayout = useStableCallback((e?: LayoutChangeEvent) => {
@@ -119,7 +124,7 @@ index e4e861a..f485139 100644
      updateCellMeasurements();
      if (onLayout && e) onLayout(e);
    });
-@@ -162,14 +148,58 @@ function CellRendererComponent<T>(props: Props<T>) {
+@@ -162,14 +149,87 @@ function CellRendererComponent<T>(props: Props<T>) {
            ? itemLayoutAnimation
            : undefined
        }
@@ -136,13 +141,15 @@ index e4e861a..f485139 100644
 +      >
 +        <CellProvider isActive={isActive}>{children}</CellProvider>
 +      </CellTransformHost>
-     </Animated.View>
-   );
- }
- 
++    </Animated.View>
++  );
++}
++
 +// Owns the cell's drag translate. The list remounts it, with the cell's whole subtree, when a
 +// drop moves the cell: the reorder commit then paints the new slot with no translate, because a
 +// new view has no last animated transform for Reanimated to re-apply.
++// While no drag is active, render a plain View with no `useAnimatedStyle` hook so idle cells stay
++// out of ReanimatedCommitHook's per-commit ShadowTree cloning on Android Fabric.
 +function CellTransformHost({
 +  translate,
 +  dragging,
@@ -154,13 +161,40 @@ index e4e861a..f485139 100644
 +  horizontal: boolean;
 +  children: React.ReactNode;
 +}) {
++  if (!dragging) {
++    return (
++      <View
++        collapsable={false}
++        style={horizontal ? styles.row : styles.column}
++      >
++        {children}
++      </View>
++    );
++  }
++
++  return (
++    <DraggingCellTransformHost translate={translate} horizontal={horizontal}>
++      {children}
++    </DraggingCellTransformHost>
++  );
++}
++
++function DraggingCellTransformHost({
++  translate,
++  horizontal,
++  children,
++}: {
++  translate: SharedValue<number>;
++  horizontal: boolean;
++  children: React.ReactNode;
++}) {
 +  const { horizontalAnim } = useAnimatedValues();
 +  const animStyle = useAnimatedStyle(() => {
-+    const t = dragging ? translate.value : 0;
++    const t = translate.value;
 +    return {
 +      transform: [horizontalAnim.value ? { translateX: t } : { translateY: t }],
 +    };
-+  }, [translate, dragging]);
++  }, [translate]);
 +
 +  return (
 +    <Animated.View
@@ -168,10 +202,10 @@ index e4e861a..f485139 100644
 +      style={[horizontal ? styles.row : styles.column, animStyle]}
 +    >
 +      {children}
-+    </Animated.View>
-+  );
-+}
-+
+     </Animated.View>
+   );
+ }
+ 
 +const styles = {
 +  row: { flexDirection: "row" as const },
 +  column: { flexDirection: "column" as const },
@@ -635,6 +669,7 @@ index 1559352..33eb5de 100644
      />
    );
 diff --git a/node_modules/react-native-draggable-flatlist/src/components/NestableScrollContainer.tsx b/node_modules/react-native-draggable-flatlist/src/components/NestableScrollContainer.tsx
+index 61054a7..e83f93b 100644
 --- a/node_modules/react-native-draggable-flatlist/src/components/NestableScrollContainer.tsx
 +++ b/node_modules/react-native-draggable-flatlist/src/components/NestableScrollContainer.tsx
 @@ -1,6 +1,6 @@
@@ -646,7 +681,7 @@ diff --git a/node_modules/react-native-draggable-flatlist/src/components/Nestabl
  import Animated, { useAnimatedScrollHandler } from "react-native-reanimated";
  import {
    NestableScrollContainerProvider,
-@@ -8,7 +8,12 @@
+@@ -8,7 +8,12 @@ import {
  } from "../context/nestableScrollContainerContext";
  import { useStableCallback } from "../hooks/useStableCallback";
  
@@ -660,7 +695,7 @@ diff --git a/node_modules/react-native-draggable-flatlist/src/components/Nestabl
  
  function NestableScrollContainerInner(props: ScrollViewProps) {
    const {
-@@ -18,6 +23,7 @@
+@@ -18,6 +23,7 @@ function NestableScrollContainerInner(props: ScrollViewProps) {
      scrollableRef,
      outerScrollEnabled,
    } = useSafeNestableScrollContainerContext();
@@ -668,7 +703,7 @@ diff --git a/node_modules/react-native-draggable-flatlist/src/components/Nestabl
  
    const onScroll = useAnimatedScrollHandler({
      onScroll: ({ contentOffset }) => {
-@@ -37,13 +43,28 @@
+@@ -37,13 +43,28 @@ function NestableScrollContainerInner(props: ScrollViewProps) {
      props.onContentSizeChange?.(w, h);
    });
  
