@@ -76,7 +76,7 @@ export function pluginSidebarNavKey(
   return `plugin:${group.pluginId}:${group.contributionId}`;
 }
 
-function isBuiltinSidebarItemId<Section extends SidebarSection>(
+export function isBuiltinSidebarItemId<Section extends SidebarSection>(
   section: Section,
   key: string,
 ): key is BuiltinSidebarItemId<Section> {

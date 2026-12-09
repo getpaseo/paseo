@@ -26,7 +26,7 @@ import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useAppVisible } from "@/hooks/use-app-visible";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
+import { builtinSidebarNavLabelKey } from "@/sidebar-nav";
 import { useUsageDisplay } from "./display";
 import { useSidebarUsageHost } from "./hosts";
 import { useUsageHostReports } from "./queries";

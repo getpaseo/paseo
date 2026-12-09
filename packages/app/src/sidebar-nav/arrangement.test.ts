@@ -1,16 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import {
   arrangeSidebarItems,
+  moveSidebarItem,
+  setSidebarItemVisible,
   shownSidebarItems,
   sidebarPlaces,
+  type SidebarItemSources,
+  type SidebarLayout,
   type SidebarPlace,
-  type SidebarSections,
 } from "./arrangement";
 import {
-  moveSidebarNavItem,
   pluginSidebarNavKey,
-  resolveSidebarNavItems,
+  type PluginSidebarNavItem,
+  type SidebarNavItem,
   type SidebarNavPreference,
 } from "./model";
 
@@ -32,85 +35,75 @@ const inboxKey = pluginSidebarNavKey(inbox);
 const deploysKey = pluginSidebarNavKey(deploys);
 const linearKey = pluginSidebarNavKey(linear);
 
-function sections(input: {
+function sources(input: {
   header?: SidebarNavPreference[];
   footer?: SidebarNavPreference[];
   headerPlugins?: PluginSidebarGroup[];
   footerPlugins?: PluginSidebarGroup[];
-}): SidebarSections {
+}): SidebarItemSources {
   return {
-    header: resolveSidebarNavItems({
-      section: "header",
-      pluginGroups: input.headerPlugins ?? [],
-      preferences: input.header ?? [],
-    }),
-    footer: resolveSidebarNavItems({
-      section: "footer",
-      pluginGroups: input.footerPlugins ?? [],
-      preferences: input.footer ?? [],
-    }),
+    preferences: { header: input.header ?? [], footer: input.footer ?? [] },
+    pluginGroups: { header: input.headerPlugins ?? [], footer: input.footerPlugins ?? [] },
   };
 }
 
-/** What Settings › Sidebar lists: the places with something to choose, and their rows. */
-function settingsRows(places: SidebarPlace[]) {
-  return places
-    .map((place) => ({
-      place: place.id,
-      rows: place.entries
-        .filter((entry) => entry.configurable)
-        .map((entry) => ({
-          key: entry.item.key,
-          move: entry.move && [entry.move.up, entry.move.down],
-        })),
-    }))
-    .filter((place) => place.rows.length > 0);
+/** What Settings › Sidebar lists: each place with its rows and their arrows. */
+function listed(layout: SidebarLayout, from: SidebarItemSources) {
+  return sidebarPlaces(arrangeSidebarItems(layout, from)).map((place) => ({
+    place: place.id,
+    rows: place.entries.map((entry) => ({
+      key: entry.item.key,
+      move: entry.move && [entry.move.up, entry.move.down],
+    })),
+  }));
 }
 
 function shownKeys(place: SidebarPlace): string[] {
   return shownSidebarItems(place).map((item) => item.key);
 }
 
-describe("arrangeSidebarItems on compact", () => {
-  it("lists only Usage on a stock phone, and More always shows Schedules", () => {
-    const arrangement = arrangeSidebarItems(
-      "compact",
-      sections({ header: [{ key: "schedules", visible: false }] }),
-    );
+/** Applies a command's change to the sources, the way the settings store does. */
+function apply(
+  from: SidebarItemSources,
+  change: Partial<SidebarItemSources["preferences"]>,
+): SidebarItemSources {
+  return { ...from, preferences: { ...from.preferences, ...change } };
+}
 
-    expect(settingsRows(sidebarPlaces(arrangement))).toEqual([
+describe("arrangeSidebarItems on compact", () => {
+  it("lists only Usage on a stock phone", () => {
+    const stock = sources({});
+    const arrangement = arrangeSidebarItems("compact", stock);
+
+    expect(listed("compact", stock)).toEqual([
       { place: "listTop", rows: [{ key: "usage", move: null }] },
     ]);
     expect(shownKeys(arrangement.listTop)).toEqual(["usage"]);
-    expect(shownKeys(arrangement.plugins)).toEqual([]);
-    expect(shownKeys(arrangement.more)).toEqual(["schedules"]);
   });
 
-  it("moves Usage into More when the user switches it off", () => {
-    const arrangement = arrangeSidebarItems(
-      "compact",
-      sections({ footer: [{ key: "usage", visible: false }] }),
-    );
+  it("keeps Usage listed under Top of list when the user switches it off", () => {
+    const off = sources({ footer: [{ key: "usage", visible: false }] });
+    const arrangement = arrangeSidebarItems("compact", off);
 
+    expect(listed("compact", off)).toEqual([
+      { place: "listTop", rows: [{ key: "usage", move: null }] },
+    ]);
     expect(shownKeys(arrangement.listTop)).toEqual([]);
-    expect(shownKeys(arrangement.more)).toEqual(["schedules", "usage"]);
   });
 
   it("lists header plugins under Plugins and footer plugins under More, ordered among themselves", () => {
-    const arrangement = arrangeSidebarItems(
-      "compact",
-      sections({
-        headerPlugins: [inbox, deploys],
-        footerPlugins: [linear],
-        header: [
-          { key: inboxKey, visible: true },
-          { key: "new-workspace", visible: true },
-          { key: deploysKey, visible: false },
-        ],
-      }),
-    );
+    const from = sources({
+      headerPlugins: [inbox, deploys],
+      footerPlugins: [linear],
+      header: [
+        { key: inboxKey, visible: true },
+        { key: "new-workspace", visible: true },
+        { key: deploysKey, visible: false },
+      ],
+    });
+    const arrangement = arrangeSidebarItems("compact", from);
 
-    expect(settingsRows(sidebarPlaces(arrangement))).toEqual([
+    expect(listed("compact", from)).toEqual([
       { place: "listTop", rows: [{ key: "usage", move: null }] },
       {
         place: "plugins",
@@ -122,11 +115,21 @@ describe("arrangeSidebarItems on compact", () => {
       { place: "more", rows: [{ key: linearKey, move: [false, false] }] },
     ]);
     expect(shownKeys(arrangement.plugins)).toEqual([inboxKey]);
-    expect(shownKeys(arrangement.more)).toEqual(["schedules", linearKey]);
+    expect(shownKeys(arrangement.more)).toEqual([linearKey]);
   });
 
+  it("types each place by what it holds", () => {
+    const arrangement = arrangeSidebarItems("compact", sources({}));
+
+    expectTypeOf(shownSidebarItems(arrangement.listTop)[0]!.id).toEqualTypeOf<"usage">();
+    expectTypeOf(shownSidebarItems(arrangement.plugins)).toEqualTypeOf<PluginSidebarNavItem[]>();
+    expectTypeOf(shownSidebarItems(arrangement.more)).toEqualTypeOf<PluginSidebarNavItem[]>();
+  });
+});
+
+describe("moveSidebarItem", () => {
   it("swaps two plugin pills even when a built-in item sits between them in storage", () => {
-    const stored = sections({
+    const from = sources({
       headerPlugins: [inbox, deploys],
       header: [
         { key: inboxKey, visible: true },
@@ -134,31 +137,79 @@ describe("arrangeSidebarItems on compact", () => {
         { key: deploysKey, visible: true },
       ],
     });
-    const entry = arrangeSidebarItems("compact", stored).plugins.entries[1];
-    if (!entry?.move) throw new Error("Deploys should be ordered");
 
-    const preferences = moveSidebarNavItem({
-      items: stored.header,
-      among: entry.move.among,
-      key: entry.item.key,
+    const change = moveSidebarItem({
+      layout: "compact",
+      sources: from,
+      placeId: "plugins",
+      key: deploysKey,
       direction: "up",
-      previous: [],
     });
-    const moved = arrangeSidebarItems(
-      "compact",
-      sections({ headerPlugins: [inbox, deploys], header: preferences }),
-    );
+    const moved = arrangeSidebarItems("compact", apply(from, change));
 
     expect(shownKeys(moved.plugins)).toEqual([deploysKey, inboxKey]);
+    expect(change.header?.slice(0, 3).map((preference) => preference.key)).toEqual([
+      deploysKey,
+      "search",
+      inboxKey,
+    ]);
+  });
+
+  it("leaves a place's fixed item where it is", () => {
+    const from = sources({});
+
+    expect(
+      moveSidebarItem({
+        layout: "compact",
+        sources: from,
+        placeId: "listTop",
+        key: "usage",
+        direction: "down",
+      }),
+    ).toEqual({});
+  });
+
+  it("moves through every header item on wide", () => {
+    const from = sources({ headerPlugins: [inbox] });
+
+    const change = moveSidebarItem({
+      layout: "wide",
+      sources: from,
+      placeId: "header",
+      key: "schedules",
+      direction: "up",
+    });
+
+    expect(shownKeys(arrangeSidebarItems("wide", apply(from, change)).header)).toEqual([
+      "new-workspace",
+      "schedules",
+      "search",
+      inboxKey,
+    ]);
+  });
+});
+
+describe("setSidebarItemVisible", () => {
+  it("writes the stored list the place reads", () => {
+    const from = sources({ footerPlugins: [linear] });
+
+    const change = setSidebarItemVisible({
+      layout: "compact",
+      sources: from,
+      placeId: "listTop",
+      key: "usage",
+      visible: false,
+    });
+
+    expect(change.header).toBeUndefined();
+    expect(shownKeys(arrangeSidebarItems("compact", apply(from, change)).listTop)).toEqual([]);
+    expect(shownKeys(arrangeSidebarItems("wide", apply(from, change)).footer)).toEqual([linearKey]);
   });
 });
 
 describe("arrangeSidebarItems on wide", () => {
   it("lists each stored section as it is, every item switchable and ordered", () => {
-    const stored = sections({ headerPlugins: [inbox], footerPlugins: [linear] });
-    const arrangement = arrangeSidebarItems("wide", stored);
-
-    expect(settingsRows(sidebarPlaces(arrangement))).toEqual([
+    expect(listed("wide", sources({ headerPlugins: [inbox], footerPlugins: [linear] }))).toEqual([
       {
         place: "header",
         rows: [
@@ -181,9 +232,16 @@ describe("arrangeSidebarItems on wide", () => {
   it("hides what the user switches off", () => {
     const arrangement = arrangeSidebarItems(
       "wide",
-      sections({ header: [{ key: "schedules", visible: false }] }),
+      sources({ header: [{ key: "schedules", visible: false }] }),
     );
 
     expect(shownKeys(arrangement.header)).toEqual(["new-workspace", "search"]);
+  });
+
+  it("types each place by its section", () => {
+    const arrangement = arrangeSidebarItems("wide", sources({}));
+
+    expectTypeOf(shownSidebarItems(arrangement.header)).toEqualTypeOf<SidebarNavItem<"header">[]>();
+    expectTypeOf(shownSidebarItems(arrangement.footer)).toEqualTypeOf<SidebarNavItem<"footer">[]>();
   });
 });

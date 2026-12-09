@@ -1,163 +1,251 @@
-import type { BuiltinSidebarItemId, SidebarNavItem, SidebarSection } from "./model";
+import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
+import {
+  isBuiltinSidebarItemId,
+  moveSidebarNavItem,
+  resolveSidebarNavItems,
+  setSidebarNavItemVisible,
+  type BuiltinSidebarItemId,
+  type BuiltinSidebarNavItem,
+  type PluginSidebarNavItem,
+  type SidebarNavItem,
+  type SidebarNavPreference,
+  type SidebarSection,
+} from "./model";
 
 /** The app's width classes: compact below 600pt (`useIsCompactFormFactor`), wide from there. */
 export type SidebarLayout = "compact" | "wide";
 
 /**
- * How a place shows an item it holds.
- * - `choice`: where the user's switch puts it, so the settings page lists it.
- * - `always`: it always shows here.
- * - `whenHidden`: it shows here while the user switches it off in its own place.
+ * Items of one stored section that a place draws. `holds` is a type guard, so a place's items are
+ * typed by its holdings and a view that draws them per item stops compiling when the table puts
+ * an item there that the view has no row for.
  */
-type Shows = "choice" | "always" | "whenHidden";
-
-interface Holding {
+interface Holding<Held extends SidebarNavItem> {
   section: SidebarSection;
-  holds: (item: SidebarNavItem) => boolean;
-  shows: Shows;
+  holds: (item: SidebarNavItem) => item is Held;
   /** The user orders these items among themselves. */
   ordered: boolean;
+}
+
+type BuiltinItem<
+  Section extends SidebarSection,
+  Id extends BuiltinSidebarItemId<Section>,
+> = BuiltinSidebarNavItem<Section> & { key: Id; id: Id };
+
+function builtinItem<Section extends SidebarSection, Id extends BuiltinSidebarItemId<Section>>(
+  section: Section,
+  id: Id,
+): Holding<BuiltinItem<Section, Id>> {
+  return {
+    section,
+    holds: (item): item is BuiltinItem<Section, Id> => item.kind === "builtin" && item.id === id,
+    ordered: false,
+  };
+}
+
+function pluginItems(section: SidebarSection): Holding<PluginSidebarNavItem> {
+  return {
+    section,
+    holds: (item): item is PluginSidebarNavItem => item.kind === "plugin",
+    ordered: true,
+  };
+}
+
+function everyItem<Section extends SidebarSection>(
+  section: Section,
+): Holding<SidebarNavItem<Section>> {
+  return {
+    section,
+    holds: (item): item is SidebarNavItem<Section> =>
+      item.kind === "plugin" || isBuiltinSidebarItemId(section, item.id),
+    ordered: true,
+  };
 }
 
 interface PlaceDefinition {
   /** Translation keys for the place's name and what it is for. */
   title: string;
   info?: string;
-  holdings: readonly Holding[];
+  holdings: readonly Holding<SidebarNavItem>[];
 }
 
-const anyItem = () => true;
-const pluginItem = (item: SidebarNavItem) => item.kind === "plugin";
-const builtinItem = (id: BuiltinSidebarItemId) => (item: SidebarNavItem) =>
-  item.kind === "builtin" && item.id === id;
-
 /**
- * Where each layout draws the sidebar's items, in the order the places appear. An item that no
- * place holds is part of the layout's shell: on compact, New workspace and Search are the floating
- * controls. To add a place or a layout, add it here.
+ * Where each layout puts the items the user arranges, in the order the places appear. What a
+ * layout always draws, such as the compact floating controls or Schedules in the compact More
+ * sheet, is the layout's own frame and is not listed here. To add a place or a layout, add it
+ * here.
  */
 const ARRANGEMENTS = {
   compact: {
     listTop: {
       title: "settings.appearance.sidebar.listTop.title",
       info: "settings.appearance.sidebar.listTop.description",
-      holdings: [
-        { section: "footer", holds: builtinItem("usage"), shows: "choice", ordered: false },
-      ],
+      holdings: [builtinItem("footer", "usage")],
     },
     plugins: {
       title: "settings.appearance.sidebar.plugins.title",
-      holdings: [{ section: "header", holds: pluginItem, shows: "choice", ordered: true }],
+      holdings: [pluginItems("header")],
     },
     more: {
       title: "settings.appearance.sidebar.more.title",
-      holdings: [
-        { section: "header", holds: builtinItem("schedules"), shows: "always", ordered: false },
-        { section: "footer", holds: builtinItem("usage"), shows: "whenHidden", ordered: false },
-        { section: "footer", holds: pluginItem, shows: "choice", ordered: true },
-      ],
+      holdings: [pluginItems("footer")],
     },
   },
   wide: {
     header: {
       title: "settings.appearance.sidebar.header.title",
       info: "settings.appearance.sidebar.header.description",
-      holdings: [{ section: "header", holds: anyItem, shows: "choice", ordered: true }],
+      holdings: [everyItem("header")],
     },
     footer: {
       title: "settings.appearance.sidebar.footer.title",
       info: "settings.appearance.sidebar.footer.description",
-      holdings: [{ section: "footer", holds: anyItem, shows: "choice", ordered: true }],
+      holdings: [everyItem("footer")],
     },
   },
 } as const satisfies Record<SidebarLayout, Record<string, PlaceDefinition>>;
 
-export interface SidebarPlaceEntry {
-  item: SidebarNavItem;
-  /** The stored list the item belongs to. */
-  section: SidebarSection;
-  /** The sidebar draws it in this place. */
-  shown: boolean;
-  /** The user's switch decides whether it shows here. */
-  configurable: boolean;
-  /**
-   * Where the user can move it: among the place's items from the same holding, which the user
-   * orders, so every move changes what the place draws. Null when the place fixes its spot.
-   */
-  move: { among: readonly string[]; up: boolean; down: boolean } | null;
+export interface SidebarPlaceEntry<Item extends SidebarNavItem = SidebarNavItem> {
+  item: Item;
+  /** Which way the user can move it. Null when the place fixes its spot. */
+  move: { up: boolean; down: boolean } | null;
 }
 
-export interface SidebarPlace {
+export interface SidebarPlace<Item extends SidebarNavItem = SidebarNavItem> {
   id: string;
   title: string;
   info: string | undefined;
   /** In display order, hidden ones included. */
-  entries: SidebarPlaceEntry[];
+  entries: SidebarPlaceEntry<Item>[];
 }
 
-/** Each layout's places by id, so a layout's own views can reach the place they draw. */
-export type SidebarArrangement<L extends SidebarLayout = SidebarLayout> = L extends SidebarLayout
-  ? { [Id in keyof (typeof ARRANGEMENTS)[L]]: SidebarPlace }
+type HeldBy<H> = H extends Holding<infer Held> ? Held : never;
+type PlaceItem<Definition> = Definition extends { holdings: readonly (infer H)[] }
+  ? HeldBy<H>
   : never;
 
-export interface SidebarSections {
-  header: readonly SidebarNavItem<"header">[];
-  footer: readonly SidebarNavItem<"footer">[];
+/** Each layout's places by id, each typed by the items it holds. */
+export type SidebarArrangement<L extends SidebarLayout = SidebarLayout> = L extends SidebarLayout
+  ? {
+      [Id in keyof (typeof ARRANGEMENTS)[L]]: SidebarPlace<PlaceItem<(typeof ARRANGEMENTS)[L][Id]>>;
+    }
+  : never;
+
+/** What the arrangement is made from: the user's stored lists and the plugins' items. */
+export interface SidebarItemSources {
+  preferences: Record<SidebarSection, readonly SidebarNavPreference[]>;
+  pluginGroups: Record<SidebarSection, readonly PluginSidebarGroup[]>;
 }
 
-function arrangePlace(id: string, definition: PlaceDefinition, sections: SidebarSections) {
+/** The stored lists a command rewrites. */
+export type SidebarPreferenceChange = Partial<Record<SidebarSection, SidebarNavPreference[]>>;
+
+type Sections = { [Section in SidebarSection]: SidebarNavItem<Section>[] };
+
+function resolveSections(sources: SidebarItemSources): Sections {
+  const resolve = <Section extends SidebarSection>(section: Section) =>
+    resolveSidebarNavItems({
+      section,
+      pluginGroups: sources.pluginGroups[section],
+      preferences: sources.preferences[section],
+    });
+  return { header: resolve("header"), footer: resolve("footer") };
+}
+
+function placeDefinitions(layout: SidebarLayout): Record<string, PlaceDefinition> {
+  return ARRANGEMENTS[layout];
+}
+
+function arrangePlace(id: string, definition: PlaceDefinition, sections: Sections): SidebarPlace {
   const entries = definition.holdings.flatMap((holding) => {
-    const items: readonly SidebarNavItem[] = sections[holding.section];
-    const held = items.filter(holding.holds);
-    const among = held.map((item) => item.key);
+    const held = sections[holding.section].filter(holding.holds);
     return held.map((item, index) => ({
       item,
-      section: holding.section,
-      shown: shownIn(holding.shows, item.visible),
-      configurable: holding.shows === "choice",
-      move: holding.ordered ? { among, up: index > 0, down: index < held.length - 1 } : null,
+      move: holding.ordered ? { up: index > 0, down: index < held.length - 1 } : null,
     }));
   });
   return { id, title: definition.title, info: definition.info, entries };
 }
 
-function shownIn(shows: Shows, visible: boolean): boolean {
-  switch (shows) {
-    case "choice":
-      return visible;
-    case "always":
-      return true;
-    case "whenHidden":
-      return !visible;
-  }
-}
-
 export function arrangeSidebarItems<L extends SidebarLayout>(
   layout: L,
-  sections: SidebarSections,
+  sources: SidebarItemSources,
 ): SidebarArrangement<L> {
-  const definitions: Record<string, PlaceDefinition> = ARRANGEMENTS[layout];
-  const places = Object.entries(definitions).map(
+  const sections = resolveSections(sources);
+  const places = Object.entries(placeDefinitions(layout)).map(
     ([id, definition]) => [id, arrangePlace(id, definition, sections)] as const,
   );
   return Object.fromEntries(places) as SidebarArrangement<L>;
 }
 
-/** The arrangement's places in display order. */
+/** The places that hold something, in display order: what Settings › Sidebar lists. */
 export function sidebarPlaces(arrangement: SidebarArrangement): SidebarPlace[] {
-  return Object.values<SidebarPlace>(arrangement);
+  return Object.values<SidebarPlace>(arrangement).filter((place) => place.entries.length > 0);
 }
 
 /** The items the sidebar draws in the place, in order. */
-export function shownSidebarItems(place: SidebarPlace): SidebarNavItem[] {
-  return place.entries.filter((entry) => entry.shown).map((entry) => entry.item);
+export function shownSidebarItems<Item extends SidebarNavItem>(place: SidebarPlace<Item>): Item[] {
+  return place.entries.filter((entry) => entry.item.visible).map((entry) => entry.item);
 }
 
-export function findSidebarPlaceEntry(
-  arrangement: SidebarArrangement,
+/** The item as one of the place's holdings reads it: its stored list, and what it is ordered with. */
+function findHeldItem(
+  layout: SidebarLayout,
+  sections: Sections,
   placeId: string,
   key: string,
-): SidebarPlaceEntry | undefined {
-  const place = sidebarPlaces(arrangement).find((candidate) => candidate.id === placeId);
-  return place?.entries.find((entry) => entry.item.key === key);
+): { section: SidebarSection; holding: Holding<SidebarNavItem>; held: SidebarNavItem[] } | null {
+  const definition = placeDefinitions(layout)[placeId];
+  for (const holding of definition?.holdings ?? []) {
+    const held = sections[holding.section].filter(holding.holds);
+    if (held.some((item) => item.key === key)) {
+      return { section: holding.section, holding, held };
+    }
+  }
+  return null;
+}
+
+export function setSidebarItemVisible(input: {
+  layout: SidebarLayout;
+  sources: SidebarItemSources;
+  placeId: string;
+  key: string;
+  visible: boolean;
+}): SidebarPreferenceChange {
+  const sections = resolveSections(input.sources);
+  const found = findHeldItem(input.layout, sections, input.placeId, input.key);
+  if (!found) return {};
+  return {
+    [found.section]: setSidebarNavItemVisible({
+      items: sections[found.section],
+      key: input.key,
+      visible: input.visible,
+      previous: input.sources.preferences[found.section],
+    }),
+  };
+}
+
+/**
+ * Moves the item one step among the items it is ordered with in the place, so every move changes
+ * what the place draws. Items the place does not order with it keep their stored positions.
+ */
+export function moveSidebarItem(input: {
+  layout: SidebarLayout;
+  sources: SidebarItemSources;
+  placeId: string;
+  key: string;
+  direction: "up" | "down";
+}): SidebarPreferenceChange {
+  const sections = resolveSections(input.sources);
+  const found = findHeldItem(input.layout, sections, input.placeId, input.key);
+  if (!found?.holding.ordered) return {};
+  return {
+    [found.section]: moveSidebarNavItem({
+      items: sections[found.section],
+      among: found.held.map((item) => item.key),
+      key: input.key,
+      direction: input.direction,
+      previous: input.sources.preferences[found.section],
+    }),
+  };
 }

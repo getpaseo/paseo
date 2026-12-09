@@ -14,6 +14,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -93,9 +94,12 @@ import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model
 import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useHosts } from "@/runtime/host-runtime";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
-import { shownSidebarItems } from "@/sidebar-nav/arrangement";
-import { useSidebarArrangement } from "@/sidebar-nav/use-sidebar-nav-items";
+import {
+  builtinSidebarNavLabelKey,
+  shownSidebarItems,
+  useSidebarArrangement,
+  type BuiltinSidebarItemId,
+} from "@/sidebar-nav";
 import { usePanelStore } from "@/stores/panel-store";
 import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
@@ -558,6 +562,11 @@ function SidebarUsageIcon({ label }: { label: string }) {
   );
 }
 
+/** A row for each built-in item of the footer. */
+const FOOTER_BUILTIN_ROWS: Record<BuiltinSidebarItemId<"footer">, ComponentType> = {
+  usage: UsageSidebarItem,
+};
+
 /**
  * The footer rows in the user's `sidebarFooterItems` order: the Usage item and plugin rows. Each
  * row the user keeps on is there from the first frame, whatever its data.
@@ -570,19 +579,21 @@ function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void
   return (
     <>
       <View ref={rowsRef} collapsable={false} style={styles.footerRows}>
-        {visibleItems.map((item) =>
-          item.kind === "plugin" ? (
-            <PluginSidebarItem
-              key={item.key}
-              group={item.group}
-              section="footer"
-              fallbackAnchorRef={rowsRef}
-              onBeforeNavigate={onBeforeNavigate}
-            />
-          ) : (
-            <UsageSidebarItem key={item.key} />
-          ),
-        )}
+        {visibleItems.map((item) => {
+          if (item.kind === "plugin") {
+            return (
+              <PluginSidebarItem
+                key={item.key}
+                group={item.group}
+                section="footer"
+                fallbackAnchorRef={rowsRef}
+                onBeforeNavigate={onBeforeNavigate}
+              />
+            );
+          }
+          const Row = FOOTER_BUILTIN_ROWS[item.id];
+          return <Row key={item.key} />;
+        })}
       </View>
       <SidebarSeparator testID="sidebar-footer-separator" />
     </>

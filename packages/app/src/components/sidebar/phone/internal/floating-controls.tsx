@@ -21,8 +21,11 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
-import type { SidebarPlace } from "@/sidebar-nav/arrangement";
+import {
+  builtinSidebarNavLabelKey,
+  type PluginSidebarNavItem,
+  type SidebarPlace,
+} from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { PhoneMoreSheet, type PhoneMoreActions } from "./more-sheet";
 
@@ -49,7 +52,7 @@ export function PhoneFloatingControls({
   bottomSafeArea,
 }: {
   /** The More sheet's place. */
-  more: SidebarPlace;
+  more: SidebarPlace<PluginSidebarNavItem>;
   actions: PhoneMoreActions;
   bottomSafeArea: number;
 }) {

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ComponentType, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
@@ -13,9 +13,12 @@ import {
 } from "@/components/sidebar/sidebar-metrics";
 import { ICON_BUTTON_SIZES, mapLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
-import { shownSidebarItems } from "@/sidebar-nav/arrangement";
-import type { PluginSidebarNavItem, SidebarNavItem } from "@/sidebar-nav/model";
-import { useSidebarArrangement } from "@/sidebar-nav/use-sidebar-nav-items";
+import {
+  shownSidebarItems,
+  useSidebarArrangement,
+  type PluginSidebarNavItem,
+  type SidebarArrangement,
+} from "@/sidebar-nav";
 import { UsageSidebarItem, UsageSidebarRoot } from "@/usage";
 import {
   PhoneFloatingControls,
@@ -56,8 +59,8 @@ export function PhoneSidebarChrome({
   const { arrangement } = useSidebarArrangement("compact");
   const top = useMemo(
     () => ({
-      usage: shownSidebarItems(arrangement.listTop).length > 0,
-      plugins: shownSidebarItems(arrangement.plugins).filter(isPluginItem),
+      leading: shownSidebarItems(arrangement.listTop),
+      plugins: shownSidebarItems(arrangement.plugins),
     }),
     [arrangement],
   );
@@ -65,7 +68,7 @@ export function PhoneSidebarChrome({
     () => phoneFloatingControlsInsets(insets.bottom),
     [insets.bottom],
   );
-  const leadsWithRow = top.usage || top.plugins.length > 0;
+  const leadsWithRow = top.leading.length > 0 || top.plugins.length > 0;
   const topProps = {
     top,
     closeButton,
@@ -92,23 +95,26 @@ export function PhoneSidebarChrome({
   );
 }
 
-/** What the list top draws: the Usage summary when its place shows it, then the plugin pills. */
+type ListTopItem = SidebarArrangement<"compact">["listTop"]["entries"][number]["item"];
+
+/** What the list top draws: the Top of list items, then the plugin pills. */
 interface ListTopItems {
-  usage: boolean;
+  leading: ListTopItem[];
   plugins: PluginSidebarNavItem[];
 }
 
-function isPluginItem(item: SidebarNavItem): item is PluginSidebarNavItem {
-  return item.kind === "plugin";
-}
+/** A row for each item Top of list can hold. */
+const LIST_TOP_ROWS = {
+  usage: UsageSidebarItem,
+} satisfies Record<ListTopItem["id"], ComponentType>;
 
 /** The close button's frame: one touch target, on the list's first line. */
 const CLOSE_BUTTON_SIZE = TOUCH_TARGET;
 
 /**
- * Usage, then the Plugins group, then the rule above the list. The close button has one frame
+ * Top of list, then the Plugins group, then the rule above the list. The close button has one frame
  * whatever comes first: it is drawn over the end of the list's first line, centred on the
- * trailing glyph rail, and that line's row leaves its end free for it. Usage and the Plugins
+ * trailing glyph rail, and that line's row leaves its end free for it. Top of list and the Plugins
  * header leave it here; the list's first section header reads it from the list's first-line
  * reserve. `closeKeepsLine` gives the button its line to itself, for content that cannot leave
  * room for it.
@@ -126,20 +132,24 @@ function PhoneListTopView({
   closeKeepsLine: boolean;
   onBeforeNavigate: () => void;
 }) {
+  const hasLeading = top.leading.length > 0;
   const hasPlugins = top.plugins.length > 0;
-  const leadsWithRow = top.usage || hasPlugins;
+  const leadsWithRow = hasLeading || hasPlugins;
   const content = (
     <>
-      {top.usage ? (
-        <View style={styles.usageRow}>
-          <UsageSidebarItem />
-        </View>
-      ) : null}
+      {top.leading.map((item) => {
+        const Row = LIST_TOP_ROWS[item.id];
+        return (
+          <View key={item.key} style={styles.leadingRow}>
+            <Row />
+          </View>
+        );
+      })}
       {hasPlugins ? (
         <PhonePluginsGroup
           items={top.plugins}
-          ruled={top.usage}
-          endReserve={top.usage ? 0 : CLOSE_BUTTON_SIZE}
+          ruled={hasLeading}
+          endReserve={hasLeading ? 0 : CLOSE_BUTTON_SIZE}
           onBeforeNavigate={onBeforeNavigate}
         />
       ) : null}
@@ -155,7 +165,7 @@ function PhoneListTopView({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  usageRow: {
+  leadingRow: {
     minHeight: CLOSE_BUTTON_SIZE,
     justifyContent: "center",
     paddingLeft: theme.spacing[2],

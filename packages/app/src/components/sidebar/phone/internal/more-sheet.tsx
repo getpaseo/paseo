@@ -26,10 +26,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
-import { shownSidebarItems, type SidebarPlace } from "@/sidebar-nav/arrangement";
-import { builtinSidebarNavLabelKey, type BuiltinSidebarItemId } from "@/sidebar-nav/model";
+import {
+  builtinSidebarNavLabelKey,
+  shownSidebarItems,
+  type PluginSidebarNavItem,
+  type SidebarPlace,
+} from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { useOpenSidebarUsage } from "@/usage";
+import { useOpenSidebarUsage, useUsageInSidebar } from "@/usage";
 import { buildSchedulesRoute } from "@/utils/host-routes";
 
 /** What the More sheet's rows do. The sidebar owns these. */
@@ -51,18 +55,13 @@ const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregr
 const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;
 
-interface MoreRow {
-  testID: string;
-  leading: ReactElement;
-  onSelect: () => void;
-}
-
 const HOSTS_PAGE_ID = "hosts";
 const HELP_PAGE_ID = "help";
 
 /**
- * The More button and the sheet it opens: Archived, the items its place shows (built-in rows, then
- * the plugin footer items), then what the desktop footer's icon line holds.
+ * The More button and the sheet it opens: Archived and Schedules, Usage while the list top does
+ * not show it, the footer plugin items its place shows, then what the desktop footer's icon line
+ * holds.
  */
 export function PhoneMoreSheet({
   place,
@@ -70,7 +69,7 @@ export function PhoneMoreSheet({
   triggerStyle,
   glyphSize,
 }: {
-  place: SidebarPlace;
+  place: SidebarPlace<PluginSidebarNavItem>;
   actions: PhoneMoreActions;
   triggerStyle: (state: IconButtonChromeState) => StyleProp<ViewStyle>;
   glyphSize: number;
@@ -79,6 +78,7 @@ export function PhoneMoreSheet({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
   const openUsage = useOpenSidebarUsage();
+  const { inSidebar: usageInList } = useUsageInSidebar();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const { closeSidebar, onAddProject, onAddHost, onManageHosts, onOpenHostSettings } = actions;
   const helpLabel = t("sidebar.help.trigger");
@@ -114,12 +114,7 @@ export function PhoneMoreSheet({
     [helpLabel, hostsLabel, onAddHost, onManageHosts, onOpenHostSettings],
   );
 
-  const items = shownSidebarItems(place);
-  const pluginItems = items.filter((item) => item.kind === "plugin");
-  const builtinRows: Partial<Record<BuiltinSidebarItemId, MoreRow>> = {
-    schedules: { testID: "sidebar-schedules", leading: schedulesLeading, onSelect: openSchedules },
-    usage: { testID: "sidebar-usage-icon", leading: usageLeading, onSelect: openUsage },
-  };
+  const pluginItems = shownSidebarItems(place);
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen} compactMode="sheet">
@@ -145,16 +140,18 @@ export function PhoneMoreSheet({
         >
           {t("sidebar.archived.title")}
         </DropdownMenuItem>
-        {items.map((item) => {
-          if (item.kind !== "builtin") return null;
-          const row = builtinRows[item.id];
-          if (!row) return null;
-          return (
-            <DropdownMenuItem key={item.key} {...row}>
-              {t(builtinSidebarNavLabelKey(item.id))}
-            </DropdownMenuItem>
-          );
-        })}
+        <DropdownMenuItem
+          testID="sidebar-schedules"
+          leading={schedulesLeading}
+          onSelect={openSchedules}
+        >
+          {t(builtinSidebarNavLabelKey("schedules"))}
+        </DropdownMenuItem>
+        {usageInList ? null : (
+          <DropdownMenuItem testID="sidebar-usage-icon" leading={usageLeading} onSelect={openUsage}>
+            {t(builtinSidebarNavLabelKey("usage"))}
+          </DropdownMenuItem>
+        )}
         {pluginItems.length > 0 ? (
           <>
             <DropdownMenuSeparator />

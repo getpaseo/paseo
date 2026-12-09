@@ -18,18 +18,17 @@ import { Switch } from "@/components/ui/switch";
 import { useShortcutKeys } from "@/keyboard";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import {
-  sidebarPlaces,
-  type SidebarPlace,
-  type SidebarPlaceEntry,
-} from "@/sidebar-nav/arrangement";
-import {
   builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
+  sidebarPlaces,
+  useSidebarArrangement,
+  useSidebarLayout,
   type BuiltinSidebarItemId,
   type SidebarNavItem,
-} from "@/sidebar-nav/model";
+  type SidebarPlace,
+  type SidebarPlaceEntry,
+} from "@/sidebar-nav";
 import { pluginIconComponent } from "@/plugins/icons";
-import { useSidebarArrangement, useSidebarLayout } from "@/sidebar-nav/use-sidebar-nav-items";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
@@ -80,8 +79,8 @@ interface SidebarNavRowProps {
   place: SidebarPlace;
   entry: SidebarPlaceEntry;
   isFirst: boolean;
-  onMove: (place: SidebarPlace, entry: SidebarPlaceEntry, direction: "up" | "down") => void;
-  onSetVisible: (entry: SidebarPlaceEntry, visible: boolean) => void;
+  onMove: (place: SidebarPlace, item: SidebarNavItem, direction: "up" | "down") => void;
+  onSetVisible: (place: SidebarPlace, item: SidebarNavItem, visible: boolean) => void;
 }
 
 function SidebarNavRow({
@@ -95,11 +94,11 @@ function SidebarNavRow({
   const { item, move } = entry;
   const label = navItemLabel(t, item);
 
-  const handleMoveUp = useCallback(() => onMove(place, entry, "up"), [entry, onMove, place]);
-  const handleMoveDown = useCallback(() => onMove(place, entry, "down"), [entry, onMove, place]);
+  const handleMoveUp = useCallback(() => onMove(place, item, "up"), [item, onMove, place]);
+  const handleMoveDown = useCallback(() => onMove(place, item, "down"), [item, onMove, place]);
   const handleVisibleChange = useCallback(
-    (visible: boolean) => onSetVisible(entry, visible),
-    [entry, onSetVisible],
+    (visible: boolean) => onSetVisible(place, item, visible),
+    [item, onSetVisible, place],
   );
 
   const rowStyle = useMemo(
@@ -152,11 +151,8 @@ function SidebarPlaceCard({
   place,
   onMove,
   onSetVisible,
-}: Omit<SidebarNavRowProps, "entry" | "isFirst">): ReactElement | null {
+}: Omit<SidebarNavRowProps, "entry" | "isFirst">): ReactElement {
   const { t } = useTranslation();
-  const entries = place.entries.filter((entry) => entry.configurable);
-  if (entries.length === 0) return null;
-
   return (
     <SettingsSection
       title={t(place.title)}
@@ -164,7 +160,7 @@ function SidebarPlaceCard({
       testID={`sidebar-nav-section-${place.id}`}
     >
       <View style={settingsStyles.card}>
-        {entries.map((entry, index) => (
+        {place.entries.map((entry, index) => (
           <SidebarNavRow
             key={entry.item.key}
             place={place}
@@ -180,8 +176,8 @@ function SidebarPlaceCard({
 }
 
 /**
- * Settings › Sidebar: one card per place of the layout on screen, listing what the user can switch
- * and order there. A place with nothing to choose has no card.
+ * Settings › Sidebar: one card per place of the layout on screen that holds something, listing
+ * what the user can switch and order there.
  */
 export function SidebarNavSection(): ReactElement {
   const { arrangement, setVisible, move } = useSidebarArrangement(useSidebarLayout());

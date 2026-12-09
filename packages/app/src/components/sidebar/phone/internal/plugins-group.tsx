@@ -4,7 +4,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
-import type { PluginSidebarNavItem } from "@/sidebar-nav/model";
+import type { PluginSidebarNavItem } from "@/sidebar-nav";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 
 /**

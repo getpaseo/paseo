@@ -13,10 +13,10 @@ import { useHostFeature } from "@/runtime/host-features";
 import {
   builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
+  shownSidebarItems,
+  useSidebarArrangement,
   type BuiltinSidebarItemId,
-} from "@/sidebar-nav/model";
-import { shownSidebarItems } from "@/sidebar-nav/arrangement";
-import { useSidebarArrangement } from "@/sidebar-nav/use-sidebar-nav-items";
+} from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
@@ -61,7 +61,6 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
       );
     }
     const Row = BUILTIN_ROWS[item.id];
-    if (!Row) return null;
     return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
   });
 
@@ -165,8 +164,8 @@ function SidebarSchedulesRow({ onBeforeNavigate }: SidebarNavRowProps) {
   );
 }
 
-/** The header's built-in rows. The header place holds only header items, so Usage has none. */
-const BUILTIN_ROWS: Partial<Record<BuiltinSidebarItemId, ComponentType<SidebarNavRowProps>>> = {
+/** A row for each built-in item of the header. */
+const BUILTIN_ROWS: Record<BuiltinSidebarItemId<"header">, ComponentType<SidebarNavRowProps>> = {
   "new-workspace": SidebarNewWorkspaceRow,
   search: SidebarSearchRow,
   schedules: SidebarSchedulesRow,
