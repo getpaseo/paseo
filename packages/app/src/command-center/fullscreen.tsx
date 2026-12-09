@@ -1,4 +1,10 @@
-import { useEffect, type ReactNode } from "react";
+import {
+  useEffect,
+  type Component,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   BackHandler,
   Keyboard,
@@ -14,17 +20,28 @@ import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
+import { useLiftedListFarEnd } from "@/keyboard/lifted-list";
 import { KeyboardTranslateView } from "@/keyboard/shift";
 
 /** What the results list takes from the frame. The list is inverted: its near end sits under the bar. */
-export interface CommandCenterResultsFrame {
+export interface CommandCenterResultsFrame<T> {
   /** The room the near end leaves under the floating bar. */
   nearEndClearance: number;
-  /** Spread on the list: a flick toward the far end drops the keyboard. */
-  scroll: Pick<
+  /**
+   * Spread on the list: every row stays reachable while the keyboard lifts the list, and a flick
+   * toward the far end drops the keyboard.
+   */
+  list: Pick<
     ScrollViewProps,
-    "keyboardDismissMode" | "onScroll" | "onScrollBeginDrag" | "onScrollEndDrag"
-  >;
+    | "keyboardDismissMode"
+    | "onScroll"
+    | "onScrollBeginDrag"
+    | "onScrollEndDrag"
+    | "onContentSizeChange"
+  > & {
+    ref: (node: T | null) => void;
+    ListFooterComponent: ReactElement;
+  };
 }
 
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
@@ -37,11 +54,13 @@ type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
  *
  * The keyboard moves the results and the bar as one view, the way the chat moves its list and
  * composer (docs/agent-stream-disclosure.md): it never resizes the list, so no row lays out during
- * the motion. The band and the results frame stay put, and the frame clips what rises past it.
- * As in the chat, a flick toward the far end drops the keyboard, and the whole list is in view again.
+ * the motion. The band and the results frame stay put, and the frame clips what rises past it; the
+ * list's far end keeps room to scroll those rows back into view (`useLiftedListFarEnd`). As in the
+ * chat, a flick toward the far end drops the keyboard.
  */
-export function CommandCenterFullscreen({
+export function CommandCenterFullscreen<T extends Component>({
   panelRef,
+  listRef,
   onRequestClose,
   scopeBar,
   fieldRow,
@@ -50,15 +69,18 @@ export function CommandCenterFullscreen({
   children,
 }: {
   panelRef: (node: unknown) => void;
+  /** The command center's own ref to the list, kept pointing at it. */
+  listRef: RefObject<T | null>;
   onRequestClose: () => void;
   scopeBar: ReactNode;
   fieldRow: ReactNode;
   /** The list's own scroll handlers; the frame adds the keyboard's to them. */
   onListScroll: (event: ScrollEvent) => void;
   onListScrollBeginDrag: (event: ScrollEvent) => void;
-  children: (results: CommandCenterResultsFrame) => ReactNode;
+  children: (results: CommandCenterResultsFrame<T>) => ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  const farEnd = useLiftedListFarEnd(listRef);
   // The list is inverted, so its far end is the content end.
   const keyboardDismiss = useFlickKeyboardDismiss({ farEnd: "end" });
   const onScroll = useStableEvent((event: ScrollEvent) => {
@@ -88,7 +110,10 @@ export function CommandCenterFullscreen({
         <KeyboardTranslateView style={LIFTED_STYLE}>
           {children({
             nearEndClearance: floatingBarClearance(insets.bottom, FLOATING_CONTROL_SIZE),
-            scroll: {
+            list: {
+              ref: farEnd.ref,
+              ListFooterComponent: farEnd.farEnd,
+              onContentSizeChange: farEnd.onContentSizeChange,
               keyboardDismissMode: keyboardDismiss.keyboardDismissMode,
               onScroll,
               onScrollBeginDrag,

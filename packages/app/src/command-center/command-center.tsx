@@ -1398,22 +1398,22 @@ export function CommandCenter() {
         <ActionScope activation={overlayHandle.actionScope}>
           <CommandCenterFullscreen
             panelRef={overlayHandle.ref}
+            listRef={listRef}
             onRequestClose={state.requestClose}
             scopeBar={scopeBar}
             fieldRow={fullscreenField}
             onListScroll={handleListScroll}
             onListScrollBeginDrag={interaction.beginManualScroll}
           >
-            {({ nearEndClearance, scroll }) => (
+            {({ nearEndClearance, list }) => (
               <>
                 {searchError}
                 <FlatList
-                  ref={listRef}
                   inverted
                   contentContainerStyle={styles.fullscreenResults(nearEndClearance)}
                   {...commonListProps}
                   initialNumToRender={FULLSCREEN_INITIAL_ROWS}
-                  {...scroll}
+                  {...list}
                 />
               </>
             )}

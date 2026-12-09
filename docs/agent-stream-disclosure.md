@@ -99,8 +99,13 @@ and the composer together on the UI thread, and the composer viewport clips the 
 while the keyboard is open. Do not add a keyboard-sized inset to keep that content reachable: it can
 only commit after the motion, and while detached or holding nothing corrects for it, so every row
 jumps by the keyboard height after the keyboard settles. A flick toward the clipped end closes the
-keyboard instead (`useFlickKeyboardDismiss`), and the whole list is in view again. The phone command
-center's results follow the same rule.
+keyboard instead (`useFlickKeyboardDismiss`), and the whole list is in view again.
+
+The phone command center's results are inverted, so their clipped end is the far end, and a
+reservation there moves no row: the offset counts from the near end. `useLiftedListFarEnd`
+(`packages/app/src/keyboard/lifted-list`) reserves the keyboard's height there while the keyboard is
+up, so every row scrolls into view, and clamps the offset on the UI thread as the keyboard drops, so
+the reservation never shows as a blank band and is gone before anything would clamp to it.
 
 ### The hold
 
