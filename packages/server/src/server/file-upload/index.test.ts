@@ -329,7 +329,7 @@ describe("file uploads", () => {
     await uploads.receiveFrame(uploadEnds("t5"));
     await flushReceipts();
     expect(receipts).toHaveLength(1);
-    expect(receipts[0]?.error).toBeTruthy();
+    expect(receipts[0]?.error).toBe("Upload ended before file begin.");
     expect(receipts[0]?.hasFile).toBe(false);
     expect(receipts[0]?.uploadEntries).toEqual([]);
   });
