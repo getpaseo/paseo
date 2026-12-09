@@ -63,7 +63,7 @@ interface OmpSessionDescriptor {
   model: string | null;
   thinkingOptionId: string | null;
 }
-interface RankedSessionFile {
+export interface RankedSessionFile {
   file: string;
   mtime: Date;
 }
@@ -93,13 +93,14 @@ export async function listOmpImportableSessions(
   const files = await walkJsonlFiles(sessionsDir);
   const matchesCwd = options.cwd ? createRealpathAwarePathMatcher(options.cwd) : null;
   const limit = options.limit ?? 20;
-  const ranked = await rankSessionFilesByMtime(files);
-  const candidateLimit = Math.min(
-    options.scanLimit ?? Math.max(limit * IMPORT_CANDIDATE_OVERSCAN, IMPORT_CANDIDATE_MIN),
-    500,
-  );
-  const candidates =
-    options.scanLimit === undefined && matchesCwd ? ranked : ranked.slice(0, candidateLimit);
+  const candidateLimit =
+    options.scanLimit === undefined && matchesCwd
+      ? undefined
+      : Math.min(
+          options.scanLimit ?? Math.max(limit * IMPORT_CANDIDATE_OVERSCAN, IMPORT_CANDIDATE_MIN),
+          500,
+        );
+  const candidates = await rankSessionFilesByMtime(files, candidateLimit);
   const sessions: ImportableProviderSession[] = [];
 
   for (const entry of candidates) {
@@ -293,16 +294,179 @@ async function walkJsonlFiles(root: string): Promise<string[]> {
   return files.flat();
 }
 
-async function rankSessionFilesByMtime(files: string[]): Promise<RankedSessionFile[]> {
+function sortRankedSessionFilesFallback(
+  entries: readonly RankedSessionFile[],
+  limit?: number,
+): RankedSessionFile[] {
+  const sorted = entries
+    .slice()
+    .sort((left, right) => right.mtime.getTime() - left.mtime.getTime());
+  return limit === undefined ? sorted : sorted.slice(0, limit);
+}
+
+function siftDownRankedSessionHeap(
+  heapTimes: Float64Array,
+  heapIndices: Uint32Array,
+  size: number,
+  startPos: number,
+  time: number,
+  index: number,
+): void {
+  let pos = startPos;
+  const half = size >>> 1;
+  while (pos < half) {
+    let child = (pos << 1) + 1;
+    let childTime = heapTimes[child]!;
+    let childIndex = heapIndices[child]!;
+    const right = child + 1;
+    if (right < size) {
+      const rightTime = heapTimes[right]!;
+      const rightIndex = heapIndices[right]!;
+      if (rightTime < childTime || (rightTime === childTime && rightIndex > childIndex)) {
+        child = right;
+        childTime = rightTime;
+        childIndex = rightIndex;
+      }
+    }
+    if (time < childTime || (time === childTime && index > childIndex)) {
+      break;
+    }
+    heapTimes[pos] = childTime;
+    heapIndices[pos] = childIndex;
+    pos = child;
+  }
+  heapTimes[pos] = time;
+  heapIndices[pos] = index;
+}
+
+function selectTopOneRankedSessionFile(entries: readonly RankedSessionFile[]): RankedSessionFile[] {
+  let bestIndex = 0;
+  let bestTime = entries[0]!.mtime.getTime();
+  if (Number.isNaN(bestTime)) {
+    return sortRankedSessionFilesFallback(entries, 1);
+  }
+  for (let i = 1; i < entries.length; i += 1) {
+    const time = entries[i]!.mtime.getTime();
+    if (time <= bestTime) continue;
+    if (Number.isNaN(time)) {
+      return sortRankedSessionFilesFallback(entries, 1);
+    }
+    bestTime = time;
+    bestIndex = i;
+  }
+  return [entries[bestIndex]!];
+}
+
+function selectTopKRankedSessionFilesHeap(
+  entries: readonly RankedSessionFile[],
+  k: number,
+): RankedSessionFile[] {
+  const heapTimes = new Float64Array(k);
+  const heapIndices = new Uint32Array(k);
+  for (let i = 0; i < k; i += 1) {
+    const time = entries[i]!.mtime.getTime();
+    if (Number.isNaN(time)) {
+      return sortRankedSessionFilesFallback(entries, k);
+    }
+    heapTimes[i] = time;
+    heapIndices[i] = i;
+  }
+  for (let i = (k >>> 1) - 1; i >= 0; i -= 1) {
+    siftDownRankedSessionHeap(heapTimes, heapIndices, k, i, heapTimes[i]!, heapIndices[i]!);
+  }
+  let rootTime = heapTimes[0]!;
+  for (let i = k; i < entries.length; i += 1) {
+    const time = entries[i]!.mtime.getTime();
+    if (time <= rootTime) continue;
+    if (Number.isNaN(time)) {
+      return sortRankedSessionFilesFallback(entries, k);
+    }
+    siftDownRankedSessionHeap(heapTimes, heapIndices, k, 0, time, i);
+    rootTime = heapTimes[0]!;
+  }
+  const result: RankedSessionFile[] = [];
+  for (let pos = k - 1; pos > 0; pos -= 1) {
+    result.push(entries[heapIndices[0]!]!);
+    siftDownRankedSessionHeap(heapTimes, heapIndices, pos, 0, heapTimes[pos]!, heapIndices[pos]!);
+  }
+  result.push(entries[heapIndices[0]!]!);
+  result.reverse();
+  return result;
+}
+
+function selectTopKRankedSessionFilesFull(
+  entries: readonly RankedSessionFile[],
+  k: number,
+): RankedSessionFile[] {
+  const len = entries.length;
+  const times = new Float64Array(len);
+  const indices = new Uint32Array(len);
+  for (let i = 0; i < len; i += 1) {
+    const time = entries[i]!.mtime.getTime();
+    if (Number.isNaN(time)) {
+      return sortRankedSessionFilesFallback(entries, k);
+    }
+    times[i] = time;
+    indices[i] = i;
+  }
+  indices.sort((left, right) => times[right]! - times[left]! || left - right);
+  const result: RankedSessionFile[] = [];
+  for (let i = 0; i < k; i += 1) {
+    result.push(entries[indices[i]!]!);
+  }
+  return result;
+}
+
+export function selectTopRankedOmpSessionFiles(
+  entries: readonly RankedSessionFile[],
+  limit?: number,
+): RankedSessionFile[] {
+  const len = entries.length;
+  if (len === 0) {
+    return [];
+  }
+  let k: number;
+  if (limit === undefined) {
+    k = len;
+  } else {
+    const maxResults = Math.floor(limit);
+    if (!(maxResults > 0)) {
+      return [];
+    }
+    k = maxResults < len ? maxResults : len;
+  }
+  if (len === 1) {
+    return [entries[0]!];
+  }
+  if (k === 1) {
+    return selectTopOneRankedSessionFile(entries);
+  }
+  if (k < len && k <= len >>> 1) {
+    return selectTopKRankedSessionFilesHeap(entries, k);
+  }
+  return selectTopKRankedSessionFilesFull(entries, k);
+}
+
+async function rankSessionFilesByMtime(
+  files: string[],
+  limit?: number,
+): Promise<RankedSessionFile[]> {
+  if (files.length === 0 || (limit !== undefined && !(Math.floor(limit) > 0))) {
+    return [];
+  }
   const ranked = await Promise.all(
     files.map(async (file) => {
       const mtime = await readFileMtime(file);
       return mtime ? { file, mtime } : null;
     }),
   );
-  return ranked
-    .filter((entry): entry is RankedSessionFile => entry !== null)
-    .sort((left, right) => right.mtime.getTime() - left.mtime.getTime());
+  const valid: RankedSessionFile[] = [];
+  for (const entry of ranked) {
+    if (entry !== null) {
+      valid.push(entry);
+    }
+  }
+  return selectTopRankedOmpSessionFiles(valid, limit);
 }
 
 async function readOmpImportableSession(
