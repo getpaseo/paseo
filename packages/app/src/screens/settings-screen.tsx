@@ -158,7 +158,7 @@ import { useOpenOnboarding } from "@/onboarding";
 interface SidebarSectionItem {
   id: SettingsSectionSlug;
   labelKey: string;
-  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  icon: ComponentType<{ size: number; color: string }>;
   desktopOnly?: boolean;
   webOnly?: boolean;
   hardwareKeyboardOnly?: boolean;
@@ -209,7 +209,7 @@ function isSectionAvailable(
 interface HostSectionItem {
   id: HostSectionSlug;
   labelKey: string;
-  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  icon: ComponentType<{ size: number; color: string }>;
 }
 
 const HOST_SECTION_ITEMS: HostSectionItem[] = [
@@ -877,13 +877,10 @@ function useSortedHosts(hosts: HostProfile[], localServerId: string | null): Hos
 interface SidebarSectionButtonProps {
   itemId: SettingsSectionSlug;
   label: string;
-  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  icon: ComponentType<{ size: number; color: string }>;
   isSelected: boolean;
   onSelect: (section: SettingsSectionSlug) => void;
 }
-
-// Lighter than lucide's default 2px stroke so the nav reads quieter than the content.
-const SIDEBAR_ICON_STROKE_WIDTH = 1.5;
 
 function SidebarSectionButton({
   itemId,
@@ -912,7 +909,6 @@ function SidebarSectionButton({
       <IconComponent
         size={densityIconSize(rt, "md")}
         color={isSelected ? theme.colors.foreground : theme.colors.foregroundMuted}
-        strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
       />
       <Text style={labelStyle} numberOfLines={1}>
         {label}
@@ -924,7 +920,7 @@ function SidebarSectionButton({
 interface SidebarHostSectionButtonProps {
   itemId: HostSectionSlug;
   label: string;
-  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  icon: ComponentType<{ size: number; color: string }>;
   isSelected: boolean;
   onSelect: (section: HostSectionSlug) => void;
 }
@@ -956,7 +952,6 @@ function SidebarHostSectionButton({
       <IconComponent
         size={densityIconSize(rt, "md")}
         color={isSelected ? theme.colors.foreground : theme.colors.foregroundMuted}
-        strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
       />
       <Text style={labelStyle} numberOfLines={1}>
         {label}
@@ -1021,13 +1016,7 @@ function HostPicker({
       return (
         <>
           {activeHost ? (
-            <HostStatusIcon
-              serverId={activeHost.serverId}
-              size="md"
-              density
-              strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
-              backdrop={backdrop}
-            />
+            <HostStatusIcon serverId={activeHost.serverId} size="md" density backdrop={backdrop} />
           ) : null}
           <Text style={sidebarStyles.pickerTriggerLabel} numberOfLines={1}>
             {activeHost?.label ?? t("settings.groups.host")}
@@ -1182,11 +1171,7 @@ function SettingsSidebar({
             testID="settings-add-host"
             style={sidebarItemStyle}
           >
-            <Plus
-              size={densityIconSize(rt, "md")}
-              color={theme.colors.foregroundMuted}
-              strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
-            />
+            <Plus size={densityIconSize(rt, "md")} color={theme.colors.foregroundMuted} />
             <Text style={sidebarStyles.label} numberOfLines={1}>
               {t("settings.addHost")}
             </Text>
@@ -1199,11 +1184,7 @@ function SettingsSidebar({
               testID="settings-enable-built-in-daemon"
               style={sidebarItemStyle}
             >
-              <Server
-                size={densityIconSize(rt, "md")}
-                color={theme.colors.foregroundMuted}
-                strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
-              />
+              <Server size={densityIconSize(rt, "md")} color={theme.colors.foregroundMuted} />
               <Text style={sidebarStyles.label} numberOfLines={1}>
                 {t("settings.enableBuiltInDaemon")}
               </Text>
