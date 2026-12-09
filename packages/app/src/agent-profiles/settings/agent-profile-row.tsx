@@ -394,8 +394,7 @@ export function AgentProfileRow({
     [showRowAffordances],
   );
 
-  const chevronColor =
-    isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
+  const chevronColor = isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
   const trailingChevron = useMemo(
     () =>
       isStacked ? null : (
