@@ -230,7 +230,9 @@ export function classifyAssistantFileLink(
     };
   }
 
-  if (/\s/.test(trimmed)) {
+  // Angle-bracket Markdown destinations can reach the resolver with literal spaces.
+  const acceptsSpaces = options.explicitLink && options.decodeHref;
+  if ((acceptsSpaces ? /[^\S ]/ : /\s/).test(trimmed)) {
     return null;
   }
 
