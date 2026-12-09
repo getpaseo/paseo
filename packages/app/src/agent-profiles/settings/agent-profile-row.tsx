@@ -470,6 +470,12 @@ export function AgentProfileRow({
   );
 }
 
+// The roster header's trailing column holds the kebab, a gap and the chevron's glyph. The kebab's
+// width differs between touch and pointer sizing, so each gets its own leading space.
+function kebabLeadingSpace(columnWidth: number, kebabWidth: number, gap: number) {
+  return columnWidth - kebabWidth - gap - (ICON_SIZE.sm - gap);
+}
+
 const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: "row",
@@ -607,14 +613,18 @@ const styles = StyleSheet.create((theme) => ({
   // The kebab and chevron end the row in the roster header's trailing column, the kebab a
   // spacing[1] before the chevron.
   kebabSlot: {
-    marginLeft: mapLayout(
-      ROSTER_TRAILING_WIDTH,
-      (width) =>
-        width -
-        ICON_BUTTON_SIZES.small.pointer -
-        theme.spacing[1] -
-        (ICON_SIZE.sm - theme.spacing[1]),
-    ),
+    marginLeft: {
+      xs: kebabLeadingSpace(
+        ROSTER_TRAILING_WIDTH.xs,
+        ICON_BUTTON_SIZES.small.touch,
+        theme.spacing[1],
+      ),
+      md: kebabLeadingSpace(
+        ROSTER_TRAILING_WIDTH.md,
+        ICON_BUTTON_SIZES.small.pointer,
+        theme.spacing[1],
+      ),
+    },
     alignItems: "center",
     justifyContent: "center",
   },
