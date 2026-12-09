@@ -224,12 +224,16 @@ test.each([
   },
 );
 
-test("OMP resumes a session whose model was removed on the model OMP falls back to", async () => {
+test("OMP resumes a session whose recorded model was removed on OMP's default model", async () => {
   const runtime = new FakeOmp();
   runtime.removeModel("9router/deepseek-v4-flash");
-  runtime.queueSessionSetup((session) => {
+  runtime.recordSessionModel("/tmp/omp-session.jsonl", "9router/deepseek-v4-flash");
+  const defaultModelSetup = (session: { state: object }) => {
     session.state = { ...session.state, model: { provider: "openrouter", id: "fallback" } };
-  });
+  };
+  // The first start fails, then a probe reads OMP's default, then the resume retries on it.
+  runtime.queueSessionSetup(defaultModelSetup);
+  runtime.queueSessionSetup(defaultModelSetup);
   const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
 
   const session = await client.resumeSession({
@@ -240,8 +244,48 @@ test("OMP resumes a session whose model was removed on the model OMP falls back 
   });
   onTestFinished(() => session.close());
 
+  expect(runtime.recordedLaunches.at(-1)?.model).toBe("openrouter/fallback");
   await expect(session.getRuntimeInfo()).resolves.toMatchObject({ model: "openrouter/fallback" });
   expect(session.describePersistence()?.metadata?.model).toBe("openrouter/fallback");
+});
+
+test("OMP resumes a session whose recorded model was removed on the requested model when it exists", async () => {
+  const runtime = new FakeOmp();
+  runtime.removeModel("9router/deepseek-v4-flash");
+  runtime.recordSessionModel("/tmp/omp-session.jsonl", "9router/deepseek-v4-flash");
+  runtime.queueSessionSetup((session) => {
+    session.models = [{ provider: "openrouter", id: "requested" }];
+  });
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+
+  const session = await client.resumeSession(
+    {
+      provider: "omp",
+      sessionId: "omp-session-1",
+      nativeHandle: "/tmp/omp-session.jsonl",
+      metadata: { cwd: "/workspace/project", model: "9router/deepseek-v4-flash" },
+    },
+    { model: "openrouter/requested" },
+  );
+  onTestFinished(() => session.close());
+
+  expect(runtime.recordedLaunches.at(-1)?.model).toBe("openrouter/requested");
+});
+
+test("OMP resume reports the original error when no replacement model can be found", async () => {
+  const runtime = new FakeOmp();
+  runtime.removeModel("9router/deepseek-v4-flash");
+  runtime.recordSessionModel("/tmp/omp-session.jsonl", "9router/deepseek-v4-flash");
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+
+  await expect(
+    client.resumeSession({
+      provider: "omp",
+      sessionId: "omp-session-1",
+      nativeHandle: "/tmp/omp-session.jsonl",
+      metadata: { cwd: "/workspace/project", model: "9router/deepseek-v4-flash" },
+    }),
+  ).rejects.toThrow("Could not restore model 9router/deepseek-v4-flash");
 });
 
 test("OMP resumes a session on the requested model when it differs from the session's", async () => {
