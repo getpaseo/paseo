@@ -136,7 +136,6 @@ export function SettingsRowHeader({
             </View>
           ) : null}
           <RowTrailing
-            hinted={hinted}
             external={external}
             hovered={hovered}
             summary={summary}
@@ -153,7 +152,7 @@ export function SettingsRowHeader({
           )}
         </>
       }
-      trailingStyle={styles.trailingRow}
+      trailingStyle={hinted ? styles.hintedTrailingRow : styles.trailingRow}
     >
       {leading ? (
         <View style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
@@ -181,14 +180,12 @@ const HIDDEN_FROM_ASSISTIVE_TECH = {
 
 /** The summary before the chevron, or the external link label in its place. */
 function RowTrailing({
-  hinted,
   external,
   hovered,
   summary,
   summaryLeading,
   titleStyle,
 }: {
-  hinted: boolean;
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
@@ -197,10 +194,7 @@ function RowTrailing({
 }) {
   const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
   return (
-    <View
-      style={hinted ? styles.hintedSummaryLine : styles.summaryLine}
-      {...HIDDEN_FROM_ASSISTIVE_TECH}
-    >
+    <View style={styles.summaryLine} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
       {external ? <ExternalLinkLabel hovered={hovered}>{summary}</ExternalLinkLabel> : null}
       {!external && summaryLeading && summary ? (
@@ -308,12 +302,14 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   // A hinted row's column grows from zero width, so an unbounded summary would squeeze it to
-  // nothing and wrap the label one glyph per line. The summary keeps at most half the row; the
-  // accessory and chevron sit outside that cap.
-  hintedSummaryLine: {
+  // nothing and wrap the label one glyph per line. The trailing group (accessory, summary and
+  // chevron) keeps at most half the row. The cap sits on the group because the group is the row's
+  // child: a percentage inside the group resolves against the group, not the row.
+  hintedTrailingRow: {
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
+    minWidth: 0,
     maxWidth: "50%",
   },
   summaryLine: {
