@@ -109,29 +109,52 @@ class ImageSpanMeasureOnlyTest {
     assertNull(ImageCache.getOriginal(uri))
   }
 
-  @Test
-  fun loadAsyncDecodesLocalImageOffThreadAndCachesOriginal() {
+  private fun awaitAsyncLocalImage(
+    uri: String,
+    maxDimension: Int? = null,
+    timeoutMs: Long = 5_000,
+  ): Bitmap? {
     val context = RuntimeEnvironment.getApplication()
-    val file = writeTempPng("async-decode.png", 64, 48)
-    val uri = "file://${file.absolutePath}"
     val latch = CountDownLatch(1)
     var decoded: Bitmap? = null
 
-    LocalImageLoader.loadAsync(context, uri) { bitmap ->
+    LocalImageLoader.loadAsync(context, uri, maxDimension) { bitmap ->
       decoded = bitmap
       latch.countDown()
     }
 
-    // Pump main looper until background decode posts callback.
-    val deadline = System.currentTimeMillis() + 5_000
+    val deadline = System.currentTimeMillis() + timeoutMs
     while (latch.count > 0 && System.currentTimeMillis() < deadline) {
       Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-      Thread.sleep(10)
+      latch.await(10, TimeUnit.MILLISECONDS)
     }
-    assertTrue("Timed out waiting for async local image decode", latch.await(100, TimeUnit.MILLISECONDS))
+    assertTrue("Timed out waiting for async local image decode", latch.await(0, TimeUnit.MILLISECONDS))
+    return decoded
+  }
+
+  @Test
+  fun loadAsyncDecodesLocalImageOffThreadAndCachesOriginal() {
+    val file = writeTempPng("async-decode.png", 64, 48)
+    val uri = "file://${file.absolutePath}"
+
+    val decoded = awaitAsyncLocalImage(uri)
     assertNotNull(decoded)
     assertEquals(64, decoded!!.width)
-    assertEquals(48, decoded!!.height)
+    assertEquals(48, decoded.height)
     assertNotNull(ImageCache.getOriginal(uri))
+  }
+
+  @Test
+  fun loadAsyncWithMaxDimensionDoesNotPolluteOriginalImageCache() {
+    val file = writeTempPng("async-inline-downscaled.png", 128, 128)
+    val uri = "file://${file.absolutePath}"
+
+    val decoded = awaitAsyncLocalImage(uri, maxDimension = 16)
+    assertNotNull(decoded)
+    assertTrue("Expected inline decode to be downsampled", decoded!!.width < 128)
+    assertNull(
+      "Downsampled inline bitmap must not be cached under the full-size original key",
+      ImageCache.getOriginal(uri),
+    )
   }
 }

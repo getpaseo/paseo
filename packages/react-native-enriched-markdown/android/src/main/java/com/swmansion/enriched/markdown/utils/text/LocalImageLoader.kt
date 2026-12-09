@@ -50,8 +50,8 @@ object LocalImageLoader {
   fun decodeBounds(
     context: Context,
     source: String,
-  ): Pair<Int, Int>? =
-    try {
+  ): Pair<Int, Int>? {
+    return try {
       val uri = Uri.parse(source)
       val filePath =
         when (uri.scheme?.lowercase()) {
@@ -70,6 +70,7 @@ object LocalImageLoader {
       Log.w(TAG, "Failed to decode bounds for local image: $source", e)
       null
     }
+  }
 
   /**
    * Loads a local image asynchronously on a bounded background pool, deduplicating concurrent
@@ -99,7 +100,7 @@ object LocalImageLoader {
     val appContext = context.applicationContext ?: context
     decodeExecutor.execute {
       val bitmap = load(appContext, source, maxDimension)
-      if (bitmap != null) {
+      if (bitmap != null && maxDimension == null) {
         ImageCache.putOriginal(source, bitmap)
       }
       val callbacks = synchronized(inFlight) { inFlight.remove(requestKey) } ?: return@execute

@@ -29,22 +29,29 @@ describe("parseRasterImageDimensions", () => {
     expect(parseRasterImageDimensions(makeMinimalPng(1024, 1024, false))).toBeNull();
   });
 
-  it("parses valid GIF89a dimensions", () => {
-    const gif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x40, 0x01, 0xf0, 0x00]);
-    expect(parseRasterImageDimensions(gif)).toEqual({ width: 320, height: 240 });
+  it("parses valid GIF89a dimensions and rejects header-only GIFs missing trailer", () => {
+    const validGif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x40, 0x01, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x3b,
+    ]);
+    expect(parseRasterImageDimensions(validGif)).toEqual({ width: 320, height: 240 });
+
+    const truncatedGif = validGif.slice(0, 10);
+    expect(parseRasterImageDimensions(truncatedGif)).toBeNull();
   });
 
-  it("parses valid JPEG SOF0 dimensions", () => {
+  it("parses valid JPEG SOF0 dimensions and rejects truncated JPEGs missing EOI", () => {
     const jpeg = new Uint8Array([
       0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x00, 0x03, 0x20, 0x00, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xd9,
     ]);
     expect(parseRasterImageDimensions(jpeg)).toEqual({ width: 800, height: 512 });
+    expect(parseRasterImageDimensions(jpeg.slice(0, -2))).toBeNull();
   });
 
-  it("parses valid WebP VP8X dimensions", () => {
+  it("parses valid WebP VP8X dimensions and rejects truncated RIFF payloads", () => {
     const webp = new Uint8Array(30);
     webp.set([0x52, 0x49, 0x46, 0x46], 0);
+    new DataView(webp.buffer).setUint32(4, 22, true);
     webp.set([0x57, 0x45, 0x42, 0x50], 8);
     webp.set([0x56, 0x50, 0x38, 0x58], 12);
     // width - 1 = 1023 (0x0003ff), height - 1 = 767 (0x0002ff)
@@ -55,6 +62,10 @@ describe("parseRasterImageDimensions", () => {
     webp[28] = 0x02;
     webp[29] = 0x00;
     expect(parseRasterImageDimensions(webp)).toEqual({ width: 1024, height: 768 });
+
+    const truncatedWebp = webp.slice();
+    new DataView(truncatedWebp.buffer).setUint32(4, 100, true);
+    expect(parseRasterImageDimensions(truncatedWebp)).toBeNull();
   });
 
   it("returns null for unknown or corrupt bytes", () => {

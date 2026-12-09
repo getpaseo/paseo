@@ -60,7 +60,19 @@ function isJpegStartOfFrame(marker: number): boolean {
 }
 
 function parseJpegDimensions(bytes: Uint8Array): RasterImageDimensions | null {
-  if (bytes.length < 12 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+  if (bytes.length < 14 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    return null;
+  }
+  // Confirm JPEG EOI marker (0xFF 0xD9) is present near the end so truncated JPEGs fall back.
+  const eoiSearchStart = Math.max(2, bytes.length - 16);
+  let hasEoi = false;
+  for (let i = bytes.length - 2; i >= eoiSearchStart; i -= 1) {
+    if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) {
+      hasEoi = true;
+      break;
+    }
+  }
+  if (!hasEoi) {
     return null;
   }
   const view = viewOf(bytes);
@@ -95,7 +107,12 @@ function parseJpegDimensions(bytes: Uint8Array): RasterImageDimensions | null {
 }
 
 function parseGifDimensions(bytes: Uint8Array): RasterImageDimensions | null {
-  if (bytes.length < 10 || !matchesAt(bytes, 0, GIF_SIGNATURE)) {
+  // Minimum complete GIF: 6-byte header + 7-byte logical screen descriptor + 1-byte trailer (0x3B).
+  if (
+    bytes.length < 14 ||
+    !matchesAt(bytes, 0, GIF_SIGNATURE) ||
+    bytes[bytes.length - 1] !== 0x3b
+  ) {
     return null;
   }
   const version = bytes[4];
@@ -117,6 +134,10 @@ function parseWebpDimensions(bytes: Uint8Array): RasterImageDimensions | null {
     return null;
   }
   const view = viewOf(bytes);
+  const declaredRiffEnd = view.getUint32(4, true) + 8;
+  if (declaredRiffEnd < 30 || declaredRiffEnd > bytes.length) {
+    return null;
+  }
   const chunk = String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
   if (chunk === "VP8 ") {
     if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) {

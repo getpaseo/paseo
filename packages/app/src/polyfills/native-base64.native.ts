@@ -34,6 +34,7 @@ export function installNativeBase64IntoModule(
  */
 export function polyfillNativeBase64(): void {
   const decodeNative = getNativeBase64Decoder();
+  // COMPAT(nativeBase64Decoder): added in v0.20.4, remove after 2027-06-01.
   if (!decodeNative) {
     return;
   }
