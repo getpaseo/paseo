@@ -49,9 +49,10 @@ import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { MenuHeader } from "@/components/headers/menu-header";
-import { FloatingHeaderLayout } from "@/components/floating-header";
-import { useCenterChromeLayout } from "@/shell-layout/provider";
-import { StreamTopOverlayProvider, supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
+import { useCenterChromeLayout, useTrailingRegionLayout } from "@/shell-layout/provider";
+import { useIsLeadingResizeActive } from "@/shell-layout/resizable-dock-frame";
+import { supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
+import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import {
   CompactWorkspaceHeader,
   MobileWorkspaceTabSwitcher,
@@ -148,7 +149,6 @@ import {
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
-import { WindowChromeRegion } from "@/utils/desktop-window";
 import {
   resolveWorkspaceHeaderRenderState,
   type WorkspaceHeaderCheckoutState,
@@ -1054,29 +1054,44 @@ function useLastMainPane(input: {
   return lastMainPaneRef;
 }
 
-/** The docked explorer beside the center column takes the top-right window-chrome corner. */
-function DesktopCenterColumnChrome({
-  explorerOpen,
-  focusModeEnabled,
-  children,
-}: {
-  explorerOpen: boolean;
-  focusModeEnabled: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <WindowChromeRegion corners={explorerOpen && !focusModeEnabled ? "top-left" : "both"}>
-      <View style={styles.centerColumn}>{children}</View>
-    </WindowChromeRegion>
-  );
-}
-
 function isFocusedWorkspaceRoute(input: {
   isRouteFocused: boolean;
   serverId: string;
   workspaceId: string;
 }): boolean {
   return input.isRouteFocused && input.serverId !== "" && input.workspaceId !== "";
+}
+
+function resolveNativeSettledRowWidth(input: {
+  isLeadingResizing: boolean;
+  containerWidth: number;
+}): number | null {
+  if (!isNative || input.isLeadingResizing || input.containerWidth <= 0) {
+    return null;
+  }
+  return input.containerWidth;
+}
+
+function resolveCenterColumnChromeState(input: {
+  isMobile: boolean;
+  rendersDesktopSplitContent: boolean;
+  isExplorerSidebarShowing: boolean;
+  desktopFocusModeEnabled: boolean;
+  compactHeaderFloating: boolean;
+}) {
+  const corners =
+    !input.isMobile && input.isExplorerSidebarShowing && !input.desktopFocusModeEnabled
+      ? ("top-left" as const)
+      : ("both" as const);
+  const floating =
+    input.isMobile && !input.rendersDesktopSplitContent && input.compactHeaderFloating;
+  let headerMode: "none" | "compact" | "adaptive" = "adaptive";
+  if (input.rendersDesktopSplitContent) {
+    headerMode = "none";
+  } else if (input.isMobile) {
+    headerMode = "compact";
+  }
+  return { corners, floating, headerMode };
 }
 
 function WorkspaceScreenContent({
@@ -1087,6 +1102,8 @@ function WorkspaceScreenContent({
   const { t } = useTranslation();
   const _insets = useSafeAreaInsets();
   const centerChrome = useCenterChromeLayout();
+  const trailingLayout = useTrailingRegionLayout();
+  const isLeadingResizing = useIsLeadingResizeActive();
   const workspaceActionsInBar = centerChrome.actionsPlacement === "vertical-bar";
   const toast = useToast();
   const isMobile = useIsCompactFormFactor();
@@ -2803,10 +2820,10 @@ function WorkspaceScreenContent({
       return buildPaneContentModel({
         tab: input.tab,
         paneId: input.paneId,
-        focusPaneBeforeOpen: true,
+        focusPaneBeforeOpen: !isMobile,
       });
     },
-    [buildPaneContentModel],
+    [buildPaneContentModel, isMobile],
   );
 
   const desktopTabRowItems = useMemo<WorkspaceDesktopTabRowItem[]>(
@@ -2877,7 +2894,22 @@ function WorkspaceScreenContent({
     [focusedPaneId, handleReorderTabsInPane],
   );
 
-  const containerStyle = [styles.container, styles.containerWorkspaceBackground];
+  // On native, react-native-screens caches the Screen's Yoga width until its post-commit native
+  // onLayout runs, which briefly crushes or clips the workspace row when the leading sidebar docks
+  // or yields. Pinning the settled workspace row width from ShellLayout (while idle) lets Yoga
+  // commit the exact center + trailing allocation on Frame 1.
+  const nativeSettledRowWidth = resolveNativeSettledRowWidth({
+    isLeadingResizing,
+    containerWidth: trailingLayout.containerWidth,
+  });
+  const containerStyle = useMemo(
+    () => [
+      styles.container,
+      styles.containerWorkspaceBackground,
+      nativeSettledRowWidth !== null ? { width: nativeSettledRowWidth } : null,
+    ],
+    [nativeSettledRowWidth],
+  );
 
   const workspaceScreenGate = renderWorkspaceRouteGate({
     serverId: normalizedServerId,
@@ -3177,8 +3209,20 @@ function WorkspaceScreenContent({
   const compactWorkspaceHeader = renderCompactWorkspaceHeader(workspaceCompactHeaderTabs);
   const centerColumnCompactHeader = compactWorkspaceHeader;
   const fullWorkspaceActions = renderCompactWorkspaceHeader(workspaceCompactHeaderTabs, true);
+  const workspacePanelKey = `${normalizedServerId}:${normalizedWorkspaceId}`;
+  const compactHeaderLayout = resolveCompactHeaderLayout({
+    header: compactWorkspaceHeader,
+    activeTab: activeTabDescriptor,
+    composerFullscreen: useComposerTabFullscreen(workspacePanelKey, activeTabId),
+  });
+  const hideCompactSplitHeader = isMobile && compactHeaderLayout.header === null;
   const desktopSplitContent = useMemo(() => {
-    if (!canRenderDesktopPaneSplits || !workspaceLayout || !persistenceKey) {
+    if (
+      !canRenderDesktopPaneSplits ||
+      !workspaceLayout ||
+      !persistenceKey ||
+      isMissingWorkspaceDirectory
+    ) {
       return null;
     }
     return (
@@ -3187,6 +3231,8 @@ function WorkspaceScreenContent({
         renderMainHeader={renderWorkspaceScreenHeader}
         renderCompactHeader={renderCompactWorkspaceHeader}
         focusModeEnabled={desktopFocusModeEnabled}
+        compact={isMobile}
+        hideCompactHeader={hideCompactSplitHeader}
         onExitFocusMode={toggleFocusMode}
         workspaceKey={persistenceKey}
         normalizedServerId={normalizedServerId}
@@ -3220,10 +3266,13 @@ function WorkspaceScreenContent({
   }, [
     canRenderDesktopPaneSplits,
     workspaceLayout,
+    isMissingWorkspaceDirectory,
     renderWorkspaceScreenHeader,
     renderCompactWorkspaceHeader,
     persistenceKey,
     desktopFocusModeEnabled,
+    isMobile,
+    hideCompactSplitHeader,
     toggleFocusMode,
     normalizedServerId,
     normalizedWorkspaceId,
@@ -3251,14 +3300,13 @@ function WorkspaceScreenContent({
     handleResizePaneSplit,
     handleReorderTabsInPane,
   ]);
-  const desktopContent = desktopSplitContent ?? content;
-  const rendersDesktopSplitContent = !isMobile && desktopSplitContent !== null;
+  const rendersDesktopSplitContent = desktopSplitContent !== null;
+  const workspaceBody = desktopSplitContent ?? content;
 
   const workspacePanelTabIds = useMemo(
     () => [...uiTabs.map((tab) => tab.tabId), ...sheets.map((sheet) => sheet.tab.tabId)],
     [uiTabs, sheets],
   );
-  const workspacePanelKey = `${normalizedServerId}:${normalizedWorkspaceId}`;
   const createFallbackTab = useCallback(
     () => handleCreateNewTab({ paneId: focusedPaneIdOrUndefined }),
     [handleCreateNewTab, focusedPaneIdOrUndefined],
@@ -3271,72 +3319,99 @@ function WorkspaceScreenContent({
     ownsKeyboardShortcuts: ownsFallbackKeyboardShortcuts,
     createNewTab: createFallbackTab,
   });
-  const compactHeaderLayout = resolveCompactHeaderLayout({
-    header: compactWorkspaceHeader,
-    activeTab: activeTabDescriptor,
-    composerFullscreen: useComposerTabFullscreen(workspacePanelKey, activeTabId),
+
+  const centerColumnChromeState = resolveCenterColumnChromeState({
+    isMobile,
+    rendersDesktopSplitContent,
+    isExplorerSidebarShowing,
+    desktopFocusModeEnabled,
+    compactHeaderFloating: compactHeaderLayout.floating,
   });
+  const workspaceScreenHeader =
+    centerColumnChromeState.headerMode === "adaptive" ? renderWorkspaceScreenHeader() : null;
+  const centerColumnHeader = useMemo(() => {
+    if (centerColumnChromeState.headerMode === "none") return null;
+    if (centerColumnChromeState.headerMode === "compact") return compactHeaderLayout.header;
+    return (
+      <AdaptiveWorkspaceChrome compactHeader={centerColumnCompactHeader}>
+        {fullWorkspaceActions}
+        {workspaceScreenHeader}
+
+        {shouldRenderDesktopPaneFallback ? (
+          <NewTabLauncherProvider value={newTabLauncher}>
+            <WorkspaceDesktopTabsRow
+              paneId={focusedPaneIdOrUndefined}
+              ownsKeyboardShortcuts={false}
+              isFocused={isRouteFocused}
+              tabs={desktopTabRowItems}
+              normalizedServerId={normalizedServerId}
+              normalizedWorkspaceId={normalizedWorkspaceId}
+              setHoveredCloseTabKey={setHoveredCloseTabKey}
+              onNavigateTab={navigateToTabId}
+              onCloseTab={handleCloseTabById}
+              onCopyResumeCommand={handleCopyResumeCommand}
+              onCopyAgentId={handleCopyAgentId}
+              onCopyTerminalId={handleCopyTerminalId}
+              onReloadAgent={handleReloadAgent}
+              onRenameTab={handleRenameTab}
+              onCloseTabsToLeft={handleCloseTabsToLeft}
+              onCloseTabsToRight={handleCloseTabsToRight}
+              onCloseOtherTabs={handleCloseOtherTabs}
+              onCreateNewTab={handleCreateNewTab}
+              onReorderTabs={handleReorderTabsInFocusedPane}
+              focusModeEnabled={desktopFocusModeEnabled}
+              onExitFocusMode={toggleFocusMode}
+              availableWidth={centerChrome.tabRailWidth}
+            />
+          </NewTabLauncherProvider>
+        ) : null}
+      </AdaptiveWorkspaceChrome>
+    );
+  }, [
+    centerColumnChromeState.headerMode,
+    compactHeaderLayout.header,
+    centerColumnCompactHeader,
+    fullWorkspaceActions,
+    workspaceScreenHeader,
+    shouldRenderDesktopPaneFallback,
+    newTabLauncher,
+    focusedPaneIdOrUndefined,
+    isRouteFocused,
+    desktopTabRowItems,
+    normalizedServerId,
+    normalizedWorkspaceId,
+    navigateToTabId,
+    handleCloseTabById,
+    handleCopyResumeCommand,
+    handleCopyAgentId,
+    handleCopyTerminalId,
+    handleReloadAgent,
+    handleRenameTab,
+    handleCloseTabsToLeft,
+    handleCloseTabsToRight,
+    handleCloseOtherTabs,
+    handleCreateNewTab,
+    handleReorderTabsInFocusedPane,
+    desktopFocusModeEnabled,
+    toggleFocusMode,
+    centerChrome.tabRailWidth,
+  ]);
+  const compactSheets = useMemo(
+    () => (isMobile ? <SheetTabs onCloseTab={handleCloseTabById} /> : null),
+    [isMobile, handleCloseTabById],
+  );
 
   // Compact sheets escape to the app overlay host, above both sidebars.
-  const workspaceCenterColumn = isMobile ? (
-    <View style={styles.centerColumn}>
-      <FloatingHeaderLayout
-        header={compactHeaderLayout.header}
-        floating={compactHeaderLayout.floating}
-        headerHeight={centerChrome.headerHeight}
-      >
-        {(topOverlayInset) => (
-          <StreamTopOverlayProvider value={topOverlayInset}>
-            <View style={styles.content}>{content}</View>
-          </StreamTopOverlayProvider>
-        )}
-      </FloatingHeaderLayout>
-      <SheetTabs onCloseTab={handleCloseTabById} />
-    </View>
-  ) : (
-    <DesktopCenterColumnChrome
-      explorerOpen={isExplorerSidebarShowing}
-      focusModeEnabled={desktopFocusModeEnabled}
+  const workspaceCenterColumn = (
+    <WorkspaceCenterColumn
+      corners={centerColumnChromeState.corners}
+      header={centerColumnHeader}
+      floating={centerColumnChromeState.floating}
+      headerHeight={centerChrome.headerHeight}
+      sheets={compactSheets}
     >
-      {rendersDesktopSplitContent ? null : (
-        <AdaptiveWorkspaceChrome compactHeader={centerColumnCompactHeader}>
-          {fullWorkspaceActions}
-          {renderWorkspaceScreenHeader()}
-
-          {shouldRenderDesktopPaneFallback ? (
-            <NewTabLauncherProvider value={newTabLauncher}>
-              <WorkspaceDesktopTabsRow
-                paneId={focusedPaneIdOrUndefined}
-                ownsKeyboardShortcuts={false}
-                isFocused={isRouteFocused}
-                tabs={desktopTabRowItems}
-                normalizedServerId={normalizedServerId}
-                normalizedWorkspaceId={normalizedWorkspaceId}
-                setHoveredCloseTabKey={setHoveredCloseTabKey}
-                onNavigateTab={navigateToTabId}
-                onCloseTab={handleCloseTabById}
-                onCopyResumeCommand={handleCopyResumeCommand}
-                onCopyAgentId={handleCopyAgentId}
-                onCopyTerminalId={handleCopyTerminalId}
-                onReloadAgent={handleReloadAgent}
-                onRenameTab={handleRenameTab}
-                onCloseTabsToLeft={handleCloseTabsToLeft}
-                onCloseTabsToRight={handleCloseTabsToRight}
-                onCloseOtherTabs={handleCloseOtherTabs}
-                onCreateNewTab={handleCreateNewTab}
-                onReorderTabs={handleReorderTabsInFocusedPane}
-                focusModeEnabled={desktopFocusModeEnabled}
-                onExitFocusMode={toggleFocusMode}
-                availableWidth={centerChrome.tabRailWidth}
-              />
-            </NewTabLauncherProvider>
-          ) : null}
-        </AdaptiveWorkspaceChrome>
-      )}
-      <View style={styles.centerContent}>
-        <View style={styles.content}>{desktopContent}</View>
-      </View>
-    </DesktopCenterColumnChrome>
+      {workspaceBody}
+    </WorkspaceCenterColumn>
   );
 
   const explorerPane = useMemo(

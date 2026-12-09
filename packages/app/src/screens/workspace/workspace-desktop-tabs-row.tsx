@@ -484,8 +484,13 @@ interface WorkspaceTabLabelMeasurement {
 const TabMeasurementCache = createContext<Map<string, WorkspaceTabLabelMeasurement> | null>(null);
 
 export function WorkspaceTabMeasurementScope({ children }: { children: React.ReactNode }) {
-  const cache = useMemo(() => new Map<string, WorkspaceTabLabelMeasurement>(), []);
-  return <TabMeasurementCache.Provider value={cache}>{children}</TabMeasurementCache.Provider>;
+  const parentCache = useContext(TabMeasurementCache);
+  const localCache = useMemo(() => new Map<string, WorkspaceTabLabelMeasurement>(), []);
+  return (
+    <TabMeasurementCache.Provider value={parentCache ?? localCache}>
+      {children}
+    </TabMeasurementCache.Provider>
+  );
 }
 
 interface WorkspaceTabTrackSnapshot {

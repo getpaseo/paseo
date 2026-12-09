@@ -454,7 +454,12 @@ describe("solveShellLayout", () => {
     expect(opening.effectiveOverlay).toBe("leading");
 
     const covered = solveShellLayout(
-      makeViewport({ width: 420, height: 800 }),
+      makeViewport({
+        width: 420,
+        height: 800,
+        safeArea: { top: 44, right: 12, bottom: 34, left: 12 },
+        windowSafeArea: { top: 44, right: 12, bottom: 34, left: 12 },
+      }),
       makeIntent({
         chromeEnabled: false,
         activeOverlay: "leading",
@@ -464,6 +469,7 @@ describe("solveShellLayout", () => {
     );
     expect(covered.leading.suspended).toBe(true);
     expect(covered.leading.visible).toBe(false);
+    expect(covered.leading.insets).toEqual({ top: 44, right: 12, bottom: 34, left: 12 });
     expect(covered.effectiveOverlay).toBe("leading");
   });
 

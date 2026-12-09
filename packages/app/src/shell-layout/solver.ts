@@ -180,11 +180,12 @@ function resolveEffectiveOverlay(input: {
 
 function resolveLeadingInsets(input: {
   placement: RegionPlacement;
+  suspended: boolean;
   canDockSidebars: boolean;
   surfaceTopInset: number;
   viewport: ViewportSnapshot;
 }): Readonly<EdgeInsets> {
-  if (input.placement === "hidden") return ZERO_SAFE_AREA_INSETS;
+  if (input.placement === "hidden" && !input.suspended) return ZERO_SAFE_AREA_INSETS;
   if (input.placement === "dock") {
     return {
       top: input.surfaceTopInset,
@@ -499,6 +500,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   });
   const leadingInsets = resolveLeadingInsets({
     placement: leadingPlacement,
+    suspended: leadingSuspended,
     canDockSidebars,
     surfaceTopInset,
     viewport,

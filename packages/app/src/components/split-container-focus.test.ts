@@ -51,6 +51,25 @@ describe("split focus root", () => {
     ).toEqual({ root, usesFallbackStrip: false });
   });
 
+  it("isolates the focused pane on compact layouts without reserving a focus fallback strip", () => {
+    expect(
+      resolveSplitContainerRoot({
+        root,
+        focusedPaneId: "right",
+        focusModeEnabled: false,
+        compact: true,
+      }),
+    ).toEqual({ root: pane("right"), usesFallbackStrip: false });
+    expect(
+      resolveSplitContainerRoot({
+        root,
+        focusedPaneId: "missing",
+        focusModeEnabled: false,
+        compact: true,
+      }),
+    ).toEqual({ root, usesFallbackStrip: false });
+  });
+
   it("offers pane maximize only when another pane is visible", () => {
     expect(hasMultipleVisiblePanes(root)).toBe(true);
     expect(hasMultipleVisiblePanes(pane("left"))).toBe(false);

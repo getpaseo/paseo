@@ -10,6 +10,7 @@ import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
 import { useTrailingRegionLayout } from "@/shell-layout/provider";
+import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useExplorerGeometry } from "./geometry";
 import type { ExplorerFrameProps } from "./frame-props";
@@ -50,6 +51,7 @@ function ExplorerFrameBase({
     width: resolvedWidth,
     minWidth,
     containerWidth,
+    insets: trailing.insets,
     overlay,
     resizeEnabled,
     onResize,
@@ -62,13 +64,19 @@ function ExplorerFrameBase({
           closeGesture={gesture}
           presentation={presentation}
           dockVisible={isOpen}
-          frameStyle={geometry.frameStyle}
           panelStyle={[{ backgroundColor: surfaceColor }, geometry.panelStyle]}
         >
-          <View style={styles.content}>
-            {resizeEnabled ? geometry.resizeHandle : null}
-            {children}
-          </View>
+          <ResizableDockFrame
+            width={geometry.dockWidth}
+            docked={!overlay}
+            dragging={geometry.dragging}
+            dragWidth={geometry.dragWidth}
+          >
+            <View style={styles.content}>
+              {resizeEnabled ? geometry.resizeHandle : null}
+              {children}
+            </View>
+          </ResizableDockFrame>
         </MobilePanelOverlay>
       </FileExplorerCloseGestureContext>
     </RetainedPanelActivity>

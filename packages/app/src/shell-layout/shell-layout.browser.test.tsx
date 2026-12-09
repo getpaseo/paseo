@@ -4,24 +4,33 @@ import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
-import { SidebarFooter } from "@/components/left-sidebar";
+import { LeftSidebar, SidebarFooter } from "@/components/left-sidebar";
+import { EditingTextInput } from "@/components/ui/text-input";
+import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
+import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
+import { AddHostProvider } from "@/hosts/add-host";
 import { i18n } from "@/i18n/i18next";
+import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
+import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import {
   WorkspaceDesktopTabsRow,
   WorkspaceTabMeasurementScope,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
-import { usePanelStore } from "@/stores/panel-store";
+import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import { ShellLayoutProvider } from "./provider";
+import { ShellLayoutProvider, useShellLayout } from "./provider";
+import { RegionSlot } from "./region-slot";
 import type { ShellIntent } from "./types";
 import { ViewportProvider } from "./viewport-provider";
 
@@ -451,5 +460,243 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       );
     });
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).not.toBeNull();
+  });
+});
+
+const SHELL_ROW_STYLE = { flexDirection: "row", height: 600 } as const;
+const SHELL_BODY_STYLE = { flex: 1 } as const;
+
+function overlayForPanelTarget(mobilePanelTarget: MobilePanelView): ShellIntent["activeOverlay"] {
+  if (mobilePanelTarget === "agent-list") return "leading";
+  if (mobilePanelTarget === "file-explorer") return "trailing";
+  return "none";
+}
+
+function LeadingShellProviders({
+  queryClient,
+  children,
+}: {
+  queryClient: QueryClient;
+  children: ReactNode;
+}) {
+  return (
+    <GestureHandlerRootView style={SHELL_BODY_STYLE}>
+      <AddHostProvider>
+        <SidebarCalloutProvider>
+          <TabRailProviders queryClient={queryClient}>
+            <ViewportProvider>
+              <WindowChromeProvider>{children}</WindowChromeProvider>
+            </ViewportProvider>
+          </TabRailProviders>
+        </SidebarCalloutProvider>
+      </AddHostProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+function PersistentLeadingShell({
+  queryClient,
+  trailingOpen,
+}: {
+  queryClient: QueryClient;
+  trailingOpen: boolean;
+}) {
+  const mobilePanelTarget = usePanelStore((state) => state.mobilePanel.target);
+  const intent = React.useMemo(
+    () =>
+      makeIntent({
+        leadingWantedDocked: true,
+        trailingWantedOpen: trailingOpen,
+        activeOverlay: overlayForPanelTarget(mobilePanelTarget),
+      }),
+    [mobilePanelTarget, trailingOpen],
+  );
+  return (
+    <LeadingShellProviders queryClient={queryClient}>
+      <ShellLayoutProvider intent={intent}>
+        <MobilePanelsProvider>
+          <PersistentLeadingRegion />
+        </MobilePanelsProvider>
+      </ShellLayoutProvider>
+    </LeadingShellProviders>
+  );
+}
+
+function PersistentLeadingRegion() {
+  const layout = useShellLayout();
+  return (
+    <View style={SHELL_ROW_STYLE}>
+      <RegionSlot geometry={layout.leading} testID="leading-region-slot">
+        <SidebarModelProvider active keyboardNavigationActive={false}>
+          <LeftSidebar active />
+        </SidebarModelProvider>
+      </RegionSlot>
+      <View style={SHELL_BODY_STYLE} testID="shell-center-placeholder" />
+    </View>
+  );
+}
+
+function CenterColumnDraftShell({
+  floating,
+  trailingOpen,
+}: {
+  floating: boolean;
+  trailingOpen: boolean;
+}) {
+  const intent = React.useMemo(
+    () => makeIntent({ trailingWantedOpen: trailingOpen, floatingHeaderEligible: floating }),
+    [floating, trailingOpen],
+  );
+  return (
+    <PortalProvider>
+      <SafeAreaInsetsContext.Provider value={FLOATING_SAFE_AREA}>
+        <ViewportProvider>
+          <WindowChromeProvider>
+            <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+              <CenterColumnWithDraft floating={floating} />
+            </ShellLayoutProvider>
+          </WindowChromeProvider>
+        </ViewportProvider>
+      </SafeAreaInsetsContext.Provider>
+    </PortalProvider>
+  );
+}
+
+function CenterColumnWithDraft({ floating }: { floating: boolean }) {
+  const layout = useShellLayout();
+  const header = React.useMemo(
+    () => (
+      <AdaptiveWorkspaceChrome compactHeader={COMPACT_HEADER_LABEL}>
+        {FULL_HEADER_LABEL}
+      </AdaptiveWorkspaceChrome>
+    ),
+    [],
+  );
+  return (
+    <WorkspaceCenterColumn
+      corners={layout.chromeCorners.center}
+      header={header}
+      floating={!layout.canDockSidebars && floating}
+      headerHeight={layout.center.chrome.headerHeight}
+    >
+      <EditingTextInput testID="center-draft-input" initialValue="unsent phase 3 draft" />
+    </WorkspaceCenterColumn>
+  );
+}
+
+describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and viewport snap", () => {
+  it("keeps real LeftSidebar mounted in RegionSlot without unmounting across 480 <-> 800 <-> 1280px", async () => {
+    const initialPanelState = usePanelStore.getState();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    try {
+      await setBrowserViewport(1280, 800);
+      await act(async () => {
+        root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={false} />);
+      });
+
+      const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
+      const footer = container.querySelector<HTMLElement>('[data-testid="sidebar-footer"]');
+      expect(slot).not.toBeNull();
+      expect(footer).not.toBeNull();
+      expect(getComputedStyle(slot!).position).toBe("relative");
+      expect(slot!.getBoundingClientRect().height).toBe(600);
+      expect(footer!.getBoundingClientRect().height).toBeGreaterThan(0);
+
+      // Narrow to 800px with Explorer open -> leading yields to overlay in place (no unmount)
+      await setBrowserViewport(800, 1280);
+      await act(async () => {
+        root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={true} />);
+      });
+      await expect.poll(() => getComputedStyle(slot!).position).toBe("absolute");
+      expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
+      expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
+
+      // Fold across 600px to 480px compact -> stays mounted in exact same RegionSlot
+      await setBrowserViewport(480, 800);
+      await expect
+        .poll(() => container.querySelector('[data-testid="sidebar-close"]'))
+        .not.toBeNull();
+      expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
+      expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
+      expect(getComputedStyle(slot!).position).toBe("absolute");
+
+      // Unfold back to 1280px -> switches back to relative dock in place without remounting
+      await setBrowserViewport(1280, 800);
+      await expect.poll(() => getComputedStyle(slot!).position).toBe("relative");
+      expect(container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
+      expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
+      expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
+    } finally {
+      usePanelStore.setState(initialPanelState, true);
+    }
+  });
+
+  it("keeps WorkspaceCenterColumn mounted and preserves unsent draft across floating, compact, and full chrome", async () => {
+    await setBrowserViewport(480, 800);
+    await act(async () => {
+      root.render(<CenterColumnDraftShell floating trailingOpen={false} />);
+    });
+
+    const input = container.querySelector<HTMLInputElement>('[data-testid="center-draft-input"]');
+    expect(input).not.toBeNull();
+    expect(input!.value).toBe("unsent phase 3 draft");
+    expect(container.querySelector('[data-testid="floating-header"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sync-header-compact"]')).not.toBeNull();
+
+    // 800px with Explorer open -> non-floating compact header, exact same input DOM node
+    await setBrowserViewport(800, 1280);
+    await act(async () => {
+      root.render(<CenterColumnDraftShell floating trailingOpen={true} />);
+    });
+    await expect.poll(() => container.querySelector('[data-testid="floating-header"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sync-header-compact"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="center-draft-input"]')).toBe(input);
+    expect(input!.value).toBe("unsent phase 3 draft");
+
+    // 1280px landscape -> full header, exact same input DOM node
+    await setBrowserViewport(1280, 800);
+    await expect
+      .poll(() => container.querySelector('[data-testid="sync-header-full"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="center-draft-input"]')).toBe(input);
+    expect(input!.value).toBe("unsent phase 3 draft");
+
+    // Back to 480px floating compact -> exact same input DOM node & draft intact
+    await setBrowserViewport(480, 800);
+    await expect
+      .poll(() => container.querySelector('[data-testid="floating-header"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="center-draft-input"]')).toBe(input);
+    expect(input!.value).toBe("unsent phase 3 draft");
+  });
+
+  it("snaps an open overlay immediately to docked ShellLayout with zero animation delay when ViewportSnapshot widens", async () => {
+    const initialPanelState = usePanelStore.getState();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    try {
+      await setBrowserViewport(480, 800);
+      await act(async () => {
+        usePanelStore.getState().openDesktopAgentList();
+        usePanelStore.getState().showMobileAgentList();
+        root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={false} />);
+      });
+
+      await expect
+        .poll(() => container.querySelector('[data-testid="agent-list-backdrop"]'))
+        .not.toBeNull();
+
+      // Widening to 1280px docks leading immediately and snaps the overlay closed synchronously
+      await setBrowserViewport(1280, 800);
+      await expect
+        .poll(() => container.querySelector('[data-testid="agent-list-backdrop"]'))
+        .toBeNull();
+      expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+      const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
+      expect(getComputedStyle(slot!).position).toBe("relative");
+    } finally {
+      usePanelStore.setState(initialPanelState, true);
+    }
   });
 });

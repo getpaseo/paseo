@@ -15,6 +15,8 @@ export {
   useTrailingRegionLayout,
   type ShellLayoutProviderProps,
 } from "./provider";
+export { RegionSlot, type RegionSlotProps } from "./region-slot";
+export { ResizableDockFrame, type ResizableDockFrameProps } from "./resizable-dock-frame";
 export { solveShellLayout } from "./solver";
 export { syncShellStoresForViewportWidth } from "./store-sync";
 export type {
