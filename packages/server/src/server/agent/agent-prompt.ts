@@ -35,6 +35,9 @@ export class AgentTurnBusyError extends Error {}
 /** The turn a steer targeted ended or changed before the provider took the steer. */
 export class AgentTurnChangedError extends Error {}
 
+/** The agent's provider has no such session mode, so no retry can succeed. */
+export class AgentModeUnavailableError extends Error {}
+
 /** The provider took a queued prompt and then refused to start a turn with it. */
 export class AgentTurnStartRejectedError extends Error {}
 

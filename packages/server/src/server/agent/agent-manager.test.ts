@@ -52,7 +52,12 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
 } from "./agent-messages/index.js";
-import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
+import {
+  AgentModeUnavailableError,
+  AgentTurnBusyError,
+  sendPreparedPromptToAgent,
+  startAgentRun,
+} from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import {
   ensureAgentLoaded,
@@ -3520,6 +3525,43 @@ test("setAgentMode persists the selected mode across session reload", async () =
   const reloaded = await manager.reloadAgentSession(snapshot.id);
   expect(reloaded.config.modeId).toBe("full-access");
   expect(reloaded.currentModeId).toBe("full-access");
+});
+
+test("setAgentMode rejects a mode the session does not list without calling the provider", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-unlisted-mode-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const setModeCalls: string[] = [];
+  class ListedModesSession extends TestAgentSession {
+    override async getAvailableModes() {
+      return [
+        { id: "auto", label: "Auto" },
+        { id: "full-access", label: "Full access" },
+      ];
+    }
+    override async setMode(modeId: string): Promise<void> {
+      setModeCalls.push(modeId);
+    }
+  }
+  class ListedModesClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new ListedModesSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ListedModesClient() },
+    registry: storage,
+    logger,
+  });
+  const agent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, modeId: "auto" },
+    undefined,
+    { workspaceId: undefined },
+  );
+
+  await expect(manager.setAgentMode(agent.id, "code")).rejects.toThrow(AgentModeUnavailableError);
+  expect(setModeCalls).toEqual([]);
+  await manager.setAgentMode(agent.id, "full-access");
+  expect(setModeCalls).toEqual(["full-access"]);
 });
 
 test("reload releases the original writer before resuming the same session", async () => {

@@ -1,4 +1,8 @@
-import { AgentTurnBusyError, AgentTurnChangedError } from "../agent-prompt.js";
+import {
+  AgentModeUnavailableError,
+  AgentTurnBusyError,
+  AgentTurnChangedError,
+} from "../agent-prompt.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -615,6 +619,49 @@ test("each interrupt releases at admission and keeps its own mode choice", async
     { ids: ["D"], mode: "default" },
   ]);
   await delivery.close();
+});
+
+test("a queued message whose session mode the agent rejects is dropped alone and later messages still deliver", async () => {
+  const clock = createClock();
+  const store = createMemoryAgentMessageQueueStore();
+  const sent: Array<{ ids: readonly string[]; mode?: string }> = [];
+  const reported: unknown[] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    dispatch: async (request) => {
+      if (request.sessionMode === "code") {
+        throw new AgentModeUnavailableError('Invalid Codex mode "code"');
+      }
+      sent.push({ ids: request.messageIds, mode: request.sessionMode });
+      return "turn_started";
+    },
+    onError: (error) => {
+      reported.push(error);
+    },
+  });
+  const message = {
+    recipientId: "agent",
+    source: { kind: "agent-message" as const, agentId: "sender" },
+    activeTurnBehavior: "queue" as const,
+  };
+  const bad = await delivery.enqueue({
+    ...message,
+    messageId: "bad",
+    text: "bad",
+    sessionMode: "code",
+  });
+  const rejection = expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  const good = await delivery.enqueue({ ...message, messageId: "good", text: "good" });
+  clock.advance(2000);
+  await rejection;
+  clock.advance(2000);
+  await good.dispatched;
+
+  await delivery.close();
+  expect(sent).toEqual([{ ids: ["good"], mode: undefined }]);
+  expect(await store.listByRecipient("agent")).toEqual([]);
+  expect(reported).toHaveLength(1);
 });
 
 test("a settled-turn event releases a ready batch without waiting for the next timer sample", async () => {
