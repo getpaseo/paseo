@@ -20,7 +20,6 @@ import type { Theme } from "@/styles/theme";
 import { useAgentFactsLine } from "@/panels/agent-facts-line";
 import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
-import type { MenuFillPageDefinition } from "@/components/ui/menu";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import type { SubagentRow } from "./select";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
@@ -52,13 +51,6 @@ export interface SubagentsTrackProps {
   onArchiveFinished?: () => void;
   archiveFinishedStatus?: ArchiveFinishedStatus;
   onDetachSubagent?: (address: AgentAddress) => void;
-  /** Builds the page a sheet shows in the list's menu. Absent where there is no workspace pane. */
-  sheetPanePage?: (sheet: SheetTab) => MenuFillPageDefinition;
-}
-
-/** The track of a pane, whose sheets open as pages of the list's own menu. */
-export function PaneSubagentsTrack(props: SubagentsTrackProps): ReactElement | null {
-  return <SubagentsTrack {...props} sheetPanePage={useSheetPanePage()} />;
 }
 
 const IDLE_ARCHIVE_FINISHED_STATUS: ArchiveFinishedStatus = { kind: "idle" };
@@ -83,13 +75,13 @@ export function SubagentsTrack({
   onOpenSubagent,
   onOpenProviderSubagent,
   sheetTabFor,
-  sheetPanePage,
   onArchiveSubagent,
   onArchiveFinished,
   archiveFinishedStatus = IDLE_ARCHIVE_FINISHED_STATUS,
   onDetachSubagent,
 }: SubagentsTrackProps): ReactElement | null {
   const { t } = useTranslation();
+  const sheetPanePage = useSheetPanePage();
 
   const isArchivingFinished = archiveFinishedStatus.kind === "archiving";
   const isArchiveFinishedFailed = archiveFinishedStatus.kind === "failed";
@@ -101,7 +93,7 @@ export function SubagentsTrack({
   const finishedCount = countFinishedSubagents(rows);
   const showArchiveFinished = finishedCount > 0 || isArchivingFinished || isArchiveFinishedFailed;
   const sheets = rows.map(sheetTabFor);
-  const pages = sheets.flatMap((sheet) => (sheet && sheetPanePage ? [sheetPanePage(sheet)] : []));
+  const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
 
   return (
     <ComposerTrackPill

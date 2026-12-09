@@ -388,12 +388,9 @@ function surfaceClearsAttention(surface: ConversationSurface, isPaneFocused: boo
   return surface.kind === "embed" ? surface.composer !== null && surface.isActive : isPaneFocused;
 }
 
-/**
- * A pane's pills open tabs and sheets beside it. An embed has no tab, so its pills open in the
- * workspace; only a full composer gets them, as a message box has no chat context to act on.
- */
+/** The track's pills open tabs and sheets of the workspace, which an embed is not in. */
 function surfaceShowsTrack(surface: ConversationSurface, hasActiveComposer: boolean): boolean {
-  return hasActiveComposer && (surface.kind === "pane" || surface.composer?.inputMode === "chat");
+  return hasActiveComposer && surface.kind === "pane";
 }
 
 function surfaceShowsComposer(surface: ConversationSurface): boolean {
@@ -1382,7 +1379,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           workspaceId={workspaceId}
           agentId={agentId}
           parentAgentId={parentPillAgentId}
-          tabId={surface.kind === "pane" ? surface.id : null}
         />
       ) : null}
     </View>
