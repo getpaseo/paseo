@@ -61,6 +61,19 @@ const TEST_TABS = [
     isClosingTab: false,
   },
 ];
+const SIBLING_TEST_TABS = [
+  {
+    tab: {
+      key: "tab-2",
+      tabId: "tab-2",
+      kind: "new_tab" as const,
+      target: { kind: "new_tab" as const },
+    },
+    isActive: true,
+    isCloseHovered: false,
+    isClosingTab: false,
+  },
+];
 
 async function setBrowserViewport(width: number, height: number) {
   await page.viewport(width, height);
@@ -182,6 +195,36 @@ function TabRailProviders({
   );
 }
 
+function SingleTabRail({ paneId, tabs }: { paneId: string; tabs: typeof TEST_TABS }) {
+  return (
+    <WorkspaceTabMeasurementScope>
+      <WorkspaceDesktopTabsRow
+        paneId={paneId}
+        isFocused
+        ownsKeyboardShortcuts={false}
+        tabs={tabs}
+        normalizedServerId="srv"
+        normalizedWorkspaceId="ws"
+        setHoveredCloseTabKey={NOOP}
+        onNavigateTab={NOOP}
+        onCloseTab={NOOP}
+        onCopyResumeCommand={NOOP}
+        onCopyAgentId={NOOP}
+        onCopyTerminalId={NOOP}
+        onReloadAgent={NOOP}
+        onRenameTab={NOOP}
+        onCloseTabsToLeft={NOOP}
+        onCloseTabsToRight={NOOP}
+        onCloseOtherTabs={NOOP}
+        onCreateNewTab={NOOP}
+        onReorderTabs={NOOP}
+        focusModeEnabled={false}
+        onExitFocusMode={NOOP}
+      />
+    </WorkspaceTabMeasurementScope>
+  );
+}
+
 function TabRailShell({ showTabs }: { showTabs: boolean }) {
   return (
     <ViewportProvider>
@@ -189,29 +232,10 @@ function TabRailShell({ showTabs }: { showTabs: boolean }) {
         <NewTabLauncherProvider value={TEST_LAUNCHER}>
           <WorkspaceTabMeasurementScope>
             {showTabs ? (
-              <WorkspaceDesktopTabsRow
-                paneId="pane-1"
-                isFocused
-                ownsKeyboardShortcuts={false}
-                tabs={TEST_TABS}
-                normalizedServerId="srv"
-                normalizedWorkspaceId="ws"
-                setHoveredCloseTabKey={NOOP}
-                onNavigateTab={NOOP}
-                onCloseTab={NOOP}
-                onCopyResumeCommand={NOOP}
-                onCopyAgentId={NOOP}
-                onCopyTerminalId={NOOP}
-                onReloadAgent={NOOP}
-                onRenameTab={NOOP}
-                onCloseTabsToLeft={NOOP}
-                onCloseTabsToRight={NOOP}
-                onCloseOtherTabs={NOOP}
-                onCreateNewTab={NOOP}
-                onReorderTabs={NOOP}
-                focusModeEnabled={false}
-                onExitFocusMode={NOOP}
-              />
+              <>
+                <SingleTabRail paneId="pane-1" tabs={TEST_TABS} />
+                <SingleTabRail paneId="pane-2" tabs={SIBLING_TEST_TABS} />
+              </>
             ) : (
               <View testID="compact-placeholder" />
             )}
@@ -439,8 +463,11 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     await expect
       .poll(() => container.querySelector('[data-testid="workspace-tab-tab-1"]'))
       .not.toBeNull();
+    await expect
+      .poll(() => container.querySelector('[data-testid="workspace-tab-tab-2"]'))
+      .not.toBeNull();
 
-    // Unmount tab rail (as in portrait compact mode)
+    // Unmount tab rails (as in portrait compact mode)
     await act(async () => {
       root.render(
         <TabRailProviders queryClient={queryClient}>
@@ -449,9 +476,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       );
     });
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="workspace-tab-tab-2"]')).toBeNull();
 
-    // Remount tab rail (rotating back to landscape): tab chip paints IMMEDIATELY on Frame 1
-    // using ShellLayout.center.chrome.tabRailWidth without waiting for any container onLayout!
+    // Remount sibling tab rails (rotating back to landscape): both panes' chips paint IMMEDIATELY
+    // on Frame 1 using ShellLayout.center.chrome.tabRailWidth without sibling cache clobbering!
     await act(async () => {
       root.render(
         <TabRailProviders queryClient={queryClient}>
@@ -460,6 +488,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       );
     });
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="workspace-tab-tab-2"]')).not.toBeNull();
   });
 });
 

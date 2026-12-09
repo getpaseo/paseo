@@ -216,9 +216,9 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     leading.resizable;
 
   useEffect(() => {
-    setLeadingResizeActive(isDragging);
+    setLeadingResizeActive({ active: isDragging });
     return () => {
-      if (isDragging) setLeadingResizeActive(false);
+      if (isDragging) setLeadingResizeActive({ active: false });
     };
   }, [isDragging]);
 
@@ -228,7 +228,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   }, []);
 
   const commitResize = useCallback(
-    (nextWidth: number, success: boolean) => {
+    ({ nextWidth, success }: { nextWidth: number; success: boolean }) => {
       if (success && nextWidth !== leading.width) {
         setSidebarWidth(nextWidth);
       }
@@ -268,7 +268,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
           });
         })
         .onEnd((_event, success) => {
-          scheduleOnRN(commitResize, dragWidth.value, success);
+          scheduleOnRN(commitResize, { nextWidth: dragWidth.value, success });
         })
         .onFinalize(() => {
           scheduleOnRN(finalizeResize);

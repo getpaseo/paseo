@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hasMultipleVisiblePanes,
+  resolveEffectiveMaximizedPaneId,
   resolveSplitContainerRoot,
   splitNodeContainsPane,
 } from "@/components/split-container-focus";
@@ -79,5 +80,29 @@ describe("split focus root", () => {
         group: { ...root.group, children: [pane("left"), hiddenPane("right")] },
       }),
     ).toBe(false);
+  });
+
+  it("ignores maximized pane while compact or in focus mode so focused pane stays visible", () => {
+    expect(
+      resolveEffectiveMaximizedPaneId({
+        maximizedPaneId: "left",
+        focusModeEnabled: false,
+        compact: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveEffectiveMaximizedPaneId({
+        maximizedPaneId: "left",
+        focusModeEnabled: true,
+        compact: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveEffectiveMaximizedPaneId({
+        maximizedPaneId: "left",
+        focusModeEnabled: false,
+        compact: false,
+      }),
+    ).toBe("left");
   });
 });

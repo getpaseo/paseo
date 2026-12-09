@@ -5,7 +5,7 @@ import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reani
 let leadingResizeActive = false;
 const leadingResizeListeners = new Set<() => void>();
 
-export function setLeadingResizeActive(active: boolean): void {
+export function setLeadingResizeActive({ active }: { active: boolean }): void {
   if (leadingResizeActive === active) return;
   leadingResizeActive = active;
   for (const listener of leadingResizeListeners) {

@@ -1122,8 +1122,11 @@ function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
 
   useLayoutEffect(() => {
     if (!measurementCache) return;
-    measurementCache.clear();
-    for (const [key, value] of labelMeasurements) measurementCache.set(key, value);
+    // Merge this row's measurements without clearing sibling panes' cached widths inside a shared
+    // WorkspaceTabMeasurementScope (e.g. split panes + Explorer dock).
+    for (const [key, value] of labelMeasurements) {
+      measurementCache.set(key, value);
+    }
   }, [measurementCache, labelMeasurements]);
 
   useEffect(() => {

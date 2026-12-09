@@ -50,7 +50,7 @@ export function useExplorerGeometry({
   }, []);
 
   const commitResize = useCallback(
-    (nextWidth: number, success: boolean) => {
+    ({ nextWidth, success }: { nextWidth: number; success: boolean }) => {
       if (success && nextWidth !== width) {
         onResize(nextWidth);
       }
@@ -87,7 +87,7 @@ export function useExplorerGeometry({
           });
         })
         .onEnd((_event, success) => {
-          scheduleOnRN(commitResize, dragWidth.value, success);
+          scheduleOnRN(commitResize, { nextWidth: dragWidth.value, success });
         })
         .onFinalize(() => {
           scheduleOnRN(finalizeResize);

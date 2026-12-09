@@ -27,6 +27,7 @@ import { ResizeHandle } from "@/components/resize-handle";
 import { RetainedPanel } from "@/components/retained-panel";
 import {
   hasMultipleVisiblePanes,
+  resolveEffectiveMaximizedPaneId,
   resolveSplitContainerRoot,
   splitNodeContainsPane,
 } from "@/components/split-container-focus";
@@ -209,6 +210,11 @@ export function SplitContainer({
   } | null>(null);
   const maximizedPaneId =
     maximizedPane?.workspaceKey === workspaceKey ? maximizedPane.paneId : null;
+  const effectiveMaximizedPaneId = resolveEffectiveMaximizedPaneId({
+    maximizedPaneId,
+    focusModeEnabled,
+    compact,
+  });
   const explorerSidebarPaneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspaceKey),
   );
@@ -315,7 +321,7 @@ export function SplitContainer({
                     : windowChromeCorners
                 }
                 ownsWorkspaceHeader={!panesShareWorkspaceHeader}
-                maximizedPaneId={maximizedPaneId}
+                maximizedPaneId={effectiveMaximizedPaneId}
                 workspaceHasMultiplePanes={workspaceHasMultiplePanes}
                 onTogglePaneMaximized={handleTogglePaneMaximized}
                 availableWidth={rootAvailableWidth}

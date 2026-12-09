@@ -19,6 +19,15 @@ export function resolveSplitContainerRoot(input: {
   return { root: { kind: "pane", pane: isolatedPane }, usesFallbackStrip: false };
 }
 
+export function resolveEffectiveMaximizedPaneId(input: {
+  maximizedPaneId: string | null;
+  focusModeEnabled: boolean | undefined;
+  compact: boolean | undefined;
+}): string | null {
+  if (input.focusModeEnabled || input.compact) return null;
+  return input.maximizedPaneId;
+}
+
 /** Whether a split subtree contains the pane currently projected full-size. */
 export function splitNodeContainsPane(node: SplitNode, paneId: string): boolean {
   if (node.kind === "pane") return node.pane.id === paneId;
