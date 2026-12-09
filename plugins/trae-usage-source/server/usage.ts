@@ -6,6 +6,7 @@ import {
   type UsageReport,
   type UsageScope,
   type UsageWindow,
+  unavailable,
   usedPctOf,
   windowFromUsedPct,
 } from "@getpaseo/plugin/server/usage";
@@ -17,6 +18,22 @@ const CORE_DATA_PATH = "/trae/gtm/tob/api/v1/config/get_personal_core_data";
 const QUOTA_PATH = "/trae/gtm/tob/api/v1/config/get_personal_quota";
 const MODEL_USAGE_PATH = "/trae/gtm/tob/api/v1/config/get_user_model_usage";
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Business codes meaning the Trae session is gone; the store owner has to log in again. */
+const EXPIRED_CODES = new Set([30011, 4216]);
+/** Business codes meaning the account has no usable entitlement for this data. */
+const NO_QUOTA_CODES = new Set([30017, 4200, 4214, 4215]);
+
+/**
+ * Outcome of one Trae API call. `report` outcomes carry the spec's error mapping (business
+ * codes and 401/403) and surface as the whole usage report from any endpoint. `failed`
+ * outcomes are transport-level failures (network, non-OK HTTP, unparseable body): the core
+ * data call turns them into an error report, later calls drop their section instead.
+ */
+type PostOutcome =
+  | { kind: "ok"; body: unknown }
+  | { kind: "report"; report: UsageReport }
+  | { kind: "failed"; error: string };
 
 export async function discover(scope: UsageScope): Promise<UsageAccount[]> {
   const home = resolveHome(scope);
@@ -51,36 +68,111 @@ export async function fetchUsage(
 ): Promise<UsageReport> {
   const login = await readTraeLogin(input.locator);
   if (!login) return { status: "error", error: "Trae login store is missing or unreadable" };
-  const { accountApiHost, accessToken } = login;
+  const { accountApiHost, accessToken, expiresAt } = login;
 
-  async function post(path: string, body: unknown): Promise<unknown> {
-    const response = await fetchApi(`${accountApiHost}${path}`, {
-      method: "POST",
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Trae-User-Agent": TRAE_USER_AGENT,
-        "x-cloudide-token": accessToken,
-      },
-      body: JSON.stringify(body),
-    });
-    return response.json();
+  const storedExpiry = parsedExpiryMs(expiresAt);
+  if (storedExpiry !== null && storedExpiry <= Date.now()) return expiredReport(expiresAt);
+
+  async function post(path: string, body: unknown): Promise<PostOutcome> {
+    let response: Response;
+    try {
+      response = await fetchApi(`${accountApiHost}${path}`, {
+        method: "POST",
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-Trae-User-Agent": TRAE_USER_AGENT,
+          "x-cloudide-token": accessToken,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      return { kind: "failed", error: `Trae usage API request failed: ${errorText(error)}` };
+    }
+    if (response.status === 401 || response.status === 403) {
+      return {
+        kind: "report",
+        report: unavailable({ kind: "rejected", status: response.status }),
+      };
+    }
+    if (!response.ok) {
+      return { kind: "failed", error: `Trae usage API returned ${response.status}` };
+    }
+    let parsed: unknown;
+    try {
+      parsed = await response.json();
+    } catch {
+      return { kind: "failed", error: "Trae usage API returned invalid JSON" };
+    }
+    const code = asNumber(payloadField(parsed, "code"));
+    if (code !== null && code !== 0) {
+      return {
+        kind: "report",
+        report: businessCodeReport(code, asString(payloadField(parsed, "message")), expiresAt),
+      };
+    }
+    return { kind: "ok", body: parsed };
   }
 
-  const coreData = await post(CORE_DATA_PATH, {});
+  const core = await post(CORE_DATA_PATH, {});
+  if (core.kind === "report") return core.report;
+  if (core.kind === "failed") return { status: "error", error: core.error };
+  const coreData = core.body;
   const endTime = asNumber(payloadField(coreData, "ChatEndTime")) ?? Date.now();
   const startTime = asNumber(payloadField(coreData, "ChatStartTime")) ?? endTime - THIRTY_DAYS_MS;
-  const quotaData = await post(QUOTA_PATH, {});
-  const usageData = await post(MODEL_USAGE_PATH, { start_time: startTime, end_time: endTime });
+  const quota = await post(QUOTA_PATH, {});
+  if (quota.kind === "report") return quota.report;
+  const usage = await post(MODEL_USAGE_PATH, { start_time: startTime, end_time: endTime });
+  if (usage.kind === "report") return usage.report;
 
+  const balances = balancesFrom(coreData, quota.kind === "ok" ? quota.body : undefined);
+  const details = usage.kind === "ok" ? detailsFrom(usage.body) : [];
   return {
     status: "available",
     planLabel: login.tenantName,
     windows: windowsFrom(coreData),
-    balances: balancesFrom(coreData, quotaData),
-    details: detailsFrom(usageData),
+    ...(balances.length > 0 ? { balances } : {}),
+    ...(details.length > 0 ? { details } : {}),
   };
+}
+
+function businessCodeReport(
+  code: number,
+  message: string | null,
+  storeExpiresAt: string | null,
+): UsageReport {
+  if (EXPIRED_CODES.has(code)) return expiredReport(storeExpiresAt);
+  if (NO_QUOTA_CODES.has(code)) {
+    return unavailable({ kind: "no_quota", detail: message ?? `Trae usage API error ${code}` });
+  }
+  return {
+    status: "error",
+    error:
+      message === null
+        ? `Trae usage API error ${code}`
+        : `Trae usage API error ${code}: ${message}`,
+  };
+}
+
+function expiredReport(storeExpiresAt: string | null): UsageReport {
+  const expiresAtMs = parsedExpiryMs(storeExpiresAt);
+  return unavailable({
+    kind: "expired",
+    expiresAt:
+      expiresAtMs === null ? new Date().toISOString() : new Date(expiresAtMs).toISOString(),
+    refreshedBy: "traecli",
+  });
+}
+
+function parsedExpiryMs(expiresAt: string | null): number | null {
+  if (expiresAt === null) return null;
+  const ms = Date.parse(expiresAt);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function windowsFrom(coreData: unknown): UsageWindow[] {
