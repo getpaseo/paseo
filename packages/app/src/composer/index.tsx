@@ -255,7 +255,7 @@ function resolveIsDesktopWebBreakpoint(isMobile: boolean): boolean {
 }
 
 function resolveCompactLayout(override: boolean | undefined, formFactor: boolean): boolean {
-  return override ?? formFactor;
+  return formFactor || Boolean(override);
 }
 
 function resolveMessagePlaceholder(

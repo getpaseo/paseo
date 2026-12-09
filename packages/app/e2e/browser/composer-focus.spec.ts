@@ -314,10 +314,15 @@ test.describe("touch screen wide enough for the desktop layout", () => {
     });
     try {
       await openAgentRoute(page, agent);
-      await composerLocator(page).fill("Keep this draft through resize");
+      await composerLocator(page).fill("Keep this draft through remount");
       await expectComposerFocused(page);
-      await resizeComposerViewport(page, "portrait");
-      await expectComposerDraft(page, "Keep this draft through resize");
+      // Crossing 600px keeps WorkspaceCenterColumn mounted in place; navigate away and back via
+      // keyboard shortcut so the inline composer unmounts while focused and then remounts.
+      await page.keyboard.press("ControlOrMeta+Comma");
+      await expect(page).toHaveURL(/\/settings/, { timeout: 15_000 });
+      await page.goBack();
+      await expectComposerVisible(page);
+      await expectComposerDraft(page, "Keep this draft through remount");
       await expectComposerNotFocused(page);
       await composerLocator(page).tap();
       await expectComposerFocused(page);

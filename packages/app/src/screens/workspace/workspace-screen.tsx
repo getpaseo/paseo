@@ -49,8 +49,11 @@ import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { MenuHeader } from "@/components/headers/menu-header";
-import { useCenterChromeLayout, useTrailingRegionLayout } from "@/shell-layout/provider";
-import { useIsLeadingResizeActive } from "@/shell-layout/resizable-dock-frame";
+import {
+  useCenterChromeLayout,
+  useIsLeadingResizeActive,
+  useTrailingRegionLayout,
+} from "@/shell-layout/provider";
 import { supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import {

@@ -1,37 +1,7 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
-
-let leadingResizeActive = false;
-const leadingResizeListeners = new Set<() => void>();
-
-export function setLeadingResizeActive({ active }: { active: boolean }): void {
-  if (leadingResizeActive === active) return;
-  leadingResizeActive = active;
-  for (const listener of leadingResizeListeners) {
-    listener();
-  }
-}
-
-function subscribeLeadingResize(listener: () => void): () => void {
-  leadingResizeListeners.add(listener);
-  return () => {
-    leadingResizeListeners.delete(listener);
-  };
-}
-
-function getLeadingResizeActive(): boolean {
-  return leadingResizeActive;
-}
-
-/** True only while the user is actively dragging the leading sidebar's resize handle. */
-export function useIsLeadingResizeActive(): boolean {
-  return useSyncExternalStore(
-    subscribeLeadingResize,
-    getLeadingResizeActive,
-    getLeadingResizeActive,
-  );
-}
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 export interface ResizableDockFrameProps {
   /** Authoritative settled width from `ShellLayout` (committed synchronously by React). */
@@ -64,8 +34,9 @@ function DragWidthSpacer({ dragWidth }: { dragWidth: SharedValue<number> }) {
 /**
  * Enforces the React-idle / Reanimated-drag-only width boundary for docked sidebars.
  *
- * - Idle (`!dragging`): plain React `style={{ width }}` commits synchronously on Frame 1 with zero
- *   `useEffect` lag and zero Reanimated props-registry overrides.
+ * - Idle (`!dragging`): plain React `inlineUnistylesStyle({ width })` commits synchronously on
+ *   Frame 1 with zero `useEffect` lag, zero Reanimated props-registry overrides, and zero web
+ *   shared-stylesheet rule churn during interactive web resize previews.
  * - Active drag (`docked && dragging`): an ephemeral `DragWidthSpacer` drives 60/120fps UI-thread
  *   width while `children` stays in the exact same `<View>` slot (zero unmounts).
  */
@@ -79,7 +50,7 @@ export function ResizableDockFrame({
 }: ResizableDockFrameProps) {
   const activeDrag = docked && dragging && dragWidth !== undefined;
   const containerStyle = useMemo<StyleProp<ViewStyle>>(
-    () => [styles.frame, docked && !activeDrag ? { width } : null, style],
+    () => [styles.frame, docked && !activeDrag ? inlineUnistylesStyle({ width }) : null, style],
     [activeDrag, docked, style, width],
   );
 

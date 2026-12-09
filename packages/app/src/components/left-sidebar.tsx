@@ -30,8 +30,8 @@ import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface"
 import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
 import { useTopBand } from "@/window-layout";
-import { useLeadingRegionLayout } from "@/shell-layout/provider";
-import { ResizableDockFrame, setLeadingResizeActive } from "@/shell-layout/resizable-dock-frame";
+import { useLeadingRegionLayout, useSetLeadingResizeActive } from "@/shell-layout/provider";
+import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
@@ -215,15 +215,19 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     resizeSession.baseWidth === leading.width &&
     leading.resizable;
 
+  const setLeadingResizeActive = useSetLeadingResizeActive();
   useEffect(() => {
     setLeadingResizeActive({ active: isDragging });
     return () => {
       if (isDragging) setLeadingResizeActive({ active: false });
     };
-  }, [isDragging]);
+  }, [isDragging, setLeadingResizeActive]);
 
-  const beginResize = useCallback((baseWidth: number) => {
+  const markResizePressed = useCallback(() => {
     setResizePressed(true);
+  }, []);
+
+  const startResize = useCallback((baseWidth: number) => {
     setResizeSession({ baseWidth, active: true });
   }, []);
 
@@ -248,8 +252,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
         .enabled(leading.resizable)
         .hitSlop({ left: 8, right: 8, top: 0, bottom: 0 })
         .onBegin(() => {
-          dragWidth.value = leading.width;
-          scheduleOnRN(beginResize, leading.width);
+          scheduleOnRN(markResizePressed);
         })
         // Horizontal intent only, so a finger dragging down the touch grip scrolls
         // the workspace list instead of resizing. Anchoring the start width to the
@@ -259,6 +262,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
         .onStart((event) => {
           startWidth.value = leading.width - event.translationX;
           dragWidth.value = leading.width;
+          scheduleOnRN(startResize, leading.width);
         })
         .onUpdate((event) => {
           const newWidth = startWidth.value + event.translationX;
@@ -274,12 +278,13 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
           scheduleOnRN(finalizeResize);
         }),
     [
-      beginResize,
       commitResize,
       dragWidth,
       finalizeResize,
       leading.resizable,
       leading.width,
+      markResizePressed,
+      startResize,
       startWidth,
       viewportWidth,
     ],

@@ -44,10 +44,16 @@ export function useExplorerGeometry({
     !overlay &&
     resizeEnabled;
 
-  const beginResize = useCallback((baseWidth: number, baseContainerWidth: number) => {
+  const markResizePressed = useCallback(() => {
     setResizePressed(true);
-    setResizeSession({ baseWidth, containerWidth: baseContainerWidth, active: true });
   }, []);
+
+  const startResize = useCallback(
+    ({ baseWidth, baseContainerWidth }: { baseWidth: number; baseContainerWidth: number }) => {
+      setResizeSession({ baseWidth, containerWidth: baseContainerWidth, active: true });
+    },
+    [],
+  );
 
   const commitResize = useCallback(
     ({ nextWidth, success }: { nextWidth: number; success: boolean }) => {
@@ -70,14 +76,14 @@ export function useExplorerGeometry({
         .enabled(resizeEnabled)
         .hitSlop({ left: 8, right: 8, top: 0, bottom: 0 })
         .onBegin(() => {
-          dragWidth.value = width;
-          scheduleOnRN(beginResize, width, containerWidth);
+          scheduleOnRN(markResizePressed);
         })
         .activeOffsetX([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
         .failOffsetY([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
         .onStart((event) => {
           startWidth.value = width + event.translationX;
           dragWidth.value = width;
+          scheduleOnRN(startResize, { baseWidth: width, baseContainerWidth: containerWidth });
         })
         .onUpdate((event) => {
           dragWidth.value = resolveExplorerSidebarWidth({
@@ -93,13 +99,14 @@ export function useExplorerGeometry({
           scheduleOnRN(finalizeResize);
         }),
     [
-      beginResize,
       commitResize,
       containerWidth,
       dragWidth,
       finalizeResize,
+      markResizePressed,
       minWidth,
       resizeEnabled,
+      startResize,
       startWidth,
       width,
     ],

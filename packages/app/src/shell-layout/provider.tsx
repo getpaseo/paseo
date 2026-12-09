@@ -42,6 +42,37 @@ const CenterChromeContext = createContext<CenterChromeGeometry | null>(null);
 const TrailingRegionContext = createContext<TrailingRegionGeometry | null>(null);
 const ShellChromeCornersContext = createContext<ShellChromeCornersLayout | null>(null);
 
+interface LeadingResizeStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => boolean;
+  setActive: (input: { active: boolean }) => void;
+}
+
+function createLeadingResizeStore(): LeadingResizeStore {
+  let active = false;
+  const listeners = new Set<() => void>();
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => active,
+    setActive: ({ active: next }) => {
+      if (active === next) return;
+      active = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+  };
+}
+
+const NOOP_SET_LEADING_RESIZE_ACTIVE = (_input: { active: boolean }): void => {};
+const FALLBACK_LEADING_RESIZE_SNAPSHOT = (): boolean => false;
+const LeadingResizeStoreContext = createContext<LeadingResizeStore | null>(null);
+
 const DEFAULT_FALLBACK_INTENT: ShellIntent = {
   chromeEnabled: true,
   focusMode: false,
@@ -241,22 +272,54 @@ export function ShellLayoutProvider({
     }
   }, [leadingRetainsOverlay, layout.canDockSidebars, reconcileOverlayStore]);
 
+  const leadingResizeStoreRef = useRef<LeadingResizeStore | null>(null);
+  if (leadingResizeStoreRef.current === null) {
+    leadingResizeStoreRef.current = createLeadingResizeStore();
+  }
+
   return (
-    <ShellLayoutContext.Provider value={layout}>
-      <LeadingRegionContext.Provider value={leading}>
-        <LeadingPresentationContext.Provider value={leadingPresentation}>
-          <CenterRegionContext.Provider value={center}>
-            <CenterChromeContext.Provider value={centerChrome}>
-              <TrailingRegionContext.Provider value={trailing}>
-                <ShellChromeCornersContext.Provider value={chromeCorners}>
-                  {children}
-                </ShellChromeCornersContext.Provider>
-              </TrailingRegionContext.Provider>
-            </CenterChromeContext.Provider>
-          </CenterRegionContext.Provider>
-        </LeadingPresentationContext.Provider>
-      </LeadingRegionContext.Provider>
-    </ShellLayoutContext.Provider>
+    <LeadingResizeStoreContext.Provider value={leadingResizeStoreRef.current}>
+      <ShellLayoutContext.Provider value={layout}>
+        <LeadingRegionContext.Provider value={leading}>
+          <LeadingPresentationContext.Provider value={leadingPresentation}>
+            <ShellCenterAndTrailingProviders
+              center={center}
+              centerChrome={centerChrome}
+              trailing={trailing}
+              chromeCorners={chromeCorners}
+            >
+              {children}
+            </ShellCenterAndTrailingProviders>
+          </LeadingPresentationContext.Provider>
+        </LeadingRegionContext.Provider>
+      </ShellLayoutContext.Provider>
+    </LeadingResizeStoreContext.Provider>
+  );
+}
+
+function ShellCenterAndTrailingProviders({
+  center,
+  centerChrome,
+  trailing,
+  chromeCorners,
+  children,
+}: {
+  center: CenterRegionGeometry;
+  centerChrome: CenterChromeGeometry;
+  trailing: TrailingRegionGeometry;
+  chromeCorners: ShellChromeCornersLayout;
+  children: ReactNode;
+}) {
+  return (
+    <CenterRegionContext.Provider value={center}>
+      <CenterChromeContext.Provider value={centerChrome}>
+        <TrailingRegionContext.Provider value={trailing}>
+          <ShellChromeCornersContext.Provider value={chromeCorners}>
+            {children}
+          </ShellChromeCornersContext.Provider>
+        </TrailingRegionContext.Provider>
+      </CenterChromeContext.Provider>
+    </CenterRegionContext.Provider>
   );
 }
 
@@ -354,4 +417,20 @@ export function useShellChromeCorners(): ShellChromeCornersLayout {
     chromeCorners !== null ? () => chromeCorners : () => readFallbackShellLayout().chromeCorners,
     chromeCorners !== null ? () => chromeCorners : () => readFallbackShellLayout().chromeCorners,
   );
+}
+
+/** True only while the user is actively dragging the leading sidebar's resize handle in this shell. */
+export function useIsLeadingResizeActive(): boolean {
+  const store = useContext(LeadingResizeStoreContext);
+  return useSyncExternalStore(
+    store !== null ? store.subscribe : noopSubscribe,
+    store !== null ? store.getSnapshot : FALLBACK_LEADING_RESIZE_SNAPSHOT,
+    store !== null ? store.getSnapshot : FALLBACK_LEADING_RESIZE_SNAPSHOT,
+  );
+}
+
+/** Returns the setter that marks the enclosing shell's leading sidebar resize drag active/inactive. */
+export function useSetLeadingResizeActive(): (input: { active: boolean }) => void {
+  const store = useContext(LeadingResizeStoreContext);
+  return store !== null ? store.setActive : NOOP_SET_LEADING_RESIZE_ACTIVE;
 }
