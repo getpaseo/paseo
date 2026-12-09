@@ -4,7 +4,7 @@ import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { decodeString } from "micromark-util-decode-string";
 import type { Nodes } from "mdast";
-import { isOffsetInRanges, scanMarkdownMath, type MathRange } from "./math";
+import { scanMarkdownMath, type MathRange } from "./math";
 
 const ATTRIBUTE = String.raw`\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?`;
 const TAG = String.raw`<(?:[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*\s*\/?|\/[A-Za-z][A-Za-z0-9-]*\s*)>`;
@@ -12,6 +12,20 @@ const HTML = new RegExp(
   String.raw`(?<!\\)(?:<!--[\s\S]*?-->|<code\b[^>]*>[\s\S]*?<\/code\s*>|<summary\b[^>]*>[\s\S]*?<\/summary\s*>|${TAG})`,
   "gi",
 );
+const PAIRED_TAG = /<(code|summary)\b[^>]*>[\s\S]*?<\/\1\s*>/iy;
+const SUMMARY_TAG_RE = /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>$/i;
+const CODE_TAG_RE = /^<code\b[^>]*>([\s\S]*?)<\/code\s*>$/i;
+const TAG_NAME_RE = /^<\/?([\w-]+)/;
+const TABLE_WRAPPER_NAME_RE = /^<\/?([A-Za-z][A-Za-z0-9-]*)/;
+const CLOSING_TAG_NAME_STICKY = /([\w-]+)/y;
+const NEXT_TD_TH = /<t[dh]\b/iy;
+const BR_TAG_RE = /<br/i;
+const CODE_OPEN_RE = /^<code\b/i;
+const HTML_ENTITY_RE = /&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);/g;
+const ALT_ESCAPE_RE = /[[\]\\]/g;
+const URL_ESCAPE_RE = /[<>\r\n]/g;
+const NON_NEWLINE_RE = /[^\n]/g;
+const UNICODE_WS_RE = /\s/;
 const BLOCK_TAGS = new Set([
   "div",
   "p",
@@ -33,6 +47,74 @@ const BLOCK_TAGS = new Set([
 ]);
 const EMPHASIS: Readonly<Record<string, string>> = { b: "**", strong: "**", i: "*", em: "*" };
 
+function isWhitespaceCode(source: string, index: number): boolean {
+  const code = source.charCodeAt(index);
+  if (code < 128) {
+    return code === 32 || (code >= 9 && code <= 13);
+  }
+  return UNICODE_WS_RE.test(source[index]);
+}
+
+function skipWhitespace(source: string, start: number): number {
+  const len = source.length;
+  let i = start;
+  while (i < len && isWhitespaceCode(source, i)) i++;
+  return i;
+}
+
+function isWhitespaceRange(source: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    if (!isWhitespaceCode(source, i)) return false;
+  }
+  return true;
+}
+
+function convertSpecialTag(raw: string, second: number): string | null {
+  if (second === 33 && raw.startsWith("<!--")) return "";
+  if (second === 115 || second === 83) {
+    const summary = SUMMARY_TAG_RE.exec(raw);
+    if (summary) {
+      const title = normalizeMarkdownHtml(summary[1]).trim();
+      // A summary is one bold paragraph, even when its HTML title uses headings
+      // or several block wrappers. Slice AST blocks so inline code stays literal.
+      const inline = fromMarkdown(title)
+        .children.map(({ position }) => title.slice(position!.start.offset!, position!.end.offset!))
+        .join(" ");
+      return `**${inline}**\n\n`;
+    }
+  }
+  if (second === 99 || second === 67) {
+    const code = CODE_TAG_RE.exec(raw);
+    if (code) {
+      return inlineCode(code[1].replace(HTML_ENTITY_RE, (entity) => decodeString(entity)));
+    }
+  }
+  return null;
+}
+
+function isStartsAfterBoundary(
+  source: string,
+  name: string,
+  closing: boolean,
+  prev: { name: string; end: number } | null,
+  offset: number,
+): boolean {
+  if (closing || !BLOCK_TAGS.has(name)) return false;
+  if (!prev) return isWhitespaceRange(source, 0, offset);
+  return BLOCK_TAGS.has(prev.name) && isWhitespaceRange(source, prev.end, offset);
+}
+
+function resolvePairedEnd(source: string, rangeStart: number, rangeEnd: number): number {
+  if (source.charCodeAt(rangeStart) !== 60) return rangeEnd;
+  const nextChar = source.charCodeAt(rangeStart + 1);
+  if (nextChar !== 99 && nextChar !== 67 && nextChar !== 115 && nextChar !== 83) return rangeEnd;
+  PAIRED_TAG.lastIndex = rangeStart;
+  const paired = PAIRED_TAG.exec(source);
+  if (!paired) return rangeEnd;
+  const pairedEnd = rangeStart + paired[0].length;
+  return pairedEnd > rangeEnd ? pairedEnd : rangeEnd;
+}
+
 /** Convert comment HTML to Markdown while preserving the original spelling of code. */
 export function normalizeMarkdownHtml(source: string): string {
   if (!source.includes("<")) return source;
@@ -43,6 +125,7 @@ export function normalizeMarkdownHtml(source: string): string {
     } else if ("children" in node) node.children.forEach(findHtml);
   }
   findHtml(fromMarkdown(source));
+  if (htmlRanges.length === 0) return source;
   const codeRanges: { start: number; end: number }[] = [];
   // Disable HTML parsing so code inside <details> remains visible to the Markdown parser.
   const tree = fromMarkdown(source, {
@@ -59,39 +142,42 @@ export function normalizeMarkdownHtml(source: string): string {
   const mathRanges = scanMarkdownMath(source);
   const protectedRanges = mergeRanges(codeRanges, mathRanges);
   // Only `<br>` reads these, so a source without one skips the extra parse.
-  const tableRanges = /<br/i.test(source) ? collectTableRanges(source, protectedRanges) : [];
+  const tableRanges = BR_TAG_RE.test(source) ? collectTableRanges(source, protectedRanges) : [];
   const links: (string | undefined)[] = [];
   let previousTag: { name: string; end: number } | null = null;
+  let protectedIndex = 0;
+  let tableIndex = 0;
   const convert = (raw: string, offset: number): string => {
-    if (isOffsetInRanges(offset, protectedRanges)) return raw;
-    if (raw.startsWith("<!--")) return "";
-    const summary = /^<summary\b[^>]*>([\s\S]*?)<\/summary\s*>$/i.exec(raw);
-    if (summary) {
-      const title = normalizeMarkdownHtml(summary[1]).trim();
-      // A summary is one bold paragraph, even when its HTML title uses headings
-      // or several block wrappers. Slice AST blocks so inline code stays literal.
-      const inline = fromMarkdown(title)
-        .children.map(({ position }) => title.slice(position!.start.offset!, position!.end.offset!))
-        .join(" ");
-      return `**${inline}**\n\n`;
+    while (
+      protectedIndex < protectedRanges.length &&
+      protectedRanges[protectedIndex].end <= offset
+    ) {
+      protectedIndex++;
     }
-    const code = /^<code\b[^>]*>([\s\S]*?)<\/code\s*>$/i.exec(raw);
-    if (code)
-      return inlineCode(
-        code[1].replace(/&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);/g, (entity) =>
-          decodeString(entity),
-        ),
-      );
-    const closing = raw.startsWith("</");
-    const name = /^<\/?([\w-]+)/.exec(raw)?.[1].toLowerCase() ?? "";
-    // Each gap is inspected once, rather than searching the complete prefix
-    // for a preceding tag on every table row or nested block.
-    const startsAfterBoundary = previousTag
-      ? BLOCK_TAGS.has(previousTag.name) && /^\s*$/.test(source.slice(previousTag.end, offset))
-      : /^\s*$/.test(source.slice(0, offset));
+    if (
+      protectedIndex < protectedRanges.length &&
+      offset >= protectedRanges[protectedIndex].start
+    ) {
+      return raw;
+    }
+    const second = raw.charCodeAt(1);
+    const special = convertSpecialTag(raw, second);
+    if (special !== null) return special;
+    const closing = second === 47;
+    const name = TAG_NAME_RE.exec(raw)?.[1].toLowerCase() ?? "";
+    const prev = previousTag;
     previousTag = { name, end: offset + raw.length };
     if (EMPHASIS[name]) return EMPHASIS[name];
-    const inTable = tableRanges.some(({ start, end }) => offset >= start && offset < end);
+    let inTable = false;
+    if (name === "br" && !closing && tableRanges.length > 0) {
+      while (tableIndex < tableRanges.length && tableRanges[tableIndex].end <= offset) {
+        tableIndex++;
+      }
+      inTable = tableIndex < tableRanges.length && offset >= tableRanges[tableIndex].start;
+    }
+    // Each gap is inspected once, rather than searching the complete prefix
+    // for a preceding tag on every table row or nested block.
+    const startsAfterBoundary = isStartsAfterBoundary(source, name, closing, prev, offset);
     const boundary = layoutBoundary(
       name,
       source,
@@ -103,27 +189,26 @@ export function normalizeMarkdownHtml(source: string): string {
     );
     if (boundary !== null) return boundary;
     if (name === "a") return markdownAnchor(raw, closing, links);
-    if (name === "img" && !closing) {
-      const { src, alt = "" } = attributes(raw);
-      return src ? `![${alt.replace(/[[\]\\]/g, "\\$&")}](<${markdownUrl(src)}>)` : alt;
-    }
+    if (name === "img" && !closing) return markdownImage(raw);
     return "";
   };
-  let result = "";
+  const parts: string[] = [];
   let cursor = 0;
   for (const range of htmlRanges) {
     if (range.start < cursor) continue;
-    result += source.slice(cursor, range.start);
+    if (range.start > cursor) parts.push(source.slice(cursor, range.start));
     // Inline HTML code has separate opening/closing AST nodes. Convert the pair
     // together so its contents keep backslashes and get a safe backtick delimiter.
-    const paired = /^<(code|summary)\b[^>]*>[\s\S]*?<\/\1\s*>/i.exec(source.slice(range.start));
-    const end = paired ? Math.max(range.end, range.start + paired[0].length) : range.end;
-    result += source
-      .slice(range.start, end)
-      .replace(HTML, (raw, offset) => convert(raw, range.start + offset));
+    const end = resolvePairedEnd(source, range.start, range.end);
+    parts.push(
+      source
+        .slice(range.start, end)
+        .replace(HTML, (raw, offset) => convert(raw, range.start + offset)),
+    );
     cursor = end;
   }
-  return result + source.slice(cursor);
+  if (cursor < source.length) parts.push(source.slice(cursor));
+  return parts.join("");
 }
 
 function attributes(tag: string): Record<string, string> {
@@ -138,12 +223,21 @@ function attributes(tag: string): Record<string, string> {
 }
 
 function markdownUrl(url: string): string {
-  return url.replace(/[<>\r\n]/g, (character) => encodeURIComponent(character));
+  return url.replace(URL_ESCAPE_RE, (character) => encodeURIComponent(character));
 }
 
 function inlineCode(content: string): string {
-  const runs = content.match(/`+/g) ?? [];
-  const marker = "`".repeat(Math.max(0, ...runs.map((run) => run.length)) + 1);
+  let maxRun = 0;
+  let run = 0;
+  for (let i = 0; i < content.length; i++) {
+    if (content.charCodeAt(i) === 96) {
+      run++;
+      if (run > maxRun) maxRun = run;
+    } else {
+      run = 0;
+    }
+  }
+  const marker = "`".repeat(maxRun + 1);
   const padding = content.startsWith("`") || content.endsWith("`") ? " " : "";
   return `${marker}${padding}${content}${padding}${marker}`;
 }
@@ -158,6 +252,11 @@ function markdownAnchor(raw: string, closing: boolean, links: (string | undefine
   return href === undefined ? "" : "[";
 }
 
+function markdownImage(raw: string): string {
+  const { src, alt = "" } = attributes(raw);
+  return src ? `![${alt.replace(ALT_ESCAPE_RE, "\\$&")}](<${markdownUrl(src)}>)` : alt;
+}
+
 function blockBoundary(
   source: string,
   raw: string,
@@ -166,10 +265,15 @@ function blockBoundary(
   startsAfterBoundary: boolean,
 ): string {
   if (closing) {
-    const following = source.slice(offset + raw.length);
-    if (/^\s*$/.test(following) || following.startsWith("\n\n")) return "";
-    const nextClosingTag = /^\s*<\/([\w-]+)/.exec(following);
-    if (nextClosingTag && BLOCK_TAGS.has(nextClosingTag[1].toLowerCase())) return "";
+    const after = offset + raw.length;
+    if (source.charCodeAt(after) === 10 && source.charCodeAt(after + 1) === 10) return "";
+    const pos = skipWhitespace(source, after);
+    if (pos === source.length) return "";
+    if (source.charCodeAt(pos) === 60 && source.charCodeAt(pos + 1) === 47) {
+      CLOSING_TAG_NAME_STICKY.lastIndex = pos + 2;
+      const nextClosingTag = CLOSING_TAG_NAME_STICKY.exec(source);
+      if (nextClosingTag && BLOCK_TAGS.has(nextClosingTag[1].toLowerCase())) return "";
+    }
   } else if (startsAfterBoundary) {
     return "";
   }
@@ -196,20 +300,22 @@ function layoutBoundary(
   if (name === "details")
     return (closing ? offset + raw.length === source.length : offset === 0) ? "" : "\n\n";
   if (BLOCK_TAGS.has(name)) return blockBoundary(source, raw, offset, closing, startsAfterBoundary);
-  if ((name === "td" || name === "th") && closing)
-    return /^<t[dh]\b/i.test(source.slice(offset + raw.length)) ? " " : "";
+  if ((name === "td" || name === "th") && closing) {
+    NEXT_TD_TH.lastIndex = offset + raw.length;
+    return NEXT_TD_TH.test(source) ? " " : "";
+  }
   return null;
 }
 
 function hasNonWhitespaceAfterNewline(value: string): boolean {
   const lastNewline = value.lastIndexOf("\n");
-  return /[^\s]/.test(lastNewline === -1 ? value : value.slice(lastNewline + 1));
+  return !isWhitespaceRange(value, lastNewline + 1, value.length);
 }
 
 function isTableWrapperTag(raw: string, inCode: boolean): boolean {
   if (inCode) return false;
   if (raw.startsWith("<!--")) return true;
-  const name = /^<\/?([A-Za-z][A-Za-z0-9-]*)/.exec(raw)?.[1].toLowerCase();
+  const name = TABLE_WRAPPER_NAME_RE.exec(raw)?.[1].toLowerCase();
   return name === "summary" || name === "details" || (name !== undefined && BLOCK_TAGS.has(name));
 }
 
@@ -233,7 +339,7 @@ function collectTableRanges(
     while (codeIndex < codeRanges.length && codeRanges[codeIndex].end <= offset) codeIndex++;
     const inCode = codeIndex < codeRanges.length && offset >= codeRanges[codeIndex].start;
     if (!isTableWrapperTag(raw, inCode)) {
-      if (inCode || /^<code\b/i.test(raw)) {
+      if (inCode || CODE_OPEN_RE.test(raw)) {
         if (hasNonWhitespaceAfterNewline(raw)) lineHasPrefixText = true;
         else if (raw.includes("\n")) lineHasPrefixText = false;
       } else if (raw.includes("\n")) {
@@ -241,7 +347,7 @@ function collectTableRanges(
       }
       return raw;
     }
-    const blanked = raw.replace(/[^\n]/g, " ");
+    const blanked = raw.replace(NON_NEWLINE_RE, " ");
     if (!lineHasPrefixText && blanked.length > 0 && !blanked.endsWith("\n")) {
       return `${blanked.slice(0, -1)}\n`;
     }
@@ -265,18 +371,92 @@ function collectTableRanges(
   return tableRanges;
 }
 
-function mergeRanges(a: readonly MathRange[], b: readonly MathRange[]): MathRange[] {
-  if (a.length === 0 && b.length === 0) return [];
-  const sorted = [...a, ...b].sort((left, right) => left.start - right.start);
-  const merged: MathRange[] = [{ ...sorted[0] }];
-  for (let i = 1; i < sorted.length; i++) {
-    const current = sorted[i];
-    const last = merged[merged.length - 1];
+function appendMergedRange(merged: MathRange[], current: MathRange): void {
+  const len = merged.length;
+  if (len > 0) {
+    const last = merged[len - 1];
     if (current.start <= last.end) {
       if (current.end > last.end) last.end = current.end;
-    } else {
-      merged.push({ ...current });
+      return;
     }
   }
+  merged.push({ start: current.start, end: current.end });
+}
+
+function mergeUnsorted(sorted: MathRange[]): MathRange[] {
+  sorted.sort((left, right) => left.start - right.start);
+  const first = sorted[0];
+  const merged: MathRange[] = [{ start: first.start, end: first.end }];
+  for (let i = 1; i < sorted.length; i++) {
+    appendMergedRange(merged, sorted[i]);
+  }
+  return merged;
+}
+
+function mergeSingleRanges(ranges: readonly MathRange[]): MathRange[] {
+  const len = ranges.length;
+  if (len === 0) return [];
+  const first = ranges[0];
+  if (len === 1) return [{ start: first.start, end: first.end }];
+  const merged: MathRange[] = [{ start: first.start, end: first.end }];
+  let prevStart = first.start;
+  for (let i = 1; i < len; i++) {
+    const current = ranges[i];
+    if (current.start < prevStart) {
+      return mergeUnsorted([...ranges]);
+    }
+    prevStart = current.start;
+    appendMergedRange(merged, current);
+  }
+  return merged;
+}
+
+export function mergeRanges(a: readonly MathRange[], b: readonly MathRange[]): MathRange[] {
+  const aLen = a.length;
+  const bLen = b.length;
+  if (aLen === 0) return bLen === 0 ? [] : mergeSingleRanges(b);
+  if (bLen === 0) return mergeSingleRanges(a);
+
+  const merged: MathRange[] = [];
+  let i = 0;
+  let j = 0;
+  let prevAStart = Number.NEGATIVE_INFINITY;
+  let prevBStart = Number.NEGATIVE_INFINITY;
+
+  while (i < aLen && j < bLen) {
+    const ra = a[i];
+    const rb = b[j];
+    if (ra.start < prevAStart || rb.start < prevBStart) {
+      return mergeUnsorted([...a, ...b]);
+    }
+    if (ra.start <= rb.start) {
+      prevAStart = ra.start;
+      appendMergedRange(merged, ra);
+      i++;
+    } else {
+      prevBStart = rb.start;
+      appendMergedRange(merged, rb);
+      j++;
+    }
+  }
+
+  while (i < aLen) {
+    const current = a[i++];
+    if (current.start < prevAStart) {
+      return mergeUnsorted([...a, ...b]);
+    }
+    prevAStart = current.start;
+    appendMergedRange(merged, current);
+  }
+
+  while (j < bLen) {
+    const current = b[j++];
+    if (current.start < prevBStart) {
+      return mergeUnsorted([...a, ...b]);
+    }
+    prevBStart = current.start;
+    appendMergedRange(merged, current);
+  }
+
   return merged;
 }
