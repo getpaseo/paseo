@@ -1161,6 +1161,12 @@ export class VoiceAssistantWebSocketServer {
       server,
       path: "/ws",
       maxPayload: MAX_WEBSOCKET_MESSAGE_BYTES,
+      perMessageDeflate: {
+        threshold: 4096,
+        serverNoContextTakeover: true,
+        clientNoContextTakeover: true,
+        concurrencyLimit: 4,
+      },
       handleProtocols: (protocols) =>
         selectWebSocketProtocol(protocols, this.passwordStore.getPasswordHash()),
       verifyClient: ({ req }, callback) => {
