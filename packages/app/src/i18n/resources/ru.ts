@@ -466,6 +466,7 @@ export const ru: TranslationResources = {
     },
     turnFooter: {
       workedFor: "Время работы: {{duration}}",
+      timeAndDuration: "{{time}} · {{duration}}",
     },
     providerSwitch: {
       switched: "Переключено с {{from}} на {{to}}",
@@ -3063,6 +3064,15 @@ export const ru: TranslationResources = {
           full: "Полностью",
           collapseToolCalls: "Сворачивать вызовы инструментов",
           collapseTurns: "Сворачивать ходы",
+        },
+      },
+      turnFooterTiming: {
+        label: "Подпись под ходом",
+        description: "Что показывает строка под завершённым ответом",
+        options: {
+          timeAndDuration: "Время и длительность",
+          timeOnly: "Только время",
+          durationOnly: "Только длительность",
         },
       },
       language: {

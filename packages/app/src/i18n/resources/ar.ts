@@ -462,6 +462,7 @@ export const ar: TranslationResources = {
     },
     turnFooter: {
       workedFor: "عمل لمدة {{duration}}",
+      timeAndDuration: "{{time}} · {{duration}}",
     },
     providerSwitch: {
       switched: "تم التبديل من {{from}} إلى {{to}}",
@@ -3050,6 +3051,15 @@ export const ar: TranslationResources = {
           full: "كامل",
           collapseToolCalls: "طيّ استدعاءات الأدوات",
           collapseTurns: "طيّ الأدوار",
+        },
+      },
+      turnFooterTiming: {
+        label: "تذييل الدور",
+        description: "ما يعرضه السطر أسفل الرد المكتمل",
+        options: {
+          timeAndDuration: "الوقت والمدة",
+          timeOnly: "الوقت فقط",
+          durationOnly: "المدة فقط",
         },
       },
       language: {

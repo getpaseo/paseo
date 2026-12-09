@@ -8,9 +8,15 @@ import {
   SettingsSwitch,
 } from "@/components/settings";
 import { isNative } from "@/constants/platform";
-import { useAppSettings, type ChatDisplay } from "@/hooks/use-settings";
+import { useAppSettings, type ChatDisplay, type TurnFooterTiming } from "@/hooks/use-settings";
 
 const CHAT_DISPLAYS: readonly ChatDisplay[] = ["full", "collapseToolCalls", "collapseTurns"];
+
+const TURN_FOOTER_TIMINGS: readonly TurnFooterTiming[] = [
+  "timeAndDuration",
+  "timeOnly",
+  "durationOnly",
+];
 
 export function ChatSection() {
   const { t } = useTranslation();
@@ -25,8 +31,21 @@ export function ChatSection() {
     [t],
   );
 
+  const turnFooterTimingOptions = useMemo(
+    () =>
+      TURN_FOOTER_TIMINGS.map((value) => ({
+        value,
+        label: t(`settings.general.turnFooterTiming.options.${value}`),
+      })),
+    [t],
+  );
+
   const changeChatDisplay = useCallback(
     (chatDisplay: ChatDisplay) => void updateSettings({ chatDisplay }),
+    [updateSettings],
+  );
+  const changeTurnFooterTiming = useCallback(
+    (turnFooterTiming: TurnFooterTiming) => void updateSettings({ turnFooterTiming }),
     [updateSettings],
   );
   const changeAutoExpandReasoning = useCallback(
@@ -54,6 +73,13 @@ export function ChatSection() {
             value={settings.chatDisplay}
             options={chatDisplayOptions}
             onValueChange={changeChatDisplay}
+          />
+          <SettingsSelect
+            label={t("settings.general.turnFooterTiming.label")}
+            hint={t("settings.general.turnFooterTiming.description")}
+            value={settings.turnFooterTiming}
+            options={turnFooterTimingOptions}
+            onValueChange={changeTurnFooterTiming}
           />
           {isNative ? null : (
             <SettingsSwitch

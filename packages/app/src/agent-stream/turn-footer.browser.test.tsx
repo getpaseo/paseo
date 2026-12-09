@@ -4,8 +4,14 @@ import { createRegistriesRoot } from "@/core-actions/testing";
 import { PortalProvider } from "@gorhom/portal";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page } from "vitest/browser";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
+import {
+  APP_SETTINGS_QUERY_KEY,
+  DEFAULT_CLIENT_SETTINGS,
+  type TurnFooterTiming,
+} from "@/hooks/use-settings/storage";
 import { i18n } from "@/i18n/i18next";
 import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
@@ -20,6 +26,14 @@ const FRIDAY_NIGHT = new Date(2026, 10, 6, 23, 11);
 
 let root: Root;
 let host: HTMLDivElement;
+let queryClient: QueryClient;
+
+function setTurnFooterTiming(turnFooterTiming: TurnFooterTiming): void {
+  queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+    ...DEFAULT_CLIENT_SETTINGS,
+    turnFooterTiming,
+  });
+}
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
@@ -27,7 +41,15 @@ beforeEach(() => {
   host = document.createElement("div");
   host.style.width = "880px";
   document.body.appendChild(host);
-  root = createRegistriesRoot(host);
+  const registriesRoot = createRegistriesRoot(host);
+  queryClient = new QueryClient();
+  // Most tests here are about the one-fact footer that swaps on hover; the default is covered below.
+  setTurnFooterTiming("durationOnly");
+  root = {
+    render: (node) =>
+      registriesRoot.render(<QueryClientProvider client={queryClient}>{node}</QueryClientProvider>),
+    unmount: () => registriesRoot.unmount(),
+  };
 });
 
 afterEach(async () => {
@@ -191,4 +213,25 @@ it("renders copy, fork, and duration for a plugin-projected assistant reply", ()
   expect(host.querySelector('[aria-label="Copy turn"]')).not.toBeNull();
   expect(host.querySelector('[aria-label="Fork chat from here"]')).not.toBeNull();
   expect(host.textContent).toContain("Worked for 26s");
+});
+
+describe("turn footer timing setting", () => {
+  it("shows when the turn ended with how long it took by default", () => {
+    setTurnFooterTiming(DEFAULT_CLIENT_SETTINGS.turnFooterTiming);
+
+    renderCompletedFooter({ completedAt: FRIDAY_NIGHT, durationMs: 60 * 60_000 + 43 * 60_000 });
+
+    expect(paintedLinesByLabel(host)).toEqual({ "Friday 11:11 PM · 1h 43m": 1 });
+  });
+
+  it("shows only the end time, and the duration on hover", () => {
+    setTurnFooterTiming("timeOnly");
+
+    renderCompletedFooter({ completedAt: FRIDAY_NIGHT, durationMs: 26_000 });
+
+    expect(paintedLinesByLabel(host)).toEqual({
+      "Friday 11:11 PM": 1,
+      "Worked for 26s": 1,
+    });
+  });
 });

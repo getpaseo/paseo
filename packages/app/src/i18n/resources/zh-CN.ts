@@ -462,6 +462,7 @@ export const zhCN: TranslationResources = {
     },
     turnFooter: {
       workedFor: "工作了 {{duration}}",
+      timeAndDuration: "{{time}} · {{duration}}",
     },
     providerSwitch: {
       switched: "已从 {{from}} 切换到 {{to}}",
@@ -2975,6 +2976,15 @@ export const zhCN: TranslationResources = {
           full: "完整",
           collapseToolCalls: "折叠工具调用",
           collapseTurns: "折叠轮次",
+        },
+      },
+      turnFooterTiming: {
+        label: "轮次页脚",
+        description: "已完成回复下方那一行显示的内容",
+        options: {
+          timeAndDuration: "时间和时长",
+          timeOnly: "仅时间",
+          durationOnly: "仅时长",
         },
       },
       language: {

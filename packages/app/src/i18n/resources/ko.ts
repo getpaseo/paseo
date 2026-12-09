@@ -463,6 +463,7 @@ export const ko: TranslationResources = {
     },
     turnFooter: {
       workedFor: "작업 시간 {{duration}}",
+      timeAndDuration: "{{time}} · {{duration}}",
     },
     providerSwitch: {
       switched: "{{from}}에서 {{to}}(으)로 전환됨",
@@ -3089,6 +3090,15 @@ export const ko: TranslationResources = {
           full: "전체",
           collapseToolCalls: "도구 호출 접기",
           collapseTurns: "턴 접기",
+        },
+      },
+      turnFooterTiming: {
+        label: "턴 푸터",
+        description: "완료된 답변 아래 줄에 표시할 내용",
+        options: {
+          timeAndDuration: "시간과 소요 시간",
+          timeOnly: "시간만",
+          durationOnly: "소요 시간만",
         },
       },
       language: {

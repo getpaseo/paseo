@@ -467,6 +467,7 @@ export const ja: TranslationResources = {
     },
     turnFooter: {
       workedFor: "作業時間 {{duration}}",
+      timeAndDuration: "{{time}} · {{duration}}",
     },
     providerSwitch: {
       switched: "{{from}} から {{to}} に切り替えました",
@@ -3037,6 +3038,15 @@ export const ja: TranslationResources = {
           full: "すべて",
           collapseToolCalls: "ツール呼び出しを折りたたむ",
           collapseTurns: "ターンを折りたたむ",
+        },
+      },
+      turnFooterTiming: {
+        label: "ターンのフッター",
+        description: "完了した返信の下の行に表示する内容",
+        options: {
+          timeAndDuration: "時刻と所要時間",
+          timeOnly: "時刻のみ",
+          durationOnly: "所要時間のみ",
         },
       },
       language: {

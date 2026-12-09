@@ -461,6 +461,7 @@ export const en = {
     },
     turnFooter: {
       workedFor: "Worked for {{duration}}",
+      timeAndDuration: "{{time}} · {{duration}}",
     },
     providerSwitch: {
       switched: "Switched from {{from}} to {{to}}",
@@ -3164,6 +3165,15 @@ export const en = {
           full: "Full",
           collapseToolCalls: "Collapse tool calls",
           collapseTurns: "Collapse turns",
+        },
+      },
+      turnFooterTiming: {
+        label: "Turn footer",
+        description: "What the line under a finished reply shows",
+        options: {
+          timeAndDuration: "Time and duration",
+          timeOnly: "Time only",
+          durationOnly: "Duration only",
         },
       },
       language: {

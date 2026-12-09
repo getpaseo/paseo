@@ -48,6 +48,17 @@ const test = baseTest.extend<{ agent: MockAgentWorkspace }>({
   },
 });
 
+// These tests cover the one-fact footer that swaps to the end time on hover; the default
+// footer, which shows both, has no swap.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "@paseo:app-settings",
+      JSON.stringify({ turnFooterTiming: "durationOnly" }),
+    );
+  });
+});
+
 async function recordTurnEndFrames(
   page: Page,
   input: { prompt: string; reply: string | null },

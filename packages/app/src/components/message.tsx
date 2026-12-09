@@ -27,6 +27,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -97,7 +98,7 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { capAssistantMessageForRender, getUtf8ByteLength } from "./assistant-message-render-limit";
-import { getTurnDurationLabel } from "./assistant-turn-footer-label";
+import { getTurnFooterLabels } from "./assistant-turn-footer-label";
 import { getCompactionMarkerLabel } from "./message-compaction-label";
 import { PlanCard } from "./plan-card";
 import { ToolCallDetailsContent } from "./tool-call-details";
@@ -670,8 +671,8 @@ const TIMESTAMP_REVEAL_MS = 3000;
 
 /**
  * Footer rendered next to the copy button at the end of an assistant turn.
- * Shows the turn duration and swaps to the end timestamp when both are known.
- * A turn without a visible start shows its end timestamp directly.
+ * Shows when the turn ended and how long it took, as the "Turn footer timing" setting directs.
+ * A one-fact setting reveals the other fact on hover or press; a turn missing a fact shows the other.
  */
 export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   getContent,
@@ -695,18 +696,18 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
     };
   }, []);
 
-  const durationLabel = useMemo(
+  const { settings } = useAppSettings();
+  const { primary: primaryLabel, alternate: alternateLabel } = useMemo(
     () =>
-      durationMs !== undefined && durationMs !== null ? getTurnDurationLabel(durationMs, t) : "",
-    [durationMs, t],
+      getTurnFooterLabels({
+        timing: settings.turnFooterTiming,
+        completedAt,
+        durationMs,
+        t,
+      }),
+    [settings.turnFooterTiming, completedAt, durationMs, t],
   );
-  const timestampLabel = useMemo(
-    () => (completedAt ? formatMessageTimestamp(completedAt) : ""),
-    [completedAt],
-  );
-
-  const primaryLabel = durationLabel || timestampLabel;
-  const canSwap = Boolean(durationLabel && timestampLabel);
+  const canSwap = Boolean(alternateLabel);
   const showTimestamp = canSwap && (finePointer ? hovered : pressedReveal);
 
   const handleHoverIn = useCallback(() => setHovered(true), []);
@@ -752,7 +753,7 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
           onHoverIn={handleHoverIn}
           onHoverOut={handleHoverOut}
           accessibilityRole={canSwap ? "button" : undefined}
-          accessibilityLabel={canSwap ? `${durationLabel}, ended ${timestampLabel}` : primaryLabel}
+          accessibilityLabel={canSwap ? `${primaryLabel}, ${alternateLabel}` : primaryLabel}
         >
           {/* Both labels participate in layout at the available width. Overlapping their
               columns reserves the taller wrapped height without measuring text or characters. */}
@@ -776,7 +777,7 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
                 !showTimestamp && assistantTurnFooterStylesheet.hiddenLabel,
               ]}
             >
-              {timestampLabel}
+              {alternateLabel}
             </Text>
           ) : null}
         </Pressable>

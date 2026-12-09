@@ -466,6 +466,7 @@ export const ptBR: TranslationResources = {
     },
     turnFooter: {
       workedFor: "Trabalhou por {{duration}}",
+      timeAndDuration: "{{time}} · {{duration}}",
     },
     providerSwitch: {
       switched: "Trocado de {{from}} para {{to}}",
@@ -3058,6 +3059,15 @@ export const ptBR: TranslationResources = {
           full: "Completo",
           collapseToolCalls: "Recolher chamadas de ferramentas",
           collapseTurns: "Recolher turnos",
+        },
+      },
+      turnFooterTiming: {
+        label: "Rodapé do turno",
+        description: "O que a linha abaixo de uma resposta concluída mostra",
+        options: {
+          timeAndDuration: "Hora e duração",
+          timeOnly: "Somente a hora",
+          durationOnly: "Somente a duração",
         },
       },
       language: {

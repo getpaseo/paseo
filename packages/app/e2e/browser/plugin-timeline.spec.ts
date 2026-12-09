@@ -82,7 +82,7 @@ test("plugin-transformed assistant reply keeps copy, fork, and turn duration in 
     await expect(footer).toBeVisible();
     await expect(footer.getByRole("button", { name: "Copy turn" })).toBeVisible();
     await expect(footer.getByRole("button", { name: "Fork chat from here" })).toBeVisible();
-    await expect(footer.getByText(/^Worked for /)).toBeVisible();
+    await expect(footer.getByTestId("turn-footer-timing-label")).toBeVisible();
 
     await forkMostRecentAssistantTurnToNewTab(page);
     await expectChatHistoryAttachment(page);

@@ -467,6 +467,7 @@ export const fr: TranslationResources = {
     },
     turnFooter: {
       workedFor: "A travaillé pendant {{duration}}",
+      timeAndDuration: "{{time}} · {{duration}}",
     },
     providerSwitch: {
       switched: "Passé de {{from}} à {{to}}",
@@ -3077,6 +3078,15 @@ export const fr: TranslationResources = {
           full: "Complet",
           collapseToolCalls: "Réduire les appels d’outils",
           collapseTurns: "Réduire les tours",
+        },
+      },
+      turnFooterTiming: {
+        label: "Pied de tour",
+        description: "Ce qu’affiche la ligne sous une réponse terminée",
+        options: {
+          timeAndDuration: "Heure et durée",
+          timeOnly: "Heure seule",
+          durationOnly: "Durée seule",
         },
       },
       language: {

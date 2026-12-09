@@ -190,6 +190,7 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result).toEqual(DEFAULT_CLIENT_SETTINGS);
     expect(DEFAULT_CLIENT_SETTINGS.language).toBe("system");
     expect(DEFAULT_CLIENT_SETTINGS.chatDisplay).toBe("collapseTurns");
+    expect(DEFAULT_CLIENT_SETTINGS.turnFooterTiming).toBe("timeAndDuration");
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual(
       DEFAULT_CLIENT_SETTINGS,
     );
@@ -229,6 +230,21 @@ describe("loadAppSettingsFromStorage", () => {
     const result = await loadAppSettingsFromStorage(deps);
 
     expect(result.chatOutlineEnabled).toBe(false);
+  });
+
+  it("loads the turn footer timing preference and falls back to the default for an unknown one", async () => {
+    const load = (turnFooterTiming: string) =>
+      loadAppSettingsFromStorage(
+        makeDeps({
+          storage: createInMemoryKeyValueStorage({
+            [APP_SETTINGS_KEY]: JSON.stringify({ turnFooterTiming }),
+          }),
+        }),
+      );
+
+    expect((await load("timeOnly")).turnFooterTiming).toBe("timeOnly");
+    expect((await load("durationOnly")).turnFooterTiming).toBe("durationOnly");
+    expect((await load("nonsense")).turnFooterTiming).toBe("timeAndDuration");
   });
 
   it("uses Enter to send by default", async () => {
