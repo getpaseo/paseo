@@ -19,6 +19,7 @@ import {
 } from "./agent/agent-prompt.js";
 import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
+import type { ExternalMcp } from "./external-mcp/index.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
@@ -758,8 +759,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly connectedHosts: ConnectedHosts;
   private readonly connectedClientsNotifier = createConnectedClientsNotifier();
 
-  toolHosts() {
-    return createToolHosts(this.connectedHosts);
+  toolHosts(permissions: readonly DaemonPermission[]) {
+    return createToolHosts(this.connectedHosts, permissions);
   }
   private readonly passwordStore: DaemonPasswordStore;
   private readonly credentialSource: DaemonAuthConfig | undefined;
@@ -882,6 +883,7 @@ export class VoiceAssistantWebSocketServer {
     pushNotifications?: PushNotifications,
     tunnelManager?: TunnelManager | null,
     agentMessageQueueStore?: AgentMessageQueueStore,
+    private readonly externalMcp?: ExternalMcp,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
@@ -1999,6 +2001,7 @@ export class VoiceAssistantWebSocketServer {
     return new Session({
       connectedHosts: this.connectedHosts,
       tunnelManager: this.tunnelManager ?? undefined,
+      externalMcp: this.externalMcp,
       getSourceLocalEndpoint: (source) => this.socketLocalEndpoints.get(source),
       getConnectedHostBufferedAmount: () => {
         let total = 0;
@@ -2609,6 +2612,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.tunnelManager ? { tunnelProviders: true } : {}),
         // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
         ...(this.tunnelManager ? { workspaceScriptTunnels: true } : {}),
+        // COMPAT(externalMcp): added in v0.21.0, remove gate after 2027-06-08.
+        ...(this.externalMcp ? { externalMcp: true } : {}),
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         usageReportUpdates: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.

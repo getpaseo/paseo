@@ -1,6 +1,8 @@
+import { externalMcp } from "./external-mcp";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  externalMcp: externalMcp.en,
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",

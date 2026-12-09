@@ -10,6 +10,7 @@ import {
 } from "@/window-layout";
 import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
+import { ExternalMcpApprovalPrompts } from "@/external-mcp";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
@@ -563,6 +564,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <HostConfirmationSheet />
         <ExternalProtocolPromptSheet />
         <PluginExecutionApprovalSheet />
+        <ExternalMcpApprovalPrompts />
         <ProviderSettingsHost />
         <WorkspaceSetupDialog />
         <KeyboardShortcutsDialog />

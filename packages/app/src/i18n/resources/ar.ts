@@ -1,7 +1,9 @@
+import { externalMcp } from "./external-mcp";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
+  externalMcp: externalMcp.ar,
   pluginCombobox: {
     searching: "جارٍ البحث…",
     empty: "لا توجد نتائج",

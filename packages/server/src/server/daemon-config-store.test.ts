@@ -118,6 +118,30 @@ describe("DaemonConfigStore", () => {
     }
   });
 
+  test("overlapping External MCP updates each apply to the result of the one before", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+
+    await Promise.all([
+      store.updateExternalMcp((current) => ({ ...current, enabled: true })),
+      store.updateExternalMcp((current) => ({ ...current, publicUrl: "https://mcp.example.com" })),
+    ]);
+
+    const expected = { enabled: true, publicUrl: "https://mcp.example.com" };
+    expect(store.readExternalMcp()).toEqual(expected);
+    expect(loadPersistedConfig(paseoHome).daemon?.externalMcp).toEqual(expected);
+  });
+
   test("patch persists relay state and emits its field change", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);

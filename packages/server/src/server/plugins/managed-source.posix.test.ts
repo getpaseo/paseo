@@ -65,6 +65,9 @@ async function serveGitHttp({
     },
   });
   const closed = once(child, "close");
+  // http-backend may close its input before reading it, which turns the write into EPIPE. Its exit
+  // code and output below decide the result.
+  child.stdin.on("error", () => {});
   child.stdin.end(body);
   const output: Buffer[] = [];
   for await (const chunk of child.stdout) output.push(chunk as Buffer);

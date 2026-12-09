@@ -1,7 +1,9 @@
+import { externalMcp } from "./external-mcp";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
+  externalMcp: externalMcp.ko,
   pluginCombobox: {
     searching: "검색 중…",
     empty: "결과 없음",

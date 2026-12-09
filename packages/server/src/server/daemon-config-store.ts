@@ -3,6 +3,7 @@ import {
   loadPersistedConfig,
   savePersistedConfigAsync,
   loadPersistedConfigAsync,
+  type ExternalMcpConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
 import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
@@ -1020,6 +1021,27 @@ export class DaemonConfigStore {
     const result = this.mutations.then(operation);
     this.mutations = result.catch(() => {});
     return result;
+  }
+
+  /** External MCP settings. They stay out of the mutable config: its own RPCs own them. */
+  public readExternalMcp(): ExternalMcpConfig {
+    return this.lastKnownPersisted.daemon?.externalMcp ?? {};
+  }
+
+  /** Reads, changes, and saves External MCP settings as one step, so overlapping changes keep each other. */
+  public updateExternalMcp(
+    change: (current: ExternalMcpConfig) => ExternalMcpConfig,
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const config = change(persisted.daemon?.externalMcp ?? {});
+      const withExternalMcp = (source: PersistedConfig): PersistedConfig => ({
+        ...source,
+        daemon: { ...source.daemon, externalMcp: config },
+      });
+      await savePersistedConfigAsync(this.paseoHome, withExternalMcp(persisted), this.logger);
+      this.lastKnownPersisted = withExternalMcp(this.lastKnownPersisted);
+    });
   }
 
   public readServicePorts(): Promise<NonNullable<PersistedConfig["worktrees"]>["servicePorts"]> {

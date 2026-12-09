@@ -266,6 +266,37 @@ function normalizeAgentProviders(value: unknown): unknown {
   };
 }
 
+export const ExternalMcpConfigSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    listenHost: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Interface the External MCP listener binds. Defaults to 127.0.0.1. Use 0.0.0.0 or an interface address to expose it directly. This never exposes the daemon's own port.",
+      ),
+    port: z
+      .number()
+      .int()
+      .min(1)
+      .max(65535)
+      .optional()
+      .describe("External MCP listener port. Defaults to 6770."),
+    tunnelProviderId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Tunnel provider that adds a public HTTPS URL for the listener."),
+    publicUrl: z
+      .url()
+      .optional()
+      .describe("Your own URL for a reverse proxy or domain in front of the listener."),
+  })
+  .strict();
+
+export type ExternalMcpConfig = z.infer<typeof ExternalMcpConfigSchema>;
+
 export const PersistedConfigSchema = z
   .object({
     $schema: z.string().optional(),
@@ -373,6 +404,9 @@ export const PersistedConfigSchema = z
             "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
           ),
         auth: DaemonAuthSchema.optional(),
+        externalMcp: ExternalMcpConfigSchema.optional().describe(
+          "External MCP: an MCP server on its own listener, with OAuth sign-in, for apps outside Paseo.",
+        ),
       })
       .strict()
       .transform(({ allowedHosts, ...daemon }) => {

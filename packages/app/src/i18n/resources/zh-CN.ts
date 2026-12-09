@@ -1,7 +1,9 @@
+import { externalMcp } from "./external-mcp";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
+  externalMcp: externalMcp["zh-CN"],
   pluginCombobox: {
     searching: "搜索中…",
     empty: "无结果",
