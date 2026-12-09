@@ -12,11 +12,72 @@ interface Interest {
   query: ObservationRequest;
 }
 
+interface IndexedInterest extends Interest {
+  seq: number;
+}
+
+const LEGACY_EVENTS_SORTED = [
+  "agent_attention_required",
+  "agent_permission_request",
+  "agent_permission_resolved",
+  "project.update",
+  "providers_snapshot_update",
+] as const;
+
+const LEGACY_EVENTS: ReadonlySet<string> = new Set(LEGACY_EVENTS_SORTED);
+
+function addToIndex<K>(map: Map<K, Set<IndexedInterest>>, key: K, interest: IndexedInterest): void {
+  let set = map.get(key);
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(interest);
+}
+
+function removeFromIndex<K>(
+  map: Map<K, Set<IndexedInterest>>,
+  key: K,
+  interest: IndexedInterest,
+): void {
+  const set = map.get(key);
+  if (!set) return;
+  set.delete(interest);
+  if (set.size === 0) map.delete(key);
+}
+
+function deliverUpdate(
+  subscriptionId: string,
+  update: SessionOutboundMessage,
+  deliver: (message: SessionOutboundMessage) => void,
+): void {
+  // Normalize at the connection edge; all consumers receive the same handle shape.
+  deliver(
+    ("payload" in update
+      ? { ...update, payload: { ...update.payload, subscriptionId } }
+      : { ...update, subscriptionId }) as SessionOutboundMessage,
+  );
+}
+
 // COMPAT(ownedSubscriptions): added in v0.8.0; remove after 2027-03-11 once daemon floor >= v0.8.0.
 // Legacy directories retain their connection-wide, last-query-wins semantics.
 // IDs below identify local listeners, not independent server subscriptions.
 export class LegacySubscriptions {
-  private readonly interests = new Map<string, Interest>();
+  private readonly interests = new Map<string, IndexedInterest>();
+  private nextSeq = 0;
+
+  // Targeted routing indexes updated on start()/release(). Each Set preserves insertion (seq) order.
+  private readonly agentUpdateInterests = new Set<IndexedInterest>();
+  private readonly workspaceUpdateInterests = new Set<IndexedInterest>();
+  private readonly workspaceLabelUpdateInterests = new Set<IndexedInterest>();
+  private readonly browserExecuteInterests = new Set<IndexedInterest>();
+  private readonly fileBySubscriptionId = new Map<string, IndexedInterest>();
+  private readonly diffBySubscriptionId = new Map<string, IndexedInterest>();
+  private readonly terminalsByCwd = new Map<unknown, Set<IndexedInterest>>();
+  private readonly terminalsCwdWorkspaceCounts = new Map<unknown, Map<unknown, number>>();
+  private readonly terminalById = new Map<unknown, Set<IndexedInterest>>();
+  private readonly timelineByAgentId = new Map<string, Set<IndexedInterest>>();
+  private readonly byEvent = new Map<string, Set<IndexedInterest>>();
 
   private readonly workspaces: LegacyWorkspaces | null;
   constructor(
@@ -109,8 +170,13 @@ export class LegacySubscriptions {
   }
 
   start(query: ObservationRequest): Interest {
-    const interest = { id: `legacy:${crypto.randomUUID()}`, query };
+    const interest: IndexedInterest = {
+      id: `legacy:${crypto.randomUUID()}`,
+      query,
+      seq: this.nextSeq++,
+    };
     this.interests.set(interest.id, interest);
+    this.indexInterest(interest);
     return interest;
   }
 
@@ -125,12 +191,12 @@ export class LegacySubscriptions {
         return { ...query, subscriptionId: id };
       case "agent.timeline.set_subscription.request":
         if (!this.info.features?.selectiveAgentTimeline) return null;
-        return { ...query, agentIds: this.members(query.type, "agentIds") };
+        return { ...query, agentIds: [...this.timelineByAgentId.keys()].sort() };
       case "session.events.set_subscription.request":
         if (!this.info.features?.explicitEventSubscriptions) return null;
         return {
           ...query,
-          events: this.members(query.type, "events").filter(isLegacyEvent),
+          events: this.legacyEventMembers(),
         };
       case "browser.host.register.request":
         if (!this.codec.matchesBrowserRegistration(this.browserHost, query)) {
@@ -144,19 +210,26 @@ export class LegacySubscriptions {
     }
   }
 
-  private members(type: ObservationRequest["type"], field: string): string[] {
-    const members = new Set<string>();
-    for (const interest of this.interests.values()) {
-      if (interest.query.type !== type) continue;
-      for (const value of interest.query[field] as string[]) members.add(value);
+  private legacyEventMembers(): string[] {
+    const result: string[] = [];
+    if (this.byEvent.size <= LEGACY_EVENTS.size) {
+      for (const event of this.byEvent.keys()) {
+        if (isLegacyEvent(event)) result.push(event);
+      }
+      result.sort();
+      return result;
     }
-    return [...members].sort();
+    for (const event of LEGACY_EVENTS_SORTED) {
+      if (this.byEvent.has(event)) result.push(event);
+    }
+    return result;
   }
 
   release(id: string): ObservationRequest | null {
     const interest = this.interests.get(id);
     if (!interest) return null;
     this.interests.delete(id);
+    this.unindexInterest(interest);
     const { query } = interest;
     switch (query.type) {
       case "agent.timeline.set_subscription.request":
@@ -167,23 +240,10 @@ export class LegacySubscriptions {
       case "subscribe_checkout_diff_request":
         return { type: "unsubscribe_checkout_diff_request", subscriptionId: id };
       case "subscribe_terminal_request":
-        if (
-          [...this.interests.values()].some(
-            (item) => item.query.type === query.type && item.query.terminalId === query.terminalId,
-          )
-        )
-          return null;
+        if (this.terminalById.has(query.terminalId)) return null;
         return { type: "unsubscribe_terminal_request", terminalId: query.terminalId };
       case "subscribe_terminals_request":
-        if (
-          [...this.interests.values()].some(
-            (item) =>
-              item.query.type === query.type &&
-              item.query.cwd === query.cwd &&
-              item.query.workspaceId === query.workspaceId,
-          )
-        )
-          return null;
+        if (this.terminalsCwdWorkspaceCounts.get(query.cwd)?.has(query.workspaceId)) return null;
         return {
           type: "unsubscribe_terminals_request",
           cwd: query.cwd,
@@ -196,85 +256,328 @@ export class LegacySubscriptions {
   }
 
   owns(message: SessionOutboundMessage): boolean {
-    return [...this.interests.values()].some((interest) => this.matches(interest, message));
+    if (this.hasPrimaryMatch(message)) return true;
+    if (this.byEvent.size === 0) return false;
+    return this.byEvent.has(
+      message.type === "status" ? `status.${message.payload.status}` : message.type,
+    );
+  }
+
+  private hasPrimaryMatch(message: SessionOutboundMessage): boolean {
+    switch (message.type) {
+      case "agent_update":
+        return this.agentUpdateInterests.size > 0;
+      case "workspace_update":
+        return this.workspaceUpdateInterests.size > 0;
+      case "workspace.label.update":
+        return this.workspaceLabelUpdateInterests.size > 0;
+      case "browser.automation.execute.request":
+        return this.browserExecuteInterests.size > 0;
+      case "fs.file.update":
+        return (
+          message.payload.subscriptionId !== undefined &&
+          this.fileBySubscriptionId.has(message.payload.subscriptionId)
+        );
+      case "checkout_diff_update":
+        return (
+          message.payload.subscriptionId !== undefined &&
+          this.diffBySubscriptionId.has(message.payload.subscriptionId)
+        );
+      case "terminals_changed":
+        return this.terminalsByCwd.has(message.payload.cwd);
+      case "terminal_stream_exit":
+        return this.terminalById.has(message.payload.terminalId);
+      case "agent_stream":
+      case "agent.timeline.replacement":
+      case "agent.timeline.rewind":
+        return this.timelineByAgentId.has(message.payload.agentId);
+      default:
+        return false;
+    }
   }
 
   receive(
     message: SessionOutboundMessage,
     deliver: (message: SessionOutboundMessage) => void,
   ): void {
-    const updates: SessionOutboundMessage[] = [
-      message,
-      ...(this.workspaces?.update(message) ?? []),
-    ];
+    const workspaceUpdates =
+      this.workspaces && message.type === "agent_update"
+        ? this.workspaces.update(message)
+        : undefined;
+    this.dispatchUpdate(message, deliver);
+    if (workspaceUpdates) {
+      for (let i = 0; i < workspaceUpdates.length; i++) {
+        this.dispatchUpdate(workspaceUpdates[i]!, deliver);
+      }
+    }
     if (message.type === "agent_stream" && message.payload.event.type === "attention_required") {
       const { agentId, event } = message.payload;
-      updates.push({
-        type: "agent_attention_required",
-        payload: {
-          agentId,
-          reason: event.reason,
-          timestamp: event.timestamp,
-          shouldNotify: event.shouldNotify,
-          ...(event.notification ? { notification: event.notification } : {}),
+      this.dispatchUpdate(
+        {
+          type: "agent_attention_required",
+          payload: {
+            agentId,
+            reason: event.reason,
+            timestamp: event.timestamp,
+            shouldNotify: event.shouldNotify,
+            ...(event.notification ? { notification: event.notification } : {}),
+          },
         },
-      });
+        deliver,
+      );
     }
-    for (const update of updates)
-      for (const interest of this.interests.values()) {
-        if (!this.matches(interest, update)) continue;
-        // Normalize at the connection edge; all consumers receive the same handle shape.
-        deliver(
-          ("payload" in update
-            ? { ...update, payload: { ...update.payload, subscriptionId: interest.id } }
-            : { ...update, subscriptionId: interest.id }) as SessionOutboundMessage,
-        );
-      }
   }
 
-  private matches({ id, query }: Interest, message: SessionOutboundMessage): boolean {
+  private dispatchUpdate(
+    update: SessionOutboundMessage,
+    deliver: (message: SessionOutboundMessage) => void,
+  ): void {
+    const eventSet =
+      this.byEvent.size > 0
+        ? this.byEvent.get(
+            update.type === "status" ? `status.${update.payload.status}` : update.type,
+          )
+        : undefined;
+
+    switch (update.type) {
+      case "agent_update":
+        this.deliverMergedSets(this.agentUpdateInterests, eventSet, update, deliver);
+        return;
+      case "workspace_update":
+        this.deliverMergedSets(this.workspaceUpdateInterests, eventSet, update, deliver);
+        return;
+      case "workspace.label.update":
+        this.deliverMergedSets(this.workspaceLabelUpdateInterests, eventSet, update, deliver);
+        return;
+      case "browser.automation.execute.request":
+        this.deliverMergedSets(this.browserExecuteInterests, eventSet, update, deliver);
+        return;
+      case "fs.file.update":
+        this.deliverMergedSingle(
+          update.payload.subscriptionId !== undefined
+            ? this.fileBySubscriptionId.get(update.payload.subscriptionId)
+            : undefined,
+          eventSet,
+          update,
+          deliver,
+        );
+        return;
+      case "checkout_diff_update":
+        this.deliverMergedSingle(
+          update.payload.subscriptionId !== undefined
+            ? this.diffBySubscriptionId.get(update.payload.subscriptionId)
+            : undefined,
+          eventSet,
+          update,
+          deliver,
+        );
+        return;
+      case "terminals_changed":
+        this.deliverMergedSets(
+          this.terminalsByCwd.get(update.payload.cwd),
+          eventSet,
+          update,
+          deliver,
+        );
+        return;
+      case "terminal_stream_exit":
+        this.deliverMergedSets(
+          this.terminalById.get(update.payload.terminalId),
+          eventSet,
+          update,
+          deliver,
+        );
+        return;
+      case "agent_stream":
+      case "agent.timeline.replacement":
+      case "agent.timeline.rewind":
+        this.deliverMergedSets(
+          this.timelineByAgentId.get(update.payload.agentId),
+          eventSet,
+          update,
+          deliver,
+        );
+        return;
+      default:
+        if (eventSet) {
+          for (const interest of eventSet) deliverUpdate(interest.id, update, deliver);
+        }
+        return;
+    }
+  }
+
+  private deliverMergedSingle(
+    single: IndexedInterest | undefined,
+    eventSet: Set<IndexedInterest> | undefined,
+    update: SessionOutboundMessage,
+    deliver: (message: SessionOutboundMessage) => void,
+  ): void {
+    if (!single) {
+      if (eventSet) {
+        for (const interest of eventSet) deliverUpdate(interest.id, update, deliver);
+      }
+      return;
+    }
+    if (!eventSet) {
+      deliverUpdate(single.id, update, deliver);
+      return;
+    }
+    let deliveredSingle = false;
+    for (const interest of eventSet) {
+      if (!deliveredSingle && single.seq < interest.seq) {
+        deliverUpdate(single.id, update, deliver);
+        deliveredSingle = true;
+      }
+      deliverUpdate(interest.id, update, deliver);
+    }
+    if (!deliveredSingle) {
+      deliverUpdate(single.id, update, deliver);
+    }
+  }
+
+  private deliverMergedSets(
+    primarySet: Set<IndexedInterest> | undefined,
+    eventSet: Set<IndexedInterest> | undefined,
+    update: SessionOutboundMessage,
+    deliver: (message: SessionOutboundMessage) => void,
+  ): void {
+    const hasPrimary = primarySet !== undefined && primarySet.size > 0;
+    if (!hasPrimary) {
+      if (eventSet) {
+        for (const interest of eventSet) deliverUpdate(interest.id, update, deliver);
+      }
+      return;
+    }
+    if (!eventSet) {
+      for (const interest of primarySet) deliverUpdate(interest.id, update, deliver);
+      return;
+    }
+    const itA = primarySet.values();
+    const itB = eventSet.values();
+    let nextA = itA.next();
+    let nextB = itB.next();
+    while (!nextA.done && !nextB.done) {
+      if (nextA.value.seq < nextB.value.seq) {
+        deliverUpdate(nextA.value.id, update, deliver);
+        nextA = itA.next();
+      } else {
+        deliverUpdate(nextB.value.id, update, deliver);
+        nextB = itB.next();
+      }
+    }
+    while (!nextA.done) {
+      deliverUpdate(nextA.value.id, update, deliver);
+      nextA = itA.next();
+    }
+    while (!nextB.done) {
+      deliverUpdate(nextB.value.id, update, deliver);
+      nextB = itB.next();
+    }
+  }
+
+  private indexInterest(interest: IndexedInterest): void {
+    const { id, query } = interest;
     switch (query.type) {
       case "fetch_agents_request":
-        return message.type === "agent_update";
+        this.agentUpdateInterests.add(interest);
+        break;
       case "fetch_workspaces_request":
-        return message.type === "workspace_update";
+        this.workspaceUpdateInterests.add(interest);
+        break;
       case "workspace.label.list.request":
-        return message.type === "workspace.label.update";
-      case "fs.file.subscribe.request":
-        return message.type === "fs.file.update" && message.payload.subscriptionId === id;
-      case "subscribe_checkout_diff_request":
-        return message.type === "checkout_diff_update" && message.payload.subscriptionId === id;
-      case "subscribe_terminals_request":
-        return message.type === "terminals_changed" && message.payload.cwd === query.cwd;
-      case "subscribe_terminal_request":
-        return (
-          message.type === "terminal_stream_exit" && message.payload.terminalId === query.terminalId
-        );
-      case "agent.timeline.set_subscription.request":
-        return (
-          (message.type === "agent_stream" ||
-            message.type === "agent.timeline.replacement" ||
-            message.type === "agent.timeline.rewind") &&
-          (query.agentIds as string[]).includes(message.payload.agentId)
-        );
-      case "session.events.set_subscription.request":
-        return (query.events as string[]).includes(
-          message.type === "status" ? `status.${message.payload.status}` : message.type,
-        );
+        this.workspaceLabelUpdateInterests.add(interest);
+        break;
       case "browser.host.register.request":
-        return message.type === "browser.automation.execute.request";
+        this.browserExecuteInterests.add(interest);
+        break;
+      case "fs.file.subscribe.request":
+        this.fileBySubscriptionId.set(id, interest);
+        break;
+      case "subscribe_checkout_diff_request":
+        this.diffBySubscriptionId.set(id, interest);
+        break;
+      case "subscribe_terminals_request": {
+        addToIndex(this.terminalsByCwd, query.cwd, interest);
+        let byWorkspace = this.terminalsCwdWorkspaceCounts.get(query.cwd);
+        if (!byWorkspace) {
+          byWorkspace = new Map();
+          this.terminalsCwdWorkspaceCounts.set(query.cwd, byWorkspace);
+        }
+        byWorkspace.set(query.workspaceId, (byWorkspace.get(query.workspaceId) ?? 0) + 1);
+        break;
+      }
+      case "subscribe_terminal_request":
+        addToIndex(this.terminalById, query.terminalId, interest);
+        break;
+      case "agent.timeline.set_subscription.request":
+        for (const agentId of query.agentIds as string[]) {
+          addToIndex(this.timelineByAgentId, agentId, interest);
+        }
+        break;
+      case "session.events.set_subscription.request":
+        for (const event of query.events as string[]) {
+          addToIndex(this.byEvent, event, interest);
+        }
+        break;
       default:
-        return false;
+        break;
+    }
+  }
+
+  private unindexInterest(interest: IndexedInterest): void {
+    const { id, query } = interest;
+    switch (query.type) {
+      case "fetch_agents_request":
+        this.agentUpdateInterests.delete(interest);
+        break;
+      case "fetch_workspaces_request":
+        this.workspaceUpdateInterests.delete(interest);
+        break;
+      case "workspace.label.list.request":
+        this.workspaceLabelUpdateInterests.delete(interest);
+        break;
+      case "browser.host.register.request":
+        this.browserExecuteInterests.delete(interest);
+        break;
+      case "fs.file.subscribe.request":
+        this.fileBySubscriptionId.delete(id);
+        break;
+      case "subscribe_checkout_diff_request":
+        this.diffBySubscriptionId.delete(id);
+        break;
+      case "subscribe_terminals_request": {
+        removeFromIndex(this.terminalsByCwd, query.cwd, interest);
+        const byWorkspace = this.terminalsCwdWorkspaceCounts.get(query.cwd);
+        if (byWorkspace) {
+          const remaining = (byWorkspace.get(query.workspaceId) ?? 0) - 1;
+          if (remaining > 0) {
+            byWorkspace.set(query.workspaceId, remaining);
+          } else {
+            byWorkspace.delete(query.workspaceId);
+            if (byWorkspace.size === 0) this.terminalsCwdWorkspaceCounts.delete(query.cwd);
+          }
+        }
+        break;
+      }
+      case "subscribe_terminal_request":
+        removeFromIndex(this.terminalById, query.terminalId, interest);
+        break;
+      case "agent.timeline.set_subscription.request":
+        for (const agentId of query.agentIds as string[]) {
+          removeFromIndex(this.timelineByAgentId, agentId, interest);
+        }
+        break;
+      case "session.events.set_subscription.request":
+        for (const event of query.events as string[]) {
+          removeFromIndex(this.byEvent, event, interest);
+        }
+        break;
+      default:
+        break;
     }
   }
 }
 
 function isLegacyEvent(event: string): boolean {
-  return [
-    "project.update",
-    "providers_snapshot_update",
-    "agent_attention_required",
-    "agent_permission_request",
-    "agent_permission_resolved",
-  ].includes(event);
+  return LEGACY_EVENTS.has(event);
 }
