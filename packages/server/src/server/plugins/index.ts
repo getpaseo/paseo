@@ -1208,6 +1208,7 @@ export class PluginService {
         } catch (error) {
           try {
             if (shouldActivate) await this.stopPlugin(pluginId);
+            await this.waitForPendingOperations(pluginId);
             try {
               this.errors.delete(pluginId);
               if (isRunning && this.canPublish(pluginId))
@@ -1228,6 +1229,15 @@ export class PluginService {
             );
           } finally {
             this.notify(pluginId);
+          }
+          if (
+            !this.runtime.catalog().some((plugin) => plugin.id === pluginId) &&
+            (await this.shouldFailClosedAfterRestartError(pluginId))
+          ) {
+            this.reportRequiredPluginFailure(
+              pluginId,
+              error instanceof Error ? error.message : String(error),
+            );
           }
           throw error;
         }
@@ -1315,13 +1325,17 @@ export class PluginService {
     return source !== undefined && source.enabled !== false && source.required === true;
   }
 
-  private async shouldFailClosedAfterRestartError(pluginId: string): Promise<boolean> {
+  private async waitForPendingOperations(pluginId: string): Promise<void> {
     while (true) {
       const pending = this.pendingOperations.get(pluginId);
       if (!pending) break;
       await pending.completion.catch(() => {});
       if (this.pendingOperations.get(pluginId) === pending) break;
     }
+  }
+
+  private async shouldFailClosedAfterRestartError(pluginId: string): Promise<boolean> {
+    await this.waitForPendingOperations(pluginId);
     return (
       !this.stopping &&
       this.isEnabledRequired(pluginId) &&
