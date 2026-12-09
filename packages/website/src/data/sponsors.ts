@@ -1,6 +1,6 @@
 /**
  * Company sponsors. This file is the inventory: the homepage, the docs and every
- * page footer show these logos, and the open spots invite the next sponsor.
+ * page footer show these logos, and `openSpotCount()` tracks any open spots.
  *
  * Approving a sponsor means three edits, or the site promises something it does
  * not deliver:
@@ -13,11 +13,6 @@
  *    renders from the repository and never waits on a site deploy.
  *    `sponsors.test.ts` fails until they match.
  * 3. Remove all of it when the subscription ends.
- *
- * The Stripe payment link caps itself at `SPONSOR_SPOT_COUNT` completed
- * checkouts, and a checkout you decline and refund still counts against that
- * cap. When you refund one, raise the link's completed-session limit by one, or
- * the page will offer a spot the link refuses to sell.
  */
 export interface Sponsor {
   name: string;
@@ -80,12 +75,11 @@ export function sponsorDomain(sponsor: Sponsor): string {
 }
 
 export const SPONSOR_SPOT_COUNT = 4;
-export const SPONSOR_SPOT_PRICE = "$500";
+/** Closed while corporate sponsorship transitions to tiered spots; keep `SPONSOR_SPOT_COUNT` for capacity tracking. */
+export const SPONSOR_SPOTS_OPEN = false;
 
-/** Stripe Payment Link for the monthly spot subscription. */
-export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/8x24gBczR7LNaokcve2sM00";
-
-export const SPONSOR_CONTACT_EMAIL = "hello@paseo.sh";
+export const SPONSOR_CONTACT_EMAIL = "mo@paseo.sh";
+export const SPONSOR_INQUIRY_HREF = `mailto:${SPONSOR_CONTACT_EMAIL}?subject=${encodeURIComponent("Paseo sponsorship")}`;
 
 export const GITHUB_SPONSORS_URL = "https://github.com/sponsors/boudra";
 export const OPEN_COLLECTIVE_URL =
@@ -93,5 +87,6 @@ export const OPEN_COLLECTIVE_URL =
 export const BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/paseo";
 
 export function openSpotCount(): number {
+  if (!SPONSOR_SPOTS_OPEN) return 0;
   return Math.max(0, SPONSOR_SPOT_COUNT - SPONSORS.length);
 }

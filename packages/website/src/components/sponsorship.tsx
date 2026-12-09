@@ -1,4 +1,4 @@
-import { ArrowRight, Check, ExternalLink, Heart } from "lucide-react";
+import { ArrowRight, Check, ExternalLink, Heart, Mail } from "lucide-react";
 import * as React from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { BuyMeACoffeeIcon, GitHubIcon, OpenCollectiveIcon } from "~/components/brand-icons";
@@ -9,8 +9,7 @@ import {
   OPEN_COLLECTIVE_URL,
   SPONSORS,
   SPONSOR_CONTACT_EMAIL,
-  SPONSOR_SPOT_CHECKOUT_URL,
-  SPONSOR_SPOT_PRICE,
+  SPONSOR_INQUIRY_HREF,
   openSpotCount,
   sponsorDomain,
   sponsorHref,
@@ -31,13 +30,13 @@ function SectionHeading({
   badge?: string;
 }) {
   return (
-    <div className="mb-10 space-y-2.5">
-      <div className="flex items-center gap-3">
+    <div className="mb-10 space-y-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Heading className="font-display text-3xl font-semibold tracking-[-0.025em] md:text-[42px]">
           {title}
         </Heading>
         {badge ? (
-          <span className="rounded-full border border-brand-green/40 bg-brand-green/20 px-2.5 py-0.5 text-xs text-accent-text">
+          <span className="rounded-full border border-hairline-strong bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
             {badge}
           </span>
         ) : null}
@@ -182,21 +181,16 @@ const SPOT_FEATURES = ["homepage", "readme", "discord", "x"] as const;
 
 export function SponsorSpotSection() {
   const { t } = useTranslation();
-  const open = openSpotCount();
+  const spotsOpen = openSpotCount() > 0;
   return (
     <section id="spot" className="scroll-mt-8">
       <SectionHeading
         as="h2"
         title={t("sponsor.company.title")}
         description={t("sponsor.company.description")}
+        badge={spotsOpen ? undefined : t("sponsor.company.spotsFull")}
       />
       <div className="space-y-8">
-        <div className="flex items-end gap-2">
-          <span className="text-4xl font-medium tracking-tight">{SPONSOR_SPOT_PRICE}</span>
-          <span className="mb-1 text-sm text-muted-foreground">
-            {t("sponsor.company.perMonth")}
-          </span>
-        </div>
         <ul className="grid max-w-2xl gap-3 text-prose-strong">
           {SPOT_FEATURES.map((feature) => (
             <li key={feature} className="flex items-start gap-2.5">
@@ -206,20 +200,16 @@ export function SponsorSpotSection() {
           ))}
         </ul>
         <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-          {open > 0 ? (
-            <a
-              href={SPONSOR_SPOT_CHECKOUT_URL}
-              className="inline-flex items-center rounded-lg bg-foreground px-5 py-2.5 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
-            >
-              {t("sponsor.becomeSponsor")}
-            </a>
-          ) : null}
           <a
-            href={`mailto:${SPONSOR_CONTACT_EMAIL}`}
-            className="text-sm text-muted-foreground underline transition-colors hover:text-foreground"
+            href={SPONSOR_INQUIRY_HREF}
+            className="inline-flex items-center gap-2 rounded-lg bg-foreground px-5 py-2.5 text-sm font-medium text-background transition-colors hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent-text"
           >
-            {open > 0 ? t("sponsor.company.emailFirst") : t("sponsor.company.emailWhenOpen")}
+            <Mail aria-hidden="true" className="size-4" />
+            {t("sponsor.company.emailCta", { email: SPONSOR_CONTACT_EMAIL })}
           </a>
+          {!spotsOpen ? (
+            <p className="text-sm text-muted-foreground">{t("sponsor.company.waitlistNote")}</p>
+          ) : null}
         </div>
       </div>
     </section>
@@ -360,6 +350,7 @@ export function SponsorShowcase() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   const openSpots = Array.from({ length: openSpotCount() }, (_, spot) => `open-spot-${spot}`);
+  const gridColumns = SPONSORS.length + openSpots.length >= 4 ? "4" : "3";
   return (
     <section aria-labelledby="sponsors-heading">
       <div className="mb-7 flex items-center justify-between gap-4">
@@ -371,7 +362,7 @@ export function SponsorShowcase() {
         </h2>
         <QuietLink href={localize("/sponsor")}>{t("sponsor.title")}</QuietLink>
       </div>
-      <HairlineGrid columns="4">
+      <HairlineGrid columns={gridColumns}>
         {SPONSORS.map((sponsor) => (
           <SponsorLink
             key={sponsor.url}

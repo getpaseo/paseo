@@ -1,7 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { SPONSORS, sponsorHref } from "./sponsors";
+import {
+  SPONSORS,
+  SPONSOR_CONTACT_EMAIL,
+  SPONSOR_INQUIRY_HREF,
+  SPONSOR_SPOTS_OPEN,
+  SPONSOR_SPOT_COUNT,
+  openSpotCount,
+  sponsorHref,
+} from "./sponsors";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const WEBSITE_PUBLIC = fileURLToPath(new URL("../../public", import.meta.url));
@@ -72,4 +80,14 @@ describe("SPONSORS", () => {
       ]);
     },
   );
+});
+
+describe("corporate sponsorship spots", () => {
+  it("reports zero open spots while closed and directs inquiries to Mo", () => {
+    expect(SPONSOR_SPOT_COUNT).toBe(4);
+    expect(SPONSOR_SPOTS_OPEN).toBe(false);
+    expect(openSpotCount()).toBe(0);
+    expect(SPONSOR_CONTACT_EMAIL).toBe("mo@paseo.sh");
+    expect(SPONSOR_INQUIRY_HREF).toBe("mailto:mo@paseo.sh?subject=Paseo%20sponsorship");
+  });
 });
