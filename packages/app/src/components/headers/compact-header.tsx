@@ -150,11 +150,7 @@ function BackButton({ onBack }: { onBack?: () => void }) {
       accessibilityRole="button"
       accessibilityLabel={t("common.actions.back")}
     >
-      <ThemedArrowLeft
-        size={iconButtonChromeGlyphSize("large")}
-        strokeWidth={1.5}
-        uniProps={mutedIconColorMapping}
-      />
+      <ThemedArrowLeft size={iconButtonChromeGlyphSize("large")} uniProps={mutedIconColorMapping} />
     </HeaderToggleButton>
   );
 }

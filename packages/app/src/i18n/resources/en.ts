@@ -96,6 +96,7 @@ export const en = {
       workspacePlaceholder: "Search workspaces...",
       actionPlaceholder: "Search actions...",
       searchingFiles: "Searching files...",
+      clearSearch: "Clear search",
       noMatches: "No matches",
       actions: "Actions",
       agent: "Agent",

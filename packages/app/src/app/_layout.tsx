@@ -135,7 +135,8 @@ import {
 import { getDaemonStartService } from "@/runtime/daemon-start-service";
 import { usePanelStore, type LeftSidebarPresentation } from "@/stores/panel-store";
 import { flushDraftPersistStorage } from "@/stores/draft-store";
-import { getNextThemePreference, ICON_STROKE_WIDTH } from "@/styles/theme";
+import { getNextThemePreference } from "@/styles/theme";
+import { iconStrokeWidthForLayout } from "@/components/ui/control-geometry";
 import { useSessionStore } from "@/stores/session-store";
 import { WorkspaceLayoutModePublisher } from "@/workspace-tabs/layout-mode-publisher";
 import { installWebScrollbarStyles } from "@/styles/install-web-scrollbar-styles";
@@ -1017,6 +1018,16 @@ function RootProviders({ children }: { children: ReactNode }) {
   );
 }
 
+/** Every glyph's stroke, heavier in touch layouts. Glyphs that set their own keep it. */
+function IconStrokeProvider({ children }: { children: ReactNode }) {
+  const isCompactLayout = useIsCompactFormFactor();
+  return (
+    <LucideProvider strokeWidth={iconStrokeWidthForLayout(isCompactLayout)}>
+      {children}
+    </LucideProvider>
+  );
+}
+
 function RootAppTree() {
   return (
     <GestureHandlerRootView
@@ -1025,7 +1036,7 @@ function RootAppTree() {
       onTouchEnd={reportNativeUserActivity}
     >
       <View style={layoutStyles.surfaceFill}>
-        <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
+        <IconStrokeProvider>
           <AddHostProvider>
             <RootProviders>
               <RuntimeProviders>
@@ -1033,7 +1044,7 @@ function RootAppTree() {
               </RuntimeProviders>
             </RootProviders>
           </AddHostProvider>
-        </LucideProvider>
+        </IconStrokeProvider>
       </View>
       <LaunchScreen />
     </GestureHandlerRootView>

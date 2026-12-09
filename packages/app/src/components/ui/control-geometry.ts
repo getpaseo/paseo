@@ -1,5 +1,6 @@
 import type { StyleProp, ViewStyle } from "react-native";
 import { ICON_SIZE, ICON_STROKE_WIDTH, type Theme } from "@/styles/theme";
+import { FLOATING_CONTROL_CONTENT_SIZE } from "./floating-control";
 import {
   bySizing,
   controlSizingForLayout,
@@ -79,12 +80,14 @@ export const HEADER_CONTROL_HEIGHT = bySizing({
 
 /**
  * Square icon-only buttons. Touch-sized, every icon button is one touch target; pointer-sized,
- * header buttons are larger than toolbar buttons.
+ * header buttons are larger than toolbar buttons. A floating button fills the floating chrome
+ * it sits in, such as the phone sidebar's capsule.
  */
 export const ICON_BUTTON_SIZES = {
   large: { touch: TOUCH_TARGET, pointer: POINTER_HEADER_CONTROL_HEIGHT },
   small: { touch: TOUCH_TARGET, pointer: 20 },
-} satisfies Record<"large" | "small", SizingValue>;
+  floating: { touch: FLOATING_CONTROL_CONTENT_SIZE, pointer: FLOATING_CONTROL_CONTENT_SIZE },
+} satisfies Record<"large" | "small" | "floating", SizingValue>;
 
 /**
  * The height of a dense toolbar row, such as the composer's. Touch-sized it is one touch target;
@@ -132,10 +135,24 @@ export function iconSizeFor(size: IconSize): SizingValue {
 }
 
 /**
- * The glyph a toolbar control paints. Touch-sized every toolbar glyph is 20pt at the app's 1.5px
+ * Glyph stroke, in Lucide's 24-unit space. Touch glyphs are larger and seen from further away, so
+ * their stroke is heavier: 2 draws a 24pt glyph at 2pt.
+ */
+export const ICON_STROKE_WIDTHS = {
+  touch: 2,
+  pointer: ICON_STROKE_WIDTH,
+} satisfies SizingValue;
+
+/** The stroke every glyph in a layout takes unless it sets its own. */
+export function iconStrokeWidthForLayout(compactLayout: boolean): number {
+  return ICON_STROKE_WIDTHS[controlSizingForLayout(compactLayout)];
+}
+
+/**
+ * The glyph a toolbar control paints. Touch-sized every toolbar glyph is 20pt at the touch
  * stroke. An icon-only control's glyph matches the header icons and rests at `foreground`; a glyph
  * paired with a label rests muted so the control reads as one quiet unit with its label.
- * Pointer-sized it is the `md` glyph at the same stroke and rests muted until hovered.
+ * Pointer-sized it is the `md` glyph at the pointer stroke and rests muted until hovered.
  */
 export type ToolbarGlyphTone = "foreground" | "muted";
 
@@ -154,14 +171,14 @@ export interface ToolbarGlyphs {
 
 const POINTER_TOOLBAR_GLYPH: ToolbarGlyph = {
   size: ICON_SIZE.md,
-  strokeWidth: ICON_STROKE_WIDTH,
+  strokeWidth: ICON_STROKE_WIDTHS.pointer,
   tone: "muted",
 };
 
 const TOOLBAR_GLYPHS: Record<ControlSizing, ToolbarGlyphs> = {
   touch: {
-    icon: { size: TOUCH_ICON_SIZE.md, strokeWidth: ICON_STROKE_WIDTH, tone: "foreground" },
-    label: { size: TOUCH_ICON_SIZE.md, strokeWidth: ICON_STROKE_WIDTH, tone: "muted" },
+    icon: { size: TOUCH_ICON_SIZE.md, strokeWidth: ICON_STROKE_WIDTHS.touch, tone: "foreground" },
+    label: { size: TOUCH_ICON_SIZE.md, strokeWidth: ICON_STROKE_WIDTHS.touch, tone: "muted" },
   },
   pointer: { icon: POINTER_TOOLBAR_GLYPH, label: POINTER_TOOLBAR_GLYPH },
 };
@@ -178,8 +195,8 @@ export const TOOLBAR_GLYPH_SIZES = {
 
 /**
  * The context ring in a toolbar row. A full circle fills its box while an outline glyph's ink
- * sits inset, so touch-sized the ring is 18pt, the height of a 20pt glyph's ink. Its 2px stroke
- * is half a pixel over the glyphs' so the thin circle does not read lighter than them.
+ * sits inset, so touch-sized the ring is 18pt, the height of a 20pt glyph's ink. Its stroke is 2,
+ * so the thin circle does not read lighter than the glyphs beside it.
  * Pointer-sized it is the `md` glyph.
  */
 export interface ToolbarRing {
