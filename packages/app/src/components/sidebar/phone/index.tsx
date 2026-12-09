@@ -13,8 +13,9 @@ import {
 } from "@/components/sidebar/sidebar-metrics";
 import { ICON_BUTTON_SIZES, mapLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
-import { placeSidebarNavItemsForPhone, type PhonePlacement } from "@/sidebar-nav/phone-placement";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+import { shownSidebarItems } from "@/sidebar-nav/arrangement";
+import type { PluginSidebarNavItem, SidebarNavItem } from "@/sidebar-nav/model";
+import { useSidebarArrangement } from "@/sidebar-nav/use-sidebar-nav-items";
 import { UsageSidebarItem, UsageSidebarRoot } from "@/usage";
 import {
   PhoneFloatingControls,
@@ -52,19 +53,26 @@ export function PhoneSidebarChrome({
   children: (top: PhoneListTop) => ReactNode;
 }) {
   const insets = useSafeAreaInsets();
-  const placement = usePhonePlacement();
+  const { arrangement } = useSidebarArrangement("compact");
+  const top = useMemo(
+    () => ({
+      usage: shownSidebarItems(arrangement.listTop).length > 0,
+      plugins: shownSidebarItems(arrangement.plugins).filter(isPluginItem),
+    }),
+    [arrangement],
+  );
   const bottomInsets = useMemo<SidebarListBottomInsets>(
     () => phoneFloatingControlsInsets(insets.bottom),
     [insets.bottom],
   );
-  const leadsWithRow = placement.usage || placement.plugins.length > 0;
+  const leadsWithRow = top.usage || top.plugins.length > 0;
   const topProps = {
-    placement,
+    top,
     closeButton,
     rightInset: insets.right,
     onBeforeNavigate: actions.closeSidebar,
   };
-  const top: PhoneListTop = {
+  const listTop: PhoneListTop = {
     leading: <PhoneListTopView {...topProps} closeKeepsLine={false} />,
     aboveReplacement: <PhoneListTopView {...topProps} closeKeepsLine />,
   };
@@ -72,11 +80,11 @@ export function PhoneSidebarChrome({
     <UsageSidebarRoot>
       <SidebarListBottomInsetsProvider insets={bottomInsets}>
         <SidebarListFirstLineReserveProvider reserve={leadsWithRow ? 0 : CLOSE_BUTTON_SIZE}>
-          {children(top)}
+          {children(listTop)}
         </SidebarListFirstLineReserveProvider>
       </SidebarListBottomInsetsProvider>
       <PhoneFloatingControls
-        placement={placement}
+        more={arrangement.more}
         actions={actions}
         bottomSafeArea={insets.bottom}
       />
@@ -84,10 +92,14 @@ export function PhoneSidebarChrome({
   );
 }
 
-function usePhonePlacement(): PhonePlacement {
-  const { items: header } = useSidebarNavItems("header");
-  const { items: footer } = useSidebarNavItems("footer");
-  return useMemo(() => placeSidebarNavItemsForPhone(header, footer), [header, footer]);
+/** What the list top draws: the Usage summary when its place shows it, then the plugin pills. */
+interface ListTopItems {
+  usage: boolean;
+  plugins: PluginSidebarNavItem[];
+}
+
+function isPluginItem(item: SidebarNavItem): item is PluginSidebarNavItem {
+  return item.kind === "plugin";
 }
 
 /** The close button's frame: one touch target, on the list's first line. */
@@ -102,32 +114,32 @@ const CLOSE_BUTTON_SIZE = TOUCH_TARGET;
  * room for it.
  */
 function PhoneListTopView({
-  placement,
+  top,
   closeButton,
   rightInset,
   closeKeepsLine,
   onBeforeNavigate,
 }: {
-  placement: PhonePlacement;
+  top: ListTopItems;
   closeButton: ReactNode;
   rightInset: number;
   closeKeepsLine: boolean;
   onBeforeNavigate: () => void;
 }) {
-  const hasPlugins = placement.plugins.length > 0;
-  const leadsWithRow = placement.usage || hasPlugins;
+  const hasPlugins = top.plugins.length > 0;
+  const leadsWithRow = top.usage || hasPlugins;
   const content = (
     <>
-      {placement.usage ? (
+      {top.usage ? (
         <View style={styles.usageRow}>
           <UsageSidebarItem />
         </View>
       ) : null}
       {hasPlugins ? (
         <PhonePluginsGroup
-          items={placement.plugins}
-          ruled={placement.usage}
-          endReserve={placement.usage ? 0 : CLOSE_BUTTON_SIZE}
+          items={top.plugins}
+          ruled={top.usage}
+          endReserve={top.usage ? 0 : CLOSE_BUTTON_SIZE}
           onBeforeNavigate={onBeforeNavigate}
         />
       ) : null}

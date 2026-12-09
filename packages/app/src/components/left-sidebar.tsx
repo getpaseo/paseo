@@ -94,7 +94,8 @@ import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-vie
 import { useHosts } from "@/runtime/host-runtime";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+import { shownSidebarItems } from "@/sidebar-nav/arrangement";
+import { useSidebarArrangement } from "@/sidebar-nav/use-sidebar-nav-items";
 import { usePanelStore } from "@/stores/panel-store";
 import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
@@ -562,9 +563,9 @@ function SidebarUsageIcon({ label }: { label: string }) {
  * row the user keeps on is there from the first frame, whatever its data.
  */
 function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { items } = useSidebarNavItems("footer");
+  const { arrangement } = useSidebarArrangement("wide");
   const rowsRef = useRef<View | null>(null);
-  const visibleItems = items.filter((item) => item.visible);
+  const visibleItems = shownSidebarItems(arrangement.footer);
   if (visibleItems.length === 0) return null;
   return (
     <>

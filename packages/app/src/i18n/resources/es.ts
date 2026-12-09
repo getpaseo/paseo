@@ -3211,6 +3211,16 @@ export const es: TranslationResources = {
           description:
             "Elige qué filas aparecen en la parte inferior de la barra lateral y en qué orden. Añadir proyecto y la fila de iconos siempre se muestran",
         },
+        listTop: {
+          title: "Arriba de la lista",
+          description: "Desactivado, Uso pasa al menú Más",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "Menú Más",
+        },
         moveUp: "Mover hacia arriba",
         moveDown: "Mover hacia abajo",
       },

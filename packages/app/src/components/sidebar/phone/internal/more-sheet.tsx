@@ -26,8 +26,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
-import type { PhonePlacement } from "@/sidebar-nav/phone-placement";
+import { shownSidebarItems, type SidebarPlace } from "@/sidebar-nav/arrangement";
+import { builtinSidebarNavLabelKey, type BuiltinSidebarItemId } from "@/sidebar-nav/model";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useOpenSidebarUsage } from "@/usage";
 import { buildSchedulesRoute } from "@/utils/host-routes";
@@ -51,20 +51,26 @@ const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregr
 const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;
 
+interface MoreRow {
+  testID: string;
+  leading: ReactElement;
+  onSelect: () => void;
+}
+
 const HOSTS_PAGE_ID = "hosts";
 const HELP_PAGE_ID = "help";
 
 /**
- * The More button and the sheet it opens: Archived and Schedules, the plugin footer items, then
- * what the desktop footer's icon line holds.
+ * The More button and the sheet it opens: Archived, the items its place shows (built-in rows, then
+ * the plugin footer items), then what the desktop footer's icon line holds.
  */
 export function PhoneMoreSheet({
-  placement,
+  place,
   actions,
   triggerStyle,
   glyphSize,
 }: {
-  placement: PhonePlacement;
+  place: SidebarPlace;
   actions: PhoneMoreActions;
   triggerStyle: (state: IconButtonChromeState) => StyleProp<ViewStyle>;
   glyphSize: number;
@@ -108,9 +114,12 @@ export function PhoneMoreSheet({
     [helpLabel, hostsLabel, onAddHost, onManageHosts, onOpenHostSettings],
   );
 
-  const pluginItems = placement.more.flatMap((entry) =>
-    entry.kind === "plugin" ? [entry.item] : [],
-  );
+  const items = shownSidebarItems(place);
+  const pluginItems = items.filter((item) => item.kind === "plugin");
+  const builtinRows: Partial<Record<BuiltinSidebarItemId, MoreRow>> = {
+    schedules: { testID: "sidebar-schedules", leading: schedulesLeading, onSelect: openSchedules },
+    usage: { testID: "sidebar-usage-icon", leading: usageLeading, onSelect: openUsage },
+  };
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen} compactMode="sheet">
@@ -129,34 +138,22 @@ export function PhoneMoreSheet({
         scrollable
         testID="sidebar-more-sheet"
       >
-        {placement.more.map((entry) => {
-          switch (entry.kind) {
-            case "archived":
-              return (
-                <DropdownMenuItem
-                  key="archived"
-                  testID="sidebar-more-archived"
-                  leading={archivedLeading}
-                  onSelect={openArchived}
-                >
-                  {t("sidebar.archived.title")}
-                </DropdownMenuItem>
-              );
-            case "schedules":
-              return (
-                <DropdownMenuItem
-                  key="schedules"
-                  testID="sidebar-schedules"
-                  leading={schedulesLeading}
-                  onSelect={openSchedules}
-                >
-                  {t(builtinSidebarNavLabelKey("schedules"))}
-                </DropdownMenuItem>
-              );
-            case "plugin":
-              return null;
-          }
-          return null;
+        <DropdownMenuItem
+          testID="sidebar-more-archived"
+          leading={archivedLeading}
+          onSelect={openArchived}
+        >
+          {t("sidebar.archived.title")}
+        </DropdownMenuItem>
+        {items.map((item) => {
+          if (item.kind !== "builtin") return null;
+          const row = builtinRows[item.id];
+          if (!row) return null;
+          return (
+            <DropdownMenuItem key={item.key} {...row}>
+              {t(builtinSidebarNavLabelKey(item.id))}
+            </DropdownMenuItem>
+          );
         })}
         {pluginItems.length > 0 ? (
           <>
@@ -175,11 +172,6 @@ export function PhoneMoreSheet({
           </>
         ) : null}
         <DropdownMenuSeparator />
-        {placement.usage ? null : (
-          <DropdownMenuItem testID="sidebar-usage-icon" leading={usageLeading} onSelect={openUsage}>
-            {t(builtinSidebarNavLabelKey("usage"))}
-          </DropdownMenuItem>
-        )}
         <DropdownMenuItem
           testID="sidebar-add-project"
           leading={addProjectLeading}

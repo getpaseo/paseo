@@ -13,9 +13,10 @@ import { useHostFeature } from "@/runtime/host-features";
 import {
   builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
-  type BuiltinSidebarNavId,
+  type BuiltinSidebarItemId,
 } from "@/sidebar-nav/model";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+import { shownSidebarItems } from "@/sidebar-nav/arrangement";
+import { useSidebarArrangement } from "@/sidebar-nav/use-sidebar-nav-items";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
@@ -32,8 +33,8 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
 
 /** The top-level items the user keeps visible, in display order. */
 export function useVisibleSidebarNavItems() {
-  const { items } = useSidebarNavItems("header");
-  return useMemo(() => items.filter((item) => item.visible), [items]);
+  const { arrangement } = useSidebarArrangement("wide");
+  return useMemo(() => shownSidebarItems(arrangement.header), [arrangement]);
 }
 
 /**
@@ -60,6 +61,7 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
       );
     }
     const Row = BUILTIN_ROWS[item.id];
+    if (!Row) return null;
     return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
   });
 
@@ -163,7 +165,8 @@ function SidebarSchedulesRow({ onBeforeNavigate }: SidebarNavRowProps) {
   );
 }
 
-const BUILTIN_ROWS: Record<BuiltinSidebarNavId, ComponentType<SidebarNavRowProps>> = {
+/** The header's built-in rows. The header place holds only header items, so Usage has none. */
+const BUILTIN_ROWS: Partial<Record<BuiltinSidebarItemId, ComponentType<SidebarNavRowProps>>> = {
   "new-workspace": SidebarNewWorkspaceRow,
   search: SidebarSearchRow,
   schedules: SidebarSchedulesRow,

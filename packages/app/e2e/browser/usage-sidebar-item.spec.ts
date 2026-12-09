@@ -324,9 +324,12 @@ test.describe("Usage item", () => {
       await openSidebarNavSettings(page);
       await expectFooterItemSetting(page, "usage", true);
       await qaScreenshot(page, "desktop-settings-sidebar-footer");
+      // On a phone the page follows the phone's places: Usage is the Top of list switch.
       await page.setViewportSize(COMPACT);
-      await expectFooterItemSetting(page, "usage", true);
-      await qaScreenshot(page, "compact-settings-sidebar-footer");
+      await expect(
+        page.getByTestId("sidebar-nav-section-listTop").getByTestId("sidebar-nav-toggle-usage"),
+      ).toHaveAttribute("aria-checked", "true");
+      await qaScreenshot(page, "compact-settings-sidebar-list-top");
       await gotoAppShell(page);
       await openCompactSidebar(page);
       await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);

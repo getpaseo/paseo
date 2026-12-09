@@ -3223,6 +3223,16 @@ export const ko: TranslationResources = {
           description:
             "사이드바 하단에 표시할 행과 순서를 선택하세요. 프로젝트 추가와 아이콘 행은 항상 표시됩니다",
         },
+        listTop: {
+          title: "목록 맨 위",
+          description: "끄면 사용량이 더 보기 메뉴로 이동합니다",
+        },
+        plugins: {
+          title: "플러그인",
+        },
+        more: {
+          title: "더 보기 메뉴",
+        },
         moveUp: "위로 이동",
         moveDown: "아래로 이동",
       },

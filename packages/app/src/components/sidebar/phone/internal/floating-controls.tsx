@@ -22,7 +22,7 @@ import {
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
-import type { PhonePlacement } from "@/sidebar-nav/phone-placement";
+import type { SidebarPlace } from "@/sidebar-nav/arrangement";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { PhoneMoreSheet, type PhoneMoreActions } from "./more-sheet";
 
@@ -44,11 +44,12 @@ const ThemedSettings = withUnistyles(Settings);
  * over the list. Rows scroll behind all of it.
  */
 export function PhoneFloatingControls({
-  placement,
+  more,
   actions,
   bottomSafeArea,
 }: {
-  placement: PhonePlacement;
+  /** The More sheet's place. */
+  more: SidebarPlace;
   actions: PhoneMoreActions;
   bottomSafeArea: number;
 }) {
@@ -86,7 +87,7 @@ export function PhoneFloatingControls({
             <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
           </ToolbarButton>
           <PhoneMoreSheet
-            placement={placement}
+            place={more}
             actions={actions}
             triggerStyle={capsuleButtonStyle}
             glyphSize={glyphSize}
