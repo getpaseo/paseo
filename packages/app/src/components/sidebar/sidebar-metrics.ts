@@ -35,6 +35,11 @@ const ITEM_HEIGHTS: Record<SidebarItemKind, SizingValue> = {
 };
 
 export const SIDEBAR_SECTION_HEADER_HEIGHT = bySizing(SECTION_HEADER_HEIGHTS);
+/** A ruled bar draws its rule on top of the bar's height. */
+export const SIDEBAR_RULED_SECTION_HEADER_HEIGHT = mapLayout(
+  SIDEBAR_SECTION_HEADER_HEIGHT,
+  (height) => height + SECTION_RULE,
+);
 export const SIDEBAR_GROUP_HEADER_HEIGHT = bySizing(ITEM_HEIGHTS.groupHeader);
 export const SIDEBAR_GROUP_LINK_HEIGHT = bySizing(ITEM_HEIGHTS.link);
 /** The space under every row, link and group header. */

@@ -1,12 +1,14 @@
 import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { DensityIcon } from "@/components/ui/density-icon";
-import { SidebarGroupChevron } from "@/components/sidebar/sidebar-group-header";
+import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
+import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import {
   SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
   SIDEBAR_SECTION_HEADER_HEIGHT,
   sectionBodyLead,
   sectionBodyTail,
@@ -58,114 +60,103 @@ export function SidebarSectionHeader({
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const [hovered, setHovered] = useState(false);
-  const [pressed, setPressed] = useState(false);
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
-  const handlePressIn = useCallback(() => setPressed(true), []);
-  const handlePressOut = useCallback(() => setPressed(false), []);
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
-  const lit = pressed || (hovered && !revealsWithoutHover);
+  const lit = hovered && !revealsWithoutHover;
   const tone = lit ? "foreground" : "foregroundMuted";
 
   const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
 
-  // The toggle fills the bar under the content, and the title, chevron and spacer let presses
-  // through, so a press anywhere that is not an action toggles the section. Hover is the
-  // toggle's own: an action's menu is a portal that React counts as inside the header, so a
-  // hover tracked on the outer view stays lit when that menu closes away from the pointer.
+  // Hover is the press target's own: an action's menu is a portal that React counts as inside the
+  // header, so a hover tracked on the row stays lit when that menu closes away from the pointer.
   return (
-    <View style={ruled ? styles.ruledHeader : styles.header}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={title}
-        accessibilityState={accessibilityState}
-        aria-expanded={!collapsed}
-        onPress={onToggle}
-        onHoverIn={handleHoverIn}
-        onHoverOut={handleHoverOut}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
-        style={styles.toggle}
-        testID={testID}
-      />
-      <View style={styles.content} pointerEvents="box-none">
-        {icon ? (
-          <View style={styles.iconSlot} pointerEvents="none" aria-hidden>
-            <DensityIcon icon={icon} size="sm" color={tone} />
-          </View>
-        ) : null}
-        {/* The toggle carries the title and state; a screen reader reads the header once. */}
+    <PressRow
+      style={ruled ? styles.ruledHeader : styles.header}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={accessibilityState}
+      aria-expanded={!collapsed}
+      onPress={onToggle}
+      onHoverIn={handleHoverIn}
+      onHoverOut={handleHoverOut}
+      highlightStyle={sidebarGroupStyles.headerPressed}
+      pressTestID={testID}
+    >
+      {icon ? (
+        <PressRowPassThrough style={styles.iconSlot} aria-hidden>
+          <DensityIcon icon={icon} size="sm" color={tone} />
+        </PressRowPassThrough>
+      ) : null}
+      {/* The press target carries the title and state; a screen reader reads the header once. */}
+      <PressRowPassThrough style={styles.titleSlot} aria-hidden>
         <Text
-          aria-hidden
           style={lit ? styles.titleLit : styles.title}
           numberOfLines={1}
           testID={`${testID}-title`}
         >
           {title}
         </Text>
-        {chevronAfterTitle ? (
-          <View pointerEvents="none" aria-hidden testID={`${testID}-chevron`}>
-            <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={tone} />
-          </View>
-        ) : null}
-        <View style={styles.spacer} pointerEvents="none" />
-        {actions ? <View style={styles.actions}>{actions}</View> : null}
-        {chevron === "trailing" ? (
-          <SidebarGroupChevron
-            collapsed={collapsed}
-            opens={opens}
-            color={tone}
-            testID={`${testID}-chevron`}
+      </PressRowPassThrough>
+      {chevronAfterTitle ? (
+        <PressRowPassThrough aria-hidden testID={`${testID}-chevron`}>
+          {/* Passive chrome behind the muted title: the bar's fold state, never its subject. */}
+          <DensityIcon
+            icon={collapsed ? ChevronRight : ChevronDown}
+            size="xs"
+            color="foregroundExtraMuted"
           />
-        ) : null}
-      </View>
-    </View>
+        </PressRowPassThrough>
+      ) : null}
+      <PressRowPassThrough style={styles.spacer} />
+      {actions ? <View style={styles.actions}>{actions}</View> : null}
+      {/* The group chevron is a view that lets presses through on its own. */}
+      {chevron === "trailing" ? (
+        <SidebarGroupChevron
+          collapsed={collapsed}
+          opens={opens}
+          color={tone}
+          testID={`${testID}-chevron`}
+        />
+      ) : null}
+    </PressRow>
   );
 }
 
 const styles = StyleSheet.create((theme) => {
   const header = {
+    height: SIDEBAR_SECTION_HEADER_HEIGHT,
     marginHorizontal: -LIST_INSET,
-    position: "relative",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingLeft: EDGE_INSET,
+    // Ends where the rows' content ends, so the actions share their trailing rail.
+    paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     userSelect: "none",
   } as const;
   const title = {
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
     lineHeight: 16,
-    minWidth: 0,
-    flexShrink: 1,
-    // Presses fall through to the toggle underneath.
-    pointerEvents: "none",
   } as const;
   return {
     header,
     ruledHeader: {
       ...header,
+      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
       borderTopWidth: 1,
       borderTopColor: theme.colors.border,
-    },
-    toggle: {
-      position: "absolute",
-      top: 0,
-      right: 0,
-      bottom: 0,
-      left: 0,
-    },
-    content: {
-      height: SIDEBAR_SECTION_HEADER_HEIGHT,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: theme.spacing[2],
-      paddingLeft: EDGE_INSET,
-      // Ends where the rows' content ends, so the actions share their trailing rail.
-      paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     },
     // The rows' leading slot, so an icon lands on their icon rail and the title on their title rail.
     iconSlot: {
       width: densityIconBox("md"),
       alignItems: "center",
       justifyContent: "center",
+    },
+    titleSlot: {
+      minWidth: 0,
+      flexShrink: 1,
     },
     title: {
       ...title,
