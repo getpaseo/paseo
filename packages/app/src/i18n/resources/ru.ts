@@ -1411,6 +1411,9 @@ export const ru: TranslationResources = {
     pinned: {
       title: "Закреплённые",
     },
+    plugins: {
+      title: "Плагины",
+    },
     host: {
       noHost: "Нет хоста",
       switchTitle: "Сменить хост",

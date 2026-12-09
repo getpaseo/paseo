@@ -1421,6 +1421,9 @@ export const fr: TranslationResources = {
     pinned: {
       title: "Épinglés",
     },
+    plugins: {
+      title: "Plugins",
+    },
     host: {
       noHost: "Aucun hôte",
       switchTitle: "Changer d’hôte",

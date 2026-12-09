@@ -1,4 +1,4 @@
-import { useMemo, useRef, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
@@ -7,7 +7,6 @@ import {
   type SidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
-import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { placeSidebarNavItemsForPhone, type PhonePlacement } from "@/sidebar-nav/phone-placement";
 import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
 import { UsageSidebarItem, UsageSidebarRoot } from "@/usage";
@@ -16,6 +15,7 @@ import {
   phoneFloatingControlsInsets,
   type PhoneMoreActions,
 } from "./internal/floating-controls";
+import { PhonePluginsGroup } from "./internal/plugins-group";
 
 export type { PhoneMoreActions };
 
@@ -67,7 +67,10 @@ function usePhonePlacement(): PhonePlacement {
   return useMemo(() => placeSidebarNavItemsForPhone(header, footer), [header, footer]);
 }
 
-/** Usage, then the plugin items, with the close button on the first row's trailing edge. */
+/**
+ * Usage, then the Plugins group. The close button rides the first row's trailing edge: Usage, else
+ * the Plugins header, else a row of its own.
+ */
 function PhoneListTop({
   placement,
   closeButton,
@@ -77,56 +80,39 @@ function PhoneListTop({
   closeButton: ReactNode;
   onBeforeNavigate: () => void;
 }) {
-  const groupRef = useRef<View | null>(null);
-  const rows: ReactNode[] = [];
-  if (placement.usage) {
-    rows.push(
-      <View key="usage" style={styles.usage}>
-        <UsageSidebarItem />
-      </View>,
-    );
-  }
-  for (const item of placement.plugins) {
-    rows.push(
-      <PluginSidebarItem
-        key={item.key}
-        group={item.group}
-        section="header"
-        fallbackAnchorRef={groupRef}
-        onBeforeNavigate={onBeforeNavigate}
-      />,
-    );
-  }
-  const [firstRow, ...restRows] = rows;
+  const hasPlugins = placement.plugins.length > 0;
+  const closeOnPlugins = !placement.usage && hasPlugins;
   return (
     <>
-      <View ref={groupRef} collapsable={false} style={styles.top}>
+      {closeOnPlugins ? null : (
         <View style={styles.firstRow}>
-          <View style={styles.firstRowItem}>{firstRow}</View>
+          <View style={styles.firstRowItem}>{placement.usage ? <UsageSidebarItem /> : null}</View>
           {closeButton}
         </View>
-        {restRows}
-      </View>
+      )}
+      {hasPlugins ? (
+        <PhonePluginsGroup
+          items={placement.plugins}
+          ruled={!closeOnPlugins}
+          headerActions={closeOnPlugins ? closeButton : undefined}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      ) : null}
       <SidebarSeparator testID="sidebar-nav-separator" />
     </>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  top: {
-    paddingTop: theme.spacing[2],
-    paddingBottom: theme.spacing[1.5],
-    gap: 2,
-  },
   firstRow: {
     flexDirection: "row",
     alignItems: "center",
+    paddingTop: theme.spacing[2],
+    paddingBottom: theme.spacing[1.5],
   },
   firstRowItem: {
     flex: 1,
     minWidth: 0,
-  },
-  usage: {
     paddingHorizontal: theme.spacing[2],
   },
 }));

@@ -1417,6 +1417,9 @@ export const ptBR: TranslationResources = {
     pinned: {
       title: "Fixados",
     },
+    plugins: {
+      title: "Plugins",
+    },
     host: {
       noHost: "Nenhum host",
       switchTitle: "Trocar host",

@@ -8,8 +8,8 @@ import type {
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useGlobalSearchParams, usePathname } from "expo-router";
 import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
-import { type View } from "react-native";
-import { withUnistyles } from "react-native-unistyles";
+import { View } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   SidebarPopoverRoot,
   SidebarPopoverSurface,
@@ -36,7 +36,11 @@ import { currentPluginScreen } from "../surface-contribution";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import type { PluginSidebarSection } from "../types";
-import { SidebarItemFrameContext, type SidebarItemFrame } from "./frame";
+import {
+  SidebarItemFrameContext,
+  type SidebarItemFrame,
+  type SidebarItemPresentation,
+} from "./frame";
 import { LegacyPluginSidebarRow } from "./legacy";
 import { resolvePluginPlatform } from "../platform";
 
@@ -58,6 +62,8 @@ interface PluginSidebarItemEntryProps {
   /** Anchors a popover opened by an item that renders no kit component. */
   fallbackAnchorRef: RefObject<View | null>;
   onBeforeNavigate?: () => void;
+  /** How its kit rows draw. A header item draws as rows and a footer item inline by default. */
+  presentation?: SidebarItemPresentation;
 }
 
 type PluginSidebarItemHostProps = Omit<PluginSidebarItemEntryProps, "group"> & {
@@ -81,6 +87,7 @@ function PluginSidebarItemHost({
   section,
   fallbackAnchorRef,
   onBeforeNavigate,
+  presentation = section === "footer" ? "inline" : "row",
   theme,
 }: PluginSidebarItemHostProps & { theme: PluginTheme }) {
   const pathname = usePathname();
@@ -123,6 +130,7 @@ function PluginSidebarItemHost({
             plugin={plugin}
             item={item}
             section={section}
+            presentation={presentation}
             theme={theme}
             currentScreen={currentPluginScreen(plugin, pathname, routeParams)}
             environment={environment}
@@ -143,6 +151,7 @@ function SidebarItemContent({
   plugin,
   item,
   section,
+  presentation,
   theme,
   currentScreen,
   environment,
@@ -154,6 +163,7 @@ function SidebarItemContent({
   plugin: PluginSidebarTarget["plugin"];
   item: PluginSidebarTarget["item"];
   section: PluginSidebarSection;
+  presentation: SidebarItemPresentation;
   theme: PluginTheme;
   currentScreen: PluginScreenLocation | null;
   environment: PluginEnvironment;
@@ -198,9 +208,14 @@ function SidebarItemContent({
     [anchorToFallback, fallbackAnchorRef, showPopover],
   );
   const close = useCallback(() => showPopover(null), [showPopover]);
+  // An item that draws kit rows as pills takes their width; anything else keeps a full line.
+  const [drawsPills, setDrawsPills] = useState(false);
+  const claimPill = useCallback(() => setDrawsPills(true), []);
   const frame = useMemo<SidebarItemFrame>(
     () => ({
       section,
+      presentation,
+      claimPill,
       title: plugin.i18n.resolve(item.title, plugin.locale),
       testID:
         section === "header"
@@ -210,7 +225,17 @@ function SidebarItemContent({
       offerAnchor,
       releaseAnchor,
     }),
-    [anchorTo, item.id, item.title, offerAnchor, plugin, releaseAnchor, section],
+    [
+      anchorTo,
+      claimPill,
+      item.id,
+      item.title,
+      offerAnchor,
+      plugin,
+      presentation,
+      releaseAnchor,
+      section,
+    ],
   );
   const itemProps = useMemo<PluginSidebarItemProps>(
     () => ({ ...hostProps, currentScreen, openScreen, openPopover }),
@@ -220,7 +245,13 @@ function SidebarItemContent({
   const Popover = popover;
   return (
     <SidebarItemFrameContext.Provider value={frame}>
-      <Item {...itemProps} />
+      {presentation === "pill" ? (
+        <View style={drawsPills ? styles.pills : styles.fullLine}>
+          <Item {...itemProps} />
+        </View>
+      ) : (
+        <Item {...itemProps} />
+      )}
       {Popover ? (
         <SidebarPopoverSurface
           section={section}
@@ -239,3 +270,15 @@ function SidebarItemContent({
     </SidebarItemFrameContext.Provider>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  pills: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+    maxWidth: "100%",
+  },
+  fullLine: {
+    width: "100%",
+  },
+}));

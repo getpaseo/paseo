@@ -1,5 +1,5 @@
 import type { SidebarRowProps } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
@@ -14,8 +14,11 @@ import { useSidebarItemFrame } from "./frame";
  */
 export function SidebarRow({ id, icon, label, onPress, active, trailing }: SidebarRowProps) {
   const frame = useSidebarItemFrame("SidebarRow");
-  const { anchorTo, offerAnchor, releaseAnchor } = frame;
+  const { anchorTo, offerAnchor, releaseAnchor, claimPill, presentation } = frame;
   const rowRef = useRef<View | null>(null);
+  useLayoutEffect(() => {
+    if (presentation === "pill") claimPill();
+  }, [claimPill, presentation]);
   useEffect(() => {
     const node = rowRef.current;
     offerAnchor(node);
@@ -44,17 +47,28 @@ export function SidebarRow({ id, icon, label, onPress, active, trailing }: Sideb
         isActive={active}
         trailing={trailing}
         testID={id ? `${frame.testID}-${id}` : frame.testID}
-        variant={frame.section === "footer" ? "inline" : "compact"}
+        variant={ROW_VARIANTS[presentation]}
       />
     </View>
   );
 }
 
-/** The sidebar's separator line, run edge to edge across the section like the app's own. */
+const ROW_VARIANTS = {
+  row: "compact",
+  inline: "inline",
+  pill: "pill",
+  menu: "inline",
+} as const;
+
+/**
+ * The sidebar's separator line, run edge to edge across the section like the app's own. Pills
+ * wrap side by side, so between them it draws nothing.
+ */
 export function SidebarSeparator() {
   const frame = useSidebarItemFrame("SidebarSeparator");
+  if (frame.presentation === "pill") return null;
   return (
-    <View style={frame.section === "footer" ? styles.footer : styles.header}>
+    <View style={frame.presentation === "row" ? styles.header : styles.footer}>
       <AppSidebarSeparator />
     </View>
   );

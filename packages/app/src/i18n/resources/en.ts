@@ -1402,6 +1402,9 @@ export const en = {
     pinned: {
       title: "Pinned",
     },
+    plugins: {
+      title: "Plugins",
+    },
     host: {
       noHost: "No host",
       switchTitle: "Switch host",

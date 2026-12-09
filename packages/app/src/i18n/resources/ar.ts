@@ -1395,6 +1395,9 @@ export const ar: TranslationResources = {
     pinned: {
       title: "المثبتة",
     },
+    plugins: {
+      title: "الإضافات",
+    },
     host: {
       noHost: "لا مضيف",
       switchTitle: "تبديل المضيف",

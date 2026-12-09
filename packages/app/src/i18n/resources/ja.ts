@@ -1405,6 +1405,9 @@ export const ja: TranslationResources = {
     pinned: {
       title: "固定済み",
     },
+    plugins: {
+      title: "プラグイン",
+    },
     host: {
       noHost: "ホストなし",
       switchTitle: "ホストを切り替え",
