@@ -29,6 +29,7 @@ import {
 } from "@/components/sidebar/workspace-trailing";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import { WorkspaceHeartbeatCount } from "@/components/sidebar/workspace-heartbeat-count";
 import { WorkspaceWaitingCount } from "@/components/sidebar/workspace-waiting-count";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -133,6 +134,7 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "workspaceKind"
   | "labels"
   | "waitingOn"
+  | "heartbeatCount"
   | "prHint"
 >;
 
@@ -246,6 +248,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             <WorkspaceTitleTrailing
               workspaceKey={workspace.workspaceKey}
               waitingOn={workspace.waitingOn}
+              heartbeatCount={workspace.heartbeatCount}
             >
               {children}
             </WorkspaceTitleTrailing>
@@ -306,17 +309,22 @@ function useRowTextStyles({
   );
 }
 
-/** The right end of the title line: the waiting count, then the slot for the time or diff. */
+/**
+ * The right end of the title line: the waiting count, the heartbeat count, then the slot for the
+ * time or diff.
+ */
 function WorkspaceTitleTrailing({
   workspaceKey,
   waitingOn,
+  heartbeatCount,
   children,
 }: {
   workspaceKey: string;
   waitingOn: number;
+  heartbeatCount: number;
   children?: ReactNode;
 }) {
-  const { waitingCount: showWaitingCount } = useSidebarRowItems();
+  const { waitingCount: showWaitingCount, heartbeats: showHeartbeats } = useSidebarRowItems();
   return (
     <View style={styles.workspaceTitleTrailing}>
       {showWaitingCount && waitingOn > 0 ? (
@@ -324,6 +332,14 @@ function WorkspaceTitleTrailing({
           <WorkspaceWaitingCount
             count={waitingOn}
             testID={`sidebar-workspace-waiting-count-${workspaceKey}`}
+          />
+        </View>
+      ) : null}
+      {showHeartbeats && heartbeatCount > 0 ? (
+        <View style={styles.titleLineBadge}>
+          <WorkspaceHeartbeatCount
+            count={heartbeatCount}
+            testID={`sidebar-workspace-heartbeat-count-${workspaceKey}`}
           />
         </View>
       ) : null}

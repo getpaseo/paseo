@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
@@ -38,7 +39,9 @@ function canonicalKeys(value: unknown): string[] {
     ...new Set(
       keys.map((key) => {
         const baseKey = key.replace(pluralSuffixPattern, "");
-        return baseKey !== key && keySet.has(baseKey) ? baseKey : key;
+        const isPluralForm =
+          baseKey !== key && (keySet.has(baseKey) || keySet.has(`${baseKey}_other`));
+        return isPluralForm ? baseKey : key;
       }),
     ),
   ].sort();
@@ -184,6 +187,30 @@ describe("translation resources", () => {
     for (const key of arabicProviderUsagePluralKeys) {
       for (const suffix of arabicPluralSuffixes) {
         expect(arabicStrings[`${key}_${suffix}`]).toBeTypeOf("string");
+      }
+    }
+  });
+
+  it("says the heartbeat count in the selected language for every count", async () => {
+    const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
+    const i18n = createInstance();
+    await i18n.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: Object.fromEntries(
+        Object.entries({ en, ...locales }).map(([locale, resource]) => [
+          locale,
+          { translation: resource },
+        ]),
+      ),
+    });
+    const english = i18n.getFixedT("en");
+    for (const locale of Object.keys(locales)) {
+      const t = i18n.getFixedT(locale);
+      for (let count = 0; count <= 120; count++) {
+        expect(t("sidebar.heartbeatCount", { count }), `${locale} ${count}`).not.toBe(
+          english("sidebar.heartbeatCount", { count }),
+        );
       }
     }
   });

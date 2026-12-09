@@ -456,7 +456,8 @@ track is never mounted. The embed publishes itself as a viewer with `useViewedAg
 workspace sheet uses, so the tab and every embed of one agent share the sync's single observation.
 `controls: "none"` is the composer's `message` input mode (`composer/input-mode.ts`). Key focus
 follows the pane rule: the embed the user last pressed owns Escape and send, while its pane or
-screen is in front.
+screen is in front. Cmd+L reaches an embed that has not been pressed yet: `EmbeddedAgentComposer`
+registers a fallback outside the composer's scope that claims focus and focuses its input.
 
 Command Center callbacks use the selected host's existing `PaseoApi` for normal Paseo operations.
 They use typed plugin RPC only for plugin-specific backend work. Surface and panel navigation

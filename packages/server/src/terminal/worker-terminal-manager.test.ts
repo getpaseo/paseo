@@ -242,7 +242,7 @@ function crashWorker(record: TerminalWorkerRecord): void {
 
 async function removeTemporaryDir(dir: string): Promise<void> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
       rmSync(dir, { recursive: true, force: true });
       return;
@@ -274,7 +274,11 @@ afterEach(async () => {
   }
   terminalStopDirectories.clear();
   const crashed = crashedWorkerProcesses.splice(0);
-  await waitForCondition(() => !crashed.some(isProcessAlive), 10000);
+  // The pids are a courtesy wait so a program leaves before its directory goes. They are not
+  // proof: Windows hands a freed pid to another process at once, which can keep one "alive" for
+  // the whole wait. Removing the directory below is the proof, since Windows refuses while a
+  // program holds its cwd.
+  await waitForCondition(() => !crashed.some(isProcessAlive), 10000).catch(() => {});
   while (temporaryDirs.length > 0) {
     const dir = temporaryDirs.pop();
     if (dir) {

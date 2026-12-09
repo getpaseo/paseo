@@ -813,6 +813,55 @@ describe("ScheduleService", () => {
     expect(manager.listAgentBackgroundWork(agent.id)).toEqual([]);
   });
 
+  test("an agent's heartbeat count follows create, pause, resume, delete and expiry, and never makes it wait", async () => {
+    const logger = createTestLogger();
+    const manager = new AgentManager({ logger, clients: createTestAgentClients() });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: agent.id, output: "done" }),
+    });
+    const heartbeatCount = () => manager.getAgentBackgroundWorkSummary(agent.id)?.heartbeatCount;
+    const input = {
+      prompt: "Check",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      runOnCreate: false,
+    } as const;
+
+    const kept = await service.create(input);
+    const expiring = await service.create({ ...input, expiresAt: "2026-01-01T00:00:30.000Z" });
+    expect(heartbeatCount()).toBe(2);
+    expect(manager.getAgentWaitingOn(agent.id)).toBe(0);
+    expect(
+      deriveAgentStateBucket({
+        status: "idle",
+        backgroundWork: manager.getAgentBackgroundWorkSummary(agent.id),
+        waitingOn: manager.getAgentWaitingOn(agent.id),
+      }),
+    ).toBe("done");
+
+    await service.pause(kept.id);
+    expect(heartbeatCount()).toBe(1);
+    await service.resume(kept.id);
+    expect(heartbeatCount()).toBe(2);
+
+    now = new Date("2026-01-01T00:00:30.000Z");
+    await service.tick();
+    expect(await service.inspect(expiring.id)).toMatchObject({ status: "completed" });
+    expect(heartbeatCount()).toBe(1);
+
+    await service.delete(kept.id);
+    expect(heartbeatCount()).toBeUndefined();
+  });
+
   test("lets an already launched heartbeat turn finish after Stop deletes its schedule", async () => {
     const logger = createTestLogger();
     const manager = new AgentManager({ logger, clients: createTestAgentClients() });

@@ -1,11 +1,14 @@
 import type { FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { getFileNameFromPath } from "@/attachments/utils";
 import type { AssistantImageSourceResolution } from "@/utils/assistant-image-source";
 import {
   createAssistantImageFileAcquisitionKey,
   createAssistantImageFilePreviewAttachmentId,
+  createAssistantImageFileReadKey,
 } from "./acquisition-cache";
+import { computeSampledByteFingerprint, parseRasterImageDimensions } from "./raster-dimensions";
 
 export interface AssistantImageFileAcquisitionPort {
   readFile(cwd: string, path: string): Promise<FileReadResult>;
@@ -17,22 +20,221 @@ export interface AssistantImageFileAcquisitionPort {
   }): Promise<AttachmentMetadata>;
 }
 
+export interface LocatedAssistantImage {
+  attachment: AttachmentMetadata;
+  /** True when raster header dimensions were validated directly from the acquired bytes. */
+  preDecoded: boolean;
+}
+
 export interface AssistantImageAcquisition {
   key: string;
-  locate: () => Promise<AttachmentMetadata>;
+  locate: () => Promise<LocatedAssistantImage>;
 }
+
+export interface WorkspaceImageReadCoordinator {
+  acquire(input: {
+    hostKey: string;
+    readKey: string;
+    itemTimestampMs?: number;
+    run: () => Promise<LocatedAssistantImage>;
+  }): Promise<LocatedAssistantImage>;
+  clear(): void;
+}
+
+interface CachedHostFileSnapshot {
+  result: LocatedAssistantImage;
+  /** Daemon-clock timestamp of the newest completed item that observed this snapshot. */
+  newestItemTimestampMs: number;
+  release: () => void;
+}
+
+interface InFlightHostFileRead {
+  promise: Promise<LocatedAssistantImage>;
+  /** Daemon-clock timestamp of the item that initiated the read; undefined means live/newest. */
+  itemTimestampMs: number | undefined;
+}
+
+interface HostQueueState {
+  active: number;
+  queue: Array<() => void>;
+}
+
+const DEFAULT_MAX_CONCURRENT_READS_PER_HOST = 2;
+const DEFAULT_SNAPSHOT_CACHE_CAPACITY = 128;
+
+/**
+ * Coordinates workspace image file reads per host:
+ * 1. Coalesces concurrent in-flight reads for the same `(serverId, cwd, path)`.
+ * 2. Reuses the latest acquired snapshot for older completed history messages
+ *    (`itemTimestampMs < newestItemTimestampMs` on the same daemon clock), so scrolling back
+ *    through repeated scenes avoids re-downloading identical files while newer replies after a
+ *    file rewrite still read fresh without any host/client clock-skew sensitivity.
+ *    Each cached snapshot retains its attachment ID against garbage collection until replaced,
+ *    evicted, or cleared so reused snapshots never resolve to deleted files.
+ * 3. Bounds concurrent host file reads so opening an image-heavy chat does not burst dozens of
+ *    multi-megabyte binary transfers into the JS thread at once.
+ */
+export function createWorkspaceImageReadCoordinator(options?: {
+  maxConcurrentPerHost?: number;
+  snapshotCapacity?: number;
+  yieldTurn?: () => Promise<void>;
+  retainAttachment?: (attachmentId: string) => () => void;
+}): WorkspaceImageReadCoordinator {
+  const maxConcurrent = Math.max(
+    1,
+    options?.maxConcurrentPerHost ?? DEFAULT_MAX_CONCURRENT_READS_PER_HOST,
+  );
+  const snapshotCapacity = Math.max(
+    1,
+    options?.snapshotCapacity ?? DEFAULT_SNAPSHOT_CACHE_CAPACITY,
+  );
+  const yieldTurn =
+    options?.yieldTurn ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  const retainAttachment = options?.retainAttachment ?? retainAttachmentForGarbageCollection;
+
+  const inFlight = new Map<string, InFlightHostFileRead>();
+  const snapshots = new Map<string, CachedHostFileSnapshot>();
+  const hostQueues = new Map<string, HostQueueState>();
+
+  function touchSnapshot(key: string, entry: CachedHostFileSnapshot) {
+    snapshots.delete(key);
+    snapshots.set(key, entry);
+  }
+
+  function setSnapshot(key: string, result: LocatedAssistantImage, newestItemTimestampMs: number) {
+    const previous = snapshots.get(key);
+    // Retain before releasing previous so replacing with the same attachment id never drops to 0.
+    const release = retainAttachment(result.attachment.id);
+    if (previous) {
+      snapshots.delete(key);
+      previous.release();
+    }
+    snapshots.set(key, { result, newestItemTimestampMs, release });
+    while (snapshots.size > snapshotCapacity) {
+      const oldest = snapshots.entries().next().value;
+      if (!oldest) break;
+      const [oldestKey, oldestEntry] = oldest;
+      snapshots.delete(oldestKey);
+      oldestEntry.release();
+    }
+  }
+
+  function runWithHostConcurrency<T>(hostKey: string, task: () => Promise<T>): Promise<T> {
+    let state = hostQueues.get(hostKey);
+    if (!state) {
+      state = { active: 0, queue: [] };
+      hostQueues.set(hostKey, state);
+    }
+    const hostState = state;
+
+    const scheduleNext = async (next: () => void) => {
+      await yieldTurn();
+      next();
+    };
+
+    const runInReservedSlot = (work: () => Promise<T>): Promise<T> =>
+      work().finally(() => {
+        const next = hostState.queue.shift();
+        if (next) {
+          // Keep the slot reserved across yieldTurn so arrivals cannot exceed maxConcurrent.
+          void scheduleNext(next);
+          return;
+        }
+        hostState.active -= 1;
+        if (hostState.active === 0) {
+          hostQueues.delete(hostKey);
+        }
+      });
+
+    if (hostState.active < maxConcurrent) {
+      hostState.active += 1;
+      return runInReservedSlot(task);
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      hostState.queue.push(() => {
+        runInReservedSlot(task).then(resolve, reject);
+      });
+    });
+  }
+
+  return {
+    acquire({ hostKey, readKey, itemTimestampMs, run }) {
+      const hasTimestamp = typeof itemTimestampMs === "number" && Number.isFinite(itemTimestampMs);
+      const normalizedTimestamp = hasTimestamp ? itemTimestampMs : undefined;
+
+      const existingInFlight = inFlight.get(readKey);
+      if (existingInFlight) {
+        // Share an in-flight read only when it is at least as fresh as the caller's turn.
+        const canShareInFlight =
+          existingInFlight.itemTimestampMs === undefined ||
+          (normalizedTimestamp !== undefined &&
+            normalizedTimestamp <= existingInFlight.itemTimestampMs);
+        if (canShareInFlight) {
+          return existingInFlight.promise;
+        }
+      }
+
+      if (normalizedTimestamp !== undefined) {
+        const cached = snapshots.get(readKey);
+        if (cached && normalizedTimestamp < cached.newestItemTimestampMs) {
+          touchSnapshot(readKey, cached);
+          return Promise.resolve(cached.result);
+        }
+      }
+
+      const promise = runWithHostConcurrency(hostKey, async () => {
+        const result = await run();
+        if (normalizedTimestamp !== undefined) {
+          const prev = snapshots.get(readKey);
+          if (!prev || normalizedTimestamp >= prev.newestItemTimestampMs) {
+            setSnapshot(readKey, result, normalizedTimestamp);
+          }
+        }
+        return result;
+      }).finally(() => {
+        if (inFlight.get(readKey)?.promise === promise) {
+          inFlight.delete(readKey);
+        }
+      });
+
+      inFlight.set(readKey, { promise, itemTimestampMs: normalizedTimestamp });
+      return promise;
+    },
+    clear() {
+      inFlight.clear();
+      for (const entry of snapshots.values()) {
+        entry.release();
+      }
+      snapshots.clear();
+      hostQueues.clear();
+    },
+  };
+}
+
+export const defaultWorkspaceImageReadCoordinator = createWorkspaceImageReadCoordinator();
 
 export function createAssistantImageFileAcquisition(input: {
   port: AssistantImageFileAcquisitionPort | null;
   resolution: AssistantImageSourceResolution | null;
   serverId?: string;
   occurrenceKey: string;
+  itemTimestampMs?: number;
   unavailableMessage: string;
+  coordinator?: WorkspaceImageReadCoordinator;
 }): AssistantImageAcquisition | null {
   if (input.resolution?.kind !== "file_rpc") {
     return null;
   }
   const { port, resolution } = input;
+  const coordinator = input.coordinator ?? defaultWorkspaceImageReadCoordinator;
+  const hostKey = input.serverId ?? "unknown-server";
+  const readKey = createAssistantImageFileReadKey({
+    serverId: input.serverId,
+    cwd: resolution.cwd,
+    path: resolution.path,
+  });
+
   return {
     key: createAssistantImageFileAcquisitionKey({
       serverId: input.serverId,
@@ -44,23 +246,33 @@ export function createAssistantImageFileAcquisition(input: {
       if (!port) {
         throw new Error(input.unavailableMessage);
       }
-      const file = await port.readFile(resolution.cwd, resolution.path);
-      if (file.kind !== "image") {
-        throw new Error(input.unavailableMessage);
-      }
-      return await port.persist({
-        id: createAssistantImageFilePreviewAttachmentId({
-          serverId: input.serverId,
-          occurrenceKey: input.occurrenceKey,
-          mimeType: file.mime,
-          path: file.path || resolution.path,
-          size: file.size,
-          modifiedAt: file.modifiedAt,
-          contentLength: file.bytes.byteLength,
-        }),
-        bytes: file.bytes,
-        mimeType: file.mime,
-        fileName: getFileNameFromPath(file.path || resolution.path),
+      return await coordinator.acquire({
+        hostKey,
+        readKey,
+        itemTimestampMs: input.itemTimestampMs,
+        run: async () => {
+          const file = await port.readFile(resolution.cwd, resolution.path);
+          if (file.kind !== "image") {
+            throw new Error(input.unavailableMessage);
+          }
+          const preDecoded = parseRasterImageDimensions(file.bytes) !== null;
+          const attachment = await port.persist({
+            id: createAssistantImageFilePreviewAttachmentId({
+              serverId: input.serverId,
+              mimeType: file.mime,
+              path: file.path || resolution.path,
+              size: file.size,
+              modifiedAt: file.modifiedAt,
+              revision: file.revision,
+              byteFingerprint: computeSampledByteFingerprint(file.bytes),
+              contentLength: file.bytes.byteLength,
+            }),
+            bytes: file.bytes,
+            mimeType: file.mime,
+            fileName: getFileNameFromPath(file.path || resolution.path),
+          });
+          return { attachment, preDecoded };
+        },
       });
     },
   };
