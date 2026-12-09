@@ -611,6 +611,28 @@ test("an undispatched follow-up does not block the running child's permission no
   expect(await state.store.list()).toHaveLength(2);
 });
 
+test("a caller that does not own the child is not told how to answer the child's operator question", async () => {
+  const state = await scenario();
+  await state.service.register(intent);
+  await until(() => state.observation.waits.length === 1);
+  const result = outcome("running");
+  result.status = "permission";
+  result.final!.labels = {};
+  result.final!.pendingPermissions = [
+    {
+      id: "elicitation:call_1:6",
+      provider: "antigravity",
+      name: "ask_question",
+      kind: "question",
+      input: { questions: [{ id: "q1", question: "Which database should we use?" }] },
+    } as unknown as NonNullable<typeof result.final>["pendingPermissions"][number],
+  ];
+  state.observation.waits[0]!.result.resolve(result);
+  await until(() => state.delivery.prompts.length === 1);
+  expect(state.delivery.prompts[0]).not.toContain("respond_to_permission");
+  expect(state.delivery.prompts[0]).not.toContain("Which database should we use?");
+});
+
 const STILL_WORKING = "You will be notified again when it settles";
 
 describe("a child that ends its turn with work pending", () => {
