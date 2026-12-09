@@ -1,9 +1,10 @@
-import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { useCallback, useState, type ComponentType, type ReactNode, type Ref } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { DensityIcon } from "@/components/ui/density-icon";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
 import { Shortcut } from "@/components/ui/shortcut";
 import { density, densityIconBox } from "@/styles/density";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -56,10 +57,6 @@ export function SidebarHeaderRow({
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  // The button and its trailing slot are siblings, so the row owns the pressed fill for both.
-  const [isPressed, setIsPressed] = useState(false);
-  const handlePressIn = useCallback(() => setIsPressed(true), []);
-  const handlePressOut = useCallback(() => setIsPressed(false), []);
   const isHighlighted = isHovered || isActive;
   const iconSize = variant === "header" ? "md" : "sm";
   const isPill = variant === "pill";
@@ -71,49 +68,43 @@ export function SidebarHeaderRow({
 
   return (
     <View ref={rowRef} collapsable={false} style={getContainerStyle(variant)}>
-      <View
-        style={[
-          styles.row,
-          isPill && styles.rowPill,
-          isHighlighted && styles.rowHighlighted,
-          isPressed && styles.rowPressed,
-        ]}
+      <PressRow
+        style={[styles.row, isPill && styles.rowPill, isHighlighted && styles.rowHighlighted]}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
+        onPress={onPress}
+        pressTestID={testID}
+        nativeID={nativeID}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel ?? label}
+        accessibilityState={isActive ? SELECTED_STATE : undefined}
+        aria-selected={isActive}
+        pressTargetStyle={isPill ? styles.pressTargetPill : styles.pressTarget}
+        highlightStyle={styles.rowPressed}
       >
-        <Pressable
-          onPress={onPress}
-          onPressIn={handlePressIn}
-          onPressOut={handlePressOut}
-          testID={testID}
-          nativeID={nativeID}
-          accessible
-          accessibilityRole="button"
-          accessibilityLabel={accessibilityLabel ?? label}
-          accessibilityState={isActive ? SELECTED_STATE : undefined}
-          aria-selected={isActive}
-          style={isPill ? styles.buttonPill : styles.button}
-        >
+        <PressRowPassThrough style={isPill ? styles.buttonPill : styles.button}>
           <SidebarRowLabel
             icon={icon}
             label={label}
             iconSize={iconSize}
             isHighlighted={isHighlighted}
           />
-        </Pressable>
+        </PressRowPassThrough>
+        {/* Its own press target, so a press on passive content in the slot presses the row and a
+            button inside it presses on its own. */}
         {right === null ? null : (
-          <Pressable
+          <PressHighlight
             onPress={onPress}
-            onPressIn={handlePressIn}
-            onPressOut={handlePressOut}
             accessible={false}
             focusable={false}
             style={isPill ? styles.trailingPill : styles.trailing}
+            highlightStyle={styles.rowPressed}
           >
             {right}
-          </Pressable>
+          </PressHighlight>
         )}
-      </View>
+      </PressRow>
     </View>
   );
 }
@@ -198,6 +189,13 @@ const styles = StyleSheet.create((theme) => ({
   // The workspace rows' pressed fill.
   rowPressed: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  // The press target follows the row's corners, so the fill and the Android ripple do too.
+  pressTarget: {
+    borderRadius: theme.borderRadius.lg,
+  },
+  pressTargetPill: {
+    borderRadius: theme.borderRadius.full,
   },
   button: {
     flex: 1,

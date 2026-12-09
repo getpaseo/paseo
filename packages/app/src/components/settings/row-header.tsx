@@ -6,7 +6,7 @@ import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -59,12 +59,10 @@ export interface SettingsRowHeaderProps {
  * a trailing chevron. A collapsible row turns the chevron down; a row that opens a sheet keeps it
  * pointing right.
  *
- * The press target is a button laid under the row's content rather than wrapped around it, so a
- * control in the row is the button's sibling: a switch inside a button is invalid markup, and keys
- * pressed on the switch would also press the row. Everything drawn over the button lets presses
- * through to it. The label, icon and summary stay out of the accessibility tree, where the button's
- * label already names the row; the hint stays readable, since it carries the row's state.
- * Hover is tracked on the row itself, so it holds while the pointer is over the control.
+ * It is a `PressRow`, so a control in the row is the row button's sibling. The label, icon and
+ * summary stay out of the accessibility tree, where the button's label already names the row; the
+ * hint stays readable, since it carries the row's state. Hover is tracked on the row itself, so it
+ * holds while the pointer is over the control.
  *
  * The row is as tall as one holding a control whether or not it holds one, so a list where only
  * some rows carry a switch keeps one row height.
@@ -95,7 +93,7 @@ export function SettingsRowHeader({
   const hovered = pointerOver && !disabled;
   const rowStyle = useMemo(() => [layout.row, hovered && styles.hovered], [hovered, layout]);
   const chevronStyle = useMemo(
-    () => [styles.chevron, expanded && styles.chevronExpanded, styles.passThrough],
+    () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
   );
   // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
@@ -103,28 +101,26 @@ export function SettingsRowHeader({
   const hinted = Boolean(hint || hintStatus);
   const contentStyle = hinted ? settingsStyles.rowContent : styles.labelContent;
   return (
-    <View
+    <PressRow
+      {...webAccessibilityProps}
       style={rowStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID={testID}
+      accessibilityRole={external ? "link" : "button"}
+      accessibilityLabel={accessibilityLabel ?? (summary ? `${label}, ${summary}` : label)}
+      accessibilityState={accessibilityState}
+      disabled={disabled}
+      onPress={onPress}
+      pressTargetStyle={styles.pressTarget}
+      highlightStyle={styles.pressed}
     >
-      <PressHighlight
-        {...webAccessibilityProps}
-        accessibilityRole={external ? "link" : "button"}
-        accessibilityLabel={accessibilityLabel ?? (summary ? `${label}, ${summary}` : label)}
-        accessibilityState={accessibilityState}
-        disabled={disabled}
-        onPress={onPress}
-        style={styles.pressTarget}
-        highlightStyle={styles.pressed}
-      />
       {leading ? (
-        <View style={[styles.leading, styles.passThrough]} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+        <PressRowPassThrough style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
           {leading}
-        </View>
+        </PressRowPassThrough>
       ) : null}
-      <View style={[contentStyle, styles.passThrough]}>
+      <PressRowPassThrough style={contentStyle}>
         <View {...HIDDEN_FROM_ASSISTIVE_TECH}>
           <SettingsRowTitle label={label} accessory={labelAccessory} />
         </View>
@@ -132,19 +128,16 @@ export function SettingsRowHeader({
           <RowHintLine hint={hint} status={hintStatus} hintStyle={layout.hint} />
         ) : null}
         {hint && !hintStatus ? <Text style={layout.hint}>{hint}</Text> : null}
-      </View>
+      </PressRowPassThrough>
       {control ? (
         <View style={styles.control}>
           <ControlSizeProvider size={layout.controlSize}>{control}</ControlSizeProvider>
         </View>
       ) : null}
       {trailing ? (
-        <View
-          style={[styles.trailingAccessory, styles.passThrough]}
-          {...HIDDEN_FROM_ASSISTIVE_TECH}
-        >
+        <PressRowPassThrough style={styles.trailingAccessory} {...HIDDEN_FROM_ASSISTIVE_TECH}>
           {trailing}
-        </View>
+        </PressRowPassThrough>
       ) : null}
       <RowTrailing
         hinted={hinted}
@@ -155,14 +148,14 @@ export function SettingsRowHeader({
         titleStyle={layout.title}
       />
       {external || disabled ? null : (
-        <View style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+        <PressRowPassThrough style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
           <ThemedChevron
             size={ICON_SIZE.sm}
             uniProps={hovered ? hoveredIconColorMapping : mutedIconColorMapping}
           />
-        </View>
+        </PressRowPassThrough>
       )}
-    </View>
+    </PressRow>
   );
 }
 
@@ -191,7 +184,7 @@ function RowTrailing({
   const style = hinted ? styles.hintedTrailing : styles.labelTrailing;
   const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
   return (
-    <View style={[style, styles.passThrough]} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+    <PressRowPassThrough style={style} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
       {external ? <ExternalLinkLabel hovered={hovered}>{summary}</ExternalLinkLabel> : null}
       {!external && summaryLeading && summary ? (
@@ -202,7 +195,7 @@ function RowTrailing({
           {summary}
         </Text>
       ) : null}
-    </View>
+    </PressRowPassThrough>
   );
 }
 
@@ -265,13 +258,8 @@ const styles = StyleSheet.create((theme) => ({
     marginRight: theme.spacing[2],
     flexShrink: 0,
   },
-  // The button under the row's content; it fills the row, padding included.
   pressTarget: {
-    ...StyleSheet.absoluteFill,
     outlineOffset: -2,
-  },
-  passThrough: {
-    pointerEvents: "none",
   },
   // The label keeps its one-line width and takes the free space; the summary truncates in what is
   // left. Any shrink, even a fraction of a pixel, would wrap the label, so it does not shrink. The

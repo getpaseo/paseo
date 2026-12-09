@@ -33,7 +33,7 @@ import {
   mutedIconColorMapping,
 } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { settingsStyles } from "@/styles/settings";
@@ -233,7 +233,7 @@ function AgentProfileRowContent({
 
   if (isStacked) {
     return (
-      <View style={[styles.stackedMain, styles.passThrough]}>
+      <PressRowPassThrough style={styles.stackedMain}>
         {iconTile}
         <View style={styles.stackedContent}>
           <Text style={styles.nameText} numberOfLines={1}>
@@ -252,12 +252,12 @@ function AgentProfileRowContent({
             </Text>
           ) : null}
         </View>
-      </View>
+      </PressRowPassThrough>
     );
   }
 
   return (
-    <View style={[styles.columns, styles.passThrough]}>
+    <PressRowPassThrough style={styles.columns}>
       <View style={styles.colProfile}>
         {iconTile}
         <Text style={styles.nameText} numberOfLines={1}>
@@ -290,15 +290,15 @@ function AgentProfileRowContent({
           </Text>
         )}
       </View>
-    </View>
+    </PressRowPassThrough>
   );
 }
 
 /**
  * Wide roster row (Profile | Model & runtime | When to use) that stacks on narrow panes.
  *
- * Follows docs/hover.md: hover lives on the outer plain View, tap lives on an
- * underlying PressHighlight, and the kebab menu's open state is lifted via
+ * Follows docs/hover.md: hover lives on the row, the tap on the `PressRow` press target
+ * under the content, and the kebab menu's open state is lifted via
  * `useOpenKebabMenuVisibility` so losing hover never unmounts an open menu.
  */
 export function AgentProfileRow({
@@ -391,22 +391,18 @@ export function AgentProfileRow({
   );
 
   return (
-    <View
+    <PressRow
       style={rowContainerStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID={`agent-profile-row-${profile.id}`}
+      accessibilityRole="button"
+      accessibilityLabel={`${profile.name}, ${fullSummary}`}
+      onPress={handleEdit}
+      highlightStyle={styles.rowPressed}
+      pressTestID={`agent-profile-row-press-${profile.id}`}
     >
-      <PressHighlight
-        accessibilityRole="button"
-        accessibilityLabel={`${profile.name}, ${fullSummary}`}
-        onPress={handleEdit}
-        style={styles.pressTarget}
-        highlightStyle={styles.rowPressed}
-        testID={`agent-profile-row-press-${profile.id}`}
-      />
-
-      {selected ? <View style={styles.selectedIndicator} pointerEvents="none" /> : null}
+      {selected ? <PressRowPassThrough style={styles.selectedIndicator} /> : null}
 
       <AgentProfileRowContent
         serverId={serverId}
@@ -437,12 +433,12 @@ export function AgentProfileRow({
           />
         </View>
         {isStacked ? null : (
-          <View style={[styles.chevron, styles.passThrough]} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+          <PressRowPassThrough style={styles.chevron} {...HIDDEN_FROM_ASSISTIVE_TECH}>
             <ThemedChevronRight
               size={ICON_SIZE.sm}
               uniProps={isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping}
             />
-          </View>
+          </PressRowPassThrough>
         )}
       </View>
 
@@ -457,13 +453,12 @@ export function AgentProfileRow({
           <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
         </DraggableListHandle>
       ) : null}
-    </View>
+    </PressRow>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
   row: {
-    position: "relative",
     flexDirection: "row",
     alignItems: "center",
     minHeight: ROW_MIN_HEIGHT,
@@ -491,12 +486,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   rowDragging: {
     backgroundColor: theme.colors.surface2,
-  },
-  pressTarget: {
-    ...StyleSheet.absoluteFill,
-  },
-  passThrough: {
-    pointerEvents: "none",
   },
   // The grip hangs in the row's leading padding, as on a Usage card, so the icon tile sits on the
   // card's rail with or without it and revealing it on hover moves nothing. It takes the padding's

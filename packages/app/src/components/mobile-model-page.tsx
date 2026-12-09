@@ -38,7 +38,7 @@ import {
 } from "@/components/mobile-model-page-view";
 import { SettingsCard } from "@/components/settings";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
 import {
   FlatList as SheetFlatList,
   ScrollView as SheetScrollView,
@@ -560,37 +560,38 @@ function CollapsibleSectionHeader({
     () => (isWeb ? ({ "aria-expanded": expanded } as const) : null),
     [expanded],
   );
-  return (
-    <View style={styles.sectionHeader}>
-      {onToggle ? (
-        <PressHighlight
-          {...webExpandedProps}
-          onPress={onToggle}
-          accessibilityRole="button"
-          accessibilityLabel={title}
-          accessibilityState={accessibilityState}
-          style={styles.sectionHeaderPress}
-          highlightStyle={styles.sectionHeaderPressed}
-          testID={testID}
-        />
-      ) : null}
-      <View style={[styles.glyph, styles.passThrough]}>{leading}</View>
-      <View style={[styles.sectionTitleWrap, styles.passThrough]}>
+  const content = (
+    <>
+      <PressRowPassThrough style={styles.glyph}>{leading}</PressRowPassThrough>
+      <PressRowPassThrough style={styles.sectionTitleWrap}>
         <Text style={styles.sectionTitle} numberOfLines={1} testID={onToggle ? undefined : testID}>
           {title}
         </Text>
-      </View>
+      </PressRowPassThrough>
       <View style={[styles.sectionTrailing, styles.boxNone]}>
         {trailing}
         {onToggle ? (
-          <View
-            style={[styles.chevronSlot, expanded && styles.chevronExpanded, styles.passThrough]}
-          >
+          <PressRowPassThrough style={[styles.chevronSlot, expanded && styles.chevronExpanded]}>
             <ThemedChevronDown size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
-          </View>
+          </PressRowPassThrough>
         ) : null}
       </View>
-    </View>
+    </>
+  );
+  if (!onToggle) return <View style={styles.sectionHeader}>{content}</View>;
+  return (
+    <PressRow
+      {...webExpandedProps}
+      style={styles.sectionHeader}
+      onPress={onToggle}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={accessibilityState}
+      highlightStyle={styles.sectionHeaderPressed}
+      pressTestID={testID}
+    >
+      {content}
+    </PressRow>
   );
 }
 
@@ -653,16 +654,16 @@ function ProviderSectionHeader({
     }
     if (section.status === "loading") {
       return (
-        <View style={[styles.spinner, styles.passThrough]}>
+        <PressRowPassThrough style={styles.spinner}>
           <ThemedLoadingSpinner size="small" uniProps={foregroundMutedMapping} />
-        </View>
+        </PressRowPassThrough>
       );
     }
     if (section.status === "error") {
       return (
-        <View style={styles.passThrough}>
+        <PressRowPassThrough>
           <ThemedAlertTriangle size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
-        </View>
+        </PressRowPassThrough>
       );
     }
     return null;
@@ -857,14 +858,8 @@ const styles = StyleSheet.create((theme) => ({
     // Matches ModelBrowserRow's leading/trailing rail so icons and chevrons line up cleanly.
     paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
   },
-  sectionHeaderPress: {
-    ...StyleSheet.absoluteFill,
-  },
   sectionHeaderPressed: {
     backgroundColor: theme.colors.surface2,
-  },
-  passThrough: {
-    pointerEvents: "none",
   },
   boxNone: {
     pointerEvents: "box-none",
