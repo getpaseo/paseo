@@ -35,17 +35,16 @@ export function selectSubagentMetaItems(input: {
   facts: WorkspaceMetaFacts | null;
   currentProjectId: string | null;
   crossHost: boolean;
-  hasHostBadge: boolean;
   compact: boolean;
 }): MetaRowItem[] | null {
-  const { facts, currentProjectId, crossHost, hasHostBadge, compact } = input;
+  const { facts, currentProjectId, crossHost, compact } = input;
   if (!facts) return null;
 
   const items: MetaRowItem[] = [];
   const otherProject = crossHost || facts.projectId !== currentProjectId;
 
-  if (crossHost && hasHostBadge) {
-    items.push({ kind: "host" });
+  if (crossHost) {
+    items.push({ kind: "host", yieldsFirst: false });
   }
   if (otherProject) {
     items.push({ kind: "project", name: facts.projectName });

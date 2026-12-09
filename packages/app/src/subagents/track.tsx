@@ -1,6 +1,6 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useHosts } from "@/runtime/host-runtime";
-import type { HostBadgeModel } from "@/hosts/appearance";
+import { DEFAULT_HOST_ICON, type HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import {
   selectWorkspaceMetaFacts,
@@ -360,10 +360,25 @@ function SubagentLocation({
         facts,
         currentProjectId,
         crossHost,
-        hasHostBadge: hostBadge !== null,
         compact,
       }),
-    [facts, currentProjectId, crossHost, hostBadge, compact],
+    [facts, currentProjectId, crossHost, compact],
+  );
+  // The sidebar's badge rules hide the local daemon, and a host the user chose to hide. A row on
+  // another host always says which one, so it falls back to a plain labelled badge.
+  const badge = useMemo(
+    () =>
+      hostBadge ??
+      (crossHost
+        ? {
+            serverId: rowServerId,
+            label: hostLabel,
+            color: "none" as const,
+            icon: DEFAULT_HOST_ICON,
+            showLabel: true,
+          }
+        : null),
+    [hostBadge, crossHost, rowServerId, hostLabel],
   );
 
   if (!items) {
@@ -371,7 +386,7 @@ function SubagentLocation({
   }
   return (
     <View testID={`subagents-track-row-meta-${row.id}`}>
-      <WorkspaceMetaLine items={items} hostBadge={hostBadge} />
+      <WorkspaceMetaLine items={items} hostBadge={badge} />
     </View>
   );
 }

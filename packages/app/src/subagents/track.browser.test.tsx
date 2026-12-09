@@ -20,6 +20,7 @@ import type { SubagentRow } from "./select";
 beforeEach(() => vi.stubGlobal("React", React));
 
 const SERVER_ID = "server-1";
+const OTHER_SERVER_ID = "server-2";
 const WORKSPACE_ID = "workspace-here";
 const PROJECT_ID = "project-app";
 // The track builds sheet pages for rows that open in a sheet. These rows open as tabs, so no pane
@@ -94,10 +95,15 @@ function pullRequest(
   } as WorkspaceDescriptor["githubRuntime"];
 }
 
-function row(id: string, workspaceId: string | undefined, title: string): SubagentRow {
+function row(
+  id: string,
+  workspaceId: string | undefined,
+  title: string,
+  serverId: string = SERVER_ID,
+): SubagentRow {
   return {
     kind: "paseo",
-    address: { serverId: SERVER_ID, agentId: id },
+    address: { serverId, agentId: id },
     id,
     provider: "claude",
     title,
@@ -231,6 +237,7 @@ afterEach(() => {
     entry.container.remove();
   }
   useSessionStore.getState().clearSession(SERVER_ID);
+  useSessionStore.getState().clearSession(OTHER_SERVER_ID);
   vi.restoreAllMocks();
 });
 
@@ -358,6 +365,55 @@ describe("subagent rows in another workspace", () => {
     openPanel();
 
     expect(metaText("far")).toBe("pluginssdk-peer-range");
+  });
+
+  it("names the host of a child on another host even when no host badge is configured", () => {
+    const remote = row("remote", "workspace-remote", "Phase 2", OTHER_SERVER_ID);
+    seed([workspace(WORKSPACE_ID)], [remote]);
+    const store = useSessionStore.getState();
+    store.initializeSession(OTHER_SERVER_ID, null as unknown as DaemonClient);
+    store.setWorkspaces(
+      OTHER_SERVER_ID,
+      new Map([
+        [
+          "workspace-remote",
+          workspace("workspace-remote", { gitRuntime: { currentBranch: "phase-2" } }),
+        ],
+      ]),
+    );
+    mountTrack([remote]);
+    openPanel();
+
+    expect(metaText("remote")).toBe(`${OTHER_SERVER_ID}appphase-2`);
+  });
+
+  it("shortens a long branch before the host name of a crowded row", () => {
+    const remote = row("remote", "workspace-remote", "Phase 2", OTHER_SERVER_ID);
+    seed([workspace(WORKSPACE_ID)], [remote]);
+    const store = useSessionStore.getState();
+    store.initializeSession(OTHER_SERVER_ID, null as unknown as DaemonClient);
+    store.setWorkspaces(
+      OTHER_SERVER_ID,
+      new Map([
+        [
+          "workspace-remote",
+          workspace("workspace-remote", {
+            gitRuntime: { currentBranch: `fix/${"very-long-branch-name-".repeat(30)}` },
+          }),
+        ],
+      ]),
+    );
+    mountTrack([remote]);
+    openPanel();
+
+    const meta = byTestId("subagents-track-row-meta-remote");
+    const texts = [...(meta?.querySelectorAll("div") ?? [])].filter(
+      (node) => node.children.length === 0,
+    );
+    const host = texts.find((node) => node.textContent === OTHER_SERVER_ID);
+    const branch = texts.find((node) => node.textContent?.startsWith("fix/"));
+    expect(host && host.scrollWidth <= host.clientWidth).toBe(true);
+    expect(branch && branch.scrollWidth > branch.clientWidth).toBe(true);
   });
 
   it("keeps today's row when the client does not know the workspace", () => {

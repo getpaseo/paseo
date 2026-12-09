@@ -18,10 +18,20 @@ export const HOST_BADGE_ICON_SIZE = 12;
  * length nobody chose, so the badge yields space before its neighbours rather than alongside
  * them — see `flexShrink` below.
  */
-export function HostBadge({ badge }: { badge: HostBadgeModel }) {
+export function HostBadge({
+  badge,
+  yieldsFirst = true,
+}: {
+  badge: HostBadgeModel;
+  /**
+   * False for a line where the host is the fact that tells the row apart from its siblings: the
+   * badge then keeps its width and the text a person wrote, the branch and project, gives way.
+   */
+  yieldsFirst?: boolean;
+}) {
   return (
     <View
-      style={styles.badge}
+      style={yieldsFirst ? styles.badge : styles.badgeSteady}
       testID={`host-badge-${badge.serverId}`}
       accessibilityLabel={badge.label}
     >
@@ -81,6 +91,13 @@ const styles = StyleSheet.create((theme) => ({
     // loss in proportion to length, which hands the most space to the longest hostname —
     // exactly backwards. The icon has a fixed width, so the badge never disappears outright.
     flexShrink: 100,
+  },
+  badgeSteady: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    minWidth: HOST_BADGE_ICON_SIZE,
+    flexShrink: 0,
   },
   icon: {
     flexShrink: 0,

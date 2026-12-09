@@ -27,7 +27,6 @@ function select(
     facts: FACTS,
     currentProjectId: "project-app",
     crossHost: false,
-    hasHostBadge: false,
     compact: false,
     ...overrides,
   });
@@ -102,7 +101,7 @@ describe("selectSubagentMetaItems", () => {
   });
 
   it("leads with host then project for a child on another host", () => {
-    expect(kinds(select({ crossHost: true, hasHostBadge: true }))).toEqual([
+    expect(kinds(select({ crossHost: true }))).toEqual([
       "host",
       "project",
       "branch",
@@ -112,8 +111,12 @@ describe("selectSubagentMetaItems", () => {
     ]);
   });
 
+  it("keeps the host from yielding space, so a long branch gives way first", () => {
+    expect(select({ crossHost: true })?.[0]).toEqual({ kind: "host", yieldsFirst: false });
+  });
+
   it("names the project on another host even when its project id matches", () => {
-    expect(kinds(select({ crossHost: true, hasHostBadge: false }))).toContain("project");
+    expect(kinds(select({ crossHost: true }))).toContain("project");
   });
 
   it("names a folder that is not a git repository by its workspace name", () => {
