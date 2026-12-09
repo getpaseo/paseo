@@ -9,7 +9,7 @@ import Server from "lucide-react-native/icons/server";
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { withUnistyles } from "react-native-unistyles";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
 import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { DensityIcon } from "@/components/ui/density-icon";
@@ -146,17 +146,16 @@ export function PhoneMoreSheet({
         {pluginItems.length > 0 ? (
           <>
             <DropdownMenuSeparator />
-            <View style={styles.pluginRows}>
-              {pluginItems.map((item) => (
-                <PluginSidebarItem
-                  key={item.key}
-                  group={item.group}
-                  section="footer"
-                  fallbackAnchorRef={triggerRef}
-                  onBeforeNavigate={beforePluginNavigate}
-                />
-              ))}
-            </View>
+            {pluginItems.map((item) => (
+              <PluginSidebarItem
+                key={item.key}
+                group={item.group}
+                section="footer"
+                presentation="menu"
+                fallbackAnchorRef={triggerRef}
+                onBeforeNavigate={beforePluginNavigate}
+              />
+            ))}
           </>
         ) : null}
         <DropdownMenuSeparator />
@@ -191,10 +190,3 @@ export function PhoneMoreSheet({
     </DropdownMenu>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  pluginRows: {
-    paddingHorizontal: theme.spacing[2],
-    gap: theme.spacing[0.5],
-  },
-}));
