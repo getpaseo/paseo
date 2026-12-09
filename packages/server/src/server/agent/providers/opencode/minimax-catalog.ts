@@ -3,8 +3,8 @@ import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 
 // These IDs are runtime routes, not direct-API aliases. Keep gateway metadata intact.
 const ACTIVE_MODELS: Record<string, readonly string[]> = {
-  minimax: ["MiniMax-M3.1-Flash", "MiniMax-M3"],
-  "minimax-cn": ["MiniMax-M3.1-Flash", "MiniMax-M3"],
+  minimax: ["MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M4"],
+  "minimax-cn": ["MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M4"],
   opencode: ["minimax-m3.1-flash-free", "minimax-m3"],
   openrouter: ["minimax/minimax-m3.1-flash:free", "minimax/minimax-m3"],
 };
