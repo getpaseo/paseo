@@ -3516,9 +3516,16 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
           {
             type: "user",
             isSidechain: false,
-            sessionId: "custom-fork-id",
+            sessionId: "custom-parent-id",
             cwd,
             message: { role: "user", content: "Custom fork prompt" },
+          },
+          {
+            type: "assistant",
+            isSidechain: false,
+            sessionId: "custom-fork-id",
+            cwd,
+            message: { role: "assistant", content: [{ type: "text", text: "Custom fork reply" }] },
           },
         ]
           .map((record) => JSON.stringify(record))
