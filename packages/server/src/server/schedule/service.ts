@@ -8,7 +8,11 @@ import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
 import { ensureAgentLoaded } from "../agent/agent-loading.js";
-import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
+import {
+  AgentTurnBusyError,
+  startAgentRun,
+  type AgentRunController,
+} from "../agent/agent-prompt.js";
 import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -837,6 +841,14 @@ export class ScheduleService {
           manual,
         });
       } catch (error) {
+        if (
+          !manual &&
+          error instanceof AgentTurnBusyError &&
+          scheduleWithRun.target.type === "agent"
+        ) {
+          await this.deferBusyRun(scheduleWithRun, runId);
+          return;
+        }
         await this.finishRun({
           scheduleId: schedule.id,
           runId,
@@ -864,6 +876,12 @@ export class ScheduleService {
         !schedule.nextRunAt ||
         shouldCompleteSchedule(schedule, now) ||
         new Date(schedule.nextRunAt).getTime() > now.getTime()
+      ) {
+        return schedule;
+      }
+      if (
+        schedule.target.type === "agent" &&
+        this.agentManager.hasInFlightRun(schedule.target.agentId)
       ) {
         return schedule;
       }
@@ -902,6 +920,23 @@ export class ScheduleService {
       return updated;
     });
     return claimed;
+  }
+
+  private async deferBusyRun(claimed: StoredSchedule, runId: string): Promise<void> {
+    // A different prompt can start while the schedule is being claimed or its target loaded.
+    const scheduledFor = claimed.runs.find((run) => run.id === runId)!.scheduledFor;
+    await this.store.update(claimed.id, (schedule) => {
+      let nextRunAt = schedule.nextRunAt;
+      if (schedule.status === "active" && nextRunAt === claimed.nextRunAt) {
+        nextRunAt = scheduledFor;
+      }
+      return {
+        ...schedule,
+        nextRunAt,
+        updatedAt: this.now().toISOString(),
+        runs: schedule.runs.filter((run) => run.id !== runId),
+      };
+    });
   }
 
   private async appendRunningRun(
@@ -1023,13 +1058,16 @@ export class ScheduleService {
         agentStorage: this.agentStorage,
         logger: this.logger,
       });
-      if (this.agentManager.hasInFlightRun(agent.id)) {
-        throw new Error(`Agent ${agent.id} already has an active run`);
-      }
-      await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
-        replaceRunning: true,
-        activeTurnBehavior: "steer",
-      });
+      const dispatch = await startAgentRun(
+        this.agentManager,
+        agent.id,
+        wrappedPrompt,
+        this.logger,
+        {
+          idleOnly: true,
+        },
+      );
+      if (dispatch.disposition === "turn_started") await dispatch.started;
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,
       });

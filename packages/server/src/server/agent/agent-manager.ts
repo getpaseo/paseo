@@ -536,6 +536,7 @@ export interface AwaitedAgents {
 }
 
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
+type AgentArchiveDetachCallback = (parentAgentId: string, childAgentId: string) => Promise<void>;
 
 interface LifecycleMutationTail {
   settled: Promise<void>;
@@ -1360,6 +1361,7 @@ export class AgentManager {
   private appendSystemPrompt: string;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
+  private beforeAgentArchiveDetach?: AgentArchiveDetachCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
@@ -1464,6 +1466,10 @@ export class AgentManager {
 
   setAgentArchivedCallback(callback: AgentArchivedCallback): void {
     this.onAgentArchived = callback;
+  }
+
+  setAgentArchiveDetachCallback(callback: AgentArchiveDetachCallback): void {
+    this.beforeAgentArchiveDetach = callback;
   }
 
   setMcpBaseUrl(url: string | null): void {
@@ -3836,6 +3842,14 @@ export class AgentManager {
           return;
         }
         if (shouldDetachFromArchivedParent(parent, currentChild)) {
+          try {
+            await this.beforeAgentArchiveDetach?.(parentAgentId, currentChild.id);
+          } catch (error) {
+            this.logger.warn(
+              { err: error, parentAgentId, childAgentId: currentChild.id },
+              "Failed to preserve finish subscriptions during parent archive",
+            );
+          }
           const detached = await this.detachAgentUnlocked(currentChild.id);
           if (!detached.live) {
             this.dispatchStoredAgentState(detached.record);

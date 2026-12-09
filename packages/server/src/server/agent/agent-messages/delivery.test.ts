@@ -1,4 +1,8 @@
-import { AgentTurnBusyError, AgentTurnChangedError } from "../agent-prompt.js";
+import {
+  AgentRecipientArchivedError,
+  AgentTurnBusyError,
+  AgentTurnChangedError,
+} from "../agent-prompt.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,6 +36,28 @@ function createClock() {
     },
   };
 }
+
+test("clearing an archived recipient's queue reports the archive to the sender", async () => {
+  const clock = createClock();
+  const dispatch = vi.fn(async () => "steered" as const);
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    dispatch,
+    onError: (error) => {
+      throw error;
+    },
+  });
+  onTestFinished(() => delivery.close());
+  const receipt = await delivery.enqueue({ recipientId: "parent", text: "Child finished" });
+
+  const error = new AgentRecipientArchivedError("parent");
+  await delivery.clearRecipient("parent", error);
+
+  await expect(receipt.dispatched).rejects.toBe(error);
+  expect((await delivery.list("parent")).items).toEqual([]);
+  expect(dispatch).not.toHaveBeenCalled();
+});
 
 test("a queued child report and completion reach the recipient in one prompt after two quiet seconds", async () => {
   const clock = createClock();

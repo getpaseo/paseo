@@ -39,7 +39,6 @@ import {
   type ScheduleServiceOptions,
 } from "./service.js";
 import { ScheduleStore } from "./store.js";
-import { ForegroundPromptStart } from "../agent/agent-run-state.js";
 import type {
   CreateScheduleInput,
   ScheduleExecutionResult,
@@ -813,6 +812,67 @@ describe("ScheduleService", () => {
     expect(manager.listAgentBackgroundWork(agent.id)).toEqual([]);
   });
 
+  test("retries a one-shot heartbeat after the target's foreground turn ends", async () => {
+    const logger = createTestLogger();
+    const foregroundStarted = Promise.withResolvers<void>();
+    const finishForeground = Promise.withResolvers<void>();
+    const prompts: AgentPromptInput[] = [];
+    const manager = new AgentManager({
+      logger,
+      registry: agentStorage,
+      clients: createTestAgentClients({
+        onStartTurn: (prompt) => prompts.push(prompt),
+        beforeTurnComplete: async (prompt) => {
+          if (prompt !== "Hold the current turn") return;
+          foregroundStarted.resolve();
+          await finishForeground.promise;
+        },
+      }),
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const created = await service.create({
+      prompt: "Deliver the one-shot heartbeat",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    const foreground = manager.runAgent(agent.id, "Hold the current turn");
+    try {
+      await foregroundStarted.promise;
+      await service.tick();
+      expect(prompts).toEqual(["Hold the current turn"]);
+      expect(await service.inspect(created.id)).toMatchObject({
+        status: "active",
+        nextRunAt: created.nextRunAt,
+        runs: [],
+      });
+    } finally {
+      finishForeground.resolve();
+      await foreground;
+    }
+
+    now = new Date("2026-01-01T00:00:01.000Z");
+    await service.tick();
+    await service.tick();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("Deliver the one-shot heartbeat");
+    expect(await service.inspect(created.id)).toMatchObject({
+      status: "completed",
+      nextRunAt: null,
+      runs: [{ scheduledFor: created.nextRunAt, status: "succeeded", agentId: agent.id }],
+    });
+  });
+
   test("lets an already launched heartbeat turn finish after Stop deletes its schedule", async () => {
     const logger = createTestLogger();
     const manager = new AgentManager({ logger, clients: createTestAgentClients() });
@@ -927,16 +987,16 @@ describe("ScheduleService", () => {
     );
   });
 
-  test("delivers agent-target schedules through the steer-or-interrupt path", async () => {
+  test("delivers a manual heartbeat to an idle target", async () => {
+    const prompts: AgentPromptInput[] = [];
     const manager = new AgentManager({
       logger: createTestLogger(),
-      clients: createTestAgentClients(),
+      clients: createTestAgentClients({ onStartTurn: (prompt) => prompts.push(prompt) }),
       registry: agentStorage,
     });
     const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
       workspaceId: undefined,
     });
-    const steerOrReplace = vi.spyOn(manager, "steerOrReplaceActiveTurn");
     const service = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
@@ -951,15 +1011,10 @@ describe("ScheduleService", () => {
       target: { type: "agent", agentId: agent.id },
     });
 
-    await service.runOnce(schedule.id);
+    const result = await service.runOnce(schedule.id);
 
-    expect(steerOrReplace).toHaveBeenCalledTimes(1);
-    expect(steerOrReplace.mock.calls[0]).toEqual([
-      agent.id,
-      expect.stringContaining(`Schedule fired (id=${schedule.id}, run=`),
-      undefined,
-      expect.any(ForegroundPromptStart),
-    ]);
+    expect(result.runs).toMatchObject([{ agentId: agent.id, status: "succeeded" }]);
+    expect(prompts).toEqual([expect.stringContaining(`Schedule fired (id=${schedule.id}, run=`)]);
   });
 
   test("titles scheduled new agents from the schedule prompt", async () => {

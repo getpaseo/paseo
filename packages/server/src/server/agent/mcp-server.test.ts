@@ -14,6 +14,7 @@ import { parseAgentMessage, parseAgentMessages } from "./agent-messages/index.js
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { realpathSync } from "node:fs";
@@ -31,6 +32,7 @@ import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createDaemonTestContext } from "../test-utils/daemon-test-context.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 import {
@@ -929,7 +931,8 @@ async function createAgentMcpServer(
         },
       },
       messages: () => messages,
-      callerIsActive: async (id) => !(await options.agentStorage.get(id))?.archivedAt,
+      callerStatus: async (id) =>
+        (await options.agentStorage.get(id))?.archivedAt ? "archived" : "active",
       serverId: options.serverId ?? "self",
       logger: options.logger,
       ...createFinishObservation({
@@ -8933,6 +8936,108 @@ it("rejects hidden agent-worktree placement and directs callers to workspace cre
 describe("local durable finish subscription MCP wiring", () => {
   const logger = createTestLogger();
   const existingCwd = process.cwd();
+
+  it.each([
+    { restore: "after completion", manuallyDetach: false },
+    { restore: "before completion", manuallyDetach: false },
+    { restore: "before completion", manuallyDetach: true },
+  ])(
+    "handles managed cross-workspace finish notices on parent restore $restore (manual detach=$manuallyDetach)",
+    async ({ restore, manuallyDetach }) => {
+      const childStarted = Promise.withResolvers<void>();
+      const finishChild = Promise.withResolvers<void>();
+      const notices: NonNullable<ReturnType<typeof parseAgentMessage>>[] = [];
+      const ctx = await createDaemonTestContext({
+        agentClients: createTestAgentClients({
+          onStartTurn(prompt) {
+            if (typeof prompt !== "string") return;
+            const message = parseAgentMessage(prompt);
+            if (message?.source?.kind === "agent-notification") notices.push(message);
+          },
+          async beforeTurnComplete(prompt) {
+            if (typeof prompt !== "string") return;
+            if (parseAgentMessage(prompt)?.text !== "Hold the managed child") return;
+            childStarted.resolve();
+            await finishChild.promise;
+          },
+        }),
+      });
+      const { agentManager, agentStorage } = ctx.daemon.daemon;
+      const readSubscriptions = () =>
+        createJsonFinishSubscriptionStore(ctx.daemon.paseoHome).list();
+      const mcp = new Client({ name: "archive-finish-test", version: "1" });
+      try {
+        const parent = await ctx.client.createAgent({
+          provider: "claude",
+          cwd: ctx.daemon.paseoHome,
+          modeId: "bypassPermissions",
+        });
+        const childCwd = join(ctx.daemon.paseoHome, "child-workspace");
+        await mkdir(childCwd);
+        await mcp.connect(
+          new StreamableHTTPClientTransport(
+            new URL(`http://127.0.0.1:${ctx.daemon.port}/mcp/agents?callerAgentId=${parent.id}`),
+          ),
+        );
+        const created = await mcp.callTool({
+          name: "create_agent",
+          arguments: {
+            relationship: { kind: "subagent" },
+            workspace: { kind: "create", source: { kind: "directory", path: childCwd } },
+            provider: "codex/gpt-5.4",
+            settings: { modeId: "full-access" },
+            title: "Managed child",
+            initialPrompt: "Hold the managed child",
+            notifyOnFinish: true,
+          },
+        });
+        expect(created.isError).not.toBe(true);
+        const childId = z.object({ agentId: z.string() }).parse(created.structuredContent).agentId;
+        await childStarted.promise;
+
+        const child = agentManager.getAgent(childId);
+        expect(child?.labels[PARENT_AGENT_ID_LABEL]).toBe(parent.id);
+        const workspaceId = z.string().parse(child?.workspaceId);
+        expect(workspaceId).not.toBe(parent.workspaceId);
+        expect(await readSubscriptions()).toMatchObject([
+          { callerAgentId: parent.id, childAgentId: childId, requireParentOwnership: true },
+        ]);
+
+        if (manuallyDetach) await agentManager.detachAgent(childId);
+        await agentManager.archiveAgentForClient(parent.id);
+        expect((await agentStorage.get(parent.id))?.archivedAt).toEqual(expect.any(String));
+        expect((await agentStorage.get(childId))?.archivedAt).toBeUndefined();
+        expect(agentManager.getAgent(childId)).toMatchObject({ workspaceId, lifecycle: "running" });
+        expect(agentManager.getAgent(childId)?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+
+        if (restore === "before completion") await agentManager.unarchiveSnapshot(parent.id);
+        finishChild.resolve();
+        await expect.poll(() => agentManager.getAgent(childId)?.lifecycle).toBe("idle");
+        if (restore === "after completion") {
+          expect(notices).toEqual([]);
+          expect(await readSubscriptions()).toMatchObject([
+            { callerAgentId: parent.id, childAgentId: childId },
+          ]);
+          await agentManager.unarchiveSnapshot(parent.id);
+        }
+        if (!manuallyDetach) {
+          await expect
+            .poll(() => notices, { timeout: 5_000 })
+            .toMatchObject([
+              { source: { kind: "agent-notification", agentId: childId, event: "finished" } },
+            ]);
+        }
+        await expect.poll(readSubscriptions).toEqual([]);
+        expect(notices).toHaveLength(manuallyDetach ? 0 : 1);
+        expect((await agentStorage.get(childId))?.workspaceId).toBe(workspaceId);
+      } finally {
+        finishChild.resolve();
+        await mcp.close();
+        await ctx.cleanup();
+      }
+    },
+  );
+
   it.each(["concurrent", "repeated"] as const)(
     "reports %s permission requests and final completion",
     async (sequence) => {

@@ -166,12 +166,16 @@ async function scenario(
   const observation = new Observation();
   const delivery = new Delivery();
   let active = true;
+  const checkedWhileArchived = deferred<void>();
   const service = createFinishSubscriptions({
     store,
     messages: () => delivery,
     open: observation.open.bind(observation),
     pendingWork: observation.pendingWork.bind(observation),
-    callerIsActive: async () => active,
+    callerStatus: async () => {
+      if (!active) checkedWhileArchived.resolve();
+      return active ? "active" : "archived";
+    },
     serverId: "origin",
     logger: createTestLogger(),
     retryDelayMs,
@@ -185,8 +189,12 @@ async function scenario(
     observation,
     delivery,
     service,
+    checkedWhileArchived: checkedWhileArchived.promise,
     archive: () => {
       active = false;
+    },
+    restore: () => {
+      active = true;
     },
   };
 }
@@ -309,14 +317,21 @@ test("remote recovery before three failed observations still reports child compl
   expect(state.delivery.prompts[0]).toContain("Server: remote");
 });
 
-test("archived parent suppresses delivery and removes obsolete intent", async () => {
+test("retains a child's finish notification until its archived parent is restored", async () => {
   const state = await scenario();
   await state.service.register(intent);
   await until(() => state.observation.waits.length === 1);
   state.archive();
-  state.observation.waits[0]!.result.resolve(outcome());
-  await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  state.observation.waits[0]!.result.resolve(outcome("idle"));
+  await state.checkedWhileArchived;
+  expect(await state.store.list()).toHaveLength(1);
   expect(state.delivery.prompts).toHaveLength(0);
+
+  state.restore();
+  await until(() => state.delivery.prompts.length === 1);
+  expect(state.delivery.prompts[0]).toContain("Partial work saved");
+  state.delivery.acknowledgments[0]!.resolve("steered");
+  await expect.poll(async () => (await state.store.list()).length).toBe(0);
 });
 
 test("permission checkpoint retains intent and completion reports after permission clears", async () => {
@@ -574,7 +589,7 @@ test("finish recovery protects callers before durable intent has loaded", async 
     messages: () => s.delivery,
     open: s.observation.open.bind(s.observation),
     pendingWork: s.observation.pendingWork.bind(s.observation),
-    callerIsActive: async () => true,
+    callerStatus: async () => "active",
     serverId: "origin",
     logger: createTestLogger(),
   });
@@ -893,7 +908,7 @@ test("daemon-level agentMessages.withdraw cancels a pending FinishSubscription v
   const finishSubscriptions = createFinishSubscriptions({
     store,
     messages: () => agentMessages,
-    callerIsActive: async () => true,
+    callerStatus: async () => "active",
     serverId: "server-1",
     logger: createTestLogger(),
     retryDelayMs: 1,
@@ -1377,7 +1392,8 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
     const finishSubscriptions = createFinishSubscriptions({
       store,
       messages: () => delivery,
-      callerIsActive: async (agentId) => !(await storage.get(agentId))?.archivedAt,
+      callerStatus: async (agentId) =>
+        (await storage.get(agentId))?.archivedAt ? "archived" : "active",
       serverId: "origin",
       logger,
       retryDelayMs: 1,

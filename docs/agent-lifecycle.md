@@ -217,9 +217,10 @@ ingress. Reading a closed child's result does not load its provider. A finish no
 the child has settled (see below); the parent decides whether its task is complete. A child chosen for restart
 recovery is observed only after its resume was sent, so the parent never hears that it was closed
 in between. A subscription whose prompt is still queued stays pending until that prompt is
-dispatched, so a held follow-up reports nothing. Archived or deleted parents suppress delivery;
-parent-owned creation watches also stop
-reporting after detachment.
+dispatched, so a held follow-up reports nothing. Finish notifications wait for an archived parent to
+be restored. If archive detaches a surviving child, its finish subscription can still report to the
+former parent. Deleting the parent ends the subscription. Manually detaching a child stops its
+parent-owned creation subscription from reporting.
 
 Intent remains stored until the parent's notification dispatch is acknowledged. Dispatch failure
 retries the captured notification; it does not change the child's reported outcome. Remote host loss
