@@ -695,27 +695,37 @@ export class PluginService {
   }
 
   async enablePlugin(pluginId: string): Promise<PluginListItem> {
-    await this.patchSource(pluginId, (source) => ({ ...source, enabled: true }));
-    this.errors.delete(pluginId);
-    return this.enqueue(async () => {
-      // Cancellation persistence uses the store queue, so it never waits behind a blocked start.
-      await this.pendingOperations.get(pluginId)?.completion.catch(() => {});
-      const current = this.requireSource(pluginId);
-      if (current.enabled !== false && this.configStore.get().pluginsEnabled === true) {
-        try {
-          await this.startExplicit(pluginId, current.path);
-        } catch (error) {
-          if (current.required === true) {
-            await this.patchSource(pluginId, (source) => ({ ...source, enabled: false })).catch(
-              () => undefined,
-            );
-          }
-          throw error;
-        }
-      }
-      this.notify(pluginId);
-      return this.requireItem(pluginId);
+    let required = false;
+    await this.patchSource(pluginId, (source) => {
+      required = source.required === true;
+      return { ...source, enabled: true };
     });
+    this.errors.delete(pluginId);
+    const run = () =>
+      this.enqueue(async () => {
+        // Cancellation persistence uses the store queue, so it never waits behind a blocked start.
+        await this.waitForPendingOperations(pluginId);
+        const current = this.requireSource(pluginId);
+        if (current.enabled !== false && this.configStore.get().pluginsEnabled === true) {
+          try {
+            await this.startExplicit(pluginId, current.path);
+          } catch (error) {
+            if (current.required === true) await this.rollbackRequiredEnable(pluginId);
+            throw error;
+          }
+        }
+        this.notify(pluginId);
+        return this.requireItem(pluginId);
+      });
+    if (!required) return run();
+    let item!: PluginListItem;
+    await this.restart(
+      async () => {
+        item = await run();
+      },
+      { required: true },
+    );
+    return item;
   }
 
   async disablePlugin(pluginId: string): Promise<PluginListItem> {
@@ -1323,6 +1333,19 @@ export class PluginService {
   private isEnabledRequired(pluginId: string): boolean {
     const source = this.configStore.get().plugins?.[pluginId];
     return source !== undefined && source.enabled !== false && source.required === true;
+  }
+
+  private async rollbackRequiredEnable(pluginId: string): Promise<void> {
+    try {
+      await this.patchSource(pluginId, (source) => ({ ...source, enabled: false }));
+    } catch (rollbackError) {
+      if (await this.shouldFailClosedAfterRestartError(pluginId)) {
+        this.reportRequiredPluginFailure(
+          pluginId,
+          rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+        );
+      }
+    }
   }
 
   private async waitForPendingOperations(pluginId: string): Promise<void> {

@@ -3659,15 +3659,20 @@ export class Session {
         });
         return undefined;
       case "set_daemon_config_request":
-        return this.daemonConfigStore.patch(msg.config).then((config) => {
-          return this.emit({
-            type: "set_daemon_config_response",
-            payload: {
-              requestId: msg.requestId,
-              config: toWireDaemonConfig(config),
-            },
+        return this.daemonConfigStore
+          .patch((current) => {
+            assertNoExternalRequiredPluginMutation(current.plugins, msg.config.plugins);
+            return msg.config;
+          })
+          .then((config) => {
+            return this.emit({
+              type: "set_daemon_config_response",
+              payload: {
+                requestId: msg.requestId,
+                config: toWireDaemonConfig(config),
+              },
+            });
           });
-        });
       case "read_project_config_request":
         return this.projectConfigSession.handleReadProjectConfigRequest(msg);
       case "write_project_config_request":
@@ -11052,6 +11057,41 @@ function createTunnelSession(options: SessionOptions, session: Session): TunnelS
 
 function hostSource(options: SessionOptions): string {
   return options.sourceId ?? "owner";
+}
+
+function assertNoExternalRequiredPluginMutation(
+  currentPlugins:
+    | Record<string, { source: string; path: string; enabled?: boolean; required?: boolean }>
+    | undefined,
+  patchedPlugins:
+    | Record<string, { source: string; path: string; enabled?: boolean; required?: boolean }>
+    | undefined,
+): void {
+  if (patchedPlugins === undefined) return;
+  const previous = currentPlugins ?? {};
+  const ids = new Set([...Object.keys(previous), ...Object.keys(patchedPlugins)]);
+  for (const pluginId of ids) {
+    const before = previous[pluginId];
+    const after = patchedPlugins[pluginId];
+    const wasRequired = before?.required === true;
+    const isRequired = after?.required === true;
+    if (wasRequired !== isRequired) {
+      throw new Error(
+        `Cannot change required flag for plugin "${pluginId}" via daemon config patch; use plugin.set_required instead`,
+      );
+    }
+    if (
+      wasRequired &&
+      (!after ||
+        before?.enabled !== after.enabled ||
+        before?.path !== after.path ||
+        before?.source !== after.source)
+    ) {
+      throw new Error(
+        `Cannot modify required plugin "${pluginId}" via daemon config patch; use the plugin management commands instead`,
+      );
+    }
+  }
 }
 
 function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[]): T[] {

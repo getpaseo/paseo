@@ -129,14 +129,32 @@ test("required plugin RPC validation, reload behavior, intentional disable/remov
       .toBe("failed");
     expect(fatalIntents).toEqual([]);
 
-    // Cannot mark a failed plugin as required.
+    // Cannot mark a failed plugin as required (via plugin.set_required or patchDaemonConfig).
     await expect(client.setPluginRequired("optional", true)).rejects.toThrow(
       /Cannot mark failed plugin "optional" as required/,
     );
+    await expect(
+      client.patchDaemonConfig({
+        plugins: {
+          guard: { source: "directory", path: guardDir, enabled: true },
+          optional: { source: "directory", path: optionalDir, enabled: true, required: true },
+        },
+      }),
+    ).rejects.toThrow(/Cannot change required flag for plugin "optional" via daemon config patch/);
 
     // Mark guard as required.
     const requiredItem = await client.setPluginRequired("guard", true);
     expect(requiredItem.required).toBe(true);
+
+    // Cannot clear or modify a required plugin via patchDaemonConfig.
+    await expect(
+      client.patchDaemonConfig({
+        plugins: {
+          guard: { source: "directory", path: guardDir, enabled: true },
+          optional: { source: "directory", path: optionalDir, enabled: true },
+        },
+      }),
+    ).rejects.toThrow(/Cannot change required flag for plugin "guard" via daemon config patch/);
 
     // Cannot turn off pluginsEnabled while a required plugin is enabled.
     await expect(client.patchDaemonConfig({ pluginsEnabled: false })).rejects.toThrow(
