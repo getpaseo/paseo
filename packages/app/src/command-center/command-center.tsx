@@ -1378,7 +1378,7 @@ export function CommandCenter() {
                     renderRow={renderRow}
                     empty={empty}
                     frame={frame}
-                    onLayout={handleListLayout}
+                    onViewportLength={interaction.layout}
                     onTouchStart={interaction.beginManualScroll}
                     onEndReached={state.loadMore}
                   />

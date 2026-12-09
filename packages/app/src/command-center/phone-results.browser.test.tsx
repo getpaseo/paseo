@@ -17,6 +17,11 @@ const FRAME: CommandCenterResultsFrame = {
 };
 const SCREEN = { height: 600, width: 390 };
 const ignore = () => {};
+const UNDER_THE_BAR: CommandCenterResultsFrame = { ...FRAME, nearEndClearance: 80 };
+const viewportLengths: number[] = [];
+function recordViewportLength(length: number) {
+  viewportLengths.push(length);
+}
 const EMPTY = <Text testID="empty">No results</Text>;
 
 function rowsFor(titles: readonly string[]): readonly CommandCenterListRow[] {
@@ -48,7 +53,15 @@ function renderRow(row: CommandCenterListRow) {
   );
 }
 
-function Results({ rows }: { rows: readonly CommandCenterListRow[] }) {
+function Results({
+  rows,
+  frame = FRAME,
+  onViewportLength = ignore,
+}: {
+  rows: readonly CommandCenterListRow[];
+  frame?: CommandCenterResultsFrame;
+  onViewportLength?: (length: number) => void;
+}) {
   return (
     <View style={SCREEN}>
       <CommandCenterPhoneResults
@@ -56,8 +69,8 @@ function Results({ rows }: { rows: readonly CommandCenterListRow[] }) {
         rows={rows}
         renderRow={renderRow}
         empty={EMPTY}
-        frame={FRAME}
-        onLayout={ignore}
+        frame={frame}
+        onViewportLength={onViewportLength}
         onTouchStart={ignore}
         onEndReached={undefined}
       />
@@ -93,5 +106,19 @@ describe("CommandCenterPhoneResults", () => {
     view.rerender(<Results rows={rowsFor(["alpha.ts"])} />);
     await expectShownRows(view, ["section Files", "alpha.ts"]);
     expect(view.queryByTestId("empty")).toBeNull();
+  });
+
+  it("counts only the rows above the floating bar as in view, so a selection is scrolled clear of it", async () => {
+    viewportLengths.length = 0;
+    render(
+      <Results
+        rows={rowsFor(["alpha.ts"])}
+        frame={UNDER_THE_BAR}
+        onViewportLength={recordViewportLength}
+      />,
+    );
+    await waitFor(() =>
+      expect(viewportLengths.at(-1)).toBe(SCREEN.height - UNDER_THE_BAR.nearEndClearance),
+    );
   });
 });
