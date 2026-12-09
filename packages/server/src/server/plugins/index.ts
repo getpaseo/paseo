@@ -870,11 +870,11 @@ export class PluginService {
     await this.runtime.startPlugin(pluginId, sourcePath, canStart);
     await publishTurn;
     try {
-      const canPublish = () =>
+      const canPublishStart = () =>
         canStart() && this.runtime.catalog().some((plugin) => plugin.id === pluginId);
-      if (!canPublish()) return;
-      await this.publishProviderRegistrations(pluginId, sourcePath, canPublish);
-      if (!canPublish()) return;
+      if (!canPublishStart()) return;
+      await this.publishProviderRegistrations(pluginId, sourcePath, canPublishStart);
+      if (!canPublishStart()) return;
       this.publishUsageSources(pluginId);
       this.publishTunnelProviders(pluginId);
     } catch (error) {
