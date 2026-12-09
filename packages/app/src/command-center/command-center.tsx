@@ -30,7 +30,6 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
-import Search from "lucide-react-native/icons/search";
 import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
@@ -48,7 +47,7 @@ import { ArchivedBadge } from "@/components/archived-mark";
 import { StatusIcon } from "@/components/status-icon";
 import { useWorkspaceStatus } from "@/workspace-status";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
+import { SPACING, type Theme } from "@/styles/theme";
 import { HighlightedText, type HighlightedTextProps } from "@/components/ui/highlighted-text";
 import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
 import { MaterialFileIcon } from "@/components/material-file-icon";
@@ -65,7 +64,9 @@ import { getScrollOffsetToRevealItem } from "@/components/ui/scroll-reveal";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Shortcut } from "@/components/ui/shortcut";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { FloatingBarRow } from "@/components/ui/floating-bar";
+import { FloatingButton } from "@/components/ui/floating-action-button";
+import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usesCompactBottomSheet } from "@/constants/presentation";
@@ -130,8 +131,6 @@ const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
-const ThemedSearch = withUnistyles(Search, (theme) => ({ color: theme.colors.foregroundMuted }));
-const ThemedX = withUnistyles(X, (theme) => ({ color: theme.colors.foregroundMuted }));
 const KEYBOARD_SHOULD_PERSIST_TAPS = "always" as const;
 
 function createWorkspaceResultAction(serverId: string, workspaceId: string) {
@@ -1344,23 +1343,44 @@ export function CommandCenter() {
       })),
     [state.tabs, t],
   );
-  const scopeBar = state.activeSublist ? (
-    <View style={styles.sublistBar} testID="command-center-sublist-header">
-      <Button
-        variant="ghost"
-        size="sm"
-        leftIcon={ArrowLeft}
-        onPress={state.exitSublist}
-        accessibilityHint={t("common.actions.back")}
-        testID="command-center-sublist-back"
-        style={styles.sublistBackButton}
-        textStyle={styles.sublistTitle}
-      >
-        {state.activeSublist.title}
-      </Button>
-    </View>
-  ) : (
-    <CommandCenterTabPills options={tabOptions} value={state.tab} onValueChange={state.selectTab} />
+  const scopeBar = useMemo(
+    () =>
+      state.activeSublist ? (
+        <View style={styles.sublistBar} testID="command-center-sublist-header">
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={ArrowLeft}
+            onPress={state.exitSublist}
+            accessibilityHint={t("common.actions.back")}
+            testID="command-center-sublist-back"
+            style={styles.sublistBackButton}
+            textStyle={styles.sublistTitle}
+          >
+            {state.activeSublist.title}
+          </Button>
+        </View>
+      ) : (
+        <CommandCenterTabPills
+          options={tabOptions}
+          value={state.tab}
+          onValueChange={state.selectTab}
+        />
+      ),
+    [state.activeSublist, state.exitSublist, state.selectTab, state.tab, t, tabOptions],
+  );
+  const fullscreenField = useMemo(
+    () => (
+      <CommandCenterFullscreenField
+        inputRef={inputRef}
+        query={state.query}
+        onChangeQuery={state.setQuery}
+        onSubmit={submit}
+        onClose={state.close}
+        loading={state.fileSearchLoading}
+      />
+    ),
+    [inputRef, state.close, state.fileSearchLoading, state.query, state.setQuery, submit],
   );
   const placeholder = state.activeSublist?.placeholder ?? t(TAB_PLACEHOLDER_KEYS[state.tab]);
 
@@ -1372,23 +1392,20 @@ export function CommandCenter() {
           <CommandCenterFullscreen
             panelRef={overlayHandle.ref}
             onRequestClose={state.requestClose}
-            bar={
+            scopeBar={scopeBar}
+            fieldRow={fullscreenField}
+          >
+            {(endClearance) => (
               <>
-                <View style={styles.fullscreenScopeBar}>{scopeBar}</View>
-                <CommandCenterFullscreenField
-                  inputRef={inputRef}
-                  query={state.query}
-                  onChangeQuery={state.setQuery}
-                  onSubmit={submit}
-                  onClose={state.close}
-                  placeholder={placeholder}
-                  loading={state.fileSearchLoading}
+                {searchError}
+                <FlatList
+                  ref={listRef}
+                  inverted
+                  contentContainerStyle={styles.fullscreenResults(endClearance)}
+                  {...commonListProps}
                 />
               </>
-            }
-          >
-            {searchError}
-            <FlatList ref={listRef} inverted {...commonListProps} />
+            )}
           </CommandCenterFullscreen>
         </ActionScope>
       </OverlayLayerProvider>
@@ -1558,14 +1575,16 @@ function CommandCenterSearchHeader({
   );
 }
 
-/** The phone's search field: docked at the bottom, with a close button beside it. */
+/**
+ * The phone's search field and close button, floating above the keyboard. The tabs or the
+ * sub-list's Back above name the scope, so the field only says Search.
+ */
 function CommandCenterFullscreenField({
   inputRef,
   query,
   onChangeQuery,
   onSubmit,
   onClose,
-  placeholder,
   loading,
 }: {
   inputRef: React.RefObject<EditingTextInputHandle | null>;
@@ -1573,42 +1592,36 @@ function CommandCenterFullscreenField({
   onChangeQuery: (query: string) => void;
   onSubmit: () => void;
   onClose: () => void;
-  placeholder: string;
   loading: boolean;
 }) {
   const { t } = useTranslation();
+  const loadingLabel = t("shell.commandCenter.searchingFiles");
+  const loadingIndicator = useMemo(
+    () => <FileSearchLoadingIndicator loading={loading} label={loadingLabel} />,
+    [loading, loadingLabel],
+  );
   return (
-    <View style={styles.fullscreenFieldRow} testID="command-center-header">
-      <View style={styles.fullscreenField}>
-        <ThemedSearch size={ICON_SIZE.md} />
-        <TextInput
-          testID="command-center-input"
-          ref={inputRef}
-          initialValue={query}
-          onChangeText={onChangeQuery}
-          onSubmitEditing={onSubmit}
-          placeholder={placeholder}
-          style={[styles.input, styles.growingInput]}
-          autoCapitalize="none"
-          autoCorrect={false}
-          autoFocus
-        />
-        <FileSearchLoadingIndicator
-          loading={loading}
-          label={t("shell.commandCenter.searchingFiles")}
-        />
-      </View>
-      <PressHighlight
-        style={styles.fullscreenClose}
-        highlightStyle={styles.fullscreenClosePressed}
-        onPress={onClose}
-        accessibilityRole="button"
+    <FloatingBarRow>
+      <SearchField
+        ref={inputRef}
+        testID="command-center-input"
+        variant="floating"
+        fullWidth
+        value={query}
+        onChangeText={onChangeQuery}
+        onSubmitEditing={onSubmit}
+        placeholder={t("common.placeholders.search")}
+        clearAccessibilityLabel={t("shell.commandCenter.clearSearch")}
+        autoFocus
+        trailing={loadingIndicator}
+      />
+      <FloatingButton
+        icon={X}
         accessibilityLabel={t("common.actions.close")}
+        onPress={onClose}
         testID="command-center-close"
-      >
-        <ThemedX size={ICON_SIZE.lg} />
-      </PressHighlight>
-    </View>
+      />
+    </FloatingBarRow>
   );
 }
 
@@ -1842,36 +1855,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
-  fullscreenScopeBar: {
-    paddingTop: theme.spacing[3],
-  },
-  fullscreenFieldRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    paddingLeft: theme.spacing[4],
-    paddingRight: theme.spacing[2],
-    paddingBottom: theme.spacing[3],
-  },
-  fullscreenField: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 44,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface2,
-  },
-  fullscreenClose: {
-    width: 44,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.full,
-  },
-  fullscreenClosePressed: {
-    backgroundColor: theme.colors.surface2,
-  },
+  fullscreenResults: (endClearance: number) => ({
+    // The list is inverted, so its top padding is the end under the floating bar.
+    paddingTop: endClearance,
+  }),
 }));

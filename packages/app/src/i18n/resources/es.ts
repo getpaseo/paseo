@@ -99,6 +99,7 @@ export const es: TranslationResources = {
       workspacePlaceholder: "Buscar espacios de trabajo...",
       actionPlaceholder: "Buscar acciones...",
       searchingFiles: "Buscando archivos...",
+      clearSearch: "Borrar búsqueda",
       noMatches: "No hay coincidencias",
       actions: "Comportamiento",
       agent: "Agente",

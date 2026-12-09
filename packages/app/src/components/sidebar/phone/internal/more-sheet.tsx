@@ -13,6 +13,9 @@ import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SidebarHostsMenuPage } from "@/components/sidebar/sidebar-footer-overflow-menu";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
+import { DensityIcon } from "@/components/ui/density-icon";
+import type { IconButtonChromeState } from "@/components/ui/icon-button-chrome";
+import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -27,7 +30,6 @@ import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import type { PhonePlacement } from "@/sidebar-nav/phone-placement";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useOpenSidebarUsage } from "@/usage";
 import { buildSchedulesRoute } from "@/utils/host-routes";
 
@@ -41,22 +43,14 @@ export interface PhoneMoreActions {
   onOpenHostSettings: (serverId: string) => void;
 }
 
-const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedEllipsis = withUnistyles(Ellipsis);
-const ThemedArchive = withUnistyles(Archive);
-const ThemedCalendarClock = withUnistyles(CalendarClock);
-const ThemedCircleGauge = withUnistyles(CircleGauge);
-const ThemedFolderPlus = withUnistyles(FolderPlus);
-const ThemedServer = withUnistyles(Server);
-const ThemedCircleHelp = withUnistyles(CircleHelp);
-const ThemedSettings = withUnistyles(Settings);
-const archivedLeading = <ThemedArchive size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-const schedulesLeading = <ThemedCalendarClock size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-const usageLeading = <ThemedCircleGauge size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-const addProjectLeading = <ThemedFolderPlus size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-const hostsLeading = <ThemedServer size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-const helpLeading = <ThemedCircleHelp size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-const settingsLeading = <ThemedSettings size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
+const archivedLeading = <DensityIcon icon={Archive} size="sm" color="foregroundMuted" />;
+const schedulesLeading = <DensityIcon icon={CalendarClock} size="sm" color="foregroundMuted" />;
+const usageLeading = <DensityIcon icon={CircleGauge} size="sm" color="foregroundMuted" />;
+const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregroundMuted" />;
+const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
+const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;
+const settingsLeading = <DensityIcon icon={Settings} size="sm" color="foregroundMuted" />;
 
 const HOSTS_PAGE_ID = "hosts";
 const HELP_PAGE_ID = "help";
@@ -69,10 +63,12 @@ export function PhoneMoreSheet({
   placement,
   actions,
   triggerStyle,
+  glyphSize,
 }: {
   placement: PhonePlacement;
   actions: PhoneMoreActions;
-  triggerStyle: (state: { pressed: boolean }) => StyleProp<ViewStyle>;
+  triggerStyle: (state: IconButtonChromeState) => StyleProp<ViewStyle>;
+  glyphSize: number;
 }): ReactElement {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -127,7 +123,7 @@ export function PhoneMoreSheet({
         accessibilityLabel={t("sidebar.actions.more")}
         testID="sidebar-more"
       >
-        <ThemedEllipsis size={ICON_SIZE.lg} uniProps={mutedIconMapping} />
+        <ThemedEllipsis size={glyphSize} uniProps={foregroundIconColorMapping} />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         sheetTitle={t("sidebar.actions.more")}
@@ -214,6 +210,6 @@ export function PhoneMoreSheet({
 const styles = StyleSheet.create((theme) => ({
   pluginRows: {
     paddingHorizontal: theme.spacing[2],
-    gap: 2,
+    gap: theme.spacing[0.5],
   },
 }));
