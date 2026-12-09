@@ -22,16 +22,55 @@ export interface PinnedSidebarGroups {
   unpinnedProjects: SidebarProjectEntry[];
 }
 
-function projectWithoutPinnedWorkspaces(
-  project: SidebarProjectEntry,
-  pinnedWorkspaceKeys: ReadonlySet<string>,
-): SidebarProjectEntry {
-  const workspaces = project.workspaces.filter(
-    (workspace) => !pinnedWorkspaceKeys.has(workspace.workspaceKey),
-  );
-  // Keep the project even when every chat moved to Pinned. The project row owns
-  // its settings and new-workspace actions; chats are not its ownership boundary.
-  return workspaces.length === project.workspaces.length ? project : { ...project, workspaces };
+let cachedDefaultCollator: Intl.Collator | null = null;
+
+function getDefaultCollator(): Intl.Collator {
+  if (cachedDefaultCollator === null) {
+    cachedDefaultCollator = new Intl.Collator();
+  }
+  return cachedDefaultCollator;
+}
+
+const ISO_UTC_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+// Checks for ISO-8601 UTC timestamps ("YYYY-MM-DDTHH:mm:ssZ" or with ".<digits>Z").
+// For this format (and empty string ""), lexicographical code-unit order matches
+// String.prototype.localeCompare across all pairs, including mixed fractional lengths.
+function isIsoUtcTimestamp(value: string): boolean {
+  return value.length >= 20 && ISO_UTC_TIMESTAMP_RE.test(value);
+}
+
+function comparePinnedEntriesDesc(a: { pinnedAt: string }, b: { pinnedAt: string }): number {
+  if (b.pinnedAt < a.pinnedAt) {
+    return -1;
+  }
+  if (b.pinnedAt > a.pinnedAt) {
+    return 1;
+  }
+  return 0;
+}
+
+export function collectSidebarPinServerIds(projects: readonly SidebarProjectEntry[]): string[] {
+  const seen = new Set<string>();
+  const serverIds: string[] = [];
+  let lastServerId: string | undefined;
+
+  for (let projectIndex = 0; projectIndex < projects.length; projectIndex += 1) {
+    const workspaces = projects[projectIndex]!.workspaces;
+    for (let workspaceIndex = 0; workspaceIndex < workspaces.length; workspaceIndex += 1) {
+      const serverId = workspaces[workspaceIndex]!.serverId;
+      if (serverId === lastServerId) {
+        continue;
+      }
+      lastServerId = serverId;
+      if (!seen.has(serverId)) {
+        seen.add(serverId);
+        serverIds.push(serverId);
+      }
+    }
+  }
+
+  return serverIds;
 }
 
 function buildPinnedSidebarKeys(
@@ -74,15 +113,7 @@ export function usePinnedSidebarKeys(projects: SidebarProjectEntry[]): PinnedSid
     pinnedWorkspaceKeys: [],
     pinnedAtByKey: {},
   });
-  const serverIds = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          projects.flatMap((project) => project.workspaces.map((workspace) => workspace.serverId)),
-        ),
-      ),
-    [projects],
-  );
+  const serverIds = useMemo(() => collectSidebarPinServerIds(projects), [projects]);
   const workspaceMaps = useStoreWithEqualityFn(
     useSessionStore,
     (state) => serverIds.map((serverId) => state.sessions[serverId]?.workspaces ?? null),
@@ -124,20 +155,56 @@ export function splitPinnedSidebarGroups(input: {
   const pinnedChats: SidebarWorkspacePlacement[] = [];
   const unpinnedProjects: SidebarProjectEntry[] = [];
 
-  for (const project of projects) {
-    for (const workspace of project.workspaces) {
+  for (let projectIndex = 0; projectIndex < projects.length; projectIndex += 1) {
+    const project = projects[projectIndex]!;
+    const workspaces = project.workspaces;
+    let unpinnedWorkspaces: SidebarWorkspacePlacement[] | null = null;
+
+    for (let workspaceIndex = 0; workspaceIndex < workspaces.length; workspaceIndex += 1) {
+      const workspace = workspaces[workspaceIndex]!;
       if (pinnedWorkspaceKeySet.has(workspace.workspaceKey)) {
         pinnedChats.push(workspace);
+        if (unpinnedWorkspaces === null) {
+          unpinnedWorkspaces = workspaces.slice(0, workspaceIndex);
+        }
+      } else if (unpinnedWorkspaces !== null) {
+        unpinnedWorkspaces.push(workspace);
       }
     }
-    unpinnedProjects.push(projectWithoutPinnedWorkspaces(project, pinnedWorkspaceKeySet));
+
+    // Keep the project even when every chat moved to Pinned. The project row owns
+    // its settings and new-workspace actions; chats are not its ownership boundary.
+    unpinnedProjects.push(
+      unpinnedWorkspaces === null ? project : { ...project, workspaces: unpinnedWorkspaces },
+    );
   }
 
-  pinnedChats.sort((a, b) =>
-    (keys.pinnedAtByKey[b.workspaceKey] ?? "").localeCompare(
-      keys.pinnedAtByKey[a.workspaceKey] ?? "",
-    ),
-  );
+  if (pinnedChats.length > 1) {
+    const pinnedAtByKey = keys.pinnedAtByKey;
+    const pinnedCount = pinnedChats.length;
+    const entries: Array<{ workspace: SidebarWorkspacePlacement; pinnedAt: string }> = [];
+    let allIsoUtc = true;
+
+    for (let index = 0; index < pinnedCount; index += 1) {
+      const workspace = pinnedChats[index]!;
+      const pinnedAt = pinnedAtByKey[workspace.workspaceKey] ?? "";
+      entries.push({ workspace, pinnedAt });
+      if (allIsoUtc && pinnedAt.length > 0 && !isIsoUtcTimestamp(pinnedAt)) {
+        allIsoUtc = false;
+      }
+    }
+
+    if (allIsoUtc) {
+      entries.sort(comparePinnedEntriesDesc);
+    } else {
+      const collator = getDefaultCollator();
+      entries.sort((a, b) => collator.compare(b.pinnedAt, a.pinnedAt));
+    }
+
+    for (let index = 0; index < pinnedCount; index += 1) {
+      pinnedChats[index] = entries[index]!.workspace;
+    }
+  }
 
   return {
     pinnedChats: applyStoredOrdering({
