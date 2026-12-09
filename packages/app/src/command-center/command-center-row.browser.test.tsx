@@ -87,25 +87,16 @@ describe("CommandCenterResultRow", () => {
         <CommandCenterResultRow
           result={newAgent}
           height={32}
-          query=""
-          active={false}
-          pointerHoverEnabled={false}
           onSelect={onSelect}
         />
         <CommandCenterResultRow
           result={searchFiles}
           height={32}
-          query=""
-          active={true}
-          pointerHoverEnabled={false}
           onSelect={onSelect}
         />
         <CommandCenterResultRow
           result={changeTheme}
           height={32}
-          query=""
-          active={false}
-          pointerHoverEnabled={false}
           onSelect={onSelect}
         />
       </View>,
@@ -155,9 +146,6 @@ describe("CommandCenterResultRow", () => {
         <CommandCenterResultRow
           result={longRow}
           height={32}
-          query=""
-          active={false}
-          pointerHoverEnabled={false}
           onSelect={vi.fn()}
         />
       </View>,

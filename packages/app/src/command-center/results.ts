@@ -113,8 +113,6 @@ export interface CommandCenterContributionResult {
   kind: "contribution";
   id: string;
   contribution: CommandCenterContribution;
-  /** How well this row matches the query. Absent when the query is empty. */
-  score?: CommandCenterScore;
   /** Runs a leaf contribution; absent when `contribution.sublist` enters a sub-list instead. */
   run?: () => void | Promise<void>;
 }
@@ -303,8 +301,29 @@ function compareResultSections(
   return left.rank - right.rank || left.id.localeCompare(right.id);
 }
 
-function resultScore(result: CommandCenterResult): CommandCenterScore | undefined {
-  return result.kind === "contribution" ? result.score : undefined;
+/**
+ * One result per contribution, the same object on every keystroke, so its list row does not
+ * re-render while the contribution stays in the list. How well it matches is not part of it.
+ */
+const contributionResults = new WeakMap<
+  CommandCenterContribution,
+  CommandCenterContributionResult
+>();
+
+function contributionResult(
+  contribution: CommandCenterContribution,
+): CommandCenterContributionResult {
+  let result = contributionResults.get(contribution);
+  if (!result) {
+    result = {
+      kind: "contribution",
+      id: contribution.id,
+      contribution,
+      run: contribution.run,
+    };
+    contributionResults.set(contribution, result);
+  }
+  return result;
 }
 
 /** A built-in row that orders by how recently it saw activity. */
@@ -328,6 +347,7 @@ export function buildContributionSections(
 ): CommandCenterResultSection[] {
   const groups = new Map<string, MutableCommandCenterResultSection>();
   const registryIndexById = new Map<string, number>();
+  const scoreById = new Map<string, CommandCenterScore>();
   const hasQuery = Boolean(query.trim());
 
   for (const [index, contribution] of contributions.entries()) {
@@ -352,13 +372,8 @@ export function buildContributionSections(
       results: [],
     };
     registryIndexById.set(contribution.id, index);
-    section.results.push({
-      kind: "contribution",
-      id: contribution.id,
-      contribution,
-      score,
-      run: contribution.run,
-    });
+    section.results.push(contributionResult(contribution));
+    if (score) scoreById.set(contribution.id, score);
     if (score && (!section.score || compareCommandCenterScores(score, section.score) < 0)) {
       section.score = score;
     }
@@ -371,8 +386,8 @@ export function buildContributionSections(
 
   for (const section of sections) {
     section.results.sort((left, right) => {
-      const leftScore = resultScore(left);
-      const rightScore = resultScore(right);
+      const leftScore = scoreById.get(left.id);
+      const rightScore = scoreById.get(right.id);
       const delta = leftScore && rightScore ? compareCommandCenterScores(leftScore, rightScore) : 0;
       if (delta !== 0) return delta;
       return (registryIndexById.get(left.id) ?? 0) - (registryIndexById.get(right.id) ?? 0);

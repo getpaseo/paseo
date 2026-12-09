@@ -49,7 +49,6 @@ import { useWorkspaceStatus } from "@/workspace-status";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { SPACING, type Theme } from "@/styles/theme";
 import { HighlightedText, type HighlightedTextProps } from "@/components/ui/highlighted-text";
-import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import { useProviderIcon } from "@/components/provider-icons";
 import { ProjectIconView } from "@/components/project-icon-view";
@@ -121,6 +120,13 @@ import {
   type CommandCenterTab,
 } from "./tabs";
 import { createCommandCenterInteraction, type CommandCenterInteraction } from "./interaction";
+import { CommandCenterPhoneResults, type CommandCenterListScroller } from "./phone-results";
+import {
+  CommandCenterRowStateProvider,
+  useCommandCenterPointerHover,
+  useIsActiveCommandCenterRow,
+  useQueryHighlightRanges,
+} from "./row-state";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
 import { CommandCenterFullscreen } from "./fullscreen";
 
@@ -353,8 +359,6 @@ interface CommandCenterState {
   selectTab(tab: CommandCenterTab): void;
   query: string;
   setQuery(query: string): void;
-  activeId: string | null;
-  pointerHoverEnabled: boolean;
   rows: readonly CommandCenterListRow[];
   offsets: readonly number[];
   fileSearchLoading: boolean;
@@ -474,10 +478,9 @@ function useCommandCenterState(
   const setSublist = useKeyboardShortcutsStore((state) => state.setCommandCenterSublist);
   const snapshot = useCommandCenterContributions();
   const previousOpenRef = useRef(open);
-  const { query, activeId, pointerHoverEnabled } = useSyncExternalStore(
-    interaction.subscribe,
-    interaction.getSnapshot,
-  );
+  // Only the query: rows read the active row and hover themselves (see `./row-state`), so moving
+  // the active row does not re-render the command center.
+  const query = useSyncExternalStore(interaction.subscribe, () => interaction.getSnapshot().query);
   const activeWorkspace = useActiveWorkspaceSelection();
   const hasWorkspace = activeWorkspace !== null;
   const tabs = availableCommandCenterTabs();
@@ -748,8 +751,6 @@ function useCommandCenterState(
     selectTab,
     query,
     setQuery: interaction.setQuery,
-    activeId,
-    pointerHoverEnabled,
     rows: projection.rows,
     offsets: projection.offsets,
     fileSearchLoading,
@@ -767,21 +768,17 @@ function useCommandCenterState(
 interface ResultRowProps {
   result: CommandCenterResult;
   height: number;
-  query: string;
-  active: boolean;
-  pointerHoverEnabled: boolean;
   onSelect(result: CommandCenterResult): void;
 }
 
 export const CommandCenterResultRow = memo(function ResultRow({
   result,
   height,
-  query,
-  active,
-  pointerHoverEnabled,
   onSelect,
 }: ResultRowProps) {
   recordRenderProfileReasons(`CommandCenterResultRow:${result.id}`, ["render"]);
+  const active = useIsActiveCommandCenterRow(result.id);
+  const pointerHoverEnabled = useCommandCenterPointerHover();
   const press = useCallback(() => onSelect(result), [onSelect, result]);
   const presentation = result.kind === "contribution" ? result.contribution.presentation : null;
   const choice = presentation?.kind === "choice" ? presentation : null;
@@ -829,7 +826,7 @@ export const CommandCenterResultRow = memo(function ResultRow({
         } else if (showHover) {
           backdrop = "surfaceHover";
         }
-        return <ResultContent result={result} query={query} backdrop={backdrop} />;
+        return <ResultContent result={result} backdrop={backdrop} />;
       }}
     </Pressable>
   );
@@ -839,12 +836,8 @@ export const CommandCenterResultRow = memo(function ResultRow({
  * Text with the query's terms marked. Marks use the same matcher options the rows were ranked
  * with, so a mark always points at something that made the row match.
  */
-function QueryHighlightedText({
-  query,
-  text,
-  ...props
-}: { query: string } & Omit<HighlightedTextProps, "ranges">) {
-  const ranges = useMemo(() => findHighlightRanges(query, text), [query, text]);
+function QueryHighlightedText({ text, ...props }: Omit<HighlightedTextProps, "ranges">) {
+  const ranges = useQueryHighlightRanges(text);
   return <HighlightedText text={text} ranges={ranges} {...props} />;
 }
 
@@ -854,12 +847,10 @@ function QueryHighlightedText({
  * time out of what the query matches. It keeps itself current while the command center is open.
  */
 function SubtitleWithTimestamp({
-  query,
   subtitle,
   activityAt,
   testID,
 }: {
-  query: string;
   subtitle: string;
   activityAt: Date | null;
   testID: string;
@@ -868,7 +859,6 @@ function SubtitleWithTimestamp({
   return (
     <View style={styles.subtitleLine}>
       <QueryHighlightedText
-        query={query}
         text={subtitle}
         style={[styles.subtitle, styles.subtitleText]}
         numberOfLines={1}
@@ -895,11 +885,9 @@ function SubtitleWithTimestamp({
 function MatchedAgentLine({
   agent,
   serverId,
-  query,
 }: {
   agent: CommandCenterWorkspaceAgent;
   serverId: string;
-  query: string;
 }) {
   const ProviderIcon = useProviderIcon(agent.provider, serverId);
   const Icon = useMemo(() => withUnistyles(ProviderIcon, providerIconMapping), [ProviderIcon]);
@@ -909,7 +897,6 @@ function MatchedAgentLine({
         <Icon size={12} />
       </View>
       <QueryHighlightedText
-        query={query}
         text={agent.title}
         style={[styles.subtitle, styles.subtitleText]}
         numberOfLines={1}
@@ -954,7 +941,7 @@ function DecorativeProjectIcon({ project }: { project: CommandCenterWorkspaceRes
   );
 }
 
-function FileResultContent({ result, query }: { result: CommandCenterFileResult; query: string }) {
+function FileResultContent({ result }: { result: CommandCenterFileResult }) {
   return (
     <View style={styles.rowContent}>
       <View style={[styles.rowMain, styles.rowMainSingleLine]}>
@@ -963,7 +950,6 @@ function FileResultContent({ result, query }: { result: CommandCenterFileResult;
         </View>
         <Text style={styles.fileLine} numberOfLines={1} testID="command-center-file-line">
           <QueryHighlightedText
-            query={query}
             text={result.title}
             style={styles.fileName}
             testID="command-center-file-name"
@@ -971,7 +957,7 @@ function FileResultContent({ result, query }: { result: CommandCenterFileResult;
           {result.subtitle ? (
             <Text style={styles.filePath} testID="command-center-file-path">
               {" "}
-              <QueryHighlightedText query={query} text={result.subtitle} />
+              <QueryHighlightedText text={result.subtitle} />
             </Text>
           ) : null}
         </Text>
@@ -982,11 +968,9 @@ function FileResultContent({ result, query }: { result: CommandCenterFileResult;
 
 function WorkspaceResultContent({
   result,
-  query,
   backdrop,
 }: {
   result: CommandCenterWorkspaceResult;
-  query: string;
   backdrop: SurfaceBackdrop;
 }) {
   const key = result.id.slice("workspace:".length);
@@ -1002,24 +986,14 @@ function WorkspaceResultContent({
           )}
         </View>
         <View style={styles.textContent}>
-          <QueryHighlightedText
-            query={query}
-            text={result.title}
-            style={styles.title}
-            numberOfLines={1}
-          />
+          <QueryHighlightedText text={result.title} style={styles.title} numberOfLines={1} />
           <SubtitleWithTimestamp
-            query={query}
             subtitle={result.subtitle}
             activityAt={result.activityAt}
             testID="command-center-workspace-subtitle"
           />
           {result.matchedAgent ? (
-            <MatchedAgentLine
-              agent={result.matchedAgent}
-              serverId={result.serverId}
-              query={query}
-            />
+            <MatchedAgentLine agent={result.matchedAgent} serverId={result.serverId} />
           ) : null}
         </View>
       </View>
@@ -1030,10 +1004,8 @@ function WorkspaceResultContent({
 
 function ActionResultContent({
   result,
-  query,
 }: {
   result: Extract<CommandCenterResult, { kind: "contribution" }>;
-  query: string;
 }) {
   const shortcutsAvailable = useHardwareKeyboardPresent();
   const presentation = result.contribution.presentation;
@@ -1058,7 +1030,6 @@ function ActionResultContent({
           {hasSublist ? (
             <View style={styles.titleRow}>
               <QueryHighlightedText
-                query={query}
                 text={presentation.title}
                 style={titleStyle}
                 numberOfLines={1}
@@ -1074,16 +1045,10 @@ function ActionResultContent({
               </View>
             </View>
           ) : (
-            <QueryHighlightedText
-              query={query}
-              text={presentation.title}
-              style={titleStyle}
-              numberOfLines={1}
-            />
+            <QueryHighlightedText text={presentation.title} style={titleStyle} numberOfLines={1} />
           )}
           {presentation.subtitle ? (
             <QueryHighlightedText
-              query={query}
               text={presentation.subtitle}
               style={styles.subtitle}
               numberOfLines={1}
@@ -1109,10 +1074,8 @@ function ActionResultContent({
 
 function ChoiceResultContent({
   result,
-  query,
 }: {
   result: Extract<CommandCenterResult, { kind: "contribution" }>;
-  query: string;
 }) {
   const presentation = result.contribution.presentation;
   if (presentation.kind !== "choice") return null;
@@ -1133,7 +1096,6 @@ function ChoiceResultContent({
             >
               {index > 0 ? <ThemedChevronRight size={13} strokeWidth={2} /> : null}
               <QueryHighlightedText
-                query={query}
                 text={part}
                 style={
                   index === presentation.path.length - 1
@@ -1157,34 +1119,36 @@ function ChoiceResultContent({
 
 function ResultContent({
   result,
-  query,
   backdrop,
 }: {
   result: CommandCenterResult;
-  query: string;
   backdrop: SurfaceBackdrop;
 }) {
   if (result.kind === "file") {
-    return <FileResultContent result={result} query={query} />;
+    return <FileResultContent result={result} />;
   }
   if (result.kind === "workspace") {
-    return <WorkspaceResultContent result={result} query={query} backdrop={backdrop} />;
+    return <WorkspaceResultContent result={result} backdrop={backdrop} />;
   }
   if (result.contribution.presentation.kind === "action") {
-    return <ActionResultContent result={result} query={query} />;
+    return <ActionResultContent result={result} />;
   }
-  return <ChoiceResultContent result={result} query={query} />;
+  return <ChoiceResultContent result={result} />;
 }
 
-function SectionRow({ row }: { row: Extract<CommandCenterListRow, { kind: "section" }> }) {
-  const style = useMemo(() => [styles.section, { height: row.height }], [row.height]);
+const SectionRow = memo(function SectionRow({
+  title,
+  divider,
+  height,
+}: Pick<Extract<CommandCenterListRow, { kind: "section" }>, "title" | "divider" | "height">) {
+  const style = useMemo(() => [styles.section, { height }], [height]);
   return (
     <View style={style}>
-      {row.divider ? <View style={styles.sectionDivider} /> : null}
-      {row.title ? <Text style={styles.sectionLabel}>{row.title}</Text> : null}
+      {divider ? <View style={styles.sectionDivider} /> : null}
+      {title ? <Text style={styles.sectionLabel}>{title}</Text> : null}
     </View>
   );
-}
+});
 
 // Escape arrives without asking; it is registered for `agent.interrupt` anyway.
 // Backspace stays off deliberately — on web it returns a tab to All when the field is empty,
@@ -1202,7 +1166,11 @@ const TAB_PLACEHOLDER_KEYS = {
 export function CommandCenter() {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const listRef = useRef<FlatList<CommandCenterListRow>>(null);
+  // The phone's LegendList or the panel's FlatList: both scroll by offset.
+  const listRef = useRef<CommandCenterListScroller | null>(null);
+  const setList = useCallback((list: CommandCenterListScroller | null) => {
+    listRef.current = list;
+  }, []);
   const inputRef = useRef<EditingTextInputHandle>(null);
   const showFullscreen = isCompact && usesCompactBottomSheet;
   const getInputHandle = useCallback(() => inputRef.current, []);
@@ -1231,21 +1199,18 @@ export function CommandCenter() {
     },
     [interaction],
   );
-  const renderItem = useCallback(
-    ({ item }: ListRenderItemInfo<CommandCenterListRow>) =>
-      item.kind === "section" ? (
-        <SectionRow row={item} />
+  const renderRow = useCallback(
+    (row: CommandCenterListRow) =>
+      row.kind === "section" ? (
+        <SectionRow title={row.title} divider={row.divider} height={row.height} />
       ) : (
-        <CommandCenterResultRow
-          result={item.result}
-          height={item.height}
-          query={state.query}
-          active={item.result.id === state.activeId}
-          pointerHoverEnabled={state.pointerHoverEnabled}
-          onSelect={state.select}
-        />
+        <CommandCenterResultRow result={row.result} height={row.height} onSelect={state.select} />
       ),
-    [state.activeId, state.pointerHoverEnabled, state.query, state.select],
+    [state.select],
+  );
+  const renderItem = useCallback(
+    ({ item }: ListRenderItemInfo<CommandCenterListRow>) => renderRow(item),
+    [renderRow],
   );
   const getItemLayout = useCallback(
     (_data: ArrayLike<CommandCenterListRow> | null | undefined, index: number) => ({
@@ -1404,17 +1369,21 @@ export function CommandCenter() {
             onListScroll={handleListScroll}
             onListScrollBeginDrag={interaction.beginManualScroll}
           >
-            {({ nearEndClearance, list }) => (
+            {(frame) => (
               <>
                 {searchError}
-                <FlatList
-                  ref={listRef}
-                  inverted
-                  contentContainerStyle={styles.fullscreenResults(nearEndClearance)}
-                  {...commonListProps}
-                  initialNumToRender={FULLSCREEN_INITIAL_ROWS}
-                  {...list}
-                />
+                <CommandCenterRowStateProvider value={interaction}>
+                  <CommandCenterPhoneResults
+                    listRef={setList}
+                    rows={state.rows}
+                    renderRow={renderRow}
+                    empty={empty}
+                    frame={frame}
+                    onLayout={handleListLayout}
+                    onTouchStart={interaction.beginManualScroll}
+                    onEndReached={state.loadMore}
+                  />
+                </CommandCenterRowStateProvider>
               </>
             )}
           </CommandCenterFullscreen>
@@ -1451,7 +1420,9 @@ export function CommandCenter() {
               />
               <View style={styles.tabBar}>{scopeBar}</View>
               {searchError}
-              <FlatList ref={listRef} {...commonListProps} />
+              <CommandCenterRowStateProvider value={interaction}>
+                <FlatList ref={setList} {...commonListProps} />
+              </CommandCenterRowStateProvider>
             </View>
           </View>
         </ActionScope>
@@ -1655,13 +1626,6 @@ function FileSearchLoadingIndicator({ loading, label }: { loading: boolean; labe
     </View>
   );
 }
-
-/**
- * The phone list renders its whole first window as it opens, before the keyboard starts to rise.
- * Rendered in batches, the last rows would commit during the keyboard's motion, and the list and
- * bar would stall behind the keyboard for those frames.
- */
-const FULLSCREEN_INITIAL_ROWS = 40;
 
 const styles = StyleSheet.create((theme) => ({
   overlay: {
@@ -1877,8 +1841,4 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
-  fullscreenResults: (nearEndClearance: number) => ({
-    // The list is inverted, so its top padding is the end under the floating bar.
-    paddingTop: nearEndClearance,
-  }),
 }));
