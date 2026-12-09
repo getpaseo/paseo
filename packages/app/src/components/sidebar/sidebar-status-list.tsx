@@ -142,6 +142,8 @@ interface StatusWorkspaceListProps {
   sidebarFilterEmpty?: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
+  /** Scrolls ahead of the Pinned section. */
+  leading?: ReactNode;
 }
 
 export function SidebarStatusWorkspaceList({
@@ -158,6 +160,7 @@ export function SidebarStatusWorkspaceList({
   sidebarFilterEmpty = false,
   parentGestureRef,
   dragGestureHostActive,
+  leading,
 }: StatusWorkspaceListProps) {
   const { t } = useTranslation();
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
@@ -389,7 +392,13 @@ export function SidebarStatusWorkspaceList({
 
   return (
     <View style={styles.container}>
-      <SidebarListScroll testID="sidebar-status-list-scroll">{content}</SidebarListScroll>
+      <SidebarListScroll
+        leading={leading}
+        parentGestureRef={parentGestureRef}
+        testID="sidebar-status-list-scroll"
+      >
+        {content}
+      </SidebarListScroll>
     </View>
   );
 }

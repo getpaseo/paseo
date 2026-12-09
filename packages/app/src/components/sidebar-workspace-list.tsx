@@ -262,6 +262,8 @@ interface SidebarWorkspaceListProps {
   /** Gesture ref for coordinating with parent gestures (e.g., sidebar close) */
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
+  /** Scrolls ahead of the Pinned section. */
+  leading?: ReactNode;
 }
 
 interface ProjectHeaderRowProps {
@@ -1993,6 +1995,7 @@ export function SidebarWorkspaceList({
   onImportSession,
   parentGestureRef,
   dragGestureHostActive,
+  leading,
 }: SidebarWorkspaceListProps) {
   const pathname = usePathname();
   const hosts = useHosts();
@@ -2070,6 +2073,7 @@ export function SidebarWorkspaceList({
         sidebarFilterEmpty={sidebarFilterEmpty}
         parentGestureRef={parentGestureRef}
         dragGestureHostActive={dragGestureHostActive}
+        leading={leading}
       />
     ) : (
       <ProjectModeList
@@ -2093,6 +2097,7 @@ export function SidebarWorkspaceList({
         supportsPinningByServerId={supportsPinningByServerId}
         onToggleWorkspacePin={onToggleWorkspacePin}
         onPinnedWorkspaceReorder={handlePinnedWorkspaceReorder}
+        leading={leading}
       />
     );
 
@@ -2134,6 +2139,7 @@ function SidebarGroupedModeList({
   sidebarFilterEmpty,
   parentGestureRef,
   dragGestureHostActive,
+  leading,
 }: {
   workspaceGroups: SidebarWorkspaceGroup[];
   pinnedGroups: PinnedSidebarGroups;
@@ -2148,6 +2154,7 @@ function SidebarGroupedModeList({
   sidebarFilterEmpty: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
+  leading?: ReactNode;
 }) {
   const showShortcutBadges = useShowShortcutBadges();
   const pinnedWorkspaces = useMemo(
@@ -2174,6 +2181,7 @@ function SidebarGroupedModeList({
       sidebarFilterEmpty={sidebarFilterEmpty}
       parentGestureRef={parentGestureRef}
       dragGestureHostActive={dragGestureHostActive}
+      leading={leading}
     />
   );
 }
@@ -2199,6 +2207,7 @@ function ProjectModeList({
   supportsPinningByServerId,
   onToggleWorkspacePin,
   onPinnedWorkspaceReorder,
+  leading,
 }: Omit<
   SidebarWorkspaceListProps,
   | "workspaceGroups"
@@ -2341,20 +2350,6 @@ function ProjectModeList({
       return keys;
     });
   }, []);
-  const nativeScrollGestureProps = useMemo(
-    () =>
-      parentGestureRef
-        ? ({
-            // NestableScrollContainer forwards props to an RNGH FlatList. Keep
-            // vertical scroll and sidebar close pan simultaneous: vertical
-            // intent scrolls immediately, clear horizontal intent can still
-            // activate close from inside the list.
-            simultaneousHandlers: parentGestureRef,
-          } as object)
-        : undefined,
-    [parentGestureRef],
-  );
-
   useEffect(() => {
     const timeouts = creatingWorkspaceTimeoutsRef.current;
     return () => {
@@ -2703,7 +2698,8 @@ function ProjectModeList({
   return (
     <View style={styles.container}>
       <SidebarListScroll
-        nativeScrollProps={nativeScrollGestureProps}
+        leading={leading}
+        parentGestureRef={parentGestureRef}
         testID="sidebar-project-workspace-list-scroll"
       >
         {content}

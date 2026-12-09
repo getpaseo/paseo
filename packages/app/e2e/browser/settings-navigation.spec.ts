@@ -16,6 +16,7 @@ import {
   openSettingsFromCompactSidebar,
   captureCompactSidebarContext,
   expectCompactSidebarOpen,
+  expectCompactSidebarListOnScreen,
   closeCompactSidebar,
   scrollSettingsSidebarToEnd,
   revealSettingsSidebarSection,
@@ -619,7 +620,7 @@ test.describe("Settings — compact master-detail", () => {
     expect(
       workspaceFrames.every((frame) => Math.abs((frame.closeX ?? Infinity) - firstX!) < 1),
     ).toBe(true);
-    await expectCompactSidebarOpen(page);
+    await expectCompactSidebarListOnScreen(page);
     await expectContextPreserved();
     await openSettingsFromCompactSidebar(page);
     const backFrames = await captureCompactSidebarReturn(page, async () => {
@@ -638,7 +639,7 @@ test.describe("Settings — compact master-detail", () => {
     );
     expect(backWorkspaceFrames.length).toBeGreaterThan(0);
     expect(backWorkspaceFrames.every((frame) => frame.sidebarVisible)).toBe(true);
-    await expectCompactSidebarOpen(page);
+    await expectCompactSidebarListOnScreen(page);
     await closeCompactSidebar(page);
   });
 

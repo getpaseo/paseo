@@ -1020,6 +1020,14 @@ export async function expectCompactSidebarOpen(page: Page) {
   await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeInViewport();
 }
 
+/**
+ * Open, wherever the list is scrolled to. The close button leads the nav rows and scrolls away
+ * with them.
+ */
+export async function expectCompactSidebarListOnScreen(page: Page) {
+  await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeInViewport();
+}
+
 export async function closeCompactSidebar(page: Page) {
   await page.getByRole("button", { name: "Close sidebar", exact: true }).click();
   await expect(

@@ -648,12 +648,30 @@ function MobileSidebar({
     [insetsTop, insetsBottom, theme.colors.surfaceSidebar],
   );
 
-  const navRows = (
-    <SidebarNavRows
-      style={styles.mobileNavRowsGroup}
-      onBeforeNavigate={closeSidebar}
-      firstRowTrailing={closeButton}
-    />
+  const navRows = useMemo(
+    () => (
+      <SidebarNavRows
+        style={styles.mobileNavRowsGroup}
+        onBeforeNavigate={closeSidebar}
+        firstRowTrailing={closeButton}
+      />
+    ),
+    [closeSidebar, closeButton],
+  );
+  // The nav rows lead the workspace list and scroll with it. What stands in for the list has no
+  // scroller to put them in, so they sit above it in their own.
+  const navInList = useMemo(
+    () => (
+      <>
+        {navRows}
+        <SidebarSeparator testID="sidebar-nav-separator" />
+      </>
+    ),
+    [navRows],
+  );
+  const navAboveList = useMemo(
+    () => <SidebarNavScroll closeGestureRef={closeGestureRef}>{navRows}</SidebarNavScroll>,
+    [closeGestureRef, navRows],
   );
 
   return (
@@ -664,16 +682,19 @@ function MobileSidebar({
     >
       <View style={styles.sidebarContent}>
         <WindowChromeSafeArea placement="below" />
-        <SidebarNavScroll closeGestureRef={closeGestureRef}>{navRows}</SidebarNavScroll>
 
-        <SidebarViewSlot dismiss={handleWorkspacePress}>
+        <SidebarViewSlot dismiss={handleWorkspacePress} aboveReplacement={navAboveList}>
           <SidebarToastRegion active={active}>
             {isInitialLoad && !hasActiveHostFilter ? (
-              <SidebarToastStage>
-                <SidebarAgentListSkeleton />
-              </SidebarToastStage>
+              <>
+                {navAboveList}
+                <SidebarToastStage>
+                  <SidebarAgentListSkeleton />
+                </SidebarToastStage>
+              </>
             ) : (
               <SidebarWorkspaceList
+                leading={navInList}
                 collapsedProjectKeys={collapsedProjectKeys}
                 onToggleProjectCollapsed={toggleProjectCollapsed}
                 shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
@@ -717,9 +738,9 @@ interface SidebarNavScrollProps {
   children: ReactNode;
 }
 
-// The capped, scrolling nav block shared by the mobile and desktop sidebars, with the
-// divider below it. The divider is a sibling because Unistyles does not patch the
-// gesture-handler ScrollView.
+// The capped, scrolling nav block above the desktop list, and above whatever stands in for
+// the mobile one, with the divider below it. The divider is a sibling because Unistyles does
+// not patch the gesture-handler ScrollView.
 function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScrollProps) {
   return (
     <>

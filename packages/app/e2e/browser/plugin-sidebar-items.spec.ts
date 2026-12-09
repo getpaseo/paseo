@@ -31,6 +31,7 @@ import {
   setFooterItemVisible,
 } from "../support/helpers/sidebar-nav-settings";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { openMobileAgentSidebar, selectSidebarGrouping } from "../support/helpers/sidebar";
 import { getServerId } from "../support/helpers/server-id";
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
 import { claudeAndCodexReports } from "../support/helpers/usage-sidebar-item";
@@ -194,37 +195,46 @@ test.describe("Plugin sidebar items", () => {
     await cleanup();
   });
 
-  test("a short compact sidebar keeps workspaces usable while navigation scrolls", async ({
-    page,
-  }) => {
-    // The footer's Usage row would take a touch-sized row of this short phone's height.
-    await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
+  test("on a phone the nav rows scroll with the workspace list", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 600 });
     await gotoAppShell(page);
     await approveSidebarPluginsInUi(page);
-    await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
+    await openMobileAgentSidebar(page);
     await expect(botRow(page, "status")).toBeAttached();
     const workspace = visibleTestId(page, `sidebar-workspace-row-${getServerId()}:${workspaceId}`);
-    await expect(workspace).toBeInViewport({ ratio: 1 });
+    const firstNavRow = visibleTestId(page, "sidebar-global-new-workspace");
 
-    await test.step("scrolling navigation reaches its last row without moving workspaces", async () => {
-      const before = await boxOf(workspace);
-      await visibleTestId(page, "sidebar-global-new-workspace").hover();
-      await page.mouse.wheel(0, 800);
-      await expect(botRow(page, "status")).toBeInViewport({ ratio: 1 });
+    async function scrollFromNavRowsToWorkspaces() {
+      await expect(firstNavRow).toBeInViewport({ ratio: 1 });
+      // The nav rows take no cap of their own, so they push the workspaces below this short phone.
+      await expect(workspace).not.toBeInViewport();
+      await firstNavRow.hover();
+      await page.mouse.wheel(0, 5000);
       await expect(workspace).toBeInViewport({ ratio: 1 });
-      expect((await boxOf(workspace)).y).toBe(before.y);
-      await botRow(page, "status").click();
-      await expect(page.getByText("Bot status details", { exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "Close bot status", exact: true }).click();
+      await expect(firstNavRow).not.toBeInViewport();
+    }
+
+    await test.step("one scroll reaches the workspaces and takes the nav rows along", async () => {
+      await scrollFromNavRowsToWorkspaces();
     });
 
-    await test.step("the workspace still opens and closes the sidebar", async () => {
+    await test.step("the list keeps its place while the sidebar is closed", async () => {
       await workspace.click();
-      await expect(
-        page.getByRole("button", { name: "Open menu", exact: true }).first(),
-      ).toBeVisible();
       await expect(workspace).not.toBeInViewport();
+      await openMobileAgentSidebar(page);
+      await expect(workspace).toBeInViewport({ ratio: 1 });
+      await expect(firstNavRow).not.toBeInViewport();
+    });
+
+    await test.step("status grouping scrolls the nav rows the same way", async () => {
+      await selectSidebarGrouping(page, "status");
+      await scrollFromNavRowsToWorkspaces();
+    });
+
+    await test.step("a nav row still works from inside the list", async () => {
+      await botRow(page, "status").scrollIntoViewIfNeeded();
+      await botRow(page, "status").click();
+      await expect(page.getByText("Bot status details", { exact: true })).toBeVisible();
     });
   });
 
