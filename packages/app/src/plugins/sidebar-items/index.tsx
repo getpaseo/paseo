@@ -221,16 +221,7 @@ function SidebarItemContent({
       offerAnchor,
       releaseAnchor,
     }),
-    [
-      anchorTo,
-      item.id,
-      item.title,
-      offerAnchor,
-      plugin,
-      presentation,
-      releaseAnchor,
-      section,
-    ],
+    [anchorTo, item.id, item.title, offerAnchor, plugin, presentation, releaseAnchor, section],
   );
   const itemProps = useMemo<PluginSidebarItemProps>(
     () => ({ ...hostProps, currentScreen, openScreen, openPopover }),
