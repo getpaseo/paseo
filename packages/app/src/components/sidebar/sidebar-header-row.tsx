@@ -1,4 +1,11 @@
-import { useCallback, useMemo, useState, type ComponentType, type ReactNode, type Ref } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ComponentType,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
@@ -9,7 +16,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { density, densityIconBox } from "@/styles/density";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 
-type SidebarHeaderRowVariant = "header" | "compact" | "inline" | "pill";
+type SidebarHeaderRowVariant = "header" | "compact" | "inline";
 
 export type SidebarRowIcon = ComponentType<{ size: number; color: string }>;
 
@@ -28,7 +35,6 @@ interface SidebarHeaderRowProps {
    * sit in a header group whose wrapper owns the single divider.
    * "inline": a full-width row with no inset, for a row inside a padded container such as the
    * sidebar footer.
-   * "pill": a rounded chip as wide as its content, for rows that wrap side by side.
    */
   variant?: SidebarHeaderRowVariant;
   /** Shown in the right slot while the row is hovered, when `trailing` is not set. */
@@ -59,7 +65,6 @@ export function SidebarHeaderRow({
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const isHighlighted = isHovered || isActive;
   const iconSize = variant === "header" ? "md" : "sm";
-  const isPill = variant === "pill";
 
   let right = trailing ?? null;
   if (right === null && shortcutKeys && isHovered) {
@@ -75,19 +80,19 @@ export function SidebarHeaderRow({
           onPress={onPress}
           accessible={false}
           focusable={false}
-          style={isPill ? styles.trailingPill : styles.trailing}
+          style={styles.trailing}
           highlightStyle={styles.rowPressed}
         >
           {right}
         </PressHighlight>
       ),
-    [right, onPress, isPill],
+    [right, onPress],
   );
 
   return (
     <View ref={rowRef} collapsable={false} style={getContainerStyle(variant)}>
       <PressRow
-        style={[styles.row, isPill && styles.rowPill, isHighlighted && styles.rowHighlighted]}
+        style={[styles.row, isHighlighted && styles.rowHighlighted]}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
         onPress={onPress}
@@ -98,9 +103,9 @@ export function SidebarHeaderRow({
         accessibilityLabel={accessibilityLabel ?? label}
         accessibilityState={isActive ? SELECTED_STATE : undefined}
         aria-selected={isActive}
-        pressTargetStyle={isPill ? styles.pressTargetPill : styles.pressTarget}
+        pressTargetStyle={styles.pressTarget}
         highlightStyle={styles.rowPressed}
-        contentStyle={isPill ? styles.buttonPill : styles.button}
+        contentStyle={styles.button}
         actions={actionSlot}
       >
         <SidebarRowLabel
@@ -169,9 +174,6 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     userSelect: "none",
   },
-  containerPill: {
-    userSelect: "none",
-  },
   row: {
     flexDirection: "row",
     alignItems: "center",
@@ -179,14 +181,6 @@ const styles = StyleSheet.create((theme) => ({
     // strip so the hover highlight clears the strip's bottom separator.
     minHeight: density.tightRowHeight,
     borderRadius: theme.borderRadius.lg,
-  },
-  // Tall enough to tap; the label leads at the pill's inset.
-  rowPill: {
-    minHeight: 44,
-    borderRadius: theme.borderRadius.full,
-    borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface2,
   },
   rowHighlighted: {
     backgroundColor: theme.colors.surfaceSidebarHover,
@@ -199,9 +193,6 @@ const styles = StyleSheet.create((theme) => ({
   pressTarget: {
     borderRadius: theme.borderRadius.lg,
   },
-  pressTargetPill: {
-    borderRadius: theme.borderRadius.full,
-  },
   button: {
     flex: 1,
     minWidth: 0,
@@ -213,14 +204,6 @@ const styles = StyleSheet.create((theme) => ({
     // Match the project rows' inner padding so the icons align on one vertical
     // edge with the list below.
     paddingHorizontal: theme.spacing[2],
-  },
-  buttonPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1.5],
-    minHeight: 44,
-    paddingLeft: theme.spacing[3],
-    paddingRight: theme.spacing[3],
   },
   iconSpacer: { width: densityIconBox("md"), height: densityIconBox("md") },
   iconSpacerCompact: { width: densityIconBox("sm"), height: densityIconBox("sm") },
@@ -239,14 +222,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     paddingRight: theme.spacing[2],
   },
-  // The count sits inside the pill, after the label.
-  trailingPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    marginLeft: -theme.spacing[1.5],
-    paddingRight: theme.spacing[3],
-  },
 }));
 
 function getContainerStyle(variant: SidebarHeaderRowVariant) {
@@ -257,7 +232,5 @@ function getContainerStyle(variant: SidebarHeaderRowVariant) {
       return styles.containerCompact;
     case "inline":
       return styles.containerInline;
-    case "pill":
-      return styles.containerPill;
   }
 }

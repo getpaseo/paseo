@@ -60,11 +60,13 @@ const styles = StyleSheet.create((theme) => ({
   group: {
     paddingHorizontal: theme.spacing[2],
   },
+  // Each pill takes presses across a full touch line, so the lines touch and only the columns
+  // need a gap.
   pills: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: theme.spacing[2],
+    columnGap: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
-    paddingBottom: theme.spacing[3],
+    paddingBottom: theme.spacing[1.5],
   },
 }));

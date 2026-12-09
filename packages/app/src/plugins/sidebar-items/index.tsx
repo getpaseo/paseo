@@ -275,7 +275,7 @@ const styles = StyleSheet.create((theme) => ({
   pills: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: theme.spacing[2],
+    columnGap: theme.spacing[2],
     maxWidth: "100%",
   },
   fullLine: {

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
+import { Pill, PillIcon } from "@/components/ui/pill";
 import { SidebarSeparator as AppSidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { parsePluginIcon, pluginIconComponent } from "../icons";
 import { useSidebarItemFrame } from "./frame";
@@ -38,25 +39,46 @@ export function SidebarRow({ id, icon, label, onPress, active, trailing }: Sideb
     anchorTo(rowRef.current);
     onPress();
   }, [anchorTo, onPress]);
+  const testID = id ? `${frame.testID}-${id}` : frame.testID;
+  const pillIcon = useMemo(
+    () => (iconComponent ? <PillIcon icon={iconComponent} selected={active} /> : undefined),
+    [active, iconComponent],
+  );
   return (
     <View ref={rowRef} collapsable={false} onStartShouldSetResponderCapture={anchorHere}>
-      <SidebarHeaderRow
-        icon={iconComponent}
-        label={label ?? frame.title}
-        onPress={handlePress}
-        isActive={active}
-        trailing={trailing}
-        testID={id ? `${frame.testID}-${id}` : frame.testID}
-        variant={ROW_VARIANTS[presentation]}
-      />
+      {presentation === "pill" ? (
+        <Pill
+          icon={pillIcon}
+          label={label ?? frame.title}
+          trailing={trailing}
+          selected={active}
+          touchLine
+          onPress={handlePress}
+          testID={testID}
+          accessibilityRole="button"
+          accessibilityLabel={label ?? frame.title}
+          accessibilityState={active ? SELECTED_STATE : undefined}
+        />
+      ) : (
+        <SidebarHeaderRow
+          icon={iconComponent}
+          label={label ?? frame.title}
+          onPress={handlePress}
+          isActive={active}
+          trailing={trailing}
+          testID={testID}
+          variant={ROW_VARIANTS[presentation]}
+        />
+      )}
     </View>
   );
 }
 
+const SELECTED_STATE = { selected: true } as const;
+
 const ROW_VARIANTS = {
   row: "compact",
   inline: "inline",
-  pill: "pill",
   menu: "inline",
 } as const;
 
