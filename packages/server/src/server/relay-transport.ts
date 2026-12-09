@@ -2,7 +2,8 @@
 import { WebSocket } from "ws";
 import type pino from "pino";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
-import { webSocketProxyAgent } from "./network/index.js";
+import { relayWebSocketProxyAgent } from "./network/index.js";
+import { describeProxyUrl } from "./network/proxy-url.js";
 import type { ExternalSocketMetadata } from "./websocket-server.js";
 
 export interface RelayTransportOptions {
@@ -10,6 +11,8 @@ export interface RelayTransportOptions {
   attachSocket: (ws: RelaySocketLike, metadata?: ExternalSocketMetadata) => Promise<void>;
   relayEndpoint: string; // "host:port"
   relayUseTls: boolean;
+  /** Normalized HTTP(S) proxy URL for relay sockets. Unset defers to the environment proxy. */
+  relayProxy?: string;
   serverId: string;
   createWebSocket?: RelayWebSocketFactory;
 }
@@ -56,8 +59,12 @@ const RELAY_WEBSOCKET_OPTIONS = {
   autoSelectFamilyAttemptTimeout: 5_000,
 } as const;
 
-function createDefaultRelayWebSocket(url: string): RelayWebSocketLike {
-  return new WebSocket(url, { ...RELAY_WEBSOCKET_OPTIONS, agent: webSocketProxyAgent(url) });
+function createDefaultRelayWebSocket(relayProxy: string | undefined): RelayWebSocketFactory {
+  return (url) =>
+    new WebSocket(url, {
+      ...RELAY_WEBSOCKET_OPTIONS,
+      agent: relayWebSocketProxyAgent(url, relayProxy),
+    });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -109,10 +116,14 @@ export function startRelayTransport({
   attachSocket,
   relayEndpoint,
   relayUseTls,
+  relayProxy,
   serverId,
-  createWebSocket = createDefaultRelayWebSocket,
+  createWebSocket = createDefaultRelayWebSocket(relayProxy),
 }: RelayTransportOptions): RelayTransportController {
   const relayLogger = logger.child({ module: "relay-transport" });
+  if (relayProxy !== undefined) {
+    relayLogger.info({ proxy: describeProxyUrl(relayProxy) }, "Relay connects through its proxy");
+  }
 
   let stopped = false;
   let controlWs: RelayWebSocketLike | null = null;

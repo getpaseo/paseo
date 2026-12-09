@@ -254,6 +254,10 @@
             },
             "publicUseTls": {
               "type": "boolean"
+            },
+            "proxy": {
+              "description": "HTTP or HTTPS proxy for the daemon's outbound relay connection, such as http://127.0.0.1:7890. Credentials may be included as http://user:password@host:port. Applies to the relay only and replaces HTTP_PROXY, HTTPS_PROXY, and NO_PROXY for it. Requires a restart.",
+              "type": "string"
             }
           },
           "additionalProperties": false

@@ -314,4 +314,39 @@ describe("daemon worktree root config", () => {
       path.join(os.tmpdir(), "paseo-custom-worktrees"),
     );
   });
+
+  test("normalizes a persisted relay proxy and leaves it unset by default", async () => {
+    const withProxy = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { enabled: true, proxy: "127.0.0.1:7890" } },
+    });
+    expect(loadConfig(withProxy, { env: {} }).relayProxy).toBe("http://127.0.0.1:7890/");
+
+    const credentials = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { proxy: "https://user:secret@proxy.corp:8443" } },
+    });
+    expect(loadConfig(credentials, { env: {} }).relayProxy).toBe(
+      "https://user:secret@proxy.corp:8443/",
+    );
+
+    const without = await createPaseoHome({ version: 1, daemon: { relay: { enabled: true } } });
+    expect(loadConfig(without, { env: {} }).relayProxy).toBeUndefined();
+  });
+
+  test("does not read the relay proxy from the proxy environment variables", async () => {
+    const home = await createPaseoHome({ version: 1, daemon: { relay: { enabled: true } } });
+    const config = loadConfig(home, {
+      env: { HTTPS_PROXY: "http://127.0.0.1:7890", HTTP_PROXY: "http://127.0.0.1:7890" },
+    });
+    expect(config.relayProxy).toBeUndefined();
+  });
+
+  test.each(["socks5://127.0.0.1:7890", "ftp://proxy.corp:8080", "http://[", ""])(
+    "rejects the unusable relay proxy %j at startup",
+    async (proxy) => {
+      const home = await createPaseoHome({ version: 1, daemon: { relay: { proxy } } });
+      expect(() => loadConfig(home, { env: {} })).toThrow(/daemon\.relay\.proxy/);
+    },
+  );
 });

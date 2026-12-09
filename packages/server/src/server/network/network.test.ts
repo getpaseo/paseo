@@ -6,10 +6,16 @@ import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { connect } from "node:net";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import pino from "pino";
 import { WebSocket, WebSocketServer } from "ws";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import { initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
+import {
+  initializeEnvironmentProxy,
+  relayWebSocketProxyAgent,
+  webSocketProxyAgent,
+} from "./index.js";
+import { startRelayTransport } from "../relay-transport.js";
 import { ConnectedHosts } from "../connected-hosts/index.js";
 const original = getGlobalDispatcher();
 const servers: Server[] = [];
@@ -339,3 +345,64 @@ test.each(["user:@", ":secret@", "user:secret@"])(
     expect(authorizations).toEqual([expected, expected]);
   },
 );
+
+test("a configured relay proxy works without any proxy environment variables", async () => {
+  const relay = await proxy();
+  initializeEnvironmentProxy({});
+  const socket = new WebSocket("wss://relay.invalid", {
+    agent: relayWebSocketProxyAgent("wss://relay.invalid", relay.url),
+  });
+  await once(socket, "error");
+  expect(relay.tunnels).toEqual(["relay.invalid:443"]);
+  expect(webSocketProxyAgent("wss://vendor.invalid")).toBeUndefined();
+});
+
+test("a configured relay proxy replaces the environment proxy and its NO_PROXY list", async () => {
+  const environment = await proxy();
+  const relay = await proxy();
+  initializeEnvironmentProxy({ HTTPS_PROXY: environment.url, NO_PROXY: "relay.invalid" });
+  expect(webSocketProxyAgent("wss://relay.invalid")).toBeUndefined();
+  const socket = new WebSocket("wss://relay.invalid", {
+    agent: relayWebSocketProxyAgent("wss://relay.invalid", relay.url),
+  });
+  await once(socket, "error");
+  expect(relay.tunnels).toEqual(["relay.invalid:443"]);
+  expect(environment.tunnels).toEqual([]);
+});
+
+test("without a configured relay proxy the relay follows the environment proxy", async () => {
+  const environment = await proxy();
+  initializeEnvironmentProxy({ HTTPS_PROXY: environment.url });
+  const socket = new WebSocket("wss://relay.invalid", {
+    agent: relayWebSocketProxyAgent("wss://relay.invalid", undefined),
+  });
+  await once(socket, "error");
+  expect(environment.tunnels).toEqual(["relay.invalid:443"]);
+});
+
+test("loopback relays stay direct even with a configured relay proxy", async () => {
+  const relay = await proxy();
+  for (const host of ["localhost", "127.0.0.1", "[::1]"])
+    expect(relayWebSocketProxyAgent(`ws://${host}:8080`, relay.url)).toBeUndefined();
+  expect(relay.tunnels).toEqual([]);
+});
+
+test("the relay transport dials the relay through its configured proxy", async () => {
+  const environment = await proxy();
+  const relay = await proxy();
+  initializeEnvironmentProxy({ HTTPS_PROXY: environment.url });
+  const transport = startRelayTransport({
+    logger: pino({ level: "silent" }),
+    attachSocket: async () => {},
+    relayEndpoint: "relay.invalid:443",
+    relayUseTls: true,
+    relayProxy: relay.url,
+    serverId: "relay-proxy-test",
+  });
+  try {
+    await vi.waitFor(() => expect(relay.tunnels).toContain("relay.invalid:443"));
+    expect(environment.tunnels).toEqual([]);
+  } finally {
+    await transport.stop();
+  }
+});

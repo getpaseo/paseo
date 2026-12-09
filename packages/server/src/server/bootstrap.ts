@@ -404,6 +404,7 @@ export interface PaseoDaemonConfig {
   relayPublicEndpoint?: string;
   relayUseTls?: boolean;
   relayPublicUseTls?: boolean;
+  relayProxy?: string;
   deprecatedConfigWarnings?: string[];
   webUi?: {
     enabled: boolean;
@@ -2134,6 +2135,7 @@ async function assemblePaseoDaemon({
                 publicEndpoint: relayPublicEndpoint,
                 useTls: relayUseTls,
                 publicUseTls: relayPublicUseTls,
+                proxy: config.relayProxy,
               },
               logger,
               attachSocket: (ws, metadata) =>

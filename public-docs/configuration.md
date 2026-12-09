@@ -74,7 +74,7 @@ Runtime-safe settings include relay enablement, MCP settings, browser tools, hos
 
 New homes keep relay disabled when you remove `daemon.relay.enabled`. A daemon whose config already omitted this field when it started keeps the legacy relay-enabled behavior for compatibility. Set `daemon.relay.enabled` explicitly when editing an older config.
 
-Idle runtime cleanup, the main listen address, authentication, relay endpoints and TLS, worktree allocation, the bundled web UI, logging, speech, voice, credentials, and local model settings require a restart. Reload applies other valid edits in the same file before reporting those paths.
+Idle runtime cleanup, the main listen address, authentication, relay endpoints, TLS and proxy, worktree allocation, the bundled web UI, logging, speech, voice, credentials, and local model settings require a restart. Reload applies other valid edits in the same file before reporting those paths.
 
 Deployment environment variables and legacy supervisor flags remain authoritative. Reload reports a changed file setting under `overrideControlledPaths` when a launch override prevents it from taking effect. This includes startup settings such as listen addresses, passwords, relay endpoints and TLS, web UI settings, logging, speech, and voice configuration. List settings such as hostnames and CORS origins still append across sources, so values from `config.json` continue to apply. Stop and relaunch the deployment without the override to make the file value authoritative.
 
@@ -263,6 +263,27 @@ Set the persisted value in `config.json`:
 ```
 
 `PASEO_RELAY_ENABLED=true|false` overrides the file for a foreground deployment. Managed `start` uses the file. End and relaunch a deployment to remove its override before changing relay from the app or `paseo daemon pair --relay`.
+
+### Relay proxy
+
+Set `daemon.relay.proxy` to send the daemon's outbound relay connection through an HTTP or HTTPS proxy:
+
+```json
+{
+  "daemon": {
+    "relay": {
+      "proxy": "http://127.0.0.1:7890"
+    }
+  }
+}
+```
+
+The proxy applies to the relay only. Agents, plugins, and the daemon's other requests do not use it, so you can proxy the relay without proxying your agents. Restart the daemon after changing it.
+
+- A value without a scheme is read as HTTP. Put credentials in the URL, as in `http://user:password@host:port`.
+- SOCKS proxies are not supported. The daemon refuses to start when the value is not an `http://` or `https://` URL.
+- A relay on `localhost`, `127.0.0.1`, or `::1` is always reached directly.
+- With this setting present, `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` no longer affect the relay. Without it, the relay follows those variables from the daemon's environment.
 
 ## Common env vars
 

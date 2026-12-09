@@ -12,6 +12,7 @@ export interface RelayRuntimeConfig {
   publicEndpoint: string;
   useTls: boolean;
   publicUseTls: boolean;
+  proxy?: string;
 }
 
 interface RelayRuntimeOptions {
@@ -40,6 +41,7 @@ export function createRelayRuntime(options: RelayRuntimeOptions): RelayRuntime {
       attachSocket: options.attachSocket,
       relayEndpoint: config.endpoint,
       relayUseTls: config.useTls,
+      relayProxy: config.proxy,
       serverId: options.serverId,
     });
   }

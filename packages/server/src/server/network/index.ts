@@ -1,6 +1,7 @@
 import type { Agent } from "node:http";
 import { EnvHttpProxyAgent, Pool, setGlobalDispatcher } from "undici";
 import { HttpsProxyAgent } from "https-proxy-agent";
+import { parseProxyUrl } from "./proxy-url.js";
 
 interface ProxyEnvironment {
   httpProxy: string;
@@ -29,17 +30,9 @@ function readEnvironment(
     const value = values.get(variable);
     if (value === undefined) return undefined;
     if (!value.trim()) return undefined;
-    try {
-      const url = new URL(value.includes("://") ? value : `http://${value}`);
-      if (url.protocol !== "http:" && url.protocol !== "https:")
-        throw new Error("Unsupported proxy protocol");
-      decodeURIComponent(url.username);
-      decodeURIComponent(url.password);
-      return url.href;
-    } catch {
-      ignored.push(variable);
-      return undefined;
-    }
+    const parsed = parseProxyUrl(value);
+    if (parsed === undefined) ignored.push(variable);
+    return parsed;
   }
   const httpProxy = proxy("http_proxy") ?? proxy("HTTP_PROXY") ?? "";
   return {
@@ -93,24 +86,38 @@ export function initializeEnvironmentProxy(
   return resolved.ignored;
 }
 
-/** ws uses Node HTTP agents rather than the fetch dispatcher. */
-export function webSocketProxyAgent(address: string): Agent | undefined {
-  const url = new URL(address);
+function bypassesProxy(url: URL, noProxy: string): boolean {
   const hostname = url.hostname.toLowerCase();
   const port = url.port || (url.protocol === "wss:" ? "443" : "80");
-  const entries = bypassList(environment.noProxy)
+  return bypassList(noProxy)
     .toLowerCase()
-    .split(/[,\s]+/);
-  if (
-    entries.some((entry) => {
+    .split(/[,\s]+/)
+    .some((entry) => {
       if (entry === "*") return true;
       const match = entry.match(/^(.+):(\d+)$/);
       if (match && Number(match[2]) !== Number(port)) return false;
       const host = (match ? match[1]! : entry).replace(/^\*?\./, "");
       return host !== "" && (hostname === host || hostname.endsWith(`.${host}`));
-    })
-  )
-    return undefined;
+    });
+}
+
+/** ws uses Node HTTP agents rather than the fetch dispatcher. */
+export function webSocketProxyAgent(address: string): Agent | undefined {
+  const url = new URL(address);
+  if (bypassesProxy(url, environment.noProxy)) return undefined;
   const proxy = url.protocol === "wss:" ? environment.httpsProxy : environment.httpProxy;
   return proxy ? new HttpsProxyAgent(proxy) : undefined;
+}
+
+/**
+ * The relay's configured proxy replaces the environment proxy and its NO_PROXY list for relay
+ * sockets only. Loopback relays stay direct. Without a configured proxy the environment applies.
+ */
+export function relayWebSocketProxyAgent(
+  address: string,
+  proxyUrl: string | undefined,
+): Agent | undefined {
+  if (proxyUrl === undefined) return webSocketProxyAgent(address);
+  if (bypassesProxy(new URL(address), "")) return undefined;
+  return new HttpsProxyAgent(proxyUrl);
 }

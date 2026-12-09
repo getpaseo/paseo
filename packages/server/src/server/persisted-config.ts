@@ -10,6 +10,7 @@ import {
   ProviderOverridesSchema,
 } from "./agent/provider-launch-config.js";
 import type { AgentProviderRuntimeSettingsMap } from "./agent/provider-launch-config.js";
+import { parseProxyUrl } from "./network/proxy-url.js";
 import {
   ensurePrivateFile,
   ensurePrivateFileAsync,
@@ -347,6 +348,16 @@ export const PersistedConfigSchema = z
             publicEndpoint: z.string().optional(),
             useTls: z.boolean().optional(),
             publicUseTls: z.boolean().optional(),
+            proxy: z
+              .string()
+              .refine(
+                (value) => parseProxyUrl(value) !== undefined,
+                "Expected an http:// or https:// proxy URL, such as http://127.0.0.1:7890. SOCKS proxies are not supported.",
+              )
+              .optional()
+              .describe(
+                "HTTP or HTTPS proxy for the daemon's outbound relay connection, such as http://127.0.0.1:7890. Credentials may be included as http://user:password@host:port. Applies to the relay only and replaces HTTP_PROXY, HTTPS_PROXY, and NO_PROXY for it. Requires a restart.",
+              ),
           })
           .strict()
           .optional(),

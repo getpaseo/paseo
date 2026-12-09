@@ -72,7 +72,7 @@ paseo daemon restart
 
 当你删除 `daemon.relay.enabled` 时，新的主目录会保持中继关闭。如果 daemon 启动时其配置就已经省略了这个字段，它会为了兼容而保持旧版的中继开启行为。编辑较旧的配置时，请显式设置 `daemon.relay.enabled`。
 
-空闲运行时清理、主监听地址、身份验证、中继端点和 TLS、worktree 分配、内置的 Web UI、日志、语音合成与识别、语音、凭据以及本地模型设置都需要重启。重新加载会先应用同一文件中的其他有效编辑，再报告这些路径。
+空闲运行时清理、主监听地址、身份验证、中继端点、TLS 和代理、worktree 分配、内置的 Web UI、日志、语音合成与识别、语音、凭据以及本地模型设置都需要重启。重新加载会先应用同一文件中的其他有效编辑，再报告这些路径。
 
 部署环境变量和旧版进程管理器参数仍然具有最终决定权。当某个启动覆盖项阻止了文件中已更改的设置生效时，重新加载会在 `overrideControlledPaths` 下报告它。这包括启动设置，例如监听地址、密码、中继端点和 TLS、Web UI 设置、日志、语音合成与识别以及语音配置。主机名和 CORS 来源等列表设置仍然在各个来源之间追加，因此 `config.json` 中的值继续生效。要让文件中的值具有决定权，请停止该部署并在不带覆盖项的情况下重新启动。
 
@@ -254,6 +254,27 @@ URI 中的 `password=` 总是优先于环境变量，因此你可以全局设置
 ```
 
 `PASEO_RELAY_ENABLED=true|false` 会为前台部署覆盖文件中的值。托管的 `start` 使用文件中的值。在通过应用或 `paseo daemon pair --relay` 修改中继之前，请结束并重新启动部署以移除它的覆盖项。
+
+### 中继代理 {#relay-proxy}
+
+设置 `daemon.relay.proxy`，让 daemon 的出站中继连接经由 HTTP 或 HTTPS 代理：
+
+```json
+{
+  "daemon": {
+    "relay": {
+      "proxy": "http://127.0.0.1:7890"
+    }
+  }
+}
+```
+
+这个代理只用于中继。Agent、插件和 daemon 的其他请求都不使用它，所以你可以只代理中继，而不代理 Agent。修改后需要重启 daemon。
+
+- 不带协议的值按 HTTP 处理。凭据写在 URL 里，例如 `http://user:password@host:port`。
+- 不支持 SOCKS 代理。当值不是 `http://` 或 `https://` 的 URL 时，daemon 会拒绝启动。
+- 位于 `localhost`、`127.0.0.1` 或 `::1` 的中继始终直连。
+- 设置了这一项后，`HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY` 不再影响中继。未设置时，中继沿用 daemon 环境中的这些变量。
 
 ## 常用环境变量 {#common-env-vars}
 

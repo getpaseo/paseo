@@ -25,6 +25,7 @@ import { resolveSpeechConfig } from "./speech/speech-config-resolver.js";
 import { readSpeechSettings } from "./speech/speech-settings.js";
 import { mergeHostnames, parseHostnamesEnv, type HostnamesConfig } from "./hostnames.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
+import { parseProxyUrl } from "./network/proxy-url.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "./tools-config.js";
 
 export {
@@ -284,6 +285,7 @@ interface ResolvedRelay {
   publicEndpoint: string;
   useTls: boolean;
   publicUseTls: boolean;
+  proxy: string | undefined;
 }
 
 function resolveTlsFromEnv(
@@ -322,6 +324,7 @@ function resolveRelayConfig(input: ResolveRelayInput): ResolvedRelay {
     input.persisted.daemon?.relay?.enabled ??
     input.enabledFallback;
   const { endpoint, publicEndpoint } = resolveRelayEndpoints(input);
+  const persistedProxy = input.persisted.daemon?.relay?.proxy;
   const useTls =
     input.cliRelayUseTls ??
     resolveTlsFromEnv(
@@ -342,6 +345,8 @@ function resolveRelayConfig(input: ResolveRelayInput): ResolvedRelay {
     publicEndpoint,
     useTls,
     publicUseTls,
+    // The config schema already rejected unusable values; parsing again normalizes the URL.
+    proxy: persistedProxy === undefined ? undefined : parseProxyUrl(persistedProxy),
   };
 }
 
@@ -667,6 +672,7 @@ export function resolveConfigFromPersisted(
     relayPublicEndpoint: relay.publicEndpoint,
     relayUseTls: relay.useTls,
     relayPublicUseTls: relay.publicUseTls,
+    relayProxy: relay.proxy,
     deprecatedConfigWarnings: collectDeprecatedConfigWarnings(env, persisted),
     webUi: resolveWebUiConfig(paseoHome, env, cli, persisted),
     auth: resolveAuthConfig(env, persisted),
