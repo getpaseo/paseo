@@ -1,6 +1,7 @@
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import ts from "typescript";
 import { afterEach, describe, expect, test } from "vitest";
 
 const require = createRequire(import.meta.url);
@@ -202,6 +203,47 @@ const CASES = [
     native: path.join(APP_DIR, "src/components/ui/press-highlight.native.tsx"),
     web: path.join(APP_DIR, "src/components/ui/press-highlight.tsx"),
   },
+  {
+    label: "window chrome host",
+    origin: path.join(APP_DIR, "src/utils/desktop-window.tsx"),
+    specifier: "../desktop/window-chrome-host",
+    gpui: path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),
+    native: path.join(APP_DIR, "src/desktop/window-chrome-host.ts"),
+    web: path.join(APP_DIR, "src/desktop/window-chrome-host.web.ts"),
+  },
+  {
+    label: "titlebar drag surface",
+    origin: path.join(APP_DIR, "src/components/headers/screen-header.tsx"),
+    specifier: "../desktop/titlebar-drag-surface",
+    gpui: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.tsx"),
+    web: path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.web.tsx"),
+  },
+  {
+    label: "caption button",
+    origin: path.join(APP_DIR, "src/components/desktop/window-controls.tsx"),
+    specifier: "./caption-button",
+    gpui: path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/desktop/caption-button.tsx"),
+    web: path.join(APP_DIR, "src/components/desktop/caption-button.tsx"),
+  },
+  {
+    label: "diff surface",
+    origin: path.join(APP_DIR, "src/git/diff-document/index.tsx"),
+    specifier: "./surface",
+    gpui: path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/git/diff-document/surface.native.tsx"),
+    web: path.join(APP_DIR, "src/git/diff-document/surface.web.tsx"),
+  },
+  {
+    label: "window layout",
+    origin: path.join(APP_DIR, "src/utils/desktop-window.tsx"),
+    specifier: "../window-layout",
+    gpui: path.join(APP_DIR, "src/window-layout/index.gpui.tsx"),
+    ios: path.join(APP_DIR, "src/window-layout/index.ios.tsx"),
+    native: path.join(APP_DIR, "src/window-layout/index.tsx"),
+    web: path.join(APP_DIR, "src/window-layout/index.tsx"),
+  },
 ];
 
 afterEach(() => {
@@ -221,6 +263,31 @@ describe("GPUI Metro platform rule", () => {
         config.resolver.resolveRequest(ctx, item.specifier, "desktop").filePath,
         item.label,
       ).toBe(item.gpui);
+    }
+
+    // GPUI must resolve @/ alias specifiers for window chrome modules to .gpui.*.
+    for (const [alias, expected] of [
+      [
+        "@/desktop/window-chrome-host",
+        path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),
+      ],
+      [
+        "@/components/desktop/titlebar-drag-surface",
+        path.join(APP_DIR, "src/components/desktop/titlebar-drag-surface.gpui.tsx"),
+      ],
+      [
+        "@/components/desktop/caption-button",
+        path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
+      ],
+      ["@/window-layout", path.join(APP_DIR, "src/window-layout/index.gpui.tsx")],
+    ] as const) {
+      const ctx = createResolutionContext(
+        path.join(APP_DIR, "src/app/_layout.tsx"),
+        config.resolver.sourceExts,
+        true,
+        resolver,
+      );
+      expect(config.resolver.resolveRequest(ctx, alias, "desktop").filePath, alias).toBe(expected);
     }
 
     // GPUI must not pick Electron's .electron.* files as "desktop".
@@ -259,9 +326,46 @@ describe("GPUI Metro platform rule", () => {
           item.specifier,
           target.platform,
         ).filePath;
-        expect(filePath, `${target.platform}: ${item.label}`).toBe(item[target.expected]);
+        const expected =
+          target.platform === "ios" && "ios" in item && item.ios ? item.ios : item[target.expected];
+        expect(filePath, `${target.platform}: ${item.label}`).toBe(expected);
         expect(filePath).not.toContain(".gpui.");
       }
     }
+  });
+
+  test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
+    const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
+    const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
+      resolve: (...args: unknown[]) => unknown;
+    };
+    const entry = path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx");
+    const sourceRoot = path.join(APP_DIR, "src") + path.sep;
+    const visited = new Set<string>();
+    const bareSpecifiers = new Set<string>();
+    const pending = [entry];
+    while (pending.length > 0) {
+      const file = pending.pop()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+      const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
+      for (const { fileName: specifier } of importedFiles) {
+        if (!specifier.startsWith(".") && !specifier.startsWith("@/")) {
+          bareSpecifiers.add(specifier);
+          continue;
+        }
+        const ctx = createResolutionContext(file, config.resolver.sourceExts, true, resolver);
+        const resolved = config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+        if (resolved?.startsWith(sourceRoot) && /\.[cm]?[jt]sx?$/.test(resolved)) {
+          pending.push(resolved);
+        }
+      }
+    }
+
+    expect(visited.size).toBeGreaterThan(1);
+    expect([...bareSpecifiers].filter((name) => name.includes("react-native-skia"))).toEqual([]);
+    expect(
+      [...visited].filter((file) => /diff-document[\\/](text|paint)\.native\./.test(file)),
+    ).toEqual([]);
   });
 });

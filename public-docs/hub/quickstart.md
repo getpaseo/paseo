@@ -3,7 +3,7 @@ title: Hub quickstart
 description: Run Hub locally and answer a Slack mention with an agent on your machine.
 nav: Quickstart
 order: 61
-category: Hub
+category: Getting started
 ---
 
 # Hub quickstart

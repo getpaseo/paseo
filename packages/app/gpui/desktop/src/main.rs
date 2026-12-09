@@ -17,14 +17,40 @@ fn main() {
         env!("RN_GPUI_APP_ID"),
     )
     .js_engine("v8")
-    .window_title("Paseo GPUI")
-    .window_size(1024.0, 768.0)
     .dev_menu(true)
-    .configure_window(|options| {
+    // On macOS, disable GPUI canvas glyph dilation (matching Electron's
+    // `-webkit-font-smoothing: antialiased`) without modifying `AppleFontSmoothing`
+    // or thinning native AppKit menus; no-op on other platforms.
+    .font_smoothing(false);
+    let app_id = config.app_id.clone();
+    let config = config.configure_window(move |options| {
         // GPUI window options are public: titlebar, resizability, display,
         // decorations, min size, and other native window behavior.
         options.is_resizable = true;
+        options.app_id = Some(app_id);
+        #[cfg(target_os = "linux")]
+        {
+            options.icon = linux_window_icon();
+        }
     });
 
     react_native_gpui::run_with(config);
+}
+
+#[cfg(target_os = "linux")]
+fn linux_window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    const ICON_BYTES: &[u8] = include_bytes!("../../../../desktop/assets/128x128.png");
+    let decoded = image::load_from_memory_with_format(ICON_BYTES, image::ImageFormat::Png).ok()?;
+    Some(std::sync::Arc::new(decoded.to_rgba8()))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::linux_window_icon;
+
+    #[test]
+    fn linux_window_icon_decodes_canonical_paseo_png() {
+        let icon = linux_window_icon().expect("bundled Paseo Linux window icon should decode");
+        assert_eq!(icon.dimensions(), (128, 128));
+    }
 }

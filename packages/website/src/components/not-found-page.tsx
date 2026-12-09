@@ -21,7 +21,7 @@ function NotFoundContent() {
   return (
     <SiteShell width="default">
       <h1 className="mb-4 text-3xl font-medium tracking-tight">{t("common.notFound")}</h1>
-      <Link to={localize("/")} className="text-white/70 underline hover:text-white">
+      <Link to={localize("/")} className="text-muted-foreground underline hover:text-foreground">
         {t("common.backHome")}
       </Link>
     </SiteShell>

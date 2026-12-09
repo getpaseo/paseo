@@ -70,3 +70,20 @@ export function resolveThemeCatalog(input: ResolveThemeCatalogInput): ThemeCatal
 
   return [...builtIn, ...contributed];
 }
+
+/**
+ * Resolves the native window chrome appearance from the user's theme preference.
+ * Keeps `"system"` when following the OS (including missing-plugin fallback) so
+ * desktop windows do not lock `NSWindow.appearance` to the current effective colorScheme.
+ */
+export function resolveWindowChromeAppearance(input: {
+  theme: ThemePreference;
+  hasContributedTheme: boolean;
+  colorScheme: "light" | "dark";
+}): "light" | "dark" | "system" {
+  const effectiveTheme =
+    input.theme === PLUGIN_THEME_PREFERENCE && !input.hasContributedTheme
+      ? FALLBACK_THEME_PREFERENCE
+      : input.theme;
+  return effectiveTheme === "auto" ? "system" : input.colorScheme;
+}

@@ -7,17 +7,21 @@ describe("touch timing per target", () => {
     expect(resolveTouchTiming({ isNative: true })).toEqual({
       supportsTouchHaptics: true,
       usesTouchLongPressHold: true,
+      commitsPressOnPointerDown: false,
     });
     expect(resolveTouchTiming({ isNative: false })).toEqual({
       supportsTouchHaptics: false,
       usesTouchLongPressHold: false,
+      commitsPressOnPointerDown: true,
     });
     expect({
       supportsTouchHaptics: gpuiTouchTiming.supportsTouchHaptics,
       usesTouchLongPressHold: gpuiTouchTiming.usesTouchLongPressHold,
+      commitsPressOnPointerDown: gpuiTouchTiming.commitsPressOnPointerDown,
     }).toEqual({
       supportsTouchHaptics: false,
       usesTouchLongPressHold: false,
+      commitsPressOnPointerDown: true,
     });
     expect("resolveTouchTiming" in gpuiTouchTiming).toBe(false);
   });

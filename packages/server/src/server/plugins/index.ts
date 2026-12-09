@@ -50,6 +50,7 @@ interface PluginRuntimePort {
   isToolPluginAvailable?: PluginRuntime["isToolPluginAvailable"];
   callTool?: PluginRuntime["callTool"];
   emit?: PluginLifecycle["emit"];
+  hasHook?(name: Parameters<PluginLifecycle["emit"]>[0]): boolean;
   drainEvents?: PluginRuntime["drainEvents"];
   before?: PluginLifecycle["before"];
   wait?: PluginLifecycle["wait"];
@@ -171,6 +172,10 @@ export class PluginService {
       if (error) this.errors.set(pluginId, error);
       this.notify(pluginId);
     });
+  }
+
+  hasHook(name: Parameters<PluginLifecycle["emit"]>[0]): boolean {
+    return this.runtime.hasHook?.(name) ?? false;
   }
 
   readonly emit: PluginLifecycle["emit"] = (name, event) => {
@@ -831,35 +836,45 @@ export class PluginService {
       for (const source of metadata) {
         const isBuiltinProviderSource =
           source.provider !== undefined && BUILTIN_PROVIDER_ID_SET.has(source.provider);
-        if (
-          source.provider &&
-          !isBuiltinProviderSource &&
-          !this.runtime
-            .getProviderRegistrations?.(pluginId)
-            .some((provider) => provider.id === source.provider)
-        ) {
+        const pluginRegistersProvider =
+          source.provider !== undefined &&
+          Boolean(
+            this.runtime
+              .getProviderRegistrations?.(pluginId)
+              .some((provider) => provider.id === source.provider),
+          );
+        if (source.provider && !isBuiltinProviderSource && !pluginRegistersProvider) {
           throw new Error(
             `Usage source ${source.id} references a provider outside plugin ${pluginId}`,
           );
         }
+        // Only built-in plugins or plugins that register the provider themselves own its
+        // configured host launch (which may carry provider secrets such as broker tokens).
+        const ownsProviderLaunch =
+          source.provider !== undefined &&
+          (pluginRegistersProvider || this.builtinPluginIds.has(pluginId));
         this.usageSources.register({
           id: source.id,
           label: source.label,
           icon: source.icon,
           refresh: source.refresh,
+          cacheTtlMs: source.cacheTtlMs,
+          provider: ownsProviderLaunch ? source.provider : undefined,
           providers: source.providers ?? (source.provider ? [source.provider] : undefined),
           discover: async (scope) => {
             const launch =
-              scope.kind === "global" && source.provider
+              scope.kind === "global" && ownsProviderLaunch && source.provider
                 ? await this.dependencies.usageAgents?.resolveLaunch?.(source.provider)
                 : undefined;
             const scoped =
-              scope.kind === "session" && source.provider !== scope.provider
+              scope.kind === "session" &&
+              (!ownsProviderLaunch || source.provider !== scope.provider)
                 ? {
                     kind: "session" as const,
                     provider: scope.provider,
                     model: scope.model,
                     env: scope.env,
+                    ...(scope.offline ? { offline: true } : {}),
                   }
                 : scope;
             const result = await this.runtime.discoverUsage(

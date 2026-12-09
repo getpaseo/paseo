@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Socket } from "node:net";
@@ -9,6 +10,10 @@ import {
   resolveBaseRefInput,
   resolveRepositoryDefaultBaseRef,
 } from "./worktree-base-ref.js";
+
+function allowConnectionReset(error: NodeJS.ErrnoException): void {
+  if (error.code !== "ECONNRESET") throw error;
+}
 
 describe("worktree base refs", () => {
   let dir: string;
@@ -26,7 +31,9 @@ describe("worktree base refs", () => {
     git(repo, "add", "file");
     git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "initial");
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
 
   it("uses local refs without a remote and rejects invalid inputs", async () => {
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/heads/main");
@@ -239,6 +246,7 @@ describe("worktree base refs", () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => {
       sockets.push(socket);
+      socket.on("error", allowConnectionReset);
       socket.resume();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

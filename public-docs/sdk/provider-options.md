@@ -2,8 +2,8 @@
 title: Provider options
 description: Sandboxing, permissions, and network rules for Codex, Claude, and OpenCode agents created from the SDK.
 nav: Provider options
-order: 55
-category: TypeScript SDK
+order: 57
+category: Reference
 ---
 
 # Provider options

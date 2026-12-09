@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { Image } from "react-native";
 import type { ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import { defaultWorkspaceImageReadCoordinator } from "@/assistant-image/file-acquisition";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
@@ -60,6 +62,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   __setAttachmentStoreForTests(null);
+  defaultWorkspaceImageReadCoordinator.clear();
+  vi.restoreAllMocks();
 });
 
 function renderMarkdownSource(
@@ -139,4 +143,41 @@ it("never calls client.readFile for UNC, remote file URI, or Windows device path
     expect(result.current.markdown).toBe("Unc SlashUnc Remote Pipe");
   });
   expect(files.reads).toEqual([]);
+});
+
+it("skips Image.getSize when acquired file bytes already have valid raster header dimensions", async () => {
+  const png = new Uint8Array(45);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const view = new DataView(png.buffer);
+  view.setUint32(8, 13, false);
+  png.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, 1024, false);
+  view.setUint32(20, 1024, false);
+  png.set([0x49, 0x45, 0x4e, 0x44], 37);
+
+  const getSizeSpy = vi.spyOn(Image, "getSize");
+  const files = {
+    reads: [] as Array<{ cwd: string; path: string }>,
+    async readFile(cwd: string, path: string): Promise<FileReadResult> {
+      this.reads.push({ cwd, path });
+      return {
+        kind: "image",
+        path,
+        mime: "image/png",
+        size: png.byteLength,
+        modifiedAt: "2026-12-09T00:00:00.000Z",
+        bytes: png,
+      };
+    },
+  };
+
+  const { result } = renderMarkdownSource("![Scene](scene.png)", {
+    serverId: "srv_png",
+    workspaceRoot: "/repo",
+    client: files,
+  });
+
+  await waitFor(() => expect(result.current.imageSources).toEqual({ "blob:chart": "scene.png" }));
+  expect(result.current.markdown).toContain("blob:chart");
+  expect(getSizeSpy).not.toHaveBeenCalled();
 });

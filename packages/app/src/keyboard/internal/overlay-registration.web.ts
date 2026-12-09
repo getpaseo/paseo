@@ -90,11 +90,20 @@ function isPlainTabKey(event: KeyboardInputEvent): boolean {
   );
 }
 
+/**
+ * What Tab cycles through. A listbox holds focus itself while the arrow keys move through its
+ * options, so it comes first: a button inside it must not take focus, and Enter, on open.
+ */
+function getTabStops(scope: HTMLElement): HTMLElement[] {
+  const focusable = getFocusableElements(scope);
+  return scope.getAttribute("role") === "listbox" ? [scope, ...focusable] : focusable;
+}
+
 function focusFirstElement(scope: HTMLElement): void {
   const firstMenuItem = scope.querySelector<HTMLElement>(
     '[data-menu-item="true"]:not([data-menu-disabled="true"])',
   );
-  const first = firstMenuItem ?? getFocusableElements(scope)[0];
+  const first = firstMenuItem ?? getTabStops(scope)[0];
   (first ?? scope).focus();
 }
 
@@ -136,9 +145,9 @@ function dispatchOverlayEntry(entry: WebOverlayEntry, event: KeyboardInputEvent)
   // only moves focus for overlays that leave plain Tab navigation alone. Modified chords such as
   // Ctrl+Tab belong to shortcuts and must not wrap focus.
   if (top.manageFocus && isPlainTabKey(event) && !top.getKeys().includes("Tab")) {
-    const focusable = getFocusableElements(scope);
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
+    const tabStops = getTabStops(scope);
+    const first = tabStops[0];
+    const last = tabStops[tabStops.length - 1];
     const active = document.activeElement;
     const shouldWrapBackward = event.shiftKey && (!scope.contains(active) || active === first);
     const shouldWrapForward = !event.shiftKey && (!scope.contains(active) || active === last);

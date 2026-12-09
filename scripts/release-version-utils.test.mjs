@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
 import {
   compareReleaseVersions,
   computeNextReleaseVersion,
@@ -77,15 +78,44 @@ test("exact versions reject ranges and accept prerelease and build metadata", ()
   }
 });
 
-test("CLI and server runtime dependencies use exact versions", () => {
-  for (const workspace of ["cli", "server"]) {
-    const manifest = JSON.parse(
-      readFileSync(new URL(`../packages/${workspace}/package.json`, import.meta.url), "utf8"),
-    );
+const publishedManifests = PUBLISH_WORKSPACES.map((packageName) => {
+  const workspace = packageName.replace("@getpaseo/", "");
+  const manifest = JSON.parse(
+    readFileSync(new URL(`../packages/${workspace}/package.json`, import.meta.url), "utf8"),
+  );
+  return { workspace, manifest };
+});
+
+test("published runtime dependencies use exact versions", () => {
+  for (const { workspace, manifest } of publishedManifests) {
     for (const section of ["dependencies", "optionalDependencies"]) {
       for (const [name, version] of Object.entries(manifest[section] ?? {})) {
         assert.match(version, exactVersion, `${workspace} ${section}: ${name}@${version}`);
       }
     }
+  }
+});
+
+// `npm install -g` resolves each published package on its own, without our lockfile.
+// Two versions of one library then meet at runtime, as two copies of zod did in #12393.
+// Peers count: npm installs them for a global package too.
+test("published workspaces agree on each shared dependency version", () => {
+  // The plugin SDK speaks ACP 1.x and the daemon's own ACP client is still on 0.x.
+  const separateVersions = new Set(["@agentclientprotocol/sdk"]);
+  const declarations = new Map();
+  for (const { workspace, manifest } of publishedManifests) {
+    for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+      for (const [name, version] of Object.entries(manifest[section] ?? {})) {
+        if (separateVersions.has(name)) continue;
+        declarations.set(name, [...(declarations.get(name) ?? []), { workspace, version }]);
+      }
+    }
+  }
+
+  for (const [name, declared] of declarations) {
+    if (declared.length === 1) continue;
+    const summary = declared.map(({ workspace, version }) => `${workspace} ${version}`).join(", ");
+    assert.equal(new Set(declared.map(({ version }) => version)).size, 1, `${name}: ${summary}`);
+    assert.match(declared[0].version, exactVersion, `${name}: ${summary}`);
   }
 });

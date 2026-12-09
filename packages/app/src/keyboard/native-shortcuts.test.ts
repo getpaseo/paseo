@@ -617,6 +617,17 @@ describe("press modifiers", () => {
     expect(readPressModifiers(null, mac)).toEqual({ shift: false, mod: false });
   });
 
+  it("tells a mouse press-in from a touch or keyboard press-in", async () => {
+    const { isMousePress } = await import("./internal/press-modifiers");
+    // react-native-web reports the DOM event type; GPUI reports no type for its left-button touch.
+    expect(isMousePress({ nativeEvent: { type: "mousedown" } })).toBe(true);
+    expect(isMousePress({ nativeEvent: { pageX: 4, pageY: 8 } })).toBe(true);
+    expect(isMousePress({ nativeEvent: { type: "touchstart" } })).toBe(false);
+    expect(isMousePress({ nativeEvent: { type: "mousedown", pointerType: "touch" } })).toBe(false);
+    expect(isMousePress({ nativeEvent: { type: "keydown" } })).toBe(false);
+    expect(isMousePress(null)).toBe(false);
+  });
+
   it("falls back to held hardware keys when a native press omits modifiers", async () => {
     const { createHeldModifierTracker, readPressModifiers } =
       await import("./internal/press-modifiers");
