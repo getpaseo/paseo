@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  type Component,
-  type ReactElement,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, type ReactElement, type ReactNode } from "react";
 import {
   BackHandler,
   Keyboard,
@@ -20,11 +14,10 @@ import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
-import { useLiftedListFarEnd } from "@/keyboard/lifted-list";
-import { KeyboardTranslateView } from "@/keyboard/shift";
+import { KeyboardLiftReservation, KeyboardTranslateView } from "@/keyboard/shift";
 
 /** What the results list takes from the frame. The list is inverted: its near end sits under the bar. */
-export interface CommandCenterResultsFrame<T> {
+export interface CommandCenterResultsFrame {
   /** The room the near end leaves under the floating bar. */
   nearEndClearance: number;
   /**
@@ -33,13 +26,9 @@ export interface CommandCenterResultsFrame<T> {
    */
   list: Pick<
     ScrollViewProps,
-    | "keyboardDismissMode"
-    | "onScroll"
-    | "onScrollBeginDrag"
-    | "onScrollEndDrag"
-    | "onContentSizeChange"
+    "keyboardDismissMode" | "onScroll" | "onScrollBeginDrag" | "onScrollEndDrag"
   > & {
-    ref: (node: T | null) => void;
+    /** The list's far end: with the keyboard up, it leaves room to scroll the far-end rows into view. */
     ListFooterComponent: ReactElement;
   };
 }
@@ -55,12 +44,11 @@ type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
  * The keyboard moves the results and the bar as one view, the way the chat moves its list and
  * composer (docs/agent-stream-disclosure.md): it never resizes the list, so no row lays out during
  * the motion. The band and the results frame stay put, and the frame clips what rises past it; the
- * list's far end keeps room to scroll those rows back into view (`useLiftedListFarEnd`). As in the
+ * list's far end keeps room to scroll those rows back into view (`KeyboardLiftReservation`). As in the
  * chat, a flick toward the far end drops the keyboard.
  */
-export function CommandCenterFullscreen<T extends Component>({
+export function CommandCenterFullscreen({
   panelRef,
-  listRef,
   onRequestClose,
   scopeBar,
   fieldRow,
@@ -69,18 +57,15 @@ export function CommandCenterFullscreen<T extends Component>({
   children,
 }: {
   panelRef: (node: unknown) => void;
-  /** The command center's own ref to the list, kept pointing at it. */
-  listRef: RefObject<T | null>;
   onRequestClose: () => void;
   scopeBar: ReactNode;
   fieldRow: ReactNode;
   /** The list's own scroll handlers; the frame adds the keyboard's to them. */
   onListScroll: (event: ScrollEvent) => void;
   onListScrollBeginDrag: (event: ScrollEvent) => void;
-  children: (results: CommandCenterResultsFrame<T>) => ReactNode;
+  children: (results: CommandCenterResultsFrame) => ReactNode;
 }) {
   const insets = useSafeAreaInsets();
-  const farEnd = useLiftedListFarEnd(listRef);
   // The list is inverted, so its far end is the content end.
   const keyboardDismiss = useFlickKeyboardDismiss({ farEnd: "end" });
   const onScroll = useStableEvent((event: ScrollEvent) => {
@@ -111,9 +96,7 @@ export function CommandCenterFullscreen<T extends Component>({
           {children({
             nearEndClearance: floatingBarClearance(insets.bottom, FLOATING_CONTROL_SIZE),
             list: {
-              ref: farEnd.ref,
-              ListFooterComponent: farEnd.farEnd,
-              onContentSizeChange: farEnd.onContentSizeChange,
+              ListFooterComponent: FAR_END,
               keyboardDismissMode: keyboardDismiss.keyboardDismissMode,
               onScroll,
               onScrollBeginDrag,
@@ -133,6 +116,8 @@ export function CommandCenterFullscreen<T extends Component>({
     </View>
   );
 }
+
+const FAR_END = <KeyboardLiftReservation />;
 
 // A plain style: it lands on a Reanimated view, which must not carry Unistyles (docs/unistyles.md).
 const LIFTED_STYLE = { flex: 1 } as const;

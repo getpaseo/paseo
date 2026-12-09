@@ -1398,7 +1398,6 @@ export function CommandCenter() {
         <ActionScope activation={overlayHandle.actionScope}>
           <CommandCenterFullscreen
             panelRef={overlayHandle.ref}
-            listRef={listRef}
             onRequestClose={state.requestClose}
             scopeBar={scopeBar}
             fieldRow={fullscreenField}
@@ -1409,6 +1408,7 @@ export function CommandCenter() {
               <>
                 {searchError}
                 <FlatList
+                  ref={listRef}
                   inverted
                   contentContainerStyle={styles.fullscreenResults(nearEndClearance)}
                   {...commonListProps}

@@ -102,10 +102,11 @@ jumps by the keyboard height after the keyboard settles. A flick toward the clip
 keyboard instead (`useFlickKeyboardDismiss`), and the whole list is in view again.
 
 The phone command center's results are inverted, so their clipped end is the far end, and a
-reservation there moves no row: the offset counts from the near end. `useLiftedListFarEnd`
-(`packages/app/src/keyboard/lifted-list`) reserves the keyboard's height there while the keyboard is
-up, so every row scrolls into view, and clamps the offset on the UI thread as the keyboard drops, so
-the reservation never shows as a blank band and is gone before anything would clamp to it.
+reservation there moves no row: the offset counts from the near end. `KeyboardLiftReservation`
+(`packages/app/src/keyboard/shift`) sits at that end, sized to the lift every frame, so every row
+scrolls into view. As it shrinks, the scroll view clamps the offset in the same layout pass, so
+far-end rows hold at the top edge. Do not clamp with `scrollTo` instead: on Android a scroll command
+lands a frame after the transform it follows, and the rows dip by the keyboard's first step.
 
 ### The hold
 
