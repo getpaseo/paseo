@@ -104,6 +104,7 @@ import {
   joinSubtitleParts,
   projectCommandCenterRows,
   type CommandCenterFileResult,
+  type CommandCenterListDirection,
   type CommandCenterListRow,
   type CommandCenterResult,
   type CommandCenterWorkspaceAgent,
@@ -462,6 +463,7 @@ function useCommandCenterArchivedAgents(input: {
 
 function useCommandCenterState(
   listMetrics: CommandCenterListMetrics,
+  listDirection: CommandCenterListDirection,
   interaction: CommandCenterInteraction,
   getInputHandle: () => EditingTextInputHandle | null,
 ): CommandCenterState {
@@ -585,8 +587,8 @@ function useCommandCenterState(
     ],
   );
   const projection = useMemo(
-    () => projectCommandCenterRows(sections, listMetrics),
-    [listMetrics, sections],
+    () => projectCommandCenterRows(sections, listMetrics, listDirection),
+    [listDirection, listMetrics, sections],
   );
   const clearQueryAndFocus = useCallback(() => {
     interaction.setQuery("");
@@ -703,9 +705,23 @@ function useCommandCenterState(
         return interaction.confirm(select);
       }
       if (pressed !== "ArrowDown" && pressed !== "ArrowUp") return false;
-      return interaction.move(pressed === "ArrowDown" ? "next" : "previous");
+      // The next result is the one drawn further from the field.
+      const towardNext = listDirection === "top-down" ? "ArrowDown" : "ArrowUp";
+      return interaction.move(pressed === towardNext ? "next" : "previous");
     },
-    [activeSublist, exitSublist, open, query, requestClose, tab, tabs, select, setTab, interaction],
+    [
+      activeSublist,
+      exitSublist,
+      open,
+      query,
+      requestClose,
+      tab,
+      tabs,
+      select,
+      setTab,
+      interaction,
+      listDirection,
+    ],
   );
 
   useEffect(() => {
@@ -1200,6 +1216,7 @@ export function CommandCenter() {
   );
   const state = useCommandCenterState(
     isCompact ? COMMAND_CENTER_LIST_METRICS.compact : COMMAND_CENTER_LIST_METRICS.desktop,
+    showFullscreen ? "bottom-up" : "top-down",
     interaction,
     getInputHandle,
   );
@@ -1371,7 +1388,7 @@ export function CommandCenter() {
             }
           >
             {searchError}
-            <FlatList ref={listRef} {...commonListProps} />
+            <FlatList ref={listRef} inverted {...commonListProps} />
           </CommandCenterFullscreen>
         </ActionScope>
       </OverlayLayerProvider>

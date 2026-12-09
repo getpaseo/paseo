@@ -381,9 +381,22 @@ export function buildContributionSections(
   return sections.sort(compareResultSections);
 }
 
+/**
+ * Which way the list reads from the field.
+ *
+ * - `top-down`: the field sits above the list, so the best match is the top row.
+ * - `bottom-up`: the field sits below the list, so the best match is the bottom row, nearest the
+ *   field. Rows still come in data order from the best match outward, and the list renders them
+ *   inverted. Each section's label therefore follows its results, so it lands above them on
+ *   screen. Offsets measure from the field, which is where an inverted list's scroll offset
+ *   starts.
+ */
+export type CommandCenterListDirection = "top-down" | "bottom-up";
+
 export function projectCommandCenterRows(
   sections: readonly CommandCenterResultSection[],
   metrics: CommandCenterListMetrics,
+  direction: CommandCenterListDirection = "top-down",
 ): CommandCenterListProjection {
   const populated = sections
     .filter((section) => section.results.length > 0)
@@ -393,41 +406,44 @@ export function projectCommandCenterRows(
   const rowIndexByResultId = new Map<string, number>();
   const offsets: number[] = [];
   let offset = 0;
+  function push(row: CommandCenterListRow) {
+    offsets.push(offset);
+    if (row.kind === "result") rowIndexByResultId.set(row.result.id, rows.length);
+    rows.push(row);
+    offset += row.height;
+  }
 
   for (const [sectionIndex, section] of populated.entries()) {
-    const divider = sectionIndex > 0;
-    const sectionHeight =
+    // The rule sits on top of a section's label, between it and whatever is drawn above it.
+    const divider =
+      direction === "top-down" ? sectionIndex > 0 : sectionIndex < populated.length - 1;
+    const labelHeight =
       (divider ? metrics.sectionDivider : 0) + (section.title ? metrics.sectionTitle : 0);
-    if (sectionHeight > 0) {
-      offsets.push(offset);
-      rows.push({
-        kind: "section",
-        key: `section:${section.id}`,
-        title: section.title,
-        divider,
-        height: sectionHeight,
-      });
-      offset += sectionHeight;
-    }
+    const label: CommandCenterListRow | null =
+      labelHeight > 0
+        ? {
+            kind: "section",
+            key: `section:${section.id}`,
+            title: section.title,
+            divider,
+            height: labelHeight,
+          }
+        : null;
+    if (label && direction === "top-down") push(label);
     for (const result of section.results) {
-      const height = resultHeight(result, metrics);
-      offsets.push(offset);
-      rowIndexByResultId.set(result.id, rows.length);
-      rows.push({ kind: "result", key: result.id, result, height });
+      push({ kind: "result", key: result.id, result, height: resultHeight(result, metrics) });
       selectableResults.push(result);
-      offset += height;
     }
     if (section.footnote) {
-      offsets.push(offset);
-      rows.push({
+      push({
         kind: "section",
         key: `footnote:${section.id}`,
         title: section.footnote,
         divider: false,
         height: metrics.sectionTitle,
       });
-      offset += metrics.sectionTitle;
     }
+    if (label && direction === "bottom-up") push(label);
   }
 
   return { rows, selectableResults, rowIndexByResultId, offsets };
