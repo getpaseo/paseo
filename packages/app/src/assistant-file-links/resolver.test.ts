@@ -329,6 +329,33 @@ describe("classifyForResolution", () => {
     });
   });
 
+  it.each([
+    ["/Users/test/project/문서 폴더/Query·Mutation.md", undefined],
+    ["./문서 폴더/Query·Mutation.md#L3", 3],
+  ])("resolves authored Markdown hrefs containing literal spaces (%s)", (href, lineStart) => {
+    expect(classifyForResolution({ href }, CONTEXT)).toMatchObject({
+      kind: "resolved",
+      value: {
+        kind: "file",
+        target: { path: "/Users/test/project/문서 폴더/Query·Mutation.md", lineStart },
+      },
+    });
+  });
+
+  it("keeps spaced linkified tokens and authored hrefs with control whitespace ignored", () => {
+    const href = "/Users/test/project/Meeting notes.md";
+    for (const source of [
+      { href, text: href, markup: "linkify" },
+      { href, text: href, sourceType: "inline-code" as const },
+      { href: "/Users/test/project/Meeting\tnotes.md" },
+    ]) {
+      expect(classifyForResolution(source, CONTEXT)).toEqual({
+        kind: "resolved",
+        value: { kind: "ignored" },
+      });
+    }
+  });
+
   it("keeps literal percent signs in inline-code paths", () => {
     const result = classifyForResolution(
       {

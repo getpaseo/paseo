@@ -119,3 +119,35 @@ test("assistant directory paths find nested files and preserve exact workspace p
     await agent.cleanup();
   }
 });
+
+test("opens a Markdown file through an authored link with spaces and Unicode", async ({
+  page,
+}, testInfo) => {
+  testInfo.setTimeout(120_000);
+  const folder = "문서 폴더";
+  const filename = "Query·Mutation.md";
+  const encodedPath = [folder, filename].map(encodeURIComponent).join("/");
+  const title = "Authored file links";
+  const content = "Example Unicode guide";
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "authored-file-link-",
+    title,
+    featureValues: {
+      mockStreamingAssistantResponse: `Read [the original link](<./${folder}/${filename}> "Guide") or [the encoded link](./${encodedPath}).`,
+      mockStreamingAssistantIntervalMs: 5,
+    },
+  });
+  try {
+    await mkdir(path.join(agent.cwd, folder));
+    await writeFile(path.join(agent.cwd, folder, filename), `# ${content}\n`);
+    await openAgentRoute(page, agent);
+    await agent.client.sendAgentMessage(agent.agentId, "Show the file links.");
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+
+    await readLinkedGuide(page, "the original link", content);
+    await page.getByRole("button", { name: title, exact: true }).click();
+    await readLinkedGuide(page, "the encoded link", content);
+  } finally {
+    await agent.cleanup();
+  }
+});
