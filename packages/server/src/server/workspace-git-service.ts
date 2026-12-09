@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { LRUCache } from "lru-cache";
 import { CheckoutDiffCache } from "./checkout-diff-cache.js";
+import { readWorktreeAdminStamp, worktreeListCacheKey } from "./worktree-admin-stamp.js";
 import pLimit from "p-limit";
 import type pino from "pino";
 import type { ForgeWeb, ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
@@ -913,6 +914,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     string,
     WorkspaceGitAuxiliaryReadCacheEntry<WorkspaceGitWorktreeInfo[]>
   >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
+  private readonly worktreeCommonDirs = new LRUCache<string, string>({
+    max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX,
+  });
   private readonly retainedSnapshots = new LRUCache<string, RetainedWorkspaceSnapshot>({
     max: WORKSPACE_GIT_RETAINED_SNAPSHOT_MAX,
   });
@@ -1276,7 +1280,30 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Promise<WorkspaceGitWorktreeInfo[]> {
     this.assertNotDisposed();
     const repoRoot = await this.resolveRepoRoot(cwdOrRepoRoot, options);
-    const key = JSON.stringify(["worktrees", repoRoot]);
+    let stamp: string | null = null;
+    try {
+      const cwd = resolve(cwdOrRepoRoot);
+      const facts = this.workspaceTargets.get(cwd)?.latestFacts;
+      let commonDir =
+        facts?.isGit && facts.gitCommonDir
+          ? facts.gitCommonDir
+          : this.worktreeCommonDirs.get(repoRoot);
+      if (!commonDir) {
+        const { stdout } = await this.deps.runGitCommand(["rev-parse", "--git-common-dir"], {
+          cwd,
+          envOverlay: READ_ONLY_GIT_ENV,
+        });
+        const parsed = parseGitRevParsePath(stdout);
+        if (parsed) {
+          commonDir = resolve(cwd, parsed);
+          this.worktreeCommonDirs.set(repoRoot, commonDir);
+        }
+      }
+      if (commonDir) stamp = await readWorktreeAdminStamp(commonDir);
+    } catch {
+      // Preserve the existing TTL cache when Git or the filesystem cannot be inspected.
+    }
+    const key = worktreeListCacheKey(repoRoot, stamp);
     return this.readAuxiliaryCache(this.worktreeListCache, key, options, () =>
       this.deps.listPaseoWorktrees({
         cwd: repoRoot,

@@ -204,6 +204,12 @@ try {
   // With an explicit endpoint, relative paths resolve from the daemon cwd.
   daemon = await startTestDaemon({ cwd: repo, paseoHome: home, workDir: repo });
 
+  const initial = await runPaseoCli(daemon, ["worktree", "ls", "--cwd", "./repository", "--json"], {
+    cwd: fixtureDir,
+  });
+  assert.strictEqual(initial.exitCode, 0, initial.stderr);
+  assert.deepStrictEqual(JSON.parse(initial.stdout), []);
+
   const created = await runPaseoCli(
     daemon,
     [
