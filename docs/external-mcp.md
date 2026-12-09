@@ -16,7 +16,7 @@ listener (always, while enabled)   http://127.0.0.1:6770/mcp     listenHost, por
 
 All addresses work at the same time. A tunnel only adds one. Binding `0.0.0.0` or a LAN address exposes the listener directly over plain HTTP, so bearer tokens and tool calls cross that network unencrypted. That is the owner's choice and nothing blocks it. The default port is fixed so a reverse proxy or saved app config keeps working across restarts.
 
-A public URL must use `https://`. Only `localhost`, `127.0.0.1`, and `[::1]` may use `http://`, because that traffic never leaves the computer.
+A public URL must use `https://`. Only `localhost`, `127.0.0.1`, and `[::1]` may use `http://`, because that traffic never leaves the computer. A public URL in the configuration file that breaks this rule counts as unset, and the daemon log says why.
 
 The listener resolves each request's origin against the allowlist built from the listener and public URL (`internal/origins.ts`). OAuth metadata, the issuer, and the protected resource all name that origin. `X-Forwarded-Host` is tried first because reverse proxies rewrite `Host`, but only a value already on the allowlist is accepted. A request for any other host gets `421`. Never derive the issuer from a header that is not on the allowlist: a spoofed host would mint tokens for an attacker's issuer.
 

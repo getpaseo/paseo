@@ -228,7 +228,7 @@ export class ExternalMcp {
       toolsEnabled: this.options.tools.enabled(),
       listener: this.listenerStatus(),
       tunnel: this.tunnel,
-      publicUrl: config.publicUrl ?? null,
+      publicUrl: this.publicUrl(),
       mcpUrls: this.mcpUrls(),
     };
   }
@@ -369,6 +369,12 @@ export class ExternalMcp {
       await this.listen(host, port);
     }
     await this.reconcileTunnel(config);
+    if (config.publicUrl && !this.publicUrl()) {
+      this.options.logger.warn(
+        { publicUrl: config.publicUrl },
+        "External MCP ignores the saved public URL: it must use https, or http for localhost",
+      );
+    }
     this.emitStatus();
   }
 
@@ -544,17 +550,30 @@ export class ExternalMcp {
     return knownOrigins({
       listenHost: listener.host,
       port: listener.port,
-      publicUrl: this.options.config.read().publicUrl ?? null,
+      publicUrl: this.publicUrl(),
     });
+  }
+
+  /**
+   * The public URL as an origin. The config file skips the checks `configure()` runs, so a saved
+   * URL that fails them, such as plain http to another host, counts as unset.
+   */
+  private publicUrl(): string | null {
+    const saved = this.options.config.read().publicUrl;
+    if (!saved) return null;
+    try {
+      return normalizePublicUrl(saved);
+    } catch {
+      return null;
+    }
   }
 
   private mcpUrls(): string[] {
     const listener = this.listener;
     if (listener.kind !== "listening") return [];
     const urls: string[] = [];
-    const publicUrl = this.options.config.read().publicUrl;
-    // The config file may hold a URL with a trailing slash; RPCs store the bare origin.
-    if (publicUrl) urls.push(`${new URL(publicUrl).origin}/mcp`);
+    const publicUrl = this.publicUrl();
+    if (publicUrl) urls.push(`${publicUrl}/mcp`);
     const tunnelOrigin = this.tunnelOrigin();
     if (tunnelOrigin) urls.push(`${tunnelOrigin}/mcp`);
     if (WILDCARD_HOSTS.has(listener.host)) {

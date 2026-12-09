@@ -275,6 +275,29 @@ describe("ExternalMcp", () => {
     expect(status.mcpUrls[0]).toBe("https://mcp.example.com/mcp");
   });
 
+  test("a signing key it cannot read stops the listener and stays as it was", async () => {
+    await externalMcp.stop();
+    const file = path.join(home, "external-mcp", "oauth-signing-key");
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, "truncated\n");
+    externalMcp = createExternalMcp();
+    await externalMcp.start();
+
+    const status = await externalMcp.configure({ enabled: true });
+    expect(status.listener.state).toBe("error");
+    expect(await readFile(file, "utf8")).toBe("truncated\n");
+  });
+
+  test("a saved plain http public URL off this computer is not advertised", async () => {
+    config = { publicUrl: "http://mcp.example.com" };
+    const status = await externalMcp.configure({ enabled: true });
+    expect(status.publicUrl).toBeNull();
+    expect(status.mcpUrls).toEqual([status.listener.url]);
+
+    config = { ...config, publicUrl: "http://localhost:8080" };
+    expect((await externalMcp.configure({})).mcpUrls[0]).toBe("http://localhost:8080/mcp");
+  });
+
   test("a public URL uses https unless it points at this computer", async () => {
     for (const publicUrl of ["http://mcp.example.com", "http://192.168.1.20:8080"]) {
       await expect(externalMcp.configure({ publicUrl })).rejects.toMatchObject({
