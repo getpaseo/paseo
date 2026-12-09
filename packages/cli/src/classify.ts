@@ -12,8 +12,29 @@ export type CliInvocation =
   | { kind: "open-project"; resolvedPath: string }
   | { kind: "internal-link"; target: PaseoInternalLinkTarget };
 
-// Added by the OS, the Linux launcher or a debugger; they are never CLI arguments.
-const LAUNCH_SWITCH_PREFIXES = ["-psn_", "--class=", "--no-sandbox", "--remote-debugging-port="];
+// Added by the OS, Linux/Electron launchers, or a debugger; they are never CLI arguments.
+const LAUNCH_SWITCHES: ReadonlySet<string> = new Set([
+  "--no-sandbox",
+  "--disable-gpu",
+  "--disable-gpu-sandbox",
+  "--disable-software-rasterizer",
+  "--ignore-gpu-blocklist",
+]);
+const LAUNCH_SWITCH_PREFIXES = [
+  "-psn_",
+  "--class=",
+  "--remote-debugging-port=",
+  "--ozone-platform=",
+  "--use-gl=",
+  "--enable-features=",
+  "--disable-features=",
+];
+
+function isLaunchSwitch(arg: string): boolean {
+  return (
+    LAUNCH_SWITCHES.has(arg) || LAUNCH_SWITCH_PREFIXES.some((prefix) => arg.startsWith(prefix))
+  );
+}
 
 export function isPathLikeArg(arg: string): boolean {
   return (
@@ -44,6 +65,9 @@ function resolveExisting(input: {
   pathArg: string;
   cwd: string;
 }): { resolvedPath: string; stats: Stats } | null {
+  if (!input.pathArg) {
+    return null;
+  }
   const resolvedPath = path.resolve(input.cwd, expandUserPath(input.pathArg));
   try {
     return { resolvedPath, stats: statSync(resolvedPath) };
@@ -85,9 +109,7 @@ function isCliOnlyArg(arg: string): boolean {
  * this, because on Windows one executable serves both.
  */
 export function classifyInvocation(input: { argv: string[]; cwd: string }): CliInvocation {
-  const args = input.argv.filter(
-    (arg) => !LAUNCH_SWITCH_PREFIXES.some((prefix) => arg.startsWith(prefix)),
-  );
+  const args = input.argv.filter((arg) => !isLaunchSwitch(arg));
   const cli: CliInvocation = { kind: "cli", argv: args };
 
   const targets: string[] = [];

@@ -15,6 +15,7 @@ describe("passthrough CLI", () => {
     ["no arguments", []],
     ["the macOS process serial number", ["-psn_0_12345"]],
     ["the Linux wrapper's --no-sandbox", ["--no-sandbox"]],
+    ["Chromium GPU flags", ["--disable-gpu", "--ozone-platform=wayland"]],
     ["remote debugging", ["--remote-debugging-port=9233"]],
   ])("starts the GUI for %s", (_label, argv) => {
     expect(passthroughArgsFor(argv)).toBeNull();

@@ -55,7 +55,7 @@ describe("opening a project", () => {
   it("takes the folder named by --open-project, ignoring launch switches and trailing args", () => {
     const project = createTempDir();
 
-    expect(classify(["--no-sandbox", "--open-project", project, "extra"])).toEqual(
+    expect(classify(["--disable-gpu", "--open-project", project, "extra"])).toEqual(
       openProject(project),
     );
   });
@@ -79,8 +79,16 @@ describe("opening a project", () => {
     const argv = [
       "-psn_0_12345",
       "--no-sandbox",
+      "--disable-gpu",
+      "--disable-gpu-sandbox",
+      "--disable-software-rasterizer",
+      "--ignore-gpu-blocklist",
       "--class=Paseo",
       "--remote-debugging-port=9233",
+      "--ozone-platform=wayland",
+      "--use-gl=angle",
+      "--enable-features=UseOzonePlatform",
+      "--disable-features=HardwareMediaKeyHandling",
       project,
     ];
 
@@ -142,6 +150,10 @@ describe("CLI invocations", () => {
     ["combined short flags before dot", () => ["-qh", "."]],
     ["an unknown flag before a folder", (dir: string) => ["--typo", dir]],
     ["an unknown flag before dot", () => ["--typo", "."]],
+    ["a flag sharing the --no-sandbox prefix before dot", () => ["--no-sandbox-typo", "."]],
+    ["a flag sharing the --disable-gpu prefix before dot", () => ["--disable-gpu-typo", "."]],
+    ["an empty argument", () => [""]],
+    ["an empty argument before a folder", (dir: string) => ["", dir]],
     ["--version before a folder", (dir: string) => ["--version", dir]],
     ["--help after a folder", (dir: string) => [dir, "--help"]],
     ["help", (dir: string) => ["help", dir]],
@@ -186,5 +198,6 @@ describe("path helpers", () => {
 
     expect(isExistingDirectory({ pathArg: "project", cwd: root })).toBe(true);
     expect(isExistingDirectory({ pathArg: "missing", cwd: root })).toBe(false);
+    expect(isExistingDirectory({ pathArg: "", cwd: root })).toBe(false);
   });
 });
