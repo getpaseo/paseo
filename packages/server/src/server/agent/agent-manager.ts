@@ -1414,6 +1414,14 @@ function getParentServerIdFromLabels(
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
+function touchesParentLabels(labels: AgentLabelPatch | undefined): boolean {
+  if (!labels) return false;
+  return (
+    Object.prototype.hasOwnProperty.call(labels, PARENT_AGENT_ID_LABEL) ||
+    Object.prototype.hasOwnProperty.call(labels, PARENT_SERVER_ID_LABEL)
+  );
+}
+
 /**
  * How long an archived internal agent stays readable by id. Storage plays this
  * role for public agents; internal agents never reach it, and a one-shot helper
@@ -1631,6 +1639,8 @@ export class AgentManager {
   >();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
   private readonly pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
+  private hierarchyMutationTail: Promise<void> = Promise.resolve();
+  private readonly archivingAgentIds = new Set<string>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
   private readonly timedOutStopRuns = new WeakSet<object>();
@@ -4607,46 +4617,51 @@ export class AgentManager {
       // it there. Its final snapshot is kept in memory for a while (see
       // getRetiredInternalAgent); the runtime is closed and the committed
       // timeline dropped, so `getAgent` returns null from here on.
-      const archivedAt = requestedArchivedAt ?? new Date().toISOString();
-      const lastMessage = await this.getLastAssistantMessage(agentId);
-      const record = buildArchivedAgentRecord(
-        toStoredAgentRecord(agent, { title: agent.config.title ?? null, internal: true }),
-        { archivedAt, updatedAt: archivedAt },
-      );
-      await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
-      await this.deleteAgentState(agentId);
-      this.retireInternalAgent({ record, lastMessage });
-      await this.cascadeArchiveChildren(record, options?.caller);
-      return { archivedAt };
+      return this.withArchivingAgentBarrier(agentId, async () => {
+        const archivedAt = requestedArchivedAt ?? new Date().toISOString();
+        const lastMessage = await this.getLastAssistantMessage(agentId);
+        const record = buildArchivedAgentRecord(
+          toStoredAgentRecord(agent, { title: agent.config.title ?? null, internal: true }),
+          { archivedAt, updatedAt: archivedAt },
+        );
+        await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
+        await this.deleteAgentState(agentId);
+        this.retireInternalAgent({ record, lastMessage });
+        await this.cascadeArchiveChildren(record, options?.caller);
+        return { archivedAt };
+      });
     }
     if (!this.registry) {
       throw new Error("Agent storage is not configured");
     }
+    const registry = this.registry;
 
-    await this.registry.applySnapshot(agent, {
-      internal: agent.internal,
+    return this.withArchivingAgentBarrier(agentId, async () => {
+      await registry.applySnapshot(agent, {
+        internal: agent.internal,
+      });
+      const stored = await registry.get(agentId);
+      if (!stored) {
+        throw new Error(`Agent ${agentId} not found in storage after snapshot`);
+      }
+
+      const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt, {
+        actorAgentId: options?.actorAgentId,
+        caller: options?.caller,
+        preClosure,
+      });
+      const { archivedAt } = archivedRecord;
+      agent.updatedAt = new Date(archivedRecord.updatedAt);
+      await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
+      await this.syncNativeArchiveState(stored, "archive");
+      // The history and provider children stay: an archived chat reads them without its provider.
+      this.paseoToolPolicies.delete(agentId);
+
+      await this.cascadeArchiveChildren(archivedRecord, options?.caller);
+      this.runs.discardAgentHistory(agentId);
+
+      return { archivedAt };
     });
-    const stored = await this.registry.get(agentId);
-    if (!stored) {
-      throw new Error(`Agent ${agentId} not found in storage after snapshot`);
-    }
-
-    const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt, {
-      actorAgentId: options?.actorAgentId,
-      caller: options?.caller,
-      preClosure,
-    });
-    const { archivedAt } = archivedRecord;
-    agent.updatedAt = new Date(archivedRecord.updatedAt);
-    await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
-    await this.syncNativeArchiveState(stored, "archive");
-    // The history and provider children stay: an archived chat reads them without its provider.
-    this.paseoToolPolicies.delete(agentId);
-
-    await this.cascadeArchiveChildren(archivedRecord, options?.caller);
-    this.runs.discardAgentHistory(agentId);
-
-    return { archivedAt };
   }
 
   private async archiveUnloadedAgentUnlocked(
@@ -4724,7 +4739,9 @@ export class AgentManager {
           return;
         }
         if (shouldDetachFromArchivedParent(parent, currentChild)) {
-          const detached = await this.detachAgentUnlocked(currentChild.id);
+          const detached = await this.runHierarchyMutation(() =>
+            this.detachAgentUnlocked(currentChild.id),
+          );
           if (!detached.live) {
             this.dispatchStoredAgentUpdated(detached.record);
           }
@@ -5290,8 +5307,15 @@ export class AgentManager {
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
     await this.runLifecycleMutation(agentId, async () => {
-      const agent = this.requireAgent(agentId);
-      await this.writeLabels(agent.id, labels);
+      const write = async () => {
+        const agent = this.requireAgent(agentId);
+        await this.writeLabels(agent.id, labels);
+      };
+      if (touchesParentLabels(labels)) {
+        await this.runHierarchyMutation(write);
+      } else {
+        await write();
+      }
     });
   }
 
@@ -5359,7 +5383,9 @@ export class AgentManager {
     live: boolean;
     previousParentAgentId: string | null;
   }> {
-    return this.runLifecycleMutation(agentId, () => this.detachAgentUnlocked(agentId));
+    return this.runLifecycleMutation(agentId, () =>
+      this.runHierarchyMutation(() => this.detachAgentUnlocked(agentId)),
+    );
   }
 
   async setAgentParent(
@@ -5391,23 +5417,21 @@ export class AgentManager {
       throw new Error("Cannot attach an agent to itself");
     }
 
-    const execute = () =>
-      this.setAgentParentUnlocked(agentId, {
-        parentAgentId,
-        parentServerId: normalizedParentServerId,
-        localServerId: normalizedLocalServerId,
-        isLocalParent,
-      });
-
-    if (isLocalParent) {
-      // Acquire per-agent lifecycle lanes in a canonical order so opposite
-      // concurrent reparent calls or concurrent parent archive cannot deadlock or race.
-      const [first, second] =
-        agentId < parentAgentId ? [agentId, parentAgentId] : [parentAgentId, agentId];
-      return this.runLifecycleMutation(first, () => this.runLifecycleMutation(second, execute));
-    }
-
-    return this.runLifecycleMutation(agentId, execute);
+    // Lock order: per-agent lifecycle lane (child only) -> hierarchy mutation lock.
+    // Never acquire a second lifecycle lane here: archive cascades walk parent -> child
+    // lanes and register an archiving barrier under the hierarchy lock before cascading,
+    // so this order is deadlock-free with archiveAgent and serializes ancestry checks
+    // against all other hierarchy mutations (preventing concurrent cycle races).
+    return this.runLifecycleMutation(agentId, () =>
+      this.runHierarchyMutation(() =>
+        this.setAgentParentUnlocked(agentId, {
+          parentAgentId,
+          parentServerId: normalizedParentServerId,
+          localServerId: normalizedLocalServerId,
+          isLocalParent,
+        }),
+      ),
+    );
   }
 
   private async assertValidLocalParent(
@@ -5416,6 +5440,9 @@ export class AgentManager {
     parentAgentId: string,
     localServerId: string | undefined,
   ): Promise<void> {
+    if (this.archivingAgentIds.has(parentAgentId) || this.getRetiredInternalAgent(parentAgentId)) {
+      throw new Error(`Cannot attach to an archived parent agent: ${parentAgentId}`);
+    }
     const parentLive = this.agents.get(parentAgentId);
     const parentStored = await registry.get(parentAgentId);
     if (!parentLive && !parentStored) {
@@ -5706,29 +5733,31 @@ export class AgentManager {
     }
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
 
-    // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
-    const nextRecord = await this.persistArchivedRecord(record, {
-      archivedAt,
-      updatedAt: archivedAt,
-      caller: options?.caller,
+    return this.withArchivingAgentBarrier(agentId, async () => {
+      // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
+      const nextRecord = await this.persistArchivedRecord(record, {
+        archivedAt,
+        updatedAt: archivedAt,
+        caller: options?.caller,
+      });
+
+      await this.syncNativeArchiveState(record, "archive");
+
+      this.paseoToolPolicies.delete(agentId);
+      this.detachPluginTools(agentId);
+      this.mcpTokenRegistry.revoke(agentId);
+      if (!nextRecord.internal) this.dispatchStoredAgentUpdated(nextRecord);
+
+      await this.fireAgentArchived(agentId, {
+        actorAgentId: options?.actorAgentId,
+        title: nextRecord.title,
+        wasActive: preClosure.wasActive,
+        hasQueuedMessageFrom: preClosure.hasQueuedMessageFrom,
+      });
+      await this.cascadeArchiveChildren(nextRecord, options?.caller);
+
+      return nextRecord;
     });
-
-    await this.syncNativeArchiveState(record, "archive");
-
-    this.paseoToolPolicies.delete(agentId);
-    this.detachPluginTools(agentId);
-    this.mcpTokenRegistry.revoke(agentId);
-    if (!nextRecord.internal) this.dispatchStoredAgentUpdated(nextRecord);
-
-    await this.fireAgentArchived(agentId, {
-      actorAgentId: options?.actorAgentId,
-      title: nextRecord.title,
-      wasActive: preClosure.wasActive,
-      hasQueuedMessageFrom: preClosure.hasQueuedMessageFrom,
-    });
-    await this.cascadeArchiveChildren(nextRecord, options?.caller);
-
-    return nextRecord;
   }
 
   async unarchiveSnapshot(
@@ -5769,7 +5798,11 @@ export class AgentManager {
         archivedAt: null,
         updatedAt: new Date().toISOString(),
       };
-      await registry.upsert(nextRecord);
+      if (touchesParentLabels(updates?.labels)) {
+        await this.runHierarchyMutation(() => registry.upsert(nextRecord));
+      } else {
+        await registry.upsert(nextRecord);
+      }
     } catch (error) {
       if (closedAgent) {
         this.emitState(closedAgent, { persist: false });
@@ -5837,7 +5870,9 @@ export class AgentManager {
     },
   ): Promise<void> {
     await this.runLifecycleMutation(agentId, () =>
-      this.updateAgentMetadataUnlocked(agentId, updates),
+      touchesParentLabels(updates.labels)
+        ? this.runHierarchyMutation(() => this.updateAgentMetadataUnlocked(agentId, updates))
+        : this.updateAgentMetadataUnlocked(agentId, updates),
     );
   }
 
@@ -5861,6 +5896,36 @@ export class AgentManager {
 
     const record = await this.writeStoredMetadata(agentId, updates);
     if (!record.internal) this.dispatchStoredAgentUpdated(record);
+  }
+
+  private async runHierarchyMutation<T>(mutation: () => Promise<T>): Promise<T> {
+    // Leaf lock: never acquire a per-agent lifecycle lane inside a hierarchy mutation.
+    const previous = this.hierarchyMutationTail;
+    const result = previous.then(mutation);
+    this.hierarchyMutationTail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private async withArchivingAgentBarrier<T>(
+    agentId: string,
+    action: () => Promise<T>,
+  ): Promise<T> {
+    if (this.archivingAgentIds.has(agentId)) {
+      return action();
+    }
+    // Synchronize once under the hierarchy lock so any in-flight attachment completes
+    // before cascadeArchiveChildren scans storage and any subsequent attachment rejects.
+    await this.runHierarchyMutation(async () => {
+      this.archivingAgentIds.add(agentId);
+    });
+    try {
+      return await action();
+    } finally {
+      this.archivingAgentIds.delete(agentId);
+    }
   }
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
