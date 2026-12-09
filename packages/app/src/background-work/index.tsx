@@ -6,26 +6,23 @@ import { ComposerTrackPill, ComposerTrackRow } from "@/composer/tracks";
 import { LiveElapsed } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import type { PaseoAgentBackgroundWorkItem } from "@getpaseo/client";
+import type { AgentBackgroundWorkSummary } from "@getpaseo/protocol/messages";
 import { createHostBackgroundWorkModel } from "./host";
-import { backgroundWorkText } from "./presentation";
+import { backgroundWorkCount, backgroundWorkText, listedBackgroundWork } from "./presentation";
 export { createHostBackgroundWorkModel } from "./host";
 
-function isHeartbeat(item: { kind: string }): boolean {
-  return item.kind === "heartbeat";
-}
-
-function kindKey(kind: string): "shell" | "monitor" | "heartbeat" | "other" {
-  if (kind === "shell" || kind === "monitor" || kind === "heartbeat") return kind;
+function kindKey(kind: string): "shell" | "monitor" | "other" {
+  if (kind === "shell" || kind === "monitor") return kind;
   return "other";
 }
 
 export function BackgroundWorkTrack({
   model,
-  count,
+  summary,
   bucket,
 }: {
   model: ReturnType<typeof createHostBackgroundWorkModel>;
-  count: number;
+  summary: AgentBackgroundWorkSummary | undefined;
   /**
    * `running` while the agent's turn runs; `waiting` once only its counted background work is
    * alive; `null` when nothing listed is running.
@@ -38,16 +35,13 @@ export function BackgroundWorkTrack({
     model.getSnapshot,
     model.getSnapshot,
   );
-  // Heartbeats are the agent's schedules, listed by the Schedules pill instead: the agent is not
-  // doing them between runs.
-  const listed = items?.filter((item) => !isHeartbeat(item));
+  const listed = items && listedBackgroundWork(items);
   const missing = Object.values(stops ?? {}).filter(
     (entry) => !items?.some((item) => item.stopToken === entry.item.stopToken),
   );
   const rows = [...(listed ?? []), ...missing.map((entry) => entry.item)];
-  // Until the list loads, `count` stands in for it.
-  const visibleCount = listed ? listed.length || rows.length : count;
-  if (visibleCount === 0 && rows.length === 0) return null;
+  const visibleCount = backgroundWorkCount({ listed, status, summary }) || rows.length;
+  if (visibleCount === 0) return null;
   return (
     <ComposerTrackPill
       testID="background-work"
