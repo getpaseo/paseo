@@ -87,6 +87,7 @@ import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { chooseFromPhoneMore } from "../support/helpers/phone-sidebar";
 
 async function openWorkspace(
   page: import("@playwright/test").Page,
@@ -740,7 +741,7 @@ test.describe("Settings — compact master-detail", () => {
 
     await openWorkspace(page, workspace);
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
-    await page.getByTestId("sidebar-hosts-trigger").click();
+    await chooseFromPhoneMore(page, "Hosts");
     await sidebarHostRowButton(page).click();
 
     await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "daemon"));
@@ -753,7 +754,7 @@ test.describe("Settings — compact master-detail", () => {
     await expectAppRoute(page, workspaceRoute);
 
     await test.step("the picker's cog opens Hosts and backs through the same way", async () => {
-      await page.getByTestId("sidebar-hosts-trigger").click();
+      await chooseFromPhoneMore(page, "Hosts");
       await manageHostsButton(page).click();
       await expectHostsSettingsOpen(page);
 

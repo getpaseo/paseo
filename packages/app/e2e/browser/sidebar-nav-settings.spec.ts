@@ -9,6 +9,7 @@ import {
   expectCompactSidebarOpen,
 } from "../support/helpers/usage-sidebar-item";
 import { gotoAppShell } from "../support/helpers/app";
+import { openPhoneMoreSheet, phoneMoreRow } from "../support/helpers/phone-sidebar";
 import {
   SHOWCASE_PLUGIN_ID,
   approveSidebarPluginsInUi,
@@ -59,7 +60,7 @@ test("developer toasts leave concurrent sidebar layout checks uninterrupted", as
   await expect(page.locator("#error-toast")).toBeHidden();
 });
 
-test("the footer line offers Usage once, as the Usage item or as its icon while the item is off", async ({
+test("Usage is offered once: as the Usage item, or while it is off as the footer icon or a More row on a phone", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -88,12 +89,10 @@ test("the footer line offers Usage once, as the Usage item or as its icon while 
   await footerScreenshot(page, "footer-desktop-without-rows");
   await page.setViewportSize({ width: 390, height: 844 });
   await openCompactSidebar(page);
-  await expectFooterSeparator(page, false);
-  await expectFooterIconRow(page, { usageIcon: true });
-  await footerScreenshot(page, "footer-compact-without-rows");
-  await page.locator('[data-testid="sidebar-add-project"]:visible').hover();
-  await expect(page.getByTestId("sidebar-add-project-tooltip")).toHaveCount(0);
-  await footerScreenshot(page, "footer-compact-add-project-hover");
+  await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toHaveCount(0);
+  await openPhoneMoreSheet(page);
+  await expect(phoneMoreRow(page, "Usage")).toBeVisible();
+  await footerScreenshot(page, "more-compact-without-usage-item");
   await openAddProjectFlow(page);
   await page.keyboard.press("Escape");
   await expect(addProjectFlow(page)).toBeHidden();
@@ -105,9 +104,10 @@ test("the footer line offers Usage once, as the Usage item or as its icon while 
   await page.setViewportSize({ width: 390, height: 844 });
   await openCompactSidebar(page);
   await expectCompactSidebarOpen(page);
-  await expectFooterSeparator(page, true);
-  await expectFooterIconRow(page, { usageIcon: false });
-  await footerScreenshot(page, "footer-compact-with-rows");
+  await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toHaveCount(1);
+  await openPhoneMoreSheet(page);
+  await expect(phoneMoreRow(page, "Usage")).toHaveCount(0);
+  await footerScreenshot(page, "more-compact-with-usage-item");
 });
 
 test.describe("Sidebar items in Appearance settings", () => {

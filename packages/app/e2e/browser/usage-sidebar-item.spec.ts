@@ -42,6 +42,7 @@ import {
   expectUnpinnableRows,
   openCompactSidebar,
   openUsageFromIcon,
+  openUsageFromPhoneMore,
   openUsageFromItem,
   openUsageFromItemWithPressFeedback,
   pinRow,
@@ -198,17 +199,16 @@ test.describe("Usage item", () => {
     await expect(page.getByTestId("usage-card").getByText("31% used")).toBeVisible();
   });
 
-  test("both compact footer entry points open Usage as a sheet", async ({ page }) => {
+  test("both phone entry points open Usage as a sheet", async ({ page }) => {
     await page.setViewportSize(COMPACT);
     await installUsageReportsFixture(page, { lists: [() => claudeAndCodexReports()] });
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
     await gotoAppShell(page);
     await openCompactSidebar(page);
     const startingUrl = page.url();
-    await expectNoUsageItem(page);
 
-    await test.step("the icon opens a sheet without leaving the current screen", async () => {
-      await openUsageFromIcon(page);
+    await test.step("More's Usage row opens a sheet without leaving the current screen", async () => {
+      await openUsageFromPhoneMore(page);
       await expect(usageModal(page).getByText("Claude", { exact: true })).toBeVisible();
       await expect(page).toHaveURL(startingUrl);
       await qaScreenshot(page, "compact-usage-icon-sheet");
@@ -520,6 +520,32 @@ test("the Usage item holds its place from the first frame while reports load", a
 
   await test.step("the tap started on the placeholder opens Usage", async () => {
     await liftPressOpensUsage(page);
+  });
+});
+
+test("on a phone the Usage line leads the list, says it is loading, then shows the summary", async ({
+  page,
+}) => {
+  const reports = heldReports(claudeAndCodexReports());
+  await installUsageReportsFixture(page, { lists: [() => reports.response] });
+  await page.setViewportSize(COMPACT);
+  await gotoAppShell(page);
+  await openCompactSidebar(page);
+
+  await test.step("while reports load, the line says so", async () => {
+    await expectUsageItemLoading(page);
+  });
+
+  await test.step("once every report is in, the summary replaces it", async () => {
+    reports.release();
+    await expectPinnedUsage(page, [/^31%/, /^54%/, /^7%/, /^12%/]);
+    await expect(usageItem(page)).not.toHaveAttribute("aria-busy", "true");
+    await expect(usageItem(page).getByText("Loading usage...", { exact: true })).toHaveCount(0);
+  });
+
+  await test.step("the summary opens Usage as a sheet", async () => {
+    await usageItem(page).click();
+    await expect(usageModal(page)).toBeVisible();
   });
 });
 
