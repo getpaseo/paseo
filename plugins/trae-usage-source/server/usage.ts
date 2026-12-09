@@ -46,7 +46,7 @@ export async function discover(scope: UsageScope): Promise<UsageAccount[]> {
       label: accountLabel(login),
       harness: "Trae",
       provider: "traecli",
-      input: { store: "file", locator: home },
+      input: { store: "file", locator: home, userId: login.userId },
     },
   ];
 }
@@ -54,7 +54,7 @@ export async function discover(scope: UsageScope): Promise<UsageAccount[]> {
 function resolveHome(scope: UsageScope): string | null {
   if (scope.kind === "global") return resolveTraeHome();
   if (scope.provider !== "traecli") return null;
-  return scope.env.TRAECLI_HOME ?? resolveTraeHome();
+  return scope.env.TRAECLI_HOME || resolveTraeHome();
 }
 
 function accountLabel(login: TraeLogin): string {
@@ -67,7 +67,10 @@ export async function fetchUsage(
   fetchApi: typeof fetch = fetch,
 ): Promise<UsageReport> {
   const login = await readTraeLogin(input.locator);
-  if (!login) return { status: "error", error: "Trae login store is missing or unreadable" };
+  if (!login) throw new Error("Trae login store is missing or unreadable");
+  if (login.userId !== input.userId) {
+    throw new Error("This Trae login now belongs to a different account. Refresh the usage list.");
+  }
   const { accountApiHost, accessToken, expiresAt } = login;
 
   const storedExpiry = parsedExpiryMs(expiresAt);
@@ -178,6 +181,9 @@ function errorText(error: unknown): string {
 function windowsFrom(coreData: unknown): UsageWindow[] {
   const resetsAtMs = asNumber(payloadField(coreData, "ResetTime"));
   const resetsAt = resetsAtMs === null ? null : new Date(resetsAtMs).toISOString();
+  const startMs = asNumber(payloadField(coreData, "ChatStartTime"));
+  const endMs = asNumber(payloadField(coreData, "ChatEndTime"));
+  const durationSeconds = startMs !== null && endMs !== null ? (endMs - startMs) / 1000 : undefined;
   const tokenUsage = asRecord(payloadField(coreData, "TokenUsage"));
   return [
     usageWindow(
@@ -186,6 +192,7 @@ function windowsFrom(coreData: unknown): UsageWindow[] {
       asNumber(payloadField(coreData, "ChatUsed")),
       asNumber(payloadField(coreData, "ChatTotal")),
       resetsAt,
+      durationSeconds,
     ),
     usageWindow(
       "chat_tokens",
@@ -193,6 +200,7 @@ function windowsFrom(coreData: unknown): UsageWindow[] {
       asNumber(tokenUsage["ChatUsageTokens"]),
       asNumber(tokenUsage["ChatUsageQuota"]),
       resetsAt,
+      durationSeconds,
     ),
   ].filter((window): window is UsageWindow => window !== null);
 }
@@ -203,6 +211,7 @@ function usageWindow(
   used: number | null,
   limit: number | null,
   resetsAt: string | null,
+  durationSeconds: number | undefined,
 ): UsageWindow | null {
   if (used === null && limit === null) return null;
   const usedPct = clampPct(usedPctOf(used, limit));
@@ -210,6 +219,7 @@ function usageWindow(
     id,
     label,
     utilizationPct: usedPct,
+    durationSeconds,
     resetsAt,
     tone: toneFromUsedPct(usedPct),
   });

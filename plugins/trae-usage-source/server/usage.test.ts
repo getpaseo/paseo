@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UsageInput } from "../shared/input.js";
 import { discover, fetchUsage } from "./usage.js";
 
 interface RecordedRequest {
@@ -74,13 +75,17 @@ describe("trae usage source", () => {
     };
   }
 
+  function usageInput(overrides: Partial<UsageInput> = {}): UsageInput {
+    return { store: "file", locator: homeDir, userId: "269915904", ...overrides };
+  }
+
   function expectedAccount() {
     return {
       key: "trae-269915904",
       label: "hachi (北京小米移动软件有限公司)",
       harness: "Trae",
       provider: "traecli",
-      input: { store: "file", locator: homeDir },
+      input: { store: "file", locator: homeDir, userId: "269915904" },
     };
   }
 
@@ -141,6 +146,7 @@ describe("trae usage source", () => {
       usedPct: 20,
       remainingPct: 80,
       resetsAt,
+      durationSeconds: 2591999,
       tone: "ok",
     },
     {
@@ -149,6 +155,7 @@ describe("trae usage source", () => {
       usedPct: 50,
       remainingPct: 50,
       resetsAt,
+      durationSeconds: 2591999,
       tone: "ok",
     },
   ];
@@ -176,6 +183,15 @@ describe("trae usage source", () => {
 
     expect(
       await discover({ kind: "session", provider: "traecli", env: { TRAECLI_HOME: homeDir } }),
+    ).toEqual([expectedAccount()]);
+  });
+
+  it("session scope treats an empty TRAECLI_HOME as unset", async () => {
+    writeAuth(fullAuth());
+    process.env.TRAECLI_HOME = homeDir;
+
+    expect(
+      await discover({ kind: "session", provider: "traecli", env: { TRAECLI_HOME: "" } }),
     ).toEqual([expectedAccount()]);
   });
 
@@ -326,7 +342,7 @@ describe("trae usage source", () => {
       ]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report.status).toBe("available");
     if (report.status !== "available") throw new Error("expected an available report");
@@ -338,6 +354,7 @@ describe("trae usage source", () => {
         usedPct: 0,
         remainingPct: 100,
         resetsAt: new Date(1797350400000).toISOString(),
+        durationSeconds: 2591999,
         tone: "ok",
       },
       {
@@ -346,6 +363,7 @@ describe("trae usage source", () => {
         usedPct: 100,
         remainingPct: 0,
         resetsAt: new Date(1797350400000).toISOString(),
+        durationSeconds: 2591999,
         tone: "danger",
       },
     ]);
@@ -387,13 +405,32 @@ describe("trae usage source", () => {
     expect(usageBody.end_time).toBeGreaterThan(1e12);
   });
 
+  it("throws when the login store is gone", async () => {
+    const { fetchApi, requests } = mockFetch(new Map());
+
+    await expect(fetchUsage(usageInput(), fetchApi)).rejects.toThrow(
+      "Trae login store is missing or unreadable",
+    );
+    expect(requests).toEqual([]);
+  });
+
+  it("throws when the login store now belongs to a different account", async () => {
+    writeAuth(fullAuth());
+    const { fetchApi, requests } = mockFetch(new Map());
+
+    await expect(fetchUsage(usageInput({ userId: "999" }), fetchApi)).rejects.toThrow(
+      "This Trae login now belongs to a different account. Refresh the usage list.",
+    );
+    expect(requests).toEqual([]);
+  });
+
   it("returns an expired report before any network call when expires_at is in the past", async () => {
     const auth = fullAuth();
     auth.trae.expires_at = "2020-01-01T00:00:00.000Z";
     writeAuth(auth);
     const { fetchApi, requests } = mockFetch(new Map());
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "unavailable",
@@ -413,7 +450,7 @@ describe("trae usage source", () => {
       new Map([[CORE_DATA_URL, () => jsonResponse({ code, message: "please log in" })]]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "unavailable",
@@ -435,7 +472,7 @@ describe("trae usage source", () => {
     );
 
     const before = Date.now();
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
     const after = Date.now();
 
     if (report.status !== "unavailable" || report.problem.kind !== "expired")
@@ -458,7 +495,7 @@ describe("trae usage source", () => {
         new Map([[CORE_DATA_URL, () => jsonResponse({ code, message })]]),
       );
 
-      const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+      const report = await fetchUsage(usageInput(), fetchApi);
 
       expect(report).toEqual({
         status: "unavailable",
@@ -473,7 +510,7 @@ describe("trae usage source", () => {
       new Map([[CORE_DATA_URL, () => jsonResponse({ code: 4001, message: "boom" })]]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({ status: "error", error: "Trae usage API error 4001: boom" });
   });
@@ -484,7 +521,7 @@ describe("trae usage source", () => {
       new Map([[CORE_DATA_URL, () => jsonResponse({ message: "unauthorized" }, status)]]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "unavailable",
@@ -496,7 +533,7 @@ describe("trae usage source", () => {
     writeAuth(fullAuth());
     const { fetchApi } = mockFetch(new Map([[CORE_DATA_URL, () => jsonResponse({}, 500)]]));
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({ status: "error", error: "Trae usage API returned 500" });
   });
@@ -514,7 +551,7 @@ describe("trae usage source", () => {
       ]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "error",
@@ -528,7 +565,7 @@ describe("trae usage source", () => {
       new Map([[CORE_DATA_URL, () => new Response("<html>", { status: 200 })]]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({ status: "error", error: "Trae usage API returned invalid JSON" });
   });
@@ -546,7 +583,7 @@ describe("trae usage source", () => {
       ]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "available",
@@ -580,7 +617,7 @@ describe("trae usage source", () => {
       ]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "available",
@@ -599,7 +636,7 @@ describe("trae usage source", () => {
       ]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "available",
@@ -626,7 +663,7 @@ describe("trae usage source", () => {
       ]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "available",
@@ -650,7 +687,7 @@ describe("trae usage source", () => {
       ]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     expect(report).toEqual({
       status: "unavailable",
@@ -686,7 +723,7 @@ describe("trae usage source", () => {
       ]),
     );
 
-    const report = await fetchUsage({ store: "file", locator: homeDir }, fetchApi);
+    const report = await fetchUsage(usageInput(), fetchApi);
 
     if (report.status !== "available") throw new Error("expected an available report");
     expect(report.details).toHaveLength(20);
@@ -712,6 +749,42 @@ describe("trae usage source", () => {
       "15 tokens",
       "12 tokens",
       "10 tokens",
+    ]);
+  });
+
+  it("groups detail totals above 999 with en-US separators", async () => {
+    writeAuth(fullAuth());
+    const { fetchApi } = mockFetch(
+      new Map([
+        [CORE_DATA_URL, () => jsonResponse(coreBody())],
+        [QUOTA_URL, () => jsonResponse(quotaBody())],
+        [
+          MODEL_USAGE_URL,
+          () =>
+            jsonResponse({
+              code: 0,
+              user_usage_list: [
+                {
+                  entitlement_id: "entitlement-a",
+                  model_usage_detail_list: [
+                    {
+                      config_name: "claude-sonnet-4-5",
+                      display_name: "Claude Sonnet 4.5",
+                      total_token_usage: 3960100189,
+                    },
+                  ],
+                },
+              ],
+            }),
+        ],
+      ]),
+    );
+
+    const report = await fetchUsage(usageInput(), fetchApi);
+
+    if (report.status !== "available") throw new Error("expected an available report");
+    expect(report.details).toEqual([
+      { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", value: "3,960,100,189 tokens" },
     ]);
   });
 });
