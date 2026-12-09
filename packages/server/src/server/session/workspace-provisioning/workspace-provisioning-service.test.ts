@@ -463,7 +463,9 @@ test("default directory open skips archived background workspaces while explicit
   expect(opened.workspaceId).not.toBe(background.workspaceId);
   const archived = await workspaceRegistry.get(background.workspaceId);
   expect(archived).toMatchObject({ background: true, archivedAt: ARCHIVED_AT });
-  const recovered = await provisioning.ensureWorkspaceRecordUnarchived(archived!);
+  const recovered = await provisioning.ensureWorkspaceRecordUnarchived({
+    workspace: archived!,
+  });
   expect(recovered).toMatchObject({
     workspaceId: background.workspaceId,
     background: true,
@@ -517,7 +519,7 @@ test("reopening archived exact-root records restores the fresh Git project", asy
     }),
   });
 
-  const reopened = await archivedProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+  const reopened = await archivedProvisioning.ensureWorkspaceRecordUnarchived({ workspace });
 
   expect(reopened).toMatchObject({
     workspaceId: workspace.workspaceId,
@@ -611,8 +613,10 @@ test("ensureWorkspaceRecordUnarchived restores the owning archived project with 
   await projectRegistry.archive(created.projectId, ARCHIVED_AT);
 
   const unarchived = await provisioning.ensureWorkspaceRecordUnarchived({
-    ...created,
-    archivedAt: ARCHIVED_AT,
+    workspace: {
+      ...created,
+      archivedAt: ARCHIVED_AT,
+    },
   });
 
   expect(unarchived.archivedAt).toBeNull();
@@ -630,7 +634,9 @@ test("ensureWorkspaceRecordUnarchived preserves the consumed auto-archive change
   });
   const archivedWorkspace = await workspaceRegistry.get(created.workspaceId);
 
-  const unarchived = await provisioning.ensureWorkspaceRecordUnarchived(archivedWorkspace!);
+  const unarchived = await provisioning.ensureWorkspaceRecordUnarchived({
+    workspace: archivedWorkspace!,
+  });
 
   expect(unarchived).toMatchObject({
     archivedAt: null,
@@ -651,7 +657,9 @@ test("ensureWorkspaceRecordUnarchived acknowledges a merged change request for a
   const archivedWorkspace = await workspaceRegistry.get(created.workspaceId);
   restoredMergedChangeRequestUrl = changeRequestUrl;
 
-  const unarchived = await provisioning.ensureWorkspaceRecordUnarchived(archivedWorkspace!);
+  const unarchived = await provisioning.ensureWorkspaceRecordUnarchived({
+    workspace: archivedWorkspace!,
+  });
 
   expect(unarchived).toMatchObject({
     archivedAt: null,
@@ -675,7 +683,9 @@ test("ensureWorkspaceRecordUnarchived refreshes the latch for a different merged
   const archivedWorkspace = await workspaceRegistry.get(created.workspaceId);
   restoredMergedChangeRequestUrl = currentChangeRequestUrl;
 
-  const unarchived = await provisioning.ensureWorkspaceRecordUnarchived(archivedWorkspace!);
+  const unarchived = await provisioning.ensureWorkspaceRecordUnarchived({
+    workspace: archivedWorkspace!,
+  });
 
   expect(unarchived).toMatchObject({
     archivedAt: null,
@@ -698,9 +708,9 @@ test("does not unarchive either record when checkout refresh fails", async () =>
   const archivedWorkspace = await workspaceRegistry.get(created.workspaceId);
   checkoutFailure = new Error("Git read failed");
 
-  await expect(provisioning.ensureWorkspaceRecordUnarchived(archivedWorkspace!)).rejects.toThrow(
-    "Git read failed",
-  );
+  await expect(
+    provisioning.ensureWorkspaceRecordUnarchived({ workspace: archivedWorkspace! }),
+  ).rejects.toThrow("Git read failed");
 
   expect(await projectRegistry.get(created.projectId)).toEqual(archivedProject);
   expect(await workspaceRegistry.get(created.workspaceId)).toEqual(archivedWorkspace);
@@ -1011,6 +1021,154 @@ test("runInImportWorkspace puts a new workspace for a managed worktree in its re
   expect(await projectRegistry.list()).toEqual([project]);
 });
 
+test("runInImportWorkspace keeps an archived workspace archived when an untargeted import fails", async () => {
+  const cwd = path.join(tmpDir, "failed-archived-import");
+  mkdirSync(cwd);
+  let unarchivedWorkspaceAgentsCount = 0;
+  const trackedProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {
+      unarchivedWorkspaceAgentsCount += 1;
+    },
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: gitService(),
+    isDirectory,
+    logger,
+  });
+  const workspace = await trackedProvisioning.createWorkspaceForDirectory(
+    cwd,
+    "Archived task title",
+  );
+  await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
+  const archivedWorkspace = await workspaceRegistry.get(workspace.workspaceId);
+  const project = await projectRegistry.get(workspace.projectId);
+
+  await expect(
+    trackedProvisioning.runInImportWorkspace({ cwd }, async () => {
+      throw new Error("thread already has an active writer");
+    }),
+  ).rejects.toThrow("thread already has an active writer");
+
+  expect(await workspaceRegistry.listAll()).toEqual([archivedWorkspace]);
+  expect(await projectRegistry.get(workspace.projectId)).toEqual(project);
+  expect(unarchivedWorkspaceAgentsCount).toBe(0);
+});
+
+test("runInImportWorkspace commits archived restore once with caller-selected legacy fallback", async () => {
+  const cwd = path.join(tmpDir, "archived-import-no-legacy-fallback");
+  mkdirSync(cwd);
+  const restoreRequests: Array<{
+    workspaceId: string;
+    archivedAt: string;
+    allowLegacyFallback?: boolean;
+  }> = [];
+  const trackedProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async (request) => {
+      restoreRequests.push(request);
+    },
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: gitService(),
+    isDirectory,
+    logger,
+  });
+  const workspace = await trackedProvisioning.createWorkspaceForDirectory(cwd);
+  await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
+
+  await trackedProvisioning.runInImportWorkspace({ cwd }, async (_target, context) => {
+    await context.commitWorkspaceRestore({ allowLegacyFallback: false });
+    return "ok";
+  });
+
+  expect(restoreRequests).toEqual([
+    {
+      workspaceId: workspace.workspaceId,
+      archivedAt: ARCHIVED_AT,
+      allowLegacyFallback: false,
+    },
+  ]);
+
+  await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
+  await trackedProvisioning.runInImportWorkspace({ cwd }, async () => "ok");
+
+  expect(restoreRequests).toEqual([
+    {
+      workspaceId: workspace.workspaceId,
+      archivedAt: ARCHIVED_AT,
+      allowLegacyFallback: false,
+    },
+    {
+      workspaceId: workspace.workspaceId,
+      archivedAt: ARCHIVED_AT,
+      allowLegacyFallback: true,
+    },
+  ]);
+});
+
+test("runInImportWorkspace serializes concurrent imports for the same archived workspace", async () => {
+  const cwd = path.join(tmpDir, "concurrent-archived-import");
+  mkdirSync(cwd);
+  const restoreRequests: Array<{
+    workspaceId: string;
+    archivedAt: string;
+    allowLegacyFallback?: boolean;
+  }> = [];
+  const trackedProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async (request) => {
+      restoreRequests.push(request);
+    },
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: gitService(),
+    isDirectory,
+    logger,
+  });
+  const workspace = await trackedProvisioning.createWorkspaceForDirectory(cwd);
+  await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
+
+  let releaseFirst!: () => void;
+  let notifyFirstStarted!: () => void;
+  const firstEntered = new Promise<void>((resolve) => {
+    notifyFirstStarted = resolve;
+  });
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const observedArchivedAt: Array<string | null> = [];
+  const firstImport = trackedProvisioning.runInImportWorkspace({ cwd }, async (target, context) => {
+    observedArchivedAt.push(target.archivedAt);
+    notifyFirstStarted();
+    await firstGate;
+    await context.commitWorkspaceRestore({ allowLegacyFallback: false });
+    return "first";
+  });
+  await firstEntered;
+
+  const secondImport = trackedProvisioning.runInImportWorkspace({ cwd }, async (target) => {
+    observedArchivedAt.push(target.archivedAt);
+    return "second";
+  });
+
+  await Promise.resolve();
+  expect(observedArchivedAt).toEqual([ARCHIVED_AT]);
+
+  releaseFirst();
+  await expect(Promise.all([firstImport, secondImport])).resolves.toMatchObject([
+    { value: "first" },
+    { value: "second" },
+  ]);
+
+  expect(observedArchivedAt).toEqual([ARCHIVED_AT, null]);
+  expect(restoreRequests).toEqual([
+    {
+      workspaceId: workspace.workspaceId,
+      archivedAt: ARCHIVED_AT,
+      allowLegacyFallback: false,
+    },
+  ]);
+});
+
 test.each(["missing", "archived"] as const)(
   "runInImportWorkspace rejects a %s requested workspace before importing",
   async (state) => {
@@ -1204,6 +1362,7 @@ test("a failed import keeps an archived worktree's placement when its directory 
     worktreeRoot: worktreeCwd,
     mainRepoRoot,
     isPaseoOwnedWorktree: true,
+    archivedAt: ARCHIVED_AT,
   });
 });
 
@@ -1297,15 +1456,19 @@ test("a failed workspace unarchive write keeps agents archived and permits retry
       agentArchived = false;
     },
   });
-  await expect(recovery.ensureWorkspaceRecordUnarchived(archived)).rejects.toThrow(
+  await projectRegistry.archive(workspace.projectId, ARCHIVED_AT);
+  const archivedProject = await projectRegistry.get(workspace.projectId);
+  await expect(recovery.ensureWorkspaceRecordUnarchived({ workspace: archived })).rejects.toThrow(
     "Workspace write failed",
   );
   expect((await registry.get(workspace.workspaceId))?.archivedAt).toBe(ARCHIVED_AT);
+  expect(await projectRegistry.get(workspace.projectId)).toEqual(archivedProject);
   expect(agentArchived).toBe(true);
 
   registry.failWrites = false;
-  await recovery.ensureWorkspaceRecordUnarchived(archived);
+  await recovery.ensureWorkspaceRecordUnarchived({ workspace: archived });
   expect((await registry.get(workspace.workspaceId))?.archivedAt).toBeNull();
+  expect((await projectRegistry.get(workspace.projectId))?.archivedAt).toBeNull();
   expect(agentArchived).toBe(false);
 });
 
@@ -1344,7 +1507,7 @@ test("ensureWorkspaceRecordUnarchived defers workspace publication until agents 
       },
     });
 
-    await recovery.ensureWorkspaceRecordUnarchived(archived);
+    await recovery.ensureWorkspaceRecordUnarchived({ workspace: archived });
   } finally {
     unsubscribe();
   }
@@ -1377,7 +1540,7 @@ test("publishUpsert keeps publication deferred while before-publish flush hooks 
     );
   });
   try {
-    await provisioning.ensureWorkspaceRecordUnarchived(archived);
+    await provisioning.ensureWorkspaceRecordUnarchived({ workspace: archived });
   } finally {
     unsubBefore();
     unsubMutation();
@@ -1431,7 +1594,9 @@ describe("checkout approval state on open and unarchive", () => {
     const untrustedSource = sampleUntrustedSource(55);
     await addWorktreeRecord(dirs, "contributor/pr-55", untrustedSource);
 
-    const restored = await provisioning.ensureWorkspaceRecordUnarchived(archivedOriginal);
+    const restored = await provisioning.ensureWorkspaceRecordUnarchived({
+      workspace: archivedOriginal,
+    });
 
     expect(restored.archivedAt).toBeNull();
     expect(restored.untrustedSource).toEqual(untrustedSource);
@@ -1452,9 +1617,9 @@ describe("checkout approval state on open and unarchive", () => {
     const approved = await addWorktreeRecord(dirs, "feature/fresh");
     await workspaceRegistry.archive(approved.workspaceId, "2026-04-02T00:00:00.000Z");
 
-    const restored = await provisioning.ensureWorkspaceRecordUnarchived(
-      (await workspaceRegistry.get(approved.workspaceId))!,
-    );
+    const restored = await provisioning.ensureWorkspaceRecordUnarchived({
+      workspace: (await workspaceRegistry.get(approved.workspaceId))!,
+    });
 
     expect(restored.archivedAt).toBeNull();
     expect(restored.untrustedSource).toBeUndefined();
@@ -1489,9 +1654,9 @@ describe("checkout approval state on open and unarchive", () => {
     const approved = await addWorktreeRecord({ sourceCwd, worktreePath }, "feature/approved");
     await workspaceRegistry.archive(approved.workspaceId, ARCHIVED_AT);
 
-    const restored = await provisioning.ensureWorkspaceRecordUnarchived(
-      (await workspaceRegistry.get(approved.workspaceId))!,
-    );
+    const restored = await provisioning.ensureWorkspaceRecordUnarchived({
+      workspace: (await workspaceRegistry.get(approved.workspaceId))!,
+    });
 
     expect(restored.archivedAt).toBeNull();
     expect(restored.untrustedSource).toEqual(untrustedSource);
@@ -1523,7 +1688,9 @@ describe("checkout approval state on open and unarchive", () => {
 
     await addWorktreeRecord(dirs, "feature/fresh-approved");
 
-    const unarchived = await provisioning.ensureWorkspaceRecordUnarchived(archivedOldUntrusted);
+    const unarchived = await provisioning.ensureWorkspaceRecordUnarchived({
+      workspace: archivedOldUntrusted,
+    });
 
     expect(unarchived.archivedAt).toBeNull();
     expect(unarchived.untrustedSource).toBeUndefined();
@@ -1551,7 +1718,10 @@ describe("checkout approval state on open and unarchive", () => {
       logger,
     });
 
-    await customProvisioning.ensureWorkspaceRecordUnarchived(active, ARCHIVED_AT);
+    await customProvisioning.ensureWorkspaceRecordUnarchived({
+      workspace: active,
+      archivedAt: ARCHIVED_AT,
+    });
 
     expect(observedStates).toEqual([{ publicationDeferred: false, broadcastDeferred: true }]);
     expect(workspaceRegistry.isPublicationDeferred(active.workspaceId)).toBe(false);
@@ -1580,7 +1750,7 @@ describe("checkout approval state on open and unarchive", () => {
     });
 
     await expect(
-      failingProvisioning.ensureWorkspaceRecordUnarchived(archivedRecord),
+      failingProvisioning.ensureWorkspaceRecordUnarchived({ workspace: archivedRecord }),
     ).rejects.toThrow("provider unarchive failed");
     unsub();
 
