@@ -142,8 +142,143 @@ export const DraftStoreStateSchema: z.ZodType<DraftStoreState> = z.strictObject(
   createModalDraft: DraftRecordSchema.nullable(),
 });
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+export function countOwnKeys(obj: Record<string, unknown>): number {
+  let count = 0;
+  for (const key in obj) {
+    if (hasOwn(obj, key)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isUploadedFile(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  return (
+    value.type === "uploaded_file" &&
+    typeof value.id === "string" &&
+    typeof value.fileName === "string" &&
+    typeof value.mimeType === "string" &&
+    isNonNegativeSafeInt(value.size) &&
+    typeof value.path === "string" &&
+    countOwnKeys(value) === 6
+  );
+}
+
+function isWorkspaceFileSelection(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  if (value.kind === "whole_file") {
+    return countOwnKeys(value) === 1;
+  }
+  if (value.kind === "line_range") {
+    return (
+      isPositiveSafeInt(value.startLine) &&
+      isPositiveSafeInt(value.endLine) &&
+      countOwnKeys(value) === 3
+    );
+  }
+  return false;
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isOptionalNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isStringArray(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    if (typeof value[i] !== "string") return false;
+  }
+  return true;
+}
+
+const OPTIONAL_FORGE_STRING_KEYS = ["forge", "projectPath", "updatedAt"] as const;
+const OPTIONAL_FORGE_NULLABLE_STRING_KEYS = ["baseRefName", "headRefName"] as const;
+
+function isForgeItem(value: unknown, expectedKind: "issue" | "change_request"): boolean {
+  if (!isPlainObject(value)) return false;
+  if (
+    value.kind !== expectedKind ||
+    !isFiniteNumber(value.number) ||
+    typeof value.title !== "string" ||
+    typeof value.url !== "string" ||
+    typeof value.state !== "string" ||
+    (value.body !== null && typeof value.body !== "string") ||
+    !isStringArray(value.labels)
+  ) {
+    return false;
+  }
+  let expectedKeys = 7;
+  for (const key of OPTIONAL_FORGE_STRING_KEYS) {
+    if (hasOwn(value, key)) {
+      if (!isOptionalString(value[key])) return false;
+      expectedKeys += 1;
+    }
+  }
+  for (const key of OPTIONAL_FORGE_NULLABLE_STRING_KEYS) {
+    if (hasOwn(value, key)) {
+      if (!isOptionalNullableString(value[key])) return false;
+      expectedKeys += 1;
+    }
+  }
+  return countOwnKeys(value) === expectedKeys;
+}
+
 export function isAttachmentMetadata(value: unknown): value is AttachmentMetadata {
-  return AttachmentMetadataSchema.safeParse(value).success;
+  if (!isPlainObject(value)) return false;
+  if (
+    typeof value.id !== "string" ||
+    typeof value.mimeType !== "string" ||
+    (value.storageType !== "web-indexeddb" &&
+      value.storageType !== "desktop-file" &&
+      value.storageType !== "native-file") ||
+    typeof value.storageKey !== "string" ||
+    !isFiniteNumber(value.createdAt)
+  ) {
+    return false;
+  }
+  let expectedKeys = 5;
+  if (hasOwn(value, "fileName")) {
+    if (!isOptionalNullableString(value.fileName)) {
+      return false;
+    }
+    expectedKeys += 1;
+  }
+  if (hasOwn(value, "byteSize")) {
+    if (
+      value.byteSize !== undefined &&
+      value.byteSize !== null &&
+      !isFiniteNumber(value.byteSize)
+    ) {
+      return false;
+    }
+    expectedKeys += 1;
+  }
+  return countOwnKeys(value) === expectedKeys;
 }
 
 export function isLegacyDraftImage(value: unknown): value is LegacyDraftImage {
@@ -166,8 +301,45 @@ export function normalizeAttachmentMetadata(image: AttachmentMetadata): Attachme
   };
 }
 
+function isGithubPrAttachment(value: Record<string, unknown>): boolean {
+  if (!isForgeItem(value.item, "change_request")) return false;
+  let expectedKeys = 2;
+  if (hasOwn(value, "owner")) {
+    if (value.owner !== undefined && value.owner !== NEW_WORKSPACE_PICKER_ATTACHMENT_OWNER) {
+      return false;
+    }
+    expectedKeys += 1;
+  }
+  return countOwnKeys(value) === expectedKeys;
+}
+
 export function isUserComposerAttachment(value: unknown): value is UserComposerAttachment {
-  return UserComposerAttachmentSchema.safeParse(value).success;
+  if (!isPlainObject(value)) return false;
+  switch (value.kind) {
+    case "image":
+      return countOwnKeys(value) === 2 && isAttachmentMetadata(value.metadata);
+    case "file":
+      return countOwnKeys(value) === 2 && isUploadedFile(value.attachment);
+    case "workspace_file":
+      return (
+        countOwnKeys(value) === 3 &&
+        typeof value.path === "string" &&
+        isWorkspaceFileSelection(value.selection)
+      );
+    case "forge_issue":
+    case "github_issue":
+      return countOwnKeys(value) === 2 && isForgeItem(value.item, "issue");
+    case "forge_change_request":
+      return countOwnKeys(value) === 2 && isForgeItem(value.item, "change_request");
+    case "github_pr":
+      return isGithubPrAttachment(value);
+    case "plugin_resource":
+      return PluginResourceComposerAttachmentSchema.safeParse(value).success;
+    case "agent_attachment":
+      return countOwnKeys(value) === 2 && AgentAttachmentSchema.safeParse(value.attachment).success;
+    default:
+      return false;
+  }
 }
 
 export function normalizeComposerAttachment(
@@ -190,7 +362,41 @@ export function normalizeComposerAttachment(
 }
 
 export function isCanonicalDraftInput(value: unknown): value is CanonicalDraftInput {
-  return CanonicalDraftInputSchema.safeParse(value).success;
+  if (!isPlainObject(value)) return false;
+  if (typeof value.text !== "string" || !Array.isArray(value.attachments)) {
+    return false;
+  }
+  let expectedKeys = 2;
+  if (hasOwn(value, "cwd")) {
+    if (value.cwd !== undefined && typeof value.cwd !== "string") {
+      return false;
+    }
+    expectedKeys += 1;
+  }
+  if (countOwnKeys(value) !== expectedKeys) {
+    return false;
+  }
+  const attachments = value.attachments;
+  for (let i = 0; i < attachments.length; i += 1) {
+    if (!isUserComposerAttachment(attachments[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isCanonicalDraftRecord(value: unknown): value is DraftRecord {
+  if (!isPlainObject(value)) return false;
+  if (
+    (value.lifecycle !== "active" &&
+      value.lifecycle !== "abandoned" &&
+      value.lifecycle !== "sent") ||
+    !isFiniteNumber(value.updatedAt) ||
+    !isPositiveSafeInt(value.version)
+  ) {
+    return false;
+  }
+  return countOwnKeys(value) === 4 && isCanonicalDraftInput(value.input);
 }
 
 export function toDraftInputIfReady(
@@ -207,53 +413,134 @@ export function toDraftInputIfReady(
   }
   return {
     text: record.input.text,
-    attachments: record.input.attachments.map(normalizeComposerAttachment),
+    attachments:
+      record.input.attachments.length === 0
+        ? []
+        : record.input.attachments.map(normalizeComposerAttachment),
   };
+}
+
+const EMPTY_IMAGE_IDS: readonly string[] = [];
+const draftRecordImageIdsCache = new WeakMap<DraftRecord, readonly string[]>();
+const draftsImageIdsCache = new WeakMap<Record<string, DraftRecord>, readonly string[]>();
+
+function getDraftRecordImageIds(record: DraftRecord): readonly string[] {
+  if (record.lifecycle !== "active") {
+    return EMPTY_IMAGE_IDS;
+  }
+  const input = record.input;
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    !Array.isArray(input.attachments) ||
+    input.attachments.length === 0
+  ) {
+    return EMPTY_IMAGE_IDS;
+  }
+  const cached = draftRecordImageIdsCache.get(record);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (!isCanonicalDraftInput(input)) {
+    draftRecordImageIdsCache.set(record, EMPTY_IMAGE_IDS);
+    return EMPTY_IMAGE_IDS;
+  }
+  let ids: string[] | undefined;
+  for (let i = 0; i < input.attachments.length; i += 1) {
+    const attachment = input.attachments[i];
+    if (attachment.kind === "image") {
+      if (!ids) ids = [];
+      ids.push(attachment.metadata.id);
+    }
+  }
+  const result = ids ?? EMPTY_IMAGE_IDS;
+  draftRecordImageIdsCache.set(record, result);
+  return result;
 }
 
 export function collectReferencedAttachmentIdsFromState(state: DraftStoreState): Set<string> {
   const referencedIds = new Set<string>();
 
-  for (const draftRecord of Object.values(state.drafts)) {
-    if (draftRecord.lifecycle !== "active") {
-      continue;
+  const cachedDraftIds = draftsImageIdsCache.get(state.drafts);
+  if (cachedDraftIds !== undefined) {
+    for (let i = 0; i < cachedDraftIds.length; i += 1) {
+      referencedIds.add(cachedDraftIds[i]);
     }
-    if (!isCanonicalDraftInput(draftRecord.input)) {
-      continue;
-    }
-    for (const attachment of draftRecord.input.attachments) {
-      if (attachment.kind === "image") {
-        referencedIds.add(attachment.metadata.id);
+  } else {
+    let collected: string[] | undefined;
+    for (const draftKey in state.drafts) {
+      if (!hasOwn(state.drafts, draftKey)) continue;
+      const ids = getDraftRecordImageIds(state.drafts[draftKey]);
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i];
+        referencedIds.add(id);
+        if (!collected) collected = [];
+        collected.push(id);
       }
     }
+    draftsImageIdsCache.set(state.drafts, collected ?? EMPTY_IMAGE_IDS);
   }
 
   const modalRecord = state.createModalDraft;
-  if (modalRecord?.lifecycle === "active" && isCanonicalDraftInput(modalRecord.input)) {
-    for (const attachment of modalRecord.input.attachments) {
-      if (attachment.kind === "image") {
-        referencedIds.add(attachment.metadata.id);
-      }
+  if (modalRecord) {
+    const ids = getDraftRecordImageIds(modalRecord);
+    for (let i = 0; i < ids.length; i += 1) {
+      referencedIds.add(ids[i]);
     }
   }
 
   return referencedIds;
 }
 
+const earliestFinalizedAtCache = new WeakMap<Record<string, DraftRecord>, number>();
+
 export function pruneFinalizedDraftRecords(input: {
   drafts: Record<string, DraftRecord>;
   nowMs: number;
 }): Record<string, DraftRecord> {
-  let changed = false;
+  const { drafts, nowMs } = input;
+  const cachedEarliest = earliestFinalizedAtCache.get(drafts);
+  if (cachedEarliest !== undefined && nowMs - cachedEarliest < FINALIZED_DRAFT_TTL_MS) {
+    return drafts;
+  }
+
+  let earliestFinalizedAt = Infinity;
+  let hasPrunable = false;
+  for (const draftKey in drafts) {
+    if (!hasOwn(drafts, draftKey)) continue;
+    const record = drafts[draftKey];
+    if (record.lifecycle !== "active") {
+      if (record.updatedAt < earliestFinalizedAt) {
+        earliestFinalizedAt = record.updatedAt;
+      }
+      if (nowMs - record.updatedAt >= FINALIZED_DRAFT_TTL_MS) {
+        hasPrunable = true;
+      }
+    }
+  }
+
+  if (!hasPrunable) {
+    earliestFinalizedAtCache.set(drafts, earliestFinalizedAt);
+    return drafts;
+  }
+
+  let nextEarliestFinalizedAt = Infinity;
   const next: Record<string, DraftRecord> = {};
-  for (const [draftKey, record] of Object.entries(input.drafts)) {
-    if (record.lifecycle !== "active" && input.nowMs - record.updatedAt >= FINALIZED_DRAFT_TTL_MS) {
-      changed = true;
-      continue;
+  for (const draftKey in drafts) {
+    if (!hasOwn(drafts, draftKey)) continue;
+    const record = drafts[draftKey];
+    if (record.lifecycle !== "active") {
+      if (nowMs - record.updatedAt >= FINALIZED_DRAFT_TTL_MS) {
+        continue;
+      }
+      if (record.updatedAt < nextEarliestFinalizedAt) {
+        nextEarliestFinalizedAt = record.updatedAt;
+      }
     }
     next[draftKey] = record;
   }
-  return changed ? next : input.drafts;
+  earliestFinalizedAtCache.set(next, nextEarliestFinalizedAt);
+  return next;
 }
 
 export function applyClearDraftRecord(input: {
@@ -326,4 +613,97 @@ export function mergeDraftStoreStates(
     drafts: nextDrafts,
     createModalDraft: nextCreateModalDraft,
   };
+}
+
+export interface StreamItemLike {
+  readonly kind: string;
+  readonly images?: ReadonlyArray<{ readonly id: string }>;
+}
+
+export interface SessionStreamsLike {
+  readonly agentStreamTail: ReadonlyMap<string, readonly StreamItemLike[]>;
+  readonly agentStreamHead: ReadonlyMap<string, readonly StreamItemLike[]>;
+}
+
+const streamItemImageIdsCache = new WeakMap<readonly StreamItemLike[], readonly string[]>();
+const streamMapImageIdsCache = new WeakMap<
+  ReadonlyMap<string, readonly StreamItemLike[]>,
+  readonly string[]
+>();
+const sessionsImageIdsCache = new WeakMap<Record<string, SessionStreamsLike>, readonly string[]>();
+
+function getStreamItemImageIds(stream: readonly StreamItemLike[]): readonly string[] {
+  if (stream.length === 0) {
+    return EMPTY_IMAGE_IDS;
+  }
+  const cached = streamItemImageIdsCache.get(stream);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let ids: string[] | undefined;
+  for (let i = 0; i < stream.length; i += 1) {
+    const item = stream[i];
+    if (item.kind !== "user_message" || !item.images || item.images.length === 0) {
+      continue;
+    }
+    for (let j = 0; j < item.images.length; j += 1) {
+      if (!ids) ids = [];
+      ids.push(item.images[j].id);
+    }
+  }
+  const result = ids ?? EMPTY_IMAGE_IDS;
+  streamItemImageIdsCache.set(stream, result);
+  return result;
+}
+
+function getStreamMapImageIds(
+  streams: ReadonlyMap<string, readonly StreamItemLike[]>,
+): readonly string[] {
+  if (streams.size === 0) {
+    return EMPTY_IMAGE_IDS;
+  }
+  const cached = streamMapImageIdsCache.get(streams);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let ids: string[] | undefined;
+  for (const stream of streams.values()) {
+    const streamIds = getStreamItemImageIds(stream);
+    for (let i = 0; i < streamIds.length; i += 1) {
+      if (!ids) ids = [];
+      ids.push(streamIds[i]);
+    }
+  }
+  const result = ids ?? EMPTY_IMAGE_IDS;
+  streamMapImageIdsCache.set(streams, result);
+  return result;
+}
+
+export function collectSessionsUserImageIds(
+  sessions: Record<string, SessionStreamsLike>,
+  referencedIds: Set<string>,
+): void {
+  let cached = sessionsImageIdsCache.get(sessions);
+  if (cached === undefined) {
+    let ids: string[] | undefined;
+    for (const serverId in sessions) {
+      if (!hasOwn(sessions, serverId)) continue;
+      const session = sessions[serverId];
+      const tailIds = getStreamMapImageIds(session.agentStreamTail);
+      for (let i = 0; i < tailIds.length; i += 1) {
+        if (!ids) ids = [];
+        ids.push(tailIds[i]);
+      }
+      const headIds = getStreamMapImageIds(session.agentStreamHead);
+      for (let i = 0; i < headIds.length; i += 1) {
+        if (!ids) ids = [];
+        ids.push(headIds[i]);
+      }
+    }
+    cached = ids ?? EMPTY_IMAGE_IDS;
+    sessionsImageIdsCache.set(sessions, cached);
+  }
+  for (let i = 0; i < cached.length; i += 1) {
+    referencedIds.add(cached[i]);
+  }
 }

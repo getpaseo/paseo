@@ -11,12 +11,13 @@ import {
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
 import { isWorkspaceTabDraftKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
-import { useSessionStore, type SessionState } from "@/stores/session-store";
+import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import {
   applyClearDraftRecord,
   editDraftRecordText,
   collectReferencedAttachmentIdsFromState,
+  collectSessionsUserImageIds,
   DRAFT_STORE_VERSION,
   DraftStoreStateSchema,
   isAttachmentMetadata,
@@ -38,7 +39,11 @@ import {
   type MigrateLegacyImages,
   PersistedDraftStoreSchema,
 } from "./migration";
-import { createDraftPersistStorage } from "./persistence";
+import {
+  createDraftPersistSerializer,
+  createDraftPersistStorage,
+  createDraftPersistWriteSchema,
+} from "./persistence";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AfterPaintPublication } from "@/composer/after-paint-publication";
@@ -112,7 +117,11 @@ const DRAFT_STORE_STORAGE_KEY = "paseo-drafts";
 
 let gcScheduled = false;
 const draftPersistStorage = createDraftPersistStorage(
-  createValidatedPersistStorage(AsyncStorage, PersistedDraftStoreSchema),
+  createValidatedPersistStorage(AsyncStorage, PersistedDraftStoreSchema, {
+    skipUnchanged: true,
+    writeSchema: createDraftPersistWriteSchema(),
+    serialize: createDraftPersistSerializer(),
+  }),
 );
 
 export function flushDraftPersistStorage(): Promise<void> {
@@ -189,16 +198,15 @@ async function runAttachmentGc(): Promise<void> {
     };
   });
 
-  const referencedIds = new Set<string>();
-  for (const id of useDraftStore.getState().collectActiveAttachmentIds()) {
-    referencedIds.add(id);
-  }
+  const referencedIds = collectReferencedAttachmentIdsFromState(useDraftStore.getState());
   for (const id of collectRetainedAttachmentIds()) {
     referencedIds.add(id);
   }
 
   const pendingByDraftId = useCreateFlowStore.getState().pendingByDraftId;
-  for (const pendingCreate of Object.values(pendingByDraftId)) {
+  for (const draftId in pendingByDraftId) {
+    if (!Object.prototype.hasOwnProperty.call(pendingByDraftId, draftId)) continue;
+    const pendingCreate = pendingByDraftId[draftId];
     if (pendingCreate.lifecycle !== "active" || !pendingCreate.images) {
       continue;
     }
@@ -207,17 +215,15 @@ async function runAttachmentGc(): Promise<void> {
     }
   }
 
-  const sessions = useSessionStore.getState().sessions;
-  for (const session of Object.values(sessions)) {
-    collectStreamUserImageIds(session.agentStreamTail, referencedIds);
-    collectStreamUserImageIds(session.agentStreamHead, referencedIds);
-  }
+  collectSessionsUserImageIds(useSessionStore.getState().sessions, referencedIds);
 
   // Browser-element screenshots live in the workspace attachment store, not in
   // drafts, so collect their ids here to keep them from being garbage collected
   // before the user sends the message.
   const attachmentsByScope = useWorkspaceAttachmentsStore.getState().attachmentsByScope;
-  for (const attachments of Object.values(attachmentsByScope)) {
+  for (const scope in attachmentsByScope) {
+    if (!Object.prototype.hasOwnProperty.call(attachmentsByScope, scope)) continue;
+    const attachments = attachmentsByScope[scope];
     for (const attachment of attachments) {
       if (attachment.kind === "browser_element" && attachment.attachment.screenshot) {
         referencedIds.add(attachment.attachment.screenshot.id);
@@ -232,19 +238,7 @@ async function runAttachmentGc(): Promise<void> {
   }
 }
 
-function collectStreamUserImageIds(
-  streams: SessionState["agentStreamTail"],
-  referencedIds: Set<string>,
-): void {
-  for (const stream of streams.values()) {
-    for (const item of stream) {
-      if (item.kind !== "user_message") continue;
-      for (const image of item.images ?? []) {
-        referencedIds.add(image.id);
-      }
-    }
-  }
-}
+export { collectSessionsUserImageIds };
 
 function scheduleAttachmentGc(): void {
   if (gcScheduled) {
@@ -447,9 +441,10 @@ export const useDraftStore = create<DraftStore>()(
       discardOrphanedWorkspaceDrafts: (openDraftKeys) => {
         const { drafts } = get();
         const nowMs = Date.now();
-        let changed = false;
-        const nextDrafts: Record<string, DraftRecord> = { ...drafts };
-        for (const [key, record] of Object.entries(drafts)) {
+        let nextDrafts: Record<string, DraftRecord> | null = null;
+        for (const key in drafts) {
+          if (!Object.prototype.hasOwnProperty.call(drafts, key)) continue;
+          const record = drafts[key];
           if (
             record.lifecycle !== "active" ||
             !isWorkspaceTabDraftKey(key) ||
@@ -463,11 +458,11 @@ export const useDraftStore = create<DraftStore>()(
             nowMs,
           });
           if (tombstone) {
+            nextDrafts ??= { ...drafts };
             nextDrafts[key] = tombstone;
-            changed = true;
           }
         }
-        if (!changed) return false;
+        if (!nextDrafts) return false;
         set({ drafts: nextDrafts });
         scheduleAttachmentGc();
         return true;
@@ -547,7 +542,20 @@ export const useDraftStore = create<DraftStore>()(
       name: DRAFT_STORE_STORAGE_KEY,
       version: DRAFT_STORE_VERSION,
       storage: draftPersistStorage,
-      partialize: ({ drafts, createModalDraft }) => ({ drafts, createModalDraft }),
+      partialize: (() => {
+        let lastDrafts: Record<string, DraftRecord> | undefined;
+        let lastCreateModalDraft: DraftRecord | null | undefined;
+        let lastProjected: DraftStoreState | undefined;
+        return ({ drafts, createModalDraft }: DraftStore): DraftStoreState => {
+          if (lastProjected && drafts === lastDrafts && createModalDraft === lastCreateModalDraft) {
+            return lastProjected;
+          }
+          lastDrafts = drafts;
+          lastCreateModalDraft = createModalDraft;
+          lastProjected = { drafts, createModalDraft };
+          return lastProjected;
+        };
+      })(),
       migrate: (state) =>
         migratePersistedState(state, {
           migrateLegacyImages,
