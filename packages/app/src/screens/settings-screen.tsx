@@ -128,6 +128,7 @@ import {
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { resolveLayoutValue } from "@/components/ui/control-sizing";
 import { density, densityIconSize } from "@/styles/density";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import {
@@ -262,25 +263,12 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
 // Trigger + sidebar style helpers
 // ---------------------------------------------------------------------------
 
-function sidebarItemStyle({
-  hovered,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [
+function makeSidebarItemStyle(isCompact: boolean, isSelected: boolean) {
+  return ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
     sidebarStyles.item,
+    isCompact ? sidebarStyles.itemCompact : sidebarStyles.itemWide,
     Boolean(hovered) && sidebarStyles.itemHovered,
-    pressed && sidebarStyles.itemPressed,
-  ];
-}
-
-function selectedSidebarItemStyle({
-  hovered,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [
-    sidebarStyles.item,
-    Boolean(hovered) && sidebarStyles.itemHovered,
-    sidebarStyles.itemSelected,
+    isSelected && sidebarStyles.itemSelected,
     pressed && sidebarStyles.itemPressed,
   ];
 }
@@ -894,13 +882,22 @@ function SidebarSectionButton({
   onSelect,
 }: SidebarSectionButtonProps) {
   const { theme, rt } = useUnistyles();
+  const isCompact = useIsCompactFormFactor();
   const handlePress = useCallback(() => {
     onSelect(itemId);
   }, [onSelect, itemId]);
   const accessibilityState = useMemo(() => ({ selected: isSelected }), [isSelected]);
+  const itemStyle = useMemo(
+    () => makeSidebarItemStyle(isCompact, isSelected),
+    [isCompact, isSelected],
+  );
   const labelStyle = useMemo(
-    () => [sidebarStyles.label, isSelected && { color: theme.colors.foreground }],
-    [isSelected, theme.colors.foreground],
+    () => [
+      sidebarStyles.label,
+      isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide,
+      isSelected && { color: theme.colors.foreground },
+    ],
+    [isCompact, isSelected, theme.colors.foreground],
   );
   return (
     <Pressable
@@ -908,7 +905,7 @@ function SidebarSectionButton({
       accessibilityState={accessibilityState}
       onPress={handlePress}
       testID={`settings-section-${itemId}`}
-      style={isSelected ? selectedSidebarItemStyle : sidebarItemStyle}
+      style={itemStyle}
     >
       <IconComponent
         size={densityIconSize(rt, "md")}
@@ -937,13 +934,22 @@ function SidebarHostSectionButton({
   onSelect,
 }: SidebarHostSectionButtonProps) {
   const { theme, rt } = useUnistyles();
+  const isCompact = useIsCompactFormFactor();
   const handlePress = useCallback(() => {
     onSelect(itemId);
   }, [onSelect, itemId]);
   const accessibilityState = useMemo(() => ({ selected: isSelected }), [isSelected]);
+  const itemStyle = useMemo(
+    () => makeSidebarItemStyle(isCompact, isSelected),
+    [isCompact, isSelected],
+  );
   const labelStyle = useMemo(
-    () => [sidebarStyles.label, isSelected && { color: theme.colors.foreground }],
-    [isSelected, theme.colors.foreground],
+    () => [
+      sidebarStyles.label,
+      isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide,
+      isSelected && { color: theme.colors.foreground },
+    ],
+    [isCompact, isSelected, theme.colors.foreground],
   );
   return (
     <Pressable
@@ -951,7 +957,7 @@ function SidebarHostSectionButton({
       accessibilityState={accessibilityState}
       onPress={handlePress}
       testID={`settings-host-section-${itemId}`}
-      style={isSelected ? selectedSidebarItemStyle : sidebarItemStyle}
+      style={itemStyle}
     >
       <IconComponent
         size={densityIconSize(rt, "md")}
@@ -989,6 +995,7 @@ function HostPicker({
   layout,
 }: HostPickerProps) {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
   const activeHost =
@@ -1002,10 +1009,11 @@ function HostPicker({
   const triggerStyle = useCallback(
     ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       sidebarStyles.pickerTrigger,
+      isCompact ? sidebarStyles.pickerTriggerCompact : sidebarStyles.pickerTriggerWide,
       hovered && sidebarStyles.pickerTriggerHovered,
       pressed && sidebarStyles.itemPressed,
     ],
-    [],
+    [isCompact],
   );
   const renderTriggerContent = useCallback(
     ({ hovered, pressed }: ComboboxTriggerState) => {
@@ -1022,13 +1030,19 @@ function HostPicker({
           {activeHost ? (
             <HostStatusIcon serverId={activeHost.serverId} size="md" density backdrop={backdrop} />
           ) : null}
-          <Text style={sidebarStyles.pickerTriggerLabel} numberOfLines={1}>
+          <Text
+            style={[
+              sidebarStyles.pickerTriggerLabel,
+              isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide,
+            ]}
+            numberOfLines={1}
+          >
             {activeHost?.label ?? t("settings.groups.host")}
           </Text>
         </>
       );
     },
-    [activeHost, layout, t],
+    [activeHost, isCompact, layout, t],
   );
 
   return (
@@ -1067,10 +1081,32 @@ function HostPicker({
 
 /** A labelled group of sidebar rows. On compact layouts the rows sit together in one island. */
 function SidebarGroup({ label, children }: { label?: string; children: ReactNode }) {
+  const isCompact = useIsCompactFormFactor();
   return (
-    <View style={sidebarStyles.group}>
-      {label ? <Text style={sidebarStyles.groupLabel}>{label}</Text> : null}
-      <View style={sidebarStyles.island}>{children}</View>
+    <View
+      style={[
+        sidebarStyles.group,
+        isCompact ? sidebarStyles.groupCompact : sidebarStyles.groupWide,
+      ]}
+    >
+      {label ? (
+        <Text
+          style={[
+            sidebarStyles.groupLabel,
+            isCompact ? sidebarStyles.groupLabelCompact : sidebarStyles.groupLabelWide,
+          ]}
+        >
+          {label}
+        </Text>
+      ) : null}
+      <View
+        style={[
+          sidebarStyles.island,
+          isCompact ? sidebarStyles.islandCompact : sidebarStyles.islandWide,
+        ]}
+      >
+        {children}
+      </View>
     </View>
   );
 }
@@ -1109,7 +1145,13 @@ function SettingsSidebar({
     isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent),
   );
   const insets = useSafeAreaInsets();
+  const isCompact = useIsCompactFormFactor();
   const isDesktop = layout === "desktop";
+  const actionItemStyle = useMemo(() => makeSidebarItemStyle(isCompact, false), [isCompact]);
+  const actionLabelStyle = useMemo(
+    () => [sidebarStyles.label, isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide],
+    [isCompact],
+  );
   const sidebarScroll = useSettingsSidebarScroll(isDesktop);
   const outerContainerStyle = useMemo(
     () => [isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer],
@@ -1173,10 +1215,10 @@ function SettingsSidebar({
             accessibilityLabel={t("settings.addHost")}
             onPress={onAddHost}
             testID="settings-add-host"
-            style={sidebarItemStyle}
+            style={actionItemStyle}
           >
             <Plus size={densityIconSize(rt, "md")} color={theme.colors.foregroundMuted} />
-            <Text style={sidebarStyles.label} numberOfLines={1}>
+            <Text style={actionLabelStyle} numberOfLines={1}>
               {t("settings.addHost")}
             </Text>
           </Pressable>
@@ -1186,10 +1228,10 @@ function SettingsSidebar({
               accessibilityLabel={t("settings.enableBuiltInDaemon")}
               onPress={enableBuiltInDaemonOption.onPress}
               testID="settings-enable-built-in-daemon"
-              style={sidebarItemStyle}
+              style={actionItemStyle}
             >
               <Server size={densityIconSize(rt, "md")} color={theme.colors.foregroundMuted} />
-              <Text style={sidebarStyles.label} numberOfLines={1}>
+              <Text style={actionLabelStyle} numberOfLines={1}>
                 {t("settings.enableBuiltInDaemon")}
               </Text>
             </Pressable>
@@ -1895,29 +1937,54 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   group: {
     marginVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
-    gap: { xs: theme.spacing[1], md: theme.spacing[0.5] },
+  },
+  groupCompact: {
+    gap: theme.spacing[1],
+  },
+  groupWide: {
+    gap: theme.spacing[0.5],
   },
   groupLabel: {
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundExtraMuted,
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[2] },
     paddingVertical: theme.spacing[1],
   },
+  groupLabelCompact: {
+    paddingHorizontal: theme.spacing[4],
+  },
+  groupLabelWide: {
+    paddingHorizontal: theme.spacing[2],
+  },
   island: {
-    gap: { xs: 2, md: theme.spacing[0.5] },
-    borderRadius: { xs: theme.borderRadius["2xl"], md: 0 },
     overflow: "hidden",
+  },
+  islandCompact: {
+    gap: 2,
+    borderRadius: theme.borderRadius["2xl"],
+  },
+  islandWide: {
+    gap: theme.spacing[0.5],
+    borderRadius: 0,
   },
   item: {
     flexDirection: "row",
     alignItems: "center",
-    gap: { xs: theme.spacing[3], md: theme.spacing[2] },
-    minHeight: { xs: 52, md: density.tightRowHeight.md },
     paddingVertical: theme.spacing[1],
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[2] },
-    borderRadius: { xs: 0, md: theme.borderRadius.lg },
-    backgroundColor: { xs: theme.colors.surface1, md: "transparent" },
+  },
+  itemCompact: {
+    gap: theme.spacing[3],
+    minHeight: 52,
+    paddingHorizontal: theme.spacing[4],
+    borderRadius: 0,
+    backgroundColor: theme.colors.surface1,
+  },
+  itemWide: {
+    gap: theme.spacing[2],
+    minHeight: resolveLayoutValue(density.tightRowHeight, false),
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: "transparent",
   },
   itemHovered: {
     backgroundColor: theme.colors.surfaceSidebarHover,
@@ -1930,20 +1997,34 @@ const sidebarStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   label: {
-    fontSize: { xs: theme.fontSize.lg, md: theme.fontSize.base },
     color: theme.colors.foregroundMuted,
     fontWeight: theme.fontWeight.normal,
     flex: 1,
   },
+  labelCompact: {
+    fontSize: theme.fontSize.lg,
+  },
+  labelWide: {
+    fontSize: theme.fontSize.base,
+  },
   pickerTrigger: {
     flexDirection: "row",
     alignItems: "center",
-    gap: { xs: theme.spacing[3], md: theme.spacing[2] },
-    minHeight: { xs: 52, md: density.tightRowHeight.md },
     paddingVertical: theme.spacing[1],
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[2] },
-    borderRadius: { xs: 0, md: theme.borderRadius.lg },
-    backgroundColor: { xs: theme.colors.surface1, md: "transparent" },
+  },
+  pickerTriggerCompact: {
+    gap: theme.spacing[3],
+    minHeight: 52,
+    paddingHorizontal: theme.spacing[4],
+    borderRadius: 0,
+    backgroundColor: theme.colors.surface1,
+  },
+  pickerTriggerWide: {
+    gap: theme.spacing[2],
+    minHeight: resolveLayoutValue(density.tightRowHeight, false),
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: "transparent",
   },
   pickerTriggerHovered: {
     backgroundColor: theme.colors.surfaceSidebarHover,
@@ -1951,7 +2032,6 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   pickerTriggerLabel: {
     flex: 1,
     minWidth: 0,
-    fontSize: { xs: theme.fontSize.lg, md: theme.fontSize.base },
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.normal,
   },

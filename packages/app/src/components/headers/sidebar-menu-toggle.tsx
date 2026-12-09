@@ -103,7 +103,10 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
   const isMobile = useIsCompactFormFactor();
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
-  const resolvedStyle = useMemo(() => [styles.leadingToggle, style], [style]);
+  const resolvedStyle = useMemo(
+    () => [isMobile ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
+    [isMobile, style],
+  );
   const placeholderStyle = useMemo(
     () => [headerIconSlotStyle.slot, resolvedStyle],
     [resolvedStyle],
@@ -125,7 +128,7 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
 }
 
 export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
-  const resolvedStyle = useMemo(() => [styles.leadingToggle, style], [style]);
+  const resolvedStyle = useMemo(() => [styles.leadingToggleWide, style], [style]);
   return (
     <SidebarMenuToggleButton
       {...props}
@@ -138,11 +141,11 @@ export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuTogglePr
 }
 
 const styles = StyleSheet.create((theme) => ({
-  leadingToggle: {
-    marginLeft: {
-      xs: 0,
-      md: -theme.spacing[2],
-    },
+  leadingToggleCompact: {
+    marginLeft: 0,
+  },
+  leadingToggleWide: {
+    marginLeft: -theme.spacing[2],
   },
   mobileMenuIcon: {
     width: MOBILE_MENU_LINE_WIDTH,

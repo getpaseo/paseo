@@ -37,6 +37,9 @@ const patchedPackages = [
   // Web stylesheet: backport of https://github.com/jpudysz/react-native-unistyles/pull/1354
   // (3.8.0). Classes are added and removed as CSSOM rules, not by rewriting the style tag, which
   // made the browser restyle the whole document. Remove the web/css hunks at >= 3.8.0.
+  // Breakpoint value unions: distribute ParseNestedObject style-value extraction over unions so
+  // `number | Record<"xs" | "md", number>` (scalar on touch, breakpoint object on pointer)
+  // resolves cleanly to `number` inside StyleSheet.create.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",

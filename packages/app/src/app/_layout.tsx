@@ -1,13 +1,13 @@
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { LaunchScreen, useNativeSplashLaunchCommit } from "@/native-splash";
 import {
-  WindowLayoutProvider,
   WindowLayoutActionsHost,
   WindowLayoutSurface,
   WindowLayoutDivisionGap,
   useWindowLayout,
   resolveDesktopDivisionLayout,
 } from "@/window-layout";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -948,7 +948,7 @@ function RootOverlayProviders({ children }: { children: ReactNode }) {
 function RootProviders({ children }: { children: ReactNode }) {
   return (
     <CoreActionsProvider orderOwners={pluginActionOwnerOrder}>
-      <WindowLayoutProvider>
+      <ViewportProvider>
         <WindowChromeProvider>
           <KeyboardProvider>
             <KeyboardShiftProvider>
@@ -956,7 +956,7 @@ function RootProviders({ children }: { children: ReactNode }) {
             </KeyboardShiftProvider>
           </KeyboardProvider>
         </WindowChromeProvider>
-      </WindowLayoutProvider>
+      </ViewportProvider>
     </CoreActionsProvider>
   );
 }

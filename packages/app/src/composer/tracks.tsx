@@ -23,13 +23,14 @@ import {
 } from "@/components/ui/menu";
 import { StatusRing } from "@/components/status-ring";
 import { StatusWaitingRing } from "@/components/status-ring/waiting";
-import { bySizing } from "@/components/ui/control-geometry";
+import { bySizing, resolveLayoutValue } from "@/components/ui/control-geometry";
 import {
   HorizontalScrollBoundaryShades,
   useHorizontalScrollBoundary,
 } from "@/components/ui/horizontal-scroll-boundary";
 import { STATUS_RING_HALO_INSET } from "@/components/status-ring/geometry";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { usePanelAwareHorizontalScrollGesture } from "@/mobile-panels/gestures";
 import { getStatusDotColor } from "@/utils/status-dot-color";
@@ -58,10 +59,15 @@ export function ComposerTrackBar({
   children: ReactNode;
   trackViewportRef?: RefObject<View | null>;
 }): ReactElement {
+  const isCompact = useIsCompactFormFactor();
   const scrollGesture = usePanelAwareHorizontalScrollGesture();
   const scrollBoundary = useHorizontalScrollBoundary();
   return (
-    <View style={styles.bar} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
+    <View
+      style={[styles.bar, isCompact ? styles.barCompact : styles.barWide]}
+      dataSet={CHAT_COLUMN_RAIL_DATASET}
+      pointerEvents="box-none"
+    >
       <View ref={trackViewportRef} style={styles.trackViewport} pointerEvents="box-none">
         <GestureDetector gesture={scrollGesture}>
           <Animated.ScrollView
@@ -404,7 +410,7 @@ const styles = StyleSheet.create((theme) => {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: bySizing({ touch: MENU_ITEM_HEIGHT.xs, pointer: 32 }),
+    minHeight: bySizing({ touch: resolveLayoutValue(MENU_ITEM_HEIGHT, true), pointer: 32 }),
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: bySizing({ touch: theme.spacing[2], pointer: theme.spacing[1] }),
@@ -419,10 +425,12 @@ const styles = StyleSheet.create((theme) => {
       bottom: 0,
       alignItems: "center",
       paddingHorizontal: theme.spacing[4],
-      paddingBottom: {
-        xs: COMPOSER_PILL_CLEARANCE.compact,
-        md: COMPOSER_PILL_CLEARANCE.wide,
-      },
+    },
+    barCompact: {
+      paddingBottom: COMPOSER_PILL_CLEARANCE.compact,
+    },
+    barWide: {
+      paddingBottom: COMPOSER_PILL_CLEARANCE.wide,
     },
     trackViewport: {
       width: "100%",

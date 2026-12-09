@@ -41,6 +41,7 @@ export {
   controlSizingForLayout,
   mapLayout,
   resolveControlSizing,
+  resolveLayoutValue,
   TOUCH_TARGET,
   type ControlSizing,
   type ControlSizingFacts,

@@ -476,15 +476,25 @@ function WorkspaceHeaderTitleBar({
   onCopyBranchName,
   onOpenSetupTab,
 }: WorkspaceHeaderTitleBarProps) {
+  const isCompact = useIsCompactFormFactor();
   const actionsInBar = resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
+  const titleTextGroupStyle = [
+    styles.headerTitleTextGroup,
+    isCompact ? styles.headerTitleTextGroupCompact : styles.headerTitleTextGroupWide,
+  ];
   return (
-    <View style={styles.headerTitleContainer}>
+    <View
+      style={[
+        styles.headerTitleContainer,
+        isCompact ? styles.headerTitleContainerCompact : styles.headerTitleContainerWide,
+      ]}
+    >
       {isLoading ? (
-        <View style={styles.headerTitleTextGroup}>
+        <View style={titleTextGroupStyle}>
           <View style={styles.headerTitleSkeleton} />
         </View>
       ) : (
-        <View style={styles.headerTitleTextGroup}>
+        <View style={titleTextGroupStyle}>
           <ScreenTitle testID="workspace-header-title">{title}</ScreenTitle>
           <WorkspaceHeaderProjectRow
             subtitle={subtitle}
@@ -494,7 +504,14 @@ function WorkspaceHeaderTitleBar({
         </View>
       )}
       {actionsInBar ? null : (
-        <View style={styles.compactHeaderMenuCluster}>
+        <View
+          style={[
+            styles.compactHeaderMenuCluster,
+            isCompact
+              ? styles.compactHeaderMenuClusterCompact
+              : styles.compactHeaderMenuClusterWide,
+          ]}
+        >
           <WorkspaceHeaderMenuDesktop
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
@@ -2887,7 +2904,9 @@ function WorkspaceScreenContent({
   });
   const headerRight = useMemo(
     () => (
-      <View style={styles.headerRight}>
+      <View
+        style={[styles.headerRight, isMobile ? styles.headerRightCompact : styles.headerRightWide]}
+      >
         {workspaceActionsInBar ? null : <HostRefusalHeaderButton serverId={normalizedServerId} />}
         <PluginHeaderButtons serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
         {workspaceDescriptor && workspaceDescriptor.scripts.length > 0 ? (
@@ -2933,6 +2952,7 @@ function WorkspaceScreenContent({
       handleOpenUrlInBrowserTab,
       explorerControls.headerAction,
       workspaceActionsInBar,
+      isMobile,
     ],
   );
 
@@ -3614,33 +3634,31 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: {
-      xs: theme.spacing[1],
-      md: theme.spacing[2],
-    },
     overflow: "hidden",
+  },
+  headerTitleContainerCompact: {
+    gap: theme.spacing[1],
+  },
+  headerTitleContainerWide: {
+    gap: theme.spacing[2],
   },
   headerTitleTextGroup: {
     minWidth: 0,
     overflow: "hidden",
     flexShrink: 1,
-    flexGrow: {
-      xs: 1,
-      md: 0,
-    },
-    flexDirection: {
-      xs: "column",
-      md: "row",
-    },
-    alignItems: {
-      xs: "stretch",
-      md: "center",
-    },
     justifyContent: "flex-start",
-    gap: {
-      xs: 0,
-      md: theme.spacing[2],
-    },
+  },
+  headerTitleTextGroupCompact: {
+    flexGrow: 1,
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: 0,
+  },
+  headerTitleTextGroupWide: {
+    flexGrow: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
   },
   headerTitleSkeleton: {
     width: 220,
@@ -3653,18 +3671,22 @@ const styles = StyleSheet.create((theme) => ({
   headerRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: {
-      xs: theme.spacing[1],
-      md: theme.spacing[2],
-    },
+  },
+  headerRightCompact: {
+    gap: theme.spacing[1],
+  },
+  headerRightWide: {
+    gap: theme.spacing[2],
   },
   compactHeaderMenuCluster: {
     flexDirection: "row",
     alignItems: "center",
-    gap: {
-      xs: 0,
-      md: theme.spacing[2],
-    },
+  },
+  compactHeaderMenuClusterCompact: {
+    gap: 0,
+  },
+  compactHeaderMenuClusterWide: {
+    gap: theme.spacing[2],
   },
   newTabActions: {
     flexDirection: "row",
