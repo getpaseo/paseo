@@ -378,3 +378,92 @@ describe("catalog cache key isolation", () => {
     expect(renamed).not.toBe(first);
   });
 });
+
+describe("account stays fixed for the conversation", () => {
+  function emittingDelegate(): {
+    registration: ProviderRegistration;
+    connections: { send: vi.Mock; emit(event: unknown): void }[];
+  } {
+    const connections: { send: vi.Mock; emit(event: unknown): void }[] = [];
+    const registration: ProviderRegistration = {
+      id: "kimi",
+      label: "Kimi Code",
+      async connect() {
+        const listeners = new Set<(event: unknown) => void>();
+        const base = {
+          version: 1,
+          capabilities: [],
+          onEvent(listener: (event: unknown) => void) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          send: vi.fn(async () => {}),
+          close: vi.fn(async () => {}),
+          emit(event: unknown) {
+            for (const listener of listeners) listener(event);
+          },
+        };
+        connections.push(base);
+        return base as unknown as ProviderConnection;
+      },
+    };
+    return { registration, connections };
+  }
+
+  test("session.config keeps the suffix of the selected account", async () => {
+    const delegate = emittingDelegate();
+    const provider = wrapKimiProvider(delegate.registration);
+    const connection = await provider.connect(connectRequest);
+    await connection.send(openSession("kimi-code/k3.1-pro@b"));
+
+    const events: { config?: { model?: string } }[] = [];
+    connection.onEvent((event) => events.push(event as { config?: { model?: string } }));
+
+    delegate.connections[0].emit({
+      type: "session.config",
+      sessionId: "s1",
+      config: { model: "kimi-code/k3.1-pro" },
+    });
+
+    expect(events.at(-1)?.config?.model).toBe("kimi-code/k3.1-pro@b");
+    await provider.dispose();
+  });
+
+  test("configure rejects switching to another account in the same conversation", async () => {
+    const delegate = emittingDelegate();
+    const provider = wrapKimiProvider(delegate.registration);
+    const connection = await provider.connect(connectRequest);
+    await connection.send(openSession("kimi-code/k3.1-pro@b"));
+    delegate.connections[0].send.mockClear();
+
+    await expect(
+      connection.send({
+        type: "session.configure",
+        requestId: "r2",
+        sessionId: "s1",
+        changes: { model: "kimi-code/k3@a" },
+      } as never),
+    ).rejects.toThrow(/cannot be switched/);
+
+    expect(delegate.connections[0].send).not.toHaveBeenCalled();
+    await provider.dispose();
+  });
+
+  test("configure within the account forwards the native base model", async () => {
+    const delegate = emittingDelegate();
+    const provider = wrapKimiProvider(delegate.registration);
+    const connection = await provider.connect(connectRequest);
+    await connection.send(openSession("kimi-code/k3@b"));
+    delegate.connections[0].send.mockClear();
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "r3",
+      sessionId: "s1",
+      changes: { model: "kimi-code/k3.1-pro@b" },
+    } as never);
+
+    expect(delegate.connections[0].send.mock.calls[0][0].changes.model).toBe("kimi-code/k3.1-pro");
+    await provider.dispose();
+  });
+});

@@ -131,6 +131,9 @@ export interface ManagedKimiProvider extends ProviderRegistration {
  *    `kimi acp` child receives it, and the account's `KIMI_CODE_HOME` is
  *    injected into that session's env. Existing env vars are preserved;
  *    `process.env` is never mutated globally.
+ *  - The account is fixed for the session: config events restore the suffix,
+ *    same-account model changes forward the native id, and a cross-account
+ *    configure is rejected instead of silently switching logins.
  *  - `close()` releases the per-session child; `dispose()` closes every tracked
  *    connection on plugin shutdown.
  */
@@ -144,13 +147,33 @@ export function wrapKimiProvider(
 
   const wrapConnection = (base: ProviderConnection): ProviderConnection => {
     tracked.add(base);
+    const sessionAccounts = new Map<string, string>();
     return {
       version: base.version,
       capabilities: base.capabilities,
-      onEvent: (listener) => base.onEvent(listener),
+      onEvent(listener) {
+        return base.onEvent((event) => {
+          // The CLI only understands the native model id, so it reports config
+          // events without the account suffix. Put the suffix back before the
+          // event reaches Paseo, or the conversation silently falls back to A.
+          if (event.type === "session.config" && event.config.model) {
+            const accountKey = sessionAccounts.get(event.sessionId);
+            if (accountKey) {
+              const nativeModel = parseModelId(event.config.model, getAccounts()).base;
+              event = {
+                ...event,
+                config: { ...event.config, model: `${nativeModel}@${accountKey}` },
+              };
+            }
+          }
+          listener(event);
+          if (event.type === "session.closed") sessionAccounts.delete(event.sessionId);
+        });
+      },
       async send(input: ProviderInput) {
         if (input.type === "session.open") {
           const { base: nativeModel, account } = parseModelId(input.config.model, getAccounts());
+          sessionAccounts.set(input.sessionId, account.key);
           const env = {
             ...input.config.env,
             KIMI_CODE_HOME: account.home,
@@ -159,10 +182,26 @@ export function wrapKimiProvider(
           // Paseo's own selection state. A fresh object is passed through; the
           // original input is not mutated.
           input = { ...input, config: { ...input.config, model: nativeModel, env } };
+        } else if (input.type === "session.configure" && input.changes.model) {
+          const accountKey = sessionAccounts.get(input.sessionId);
+          if (accountKey) {
+            const requested = parseModelId(input.changes.model, getAccounts());
+            if (requested.account.key !== accountKey) {
+              throw new Error(
+                "Kimi accounts cannot be switched within a conversation. Start a new conversation to use another account.",
+              );
+            }
+            input = {
+              ...input,
+              changes: { ...input.changes, model: requested.base },
+            };
+          }
         }
-        return base.send(input);
+        await base.send(input);
+        if (input.type === "session.close") sessionAccounts.delete(input.sessionId);
       },
       async close() {
+        sessionAccounts.clear();
         tracked.delete(base);
         await base.close();
       },
