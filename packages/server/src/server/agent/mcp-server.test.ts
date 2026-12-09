@@ -5867,6 +5867,29 @@ describe("finish notifications for a child that ends its turn with work pending"
     }
   });
 
+  it("a change-request watch does not hold the child's finish notification", async () => {
+    const { workdir, storage, agentManager, server, createChild, parentPrompts } = await setup();
+    try {
+      const child = await createChild(server, "PR Watcher");
+      agentManager.setDaemonBackgroundWork({
+        agentId: child.id,
+        namespace: "change-request-watch",
+        id: "https://github.com/owner/repo/pull/42",
+        kind: "monitor",
+        countsAsRunning: true,
+        description: "owner/repo #42",
+        startedAt: new Date().toISOString(),
+        stop: async () => {},
+      });
+      expect(agentManager.getAgentWaitingOn(child.id)).toBe(1);
+      child.session.finishTurn("Done; watching the PR");
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
+      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (PR Watcher) finished.`);
+    } finally {
+      await removeAgentStateDir(agentManager, storage, workdir);
+    }
+  });
+
   it("reports a helper's turn end while it waits on its own child, then its final reply", async () => {
     const context = await setup();
     const { workdir, storage, agentManager, server, createChild, parentPrompts } = context;
