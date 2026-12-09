@@ -1307,6 +1307,11 @@ export class PiRpcAgentSession implements AgentSession {
     return this.state.sessionId;
   }
 
+  /** The explicit name from Pi's last get_state response, without another RPC. */
+  get nativeSessionName(): string | null {
+    return optionalString(this.state.sessionName)?.trim() || null;
+  }
+
   async run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult> {
     return runProviderTurn({
       prompt,
@@ -2869,7 +2874,7 @@ export class PiRpcAgentClient implements AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
-  ): Promise<AgentSession> {
+  ): Promise<PiRpcAgentSession> {
     const sessionFile = handle.nativeHandle;
     if (!sessionFile) {
       throw new Error("Pi resume requires a native session file handle");
@@ -3039,13 +3044,21 @@ export class PiRpcAgentClient implements AgentClient {
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
     const importConfig = await readPiImportSessionConfig(input.providerHandleId);
-    return importSessionFromPersistence({
+    let nativeSessionName: string | null = null;
+    const imported = await importSessionFromPersistence({
       provider: this.provider,
       request: input,
       context,
-      resumeSession: this.resumeSession.bind(this),
+      resumeSession: async (...args) => {
+        const session = await this.resumeSession(...args);
+        nativeSessionName = session.nativeSessionName;
+        return session;
+      },
       config: importConfig,
     });
+    return nativeSessionName
+      ? { ...imported, config: { ...imported.config, title: nativeSessionName } }
+      : imported;
   }
 
   async isAvailable(): Promise<boolean> {
