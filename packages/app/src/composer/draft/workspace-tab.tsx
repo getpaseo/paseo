@@ -14,6 +14,8 @@ import { Composer } from "@/composer";
 import { type ComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
+import { retireHandedOffSource } from "@/screens/new-workspace/background-handoff";
+import { getAttachmentKey } from "@/composer/attachments/workspace-cleanup";
 import { useClearSentAttachments } from "@/composer/attachments/workspace";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
@@ -257,13 +259,20 @@ async function submitDraftCreateRequest(input: {
       const original = splitComposerAttachmentsForSubmit([...workspaceContext], {
         format,
       }).attachments.map((attachment) => JSON.stringify(attachment));
-      workspaceContext = collectWorkspaceAttachmentsForScopes({
+      const current = collectWorkspaceAttachmentsForScopes({
         attachmentsByScope: useWorkspaceAttachmentsStore.getState().attachmentsByScope,
         scopeKeys: [
           buildDraftWorkspaceAttachmentScopeKey(input.draftId),
           buildWorkspaceAttachmentScopeKey({ serverId: input.serverId, workspaceId, cwd }),
         ],
       });
+      // Reconciliation can retire frozen review snapshots. Only the composer knows which
+      // pills were selected for this submission, including reviews hidden without deleting comments.
+      const currentKeys = new Set(current.map(getAttachmentKey));
+      workspaceContext = workspaceContext.filter(
+        (attachment) =>
+          attachment.kind !== "review" || currentKeys.has(getAttachmentKey(attachment)),
+      );
       const preserved = mergedAttachments.filter((attachment) => {
         const index = original.indexOf(JSON.stringify(attachment));
         if (index === -1) return true;
@@ -670,8 +679,8 @@ export function WorkspaceDraftComposer({
         });
       },
       onCreateSuccess: async ({ result }) => {
-        const cleanUp = () =>
-          retireDraftCreation(
+        const cleanUp = async () => {
+          await retireDraftCreation(
             {
               serverId,
               draftKey: draftStoreKey,
@@ -685,6 +694,8 @@ export function WorkspaceDraftComposer({
               useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
             },
           );
+          await retireHandedOffSource(serverId, result.creationId);
+        };
         try {
           await cleanUp();
         } catch (error) {

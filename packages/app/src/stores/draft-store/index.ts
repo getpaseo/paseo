@@ -278,10 +278,10 @@ export function retireDraftCreation(
     draftKey: string;
     expectedId?: string;
   },
-  consume?: (state: DraftStore) => void,
+  consume?: (state: DraftStore) => void | Promise<void>,
 ): Promise<boolean> {
   return withOwnedDraft(input, (state) => {
-    consume?.(state);
+    const consumed = consume?.(state);
     const key = JSON.stringify([input.serverId, input.draftKey]);
     useDraftStore.setState({
       creationIdByDraftKey: { ...state.creationIdByDraftKey, [key]: null },
@@ -290,6 +290,7 @@ export function retireDraftCreation(
         [key]: Math.max(Date.now(), (state.creationVersionByDraftKey[key] ?? 0) + 1),
       },
     });
+    return consumed;
   });
 }
 

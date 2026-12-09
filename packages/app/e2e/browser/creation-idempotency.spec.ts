@@ -1197,6 +1197,11 @@ test("reloading a pending handed-off image opens the original agent", async ({
       page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
     ).toBeVisible();
     expect((await client.fetchAgents()).entries).toHaveLength(1);
+    await creation.openWorkspaceForm("worktree");
+    const next = "Start an independent task after the recovered handoff";
+    await creation.submitPrompt(next, "Create");
+    await creation.expectPromptVisible(next);
+    await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(2);
   } finally {
     await startup.release();
     await client.close();
@@ -1785,6 +1790,7 @@ test("an ordinary composer autosaves and reloads on a browser without Web Locks"
 
 for (const correction of [
   "delete",
+  "exclude",
   "edit",
   "edit-after-reload",
   "edit-after-peer-failure",
@@ -1792,12 +1798,17 @@ for (const correction of [
 ] as const) {
   const timing = {
     delete: "",
+    exclude: " after excluding the pill",
     edit: "",
     "edit-after-reload": " after reload",
     "edit-after-peer-failure": " after a peer records failure",
     "edit-with-storage-failure": " when context storage fails after dispatch",
   };
-  test(`a failed workspace draft retry sends the ${correction === "delete" ? "deleted" : "edited"} review feedback${timing[correction]}`, async ({
+  const outcome =
+    correction === "exclude"
+      ? "omits review feedback"
+      : `sends the ${correction === "delete" ? "deleted" : "edited"} review feedback`;
+  test(`a failed workspace draft retry ${outcome}${timing[correction]}`, async ({
     page,
     startup,
   }) => {
@@ -1882,25 +1893,35 @@ for (const correction of [
       expect(submitted[0]).toMatchObject({
         attachments: [{ type: "review", comments: [{ body: "Original feedback" }] }],
       });
-      await page
-        .getByTestId("workspace-tab-working_diff")
-        .filter({ visible: true })
-        .first()
-        .click();
-      if (correction === "delete") {
+      if (correction === "exclude") {
+        const pill = page.getByTestId("composer-review-attachment-pill").filter({ visible: true });
+        await pill.hover();
         await page
-          .getByTestId(/^review-comment-delete-/)
+          .getByRole("button", { name: "Remove review attachment" })
           .filter({ visible: true })
           .click();
+        await expect(pill).toHaveCount(0);
       } else {
         await page
-          .getByTestId(/^review-comment-edit-/)
+          .getByTestId("workspace-tab-working_diff")
           .filter({ visible: true })
+          .first()
           .click();
-        await page.getByTestId("inline-review-editor-input").fill("Corrected feedback");
-        await page.getByTestId("inline-review-editor-save").click();
+        if (correction === "delete") {
+          await page
+            .getByTestId(/^review-comment-delete-/)
+            .filter({ visible: true })
+            .click();
+        } else {
+          await page
+            .getByTestId(/^review-comment-edit-/)
+            .filter({ visible: true })
+            .click();
+          await page.getByTestId("inline-review-editor-input").fill("Corrected feedback");
+          await page.getByTestId("inline-review-editor-save").click();
+        }
+        await page.getByTestId(draftTab).filter({ visible: true }).click();
       }
-      await page.getByTestId(draftTab).filter({ visible: true }).click();
       if (correction === "edit-with-storage-failure") await startup.hold();
       await fillComposerDraft(page, "Retry corrected review");
       await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -1925,7 +1946,8 @@ for (const correction of [
           .filter({ visible: true, hasText: "Retry corrected review" }),
       ).toBeVisible();
       await expect.poll(() => submitted.length).toBe(2);
-      if (correction === "delete") expect(submitted[1]).not.toHaveProperty("attachments");
+      if (correction === "delete" || correction === "exclude")
+        expect(submitted[1]).not.toHaveProperty("attachments");
       else
         expect(submitted[1]).toMatchObject({
           attachments: [{ type: "review", comments: [{ body: "Corrected feedback" }] }],
@@ -1933,9 +1955,10 @@ for (const correction of [
       await expect(
         page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
       ).toBeVisible();
-      await expect(
-        page.getByTestId("composer-review-attachment-pill").filter({ visible: true }),
-      ).toHaveCount(0);
+      if (correction !== "exclude")
+        await expect(
+          page.getByTestId("composer-review-attachment-pill").filter({ visible: true }),
+        ).toHaveCount(0);
       await expect.poll(async () => (await project.client.fetchAgents()).entries.length).toBe(1);
     } finally {
       await peer?.close();

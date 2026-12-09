@@ -4,7 +4,8 @@ import {
   buildDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
-import { useDraftStore, withOwnedDraft } from "@/stores/draft-store";
+import { workspaceDraftSetups } from "@/stores/workspace-draft-setup-persistence";
+import { retireDraftCreation, useDraftStore, withOwnedDraft } from "@/stores/draft-store";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
 
 /** Copy the submitted context when a retired route draft receives a replacement identity. */
@@ -108,4 +109,19 @@ export async function createWorkspaceAgentInBackground(input: {
 }): Promise<void> {
   await input.createAgent();
   await input.clearConsumedDraft();
+}
+
+/** A reloaded workspace tab can finish the start after its /new screen is gone. */
+export async function retireHandedOffSource(serverId: string, creationId: string): Promise<void> {
+  await workspaceDraftSetups.hydrate();
+  const store = useWorkspaceDraftSubmissionStore.getState();
+  for (const [scope, placement] of Object.entries(store.placementByScope)) {
+    if (placement.creationId !== creationId || placement.target.serverId !== serverId) continue;
+    const [host, draftKey] = JSON.parse(scope);
+    if (host !== serverId || typeof draftKey !== "string") continue;
+    await retireDraftCreation({ serverId, draftKey, expectedId: creationId }, () => {
+      store.clearPlacement({ serverId, draftKey, creationId });
+      return workspaceDraftSetups.checkpoint();
+    });
+  }
 }
