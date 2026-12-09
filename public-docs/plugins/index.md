@@ -3,7 +3,7 @@ title: Plugin quickstart
 description: Build, install, share, and update a trusted Paseo plugin.
 nav: Quickstart
 order: 44
-category: Plugins
+category: Getting started
 ---
 
 # Plugin quickstart
@@ -219,8 +219,8 @@ client.addCommandCenterItem({
   title: "Open workspace overview",
   icon: "PanelsTopLeft",
   context: "workspace",
-  onSelect({ openPanel }) {
-    openPanel("overview");
+  onSelect({ workspaceLayout }) {
+    workspaceLayout.open({ panelId: "overview" });
   },
 });
 ```

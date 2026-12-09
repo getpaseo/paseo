@@ -71,7 +71,9 @@ import type {
   SteerActiveTurnOptions,
   SteerResult,
   AgentClientDiagnosticContext,
+  ConversationRewindCut,
 } from "./agent-sdk-types.js";
+import { RewindAppliedError, RewindNotAppliedError } from "./agent-sdk-types.js";
 import {
   resolveProviderLaunch,
   checkProviderLaunchAvailable,
@@ -86,7 +88,8 @@ import {
   formatProviderDiagnostic,
   type DiagnosticEntry,
 } from "./providers/diagnostic-utils.js";
-import { LaunchWrapUnsupportedError, ToolPolicyUnsupportedError } from "./provider-options.js";
+import { LaunchWrapUnsupportedError } from "./provider-options.js";
+import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -436,12 +439,7 @@ class ProviderRuntime {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
     const connection = await this.getConnection();
-    if (input.config.toolPolicy && !connection.capabilities.includes("permission.tool_policy")) {
-      throw new ToolPolicyUnsupportedError(
-        this.registration.id,
-        `Provider '${this.registration.id}' cannot preapprove exact MCP tools: its connection does not offer permission.tool_policy`,
-      );
-    }
+    input = { ...input, config: configFor(connection.capabilities, input.config) };
     requireProviderCapabilities(connection.capabilities, {
       type: "session.open",
       requestId: "capability-check",
@@ -813,9 +811,11 @@ class ProviderRuntimeSession {
   >();
   private readonly activeTurnIds = new Set<string>();
   private terminal = false;
+  private runtimeFailure: Error | null = null;
   // The provider ended this session with session.closed, so it has nothing left to close.
   private closedByProvider = false;
   private closePromise: Promise<void> | null = null;
+  private closeFailure: Error | null = null;
   config: ProviderConfigState = { models: [], modes: [], thinkingOptions: [] };
   commands: ProviderCommand[] = [];
   persistence: ProviderPersistence | null = null;
@@ -853,7 +853,7 @@ class ProviderRuntimeSession {
       sessionId: this.providerSessionId,
       prompt,
     });
-    if (this.terminal) throw new StaleProviderSessionError(this.id);
+    this.assertLiveForRequest();
     const pending = deferred<Extract<ProviderEvent, { type: "session.prompt_result" }>>();
     this.prompts.set(prompt.clientMessageId, pending);
     try {
@@ -864,6 +864,7 @@ class ProviderRuntimeSession {
       });
       return (await pending.promise).result;
     } catch (error) {
+      if (this.runtimeFailure) throw this.runtimeFailure;
       if (this.terminal || this.runtime.isClosed) throw new StaleProviderSessionError(this.id);
       throw error;
     } finally {
@@ -893,7 +894,7 @@ class ProviderRuntimeSession {
   }
 
   async configure(changes: ProviderConfigChanges): Promise<void> {
-    if (this.terminal) throw new StaleProviderSessionError(this.id);
+    this.assertLiveForRequest();
     const input: Extract<ProviderInput, { type: "session.configure" }> = {
       type: "session.configure",
       requestId: randomUUID(),
@@ -945,6 +946,20 @@ class ProviderRuntimeSession {
     await this.closePromise;
   }
 
+  /**
+   * A session whose close failed may still own a running provider process. Requests fail as stale
+   * so the caller reloads, and the reload retries the close before it opens a replacement.
+   */
+  private assertLiveForRequest(): void {
+    if (this.terminal) throw new StaleProviderSessionError(this.id);
+    if (this.closeFailure) {
+      throw new StaleProviderSessionError(
+        this.id,
+        `after close failed: ${this.closeFailure.message}`,
+      );
+    }
+  }
+
   private async closeNativeSession(): Promise<void> {
     try {
       await this.runtime.complete({
@@ -953,8 +968,12 @@ class ProviderRuntimeSession {
         sessionId: this.providerSessionId,
       });
     } catch (error) {
-      if (!this.runtime.isClosed) throw error;
+      if (!this.runtime.isClosed) {
+        this.closeFailure = error instanceof Error ? error : new Error(String(error));
+        throw error;
+      }
     }
+    this.closeFailure = null;
     // A failed close still needs its routing for a subsequent session.closed ack.
     this.runtime.removeSession(this.id, this.providerSessionId);
   }
@@ -1002,8 +1021,13 @@ class ProviderRuntimeSession {
       if (event.type === "session.closed") this.closedByProvider = true;
       if (this.terminal) return;
       this.terminal = true;
+      const runtimeError =
+        event.type === "session.runtime_failed" ? new Error(event.error.message) : null;
+      if (runtimeError) this.runtimeFailure = runtimeError;
       this.publish(event);
-      this.rejectPending(new Error(event.error?.message ?? `Provider session ${this.id} closed`));
+      this.rejectPending(
+        runtimeError ?? new Error(event.error?.message ?? `Provider session ${this.id} closed`),
+      );
       return;
     }
     this.publish(event);
@@ -1162,9 +1186,6 @@ function createPluginProviderDefinition(
     catalogRefresh: registration.catalogRefresh,
     defaultModeId: null,
     modes: [],
-    // Each connection negotiates permission.tool_policy, so the registry lets a policy through and
-    // ProviderRuntime.openSession refuses it with ToolPolicyUnsupportedError when it is not offered.
-    supportsExactMcpPreapproval: true,
     supportsLaunchWrap: registration.launchWrap === true,
     createClient,
   };
@@ -1439,12 +1460,15 @@ class PluginAgentClient implements AgentClient {
     let attached = true;
     while (attached) {
       attached = false;
-      for (let index = this.pendingChildren.length - 1; index >= 0; index -= 1) {
+      for (let index = 0; index < this.pendingChildren.length; ) {
         const pending = this.pendingChildren[index];
         const root = pending.opened.parentSessionId
           ? this.rootsBySession.get(pending.opened.parentSessionId)
           : undefined;
-        if (!root) continue;
+        if (!root) {
+          index += 1;
+          continue;
+        }
         this.pendingChildren.splice(index, 1);
         root.attachChild(pending.session, pending.opened);
         this.rootsBySession.set(pending.session.id, root);
@@ -1494,6 +1518,8 @@ class PluginAgentSession implements AgentSession {
   private applyingOptions = false;
   private currentTurnId: string | null = null;
   private closed = false;
+  private closePromise: Promise<void> | null = null;
+  private heldDuringClose: AgentStreamEvent[] | null = null;
   private replay: {
     persistence: ProviderPersistence;
     config: ProviderConfigState;
@@ -1689,14 +1715,35 @@ class PluginAgentSession implements AgentSession {
 
   async close(): Promise<void> {
     if (this.closed) return;
-    this.closed = true;
-    this.listeners.clear();
+    if (!this.closePromise) {
+      this.heldDuringClose = [];
+      this.closePromise = this.closeInternal().catch((error) => {
+        this.closePromise = null;
+        this.releaseHeldEvents();
+        throw error;
+      });
+    }
+    await this.closePromise;
+  }
+
+  // The session stays bound until the provider confirms it released the native session, so a
+  // failed close can be retried. Events the provider sends while closing are teardown noise when
+  // the close succeeds, and are real history when it fails, so they wait for the outcome.
+  private async closeInternal(): Promise<void> {
     await this.replaying?.catch(() => undefined);
+    await this.bridge.close();
     await this.clearBinding();
     this.replay = null;
+    this.heldDuringClose = null;
     this.listeners.clear();
     this.onClose();
-    await this.bridge.close();
+    this.closed = true;
+  }
+
+  private releaseHeldEvents(): void {
+    const held = this.heldDuringClose ?? [];
+    this.heldDuringClose = null;
+    for (const event of held) this.emit(event);
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
@@ -1753,16 +1800,20 @@ class PluginAgentSession implements AgentSession {
     return ended;
   }
 
-  async revertConversation(input: { messageId: string }): Promise<void> {
+  // Completing `session.revert` guarantees the plugin rewound to the supplied revert token. A
+  // failed request or replay throws so the manager leaves the rewind open to settle on reload.
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
     await this.revert(input.messageId, "conversation");
+    return { kind: "at_target" };
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
     await this.revert(input.messageId, "files");
   }
 
-  async revertBoth(input: { messageId: string }): Promise<void> {
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
     await this.revert(input.messageId, "both");
+    return { kind: "at_target" };
   }
 
   timelineHistory(): ImportedProviderSession["timeline"] {
@@ -2107,13 +2158,14 @@ class PluginAgentSession implements AgentSession {
   }
 
   private async clearBinding(): Promise<void> {
+    // A child leaves only once it closed, so a failed close can retry the remaining children.
+    for (const [id, child] of this.children) {
+      await child.session.close();
+      child.unsubscribe();
+      this.children.delete(id);
+    }
     this.unsubscribe?.();
     this.unsubscribe = null;
-    for (const child of this.children.values()) {
-      child.unsubscribe();
-      await child.session.close();
-    }
-    this.children.clear();
     this.subagentIdsBySession.clear();
     this.history.clear();
     this.timelineSnapshots.clear();
@@ -2186,7 +2238,9 @@ class PluginAgentSession implements AgentSession {
       throw new Error("Plugin conversation rewind requires session persistence for history replay");
     }
     const token = this.revertTokens.get(messageId);
-    if (token === undefined) throw new Error(`No provider revert token for message ${messageId}`);
+    if (token === undefined) {
+      throw new RewindNotAppliedError(`No provider revert token for message ${messageId}`);
+    }
     await this.bridge.revert({
       type: "session.revert",
       requestId: randomUUID(),
@@ -2195,10 +2249,17 @@ class PluginAgentSession implements AgentSession {
       scope,
     });
     if (scope !== "files") {
+      const cut: ConversationRewindCut = { kind: "at_target" };
       const persistence = this.bridge.persistence;
-      if (!persistence) throw new Error("Plugin rewind removed session persistence");
+      if (!persistence) {
+        throw RewindAppliedError.from(cut, new Error("Plugin rewind removed session persistence"));
+      }
       this.replay = { persistence, config: this.bridge.config, messageId, scope, closed: false };
-      await this.ensureReplay();
+      try {
+        await this.ensureReplay();
+      } catch (error) {
+        throw RewindAppliedError.from(cut, error);
+      }
     }
   }
 
@@ -2208,6 +2269,10 @@ class PluginAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
+    if (this.heldDuringClose) {
+      this.heldDuringClose.push(event);
+      return;
+    }
     for (const listener of this.listeners) listener(event);
   }
 }
@@ -2221,6 +2286,7 @@ function agentCapabilities(capabilities: readonly string[]): AgentCapabilityFlag
     supportsDynamicModes: supports("session.configure"),
     supportsMcpServers: true,
     supportsNativePaseoTools: false,
+    supportsAppendSystemPrompt: true,
     supportsReasoningStream: true,
     supportsToolInvocations: true,
     supportsRewindConversation: supports("session.revert.conversation"),
@@ -2254,6 +2320,22 @@ function mapModel(
   };
 }
 
+// A hint for providers that can preapprove natively. The plugin contract carries MCP tools only.
+function providerToolPolicy(config: AgentSessionConfig): ProviderSessionConfig["toolPolicy"] {
+  const preapproved = preapprovedMcpTools(config.toolPolicy);
+  return preapproved.length > 0 ? { preapproved } : undefined;
+}
+
+/** Drops the hint for a connection that never offered to take it; the daemon still enforces it. */
+function configFor(
+  capabilities: ProviderConnection["capabilities"],
+  config: ProviderSessionConfig,
+): ProviderSessionConfig {
+  if (capabilities.includes("permission.tool_policy")) return config;
+  const { toolPolicy: _hint, ...rest } = config;
+  return rest;
+}
+
 function mapSessionConfig(
   config: AgentSessionConfig,
   launchContext: AgentLaunchContext | undefined,
@@ -2268,9 +2350,7 @@ function mapSessionConfig(
       ...(config.pluginAppendSystemPrompt ?? []),
     ),
     mcpServers: { ...config.mcpServers },
-    toolPolicy: config.toolPolicy
-      ? { preapproved: config.toolPolicy.preapproved.map((grant) => ({ ...grant })) }
-      : undefined,
+    toolPolicy: providerToolPolicy(config),
     model: config.model,
     mode: config.modeId,
     thinkingOption: config.thinkingOptionId,

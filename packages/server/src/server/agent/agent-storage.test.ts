@@ -124,11 +124,11 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
         sessionId: overrides.sessionId ?? "session-123",
       }),
     persistence: overrides.persistence ?? null,
-    historyPrimed: overrides.historyPrimed ?? true,
     lastUserMessageAt: overrides.lastUserMessageAt ?? core.now,
     lastUsage: overrides.lastUsage,
     sessionMetrics: overrides.sessionMetrics,
     lastError: overrides.lastError,
+    owner: overrides.owner,
   };
 }
 
@@ -437,6 +437,45 @@ describe("AgentStorage", () => {
     expect(rewritten.config).not.toHaveProperty("featureValues");
     expect(rewritten).not.toHaveProperty("features");
   });
+
+  test("applySnapshot stores and reloads a whole tool policy", async () => {
+    const toolPolicy = {
+      preapproved: [
+        { kind: "mcp" as const, server: "hub", tool: "reply" },
+        { kind: "tool" as const, name: "Bash" },
+      ],
+      unmatched: "deny" as const,
+      denyMessage: "Nobody is here.",
+    };
+
+    await storage.applySnapshot(createManagedAgent({ id: "agent-policy", config: { toolPolicy } }));
+
+    const reloaded = await new AgentStorage(storagePath, logger).get("agent-policy");
+    expect(reloaded?.config?.toolPolicy).toEqual(toolPolicy);
+  });
+
+  test.each([
+    ["no policy", undefined, []],
+    [
+      "grants only",
+      { preapproved: [{ kind: "mcp" as const, server: "hub", tool: "reply" }] },
+      [{ kind: "mcp", server: "hub", tool: "reply" }],
+    ],
+  ])(
+    "keeps refusing a daemon-owned agent stored with %s",
+    async (_label, toolPolicy, preapproved) => {
+      await storage.applySnapshot(
+        createManagedAgent({
+          id: "agent-owned",
+          owner: { kind: "daemon", daemonId: "daemon", executionId: "execution" },
+          config: { toolPolicy },
+        }),
+      );
+
+      const reloaded = await new AgentStorage(storagePath, logger).get("agent-owned");
+      expect(reloaded?.config?.toolPolicy).toEqual({ preapproved, unmatched: "deny" });
+    },
+  );
 
   test("applySnapshot preserves original createdAt timestamp", async () => {
     const agentId = "agent-created-at";

@@ -81,6 +81,7 @@ function createService(
 
 function bindTestSessionHost(service: PluginService): PluginService {
   service.bindPaseoSessionHost({
+    sendPluginNotification: () => ({ status: "delivered" }),
     async attachPluginSocket(_pluginId, socket) {
       const closed = new Promise<void>((resolve) => socket.once("close", resolve));
       socket.on("message", (data) => {
@@ -815,6 +816,79 @@ export default function contribute(server) {
         error: 'Plugin second cannot register provider ID "shared-agent" twice',
       },
     ]);
+    await service.stopAllPlugins();
+  });
+
+  it("loads configured plugins whose usage sources name built-in providers without granting configured host launches", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const seenScopes: Array<{ sourceId: string; scope: unknown }> = [];
+    const gated = createGatedRuntime();
+    const runtime: TestPluginRuntime = {
+      ...gated.runtime,
+      getUsageSourceRegistrations: (pluginId) =>
+        pluginId === "user-usage"
+          ? [
+              { id: "custom-codex", label: "Custom Codex", provider: "codex" },
+              { id: "custom-omp", label: "Custom OMP", provider: "omp", providers: ["omp"] },
+            ]
+          : [],
+      discoverUsage: async (_pluginId, sourceId, scope) => {
+        seenScopes.push({ sourceId, scope });
+        return [];
+      },
+    };
+    const service = createService(
+      home,
+      { "user-usage": { source: "directory", path: "/plugins/user-usage" } },
+      {
+        runtime,
+        usageAgents: {
+          hasAgent: () => false,
+          usageSession: () => null,
+          resolveLaunch: async () => ({
+            command: "/opt/omp/bin/omp",
+            args: [],
+            env: {
+              OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+              OMP_AUTH_BROKER_TOKEN: "global-secret-token",
+            },
+          }),
+          providerEnvironments: () => [
+            {
+              provider: "omp",
+              label: "OMP (Broker)",
+              env: {
+                OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+                OMP_AUTH_BROKER_TOKEN: "secret-broker-token",
+                OMP_PROFILE: "broker",
+              },
+              configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN", "OMP_PROFILE"],
+              launch: { command: "/opt/omp/bin/omp", args: [] },
+            },
+          ],
+        },
+      },
+    );
+    const starting = service.start();
+    await expect.poll(() => gated.begun).toEqual(["user-usage"]);
+    gated.finish("user-usage");
+    await starting;
+
+    expect(await service.listPlugins()).toMatchObject([{ id: "user-usage", status: "running" }]);
+    await service.listUsageReports();
+
+    expect(JSON.stringify(seenScopes)).not.toContain("secret-broker-token");
+    expect(JSON.stringify(seenScopes)).not.toContain("global-secret-token");
+    expect(JSON.stringify(seenScopes)).not.toContain("OMP_AUTH_BROKER_URL");
+    expect(seenScopes).toContainEqual({
+      sourceId: "custom-omp",
+      scope: { kind: "global" },
+    });
+    expect(seenScopes).toContainEqual({
+      sourceId: "custom-omp",
+      scope: { kind: "session", provider: "omp", env: { OMP_PROFILE: "broker" } },
+    });
     await service.stopAllPlugins();
   });
 

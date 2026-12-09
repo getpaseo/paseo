@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { BrowserAutomationBrowserIdSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { create } from "zustand";
@@ -30,7 +31,11 @@ export {
 } from "./state";
 
 interface BrowserStoreState extends BrowserIndexState {
-  createBrowser: (input?: { initialUrl?: string; routingMode?: BrowserRoutingMode }) => string;
+  createBrowser: (input?: {
+    initialUrl?: string;
+    routingMode?: BrowserRoutingMode;
+    profileSlug?: string;
+  }) => string;
   updateBrowser: (browserId: string, patch: BrowserRecordPatch) => void;
   setBrowserViewport: (browserId: string, viewport: BrowserViewport) => void;
   setBrowserRoutingMode: (browserId: string, routingMode: BrowserRoutingMode) => void;
@@ -58,6 +63,7 @@ export const useBrowserStore = create<BrowserStoreState>()(
           browserId,
           initialUrl: input?.initialUrl,
           routingMode: input?.routingMode,
+          profileSlug: input?.profileSlug,
           now: Date.now(),
         });
 
@@ -106,6 +112,7 @@ export function getBrowserRecord(browserId: string): BrowserRecord | null {
 export function createWorkspaceBrowser(input?: {
   initialUrl?: string;
   routingMode?: BrowserRoutingMode;
+  profileSlug?: string;
 }): {
   browserId: string;
   url: string;
@@ -120,4 +127,22 @@ export function createWorkspaceBrowser(input?: {
 
 export function normalizeWorkspaceBrowserUrl(value: string | null | undefined): string {
   return normalizeBrowserUrl(value);
+}
+
+export function waitForBrowserHydration(): Promise<void> {
+  if (useBrowserStore.persist.hasHydrated()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = useBrowserStore.persist.onFinishHydration(() => {
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+function subscribeToBrowserHydration(onChange: () => void): () => void {
+  return useBrowserStore.persist.onFinishHydration(onChange);
+}
+
+export function useBrowserHydrated(): boolean {
+  return useSyncExternalStore(subscribeToBrowserHydration, useBrowserStore.persist.hasHydrated);
 }

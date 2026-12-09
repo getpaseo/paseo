@@ -1,5 +1,4 @@
 import {
-  discoverOmp,
   opencodeStorePaths,
   piAuthPath,
   readHarness,
@@ -12,10 +11,13 @@ import { join } from "node:path";
 import {
   balanceToneFromRemaining,
   hashAccountKey,
+  isWrapperLaunch,
   unavailable,
   type UsageAccount,
+  type UsageBalance,
   type UsageScope,
   toneFromUsedPct,
+  usedPctOf,
   windowFromReportedDuration,
   type UsageReport,
   type UsageWindow,
@@ -32,11 +34,20 @@ const authSchema = z.object({
     })
     .optional(),
 });
-const number = z.coerce.number().finite();
+/** Reads numbers and numeric strings; anything else, including null and blank strings, is "not reported", never 0. */
+const optionalNumber = z.preprocess(
+  (value) =>
+    typeof value === "number" || (typeof value === "string" && value.trim() !== "")
+      ? value
+      : undefined,
+  z.coerce.number().finite().optional(),
+);
+/** For optional extras such as spend amounts: an unreadable value is "not reported", not a failed report. */
+const lenientNumber = optionalNumber.catch(undefined);
 const windowSchema = z.object({
-  used_percent: number.optional(),
-  reset_at: number.optional(),
-  limit_window_seconds: number.nullish(),
+  used_percent: optionalNumber,
+  reset_at: optionalNumber,
+  limit_window_seconds: optionalNumber,
 });
 const rateLimitSchema = z.object({
   primary_window: windowSchema.nullish(),
@@ -45,9 +56,13 @@ const rateLimitSchema = z.object({
 const spendControlSchema = z.object({
   individual_limit: z
     .object({
-      used_percent: number.nullish(),
-      remaining_percent: number.nullish(),
-      reset_at: number.nullish(),
+      used_percent: optionalNumber,
+      remaining_percent: optionalNumber,
+      reset_at: optionalNumber,
+      unit: z.string().nullish().catch(undefined),
+      used: lenientNumber,
+      limit: lenientNumber,
+      remaining: lenientNumber,
     })
     .nullish(),
 });
@@ -66,7 +81,7 @@ const responseSchema = z.object({
     .nullish(),
   code_review_rate_limit: rateLimitSchema.nullish(),
   spend_control: spendControlSchema.nullish(),
-  credits: z.object({ balance: number.optional() }).nullish(),
+  credits: z.object({ balance: optionalNumber }).nullish(),
 });
 
 interface Auth {
@@ -121,10 +136,7 @@ function globalRoutes(
     }
   }
   candidates.push(...opencodeRoutes(env, home, lookup));
-  candidates.push(
-    { route: { store: "pi", path: piAuthPath(lookup) } },
-    ...discoverOmp(lookup).map((route) => ({ route })),
-  );
+  candidates.push({ route: { store: "pi", path: piAuthPath(lookup) } });
   return candidates;
 }
 
@@ -163,7 +175,6 @@ function sessionRoutes(
   }
   if (!scope.model?.startsWith("openai/")) return [];
   if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
-  if (scope.provider === "omp") return discoverOmp(lookup).map((route) => ({ route }));
   if (scope.provider === "opencode")
     return opencodeRoutes(scope.env, lookup.home ?? homedir(), lookup);
   return [];
@@ -173,32 +184,39 @@ function hasNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function isWrapperLaunch(
-  launch: UsageScope["launch"] | undefined,
-  expectedBinary: string,
-): boolean {
-  if (!launch) return false;
-  if (launch.args.length > 0) return true;
-  const command = launch.command.trim();
-  if (!command) return false;
-  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
-  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-  return stem !== expectedBinary;
-}
+export const CODEX_ISOLATING_FLAGS = [
+  "-c",
+  "--config",
+  "-p",
+  "--profile",
+  "--oss",
+  "--local-provider",
+  "--remote",
+  "--remote-auth-token-env",
+  "--startup-sign-out",
+] as const;
 
 /**
  * Suppresses reading default local `~/.codex/auth.json` credentials when the provider or session
  * authenticates through `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`, a custom `OPENAI_BASE_URL`, or a
- * wrapper command. Plain `OPENAI_API_KEY` is intentionally ignored because Codex login does not
- * select an account from `OPENAI_API_KEY` (custom OpenAI-compatible providers only opt into it
+ * wrapper/isolated launch. Plain `OPENAI_API_KEY` is intentionally ignored because Codex login does
+ * not select an account from `OPENAI_API_KEY` (custom OpenAI-compatible providers only opt into it
  * alongside `OPENAI_BASE_URL`), so exporting `OPENAI_API_KEY` in a shell must not hide a ChatGPT
- * login in `auth.json`. Custom `CODEX_HOME` profiles on the default CLI binary are unaffected.
+ * login in `auth.json`. Custom `CODEX_HOME` profiles and harmless flags on the stock CLI binary are
+ * unaffected.
  */
 function shouldSuppressLocalCodexAuth(
   env: NodeJS.ProcessEnv,
   launch: UsageScope["launch"] | undefined,
 ): boolean {
-  if (isWrapperLaunch(launch, "codex")) return true;
+  if (
+    isWrapperLaunch({
+      launch,
+      expectedBinary: "codex",
+      isolatingFlags: CODEX_ISOLATING_FLAGS,
+    })
+  )
+    return true;
   return (
     hasNonEmpty(env.CODEX_API_KEY) ||
     hasNonEmpty(env.CODEX_ACCESS_TOKEN) ||
@@ -220,7 +238,7 @@ export async function readAuth(
       : null;
   }
   if (route.store !== "codex") {
-    const oauth = await readHarness(route, lookup);
+    const oauth = await readHarness(route);
     return oauth
       ? { token: oauth.access, accountId: oauth.accountId, expires: oauth.expires }
       : null;
@@ -266,6 +284,49 @@ function usageWindows({
       }),
     ];
   });
+}
+
+function spendBalanceIdentity(
+  unit: string | null | undefined,
+): Pick<UsageBalance, "id" | "label" | "shortLabel" | "unit"> | null {
+  switch (unit?.trim().toLowerCase()) {
+    case "credit":
+    case "credits":
+      return {
+        id: "individual_limit_credits",
+        label: "Spend credits",
+        shortLabel: "spend",
+        unit: "credits",
+      };
+    case "usd":
+      return { id: "individual_limit_usd", label: "Spend limit", shortLabel: "spend", unit: "usd" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * The absolute amounts behind the individual spend limit, which `used_percent` rounds away.
+ * Without a recognized unit the numbers cannot be labelled, so no balance is reported. The reset
+ * time stays on the `individual_limit` window.
+ */
+function individualLimitBalance(
+  limit: z.infer<typeof spendControlSchema>["individual_limit"],
+): UsageBalance | null {
+  const spend = spendBalanceIdentity(limit?.unit);
+  if (!limit || !spend) return null;
+  const { used, limit: cap } = limit;
+  const remaining =
+    limit.remaining ??
+    (used !== undefined && cap !== undefined ? Math.max(0, cap - used) : undefined);
+  if (used === undefined && cap === undefined && remaining === undefined) return null;
+  return {
+    ...spend,
+    used,
+    remaining,
+    limit: cap,
+    tone: toneFromUsedPct(usedPctOf(used, cap)),
+  };
 }
 
 export async function fetchUsage(
@@ -338,22 +399,26 @@ export async function fetchUsage(
     }),
   ];
   const balance = usage.credits?.balance;
+  const spendBalance = individualLimitBalance(usage.spend_control?.individual_limit);
   return {
     status: "available",
     planLabel: usage.plan_type,
     windows,
-    balances:
-      balance === undefined
+    balances: [
+      ...(balance == null
         ? []
         : [
             {
               id: "credits",
               label: "Credits",
+              shortLabel: "cr",
               remaining: balance,
-              unit: "credits",
+              unit: "credits" as const,
               tone: balanceToneFromRemaining(balance),
             },
-          ],
+          ]),
+      ...(spendBalance ? [spendBalance] : []),
+    ],
     details: [],
   };
 }
@@ -407,7 +472,6 @@ function harnessLabel(input: CodexUsageInput): string {
     opencode: "OpenCode",
     "opencode-db": "OpenCode",
     pi: "Pi",
-    omp: "OMP",
   };
   return labels[input.route.store];
 }

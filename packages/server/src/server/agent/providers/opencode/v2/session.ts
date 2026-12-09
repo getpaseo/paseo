@@ -1,6 +1,7 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../../provider-options.js";
+import { isOpenCodeLocationNotFound } from "../http-error.js";
 import { OpenCodeProviderOptionsSchema } from "../options.js";
 import { OpenCodeBackgroundInventory } from "./background-inventory.js";
 import { SessionChildren } from "./children.js";
@@ -23,9 +24,11 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
   AgentUsageSession,
+  ConversationRewindCut,
   SteerActiveTurnOptions,
   SteerResult,
 } from "../../../agent-sdk-types.js";
+import { RewindNotAppliedError } from "../../../agent-sdk-types.js";
 import { createProviderEnv } from "../../../provider-launch-config.js";
 
 import { toDiagnosticErrorMessage } from "../../diagnostic-utils.js";
@@ -76,7 +79,7 @@ export class OpenCodeV2Session implements AgentSession {
   readonly provider = "opencode";
   readonly capabilities = V2_CAPABILITIES;
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
-  private readonly timeline = new V2Timeline();
+  private readonly timeline: V2Timeline;
   private readonly abort = new AbortController();
   private readonly permissions: SessionPermissions;
   private readonly turns: SessionTurns;
@@ -127,6 +130,7 @@ export class OpenCodeV2Session implements AgentSession {
     this.harnessEnvironment =
       options.harnessEnvironment ?? options.environment ?? createProviderEnv();
     this.mcp = options.mcp;
+    this.timeline = new V2Timeline(true, this.mcp);
     this.unbind = options.unbind;
     this.acquire = options.acquire;
     this.moved = options.moved;
@@ -147,6 +151,7 @@ export class OpenCodeV2Session implements AgentSession {
       info.id,
       config,
       (event) => this.emit(event),
+      this.mcp,
     );
     this.children = new SessionChildren({
       client: () => this.client,
@@ -377,7 +382,7 @@ export class OpenCodeV2Session implements AgentSession {
   }
   async *streamHistory() {
     await this.reconnectIfExited();
-    const history = new V2Timeline(false);
+    const history = new V2Timeline(false, this.mcp);
     const events: AgentStreamEvent[] = [];
     const [info, list] = await Promise.all([
       // Session totals are extra; history replays without them.
@@ -510,7 +515,7 @@ export class OpenCodeV2Session implements AgentSession {
     const previous = this.config.providerOptions;
     this.config.providerOptions = { ...previous, auto_accept: value };
     try {
-      if (value && !this.config.toolPolicy)
+      if (value)
         for (const request of this.permissions.list())
           if (request.kind !== "question")
             await this.respondToPermission(request.id, { behavior: "allow" });
@@ -557,15 +562,30 @@ export class OpenCodeV2Session implements AgentSession {
   interrupt() {
     return this.turns.interrupt();
   }
-  async revertBoth(input: { messageId: string }) {
-    await this.interrupt();
-    await this.reconnectIfExited();
+  revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.revert({ messageId: input.messageId, files: true });
+  }
+  revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.revert({ messageId: input.messageId, files: false });
+  }
+  private async revert(input: {
+    messageId: string;
+    files: boolean;
+  }): Promise<ConversationRewindCut> {
+    try {
+      await this.interrupt();
+      await this.reconnectIfExited();
+    } catch (error) {
+      throw RewindNotAppliedError.from(error);
+    }
+    // A rejected stage or commit may still have changed the session, so its error is left unknown.
     await this.client.session.revert.stage({
       sessionID: this.id,
       messageID: input.messageId,
-      files: true,
+      files: input.files,
     });
     await this.client.session.revert.commit({ sessionID: this.id });
+    return { kind: "at_target" };
   }
   getPendingPermissions() {
     return [...this.permissions.list()];
@@ -796,8 +816,12 @@ export class OpenCodeV2Session implements AgentSession {
       } while (cursor);
     }
     for (const directory of directories) {
-      const shells = await this.client.shell.list({ location: { directory } }, request);
-      if (shells.data.some((shell) => shell.status === "running")) return false;
+      try {
+        const shells = await this.client.shell.list({ location: { directory } }, request);
+        if (shells.data.some((shell) => shell.status === "running")) return false;
+      } catch (error) {
+        if (!isOpenCodeLocationNotFound(error)) throw error;
+      }
     }
     return !this.turns.id && !this.dirty;
   }

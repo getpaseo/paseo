@@ -1,6 +1,12 @@
 import { execFile, spawnSync } from "node:child_process";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
+import { createSshTunnel } from "./ssh-tunnel.js";
+import { createHostTransportFactory } from "./transport.js";
 
 const run = promisify(execFile);
 const hasSsh = !spawnSync("ssh", ["-V"]).error;
@@ -51,5 +57,60 @@ test.skipIf(!hasSsh)(
       failure: expect.any(String),
     });
     expect(JSON.parse(stdout).failure).not.toBe("");
+  },
+);
+
+/**
+ * A fake `ssh` on the forwarded PATH records the environment it was spawned with,
+ * so these tests prove which env reached the real child process.
+ */
+async function fakeSshEnv(): Promise<{ env: NodeJS.ProcessEnv; spawnedEnvFile: string }> {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-fake-ssh-"));
+  cleanupDirs.push(dir);
+  const spawnedEnvFile = join(dir, "spawned-env");
+  const script = join(dir, "ssh");
+  await writeFile(script, `#!/bin/sh\nprintf '%s' "$PASEO_SSH_ENV_MARKER" > "${spawnedEnvFile}"\n`);
+  await chmod(script, 0o755);
+  return {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}`, PASEO_SSH_ENV_MARKER: "kept" },
+    spawnedEnvFile,
+  };
+}
+
+const cleanupDirs: string[] = [];
+afterEach(async () => {
+  for (const dir of cleanupDirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
+test.skipIf(process.platform === "win32")(
+  "createSshTunnel spawns ssh with the caller's environment",
+  async () => {
+    const { env, spawnedEnvFile } = await fakeSshEnv();
+    const tunnel = await createSshTunnel({ host: "example.test", daemonPort: 6767 }, { env });
+    const [host, port] = tunnel.endpoint.split(":");
+    const client = createConnection({ host, port: Number(port) });
+    client.on("error", () => undefined);
+    try {
+      await expect.poll(() => readFile(spawnedEnvFile, "utf8").catch(() => null)).toBe("kept");
+    } finally {
+      client.destroy();
+      tunnel.close();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "createHostTransportFactory forwards sshEnv to the ssh process for ssh:// hosts",
+  async () => {
+    const { env, spawnedEnvFile } = await fakeSshEnv();
+    const transport = createHostTransportFactory("ssh://example.test", undefined, {
+      sshEnv: env,
+    })({ url: "ws://host-connector/ws" });
+    transport.onError(() => undefined);
+    try {
+      await expect.poll(() => readFile(spawnedEnvFile, "utf8").catch(() => null)).toBe("kept");
+    } finally {
+      transport.close();
+    }
   },
 );

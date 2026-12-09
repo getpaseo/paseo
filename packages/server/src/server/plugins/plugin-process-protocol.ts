@@ -56,6 +56,8 @@ export interface PluginUsageSourceMetadata {
   provider?: string;
   providers?: string[];
   icon?: string;
+  refresh?: "automatic" | "manual";
+  cacheTtlMs?: number;
 }
 
 export interface PluginWorktreeManagerCapabilities {
@@ -311,6 +313,8 @@ const usageSourceMetadataSchema = z
     provider: z.string().min(1).optional(),
     providers: z.array(z.string().min(1)).optional(),
     icon: z.string().optional(),
+    refresh: z.enum(["automatic", "manual"]).optional(),
+    cacheTtlMs: z.number().finite().positive().optional(),
   })
   .strict();
 const ProviderInstallationLaunchSchema = ProviderLaunchSchema.extend({
@@ -515,6 +519,7 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
               notificationId: z.string().min(1),
             })
             .strict(),
+          z.object({ status: z.literal("suppressed"), reason: z.literal("focused") }).strict(),
           z.object({ status: z.literal("deduplicated") }).strict(),
           z.object({ status: z.literal("rate_limited") }).strict(),
         ]),

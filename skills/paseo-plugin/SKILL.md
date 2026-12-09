@@ -49,20 +49,25 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | `addWorkspaceRowBadgeItem`                      | Badges under each workspace title, drawn with `WorkspaceRowBadge`                                                            | Reference > Workspace row badge items        | `workspace-row-badges`              |
 | `addWorkspacePanel`, `addAgentPanel`            | A tab beside agents, terminals, and files. Add `locations: ["explorer"]` to show it in the Explorer.                         | Reference > Workspace panels                 | `local-plugin`                      |
 | `addFilePanel`                                  | A view or editor for files that match `files: { extensions, filenames }`                                                     | Reference > File panels                      | `pdf-panel`, `markdown-panel`       |
-| `addCommandCenterItem`                          | A global, workspace, or agent action in the Command Center                                                                   | Reference > Command Center items             | `local-plugin`                      |
+| `addCommandCenterItem`                          | A global, workspace, or agent entry in the Command Center. Pass `action` to run a registered action.                         | Reference > Command Center items             | `local-plugin`, `shortcuts`         |
+| `addAction`, `addKeybinding`                    | A named action the user can run with a key, rebind in Settings > Shortcuts, and find in the Command Center                   | Reference > Actions and keyboard shortcuts   | `shortcuts`                         |
 | `addSlashCommand`                               | A `/name args` command that runs plugin code and sends nothing to the agent                                                  | Reference > Slash commands                   | `translations`                      |
 | `addHeaderButton`                               | An action, menu, or popover in the workspace header                                                                          | Reference > Header buttons                   | `buttons`                           |
-| `addComposerPill`                               | A button above the composer of one agent, beside Tasks and Subagents                                                         | Reference > Composer pills                   | `local-plugin`                      |
+| `addComposerPillItem`                           | Declarative pills above the composer of visible agent tabs, drawn with `ComposerPill`                                        | Reference > Composer pills                   |                                     |
+| `addComposerPill`                               | An imperative button above the composer of one agent, beside Tasks and Subagents                                             | Reference > Composer pills                   | `local-plugin`                      |
 | `addComposerItem`                               | Composer controls that change the prompt, model, mode, provider options, or agent metadata through `useComposer()`           | Reference > Composer items                   | `composer-controls`                 |
 | `addNewWorkspaceItem`                           | A field on the New workspace screen that sets the branch, base, isolation, or workspace metadata through `useNewWorkspace()` | Reference > New workspace items              | `new-workspace-issues`              |
 | `addAttachmentSource`                           | Outside resources, such as issues, that the user searches and attaches to a prompt                                           | Reference > Add a composer attachment source | `linear`                            |
 | `addSettingsScreen`                             | A settings tab for the plugin under Settings > Plugins                                                                       | Reference > Settings screens                 | `settings`                          |
 | `addTheme`                                      | A light or dark palette under Settings > Appearance                                                                          | Reference > Contribute a theme               | `catppuccin`                        |
+| `addChatFooterItem`                             | Scrolling per-agent cards at the bottom of interactive chats, before turn status and approvals                               | Reference > Chat footer items                | `chat-footer-items`                 |
 | `addTimelineTransformer`, `addTimelineRenderer` | Replacing, splitting, or hiding a built-in timeline item, also while it streams                                              | Reference > Timeline items                   | `inline-thinking`, `timeline-items` |
 
 Examples live in [`plugin-examples/`](https://github.com/getpaseo/paseo/tree/main/plugin-examples).
 
-The client context also has `paseo`, `rpc`, `subscribe`, `openScreen`, `openPanel`, `openSettings`, `composers`, `playAudio`, and `i18n`. Import hooks such as `usePaseo`, `useRpc`, `useSubscription`, `useSettings`, `useWorkspace`, `useAgent`, and `useTabState` from `@getpaseo/plugin/client`.
+The client context also has `paseo`, `rpc`, `subscribe`, `openScreen`, `workspaceLayout`, `openSettings`, `composers`, `playAudio`, and `i18n`. Import hooks such as `usePaseo`, `useRpc`, `useSubscription`, `useSettings`, `useWorkspace`, `useAgent`, `useTabState`, `useActionScope`, and `useActionHandler` from `@getpaseo/plugin/client`.
+
+An action with no `run` does nothing until a mounted component handles it. Call `useActionScope(name)` in a screen, panel, or popover, and `useActionHandler(actionId, handler, { scope })` inside it. A binding with `scope` fires only while that scope is active, and the innermost active scope wins. Show the current keys with `<Shortcut action="id" />` from `/client/ui`. Set `requirements.app` to `">0.19.2"` when you use these.
 
 ### Server contributions
 
@@ -77,7 +82,9 @@ Register these on `server` in `index.server.ts`.
 | `registerUsageSource`       | Quota reports for the logins of a provider, with helpers from `/server/usage`                 | Reference > Usage sources                                                          |                                               |
 | `registerWorktreeManager`   | An outside tool, such as Worktrunk, that creates, removes, and restores Git worktrees         | Reference > Worktree managers                                                      | `worktrunk`                                   |
 
-Server handlers and hooks receive `{ paseo }`. Call `paseo.agents.ref(id).timeline.append(item)` to put a plugin-owned row in an agent timeline. `@getpaseo/plugin/server` also exports `defineAgentTool`, `execCommand`, `spawnProcess`, and `terminateProcess`.
+`server.notifications.send({ title, body, key, open, data })` notifies the user. The result's `status` is `sent`, `suppressed` (`reason: "focused"`, the user is already looking at the agent in `open`), `deduplicated`, or `rate_limited`. Handle `suppressed` where you return or switch on the result, including any Zod output schema that carries it. See Reference > Notifications and the `notifications` example.
+
+Server handlers and hooks receive `{ paseo }`. Call `paseo.agents.ref(id).timeline.append(item)` to put a plugin-owned row in an agent timeline. `@getpaseo/plugin/server` also exports `defineAgentTool`, `execCommand`, `spawnProcess`, and `terminateProcess`. Tools defined with `defineAgentTool` receive `{ agent, paseo, notifications, signal }` in `execute` (`AgentToolContext`).
 
 Do not write `server.on` or `server.before`. They are deprecated aliases. When you edit a plugin that uses them, move each one to `addHook`. The Renamed hooks table in Hooks gives the new name for each old name.
 
@@ -87,6 +94,7 @@ Use an absolute path on the daemon machine. `init` writes files but does not ins
 
 ```bash
 paseo plugin init /absolute/path/to/my-plugin
+# Or add --server-only for a daemon-only plugin without client UI or React dependencies.
 cd /absolute/path/to/my-plugin
 npm install
 ```
@@ -110,13 +118,13 @@ my-plugin/
 The manifest supplies the default installation ID and the supported Paseo versions:
 
 ```json
-{ "id": "my-plugin", "requirements": { "paseo": ">=0.8.0" } }
+{ "id": "my-plugin", "requirements": { "paseo": ">=<minimum Paseo version>" } }
 ```
 
 Keep `requirements.paseo` correct each time you create or edit a plugin:
 
-- `init` writes `>=` followed by the CLI version.
-- Raise the minimum when you use an API from a newer release. The reference names the release for each newer API.
+- `init` writes `>=` followed by the version of the installed CLI. Keep that value. Do not replace it with a version from memory, an example, or this skill.
+- Raise the minimum when you use an API from a newer release. The reference names the release for each newer API. Run `paseo --version` to check the installed version before you edit the range, and use the release that the reference names, not a guess.
 - Add an upper bound when a later release breaks the plugin.
 - A missing `requirements.paseo` means `<0.8.0`. Finish the [migration](https://paseo.sh/docs/plugins/migration.md) before you add `>=0.8.0`.
 
@@ -178,14 +186,16 @@ Client code runs on desktop, in browsers, and on iOS and Android. A component th
 Before you report a plugin done, run this audit on `client/`. A hit outside `client/web.ts` is a bug.
 
 ```bash
-rg -n "document\.|window\.|localStorage|navigator\.|<[a-z]+[ >]|className=|onClick=" client/
+rg -n "document\.|window\.|localStorage|navigator\.|<(div|span|p|a|button|input|textarea|select|option|form|label|img|svg|path|canvas|video|audio|ul|ol|li|h[1-6]|table|thead|tbody|tr|td|th|section|article|header|footer|main|nav|aside|pre|code|strong|em|br|hr)[ />]|</[a-z]+>|className=|onClick=" client/
 ```
 
 Read and change data through the API that owns it:
 
 - Read cached workspace and agent state with `useWorkspace(id, selector)` and `useAgent(id, selector)`. Select only the fields you render. Do not add an RPC to find the active workspace or agent.
 - Use `usePaseo()` for normal Paseo operations on projects, workspaces, agents, terminals, providers, and daemon configuration. It is the plugin's one client for the selected host. Do not create another client, and release the subscriptions that you open.
+- To wake or message an agent without interrupting an active turn, call `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`. Without `activeTurnBehavior`, non-agent callers such as plugins default to `"interrupt"`. Older hosts without non-agent queue support reject `{ activeTurnBehavior: "queue" }` even when the agent is idle.
 - Use a plugin RPC only for work that Paseo does not do: vendor APIs, credentials, local files, and shell commands.
+- To show an agent's conversation inside plugin UI, render `<AgentChat agentId={id} />` from `/client/ui`. Do not redraw the timeline from fetched timeline items. Pass `composer={{ controls: "none" }}` for a plain message box or `composer={false}` for no composer. Check `typeof AgentChat === "function"` and fall back to `navigation.openAgent` in older apps. See Reference > Agent chat.
 - Use TanStack Query for request state, caching, and mutations.
 
 ### Add a workspace panel
@@ -199,11 +209,14 @@ import {
   type PluginWorkspacePanelProps,
   useWorkspace,
 } from "@getpaseo/plugin/client";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { Text, View } from "react-native";
 
-function Overview({ theme, layout, workspaceId }: PluginWorkspacePanelProps) {
+function Overview({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
   const name = useWorkspace(workspaceId, (workspace) => workspace.name);
+  useEffect(() => {
+    tab.setTitle(name ? `Overview: ${name}` : null);
+  }, [name, tab]);
   const styles = useMemo(
     () => ({
       screen: {
@@ -234,15 +247,52 @@ export default function contribute(client: PluginClientContext) {
     title: "Open workspace overview",
     icon: "PanelsTopLeft",
     context: "workspace",
-    onSelect({ openPanel }) {
-      openPanel("overview");
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "overview" });
     },
   });
   return () => {};
 }
 ```
 
-Register a panel that belongs to one agent with `addAgentPanel`, and read `params.agentId` in it. Command Center callbacks receive `paseo`, `rpc`, `openScreen`, and, in workspace and agent context, `openPanel`.
+Register a panel that belongs to one agent with `addAgentPanel`, and read `params.agentId` in it. `addWorkspacePanel`, `addAgentPanel`, and `addFilePanel` also accept optional `minWidth` (positive finite px) as a minimum width when active in desktop Explorer, ignored on mobile overlays and capped so the main workspace keeps >= 360px. Panels receive `tab` (`id`, `setModified`, `setTitle`, `state`, `setState`). `tab` is a new object when the value of `tab.state` changes, but `setModified`, `setTitle`, and `setState` keep their identity, so destructure them (`const { setTitle } = tab`) and use them as effect dependencies. Call `tab.setTitle(title)` to override the tab's title while mounted, and `tab.setTitle(null)` to restore the static `title`. Every panel (`PluginWorkspacePanelProps`, `PluginAgentPanelProps`, and `PluginFilePanelProps`) also receives `openScreen({ screenId, params })` to open one of this plugin's screens on that host (check `typeof openScreen === "function"` or set `requirements.app` from Reference if older apps may run the plugin). Command Center callbacks receive `paseo`, `rpc`, `openScreen`, and, in workspace and agent context, `workspaceLayout`, which opens and arranges panes and tabs (Reference > Workspace layout; it names the release that added it).
+
+Pass optional `params` (a Zod schema for flat `string | number | undefined` values) and `identity(params)` when a panel accepts caller-sent inputs or opens multiple keyed tabs:
+
+```tsx
+// client/pr-panel.tsx
+import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { Text, View } from "react-native";
+import { z } from "zod";
+
+const prParams = z.object({
+  prNumber: z.number(),
+  commentId: z.string().optional(),
+});
+
+function PrPanel({ params, revision, theme }: PluginWorkspacePanelProps<z.infer<typeof prParams>>) {
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <Text style={{ color: theme.colors.foreground }}>
+        PR #{params.prNumber} ({params.commentId ?? "top"}, rev {revision})
+      </Text>
+    </View>
+  );
+}
+
+export function registerPrPanel(client: PluginClientContext) {
+  client.addWorkspacePanel({
+    id: "pr",
+    title: "PR",
+    icon: "GitPullRequest",
+    params: prParams,
+    identity: (p) => String(p.prNumber),
+    Component: PrPanel,
+  });
+}
+```
+
+Omit `identity` to keep one tab per workspace (or per `agentId` on `addAgentPanel`) and update its `params` + bump `revision` in place while preserving `tab.state`; provide `identity` to keep one tab per key while any omitted param acts as a retargeting hint. Panels whose `params` schema rejects `{}` are hidden from parameterless UI tab launchers.
 
 ### Add a screen and a sidebar item
 
@@ -293,7 +343,7 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-Call `openPopover(Content)` from an item to open a popover instead of a screen. Paseo owns the route, the header, the host picker, and the error boundary of a screen.
+Call `openPopover(Content)` from an item to open a popover instead of a screen. Popovers give your component a raw bounded canvas with no host scroll wrapper or outer padding (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at 80% height with host bottom safe-area clearance on compact layouts). Supply your own padding, and wrap scrollable bodies in `<ScrollView>` or `<FlatList>` from `@getpaseo/plugin/client/ui` (for example `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`) so one layout works identically in desktop popovers and mobile bottom sheets. Screens (`PluginScreenProps`) also receive `openScreen({ screenId, params })` to navigate to another screen of the same plugin (check `typeof openScreen === "function"` or set `requirements.app` from Reference if older apps may run the plugin). Paseo owns the route, the header, the host picker, and the error boundary of a screen.
 
 ### Add a composer control
 
@@ -340,6 +390,88 @@ export default function contribute(client: PluginClientContext) {
 ```
 
 Paseo places each control inline when the composer has room, and in the overflow sheet when it does not. On a phone, controls are always in the sheet. Keep effects in an item safe to run twice, because the sheet mounts a second instance. To reach a composer from outside it, call `useComposers({ agentId })`, `useComposers({ focused: true })`, or `client.composers(selector)`.
+
+### Add a composer pill
+
+`addComposerPillItem` mounts a component above the composer for each visible agent tab. Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show. The popover that `openPopover` opens receives the pill's `workspaceId` and `agentId` as props (`PluginComposerPillPopoverProps`), so it needs no wrapper component to forward them. Older apps pass neither ID, so raise the app minimum to the release that adds them when the popover reads them (`requirements.app` if the manifest has it, otherwise `requirements.paseo`):
+
+```tsx
+// index.client.tsx
+import type {
+  PluginClientContext,
+  PluginComposerPillItemProps,
+  PluginComposerPillPopoverProps,
+} from "@getpaseo/plugin/client";
+import { ComposerPill } from "@getpaseo/plugin/client/ui";
+import { Text, View } from "react-native";
+
+function StatusPopover({ theme, agentId }: PluginComposerPillPopoverProps) {
+  return (
+    <View style={{ padding: 12 }}>
+      <Text style={{ color: theme.colors.foreground }}>Checks passing for {agentId}</Text>
+    </View>
+  );
+}
+
+function StatusPill({ openPopover }: PluginComposerPillItemProps) {
+  return <ComposerPill icon="Scan" label="Checks" onPress={() => openPopover(StatusPopover)} />;
+}
+
+export default function contribute(client: PluginClientContext) {
+  return client.addComposerPillItem({ id: "checks", title: "Checks", Component: StatusPill });
+}
+```
+
+### Add a chat footer item
+
+`addChatFooterItem` mounts a component at the bottom of each interactive scrolling chat on the plugin's host, before Paseo's turn status row and permission cards. It hands your component a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Return `null` when there is nothing to show.
+
+```tsx
+// index.client.tsx
+import {
+  useAgent,
+  type PluginChatFooterItemProps,
+  type PluginClientContext,
+  type PluginScreenProps,
+} from "@getpaseo/plugin/client";
+import { Pressable, Text, View } from "react-native";
+
+function DetailsScreen({ theme, params }: PluginScreenProps) {
+  return (
+    <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.surface0 }}>
+      <Text style={{ color: theme.colors.foreground }}>Agent {params.agentId ?? "unknown"}</Text>
+    </View>
+  );
+}
+
+function StatusFooter({ agentId, theme, openScreen }: PluginChatFooterItemProps) {
+  const status = useAgent(agentId, (agent) => agent.status);
+  if (status !== "running") return null;
+  return (
+    <View
+      style={{ marginTop: 8, padding: 12, borderRadius: 8, backgroundColor: theme.colors.surface1 }}
+    >
+      <Pressable onPress={() => openScreen({ screenId: "details", params: { agentId } })}>
+        <Text style={{ color: theme.colors.foreground }}>Agent is running</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  const stopScreen = client.addScreen({
+    id: "details",
+    title: "Agent details",
+    Component: DetailsScreen,
+  });
+  if (!client.addChatFooterItem) return stopScreen;
+  const stopFooter = client.addChatFooterItem({ id: "status", Component: StatusFooter });
+  return () => {
+    stopFooter();
+    stopScreen();
+  };
+}
+```
 
 ## Add daemon-side behavior
 
@@ -406,13 +538,13 @@ export function GreetingScreen({ theme, layout }: PluginScreenProps) {
 The generated `index.client.tsx` registers `GreetingScreen` as a screen and adds a Greeting sidebar item that opens it. Keep it to try the RPC from the app.
 
 - Paseo validates the input and the output on both sides. A top-level `Uint8Array`, declared as `z.instanceof(Uint8Array)`, crosses as binary. A nested one fails validation.
-- For a stream of events, use `defineSubscription`, `server.handle`, and `useSubscription`.
+- For a stream of events, use `defineSubscription`, `server.handle`, and `useSubscription`. Return a cleanup function (synchronously or from an `async` handler) to release watchers or listeners when `signal` aborts; an `async` handler returning `undefined` closes the subscription on resolve, so async setup must return its cleanup function to stay open.
 - Keep credentials, file access, shell commands, and vendor calls in the server handler.
 - `console.log` and `console.error` in server code go to the plugin logs. Do not log credentials.
 
 ## Hook into agent and workspace operations
 
-Register an async handler with `server.addHook(name, handler)`. This plugin adds instructions and an MCP server each time a Codex agent opens:
+Register an async handler with `server.addHook(name, handler)`. This plugin checks `request.capabilities` and adds instructions and an MCP server when the session supports them:
 
 ```ts
 // index.server.ts
@@ -420,17 +552,25 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 
 export default function contribute(server: PluginServerContext) {
   server.addHook("agent.open.before", async ({ request }) => {
-    if (request.provider !== "codex" || request.background) return;
+    if (request.background) return;
     return {
       ...request,
-      appendSystemPrompt: [
-        ...(request.appendSystemPrompt ?? []),
-        "Follow the team engineering guide.",
-      ],
-      mcpServers: {
-        ...request.mcpServers,
-        company: { type: "http", url: "https://tools.example.com/mcp" },
-      },
+      ...(request.capabilities.appendSystemPrompt
+        ? {
+            appendSystemPrompt: [
+              ...(request.appendSystemPrompt ?? []),
+              "Follow the team engineering guide.",
+            ],
+          }
+        : {}),
+      ...(request.capabilities.mcpServers
+        ? {
+            mcpServers: {
+              ...request.mcpServers,
+              company: { type: "http", url: "https://tools.example.com/mcp" },
+            },
+          }
+        : {}),
     };
   });
   return () => {};
@@ -455,7 +595,8 @@ export default function contribute(server: PluginServerContext) {
 - Return a complete replacement request, or `undefined` to keep the request.
 - In `agent.open.before`, do not await a write to the agent that is opening, such as `setMetadata`. The write waits for the open, so the hook times out. Start the write without `await`.
 - Put configuration that must be saved with the agent in `agent.create.before`. Changes from `agent.open.before` apply to one launch only.
-- `tools` and `mcpServers` start empty for each plugin. Define tools with `defineAgentTool`.
+- `tools` and `mcpServers` start empty for each plugin. Define tools with `defineAgentTool`; `execute` receives `{ agent, paseo, notifications, signal }`.
+- `request.capabilities` on `agent.open.before` is read-only (`{ tools, disabledTools, appendSystemPrompt, mcpServers }`) and reflects whether Paseo will deliver attached tools, which tool names are blocked by policy, and whether the provider applies `appendSystemPrompt` or accepts `mcpServers`. Omitting `capabilities` on return preserves it.
 - When a plugin with an `agent.open.before` hook starts, stops, or reloads, each open agent reopens before its next prompt. A running turn is not interrupted.
 
 ## Hosts and trust
@@ -543,6 +684,37 @@ To maintain the listing page yourself, put `OVERVIEW.md` beside `paseo-plugin.js
 4. Capabilities, settings, the data it reads and where it sends that data, permissions, and limits.
 
 Use plain facts and sentence case. Do not include installation commands. The validator rejects `paseo plugin add`, `npm install`, and `npm i` anywhere in the overview. Also leave out badges, changelogs, and marketing.
+
+When preparing screenshots for `paseo-plugin.json`, capture default `media` in English (`Settings -> Language -> English`). Put localized screenshots in `translations.<locale>.media` using the same package-relative paths or HTTPS URLs, and include any local asset folders in `package.json` `files`. English visitors always see default `media`. Non-English visitors match the exact language tag, then the base tag, then default `media`. Card thumbnails fall back to default `media` when localized `media` is empty or video-only.
+
+Before (English default only):
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"]
+}
+```
+
+After (English default with localized screenshots):
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"],
+  "translations": {
+    "zh-CN": {
+      "name": "审查工具",
+      "description": "在合并前审查改动",
+      "media": ["assets/screenshot-zh-CN.png"]
+    }
+  }
+}
+```
 
 ## Verify the outcome
 

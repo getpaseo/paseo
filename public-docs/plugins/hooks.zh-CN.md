@@ -86,6 +86,7 @@ interface PluginHookWorkspace {
   cwd: string;
   name: string | null;
   archivedAt: string | null;
+  readonly untrusted: boolean;
   metadata: Record<string, JsonValue>;
 }
 
@@ -98,6 +99,7 @@ type PluginTurnOutcome =
 | 字段         | 结构 / 含义                                                                              |
 | ------------ | ---------------------------------------------------------------------------------------- |
 | `background` | [后台 Agent](#background-agents) 为 `true`                                               |
+| `untrusted`  | 工作区或 worktree 来自不受信任的来源（例如 fork 变更请求）时为 `true`                    |
 | `turnId`     | Provider 报告的 `string` 或 `null`；在会话恢复后仍保持唯一                               |
 | `timeline`   | 已弃用，始终为 `[]`；通过 SDK 获取历史。                                                 |
 | `request`    | SDK 的 `AgentPermissionRequest`；`kind` 为 `tool`、`plan`、`question`、`mode` 或 `other` |
@@ -228,7 +230,7 @@ Paseo 解析父目录中的符号链接并验证返回的路径。路径必须�
 
 ## worktree.create.after {#worktreecreateafter}
 
-新的 git worktree 在磁盘上创建后，Paseo 会等待此钩子，然后才注册工作区、运行 setup、打开终端或启动 Agent。收到 `{ worktree: { path, branch, sourceCheckout } }`，分别是 worktree 绝对路径、分支名、来源 checkout 目录。此时还没有工作区 id。无需返回数据，直接写入 worktree 即可。抛出错误或超过 30 秒会中止创建并删除新 worktree。
+新的 git worktree 在磁盘上创建后，Paseo 会等待此钩子，然后才注册工作区、运行 setup、打开终端或启动 Agent。收到 `{ worktree: { path, branch, sourceCheckout, untrusted } }`，分别是 worktree 绝对路径、分支名、来源 checkout 目录，以及该 worktree 是否来自不受信任的来源（例如 fork 变更请求）。此时还没有工作区 id。无需返回数据，直接写入 worktree 即可。当 `worktree.untrusted` 为 `true` 时，跳过复制密钥或运行仓库内定义的自动化逻辑。抛出错误或超过 30 秒会中止创建并删除新 worktree。
 
 此钩子覆盖新建分支、检出分支和检出 PR。恢复缺失的已归档 worktree 使用独立路径，不触发此钩子。
 
@@ -236,6 +238,7 @@ Paseo 解析父目录中的符号链接并验证返回的路径。路径必须�
 import { copyFile } from "node:fs/promises";
 
 server.addHook("worktree.create.after", async ({ worktree }) => {
+  if (worktree.untrusted) return;
   await copyFile(`${worktree.sourceCheckout}/.env`, `${worktree.path}/.env`);
 });
 ```
@@ -306,7 +309,7 @@ setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第
 | `modeId`, `thinkingOptionId` | 特定于 Provider 的选择                                   |
 | `title`, `systemPrompt`      | Agent 配置                                               |
 | `providerOptions`            | Provider 选项，包括速度和自动批准的选择                  |
-| `mcpServers`, `toolPolicy`   | MCP 配置和精确的工具预批准                               |
+| `mcpServers`, `toolPolicy`   | MCP 配置和[工具策略](/docs/sdk/reference#tool-policy)    |
 | `cwd`                        | 不能修改                                                 |
 
 ### 修改已保存的配置 {#change-saved-configuration}
@@ -377,6 +380,12 @@ server.addHook("agent.open.before", async ({ request }, { paseo }) => {
   "background": false,
   "labels": { "notes/enabled": "true" },
   "metadata": { "linear.issue": { "id": "ENG-123" } },
+  "capabilities": {
+    "tools": true,
+    "disabledTools": [],
+    "appendSystemPrompt": true,
+    "mcpServers": true
+  },
   "tools": [],
   "mcpServers": {},
   "reason": "resume",
@@ -385,19 +394,20 @@ server.addHook("agent.open.before", async ({ request }, { paseo }) => {
 }
 ```
 
-| 字段          | 取值                                                                                                                       |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `workspaceId` | 字符串或 `null`                                                                                                            |
-| `title`       | 只读字符串或 `null`；创建时使用创建请求的标题，恢复时使用已保存的标题。                                                    |
-| `background`  | 只读；[后台 Agent](#background-agents) 为 `true`。在创建时确定。                                                           |
-| `labels`      | 只读的字符串映射；创建时使用创建请求的标签，恢复时使用已保存的标签。                                                       |
-| `metadata`    | 只读的 JSON 映射；Agent 上已保存的[元数据](#metadata)。                                                                    |
-| `tools`       | 可编辑的 `AgentToolDefinition[]`，仅包含此插件的工具。参阅[为 Agent 附加工具](#attach-tools-to-agents)。                   |
-| `mcpServers`  | 可编辑的服务器映射，仅用于启动且仅包含本插件的条目。参阅[注入 MCP 服务器](#inject-mcp-servers)。                           |
-| `reason`      | `create`、`resume`、`refresh`、`import`                                                                                    |
-| `purpose`     | `interactive`、`history`                                                                                                   |
-| `env`         | 启动覆盖映射；不包括 daemon 继承的环境变量。替换整个映射即可添加、替换或移除覆盖项。                                       |
-| `wrap`        | 可选的[启动包装](#launch-wraps)，用它启动 harness。参阅[通过启动包装运行 harness](#run-the-harness-behind-a-launch-wrap)。 |
+| 字段           | 取值                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaceId`  | 字符串或 `null`                                                                                                                                                                                                                                                                                                                                                                                    |
+| `title`        | 只读字符串或 `null`；创建时使用创建请求的标题，恢复时使用已保存的标题。                                                                                                                                                                                                                                                                                                                            |
+| `background`   | 只读；[后台 Agent](#background-agents) 为 `true`。在创建时确定。                                                                                                                                                                                                                                                                                                                                   |
+| `labels`       | 只读的字符串映射；创建时使用创建请求的标签，恢复时使用已保存的标签。                                                                                                                                                                                                                                                                                                                               |
+| `metadata`     | 只读的 JSON 映射；Agent 上已保存的[元数据](#metadata)。                                                                                                                                                                                                                                                                                                                                            |
+| `capabilities` | 只读的 `PluginSessionOpenCapabilities`（`tools`、`disabledTools`、`appendSystemPrompt`、`mcpServers`）。返回值省略时保持不变。当 `purpose` 为 `"history"` 时，`tools`、`appendSystemPrompt` 和 `mcpServers` 均为 `false`；对于 ACP Provider，HTTP MCP 支持会在 Agent 连接后才最终确定；对于插件 Provider，`appendSystemPrompt` 表示 Paseo 会传入 `config.systemPrompt`，但是否应用由插件自行决定。 |
+| `tools`        | 可编辑的 `AgentToolDefinition[]`，仅包含此插件的工具。参阅[为 Agent 附加工具](#attach-tools-to-agents)。                                                                                                                                                                                                                                                                                           |
+| `mcpServers`   | 可编辑的服务器映射，仅用于启动且仅包含本插件的条目。参阅[注入 MCP 服务器](#inject-mcp-servers)。                                                                                                                                                                                                                                                                                                   |
+| `reason`       | `create`、`resume`、`refresh`、`import`                                                                                                                                                                                                                                                                                                                                                            |
+| `purpose`      | `interactive`、`history`                                                                                                                                                                                                                                                                                                                                                                           |
+| `env`          | 启动覆盖映射；不包括 daemon 继承的环境变量。替换整个映射即可添加、替换或移除覆盖项。                                                                                                                                                                                                                                                                                                               |
+| `wrap`         | 可选的[启动包装](#launch-wraps)，用它启动 harness。参阅[通过启动包装运行 harness](#run-the-harness-behind-a-launch-wrap)。                                                                                                                                                                                                                                                                         |
 
 ### 通过启动包装运行 harness {#run-the-harness-behind-a-launch-wrap}
 
@@ -554,11 +564,12 @@ interface AgentToolResult {
 }
 ```
 
-| 执行 context | 值                                                                                                  |
-| ------------ | --------------------------------------------------------------------------------------------------- |
-| `agent`      | 发起调用的 Agent，以 `PluginHookAgent` 表示，包括 `id`、`workspaceId`、`provider`、`cwd` 和 `title` |
-| `paseo`      | 已连接到此 daemon 的 SDK                                                                            |
-| `signal`     | 此次工具调用的中止信号；请把它传给文件操作或外部请求                                                |
+| 执行 context    | 值                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------- |
+| `agent`         | 发起调用的 Agent，以 `PluginHookAgent` 表示，包括 `id`、`workspaceId`、`provider`、`cwd` 和 `title` |
+| `paseo`         | 已连接到此 daemon 的 SDK                                                                            |
+| `notifications` | `PluginNotifications` 句柄（`notifications.send(...)`），用于向用户发送通知                         |
+| `signal`        | 此次工具调用的中止信号；请把它传给文件操作或外部请求                                                |
 
 `execute` 在插件进程中运行。闭包和原始 Zod schema 保留在该进程中；只有工具元数据和调用的
 输入、结果会跨进程传递。Paseo 在调用 `execute` 前验证输入。无效输入会将 schema 问题返回给
@@ -577,12 +588,12 @@ Paseo 通过 Agent 工具传输提供附加的工具，按 Provider 的支持情
 工具或另一插件的工具冲突，会话打开会失败，并指出双方。一个插件内的重复名称也会导致
 会话打开失败。回调未选中的 Agent 不受影响。
 
-| 变更                                                  | Agent 何时收到变更                                                                                                                                                                 |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 启动、停止或重新加载声明了 `agent.open.before` 的插件 | 已打开的会话会标记为过期。每个会话在下一次空闲提示词前重新打开；正在运行的轮次会继续，不会被中断。重新打开后的下一条提示词复用该会话。                                             |
-| 修改回调选择的 Agent                                  | 编辑此示例后运行 `paseo plugin reload agent-tools`，然后在 Agent 空闲时发送提示词。                                                                                                |
-| 立即应用                                              | 调用 `await paseo.agents.ref(id).reload({ requestId: "reload-notes" })`。`requestId` 可选。这会重新打开 Provider 会话，以 `reason: "refresh"` 再次运行钩子，并中断正在运行的轮次。 |
-| 读取当前快照                                          | 调用 `await paseo.agents.ref(id).refresh()`。这只读取状态，不会重新打开会话。                                                                                                      |
+| 变更                                                  | Agent 何时收到变更                                                                                                                                                                                                                                                    |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 启动、停止或重新加载声明了 `agent.open.before` 的插件 | 已打开的会话会标记为过期。每个会话在下一次空闲提示词前重新打开；正在运行的轮次会继续，不会被中断；Provider 子 Agent、后台 shell 和 monitor 会先运行结束。如果 Provider 无法确认可以安全停止运行时，本次提示词会继续使用现有会话。重新打开后的下一条提示词复用该会话。 |
+| 修改回调选择的 Agent                                  | 编辑此示例后运行 `paseo plugin reload agent-tools`，然后在 Agent 空闲时发送提示词。                                                                                                                                                                                   |
+| 立即应用                                              | 调用 `await paseo.agents.ref(id).reload({ requestId: "reload-notes" })`。`requestId` 可选。这会重新打开 Provider 会话，以 `reason: "refresh"` 再次运行钩子，并中断正在运行的轮次。                                                                                    |
+| 读取当前快照                                          | 调用 `await paseo.agents.ref(id).refresh()`。这只读取状态，不会重新打开会话。                                                                                                                                                                                         |
 
 如果自动重新打开失败，触发它的提示词会返回该错误。参阅
 [完整 agent-tools 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)。

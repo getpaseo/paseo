@@ -1,3 +1,4 @@
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,17 +42,40 @@ import { useAgent, useWorkspace, openExternalUrl } from "@getpaseo/plugin/client
 import { ExternalLink } from "@getpaseo/plugin/client/ui";
 import { recordComposerOpen } from "./shared/rpc";
 
-function WorkspacePanel({ workspaceId, host, layout }) {
+function WorkspacePanel({ workspaceId, host, layout, openScreen }) {
   const workspace = useWorkspace(workspaceId, (value) => ({ id: value.id }));
   const renderCount = useRef(0);
   renderCount.current += 1;
-  return <View><Text>Workspace bridge {workspace?.id}</Text><Text>Workspace renders {renderCount.current}</Text><Text>Host {host.id}</Text><Text>Layout {layout.compact ? "compact" : "wide"}</Text></View>;
+  return <View>
+    <Text>Workspace bridge {workspace?.id}</Text>
+    <Text>Workspace renders {renderCount.current}</Text>
+    <Text>Host {host.id}</Text>
+    <Text>Layout {layout.compact ? "compact" : "wide"}</Text>
+    <Pressable accessibilityRole="button" onPress={() => openScreen({ screenId: "details", params: { source: "workspace-panel", item: workspaceId } })}><Text>Open screen from workspace panel</Text></Pressable>
+  </View>;
 }
 
-function AgentPanel({ workspaceId, agentId, host, layout }) {
+function AgentPanel({ workspaceId, agentId, host, layout, openScreen }) {
   const workspace = useWorkspace(workspaceId, (value) => ({ id: value.id }));
   const agent = useAgent(agentId, (value) => ({ id: value.id }));
-  return <View><Text>Agent bridge {agent?.id}</Text><Text>Workspace {workspace?.id}</Text><Text>Host {host.id}</Text><Text>Layout {layout.compact ? "compact" : "wide"}</Text></View>;
+  return <View>
+    <Text>Agent bridge {agent?.id}</Text>
+    <Text>Workspace {workspace?.id}</Text>
+    <Text>Host {host.id}</Text>
+    <Text>Layout {layout.compact ? "compact" : "wide"}</Text>
+    <Pressable accessibilityRole="button" onPress={() => openScreen({ screenId: "details", params: { source: "agent-panel", item: agentId } })}><Text>Open screen from agent panel</Text></Pressable>
+  </View>;
+}
+
+function DetailsScreen({ params, openScreen }) {
+  return <View>
+    <Text>{"Details screen: " + params.source + " / " + params.item}</Text>
+    <Pressable accessibilityRole="button" onPress={() => openScreen({ screenId: "chained", params: { from: params.source ?? "" } })}><Text>Open chained screen</Text></Pressable>
+  </View>;
+}
+
+function ChainedScreen({ params }) {
+  return <View><Text>{"Chained screen from " + params.from}</Text></View>;
 }
 
 function DirectCollisionSurface({ navigation }) {
@@ -126,6 +150,8 @@ function contributeClient(client) {
 }
 
 export default function contribute(client) {
+  client.addScreen({ id: "details", title: (params) => "Details: " + (params.source ?? ""), Component: DetailsScreen });
+  client.addScreen({ id: "chained", title: "Chained", Component: ChainedScreen });
   client.addSurface("collision", DirectCollisionSurface);
   client.addSurface("sidebar-destination", SidebarCollisionSurface);
   client.addSidebarItem({ id: "collision", title: "Collision sidebar", icon: "Blocks", surface: "sidebar-destination" });
@@ -251,6 +277,34 @@ async function openCompactSidebar(page: Page): Promise<void> {
   await expect(page.getByTestId("sidebar-search")).toBeVisible();
 }
 
+async function openPluginScreenFromButton(
+  page: Page,
+  input: {
+    buttonName: string;
+    screenId: string;
+    params: Record<string, string>;
+    expectedText: string;
+  },
+): Promise<void> {
+  await page.getByRole("button", { name: input.buttonName, exact: true }).click();
+  const query = Object.entries(input.params)
+    .map(([key, value]) => `${encodeURIComponent(`param.${key}`)}=${encodeURIComponent(value)}`)
+    .join("&");
+  await expect(page).toHaveURL(
+    new RegExp(`/plugin/${PLUGIN_ID}/surface/${input.screenId}\\?${query.replaceAll(".", "\\.")}$`),
+  );
+  await expect(page.getByText(input.expectedText, { exact: true })).toBeVisible();
+}
+
+async function closeTopPluginScreen(
+  page: Page,
+  options: { compact?: boolean; expectedText: string },
+): Promise<void> {
+  const testId = options.compact ? "header-back-button" : "plugin-surface-close";
+  await page.getByTestId(testId).filter({ visible: true }).last().click();
+  await expect(page.getByText(options.expectedText, { exact: true })).toBeVisible();
+}
+
 async function capture(page: Page, testInfo: TestInfo, name: string): Promise<void> {
   const screenshot = testInfo.outputPath(`${name}.png`);
   await page.screenshot({ path: screenshot });
@@ -297,6 +351,7 @@ test.describe("plugin workspace panels and Command Center", () => {
       await primaryClient.installDirectoryPlugin(directory);
       await page.setViewportSize(WIDE_VIEWPORT);
       await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [PLUGIN_ID]);
       await addConnectedHostAndReload(page, {
         serverId: secondaryDaemon.serverId,
         label: "Secondary plugin host",
@@ -336,6 +391,24 @@ test.describe("plugin workspace panels and Command Center", () => {
         await expect(page.getByText(`Host ${getServerId()}`, { exact: true })).toBeVisible();
         await expect(page.getByText("Layout wide", { exact: true })).toBeVisible();
         await capture(page, testInfo, "plugin-workspace-panel-wide");
+        await openPluginScreenFromButton(page, {
+          buttonName: "Open screen from workspace panel",
+          screenId: "details",
+          params: { source: "workspace-panel", item: primary.workspaceId },
+          expectedText: `Details screen: workspace-panel / ${primary.workspaceId}`,
+        });
+        await openPluginScreenFromButton(page, {
+          buttonName: "Open chained screen",
+          screenId: "chained",
+          params: { from: "workspace-panel" },
+          expectedText: "Chained screen from workspace-panel",
+        });
+        await closeTopPluginScreen(page, {
+          expectedText: `Details screen: workspace-panel / ${primary.workspaceId}`,
+        });
+        await closeTopPluginScreen(page, {
+          expectedText: `Workspace bridge ${primary.workspaceId}`,
+        });
       });
 
       await test.step("plugin links open browser tabs and in-app browsing is unavailable", async () => {
@@ -473,6 +546,16 @@ test.describe("plugin workspace panels and Command Center", () => {
         ).toBeVisible();
         await expect(page.getByText(`Host ${getServerId()}`, { exact: true })).toBeVisible();
         await expect(page.getByText("Layout compact", { exact: true })).toBeVisible();
+        await openPluginScreenFromButton(page, {
+          buttonName: "Open screen from agent panel",
+          screenId: "details",
+          params: { source: "agent-panel", item: agent.id },
+          expectedText: `Details screen: agent-panel / ${agent.id}`,
+        });
+        await closeTopPluginScreen(page, {
+          compact: true,
+          expectedText: `Agent bridge ${agent.id}`,
+        });
       });
 
       await test.step("removing the active plugin renders the panel unavailable", async () => {

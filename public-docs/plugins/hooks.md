@@ -3,7 +3,7 @@ title: Plugin hooks
 description: Register hooks to change requests or observe agent and workspace operations.
 nav: Hooks
 order: 49
-category: Plugins
+category: Reference
 ---
 
 # Plugin hooks
@@ -88,6 +88,7 @@ interface PluginHookWorkspace {
   cwd: string;
   name: string | null;
   archivedAt: string | null;
+  readonly untrusted: boolean;
   metadata: Record<string, JsonValue>;
 }
 
@@ -97,14 +98,15 @@ type PluginTurnOutcome =
   | { kind: "canceled"; reason: string };
 ```
 
-| Field        | Shape / meaning                                                                        |
-| ------------ | -------------------------------------------------------------------------------------- |
-| `background` | `true` for a [background agent](#background-agents)                                    |
-| `turnId`     | Provider-reported `string` or `null`; unique across resumed sessions                   |
-| `timeline`   | Deprecated, always `[]`; fetch history with the SDK.                                   |
-| `request`    | SDK `AgentPermissionRequest`; `kind` is `tool`, `plan`, `question`, `mode`, or `other` |
-| `resolution` | SDK `AgentPermissionResponse`                                                          |
-| `archivedAt` | Timestamp string                                                                       |
+| Field        | Shape / meaning                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------- |
+| `background` | `true` for a [background agent](#background-agents)                                                 |
+| `untrusted`  | `true` when the workspace or worktree comes from an untrusted source, such as a fork change request |
+| `turnId`     | Provider-reported `string` or `null`; unique across resumed sessions                                |
+| `timeline`   | Deprecated, always `[]`; fetch history with the SDK.                                                |
+| `request`    | SDK `AgentPermissionRequest`; `kind` is `tool`, `plan`, `question`, `mode`, or `other`              |
+| `resolution` | SDK `AgentPermissionResponse`                                                                       |
+| `archivedAt` | Timestamp string                                                                                    |
 
 ## Metadata
 
@@ -231,7 +233,7 @@ Ordering: `worktree.create.before` → worktree manager `create` (or `git worktr
 
 ## worktree.create.after
 
-Paseo waits for this hook after a new git worktree exists and before workspace registration, setup, terminals, or agents. Receives `{ worktree: { path, branch, sourceCheckout } }`: the absolute worktree path, branch name, and source checkout directory. There is no workspace id yet. Return nothing; write files directly into the worktree. Throwing or exceeding 30 seconds aborts creation and removes the new worktree.
+Paseo waits for this hook after a new git worktree exists and before workspace registration, setup, terminals, or agents. Receives `{ worktree: { path, branch, sourceCheckout, untrusted } }`: the absolute worktree path, branch name, source checkout directory, and whether the worktree comes from an untrusted source such as a fork change request. There is no workspace id yet. Return nothing; write files directly into the worktree. Skip copying secrets or running repository-defined automation when `worktree.untrusted` is `true`. Throwing or exceeding 30 seconds aborts creation and removes the new worktree.
 
 This covers branch-off, branch checkout, and PR checkout creation. Restoring a missing archived worktree uses a separate recovery path and does not fire this hook.
 
@@ -239,6 +241,7 @@ This covers branch-off, branch checkout, and PR checkout creation. Restoring a m
 import { copyFile } from "node:fs/promises";
 
 server.addHook("worktree.create.after", async ({ worktree }) => {
+  if (worktree.untrusted) return;
   await copyFile(`${worktree.sourceCheckout}/.env`, `${worktree.path}/.env`);
 });
 ```
@@ -309,7 +312,7 @@ Receives `{ request: { config, env?, metadata, workspaceId } }`. Config and `met
 | `modeId`, `thinkingOptionId` | Provider-specific selections                                               |
 | `title`, `systemPrompt`      | Agent configuration                                                        |
 | `providerOptions`            | Provider options, including speed and auto-accept selections               |
-| `mcpServers`, `toolPolicy`   | MCP configuration and exact-tool preapprovals                              |
+| `mcpServers`, `toolPolicy`   | MCP configuration and [tool policy](/docs/sdk/reference#tool-policy)       |
 | `cwd`                        | Cannot change                                                              |
 
 ### Change saved configuration
@@ -381,6 +384,12 @@ server.addHook("agent.open.before", async ({ request }, { paseo }) => {
   "background": false,
   "labels": { "notes/enabled": "true" },
   "metadata": { "linear.issue": { "id": "ENG-123" } },
+  "capabilities": {
+    "tools": true,
+    "disabledTools": [],
+    "appendSystemPrompt": true,
+    "mcpServers": true
+  },
   "tools": [],
   "mcpServers": {},
   "reason": "resume",
@@ -389,19 +398,20 @@ server.addHook("agent.open.before", async ({ request }, { paseo }) => {
 }
 ```
 
-| Field         | Values                                                                                                                                                |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workspaceId` | String or `null`                                                                                                                                      |
-| `title`       | Read-only string or `null`; creation title on create, stored title on resume.                                                                         |
-| `background`  | Read-only `true` for a [background agent](#background-agents). Fixed at creation.                                                                     |
-| `labels`      | Read-only string map; creation labels on create, stored labels on resume.                                                                             |
-| `metadata`    | Read-only JSON map; the [metadata](#metadata) stored on the agent.                                                                                    |
-| `tools`       | Editable `AgentToolDefinition[]`, local to this plugin. See [Attach tools to agents](#attach-tools-to-agents).                                        |
-| `mcpServers`  | Editable launch-only server map, local to this plugin. See [Inject MCP servers](#inject-mcp-servers).                                                 |
-| `reason`      | `create`, `resume`, `refresh`, `import`                                                                                                               |
-| `purpose`     | `interactive`, `history`                                                                                                                              |
-| `env`         | Launch override map; excludes the daemon's inherited environment. Replace the map to add, replace, or remove overrides.                               |
-| `wrap`        | Optional [launch wrap](#launch-wraps) to start the harness behind. See [Run the harness behind a launch wrap](#run-the-harness-behind-a-launch-wrap). |
+| Field          | Values                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaceId`  | String or `null`                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `title`        | Read-only string or `null`; creation title on create, stored title on resume.                                                                                                                                                                                                                                                                                                                                                                         |
+| `background`   | Read-only `true` for a [background agent](#background-agents). Fixed at creation.                                                                                                                                                                                                                                                                                                                                                                     |
+| `labels`       | Read-only string map; creation labels on create, stored labels on resume.                                                                                                                                                                                                                                                                                                                                                                             |
+| `metadata`     | Read-only JSON map; the [metadata](#metadata) stored on the agent.                                                                                                                                                                                                                                                                                                                                                                                    |
+| `capabilities` | Read-only `PluginSessionOpenCapabilities` (`tools`, `disabledTools`, `appendSystemPrompt`, `mcpServers`). Omitted returns keep it unchanged. `tools`, `appendSystemPrompt`, and `mcpServers` are `false` for `purpose: "history"`; on ACP providers, HTTP MCP support is finalized after the agent connects; on plugin providers, `appendSystemPrompt` indicates that Paseo delivers `config.systemPrompt` rather than whether the plugin applies it. |
+| `tools`        | Editable `AgentToolDefinition[]`, local to this plugin. See [Attach tools to agents](#attach-tools-to-agents).                                                                                                                                                                                                                                                                                                                                        |
+| `mcpServers`   | Editable launch-only server map, local to this plugin. See [Inject MCP servers](#inject-mcp-servers).                                                                                                                                                                                                                                                                                                                                                 |
+| `reason`       | `create`, `resume`, `refresh`, `import`                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `purpose`      | `interactive`, `history`                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `env`          | Launch override map; excludes the daemon's inherited environment. Replace the map to add, replace, or remove overrides.                                                                                                                                                                                                                                                                                                                               |
+| `wrap`         | Optional [launch wrap](#launch-wraps) to start the harness behind. See [Run the harness behind a launch wrap](#run-the-harness-behind-a-launch-wrap).                                                                                                                                                                                                                                                                                                 |
 
 ### Run the harness behind a launch wrap
 
@@ -567,6 +577,7 @@ interface AgentToolResult {
 | ----------------- | --------------------------------------------------------------------------------------------------- |
 | `agent`           | Calling agent as a `PluginHookAgent`, including `id`, `workspaceId`, `provider`, `cwd`, and `title` |
 | `paseo`           | SDK connected to this daemon                                                                        |
+| `notifications`   | `PluginNotifications` handle (`notifications.send(...)`) for sending user notifications             |
 | `signal`          | Abort signal for this tool call; pass it to file operations or external requests                    |
 
 `execute` runs in the plugin process. Closures and the original Zod schema stay there; only tool
@@ -609,6 +620,11 @@ the session continues as if the plugin stopped.
   plugin instance answers the calls.
 - If the env, instructions, MCP servers, tool definitions, or the plugin that provides a tool
   differ from what the session launched with, the session reopens before its next idle prompt. A running turn continues without interruption.
+  Provider subagents, background shells, and monitors that outlive the turn also finish first: the
+  session reopens at the first idle prompt after they end. An agent that keeps a background process
+  running, such as a dev server, stays on its old launch until that process ends or you apply the
+  change immediately. If the provider cannot confirm that its runtime is safe to stop, the session
+  stays open for the prompt.
   A callback whose result depends on `reason` always differs from a `create` open. Reverting the
   change before that prompt cancels the reopen.
 - If nothing differs, the session keeps running with its background work and subagents. A plugin
@@ -704,6 +720,8 @@ add limits or delays in your plugin when needed. Attachments and tool effects ar
 ## agent.permission.before
 
 A permission or question becomes pending. Receives `{ agent, request }`; `request` is an `AgentPermissionRequest`. Send the answer through the SDK.
+
+While a plugin registers this hook, parents of the agent are told about the request only after a short grace period (about 20 seconds). A plugin that answers within that time avoids a stale notice to the parent.
 
 ### Answer a permission request
 

@@ -30,6 +30,7 @@ import { openGlobalNewWorkspaceComposer } from "../support/helpers/new-workspace
 import { clickNewChat, clickNewTerminal, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 
 const MOCK_PROVIDER_LABEL = "Mock Load Test";
 
@@ -316,13 +317,17 @@ test.describe("Cross-provider model search", () => {
         await expectComposerFocused(page);
       });
 
-      await test.step("the compact drawer surfaces collapsed Profiles above Model on Home and keeps provider headers stable on collapse", async () => {
+      await test.step("the compact drawer opens a new agent's Profiles above Model on Home and keeps provider headers stable on collapse", async () => {
         await page.setViewportSize({ width: 390, height: 800 });
         await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
         const profilesToggle = page.getByTestId("agent-controls-profiles");
+        const profilesList = page.getByTestId("agent-controls-profiles-list");
         const modelRowButton = page.getByTestId("agent-controls-model");
         await expect(profilesToggle).toBeVisible();
-        await expect(page.getByTestId("agent-controls-profiles-list")).toHaveCount(0);
+        await expect(profilesList).toBeVisible();
+        await profilesToggle.click();
+        await expect(profilesList).toHaveCount(0);
+        await waitForSettledPosition(profilesToggle);
         const profilesBox = await profilesToggle.boundingBox();
         const modelBox = await modelRowButton.boundingBox();
         expect(profilesBox && modelBox && profilesBox.y < modelBox.y).toBe(true);
@@ -359,6 +364,7 @@ test.describe("Cross-provider model search", () => {
 
         // Return Home, expand Profiles in place, and apply the profile.
         await page.getByTestId("sheet-header-back").click();
+        await expect(profilesList).toHaveCount(0);
         await profilesToggle.click();
         const sheetProfileRow = page.getByTestId("model-profile-row-agent_profile_e2e_arrows");
         await expect(sheetProfileRow).toBeVisible();

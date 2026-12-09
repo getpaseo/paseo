@@ -6,6 +6,11 @@ import { type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute, buildSettingsSectionRoute } from "../../src/utils/host-routes";
 import { test, expect } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import {
+  createWsFrameAssembler,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
 import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo } from "../support/helpers/workspace";
@@ -61,27 +66,25 @@ async function failNextDiscardRequest(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message) as {
-          message?: { type?: string; cwd?: string; requestId?: string };
-        };
-        if (envelope.message?.type === "checkout.discard_changes.request") {
-          browserSocket.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "checkout.discard_changes.response",
-                payload: {
-                  cwd: envelope.message.cwd,
-                  success: false,
-                  error: { code: "UNKNOWN", message: "Injected revert failure" },
-                  requestId: envelope.message.requestId,
-                },
+      const envelope = parseWsJsonFrame<{
+        message?: { type?: string; cwd?: string; requestId?: string };
+      }>(message);
+      if (envelope?.message?.type === "checkout.discard_changes.request") {
+        browserSocket.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "checkout.discard_changes.response",
+              payload: {
+                cwd: envelope.message.cwd,
+                success: false,
+                error: { code: "UNKNOWN", message: "Injected revert failure" },
+                requestId: envelope.message.requestId,
               },
-            }),
-          );
-          return;
-        }
+            },
+          }),
+        );
+        return;
       }
       serverSocket.send(message);
     });
@@ -269,6 +272,10 @@ test.afterEach(async () => {
 
 test("Changes without a comparison base explains how to view pending changes", async ({ page }) => {
   const workspace = await createWorkspaceWithManyTinyDiffs(2, "dev");
+  // A sole branch such as dev is the repository default. With several custom branches, no
+  // remote and a detached HEAD, nothing says which branch to compare against.
+  execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
+  execFileSync("git", ["checkout", "--detach"], { cwd: workspace.repoPath, stdio: "ignore" });
   await openWorkspaceChangesTree(page, workspace);
   await expect(
     page.getByText("Comparison base is unavailable. Select Uncommitted to view pending changes."),
@@ -359,14 +366,14 @@ async function holdDiffCompletion(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     connections++;
     const serverSocket = browserSocket.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     browserSocket.onMessage((message) => serverSocket.send(message));
-    serverSocket.onMessage((message) => {
-      if (
-        typeof message !== "string" &&
-        message[0] >= DiffOpcode.Begin &&
-        message[0] <= DiffOpcode.End
-      ) {
-        const frame = decodeDiffFrame(message);
+    serverSocket.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      const binary = assembled.binary;
+      if (binary && binary[0] >= DiffOpcode.Begin && binary[0] <= DiffOpcode.End) {
+        const frame = decodeDiffFrame(binary);
         if (frame.opcode === DiffOpcode.Begin) bodyCounts.set(frame.slot, 0);
         else if (frame.opcode === DiffOpcode.Bodies)
           bodyCounts.set(frame.slot, (bodyCounts.get(frame.slot) ?? 0) + frame.files.length);
@@ -375,11 +382,11 @@ async function holdDiffCompletion(page: Page) {
           changedBodies.push(bodyCounts.get(frame.slot) ?? 0);
         }
       }
-      if (holding && typeof message !== "string" && message[0] === DiffOpcode.End) {
-        completions.push(() => browserSocket.send(message));
+      if (holding && binary && binary[0] === DiffOpcode.End) {
+        completions.push(() => sendWsFrames(browserSocket, assembled.frames));
         return;
       }
-      browserSocket.send(message);
+      sendWsFrames(browserSocket, assembled.frames);
     });
   });
   return {
@@ -563,13 +570,13 @@ test("Changes selects exact local and remote bases and retains the selection aft
   const picker = tree.getByTestId("workspace-base-branch-trigger");
   await expect(picker).toBeVisible();
   await picker.click();
-  await expect(page.getByRole("button", { name: "release", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "release", exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("base-picker.png") });
-  await page.getByRole("button", { name: "release", exact: true }).click();
+  await page.getByRole("option", { name: "release", exact: true }).click();
   await expect(picker).toContainText("release");
   await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
   await picker.click();
-  await page.getByRole("button", { name: "upstream/release", exact: true }).click();
+  await page.getByRole("option", { name: "upstream/release", exact: true }).click();
   await expect(picker).toContainText("upstream/release");
   await expect(tree.getByText("committed-only.ts", { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("base-selected.png") });
@@ -579,6 +586,33 @@ test("Changes selects exact local and remote bases and retains the selection aft
   expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace.repoPath }).toString()).toBe(
     head,
   );
+});
+
+test("Changes treats a worktree on the default branch as on its base and labels a local pin", async ({
+  page,
+}, testInfo) => {
+  const workspace = await createWorktreeCheckedOutOnMain();
+  await openWorkspaceChangesTree(page, workspace);
+  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
+  const picker = tree.getByTestId("workspace-base-branch-trigger");
+
+  await test.step("a worktree on main compares against origin and offers no feature actions", async () => {
+    await expect(picker).toHaveText("main");
+    await expectNoFeatureActions(page);
+    await page.screenshot({ path: testInfo.outputPath("on-base-worktree.png") });
+  });
+
+  await test.step("pinning local main reads as local next to origin", async () => {
+    await chooseBase(page, picker, "main");
+    await expect(picker).toHaveText("main (local)");
+    await expectNoFeatureActions(page);
+    await page.screenshot({ path: testInfo.outputPath("local-base-pinned.png") });
+  });
+
+  await test.step("pinning origin main drops the qualifier again", async () => {
+    await chooseBase(page, picker, "origin/main");
+    await expect(picker).toHaveText("main");
+  });
 });
 
 test("Changes lets a compact workspace change its base in a sheet", async ({ page }, testInfo) => {
@@ -605,7 +639,7 @@ test("Changes shows a failed base selection and lets the user retry", async ({ p
     .filter({ visible: true })
     .first();
   await picker.click();
-  const option = page.getByRole("button", { name: "release", exact: true });
+  const option = page.getByRole("option", { name: "release", exact: true });
   await expect(option).toBeVisible();
   execFileSync("git", ["branch", "-D", "release"], { cwd: workspace.repoPath });
   await option.click();
@@ -626,23 +660,19 @@ test("Changes shows the base as text on a host without the base-branch capabilit
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((frame) => {
-      if (typeof frame === "string") {
-        const envelope = JSON.parse(frame) as { message?: { type?: string } };
-        if (envelope.message?.type === "workspace.base_branch.set.request") baseRequests += 1;
-      }
+      const envelope = parseWsJsonFrame<{ message?: { type?: string } }>(frame);
+      if (envelope?.message?.type === "workspace.base_branch.set.request") baseRequests += 1;
       server.send(frame);
     });
     server.onMessage((frame) => {
-      if (typeof frame === "string") {
-        const envelope = JSON.parse(frame) as {
-          message?: { payload?: { status?: string; features?: Record<string, unknown> } };
-        };
-        const payload = envelope.message?.payload;
-        if (payload?.status === "server_info" && payload.features) {
-          delete payload.features.workspaceBaseBranch;
-          browser.send(JSON.stringify(envelope));
-          return;
-        }
+      const envelope = parseWsJsonFrame<{
+        message?: { payload?: { status?: string; features?: Record<string, unknown> } };
+      }>(frame);
+      const payload = envelope?.message?.payload;
+      if (payload?.status === "server_info" && payload.features) {
+        delete payload.features.workspaceBaseBranch;
+        browser.send(JSON.stringify(envelope));
+        return;
       }
       browser.send(frame);
     });
@@ -741,13 +771,16 @@ async function useLegacyDiffHost(page: Page): Promise<void> {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => serverSocket.send(message));
     serverSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message);
-        if (envelope.message?.payload?.status === "server_info") {
-          delete envelope.message.payload.features.diffSubscription;
-          browserSocket.send(JSON.stringify(envelope));
-          return;
-        }
+      const envelope = parseWsJsonFrame<{
+        message?: { payload?: { status?: string; features?: Record<string, unknown> } };
+      }>(message);
+      if (
+        envelope?.message?.payload?.status === "server_info" &&
+        envelope.message.payload.features
+      ) {
+        delete envelope.message.payload.features.diffSubscription;
+        browserSocket.send(JSON.stringify(envelope));
+        return;
       }
       browserSocket.send(message);
     });
@@ -1539,6 +1572,35 @@ test("scrolling clears the hovered review affordance", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Add review comment" })).toHaveCount(0);
 });
 
+test("a pinned file header hides the review affordance of the line it covers", async ({ page }) => {
+  const lines = Array.from({ length: 120 }, (_, index) => `export const line${index} = ${index};`);
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  const scroller = page.getByTestId("git-diff-scroll");
+  await scroller.evaluate((element) => {
+    element.scrollTop = 240;
+    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  const header = page.locator('[data-diff-header-path="src/selection.ts"]');
+  const [headerBounds, scrollerBounds] = await Promise.all([
+    header.boundingBox(),
+    scroller.boundingBox(),
+  ]);
+  if (!headerBounds || !scrollerBounds) throw new Error("Pinned diff header has no bounds");
+  expect(headerBounds.y).toBeCloseTo(scrollerBounds.y, 0);
+  const x = headerBounds.x + headerBounds.width - 32;
+  const affordance = page.getByRole("button", { name: "Add review comment" });
+
+  await page.mouse.move(x, headerBounds.y + headerBounds.height + 20);
+  await expect(affordance).toBeVisible();
+  await page.mouse.move(x, headerBounds.y + headerBounds.height / 2);
+  await expect(affordance).toHaveCount(0);
+  await page.mouse.move(x, headerBounds.y + headerBounds.height + 20);
+  await expect(affordance).toBeVisible();
+});
+
 test("canvas diff uses the overlay scrollbar and its thumb controls vertical scrolling", async ({
   page,
 }) => {
@@ -2270,6 +2332,27 @@ async function expectInSyncWithRemote(workspace: RemoteWorkspace): Promise<void>
 }
 
 // A clean main that is in sync with its remote has no git action, so the button is gone.
+async function chooseBase(page: Page, picker: Locator, label: string): Promise<void> {
+  await picker.click();
+  await page
+    .getByTestId("combobox-desktop-container")
+    .getByRole("option", { name: label, exact: true })
+    .click();
+}
+
+// Merging, merging the base in and opening a PR only make sense on a branch off the base.
+async function expectNoFeatureActions(page: Page): Promise<void> {
+  await expect(page.getByTestId("changes-primary-cta")).toHaveAccessibleName("Archive workspace", {
+    timeout: 30_000,
+  });
+  await page.getByTestId("changes-primary-cta-caret").click();
+  await expect(page.getByTestId("changes-primary-cta-menu")).toBeVisible();
+  for (const action of ["merge-branch", "merge-from-base", "pr"]) {
+    await expect(page.getByTestId(`changes-menu-${action}`)).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+}
+
 async function expectNoGitActionLeft(page: Page): Promise<void> {
   await expect(page.getByTestId("changes-primary-cta")).toBeHidden({ timeout: 30_000 });
 }
@@ -2413,6 +2496,34 @@ async function createWorktreeWithCommittedDiff(): Promise<DirtyWorkspace> {
   execFileSync("git", ["add", "committed-only.ts"], { cwd });
   execFileSync("git", ["commit", "-m", "Add committed-only file"], { cwd });
   return { id: created.workspace.id, repoPath: cwd };
+}
+
+// The user checks out the default branch itself in a worktree while the main checkout sits on
+// other work, so the worktree is on its own base.
+async function createWorktreeCheckedOutOnMain(): Promise<DirtyWorkspace> {
+  const repo = await createTempGitRepo("changes-on-base-", {
+    withRemote: true,
+    files: [{ path: "tracked.ts", content: "export const tracked = 1;\n" }],
+  });
+  const client = await connectSeedClient();
+  cleanupTasks.push({
+    run: async () => {
+      await client.close();
+      await repo.cleanup();
+    },
+  });
+  execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repo.path });
+  const created = await client.createWorkspace({
+    source: {
+      kind: "worktree",
+      cwd: repo.path,
+      action: "checkout",
+      refName: "main",
+      worktreeSlug: "on-main",
+    },
+  });
+  if (!created.workspace) throw new Error(created.error ?? "Failed to create worktree");
+  return { id: created.workspace.id, repoPath: created.workspace.workspaceDirectory };
 }
 
 async function createWorkspaceWithCommittedDiff(): Promise<DirtyWorkspace> {

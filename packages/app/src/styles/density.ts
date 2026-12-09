@@ -4,6 +4,7 @@ import {
   TOOLBAR_CONTROL_HEIGHT,
   TOUCH_TARGET,
   type IconSize,
+  type SizingValue,
 } from "@/components/ui/control-geometry";
 import { isCompactBreakpoint } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
@@ -19,9 +20,12 @@ import type { Theme } from "@/styles/theme";
 
 export type DensityIconSize = IconSize;
 
+/** A list row such as a sidebar entry, for code that adds row heights up outside a stylesheet. */
+export const ROW_HEIGHTS = { touch: TOUCH_TARGET, pointer: 36 } satisfies SizingValue;
+
 export const density = {
   /** A list row such as a sidebar entry. */
-  rowHeight: bySizing({ touch: TOUCH_TARGET, pointer: 36 }),
+  rowHeight: bySizing(ROW_HEIGHTS),
   /** A row in a tight group, such as the sidebar's navigation rows. Touch-sized it is a full row. */
   tightRowHeight: bySizing({ touch: TOUCH_TARGET, pointer: 28 }),
   /** A square icon-only button that sits in a row or toolbar. */

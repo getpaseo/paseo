@@ -30,7 +30,9 @@ import type {
   SteerResult,
   ToolCallDetail,
   ToolCallTimelineItem,
+  ConversationRewindCut,
 } from "../agent-sdk-types.js";
+import { RewindNotAppliedError } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 
@@ -271,6 +273,30 @@ function parseSteeringReplayShape(prompt: AgentPromptInput): SteeringReplayShape
     promptToText(prompt),
   );
   return match?.[1] === "claude" || match?.[1] === "codex" ? match[1] : null;
+}
+
+const MAX_HELD_TOOL_CALL_MS = 30 * 60 * 1000;
+
+// A turn whose only activity is one running tool call. Nothing streams while it holds, so a
+// client shows its running indicators over an otherwise idle conversation.
+function parseHeldToolCallMs(prompt: AgentPromptInput): number | null {
+  const match = /hold a running shell tool call for (\d+)ms/i.exec(promptToText(prompt));
+  if (!match) {
+    return null;
+  }
+  const holdMs = Number(match[1]);
+  return Number.isSafeInteger(holdMs) ? Math.min(holdMs, MAX_HELD_TOOL_CALL_MS) : null;
+}
+
+// A turn that starts a shell command in the background and ends. The command stays in the
+// agent's background work for the given time, so the agent is waiting with no turn running.
+function parseBackgroundShellMs(prompt: AgentPromptInput): number | null {
+  const match = /start a background shell command for (\d+)ms/i.exec(promptToText(prompt));
+  if (!match) {
+    return null;
+  }
+  const durationMs = Number(match[1]);
+  return Number.isSafeInteger(durationMs) ? Math.min(durationMs, MAX_HELD_TOOL_CALL_MS) : null;
 }
 
 function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | null {
@@ -944,9 +970,28 @@ export class MockLoadTestAgentSession implements AgentSession {
     const structuredBranchName = parseStructuredBranchNamePrompt(prompt);
     const settledAssistantImageMarkdown = parseSettledAssistantImageMarkdown(prompt);
     const steeringReplayShape = parseSteeringReplayShape(prompt);
+    const heldToolCallMs = parseHeldToolCallMs(prompt);
+    const backgroundShellMs = parseBackgroundShellMs(prompt);
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
+      } else if (promptToText(prompt) === "Stream separate Thinking paragraphs.") {
+        this.emitTurnStarted(turn);
+        this.emitTimeline(turn.turnId, { type: "reasoning", text: "Diagnostic first paragraph." });
+        turn.timer = setTimeout(() => {
+          this.emitTimeline(turn.turnId, { type: "reasoning", text: "\n\n" });
+          turn.timer = setTimeout(() => {
+            this.emitTimeline(turn.turnId, {
+              type: "reasoning",
+              text: "Diagnostic second paragraph.",
+            });
+            turn.timer = setTimeout(() => this.emitSettledAssistantTurn(turn, "Done."), 1500);
+          }, 1000);
+        }, 1000);
+      } else if (heldToolCallMs !== null) {
+        this.scheduleHeldToolCallTurn(turn, heldToolCallMs);
+      } else if (backgroundShellMs !== null) {
+        this.scheduleBackgroundShellTurn(turn, backgroundShellMs);
       } else if (steeringReplayShape) {
         this.scheduleSteeringReplayTurn(turn, steeringReplayShape);
       } else if (this.streamingAssistantResponse !== null) {
@@ -1170,10 +1215,11 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.listeners.clear();
   }
 
-  async revertConversation(input: { messageId: string }): Promise<void> {
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
     this.failConfiguredRewind();
     this.validateRewindTarget(input.messageId);
-    this.keepFirstUserMessageHistory();
+    this.keepHistoryBefore(input.messageId);
+    return { kind: "at_target" };
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
@@ -1181,10 +1227,11 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.validateRewindTarget(input.messageId);
   }
 
-  async revertBoth(input: { messageId: string }): Promise<void> {
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
     this.failConfiguredRewind();
     this.validateRewindTarget(input.messageId);
-    this.keepFirstUserMessageHistory();
+    this.keepHistoryBefore(input.messageId);
+    return { kind: "at_target" };
   }
 
   async setModel(modelId: string | null): Promise<void> {
@@ -1212,7 +1259,7 @@ export class MockLoadTestAgentSession implements AgentSession {
 
   private failConfiguredRewind(): void {
     if (this.rewindError) {
-      throw new Error(this.rewindError);
+      throw new RewindNotAppliedError(this.rewindError);
     }
   }
 
@@ -1224,7 +1271,9 @@ export class MockLoadTestAgentSession implements AgentSession {
         event.item.messageId === messageId,
     );
     if (!isKnownUserMessage) {
-      throw new Error(`Mock rewind target ${messageId} was not found in session history`);
+      throw new RewindNotAppliedError(
+        `Mock rewind target ${messageId} was not found in session history`,
+      );
     }
   }
 
@@ -1304,6 +1353,71 @@ export class MockLoadTestAgentSession implements AgentSession {
         this.finishTurnWithText(turn, "Foreground command completed after steering.");
       }, 5_000);
       turn.timer.unref?.();
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleHeldToolCallTurn(turn: ActiveTurn, holdMs: number): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      const callId = `${turn.turnId}:held-shell`;
+      const detail: ToolCallDetail = {
+        type: "shell",
+        command: `sleep ${Math.ceil(holdMs / 1000)}`,
+        cwd: "/tmp/paseo-mock-load",
+      };
+      this.emitTimeline(
+        turn.turnId,
+        createToolCall({ callId, name: "bash", status: "running", detail }),
+      );
+      turn.timer = setTimeout(() => {
+        if (this.activeTurn !== turn) return;
+        this.clearTurnTimer(turn);
+        this.emitTimeline(
+          turn.turnId,
+          createToolCall({
+            callId,
+            name: "bash",
+            status: "completed",
+            detail: { ...detail, output: "", exitCode: 0 },
+          }),
+        );
+        this.emitTimeline(turn.turnId, {
+          type: "assistant_message",
+          text: "Held command completed.",
+          messageId: turn.assistantMessageId,
+        });
+        this.finishTurnWithText(turn, "Held command completed.");
+      }, holdMs);
+      turn.timer.unref?.();
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleBackgroundShellTurn(turn: ActiveTurn, durationMs: number): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      this.emit({
+        type: "background_work",
+        provider: this.provider,
+        items: [
+          {
+            id: `${turn.turnId}:background-shell`,
+            kind: "shell",
+            description: `sleep ${Math.ceil(durationMs / 1000)}`,
+            command: `sleep ${Math.ceil(durationMs / 1000)}`,
+          },
+        ],
+      });
+      this.emitSettledAssistantTurn(turn, "Started a background shell command.");
+      const finish = setTimeout(() => {
+        this.emit({ type: "background_work", provider: this.provider, items: [] });
+      }, durationMs);
+      finish.unref?.();
     }, 0);
     turn.timer.unref?.();
   }
@@ -1787,16 +1901,14 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.history.push(event);
   }
 
-  private keepFirstUserMessageHistory(): void {
-    const nextHistory: AgentStreamEvent[] = [];
-    for (const event of this.history) {
-      if (event.type === "timeline" && event.item.type === "user_message") {
-        nextHistory.push(event);
-        break;
-      }
-    }
-    this.history.length = 0;
-    this.history.push(...nextHistory);
+  private keepHistoryBefore(messageId: string): void {
+    const targetIndex = this.history.findIndex(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "user_message" &&
+        event.item.messageId === messageId,
+    );
+    this.history.length = targetIndex;
   }
 
   private clearTurnTimer(turn: ActiveTurn): void {

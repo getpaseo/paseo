@@ -8,7 +8,7 @@ import { ClaudeAgentClient } from "./agent/providers/claude/agent.js";
 import http from "node:http";
 import { createServer as createNetServer } from "node:net";
 import path from "node:path";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -23,15 +23,16 @@ import {
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
-import { ensureAgentLoaded } from "./agent/agent-loading.js";
+import { ensureAgentLoaded, loadAgentHistory } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
-import { hashDaemonPassword } from "./auth.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
+import { readLocalCredential } from "./local-credential.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { isPlatform } from "../test-utils/platform.js";
-import { findFreePort } from "./service-proxy.js";
+import { buildServiceTunnelExposureId } from "./tunnels/index.js";
+import { findFreePort } from "./workspace-service-port-allocator.js";
 import {
   configureGitProcessPolicy,
   snapshotGitCommandRuntimeMetrics,
@@ -429,63 +430,57 @@ describe("paseo daemon bootstrap", () => {
     }
   });
 
-  test("keeps timeline activity in memory and removes obsolete timeline files at startup", async () => {
-    const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-timeline-cleanup-"));
+  test("stores timelines in paseo.db and serves them after a restart without loading the agent", async () => {
+    const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-timeline-restart-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const obsoleteTimelineDirectory = path.join(paseoHome, "agent-timelines");
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-timeline-agent-"));
     await mkdir(obsoleteTimelineDirectory, { recursive: true });
     await writeFile(path.join(obsoleteTimelineDirectory, "obsolete.json"), "{}\n", "utf-8");
-
-    const daemonHandle = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
     try {
-      await expect(access(obsoleteTimelineDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+      const first = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
+      let agentId: string;
+      try {
+        await expect(access(obsoleteTimelineDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+        const agent = await first.daemon.agentManager.createAgent(
+          { provider: "codex", cwd: agentCwd },
+          undefined,
+          { workspaceId: undefined },
+        );
+        agentId = agent.id;
+        await first.daemon.agentManager.appendTimelineItem(agent.id, {
+          type: "assistant_message",
+          text: "kept across the restart",
+        });
+        await first.daemon.agentManager.flush();
+      } finally {
+        await first.close();
+      }
+      await access(path.join(paseoHome, "paseo.db"));
 
-      const agent = await daemonHandle.daemon.agentManager.createAgent(
-        { provider: "codex", cwd: agentCwd },
-        undefined,
-        { workspaceId: undefined },
-      );
-      await daemonHandle.daemon.agentManager.appendTimelineItem(agent.id, {
-        type: "assistant_message",
-        text: "timeline stays in memory",
-      });
-      await daemonHandle.daemon.agentManager.flush();
-
-      await expect(access(obsoleteTimelineDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+      const second = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
+      try {
+        const { agentManager, agentStorage } = second.daemon;
+        const source = await loadAgentHistory(agentId, {
+          agentManager,
+          agentStorage,
+          logger: pino({ level: "silent" }),
+          purpose: "history",
+        });
+        expect(source.kind).toBe("stored");
+        const page = await agentManager.fetchTimeline(agentId, { direction: "tail" });
+        expect(page.rows.map((row) => row.item)).toContainEqual({
+          type: "assistant_message",
+          text: "kept across the restart",
+        });
+        expect(agentManager.getAgent(agentId)).toBeNull();
+      } finally {
+        await second.close();
+      }
     } finally {
-      await daemonHandle.close();
-      await Promise.all([
-        rm(paseoHomeRoot, { recursive: true, force: true }),
-        rm(agentCwd, { recursive: true, force: true }),
-      ]);
-    }
-  });
-
-  test("does not create a timeline directory for live timeline activity", async () => {
-    const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-timeline-memory-"));
-    const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-timeline-agent-"));
-    const daemonHandle = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
-    const timelineDirectory = path.join(daemonHandle.paseoHome, "agent-timelines");
-    try {
-      const agent = await daemonHandle.daemon.agentManager.createAgent(
-        { provider: "codex", cwd: agentCwd },
-        undefined,
-        { workspaceId: undefined },
-      );
-      await daemonHandle.daemon.agentManager.appendTimelineItem(agent.id, {
-        type: "assistant_message",
-        text: "timeline stays in memory",
-      });
-      await daemonHandle.daemon.agentManager.flush();
-
-      await expect(access(timelineDirectory)).rejects.toMatchObject({ code: "ENOENT" });
-    } finally {
-      await daemonHandle.close();
-      await Promise.all([
-        rm(paseoHomeRoot, { recursive: true, force: true }),
-        rm(agentCwd, { recursive: true, force: true }),
-      ]);
+      // Windows can hold a closed daemon's directory handles briefly, as in `removeDirs`.
+      const retry = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 };
+      await Promise.all([rm(paseoHomeRoot, retry), rm(agentCwd, retry)]);
     }
   });
 
@@ -534,7 +529,6 @@ describe("paseo daemon bootstrap", () => {
       lazyTerminalWorker: true,
     });
     let client: DaemonClient | null = null;
-    let proxyUpstream: http.Server | null = null;
 
     try {
       await daemon.start();
@@ -545,23 +539,6 @@ describe("paseo daemon bootstrap", () => {
         appVersion: "0.4.0",
       });
       await client.connect();
-
-      proxyUpstream = http.createServer((req, res) => {
-        res.end(String(req.headers["x-forwarded-proto"] ?? "missing"));
-      });
-      await new Promise<void>((resolve) => proxyUpstream?.listen(0, "127.0.0.1", resolve));
-      const proxyAddress = proxyUpstream.address();
-      if (!proxyAddress || typeof proxyAddress === "string") {
-        throw new Error("Expected proxy upstream TCP address");
-      }
-      const proxyRoute = daemon.serviceProxy.registerWorkspaceService({
-        workspaceId: "workspace-config-reload",
-        projectSlug: "reload",
-        branchName: "main",
-        scriptName: "proxy",
-        port: proxyAddress.port,
-      });
-      const proxyHost = `${proxyRoute.hostname}:${target.port}`;
 
       expect(
         (await httpGetWithHost(target.port, "before.example.test", "/api/health")).status,
@@ -575,16 +552,15 @@ describe("paseo daemon bootstrap", () => {
       expect(beforeCors.headers.get("access-control-allow-origin")).toBe(
         "https://before.example.test",
       );
+      const localToken = readLocalCredential(paseoHome);
+      expect(localToken).toBeTruthy();
       const beforeMcp = await fetch(`http://127.0.0.1:${target.port}/mcp/agents`, {
         method: "POST",
+        headers: { Authorization: `Bearer ${localToken!}` },
       });
       // Any answer from the agent MCP handler proves the route is live; the handler
       // rejects a body-less POST as an unsupported media type.
       expect(beforeMcp.status).toBe(415);
-      const beforeProxyReload = await httpGetWithHost(target.port, proxyHost, "/", {
-        "x-forwarded-proto": "https",
-      });
-      expect(await beforeProxyReload.text()).toBe("http");
 
       const reloadedPersisted = {
         ...initialPersisted,
@@ -636,10 +612,6 @@ describe("paseo daemon bootstrap", () => {
       expect(afterCors.headers.get("access-control-allow-origin")).toBe(
         "https://after.example.test",
       );
-      const afterProxyReload = await httpGetWithHost(target.port, proxyHost, "/", {
-        "x-forwarded-proto": "https",
-      });
-      expect(await afterProxyReload.text()).toBe("https");
       await expect(
         probeWebSocketConnection(`ws://127.0.0.1:${target.port}/ws`, {
           host: "after.example.test",
@@ -656,6 +628,7 @@ describe("paseo daemon bootstrap", () => {
         (
           await fetch(`http://127.0.0.1:${target.port}/mcp/agents`, {
             method: "POST",
+            headers: { Authorization: `Bearer ${localToken!}` },
           })
         ).status,
       ).toBe(404);
@@ -676,9 +649,6 @@ describe("paseo daemon bootstrap", () => {
       configureGitProcessPolicy(DEFAULT_GIT_PROCESS_POLICY);
       await client?.close().catch(() => undefined);
       await daemon.stop().catch(() => undefined);
-      if (proxyUpstream) {
-        await new Promise<void>((resolve) => proxyUpstream?.close(() => resolve()));
-      }
       await Promise.all([
         rm(paseoHomeRoot, { recursive: true, force: true }),
         rm(staticDir, { recursive: true, force: true }),
@@ -713,90 +683,251 @@ describe("paseo daemon bootstrap", () => {
     });
   }
 
-  test("proxies registered service hosts before daemon auth while daemon APIs stay protected", async () => {
-    const upstream = http.createServer((_req, res) => {
-      res.writeHead(200, { "content-type": "text/plain" });
-      res.end("service-ok");
-    });
-    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
-    const address = upstream.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected upstream TCP address");
-    }
-
-    const daemonHandle = await createTestPaseoDaemon({
-      auth: { password: hashDaemonPassword("secret") },
-    });
-    try {
-      daemonHandle.daemon.serviceProxy.registerWorkspaceService({
-        workspaceId: "workspace-service-auth",
-        projectSlug: "repo",
-        branchName: "main",
-        scriptName: "web",
-        port: address.port,
-      });
-
-      const serviceResponse = await httpGetWithHost(
-        daemonHandle.port,
-        `web--repo.localhost:${daemonHandle.port}`,
-        "/",
-      );
-      expect(serviceResponse.status).toBe(200);
-      expect(await serviceResponse.text()).toBe("service-ok");
-
-      const daemonResponse = await httpGetWithHost(
-        daemonHandle.port,
-        `daemon.localhost:${daemonHandle.port}`,
-        "/api/status",
-      );
-      expect(daemonResponse.status).toBe(401);
-    } finally {
-      await daemonHandle.close();
-      await new Promise<void>((resolve) => upstream.close(() => resolve()));
-    }
-  });
-
-  test("configured public service namespace misses never reach daemon APIs", async () => {
-    const daemonHandle = await createTestPaseoDaemon({
-      serviceProxy: {
-        publicBaseUrl: "https://services.example.com",
-        standaloneListen: null,
-      },
-    });
-    try {
-      const response = await httpGetWithHost(
-        daemonHandle.port,
-        `missing.services.example.com:${daemonHandle.port}`,
-        "/api/status",
-      );
-      expect(response.status).toBe(404);
-      expect(await response.text()).toBe("404 Not Found");
-    } finally {
-      await daemonHandle.close();
-    }
-  });
-
-  test("rolls back daemon listener when standalone service proxy startup fails", async () => {
-    const occupiedServer = http.createServer((_req, res) => {
-      res.end("occupied");
-    });
-    await new Promise<void>((resolve) => occupiedServer.listen(0, "127.0.0.1", resolve));
-    const address = occupiedServer.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected occupied TCP address");
-    }
-
-    const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-standalone-rollback-"));
+  test("logs a startup deprecation warning when daemon.serviceProxy is configured and boots cleanly", async () => {
+    const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-service-proxy-deprecated-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     await mkdir(paseoHome, { recursive: true });
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: {
+          listen: "127.0.0.1:0",
+          relay: { enabled: false },
+          serviceProxy: {
+            enabled: true,
+            listen: "127.0.0.1:9999",
+            publicBaseUrl: "https://services.example.com",
+          },
+        },
+      }),
+      "utf-8",
+    );
+
+    const logLines: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      {
+        write: (line: string) => {
+          logLines.push(line);
+        },
+      },
+    );
+    const config = loadConfig(paseoHome, { env: {} });
+    config.staticDir = staticDir;
+    config.agentClients = createTestAgentClients();
+    config.agentStoragePath = path.join(paseoHome, "agents");
+    config.speech = {
+      providers: {
+        dictationStt: { provider: "local", explicit: true, enabled: false },
+        voiceTurnDetection: { provider: "local", explicit: true, enabled: false },
+        voiceStt: { provider: "local", explicit: true, enabled: false },
+        voiceTts: { provider: "local", explicit: true, enabled: false },
+      },
+    };
+    const daemon = await createPaseoDaemon(config, logger, {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
+    });
+    try {
+      await daemon.start();
+      const target = daemon.getListenTarget();
+      if (!target || target.type !== "tcp") throw new Error("Expected TCP listener");
+      const health = await fetch(`http://127.0.0.1:${target.port}/api/health`);
+      expect(health.status).toBe(200);
+      expect(
+        logLines.some((line) =>
+          line.includes("`daemon.serviceProxy` was removed in favor of tunnel providers"),
+        ),
+      ).toBe(true);
+    } finally {
+      await daemon.stop().catch(() => undefined);
+      await rm(paseoHomeRoot, { recursive: true, force: true });
+      await rm(staticDir, { recursive: true, force: true });
+    }
+  });
+
+  test("pushes live script_status_update on workspace service tunnel transitions and closes tunnels on archive", async () => {
+    const workspaceDir = await mkdtemp(path.join(os.tmpdir(), "paseo-service-tunnel-ws-"));
+    await writeFile(
+      path.join(workspaceDir, "paseo.json"),
+      JSON.stringify({
+        scripts: {
+          web: { type: "service", command: "npm run dev", port: 4123 },
+        },
+      }),
+      "utf-8",
+    );
+
+    const daemonHandle = await createTestPaseoDaemon();
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemonHandle.port}/ws`,
+      appVersion: "0.18.2",
+    });
+
+    type TunnelEventFn = (event: {
+      type: "connecting" | "ready" | "reconnecting" | "error" | "closed";
+      url?: string;
+      stability?: "ephemeral" | "stable";
+      detail?: string;
+      reason?: string;
+      message?: string;
+      recoverable?: boolean;
+    }) => void;
+    let emitTunnelEvent: TunnelEventFn | null = null;
+    const closedExposureIds: string[] = [];
+    const openedTargets: Array<{ host: string; port: number }> = [];
+    // An IPv6-only service: the daemon must target ::1, not a fixed 127.0.0.1.
+    const service = createNetServer((socket) => socket.destroy());
+    const servicePort = await new Promise<number>((resolve, reject) => {
+      service.once("error", reject);
+      service.listen(0, "::1", () => {
+        const address = service.address();
+        if (address === null || typeof address === "string") {
+          reject(new Error("Service has no TCP address"));
+          return;
+        }
+        resolve(address.port);
+      });
+    });
+
+    daemonHandle.daemon.tunnelManager.registerProvider({
+      id: "cloudflared",
+      pluginId: "cloudflared-tunnel",
+      label: "Cloudflare Tunnel",
+      status: async () => ({ status: "available", detail: "quick tunnel" }),
+      open(exposureId, target, callbacks) {
+        openedTargets.push({ host: target.host, port: target.port });
+        emitTunnelEvent = (event) =>
+          callbacks.onEvent(event as Parameters<typeof callbacks.onEvent>[0]);
+        return {
+          async close() {
+            closedExposureIds.push(exposureId);
+            callbacks.onClosed();
+          },
+        };
+      },
+    });
+
+    const scriptUpdates: Array<{
+      workspaceId: string;
+      scripts: Array<{
+        scriptName: string;
+        tunnel?: { state: string; url: string | null; error: string | null } | null;
+        proxyUrl?: string | null;
+      }>;
+    }> = [];
+    let unsubscribeScripts: (() => void) | null = null;
+
+    try {
+      await client.connect();
+      const subscription = client.observeEvents(["script_status_update"]);
+      unsubscribeScripts = subscription.subscribe({
+        snapshot: () => {},
+        update: (message) => {
+          if (message.type === "script_status_update") {
+            scriptUpdates.push(message.payload);
+          }
+        },
+      });
+      await subscription.ready;
+      const created = await client.createWorkspace({
+        source: { kind: "directory", path: workspaceDir },
+      });
+      const workspaceId = created.workspace?.id;
+      if (!workspaceId) throw new Error("Expected workspace id");
+
+      daemonHandle.daemon.scriptRuntimeStore.set({
+        workspaceId,
+        scriptName: "web",
+        type: "service",
+        lifecycle: "running",
+        terminalId: "term-web",
+        exitCode: null,
+        port: servicePort,
+      });
+
+      const exposureId = buildServiceTunnelExposureId(workspaceId, "web");
+      const opening = client.openWorkspaceScriptTunnel({
+        workspaceId,
+        scriptName: "web",
+        providerId: "cloudflared",
+      });
+
+      await vi.waitFor(() => {
+        expect(scriptUpdates.at(-1)?.scripts[0]?.tunnel).toMatchObject({
+          state: "connecting",
+          url: null,
+        });
+      });
+
+      emitTunnelEvent?.({
+        type: "ready",
+        url: "https://live-demo.trycloudflare.com",
+        stability: "ephemeral",
+      });
+      await vi.waitFor(() => {
+        expect(scriptUpdates.at(-1)?.scripts[0]).toMatchObject({
+          proxyUrl: "https://live-demo.trycloudflare.com",
+          tunnel: {
+            state: "ready",
+            url: "https://live-demo.trycloudflare.com",
+          },
+        });
+      });
+      await expect(opening).resolves.toMatchObject({
+        error: null,
+        script: { tunnel: { exposureId, state: "ready" } },
+      });
+      expect(openedTargets).toEqual([{ host: "::1", port: servicePort }]);
+
+      emitTunnelEvent?.({ type: "reconnecting", reason: "network switch" });
+      await vi.waitFor(() => {
+        expect(scriptUpdates.at(-1)?.scripts[0]).toMatchObject({
+          proxyUrl: null,
+          tunnel: {
+            state: "reconnecting",
+            url: "https://live-demo.trycloudflare.com",
+          },
+        });
+      });
+
+      emitTunnelEvent?.({ type: "error", message: "edge timeout", recoverable: true });
+      await vi.waitFor(() => {
+        expect(scriptUpdates.at(-1)?.scripts[0]?.tunnel).toMatchObject({
+          state: "error",
+          error: "edge timeout",
+        });
+      });
+
+      await client.archiveWorkspace(workspaceId);
+      await vi.waitFor(() => {
+        expect(closedExposureIds).toContain(exposureId);
+        expect(daemonHandle.daemon.tunnelManager.getExposure(exposureId)).toBeNull();
+      });
+    } finally {
+      unsubscribeScripts?.();
+      await client.close().catch(() => undefined);
+      await daemonHandle.close();
+      await new Promise<void>((resolve) => service.close(() => resolve()));
+      await rm(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  // SQLite removes paseo.db's WAL file when the last connection closes cleanly.
+  test("closes paseo.db when the daemon fails to start", async () => {
+    const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-failed-start-"));
+    const paseoHome = path.join(paseoHomeRoot, ".paseo");
+    // A directory where the keypair file belongs makes construction throw after paseo.db opens.
+    const keyPairPath = path.join(paseoHome, "daemon-keypair.json");
+    await mkdir(path.join(keyPairPath, "blocked"), { recursive: true });
     const config: PaseoDaemonConfig = {
       listen: "127.0.0.1:0",
       paseoHome,
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: false,
-      staticDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -804,44 +935,43 @@ describe("paseo daemon bootstrap", () => {
       appBaseUrl: "https://app.paseo.sh",
       openai: undefined,
       speech: undefined,
-      serviceProxy: {
-        standaloneListen: `127.0.0.1:${address.port}`,
-      },
     };
-    const daemon = await createPaseoDaemon(config, pino({ level: "silent" }), {
-      builtinPlugins: new BuiltinPluginLoader(undefined, []),
-      lazyTerminalWorker: true,
-    });
-
     try {
-      await expect(daemon.start()).rejects.toThrow();
-      await expect(fetch(`http://127.0.0.1:${daemon.port}/api/health`)).rejects.toThrow();
+      await expect(
+        createPaseoDaemon(config, pino({ level: "silent" }), {
+          builtinPlugins: new BuiltinPluginLoader(undefined, []),
+          lazyTerminalWorker: true,
+        }),
+      ).rejects.toThrow();
+      await access(path.join(paseoHome, "paseo.db"));
+      await expect(access(path.join(paseoHome, "paseo.db-wal"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     } finally {
-      await daemon.stop().catch(() => undefined);
-      await new Promise<void>((resolve) => occupiedServer.close(() => resolve()));
+      // The keypair loader narrows the directory's mode to a private file's.
+      await chmod(keyPairPath, 0o700);
       await rm(paseoHomeRoot, { recursive: true, force: true });
-      await rm(staticDir, { recursive: true, force: true });
     }
   });
 
-  test("local service namespace misses never reach daemon APIs", async () => {
-    const daemonHandle = await createTestPaseoDaemon({
-      auth: { password: hashDaemonPassword("secret") },
-    });
+  test("closes paseo.db when an earlier shutdown step fails", async () => {
+    const daemonHandle = await createTestPaseoDaemon();
+    const credentialPath = path.join(daemonHandle.paseoHome, "local-credential");
     try {
-      const response = await httpGetWithHost(
-        daemonHandle.port,
-        `missing--repo.localhost:${daemonHandle.port}`,
-        "/api/status",
+      // A directory where the local credential belongs makes the first shutdown step throw.
+      await rm(credentialPath, { force: true });
+      await mkdir(path.join(credentialPath, "blocked"), { recursive: true });
+      await expect(daemonHandle.daemon.stop()).rejects.toThrow();
+      await expect(access(path.join(daemonHandle.paseoHome, "paseo.db-wal"))).rejects.toMatchObject(
+        { code: "ENOENT" },
       );
-      expect(response.status).toBe(404);
-      expect(await response.text()).toBe("404 Not Found");
     } finally {
+      await rm(credentialPath, { recursive: true, force: true });
       await daemonHandle.close();
     }
   });
 
-  test("daemon websocket still upgrades when service proxy upgrade handler is mounted", async () => {
+  test("daemon websocket upgrades cleanly on /ws", async () => {
     const daemonHandle = await createTestPaseoDaemon();
     const ws = new WebSocket(`ws://127.0.0.1:${daemonHandle.port}/ws`);
     try {
@@ -852,6 +982,45 @@ describe("paseo daemon bootstrap", () => {
       expect(ws.readyState).toBe(WebSocket.OPEN);
     } finally {
       ws.close();
+      await daemonHandle.close();
+    }
+  });
+
+  test("rejects cross-origin .localhost subdomain and sibling 127.x.y.z origins on /ws and HTTP CORS", async () => {
+    const daemonHandle = await createTestPaseoDaemon();
+    const { port } = daemonHandle;
+    const wsUrl = `ws://127.0.0.1:${port}/ws`;
+    try {
+      for (const host of [`localhost:${port}`, `127.0.0.1:${port}`]) {
+        for (const badOrigin of [`http://evil.localhost:${port}`, `http://127.0.0.2:${port}`]) {
+          await expect(
+            probeWebSocketConnection(wsUrl, { host, origin: badOrigin }),
+          ).resolves.toEqual({ status: "rejected", statusCode: 403 });
+
+          const corsRes = await httpGetWithHost(port, host, "/api/health", { Origin: badOrigin });
+          expect(corsRes.status).toBe(200);
+          expect(corsRes.headers.get("access-control-allow-origin")).toBeNull();
+        }
+      }
+
+      // Canonical loopback aliases and exact same-origin requests remain allowed.
+      const allowedCases = [
+        { host: `localhost:${port}`, origin: `http://127.0.0.1:${port}` },
+        { host: `127.0.0.1:${port}`, origin: `http://localhost:${port}` },
+        { host: `localhost:${port}`, origin: `http://[::1]:${port}` },
+        { host: `evil.localhost:${port}`, origin: `http://evil.localhost:${port}` },
+        { host: `127.0.0.2:${port}`, origin: `http://127.0.0.2:${port}` },
+      ];
+      for (const { host, origin } of allowedCases) {
+        await expect(probeWebSocketConnection(wsUrl, { host, origin })).resolves.toEqual({
+          status: "connected",
+        });
+
+        const corsRes = await httpGetWithHost(port, host, "/api/health", { Origin: origin });
+        expect(corsRes.status).toBe(200);
+        expect(corsRes.headers.get("access-control-allow-origin")).toBe(origin);
+      }
+    } finally {
       await daemonHandle.close();
     }
   });
@@ -969,58 +1138,12 @@ describe("paseo daemon bootstrap", () => {
     }
   });
 
-  test("standalone listener exposes services only", async () => {
-    const standalonePort = await findFreePort();
-    const upstream = http.createServer((_req, res) => {
-      res.end("service-ok");
-    });
-    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
-    const upstreamAddress = upstream.address();
-    if (!upstreamAddress || typeof upstreamAddress === "string") {
-      throw new Error("Expected upstream TCP address");
-    }
-
-    const daemonHandle = await createTestPaseoDaemon({
-      serviceProxy: { standaloneListen: `127.0.0.1:${standalonePort}` },
-    });
-    try {
-      daemonHandle.daemon.serviceProxy.registerWorkspaceService({
-        workspaceId: "workspace-standalone",
-        projectSlug: "repo",
-        branchName: "main",
-        scriptName: "web",
-        port: upstreamAddress.port,
-      });
-
-      const serviceResponse = await httpGetWithHost(
-        standalonePort,
-        `web--repo.localhost:${standalonePort}`,
-        "/",
-      );
-      expect(serviceResponse.status).toBe(200);
-      expect(await serviceResponse.text()).toBe("service-ok");
-
-      for (const requestPath of ["/api/health", "/ws", "/mcp/agents", "/index.html", "/files/x"]) {
-        const response = await httpGetWithHost(
-          standalonePort,
-          `daemon.localhost:${standalonePort}`,
-          requestPath,
-        );
-        expect(response.status).toBe(404);
-      }
-    } finally {
-      await daemonHandle.close();
-      await new Promise<void>((resolve) => upstream.close(() => resolve()));
-    }
-  });
-
-  test("rolls back standalone listener without starting plugins when main listen fails", async () => {
+  test("does not start plugins when main listen fails", async () => {
     const mainPort = await findFreePort();
     const occupiedMain = http.createServer((_req, res) => {
       res.end("occupied-main");
     });
     await new Promise<void>((resolve) => occupiedMain.listen(mainPort, "127.0.0.1", resolve));
-    const standalonePort = await findFreePort();
 
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-main-rollback-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
@@ -1060,7 +1183,6 @@ export default function contribute(plugin: unknown) {
       appBaseUrl: "https://app.paseo.sh",
       openai: undefined,
       speech: undefined,
-      serviceProxy: { standaloneListen: `127.0.0.1:${standalonePort}` },
       pluginsEnabled: !isPlatform("win32"),
       plugins: isPlatform("win32")
         ? {}
@@ -1073,7 +1195,6 @@ export default function contribute(plugin: unknown) {
 
     try {
       await expect(daemon.start()).rejects.toThrow();
-      await expect(fetch(`http://127.0.0.1:${standalonePort}/api/health`)).rejects.toThrow();
       if (!isPlatform("win32")) {
         await expect(readFile(pluginPidPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       }
@@ -1101,10 +1222,12 @@ export default function contribute(plugin: unknown) {
     });
 
     try {
+      const localToken = readLocalCredential(daemonHandle.paseoHome);
+      expect(localToken).toBeTruthy();
       const response = await fetch(`http://127.0.0.1:${daemonHandle.port}/mcp/agents`, {
         method: "POST",
         headers: {
-          Authorization: "Bearer secret-debug-token",
+          Authorization: `Bearer ${localToken!}`,
           Accept: "application/json, text/event-stream",
           "Content-Type": "application/json",
         },
@@ -1124,7 +1247,7 @@ export default function contribute(plugin: unknown) {
       expect(logs).toContain("[redacted]");
       expect(logs).toContain('"method":"tools/call"');
       expect(logs).toContain('"hasParams":true');
-      expect(logs).not.toContain("secret-debug-token");
+      expect(logs).not.toContain(localToken!);
       expect(logs).not.toContain("secret-body-token");
       expect(logs).not.toContain("apiKey");
     } finally {

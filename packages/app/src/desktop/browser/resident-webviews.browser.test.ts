@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyInactiveBrowserWebviewViewport,
   type BrowserWebviewProfileHost,
@@ -11,6 +11,7 @@ import {
   releaseResidentBrowserWebview,
   removeResidentBrowserWebview,
   resizeResidentBrowserWebview,
+  suspendBrowserSurfacePointerEvents,
   takeResidentBrowserWebview,
 } from "./resident-webviews";
 import {
@@ -21,11 +22,12 @@ import {
 const RESIDENT_HOST_ID = "paseo-browser-resident-webviews";
 const attachedBrowsers: Array<{
   browserId: string;
+  serverId: string;
   workspaceId: string;
+  partition: string;
   webContentsId: number;
 }> = [];
 const profileHost: BrowserWebviewProfileHost = {
-  profilePartition: "persist:paseo-browser",
   registerAttachedBrowser: async (input) => {
     attachedBrowsers.push(input);
   },
@@ -33,17 +35,47 @@ const profileHost: BrowserWebviewProfileHost = {
 
 function ensureTestBrowser(input: {
   browserId: string;
+  serverId?: string;
   workspaceId: string;
   url: string;
 }): HTMLElement | null {
-  return ensureResidentBrowserWebview({ ...input, profileHost });
+  return ensureResidentBrowserWebview({
+    partition: "persist:paseo-browser",
+    serverId: "server-a",
+    ...input,
+    profileHost,
+  });
 }
 
 function prepareTestBrowser(
   webview: HTMLElement,
-  input: { browserId: string; workspaceId: string; initialUrl?: string | null },
+  input: { browserId: string; serverId?: string; workspaceId: string; initialUrl?: string | null },
 ): void {
-  prepareBrowserWebview(webview, { ...input, profileHost });
+  prepareBrowserWebview(webview, {
+    partition: "persist:paseo-browser",
+    serverId: "server-a",
+    ...input,
+    profileHost,
+  });
+}
+
+function presentTestBrowser(browserId: string): { surface: HTMLElement; present: () => void } {
+  const webview = ensureTestBrowser({
+    browserId,
+    workspaceId: "workspace-drag",
+    url: "https://example.com",
+  });
+  const anchor = document.createElement("div");
+  Object.defineProperty(anchor, "getBoundingClientRect", {
+    value: () => ({ left: 40, top: 60, width: 640, height: 480 }),
+  });
+  if (!webview?.parentElement) {
+    throw new Error("Expected resident browser surface");
+  }
+  const present = () =>
+    presentBrowserWebview(browserId, webview, anchor, anchor, { mode: "responsive" });
+  present();
+  return { surface: webview.parentElement, present };
 }
 
 function residentHost(): HTMLElement {
@@ -226,7 +258,26 @@ describe("resident browser webviews", () => {
     expectResidentWebviewParking(webview as HTMLElement);
   });
 
-  it("shares one profile and registers attached guests with explicit identity", () => {
+  it("reuses a resident browser on the same partition and replaces it when the partition changes", () => {
+    const input = {
+      browserId: "first",
+      serverId: "server-a",
+      workspaceId: "workspace",
+      url: "about:blank",
+      profileHost,
+    };
+    const first = ensureTestBrowser(input);
+    expect(ensureResidentBrowserWebview({ ...input, partition: "persist:paseo-browser" })).toBe(
+      first,
+    );
+    const partition = "persist:paseo-profile-work";
+    const replaced = ensureResidentBrowserWebview({ ...input, partition });
+    expect(replaced).not.toBe(first);
+    expect(first?.isConnected).toBe(false);
+    expect(replaced?.getAttribute("partition")).toBe(partition);
+  });
+
+  it("registers each attached guest when its ID becomes readable before DOM readiness", async () => {
     const firstWebview = ensureTestBrowser({
       browserId: "browser-first",
       workspaceId: "workspace-a",
@@ -241,16 +292,36 @@ describe("resident browser webviews", () => {
       throw new Error("Expected resident webviews");
     }
     Object.assign(firstWebview, { getWebContentsId: () => 101 });
-    Object.assign(secondWebview, { getWebContentsId: () => 202 });
+    const readSecondId = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("Guest ID pending");
+      })
+      .mockReturnValue(202);
+    Object.assign(secondWebview, { getWebContentsId: readSecondId });
 
     firstWebview.dispatchEvent(new Event("did-attach"));
     secondWebview.dispatchEvent(new Event("did-attach"));
+    expect(attachedBrowsers).toHaveLength(1);
+    await vi.waitFor(() => expect(attachedBrowsers).toHaveLength(2));
 
     expect(firstWebview.getAttribute("partition")).toBe("persist:paseo-browser");
     expect(secondWebview.getAttribute("partition")).toBe("persist:paseo-browser");
     expect(attachedBrowsers).toEqual([
-      { browserId: "browser-first", workspaceId: "workspace-a", webContentsId: 101 },
-      { browserId: "browser-second", workspaceId: "workspace-b", webContentsId: 202 },
+      {
+        browserId: "browser-first",
+        serverId: "server-a",
+        workspaceId: "workspace-a",
+        partition: "persist:paseo-browser",
+        webContentsId: 101,
+      },
+      {
+        browserId: "browser-second",
+        serverId: "server-a",
+        workspaceId: "workspace-b",
+        partition: "persist:paseo-browser",
+        webContentsId: 202,
+      },
     ]);
   });
 
@@ -452,5 +523,41 @@ describe("resident browser webviews", () => {
 
     expect(webview?.isConnected).toBe(false);
     expect(takeResidentBrowserWebview("browser-closed")).toBeNull();
+  });
+
+  it("keeps browsers presented during a drag from taking the pointer", () => {
+    const presented = presentTestBrowser("browser-before-drag");
+    const parked = ensureTestBrowser({
+      browserId: "browser-parked",
+      workspaceId: "workspace-drag",
+      url: "https://example.com",
+    });
+
+    const release = suspendBrowserSurfacePointerEvents();
+    expect(presented.surface.style.pointerEvents).toBe("none");
+
+    // A layout update, and a browser that first appears, both happen mid-drag.
+    presented.present();
+    const arrived = presentTestBrowser("browser-during-drag");
+    expect(presented.surface.style.pointerEvents).toBe("none");
+    expect(arrived.surface.style.pointerEvents).toBe("none");
+
+    release();
+    expect(presented.surface.style.pointerEvents).toBe("auto");
+    expect(arrived.surface.style.pointerEvents).toBe("auto");
+    expect(parked?.parentElement?.style.pointerEvents).toBe("none");
+  });
+
+  it("returns the pointer only after every holder releases it", () => {
+    const { surface } = presentTestBrowser("browser-two-holders");
+    const releaseFirst = suspendBrowserSurfacePointerEvents();
+    const releaseSecond = suspendBrowserSurfacePointerEvents();
+
+    releaseFirst();
+    releaseFirst();
+    expect(surface.style.pointerEvents).toBe("none");
+
+    releaseSecond();
+    expect(surface.style.pointerEvents).toBe("auto");
   });
 });

@@ -83,7 +83,13 @@ export interface SeedDaemonClient {
     workspace: SeedWorkspaceDescriptor | null;
     error: string | null;
   }>;
-  archiveWorkspace(workspaceId: string): Promise<{ error: string | null }>;
+  archiveWorkspace(
+    workspaceId: string,
+  ): Promise<{ archivedAt: string | null; error: string | null }>;
+  listArchivedWorkspaces(options: {
+    limit: number;
+    includeBackground?: boolean;
+  }): Promise<{ workspaces: { projectId: string }[] }>;
   /**
    * Force the daemon to recompute its git snapshot and diff for a checkout,
    * mirroring the UI's manual refresh. Tests use this to make an out-of-band
@@ -168,6 +174,11 @@ export interface SeedDaemonClient {
     timeout?: number,
   ): Promise<{ status: string }>;
   cancelAgent(agentId: string): Promise<void>;
+  respondToPermission(
+    agentId: string,
+    requestId: string,
+    response: { behavior: "allow" },
+  ): Promise<void>;
   sendAgentMessage(
     agentId: string,
     text: string,
@@ -176,15 +187,27 @@ export interface SeedDaemonClient {
   listAgentBackgroundWork(
     agentId: string,
   ): Promise<import("@getpaseo/client").PaseoAgentBackgroundWorkItem[]>;
+  scheduleCreate(options: {
+    prompt: string;
+    name?: string | null;
+    cadence: { type: "cron"; expression: string; timezone?: string };
+    target: { type: "agent"; agentId: string };
+  }): Promise<{ schedule: { id: string } | null; error: string | null }>;
+  scheduleDelete(options: { id: string }): Promise<unknown>;
   waitForFinish(
     agentId: string,
     timeout?: number,
   ): Promise<{ status: string; final?: { lastError?: string | null } | null }>;
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   refreshAgent(agentId: string): Promise<unknown>;
-  fetchAgent(options: {
-    agentId: string;
-  }): Promise<{ agent: { id: string; archivedAt?: string | null } } | null>;
+  fetchAgent(options: { agentId: string }): Promise<{
+    agent: {
+      id: string;
+      status: string;
+      archivedAt?: string | null;
+      pendingPermissions: Array<{ id: string }>;
+    };
+  } | null>;
   getLastServerInfoMessage(): {
     features?: {
       projectAdd?: boolean;
@@ -212,6 +235,16 @@ export interface SeedDaemonClient {
     handler: (event: { terminalId: string; type: string; data?: Uint8Array }) => void,
   ): () => void;
   killTerminal(terminalId: string): Promise<{ error: string | null }>;
+  scheduleCreate(input: {
+    name?: string;
+    prompt: string;
+    cadence: { type: "cron"; expression: string };
+    target: { type: "agent"; agentId: string };
+    runOnCreate?: boolean;
+  }): Promise<{ schedule: { id: string } | null; error: string | null }>;
+  schedulePause(input: { id: string }): Promise<unknown>;
+  scheduleResume(input: { id: string }): Promise<unknown>;
+  scheduleDelete(input: { id: string }): Promise<unknown>;
 }
 
 export async function connectSeedClient(options?: {
