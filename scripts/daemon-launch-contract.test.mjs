@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -79,4 +82,50 @@ test("every executable daemon entrypoint enters the supervisor", async () => {
   assert.doesNotMatch(nixPackage, /--set(-default)?\s+NODE_ENV\b/);
   assert.doesNotMatch(nixModule, /\bNODE_ENV\b\s*=/);
   assert.doesNotMatch(nixModule, /\bPASEO_NODE_ENV\b/);
+});
+
+// Runs a command through the dev-home wrapper the same way `npm run cli` does and returns the
+// PASEO_HOME it resolved, with only the given variables in the environment.
+function resolveDevHome(env) {
+  return execFileSync(
+    "bash",
+    [join(repoRoot, "scripts", "dev-home.sh"), "printenv", "PASEO_HOME"],
+    {
+      env: { PATH: process.env.PATH, ...env },
+      encoding: "utf8",
+    },
+  ).trim();
+}
+
+test("dev scripts ignore the PASEO_HOME a Paseo agent inherits from its daemon", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-dev-home-"));
+  try {
+    const daemonHome = join(root, "daemon-home");
+    const devRoot = join(root, "checkout");
+    const home = resolveDevHome({
+      HOME: root,
+      PASEO_DEV_ROOT: devRoot,
+      PASEO_HOME: daemonHome,
+      PASEO_AGENT_ID: "agent-1",
+    });
+    assert.equal(home, join(devRoot, ".dev", "paseo-home"));
+    assert.equal(existsSync(daemonHome), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("dev scripts use an explicit PASEO_HOME outside a Paseo agent", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-dev-home-"));
+  try {
+    const explicitHome = join(root, "explicit-home");
+    const home = resolveDevHome({
+      HOME: root,
+      PASEO_DEV_ROOT: join(root, "checkout"),
+      PASEO_HOME: explicitHome,
+    });
+    assert.equal(home, explicitHome);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

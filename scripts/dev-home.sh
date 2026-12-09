@@ -44,6 +44,12 @@ resolve_dev_daemon_endpoint() {
 }
 
 configure_dev_paseo_home() {
+  # A Paseo agent inherits PASEO_HOME from the daemon running it. Using that home would point the
+  # dev daemon and desktop at live state and can restart the daemon the agent runs on.
+  if [ -n "${PASEO_AGENT_ID:-}" ]; then
+    unset PASEO_HOME
+  fi
+
   if [ -n "${PASEO_HOME:-}" ]; then
     export PASEO_HOME
     if [ -n "${PASEO_DEV_SEED_HOME:-}" ]; then

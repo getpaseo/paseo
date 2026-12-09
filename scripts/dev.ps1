@@ -4,6 +4,12 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $env:PATH = "$ScriptDir\..\node_modules\.bin;$env:PATH"
 
+# A Paseo agent inherits PASEO_HOME from the daemon running it. Using that home would point dev
+# at live state and can restart the daemon the agent runs on.
+if ($env:PASEO_AGENT_ID) {
+    Remove-Item Env:PASEO_HOME -ErrorAction SilentlyContinue
+}
+
 # Derive PASEO_HOME: stable name for worktrees, temporary dir otherwise
 if (-not $env:PASEO_HOME) {
     $GitDir = git rev-parse --git-dir 2>$null
