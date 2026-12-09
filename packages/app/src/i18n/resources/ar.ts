@@ -1304,7 +1304,11 @@ export const ar: TranslationResources = {
       projectUnavailable: "لم يعد المشروع متاحًا",
     },
     statusGroupAccessibility: "مجموعة {{label}}",
+    heartbeatCount_zero: "النبضات الدورية: {{count}}",
     heartbeatCount_one: "النبضات الدورية: {{count}}",
+    heartbeatCount_two: "النبضات الدورية: {{count}}",
+    heartbeatCount_few: "النبضات الدورية: {{count}}",
+    heartbeatCount_many: "النبضات الدورية: {{count}}",
     heartbeatCount_other: "النبضات الدورية: {{count}}",
     statusBucket: {
       needsInput: "تحتاج إدخالاً",

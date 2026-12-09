@@ -1322,6 +1322,8 @@ export const ru: TranslationResources = {
     },
     statusGroupAccessibility: "Группа «{{label}}»",
     heartbeatCount_one: "Периодических сигналов: {{count}}",
+    heartbeatCount_few: "Периодических сигналов: {{count}}",
+    heartbeatCount_many: "Периодических сигналов: {{count}}",
     heartbeatCount_other: "Периодических сигналов: {{count}}",
     statusBucket: {
       needsInput: "Ожидает ввода",
