@@ -120,3 +120,20 @@ test("requested shutdown before first readiness exits successfully", async () =>
   expect(result.code).toBe(0);
   expect(result.events).toEqual([null]);
 });
+
+test("fatal worker intent after readiness exits supervisor non-zero without respawning", async () => {
+  const result = await runWorker(`
+    import { existsSync, writeFileSync } from "node:fs";
+    const marker = process.argv[1] + ".started";
+    if (existsSync(marker)) process.exit(0);
+    writeFileSync(marker, "started");
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    process.send({ type: "paseo:ready", listen: "test-endpoint", serverId: "srv_test" });
+    process.send({ type: "paseo:fatal", reason: "required plugin exited", keepTerminals: false });
+  `);
+  expect(result.code).toBe(1);
+  expect(result.output).not.toContain("Restarting worker");
+  expect(result.events).toEqual(["test-endpoint", null]);
+});

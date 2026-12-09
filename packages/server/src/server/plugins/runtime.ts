@@ -219,6 +219,7 @@ interface PluginRuntimeDependencies {
   settingsDirectory?: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
+  onUnexpectedExit?: (pluginId: string, reason: string) => void;
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
 }
@@ -398,6 +399,7 @@ export class PluginRuntime {
   private readonly spawnChild: () => PluginChild;
   private sessionHost: PluginPaseoSessionHost | null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
+  private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
   private readonly notifications: PluginNotificationDispatcher;
   /** What `agent.open.before` plugins attached to each live session. */
   readonly sessionAttachments: SessionAttachments;
@@ -436,6 +438,11 @@ export class PluginRuntime {
   subscribe(listener: (pluginId: string, error?: string) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  subscribeUnexpectedExit(listener: (pluginId: string, reason: string) => void): () => void {
+    this.unexpectedExitListeners.add(listener);
+    return () => this.unexpectedExitListeners.delete(listener);
   }
 
   async startPlugin(
@@ -1823,7 +1830,12 @@ export class PluginRuntime {
       exposure.onClosed(`Plugin process exited: ${loaded.id}`);
     }
     await loaded.sessionClosed;
-    if (wasPublished) this.notify(loaded.id, `Plugin process exited: ${loaded.id}`);
+    if (wasPublished) {
+      const reason = `Plugin process exited: ${loaded.id}`;
+      this.notify(loaded.id, reason);
+      this.dependencies.onUnexpectedExit?.(loaded.id, reason);
+      for (const listener of this.unexpectedExitListeners) listener(loaded.id, reason);
+    }
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {

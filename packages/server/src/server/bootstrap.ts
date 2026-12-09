@@ -361,6 +361,11 @@ export type DaemonLifecycleIntent =
       requestId: string;
       reason: string;
       keepTerminals: boolean;
+    }
+  | {
+      type: "fatal";
+      reason: string;
+      keepTerminals: false;
     };
 
 export interface PaseoDaemonConfig {
@@ -726,6 +731,21 @@ async function assemblePaseoDaemon({
     }),
     builtinPlugins: resolveBuiltinPluginLoader(dependencies),
     settingsDirectory: path.join(config.paseoHome, "plugin-settings"),
+    onRequiredPluginFailure: ({ pluginId, reason }) => {
+      const message = `Required plugin "${pluginId}" stopped unexpectedly (${reason}). Stopping daemon to fail closed. Fix the plugin, or clear the required flag with "paseo plugin unrequire ${pluginId} --offline" or in config.json.`;
+      logger.fatal({ pluginId, reason }, message);
+      if (config.onLifecycleIntent) {
+        config.onLifecycleIntent({
+          type: "fatal",
+          reason: message,
+          keepTerminals: false,
+        });
+        return;
+      }
+      void stop({ keepTerminals: false }).catch((stopError) => {
+        logger.error({ err: stopError }, "Failed to stop daemon after required plugin failure");
+      });
+    },
   });
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
@@ -1550,7 +1570,8 @@ async function assemblePaseoDaemon({
     createPaseoWorktreeWorkspace: createSchedulePaseoWorktreeExternal,
     archiveWorkspace: archiveScheduleWorkspaceExternal,
   });
-  await scheduleService.start();
+  // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
+  await scheduleService.recover();
 
   const changeRequestWatches = createChangeRequestWatches({
     router: createChangeRequestRouter({ forgeResolver }),
@@ -1587,7 +1608,7 @@ async function assemblePaseoDaemon({
       logger.warn({ err: error, agentId }, "Failed to complete schedules for archived agent");
     }
   });
-  logger.info({ elapsed: elapsed() }, "Schedule service initialized");
+  logger.info({ elapsed: elapsed() }, "Schedule service recovered");
   logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
   // Startup loads persisted agent history once before restoring the registry.
   const persistedRecords = await agentStorage.listAll();
@@ -2114,6 +2135,8 @@ async function assemblePaseoDaemon({
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
+            // Scheduled runs open agents, so dispatch waits until plugins have started.
+            await scheduleService.start();
             providerSnapshotManager.settlePluginProviders();
             connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
             // Queues are restored before anything can prompt an agent or observe it as finished.
@@ -2182,6 +2205,7 @@ async function assemblePaseoDaemon({
       speechService.start();
       scriptHealthMonitor.start();
     } catch (error) {
+      await scheduleService.stop().catch(() => undefined);
       agentMcpTokens.clear();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);

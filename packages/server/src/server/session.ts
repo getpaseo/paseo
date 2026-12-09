@@ -641,6 +641,10 @@ export interface SessionOptions {
     reloadPlugin(pluginId: string): Promise<import("@getpaseo/protocol/messages").PluginListItem>;
     enablePlugin(pluginId: string): Promise<import("@getpaseo/protocol/messages").PluginListItem>;
     disablePlugin(pluginId: string): Promise<import("@getpaseo/protocol/messages").PluginListItem>;
+    setPluginRequired?(
+      pluginId: string,
+      required: boolean,
+    ): Promise<import("@getpaseo/protocol/messages").PluginListItem>;
     removePlugin(pluginId: string): Promise<void>;
     subscribe(listener: (pluginId: string) => void): () => void;
     subscribeSettings?(listener: (pluginId: string, settingsId: string) => void): () => void;
@@ -3118,6 +3122,26 @@ export class Session {
     }
   }
 
+  private requirePluginRuntime() {
+    if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
+    return this.pluginRuntime;
+  }
+
+  private dispatchPluginAction(
+    type:
+      | "plugin.reload.response"
+      | "plugin.enable.response"
+      | "plugin.disable.response"
+      | "plugin.set_required.response",
+    requestId: string,
+    action: Promise<import("@getpaseo/protocol/messages").PluginListItem>,
+  ): Promise<void> {
+    return action.then((plugin) => {
+      this.emit({ type, payload: { requestId, plugin } });
+      return undefined;
+    });
+  }
+
   private dispatchPluginMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     if (msg.type === "plugin.list.request") {
       return (this.pluginRuntime?.listPlugins() ?? Promise.resolve([])).then((plugins) => {
@@ -3129,53 +3153,54 @@ export class Session {
       });
     }
     if (msg.type === "plugin.logs.get.request") {
-      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
+      const runtime = this.requirePluginRuntime();
       this.emit({
         type: "plugin.logs.get.response",
         payload: {
           requestId: msg.requestId,
           pluginId: msg.pluginId,
-          entries: this.pluginRuntime.getLogs(msg.pluginId),
+          entries: runtime.getLogs(msg.pluginId),
         },
       });
       return undefined;
     }
     if (msg.type === "plugin.reload.request") {
-      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      return this.pluginRuntime.reloadPlugin(msg.pluginId).then((plugin) => {
-        this.emit({
-          type: "plugin.reload.response",
-          payload: { requestId: msg.requestId, plugin },
-        });
-        return undefined;
-      });
+      return this.dispatchPluginAction(
+        "plugin.reload.response",
+        msg.requestId,
+        this.requirePluginRuntime().reloadPlugin(msg.pluginId),
+      );
     }
     if (msg.type === "plugin.enable.request") {
-      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      return this.pluginRuntime.enablePlugin(msg.pluginId).then((plugin) => {
-        this.emit({
-          type: "plugin.enable.response",
-          payload: { requestId: msg.requestId, plugin },
-        });
-        return undefined;
-      });
+      return this.dispatchPluginAction(
+        "plugin.enable.response",
+        msg.requestId,
+        this.requirePluginRuntime().enablePlugin(msg.pluginId),
+      );
     }
     if (msg.type === "plugin.disable.request") {
-      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      return this.pluginRuntime.disablePlugin(msg.pluginId).then((plugin) => {
-        this.emit({
-          type: "plugin.disable.response",
-          payload: { requestId: msg.requestId, plugin },
-        });
-        return undefined;
-      });
+      return this.dispatchPluginAction(
+        "plugin.disable.response",
+        msg.requestId,
+        this.requirePluginRuntime().disablePlugin(msg.pluginId),
+      );
+    }
+    if (msg.type === "plugin.set_required.request") {
+      const runtime = this.requirePluginRuntime();
+      if (!runtime.setPluginRequired) throw new Error("Plugin service is unavailable");
+      return this.dispatchPluginAction(
+        "plugin.set_required.response",
+        msg.requestId,
+        runtime.setPluginRequired(msg.pluginId, msg.required),
+      );
     }
     if (msg.type === "plugin.remove.request") {
-      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      return this.pluginRuntime.removePlugin(msg.pluginId).then(() => {
-        this.emit({ type: "plugin.remove.response", payload: { requestId: msg.requestId } });
-        return undefined;
-      });
+      return this.requirePluginRuntime()
+        .removePlugin(msg.pluginId)
+        .then(() => {
+          this.emit({ type: "plugin.remove.response", payload: { requestId: msg.requestId } });
+          return undefined;
+        });
     }
     if (msg.type === "plugin.catalog.get.request") {
       const cached = new Map(

@@ -7626,6 +7626,20 @@ export class DaemonClientCore {
     return this.managePlugin("disable", pluginId);
   }
 
+  async setPluginRequired(pluginId: string, required: boolean): Promise<PluginListItem> {
+    // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09 once daemon floor supports required plugins.
+    if (this.getLastServerInfoMessage()?.features?.pluginRequired !== true) {
+      throw new Error("Update the host to configure required plugins.");
+    }
+    const requestId = this.createRequestId();
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "plugin.set_required.request", requestId, pluginId, required },
+      responseType: "plugin.set_required.response",
+    });
+    return payload.plugin;
+  }
+
   async removePlugin(pluginId: string): Promise<void> {
     const requestId = this.createRequestId();
     await this.sendCorrelatedSessionRequest({
