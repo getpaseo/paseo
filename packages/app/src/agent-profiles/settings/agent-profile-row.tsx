@@ -47,6 +47,7 @@ export const ROSTER_COL_RUNTIME_WIDTH = 248;
 export const ROSTER_TRAILING_WIDTH = bySizing({ touch: TOUCH_TARGET + 14, pointer: 42 });
 
 const ROW_MIN_HEIGHT = bySizing({ touch: TOUCH_TARGET + 16, pointer: 56 });
+const KEBAB_WIDTH = bySizing(ICON_BUTTON_SIZES.small);
 const KEBAB_GLYPH_SIZE = ICON_SIZE.sm;
 // The kebab's hitbox is larger than its glyph; it overhangs the row so the glyph sits on the
 // card's trailing rail and the hitbox does not make the row taller.
@@ -394,8 +395,7 @@ export function AgentProfileRow({
     [showRowAffordances],
   );
 
-  const chevronColor =
-    isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
+  const chevronColor = isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
   const trailingChevron = useMemo(
     () =>
       isStacked ? null : (
@@ -469,6 +469,12 @@ export function AgentProfileRow({
       />
     </PressRow>
   );
+}
+
+// The roster header's trailing column holds the kebab, a gap and the chevron's glyph. The kebab's
+// width follows the same sizing as the column, so each breakpoint gets its own leading space.
+function kebabLeadingSpace(columnWidth: number, kebabWidth: number, gap: number) {
+  return columnWidth - kebabWidth - gap - (ICON_SIZE.sm - gap);
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -608,14 +614,10 @@ const styles = StyleSheet.create((theme) => ({
   // The kebab and chevron end the row in the roster header's trailing column, the kebab a
   // spacing[1] before the chevron.
   kebabSlot: {
-    marginLeft: mapLayout(
-      ROSTER_TRAILING_WIDTH,
-      (width) =>
-        width -
-        ICON_BUTTON_SIZES.small.pointer -
-        theme.spacing[1] -
-        (ICON_SIZE.sm - theme.spacing[1]),
-    ),
+    marginLeft: {
+      xs: kebabLeadingSpace(ROSTER_TRAILING_WIDTH.xs, KEBAB_WIDTH.xs, theme.spacing[1]),
+      md: kebabLeadingSpace(ROSTER_TRAILING_WIDTH.md, KEBAB_WIDTH.md, theme.spacing[1]),
+    },
     alignItems: "center",
     justifyContent: "center",
   },

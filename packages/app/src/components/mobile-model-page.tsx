@@ -567,11 +567,7 @@ function CollapsibleSectionHeader({
   const content = (
     <>
       <View style={styles.glyph}>{leading}</View>
-      <Text
-        style={styles.sectionTitle}
-        numberOfLines={1}
-        testID={onToggle ? undefined : testID}
-      >
+      <Text style={styles.sectionTitle} numberOfLines={1} testID={onToggle ? undefined : testID}>
         {title}
       </Text>
     </>
