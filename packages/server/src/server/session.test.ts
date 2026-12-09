@@ -551,6 +551,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
         message: "ready",
       },
     ],
+    getMedia: async () => ({ mimeType: "image/png", data: "iVBORw0KGgo=" }),
     installDirectory: async () => plugin,
     inspectDirectory: async () => ({ id: "example" }),
     reloadPlugin: async () => plugin,
@@ -581,6 +582,12 @@ test("routes plugin requests and releases its owned catalog subscription on clea
     pluginId: "example",
   });
   await session.handleMessage({
+    type: "plugin.media.get.request",
+    requestId: "media",
+    pluginId: "example",
+    path: "assets/preview.png",
+  });
+  await session.handleMessage({
     type: "plugin.directory.install.request",
     requestId: "install",
     path: "/plugins/example",
@@ -605,12 +612,22 @@ test("routes plugin requests and releases its owned catalog subscription on clea
   expect(messages.map((message) => message.type)).toEqual([
     "plugin.list.response",
     "plugin.logs.get.response",
+    "plugin.media.get.response",
     "plugin.directory.install.response",
     "plugin.reload.response",
     "plugin.disable.response",
     "plugin.remove.response",
     "status",
   ]);
+  expect(messages[2]).toEqual({
+    type: "plugin.media.get.response",
+    payload: {
+      requestId: "media",
+      pluginId: "example",
+      path: "assets/preview.png",
+      asset: { mimeType: "image/png", data: "iVBORw0KGgo=" },
+    },
+  });
   expect(messages.at(-1)).toEqual({
     type: "status",
     payload: { status: "plugin_catalog_changed", pluginId: "example" },
@@ -731,6 +748,7 @@ test("leaves out the client bundles a catalog request already holds", async () =
     restoreWorktree: async () => null,
     listPlugins: async () => [],
     getLogs: () => [],
+    getMedia: async () => null,
     installDirectory: async () => {
       throw new Error("Unexpected install");
     },

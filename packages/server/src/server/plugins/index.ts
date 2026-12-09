@@ -8,6 +8,7 @@ import {
   PluginIdSchema,
   type PluginLogEntry,
   type PluginListItem,
+  type PluginMediaAsset,
   type PluginSource,
   type PluginSourceStatusItem,
   type PluginSourceUpdateItem,
@@ -22,6 +23,7 @@ import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import { type ManagedPluginCandidate, ManagedPluginSources } from "./managed-source.js";
 import { readPluginManifest } from "./manifest.js";
+import { readPluginMediaAsset } from "./media.js";
 import { expandTilde } from "../../utils/path.js";
 import { runPluginBuild } from "./preparation.js";
 import { PluginRuntime, type PluginWorktreeManagerRuntime } from "./runtime.js";
@@ -387,6 +389,13 @@ export class PluginService {
       this.requireSource(pluginId);
     }
     return this.runtime.getLogs(pluginId);
+  }
+
+  async getMedia(pluginId: string, mediaPath: string): Promise<PluginMediaAsset | null> {
+    const source = this.requireSource(pluginId);
+    const directory = path.resolve(source.path);
+    const manifest = await readPluginManifest(directory);
+    return readPluginMediaAsset(directory, manifest.media, mediaPath);
   }
 
   catalog(): ReturnType<PluginRuntime["catalog"]> {

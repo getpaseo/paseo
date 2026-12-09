@@ -683,6 +683,37 @@ export default function contribute(server) {
     expect(entries).toEqual([]);
   });
 
+  it("reads declared local media images for both enabled and disabled directory plugins", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    const pluginDir = await mkdtemp(path.join(tmpdir(), "paseo-plugin-media-src-"));
+    roots.push(home, pluginDir);
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    await mkdir(path.join(pluginDir, "assets"), { recursive: true });
+    await writeFile(path.join(pluginDir, "assets", "preview.png"), pngBytes);
+    await writeFile(
+      path.join(pluginDir, "paseo-plugin.json"),
+      JSON.stringify({
+        id: "media-example",
+        media: ["assets/preview.png", "assets/missing.png"],
+        requirements: { paseo: ">=0.11.0" },
+      }),
+    );
+
+    const service = createService(home, {
+      "media-example": { source: "directory", path: pluginDir, enabled: false },
+    });
+
+    await expect(service.getMedia("media-example", "assets/preview.png")).resolves.toEqual({
+      mimeType: "image/png",
+      data: pngBytes.toString("base64"),
+    });
+    await expect(service.getMedia("media-example", "assets/missing.png")).resolves.toBeNull();
+    await expect(service.getMedia("media-example", "paseo-plugin.json")).rejects.toThrow(
+      "path is not declared in manifest media",
+    );
+  });
+
   it("publishes each configured plugin after its startup state settles", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);

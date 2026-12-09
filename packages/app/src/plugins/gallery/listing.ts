@@ -49,6 +49,59 @@ export function listingImages(listing: PluginListing, language: string): string[
   return listing.media.filter((url) => pluginMediaKind(url) === "image");
 }
 
+const SUPPORTED_MEDIA_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
+
+export type LocalPluginMediaEntry =
+  | { kind: "remote"; key: string; url: string }
+  | { kind: "local"; key: string; path: string };
+
+function hasSupportedImageExtension(pathname: string): boolean {
+  const segment = pathname.split("/").pop() ?? "";
+  const dot = segment.lastIndexOf(".");
+  if (dot <= 0) return false;
+  return SUPPORTED_MEDIA_IMAGE_EXTENSIONS.has(segment.slice(dot + 1).toLowerCase());
+}
+
+function isRelativeAssetPath(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value === value.trim() &&
+    !value.startsWith("/") &&
+    !/[\\:?#\p{Cc}]/u.test(value) &&
+    !value.split("/").includes("..") &&
+    !value.endsWith("/") &&
+    value.split("/").at(-1) !== "."
+  );
+}
+
+/** Supported image entries from an installed plugin's manifest `media`, in display order. */
+export function installedPluginMediaEntries(
+  media: readonly string[] | undefined,
+): LocalPluginMediaEntry[] {
+  if (!media || media.length === 0) return [];
+  const seen = new Set<string>();
+  const entries: LocalPluginMediaEntry[] = [];
+  for (const entry of media) {
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    if (entry.startsWith("https://")) {
+      try {
+        const parsed = new URL(entry);
+        if (parsed.protocol === "https:" && hasSupportedImageExtension(parsed.pathname)) {
+          entries.push({ kind: "remote", key: entry, url: entry });
+        }
+      } catch {
+        // Ignore malformed URLs.
+      }
+      continue;
+    }
+    if (isRelativeAssetPath(entry) && hasSupportedImageExtension(entry)) {
+      entries.push({ kind: "local", key: entry, path: entry });
+    }
+  }
+  return entries;
+}
+
 /** First image URL for a card thumbnail in `language`, falling back to default media if localized media is video-only. */
 export function listingFirstImage(listing: PluginListing, language: string): string | undefined {
   return pluginFirstMediaImage({ plugin: listing, locale: language });

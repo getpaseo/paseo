@@ -611,6 +611,10 @@ export interface SessionOptions {
     restoreWorktree: import("./plugins/runtime.js").PluginWorktreeManagerRuntime["restoreWorktree"];
     listPlugins(): Promise<import("@getpaseo/protocol/messages").PluginListItem[]>;
     getLogs(pluginId: string): import("@getpaseo/protocol/messages").PluginLogEntry[];
+    getMedia(
+      pluginId: string,
+      path: string,
+    ): Promise<import("@getpaseo/protocol/messages").PluginMediaAsset | null>;
     installDirectory(input: {
       path: string;
       id?: string;
@@ -3139,6 +3143,21 @@ export class Session {
         },
       });
       return undefined;
+    }
+    if (msg.type === "plugin.media.get.request") {
+      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
+      return this.pluginRuntime.getMedia(msg.pluginId, msg.path).then((asset) => {
+        this.emit({
+          type: "plugin.media.get.response",
+          payload: {
+            requestId: msg.requestId,
+            pluginId: msg.pluginId,
+            path: msg.path,
+            asset,
+          },
+        });
+        return undefined;
+      });
     }
     if (msg.type === "plugin.reload.request") {
       if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");

@@ -99,7 +99,10 @@ English**), and put localized screenshots in `translations.<locale>.media`. See
 [icons and screenshots](/docs/plugins/publishing#icons-and-screenshots) and
 [other languages](/docs/plugins/publishing#other-languages) for accepted formats, before/after
 examples, and listing rules.
-Paseo validates the references without opening local assets or fetching URLs.
+Paseo validates `media` references during installation without opening files or fetching URLs.
+When you open an installed unlisted plugin in **Settings → Plugins**, Paseo loads declared
+relative image files (`PNG`, `JPG`, `JPEG`, `WebP`, `GIF`) from the plugin directory alongside
+any `HTTPS` image URLs in `media`.
 
 Unknown top-level fields are ignored. Known fields still validate, and unknown keys inside
 `requirements` are rejected so a misspelled constraint cannot silently skip a compatibility check.

@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -65,9 +66,11 @@ import { AuthorCard, DetailsCard } from "./plugin-sidebar";
 import { PluginUpdatesTab } from "./plugin-updates";
 import { PluginsOffAlert } from "./plugins-off-alert";
 import {
+  type ResolvedMediaItem,
   useLivePluginList,
   usePluginDirectory,
   usePluginListing,
+  usePluginLocalMedia,
   usePluginUpdates,
 } from "./queries";
 import { RelatedPluginsSection } from "./related-plugins";
@@ -226,12 +229,17 @@ function MediaImage({ url, onOpen }: { url: string; onOpen(url: string): void })
   );
 }
 
-/** The listing's screenshots in a row; one opens full size in the lightbox. */
-function MediaStrip({ urls }: { urls: string[] }) {
+function MediaLoadingTile() {
+  const pulse = useSkeletonPulse();
+  return <SkeletonPulse pulse={pulse} style={styles.media} />;
+}
+
+/** Preview screenshots in a row; pressing one opens it full size in the lightbox. */
+function MediaStrip({ items }: { items: readonly ResolvedMediaItem[] }) {
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
   const open = useCallback((uri: string) => setImage({ type: "uri", uri }), []);
   const close = useCallback(() => setImage(null), []);
-  if (urls.length === 0) return null;
+  if (items.length === 0) return null;
   return (
     <>
       <ScrollView
@@ -239,10 +247,15 @@ function MediaStrip({ urls }: { urls: string[] }) {
         showsHorizontalScrollIndicator={false}
         style={styles.mediaStrip}
         contentContainerStyle={styles.mediaRow}
+        testID="plugin-media-strip"
       >
-        {urls.map((url) => (
-          <MediaImage key={url} url={url} onOpen={open} />
-        ))}
+        {items.map((item) =>
+          item.status === "ready" ? (
+            <MediaImage key={item.key} url={item.url} onOpen={open} />
+          ) : (
+            <MediaLoadingTile key={item.key} />
+          ),
+        )}
       </ScrollView>
       <AttachmentLightbox source={image} onClose={close} />
     </>
@@ -562,6 +575,7 @@ function UnlistedPluginView({
   onRemoved(): void;
 }) {
   const { t } = useTranslation();
+  const mediaItems = usePluginLocalMedia(serverId, plugin?.id, plugin?.media);
   return (
     <View>
       {compact ? null : (
@@ -603,6 +617,7 @@ function UnlistedPluginView({
           <Alert size="sm" variant="error" title={model.updateError} />
         </View>
       ) : null}
+      <MediaStrip items={mediaItems} />
       {settings ? <PluginSettingsContent serverId={serverId} {...settings} /> : null}
       <SettingsSection title={t("settings.plugins.gallery.sections.details")}>
         <DetailsCard plugin={plugin} />
@@ -740,7 +755,13 @@ function ListedPluginLayout({
           <Alert size="sm" variant="error" title={model.updateError} />
         </View>
       ) : null}
-      <MediaStrip urls={listingImages(listing, i18n.language)} />
+      <MediaStrip
+        items={listingImages(listing, i18n.language).map((url) => ({
+          key: url,
+          status: "ready" as const,
+          url,
+        }))}
+      />
     </>
   );
 

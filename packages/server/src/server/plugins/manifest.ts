@@ -9,7 +9,7 @@ const PluginBuildCommandSchema = z
   .array(z.string().refine((argument) => argument.trim().length > 0))
   .min(1);
 // Manifest asset paths use forward slashes and stay inside the plugin package.
-const PluginAssetPathSchema = z
+export const PluginAssetPathSchema = z
   .string()
   .min(1)
   .refine(

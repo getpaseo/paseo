@@ -164,6 +164,7 @@ import type {
   ArchivedWorkspacePayload,
   PluginListItem,
   PluginLogEntry,
+  PluginMediaAsset,
   PluginSourceStatusItem,
   PluginSourceUpdateItem,
   PluginUpdateSelection,
@@ -7421,6 +7422,22 @@ export class DaemonClientCore {
       responseType: "plugin.logs.get.response",
     });
     return payload.entries;
+  }
+
+  /** One declared local preview image from an installed plugin directory. */
+  async getPluginMedia(pluginId: string, path: string): Promise<PluginMediaAsset | null> {
+    // COMPAT(pluginLocalMedia): added in v0.21.0; remove after 2027-06-09 once daemon floor serves local plugin media.
+    if (this.getLastServerInfoMessage()?.features?.pluginLocalMedia !== true) {
+      throw new Error("Update the host to preview local plugin media.");
+    }
+    const requestId = this.createRequestId();
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "plugin.media.get.request", requestId, pluginId, path },
+      responseType: "plugin.media.get.response",
+      timeout: 30_000,
+    });
+    return payload.asset;
   }
 
   async getAgentSkillsStatus(): Promise<AgentSkillsStatus> {

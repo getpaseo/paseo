@@ -2513,6 +2513,62 @@ test("gets a structured plugin log snapshot", async () => {
   ]);
 });
 
+test("fetches local plugin media when the host advertises pluginLocalMedia", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { pluginLocalMedia: true } });
+  await connectPromise;
+
+  const response = client.getPluginMedia("example", "assets/preview.png");
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "plugin.media.get.request",
+    pluginId: "example",
+    path: "assets/preview.png",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "plugin.media.get.response",
+      payload: {
+        requestId: request.requestId,
+        pluginId: "example",
+        path: "assets/preview.png",
+        asset: { mimeType: "image/png", data: "iVBORw0KGgo=" },
+      },
+    }),
+  );
+
+  await expect(response).resolves.toEqual({ mimeType: "image/png", data: "iVBORw0KGgo=" });
+});
+
+test("rejects getPluginMedia when the host does not advertise pluginLocalMedia", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { plugins: true } });
+  await connectPromise;
+
+  await expect(client.getPluginMedia("example", "assets/preview.png")).rejects.toThrow(
+    "Update the host to preview local plugin media.",
+  );
+  expect(mock.sent).toHaveLength(0);
+});
+
 describe("plugin catalog", () => {
   async function connectedClient(createStore?: (serverId: string) => PluginClientBundleStore) {
     const mock = createMockTransport();

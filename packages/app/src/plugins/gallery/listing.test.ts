@@ -5,6 +5,7 @@ import {
   featuredListings,
   filterDirectory,
   formatInstallCount,
+  installedPluginMediaEntries,
   listingFirstImage,
   listingImages,
   listingText,
@@ -147,5 +148,34 @@ describe("listing presentation", () => {
       ["acme/zeta", "gone/plugin", "acme/alpha"],
     );
     expect(ids(featuredListings(index))).toEqual(["acme/zeta", "acme/alpha"]);
+  });
+});
+
+describe("installedPluginMediaEntries", () => {
+  it("classifies local and remote image entries in order while skipping videos, svg, and duplicates", () => {
+    expect(
+      installedPluginMediaEntries([
+        "screenshots/1-home.png",
+        "screenshots/demo.mp4",
+        "https://cdn.example.com/2-settings.jpg?w=800",
+        "assets/logo.svg",
+        "screenshots/1-home.png",
+        "http://insecure.example.com/blocked.png",
+        "screenshots/3-dark.WEBP",
+      ]),
+    ).toEqual([
+      { kind: "local", key: "screenshots/1-home.png", path: "screenshots/1-home.png" },
+      {
+        kind: "remote",
+        key: "https://cdn.example.com/2-settings.jpg?w=800",
+        url: "https://cdn.example.com/2-settings.jpg?w=800",
+      },
+      { kind: "local", key: "screenshots/3-dark.WEBP", path: "screenshots/3-dark.WEBP" },
+    ]);
+  });
+
+  it("returns an empty list when media is absent or empty", () => {
+    expect(installedPluginMediaEntries(undefined)).toEqual([]);
+    expect(installedPluginMediaEntries([])).toEqual([]);
   });
 });

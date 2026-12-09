@@ -1817,6 +1817,13 @@ export const PluginLogsGetRequestSchema = z.object({
   pluginId: PluginIdSchema,
 });
 
+export const PluginMediaGetRequestSchema = z.object({
+  type: z.literal("plugin.media.get.request"),
+  requestId: z.string(),
+  pluginId: PluginIdSchema,
+  path: z.string().min(1),
+});
+
 export const PluginDirectoryInstallRequestSchema = z.object({
   type: z.literal("plugin.directory.install.request"),
   requestId: z.string(),
@@ -3998,6 +4005,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   PluginCatalogGetRequestSchema,
   PluginListRequestSchema,
   PluginLogsGetRequestSchema,
+  PluginMediaGetRequestSchema,
   PluginDirectoryInstallRequestSchema,
   PluginDirectoryInspectRequestSchema,
   PluginSourceInstallRequestSchema,
@@ -4458,6 +4466,8 @@ export const ServerInfoStatusPayloadSchema = z
         pluginRegistry: z.boolean().optional(),
         // COMPAT(pluginRegistryScorecards): added in v0.18.2, remove gate after 2027-06-01.
         pluginRegistryScorecards: z.boolean().optional(),
+        // COMPAT(pluginLocalMedia): added in v0.21.0, remove gate after 2027-06-09.
+        pluginLocalMedia: z.boolean().optional(),
         // COMPAT(pluginThemes): added in v0.5.0, remove gate after 2027-08-20.
         // A daemon that predates this flag keeps `addTheme` in the server bundle it compiles,
         // so a theme plugin cannot start there at all.
@@ -8203,6 +8213,22 @@ export const PluginLogsGetResponseSchema = z.object({
   }),
 });
 
+export const PluginMediaAssetSchema = z.object({
+  data: z.string(),
+  mimeType: z.string(),
+});
+export type PluginMediaAsset = z.infer<typeof PluginMediaAssetSchema>;
+
+export const PluginMediaGetResponseSchema = z.object({
+  type: z.literal("plugin.media.get.response"),
+  payload: z.object({
+    requestId: z.string(),
+    pluginId: PluginIdSchema,
+    path: z.string(),
+    asset: PluginMediaAssetSchema.nullable(),
+  }),
+});
+
 export const PluginDirectoryInstallResponseSchema = z.object({
   type: z.literal("plugin.directory.install.response"),
   payload: z.object({ requestId: z.string(), plugin: PluginListItemSchema }),
@@ -8398,6 +8424,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PluginCatalogGetResponseSchema,
   PluginListResponseSchema,
   PluginLogsGetResponseSchema,
+  PluginMediaGetResponseSchema,
   PluginDirectoryInstallResponseSchema,
   PluginDirectoryInspectResponseSchema,
   PluginSourceInstallResponseSchema,
