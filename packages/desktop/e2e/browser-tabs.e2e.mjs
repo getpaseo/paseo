@@ -26,6 +26,10 @@ import {
 } from "./browser-focus.electron.mjs";
 import { runBrowserPermissionsRegression } from "./browser-permissions.electron.mjs";
 import { runBrowserTabDragRegression } from "./browser-tab-drag.electron.mjs";
+import {
+  renderNewTabPlacementFixture,
+  runBrowserNewTabPlacementRegression,
+} from "./browser-new-tab-placement.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
@@ -266,6 +270,15 @@ async function startTargetPage() {
   const fillFixture = await buildFillFixture();
   const focusFixture = buildFocusFixture();
   const server = createServer((request, response) => {
+    const newTabPlacementFixture = renderNewTabPlacementFixture(request.url ?? "");
+    if (newTabPlacementFixture !== null) {
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      response.end(newTabPlacementFixture);
+      return;
+    }
     if (request.url?.startsWith("/profile-account")) {
       response.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
@@ -1756,6 +1769,30 @@ async function main() {
         await dragClient.close();
       }
     };
+    const checkNewTabPlacement = async () => {
+      const workspaceId = workspaceIds[2];
+      const agentId = await createCallerAgent(daemonPort, paseoHome, workspaceId);
+      const placementClient = await connectBrowserToolClient(daemonPort, paseoHome, agentId);
+      try {
+        return await runBrowserNewTabPlacementRegression({
+          page,
+          call: (name, args) => callBrowserTool(placementClient, name, args),
+          evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
+          serverId: status.serverId,
+          workspaceId,
+          targetUrl: target.url,
+          artifactDir,
+        });
+      } finally {
+        await placementClient.close();
+      }
+    };
+    if (process.env.PASEO_DESKTOP_BROWSER_NEW_TAB_PLACEMENT_ONLY === "1") {
+      const newTabPlacement = await checkNewTabPlacement();
+      writeJson(path.join(artifactDir, "result.json"), { newTabPlacement });
+      console.log("Browser new-tab placement regression passed.");
+      return;
+    }
     if (process.env.PASEO_DESKTOP_BROWSER_TAB_DRAG_ONLY === "1") {
       const tabDrag = await checkTabDrag();
       writeJson(path.join(artifactDir, "result.json"), { tabDrag });
@@ -1856,6 +1893,7 @@ async function main() {
     });
     const permissions = await checkPermissions(client);
     const pluginLinks = await checkPluginLinks();
+    const newTabPlacement = await checkNewTabPlacement();
     const tabDrag = await checkTabDrag();
     const routingClient = await connectBrowserToolClient(
       daemonPort,
@@ -1884,6 +1922,7 @@ async function main() {
       pluginLinks,
       adaptiveTheme,
       browserHostRouting: "passed",
+      newTabPlacement,
       tabDrag,
       profiles,
     });

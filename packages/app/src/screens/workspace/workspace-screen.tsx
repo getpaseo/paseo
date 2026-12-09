@@ -144,7 +144,11 @@ import {
   useWorkspaceNewTabKeyboardAction,
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
-import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
+import {
+  buildBrowserNewTabOpenInput,
+  useDesktopBrowserNewTabRequests,
+  type ResolvedBrowserNewTabRequest,
+} from "@/desktop/browser/new-tab-requests";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
 import { WindowChromeRegion } from "@/utils/desktop-window";
@@ -1875,7 +1879,7 @@ function WorkspaceScreenContent({
   );
 
   const handleOpenUrlInBrowserTab = useCallback(
-    (url: string, request?: { sourceBrowserId?: string }) => {
+    (url: string, request?: Partial<ResolvedBrowserNewTabRequest>) => {
       if (!persistenceKey || !getIsElectron()) {
         return;
       }
@@ -1887,13 +1891,18 @@ function WorkspaceScreenContent({
         profileSlug: sourceRecord?.profileSlug,
         ...(sourceRecord?.routingMode ? { routingMode: sourceRecord.routingMode } : {}),
       });
-      openWorkspaceTabFocused(
-        persistenceKey,
-        { kind: "browser", browserId },
-        FOCUSED_PANE_PLACEMENT,
+      openTab(
+        buildBrowserNewTabOpenInput({
+          workspaceKey: persistenceKey,
+          browserId,
+          request:
+            request?.sourceTabId && request?.sourcePaneId
+              ? { sourceTabId: request.sourceTabId, sourcePaneId: request.sourcePaneId }
+              : undefined,
+        }),
       );
     },
-    [openWorkspaceTabFocused, persistenceKey],
+    [openTab, persistenceKey],
   );
 
   useDesktopBrowserNewTabRequests({
