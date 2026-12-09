@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createPluginHosts, type PluginHostsSource } from "./index";
 
@@ -74,6 +74,19 @@ describe("plugin host access", () => {
     expect(() => h.runtime.getPaseoClient("missing")).toThrow("Unknown Paseo host: missing");
     expect(() => h.runtime.getPaseoClient("b")).toThrow("Paseo host is disconnected: b");
     h.lifetime.abort();
+  });
+
+  it("routes RPC to the requested online host and refuses disconnected targets", async () => {
+    const h = registry();
+    const client = connection("b");
+    const invoke = vi.spyOn(client, "invokePluginRpc").mockResolvedValue({ ok: true });
+    h.snapshots.set("b", { connectionStatus: "online", client });
+    await expect(h.runtime.invoke("b", "inbox", "list", {})).resolves.toEqual({ ok: true });
+    expect(invoke).toHaveBeenCalledWith("inbox", "list", {});
+    expect(() => h.runtime.invoke("a", "inbox", "list", {})).toThrow("disconnected");
+    h.lifetime.abort();
+    expect(() => h.runtime.invoke("b", "inbox", "list", {})).toThrow("stopped");
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it("isolates installation lifetimes and releases APIs when a connection is replaced", async () => {

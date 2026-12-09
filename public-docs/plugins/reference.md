@@ -3693,6 +3693,10 @@ To wake or message an agent without interrupting an active turn, call `paseo.age
 
 ### Discover hosts and target another host
 
+Use `callHostRpc(serverId, contract, input)` from `@getpaseo/plugin/client` to invoke the
+same installation ID's RPC on an online host configured in the app. The target daemon must
+have that plugin enabled. A missing or disconnected target rejects the call.
+
 Use `useHosts()` to display configured hosts and `getPaseoClient(serverId)` in an action callback
 to run SDK operations on one of them:
 
