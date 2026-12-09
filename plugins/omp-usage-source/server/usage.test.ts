@@ -524,6 +524,23 @@ describe("OmpUsageSource", () => {
     expect(allAccounts).toHaveLength(2);
   });
 
+  test.runIf(process.platform === "win32")(
+    "finds a bare omp command script on PATH on Windows",
+    async () => {
+      const script = await writeFakeOmp(
+        "omp-shim.mjs",
+        `process.stdout.write(JSON.stringify({ generatedAt: 1750000000000, reports: [${JSON.stringify(anthropicReport())}] }));`,
+      );
+      await writeFile(join(tempDir, "omp.cmd"), `@"${process.execPath}" "${script}" %*\r\n`);
+      const source = new OmpUsageSource();
+      const accounts = await source.discover({
+        kind: "global",
+        launch: commandLaunch("omp", [], { PATH: tempDir }),
+      });
+      expect(accounts.length).toBeGreaterThan(0);
+    },
+  );
+
   test("handles missing binary, unsupported older omp versions, and malformed JSON non-fatally", async () => {
     const source = new OmpUsageSource();
 
@@ -532,6 +549,14 @@ describe("OmpUsageSource", () => {
       await source.discover({
         kind: "global",
         launch: commandLaunch(join(tempDir, "nonexistent-omp")),
+      }),
+    ).toEqual([]);
+
+    // Missing bare command name: on Windows it must not reach cmd.exe's "not recognized" error.
+    expect(
+      await source.discover({
+        kind: "global",
+        launch: commandLaunch("omp", [], { PATH: tempDir }),
       }),
     ).toEqual([]);
 
