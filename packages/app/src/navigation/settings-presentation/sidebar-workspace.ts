@@ -47,6 +47,20 @@ export function resolveSettingsSidebarWorkspace(input: {
   return null;
 }
 
+export function resolveSettingsSidebarGesturesEnabled(input: {
+  presentation: LeftSidebarPresentation;
+  pathname: string | null | undefined;
+}): boolean {
+  return (
+    input.presentation === "overlay" ||
+    (input.presentation === "suspended" && input.pathname === "/settings")
+  );
+}
+
+export function useHasSettingsSidebarVisit(): boolean {
+  return useStore(selection.store, (state) => state.sidebarReturn !== null);
+}
+
 export function useSettingsSidebarWorkspace(): ActiveWorkspaceSelection | null {
   const workspace = useStore(selection.store, selectSettingsSidebarWorkspace);
   const pathname = usePathname();

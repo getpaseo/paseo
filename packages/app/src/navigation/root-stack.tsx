@@ -1,6 +1,7 @@
 import { Stack } from "expo-router";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useHasSettingsSidebarVisit } from "@/navigation/settings-presentation/sidebar-workspace";
 import { ThemedStack } from "./themed-stack";
 
 export const ROOT_STACK_SCREEN_OPTIONS = {
@@ -11,6 +12,10 @@ export const ROOT_STACK_SCREEN_OPTIONS = {
 export const COMPACT_SETTINGS_DETAIL_OPTIONS = {
   animation: "default" as const,
 };
+
+export const COMPACT_SETTINGS_ROOT_OPTIONS = {
+  gestureEnabled: false,
+} as const;
 
 const ROOT_STACK_NESTED_NAVIGATOR_SCREENS = ["h/[serverId]"] as const;
 // Settings owns reactive typography leaves; its scroll and form state survive appearance edits.
@@ -47,16 +52,19 @@ function isSettingsDetailScreen(name: string): boolean {
 export function resolveRootStackScreenOptions(
   name: string,
   isCompactLayout: boolean,
-): typeof COMPACT_SETTINGS_DETAIL_OPTIONS | undefined {
-  return isCompactLayout && isSettingsDetailScreen(name)
-    ? COMPACT_SETTINGS_DETAIL_OPTIONS
-    : undefined;
+  hasSettingsSidebarVisit = false,
+): typeof COMPACT_SETTINGS_DETAIL_OPTIONS | typeof COMPACT_SETTINGS_ROOT_OPTIONS | undefined {
+  if (!isCompactLayout) return undefined;
+  if (name === "settings/index") {
+    return hasSettingsSidebarVisit ? COMPACT_SETTINGS_ROOT_OPTIONS : undefined;
+  }
+  return isSettingsDetailScreen(name) ? COMPACT_SETTINGS_DETAIL_OPTIONS : undefined;
 }
 
 type RootStackComponent = ComponentType<ComponentProps<typeof ThemedStack>>;
 type RootScreenComponent = ComponentType<{
   name: string;
-  options?: typeof COMPACT_SETTINGS_DETAIL_OPTIONS;
+  options?: typeof COMPACT_SETTINGS_DETAIL_OPTIONS | typeof COMPACT_SETTINGS_ROOT_OPTIONS;
 }>;
 type RootProtectedComponent = ComponentType<{ guard: boolean; children?: ReactNode }>;
 
@@ -72,6 +80,7 @@ export function AppRootStack({
   ProtectedComponent?: RootProtectedComponent;
 }) {
   const isCompactLayout = useIsCompactFormFactor();
+  const hasSettingsSidebarVisit = useHasSettingsSidebarVisit();
   return (
     <StackComponent
       screenOptions={ROOT_STACK_SCREEN_OPTIONS}
@@ -84,7 +93,7 @@ export function AppRootStack({
           <ScreenComponent
             key={name}
             name={name}
-            options={resolveRootStackScreenOptions(name, isCompactLayout)}
+            options={resolveRootStackScreenOptions(name, isCompactLayout, hasSettingsSidebarVisit)}
           />
         ))}
       </ProtectedComponent>
@@ -92,7 +101,7 @@ export function AppRootStack({
         <ScreenComponent
           key={name}
           name={name}
-          options={resolveRootStackScreenOptions(name, isCompactLayout)}
+          options={resolveRootStackScreenOptions(name, isCompactLayout, hasSettingsSidebarVisit)}
         />
       ))}
     </StackComponent>

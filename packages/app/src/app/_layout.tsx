@@ -98,6 +98,7 @@ import {
 } from "@/navigation/host-runtime-bootstrap";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
+  resolveSettingsSidebarGesturesEnabled,
   useSettingsRouteEntry,
   useSettingsSidebarPresentation,
 } from "@/navigation/settings-presentation";
@@ -574,7 +575,12 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   );
 
   return (
-    <AppContainerLifetime sidebarGesturesEnabled={sidebarPresentation === "overlay"}>
+    <AppContainerLifetime
+      sidebarGesturesEnabled={resolveSettingsSidebarGesturesEnabled({
+        presentation: sidebarPresentation,
+        pathname,
+      })}
+    >
       <SheetHostScope enabled={isCompactLayout}>{surface}</SheetHostScope>
     </AppContainerLifetime>
   );

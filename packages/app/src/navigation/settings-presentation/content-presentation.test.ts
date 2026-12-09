@@ -5,14 +5,11 @@ import {
   attachSettingsNativeTransitions,
   attachSettingsRootBackGuard,
   presentSettingsWebContent,
-  shouldDisableSettingsNativeBackSwipe,
-  syncSettingsNativeBackSwipeGesture,
   type SettingsBeforeRemoveEvent,
   type SettingsTransitionEvent,
 } from "./content-presentation";
 
 function createTestNavigationAdapter() {
-  let options: { gestureEnabled?: boolean } = {};
   const transitionListeners = {
     transitionStart: new Set<(event: SettingsTransitionEvent) => void>(),
     transitionEnd: new Set<(event: SettingsTransitionEvent) => void>(),
@@ -48,14 +45,10 @@ function createTestNavigationAdapter() {
   }
 
   return {
-    getOptions: () => options,
     transitionListenerCount: (event: "transitionStart" | "transitionEnd") =>
       transitionListeners[event].size,
     beforeRemoveListenerCount: () => beforeRemoveListeners.size,
     navigation: {
-      setOptions: (next: { gestureEnabled: boolean | undefined }) => {
-        options = { ...options, ...next };
-      },
       addListener,
     },
     emitTransition(event: "transitionStart" | "transitionEnd", closing: boolean) {
@@ -148,7 +141,7 @@ describe("settings content presentation", () => {
     expect(adapter.transitionListenerCount("transitionEnd")).toBe(0);
   });
 
-  it("intercepts compact native root Back/POP and disables edge-swipe only during an active sidebar visit", () => {
+  it("intercepts compact native root Back/POP during an active sidebar visit", () => {
     const settings = createSettingsPresentation();
     const adapter = createTestNavigationAdapter();
     let panel: { target: "agent" | "agent-list"; revision: number } = {
@@ -157,22 +150,6 @@ describe("settings content presentation", () => {
     };
     settings.syncSettledPanel(panel);
     settings.beginSidebarVisit(origin);
-
-    const disableOnRoot = shouldDisableSettingsNativeBackSwipe({
-      isWebPlatform: false,
-      isRoot: true,
-      isCompact: true,
-      sidebarReturn: settings.store.getState().sidebarReturn,
-    });
-    expect(disableOnRoot).toBe(true);
-    syncSettingsNativeBackSwipeGesture({
-      isWebPlatform: false,
-      isRoot: true,
-      disableNativeBackSwipe: disableOnRoot,
-      navigation: adapter.navigation,
-    });
-    expect(adapter.getOptions().gestureEnabled).toBe(false);
-
     settings.presentContent();
     panel = { target: "agent", revision: 2 };
     settings.syncSettledPanel(panel);
@@ -202,7 +179,7 @@ describe("settings content presentation", () => {
     expect(adapter.emitBeforeRemove("POP")).toBe(true);
     expect(navigated).toEqual([]);
 
-    // Once settled open, completes immediately on Back and restores swipe option.
+    // Once settled open, completes immediately on Back and restores normal removal.
     const completingSettings = createSettingsPresentation();
     completingSettings.syncSettledPanel({ target: "agent-list", revision: 1 });
     completingSettings.beginSidebarVisit(origin);
@@ -223,22 +200,6 @@ describe("settings content presentation", () => {
     expect(completingSettings.store.getState().sidebarReturn?.phase).toBe("completing");
     expect(navigated).toEqual([origin]);
     expect(immediateAdapter.emitBeforeRemove("GO_BACK")).toBe(false);
-    expect(
-      shouldDisableSettingsNativeBackSwipe({
-        isWebPlatform: false,
-        isRoot: true,
-        isCompact: true,
-        sidebarReturn: completingSettings.store.getState().sidebarReturn,
-      }),
-    ).toBe(false);
-
-    syncSettingsNativeBackSwipeGesture({
-      isWebPlatform: false,
-      isRoot: true,
-      disableNativeBackSwipe: false,
-      navigation: adapter.navigation,
-    });
-    expect(adapter.getOptions().gestureEnabled).toBeUndefined();
 
     detachBack();
     detachImmediate();
@@ -258,12 +219,6 @@ describe("settings content presentation", () => {
         onNavigateToWorkspace: () => {},
       });
       expect(adapter.beforeRemoveListenerCount()).toBe(0);
-      expect(
-        shouldDisableSettingsNativeBackSwipe({
-          ...input,
-          sidebarReturn: { workspace: origin, phase: "open" },
-        }),
-      ).toBe(false);
       detach();
     }
   });

@@ -1,5 +1,5 @@
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import type { SettingsSidebarCloseDecision, SettingsSidebarVisit } from "./model";
+import type { SettingsSidebarCloseDecision } from "./model";
 
 export interface SettingsTransitionEvent {
   data: { closing: boolean };
@@ -22,37 +22,6 @@ export interface SettingsBeforeRemoveNavigation {
     event: "beforeRemove",
     listener: (event: SettingsBeforeRemoveEvent) => void,
   ) => () => void;
-}
-
-export interface SettingsSwipeOptionsNavigation {
-  setOptions: (options: { gestureEnabled: boolean | undefined }) => void;
-}
-
-export function shouldDisableSettingsNativeBackSwipe(input: {
-  isWebPlatform: boolean;
-  isRoot: boolean;
-  isCompact: boolean;
-  sidebarReturn: SettingsSidebarVisit | null;
-}): boolean {
-  return (
-    !input.isWebPlatform &&
-    input.isRoot &&
-    input.isCompact &&
-    input.sidebarReturn !== null &&
-    input.sidebarReturn.phase !== "completing"
-  );
-}
-
-export function syncSettingsNativeBackSwipeGesture(input: {
-  isWebPlatform: boolean;
-  isRoot: boolean;
-  disableNativeBackSwipe: boolean;
-  navigation: SettingsSwipeOptionsNavigation;
-}): void {
-  if (input.isWebPlatform || !input.isRoot) return;
-  input.navigation.setOptions({
-    gestureEnabled: input.disableNativeBackSwipe ? false : undefined,
-  });
 }
 
 export function attachSettingsNativeTransitions(input: {

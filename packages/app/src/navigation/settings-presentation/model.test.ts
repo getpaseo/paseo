@@ -396,4 +396,32 @@ describe("Settings sidebar return", () => {
     expect(openCalls).toBe(2);
     expect(settings.syncSettledPanel({ target: "agent-list", revision: 5 })).toEqual(origin);
   });
+
+  it("completes the visit when an edge swipe drags the sidebar in over Settings and stays open when canceled", () => {
+    const settings = createSettingsPresentation();
+    const origin = { serverId: "host", workspaceId: "workspace" };
+    settings.syncSettledPanel({ target: "agent-list", revision: 1 });
+    settings.beginSidebarVisit(origin);
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+    expect(settings.presentContent()).toBe(true);
+
+    // Before the open slide finishes settling at agent, stale agent-list settles are ignored.
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 1 })).toBeNull();
+    expect(settings.store.getState().sidebarReturn?.phase).toBe("open");
+
+    // Once settled at agent, an abandoned drag returns to agent and keeps Settings open.
+    expect(settings.syncSettledPanel({ target: "agent", revision: 2 })).toBeNull();
+    expect(settings.syncSettledPanel({ target: "agent", revision: 2 })).toBeNull();
+    expect(settings.store.getState().sidebarReturn).toEqual({
+      workspace: origin,
+      phase: "open",
+    });
+
+    // Completing an edge swipe settles at agent-list and removes Settings once covered.
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 3 })).toEqual(origin);
+    expect(settings.store.getState().sidebarReturn).toEqual({
+      workspace: origin,
+      phase: "completing",
+    });
+  });
 });

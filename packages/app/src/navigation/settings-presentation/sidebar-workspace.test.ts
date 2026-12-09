@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { selectSettingsSidebarWorkspace } from "./model";
 import { settingsPresentation } from "./session";
 import {
+  resolveSettingsSidebarGesturesEnabled,
   resolveSettingsSidebarPresentation,
   resolveSettingsSidebarWorkspace,
 } from "./sidebar-workspace";
@@ -100,5 +101,29 @@ describe("settings sidebar presentation", () => {
 
     settingsPresentation.enterRoute({ key: "new-workspace", pathname: "/new" }, null);
     expect(selectSettingsSidebarWorkspace(settingsPresentation.store.getState())).toBeNull();
+  });
+
+  it("enables the sidebar swipe-in gesture on Settings root only when suspended by a sidebar visit", () => {
+    expect(
+      resolveSettingsSidebarGesturesEnabled({
+        presentation: "overlay",
+        pathname: "/h/host/workspace/ws",
+      }),
+    ).toBe(true);
+    expect(
+      resolveSettingsSidebarGesturesEnabled({ presentation: "suspended", pathname: "/settings" }),
+    ).toBe(true);
+    expect(
+      resolveSettingsSidebarGesturesEnabled({
+        presentation: "suspended",
+        pathname: "/settings/appearance",
+      }),
+    ).toBe(false);
+    expect(
+      resolveSettingsSidebarGesturesEnabled({ presentation: "hidden", pathname: "/settings" }),
+    ).toBe(false);
+    expect(
+      resolveSettingsSidebarGesturesEnabled({ presentation: "dock", pathname: "/settings" }),
+    ).toBe(false);
   });
 });

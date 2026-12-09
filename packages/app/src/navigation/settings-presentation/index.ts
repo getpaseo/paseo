@@ -19,10 +19,13 @@ import {
   attachSettingsNativeTransitions,
   attachSettingsRootBackGuard,
   presentSettingsWebContent,
-  shouldDisableSettingsNativeBackSwipe,
-  syncSettingsNativeBackSwipeGesture,
 } from "./content-presentation";
-export { useSettingsSidebarPresentation, useSettingsSidebarWorkspace } from "./sidebar-workspace";
+export {
+  resolveSettingsSidebarGesturesEnabled,
+  useHasSettingsSidebarVisit,
+  useSettingsSidebarPresentation,
+  useSettingsSidebarWorkspace,
+} from "./sidebar-workspace";
 
 function presentSettingsContent(): void {
   if (selection.presentContent()) {
@@ -84,25 +87,6 @@ export function useSettingsContentPresented(isRoot = false) {
   const focused = useIsFocused();
   const isCompact = useIsCompactFormFactor();
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
-  const disableNativeBackSwipe = useStore(selection.store, (state) =>
-    shouldDisableSettingsNativeBackSwipe({
-      isWebPlatform: isWeb,
-      isRoot,
-      isCompact,
-      sidebarReturn: state.sidebarReturn,
-    }),
-  );
-
-  // Settings root uses animation:"none", so an iOS edge swipe would remove the native screen
-  // while beforeRemove leaves Settings active in JS state.
-  useLayoutEffect(() => {
-    syncSettingsNativeBackSwipeGesture({
-      isWebPlatform: isWeb,
-      isRoot,
-      disableNativeBackSwipe,
-      navigation,
-    });
-  }, [disableNativeBackSwipe, isRoot, navigation]);
 
   useLayoutEffect(() => {
     return attachSettingsNativeTransitions({

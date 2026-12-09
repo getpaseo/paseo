@@ -93,19 +93,32 @@ export function createSettingsPresentation() {
   }
 
   function syncSettledPanel(next: MobilePanelSelection): ActiveWorkspaceSelection | null {
+    const wasAtAgent = settledPanel.target === "agent";
     settledPanel = next;
     const origin = store.getState().sidebarReturn;
-    if (origin?.phase !== "closing" || next.revision < origin.closeRevision) {
+    if (!origin || origin.phase === "completing") {
       return null;
     }
-    if (next.target !== "agent-list") {
-      // Swiping or tapping the sidebar away aborts the close so Back starts a new close.
-      store.setState({ sidebarReturn: { workspace: origin.workspace, phase: "open" } });
-      return null;
+    if (origin.phase === "closing") {
+      if (next.revision < origin.closeRevision) {
+        return null;
+      }
+      if (next.target !== "agent-list") {
+        // Swiping or tapping the sidebar away aborts the close so Back starts a new close.
+        store.setState({ sidebarReturn: { workspace: origin.workspace, phase: "open" } });
+        return null;
+      }
+      const destination = origin.workspace;
+      store.setState({ sidebarReturn: { workspace: destination, phase: "completing" } });
+      return destination;
     }
-    const destination = origin.workspace;
-    store.setState({ sidebarReturn: { workspace: destination, phase: "completing" } });
-    return destination;
+    if (origin.phase === "open" && wasAtAgent && next.target === "agent-list") {
+      // Swiping the sidebar in over the Settings root completes the close once covered.
+      const destination = origin.workspace;
+      store.setState({ sidebarReturn: { workspace: destination, phase: "completing" } });
+      return destination;
+    }
+    return null;
   }
 
   function clearSidebarReturn() {
