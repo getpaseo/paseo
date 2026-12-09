@@ -1,60 +1,34 @@
-import {
-  useCallback,
-  useMemo,
-  useState,
-  type ComponentType,
-  type ReactNode,
-  type Ref,
-} from "react";
-import {
-  Text,
-  View,
-  type StyleProp,
-  type ViewProps,
-  type ViewStyle,
-} from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { Theme } from "@/styles/theme";
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
+import { Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "./press-highlight";
 import type { PressHighlightProps } from "./press-highlight.types";
-import { PressRow } from "./press-row";
 
 /** A pill's visible height. A short label would otherwise clamp the corner radius. */
 export const PILL_HEIGHT = 32;
 /** The size of a pill's icon glyph. */
 export const PILL_ICON_SIZE = 14;
 
-type PillPressProps = Omit<
-  PressHighlightProps,
-  "style" | "children" | "highlightStyle" | "testID" | "onPointerEnter" | "onPointerLeave"
->;
+type PillPressProps = Omit<PressHighlightProps, "style" | "children" | "highlightStyle">;
 
 export interface PillProps extends PillPressProps {
-  /** The pill's visible body, such as the anchor for its popover or menu. */
+  /** The pill, such as the anchor for its popover or menu. */
   ref?: Ref<View>;
   /** A glyph `PILL_ICON_SIZE` across, or a spinner while the pill's action runs. */
   icon?: ReactNode;
   label?: string;
-  /**
-   * After the label, such as a count. It sits beside the pill's press target: a press on passive
-   * content presses the pill, and a button inside it presses on its own.
-   */
+  /** Passive content after the label, such as a chevron. A press on it presses the pill. */
   trailing?: ReactNode;
   /** Raised, as while the pill's menu or popover is open. */
   raised?: boolean;
-  /** The pill for what is on screen: raised, with its label in the foreground colour. */
-  selected?: boolean;
   /** Added to the pill, such as a width limit. */
   style?: StyleProp<ViewStyle>;
-  /** On the press target: the button that assistive tech and tests press. */
-  testID?: string;
-  onPointerEnter?: ViewProps["onPointerEnter"];
-  onPointerLeave?: ViewProps["onPointerLeave"];
 }
 
 /**
  * A rounded button with an icon and a short label, raised while hovered, pressed or open: the
- * pills above the composer.
+ * pills above the composer. The pill is the button, so its label and trailing content are the
+ * button's content.
  */
 export function Pill({
   ref,
@@ -62,14 +36,9 @@ export function Pill({
   label,
   trailing,
   raised = false,
-  selected = false,
   style,
-  testID,
-  onPointerEnter,
-  onPointerLeave,
   onHoverIn,
   onHoverOut,
-  onPress,
   disabled,
   ...pressProps
 }: PillProps) {
@@ -88,7 +57,7 @@ export function Pill({
     },
     [onHoverOut],
   );
-  const isRaised = raised || selected || (hovered && !disabled);
+  const isRaised = raised || (hovered && !disabled);
   const pillStyle = useMemo(
     () => [
       pillStyles.body,
@@ -99,66 +68,25 @@ export function Pill({
     ],
     [disabled, isRaised, style],
   );
-  const actions = useMemo(
-    () =>
-      trailing ? (
-        <PressHighlight
-          onPress={onPress}
-          disabled={disabled}
-          accessible={false}
-          focusable={false}
-          style={styles.trailing}
-          highlightStyle={pillStyles.bodyActive}
-        >
-          {trailing}
-        </PressHighlight>
-      ) : null,
-    [disabled, onPress, trailing],
-  );
   return (
-    <PressRow
+    <PressHighlight
       {...pressProps}
       ref={ref}
-      style={pillStyle}
-      pressTargetStyle={styles.pressTarget}
-      highlightStyle={pillStyles.bodyActive}
-      pressTestID={testID}
-      onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
+      collapsable={ref ? false : undefined}
+      disabled={disabled}
       onHoverIn={handleHoverIn}
       onHoverOut={handleHoverOut}
-      onPress={onPress}
-      disabled={disabled}
-      contentStyle={styles.content}
-      actions={actions}
+      style={pillStyle}
+      highlightStyle={pillStyles.bodyActive}
     >
       {icon ? <View style={styles.icon}>{icon}</View> : null}
       {label ? (
-        <Text
-          numberOfLines={1}
-          style={[pillStyles.label, styles.label, selected && pillStyles.labelActive]}
-        >
+        <Text numberOfLines={1} style={[pillStyles.label, styles.label]}>
           {label}
         </Text>
       ) : null}
-    </PressRow>
-  );
-}
-
-type IconComponent = ComponentType<{ size: number; color: string }>;
-
-function PillIconGlyph({ icon: Icon, color }: { icon: IconComponent; color: string }) {
-  return <Icon size={PILL_ICON_SIZE} color={color} />;
-}
-
-const ThemedPillIconGlyph = withUnistyles(PillIconGlyph);
-const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const selectedIconMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-
-/** An icon component drawn as a pill's glyph, in the colour of the pill's label. */
-export function PillIcon({ icon, selected = false }: { icon: IconComponent; selected?: boolean }) {
-  return (
-    <ThemedPillIconGlyph icon={icon} uniProps={selected ? selectedIconMapping : mutedIconMapping} />
+      {trailing}
+    </PressHighlight>
   );
 }
 
@@ -195,17 +123,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
-  // The press target follows the pill's corners, so the fill and the Android ripple do too.
-  pressTarget: {
-    borderRadius: theme.borderRadius["2xl"],
-  },
-  content: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    flexShrink: 1,
-    minWidth: 0,
-  },
   icon: {
     width: 16,
     height: 16,
@@ -213,15 +130,10 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     flexShrink: 0,
     overflow: "hidden",
+    pointerEvents: "none",
   },
   label: {
     flexShrink: 1,
-  },
-  trailing: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    borderRadius: theme.borderRadius.full,
   },
   disabled: {
     opacity: theme.opacity[50],

@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from "react";
+import type { ReactNode } from "react";
 import { View, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "./press-highlight";
@@ -20,8 +20,6 @@ export interface PressRowProps extends PressTargetProps {
   pressTestID?: string;
   /** On the row. */
   testID?: string;
-  /** The row's view, such as an anchor for a popover. */
-  ref?: Ref<View>;
   /** On the row, so hover holds while the pointer is over an action. */
   onPointerEnter?: ViewProps["onPointerEnter"];
   onPointerLeave?: ViewProps["onPointerLeave"];
@@ -57,7 +55,6 @@ export function PressRow({
   pressTargetStyle,
   pressTestID,
   testID,
-  ref,
   onPointerEnter,
   onPointerLeave,
   children,
@@ -69,8 +66,6 @@ export function PressRow({
 }: PressRowProps) {
   return (
     <View
-      ref={ref}
-      collapsable={ref ? false : undefined}
       style={[styles.row, style]}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
