@@ -142,15 +142,31 @@ export function createLocalFileAttachmentStore(params: {
 
     async save(input): Promise<AttachmentMetadata> {
       const target = await resolveTarget(input);
-      await writeFromSource({
-        fileSystem,
-        source: input.source,
-        targetUri: target.targetUri,
-        mimeType: target.mimeType,
-      });
-
-      const info = await fileSystem.getInfo(target.targetUri);
-      const byteSize = info.exists ? info.size : null;
+      let byteSize: number | null = null;
+      if (
+        input.id !== undefined &&
+        input.source.kind === "bytes" &&
+        input.source.bytes.byteLength > 0
+      ) {
+        const existing = await fileSystem.getInfo(target.targetUri);
+        if (
+          existing.exists &&
+          !existing.isDirectory &&
+          existing.size === input.source.bytes.byteLength
+        ) {
+          byteSize = existing.size;
+        }
+      }
+      if (byteSize === null) {
+        await writeFromSource({
+          fileSystem,
+          source: input.source,
+          targetUri: target.targetUri,
+          mimeType: target.mimeType,
+        });
+        const info = await fileSystem.getInfo(target.targetUri);
+        byteSize = info.exists ? info.size : null;
+      }
       return {
         id: target.id,
         mimeType: target.mimeType,
