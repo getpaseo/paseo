@@ -1,7 +1,6 @@
 import { SidebarViewSlot } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
-import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import Server from "lucide-react-native/icons/server";
@@ -94,6 +93,7 @@ import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model
 import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
+  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   shownSidebarItems,
   useSidebarArrangement,
@@ -534,7 +534,7 @@ function SidebarUsageIcon({ label }: { label: string }) {
       onPress={openUsage}
       testID="sidebar-usage-icon"
       label={label}
-      icon={CircleGauge}
+      icon={builtinSidebarNavIcon("usage")}
     />
   );
 }

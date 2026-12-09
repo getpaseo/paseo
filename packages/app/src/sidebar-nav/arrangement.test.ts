@@ -112,10 +112,24 @@ describe("arrangeSidebarItems on compact", () => {
           { key: deploysKey, move: [true, false] },
         ],
       },
-      { place: "more", rows: [{ key: linearKey, move: [false, false] }] },
+      { place: "more", rows: [{ key: linearKey, move: null }] },
     ]);
     expect(shownKeys(arrangement.plugins)).toEqual([inboxKey]);
     expect(shownKeys(arrangement.more)).toEqual([linearKey]);
+  });
+
+  it("gives no arrows to a place with nothing to reorder", () => {
+    const from = sources({ headerPlugins: [inbox], footerPlugins: [linear] });
+
+    expect(listed("compact", from)).toEqual([
+      { place: "listTop", rows: [{ key: "usage", move: null }] },
+      { place: "plugins", rows: [{ key: inboxKey, move: null }] },
+      { place: "more", rows: [{ key: linearKey, move: null }] },
+    ]);
+    expect(listed("wide", sources({}))[1]).toEqual({
+      place: "footer",
+      rows: [{ key: "usage", move: null }],
+    });
   });
 
   it("types each place by what it holds", () => {
@@ -165,6 +179,18 @@ describe("moveSidebarItem", () => {
         placeId: "listTop",
         key: "usage",
         direction: "down",
+      }),
+    ).toEqual({});
+  });
+
+  it("leaves an item alone when its place has nothing to reorder", () => {
+    expect(
+      moveSidebarItem({
+        layout: "compact",
+        sources: sources({ footerPlugins: [linear] }),
+        placeId: "more",
+        key: linearKey,
+        direction: "up",
       }),
     ).toEqual({});
   });

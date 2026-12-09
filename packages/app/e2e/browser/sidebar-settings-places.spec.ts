@@ -119,6 +119,9 @@ function pill(page: Page, pluginId: string, itemId: string): Locator {
 }
 
 test.describe("Settings › Sidebar lists the places of the layout on screen", () => {
+  // The screenshots kept with PASEO_QA_SCREENSHOT_DIR are reviewed in the dark theme.
+  test.use({ colorScheme: "dark" });
+
   let workspaceId: string;
   let cleanups: (() => Promise<void>)[] = [];
 
@@ -172,6 +175,8 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
     await approveClientPluginsInUi(page, [INBOX]);
     await openSidebarSettings(page);
     await expectPlaceCards(page, ["listTop", "plugins"]);
+    // One pill has nothing to reorder, so its row has no arrows.
+    await expect(placeCard(page, "plugins").getByTestId(/^sidebar-nav-move-/)).toHaveCount(0);
     await qaScreenshot(page, "phone-one-plugin-settings");
     await openPhoneSidebar(page, workspaceId);
     await expect(pill(page, INBOX, "inbox")).toBeVisible();
@@ -196,9 +201,9 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
       .getAttribute("data-testid"))!.replace("sidebar-nav-item-", "");
     const secondKey = firstKey === inboxKey ? deploysKey : inboxKey;
     await expect(plugins.getByTestId(`sidebar-nav-move-up-${firstKey}`)).toBeDisabled();
-    await expect(
-      placeCard(page, "more").getByTestId(`sidebar-nav-item-plugin:${DEPLOYS}:linear`),
-    ).toBeVisible();
+    const more = placeCard(page, "more");
+    await expect(more.getByTestId(`sidebar-nav-item-plugin:${DEPLOYS}:linear`)).toBeVisible();
+    await expect(more.getByTestId(/^sidebar-nav-move-/)).toHaveCount(0);
     await qaScreenshot(page, "phone-two-plus-one-settings");
 
     await plugins.getByTestId(`sidebar-nav-move-up-${secondKey}`).click();

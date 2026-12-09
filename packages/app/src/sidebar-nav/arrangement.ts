@@ -107,7 +107,7 @@ const ARRANGEMENTS = {
 
 export interface SidebarPlaceEntry<Item extends SidebarNavItem = SidebarNavItem> {
   item: Item;
-  /** Which way the user can move it. Null when the place fixes its spot. */
+  /** Which way the user can move it. Null when the place fixes its spot or has nothing to reorder. */
   move: { up: boolean; down: boolean } | null;
 }
 
@@ -156,12 +156,18 @@ function placeDefinitions(layout: SidebarLayout): Record<string, PlaceDefinition
   return ARRANGEMENTS[layout];
 }
 
+/** The user can reorder a holding's items when it is ordered and holds more than one. */
+function reorderable(holding: Holding<SidebarNavItem>, held: readonly SidebarNavItem[]): boolean {
+  return holding.ordered && held.length > 1;
+}
+
 function arrangePlace(id: string, definition: PlaceDefinition, sections: Sections): SidebarPlace {
   const entries = definition.holdings.flatMap((holding) => {
     const held = sections[holding.section].filter(holding.holds);
+    const canMove = reorderable(holding, held);
     return held.map((item, index) => ({
       item,
-      move: holding.ordered ? { up: index > 0, down: index < held.length - 1 } : null,
+      move: canMove ? { up: index > 0, down: index < held.length - 1 } : null,
     }));
   });
   return { id, title: definition.title, info: definition.info, entries };
@@ -238,7 +244,7 @@ export function moveSidebarItem(input: {
 }): SidebarPreferenceChange {
   const sections = resolveSections(input.sources);
   const found = findHeldItem(input.layout, sections, input.placeId, input.key);
-  if (!found?.holding.ordered) return {};
+  if (!found || !reorderable(found.holding, found.held)) return {};
   return {
     [found.section]: moveSidebarNavItem({
       items: sections[found.section],

@@ -3,14 +3,9 @@ import { useCallback, useMemo, type ComponentType, type ReactElement } from "rea
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type { LucideIcon } from "lucide-react-native";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Blocks from "lucide-react-native/icons/blocks";
-import CalendarClock from "lucide-react-native/icons/calendar-clock";
-import Gauge from "lucide-react-native/icons/gauge";
-import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { Shortcut } from "@/components/ui/shortcut";
@@ -18,12 +13,12 @@ import { Switch } from "@/components/ui/switch";
 import { useShortcutKeys } from "@/keyboard";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import {
+  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
   sidebarPlaces,
   useSidebarArrangement,
   useSidebarLayout,
-  type BuiltinSidebarItemId,
   type SidebarNavItem,
   type SidebarPlace,
   type SidebarPlaceEntry,
@@ -40,13 +35,6 @@ const ThemedArrowDown = withUnistyles(ArrowDown);
 const moveUpIcon = <ThemedArrowUp size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 const moveDownIcon = <ThemedArrowDown size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 
-const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
-  "new-workspace": Plus,
-  search: Search,
-  schedules: CalendarClock,
-  usage: Gauge,
-};
-
 /** Plugin items register no icon, so they share this one; a legacy `addSidebarItem` keeps its own. */
 const PLUGIN_ICON = Blocks;
 
@@ -59,7 +47,7 @@ function NavIcon({ Icon, color = "" }: { Icon: NavIconComponent; color?: string 
 const ThemedNavIcon = withUnistyles(NavIcon);
 
 function navItemIcon(item: SidebarNavItem): NavIconComponent {
-  if (item.kind === "builtin") return BUILTIN_ICONS[item.id];
+  if (item.kind === "builtin") return builtinSidebarNavIcon(item.id);
   return item.group.kind === "legacy" ? pluginIconComponent(item.group.icon) : PLUGIN_ICON;
 }
 

@@ -1,7 +1,5 @@
 import { router } from "expo-router";
 import Archive from "lucide-react-native/icons/archive";
-import CalendarClock from "lucide-react-native/icons/calendar-clock";
-import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
@@ -27,6 +25,7 @@ import {
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import {
+  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   shownSidebarItems,
   type PluginSidebarNavItem,
@@ -49,8 +48,12 @@ export interface PhoneMoreActions {
 
 const ThemedEllipsis = withUnistyles(Ellipsis);
 const archivedLeading = <DensityIcon icon={Archive} size="sm" color="foregroundMuted" />;
-const schedulesLeading = <DensityIcon icon={CalendarClock} size="sm" color="foregroundMuted" />;
-const usageLeading = <DensityIcon icon={CircleGauge} size="sm" color="foregroundMuted" />;
+const schedulesLeading = (
+  <DensityIcon icon={builtinSidebarNavIcon("schedules")} size="sm" color="foregroundMuted" />
+);
+const usageLeading = (
+  <DensityIcon icon={builtinSidebarNavIcon("usage")} size="sm" color="foregroundMuted" />
+);
 const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregroundMuted" />;
 const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;

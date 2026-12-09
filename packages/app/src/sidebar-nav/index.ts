@@ -7,6 +7,7 @@ export {
   type SidebarPlaceEntry,
 } from "./arrangement";
 export {
+  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
   type BuiltinSidebarItemId,

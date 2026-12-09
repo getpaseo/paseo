@@ -1,5 +1,3 @@
-import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
 import Settings from "lucide-react-native/icons/settings";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
@@ -22,6 +20,7 @@ import {
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import {
+  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   type PluginSidebarNavItem,
   type SidebarPlace,
@@ -39,7 +38,7 @@ export function phoneFloatingControlsInsets(bottomSafeArea: number): SidebarList
   };
 }
 
-const ThemedSearch = withUnistyles(Search);
+const ThemedSearch = withUnistyles(builtinSidebarNavIcon("search"));
 const ThemedSettings = withUnistyles(Settings);
 
 /**
@@ -98,7 +97,7 @@ export function PhoneFloatingControls({
         </FloatingCapsule>
         <View style={styles.spacer} />
         <FloatingButton
-          icon={Plus}
+          icon={builtinSidebarNavIcon("new-workspace")}
           tone="primary"
           accessibilityLabel={t(builtinSidebarNavLabelKey("new-workspace"))}
           onPress={openNewWorkspace}

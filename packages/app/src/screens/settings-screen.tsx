@@ -17,7 +17,6 @@ import Settings from "lucide-react-native/icons/settings";
 import Palette from "lucide-react-native/icons/palette";
 import Server from "lucide-react-native/icons/server";
 import Boxes from "lucide-react-native/icons/boxes";
-import Gauge from "lucide-react-native/icons/gauge";
 import Keyboard from "lucide-react-native/icons/keyboard";
 import Info from "lucide-react-native/icons/info";
 import Bell from "lucide-react-native/icons/bell";
@@ -150,6 +149,7 @@ import {
 import { returnFromSettings, type SettingsView } from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
+import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 // ---------------------------------------------------------------------------
 // View model
@@ -219,7 +219,11 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "projects", labelKey: "settings.projects", icon: FolderOpen },
   { id: "workspaces", labelKey: "settings.hostSections.workspaces", icon: FolderGit2 },
   { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
-  { id: "usage", labelKey: "settings.hostSections.usage", icon: Gauge },
+  {
+    id: "usage",
+    labelKey: "settings.hostSections.usage",
+    icon: builtinSidebarNavIcon("usage"),
+  },
   { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
   { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
   { id: "devices", labelKey: "devices.title", icon: Smartphone },

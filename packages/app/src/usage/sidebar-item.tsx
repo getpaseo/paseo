@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import {
   Text,
@@ -26,7 +25,7 @@ import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useAppVisible } from "@/hooks/use-app-visible";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav";
+import { builtinSidebarNavIcon, builtinSidebarNavLabelKey } from "@/sidebar-nav";
 import { useUsageDisplay } from "./display";
 import { useSidebarUsageHost } from "./hosts";
 import { useUsageHostReports } from "./queries";
@@ -256,7 +255,7 @@ function UsageItemButton({
           {entry ? (
             <View style={styles.entry}>
               <SidebarRowLabel
-                icon={CircleGauge}
+                icon={builtinSidebarNavIcon("usage")}
                 label={label}
                 isHighlighted={pressState.hovered === true}
               />
