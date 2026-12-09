@@ -20,22 +20,31 @@ export interface PressRowProps extends PressTargetProps {
   pressTestID?: string;
   /** On the row. */
   testID?: string;
-  /** On the row, so hover holds while the pointer is over a control inside it. */
+  /** On the row, so hover holds while the pointer is over an action. */
   onPointerEnter?: ViewProps["onPointerEnter"];
   onPointerLeave?: ViewProps["onPointerLeave"];
-  /**
-   * The row's content, drawn over the press target. Wrap everything that is not a control in
-   * `PressRowPassThrough`, so a press on it reaches the row. A control placed directly takes its
-   * own presses.
-   */
+  /** The row's content, at its start. A press anywhere on it presses the row. */
   children: ReactNode;
+  /** Lays out the view that holds the content, as one item of the row. */
+  contentStyle?: StyleProp<ViewStyle>;
+  /** Controls after the content. Each takes its own presses. */
+  actions?: ReactNode;
+  /** Passive content after the actions, such as a chevron. A press on it presses the row. */
+  trailing?: ReactNode;
+  /** Lays out the view that holds `trailing`. */
+  trailingStyle?: StyleProp<ViewStyle>;
 }
 
 /**
- * A row that presses as a whole and also holds controls, such as a section header with actions
+ * A row that presses as a whole and can also hold controls, such as a section header with actions
  * or a settings row with a switch. The press target is a `PressHighlight` laid under the content
- * instead of wrapped around it, so a control is the button's sibling: a button inside a button is
- * invalid markup, and a press on the control would also press the row.
+ * instead of wrapped around it, so an action is the button's sibling: a button inside a button is
+ * invalid markup, and a press on the action would also press the row.
+ *
+ * Content and trailing sit in views that let every press through to the target, whatever they
+ * hold. Android reads `pointerEvents` only from a view, so a `Text` given `pointerEvents: "none"`
+ * would still take the touch; a view around it lets the press through on every platform. Only
+ * what goes in `actions` takes its own presses.
  */
 export function PressRow({
   style,
@@ -46,6 +55,10 @@ export function PressRow({
   onPointerEnter,
   onPointerLeave,
   children,
+  contentStyle,
+  actions,
+  trailing,
+  trailingStyle,
   ...pressTargetProps
 }: PressRowProps) {
   return (
@@ -61,20 +74,11 @@ export function PressRow({
         highlightStyle={highlightStyle}
         testID={pressTestID}
       />
-      {children}
+      <View style={[contentStyle, styles.passThrough]}>{children}</View>
+      {actions}
+      {trailing ? <View style={[trailingStyle, styles.passThrough]}>{trailing}</View> : null}
     </View>
   );
-}
-
-export type PressRowPassThroughProps = Omit<ViewProps, "pointerEvents">;
-
-/**
- * Content over a `PressRow`'s press target that lets presses through to it. It is a `View`
- * because Android reads `pointerEvents` only from a view: a `Text` given `pointerEvents: "none"`
- * still takes the touch, and the row under it never sees the press.
- */
-export function PressRowPassThrough({ style, ...props }: PressRowPassThroughProps) {
-  return <View {...props} style={[style, styles.passThrough]} />;
 }
 
 const styles = StyleSheet.create({

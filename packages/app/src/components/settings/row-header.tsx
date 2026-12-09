@@ -6,7 +6,7 @@ import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
+import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -99,7 +99,19 @@ export function SettingsRowHeader({
   // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
   // summary. A label alone keeps its one-line width and the summary truncates in what is left.
   const hinted = Boolean(hint || hintStatus);
-  const contentStyle = hinted ? settingsStyles.rowContent : styles.labelContent;
+  const contentStyle = useMemo(
+    () => (hinted ? [settingsStyles.rowContent, styles.contentRow] : styles.labelContent),
+    [hinted],
+  );
+  const controlSlot = useMemo(
+    () =>
+      control ? (
+        <View style={styles.control}>
+          <ControlSizeProvider size={layout.controlSize}>{control}</ControlSizeProvider>
+        </View>
+      ) : null,
+    [control, layout.controlSize],
+  );
   return (
     <PressRow
       {...webAccessibilityProps}
@@ -114,13 +126,40 @@ export function SettingsRowHeader({
       onPress={onPress}
       pressTargetStyle={styles.pressTarget}
       highlightStyle={styles.pressed}
+      contentStyle={contentStyle}
+      actions={controlSlot}
+      trailing={
+        <>
+          {trailing ? (
+            <View style={styles.trailingAccessory} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+              {trailing}
+            </View>
+          ) : null}
+          <RowTrailing
+            external={external}
+            hovered={hovered}
+            summary={summary}
+            summaryLeading={summaryLeading}
+            titleStyle={layout.title}
+          />
+          {external || disabled ? null : (
+            <View style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+              <ThemedChevron
+                size={ICON_SIZE.sm}
+                uniProps={hovered ? hoveredIconColorMapping : mutedIconColorMapping}
+              />
+            </View>
+          )}
+        </>
+      }
+      trailingStyle={hinted ? styles.hintedTrailing : styles.labelTrailing}
     >
       {leading ? (
-        <PressRowPassThrough style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+        <View style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
           {leading}
-        </PressRowPassThrough>
+        </View>
       ) : null}
-      <PressRowPassThrough style={contentStyle}>
+      <View style={styles.labelColumn}>
         <View {...HIDDEN_FROM_ASSISTIVE_TECH}>
           <SettingsRowTitle label={label} accessory={labelAccessory} />
         </View>
@@ -128,33 +167,7 @@ export function SettingsRowHeader({
           <RowHintLine hint={hint} status={hintStatus} hintStyle={layout.hint} />
         ) : null}
         {hint && !hintStatus ? <Text style={layout.hint}>{hint}</Text> : null}
-      </PressRowPassThrough>
-      {control ? (
-        <View style={styles.control}>
-          <ControlSizeProvider size={layout.controlSize}>{control}</ControlSizeProvider>
-        </View>
-      ) : null}
-      {trailing ? (
-        <PressRowPassThrough style={styles.trailingAccessory} {...HIDDEN_FROM_ASSISTIVE_TECH}>
-          {trailing}
-        </PressRowPassThrough>
-      ) : null}
-      <RowTrailing
-        hinted={hinted}
-        external={external}
-        hovered={hovered}
-        summary={summary}
-        summaryLeading={summaryLeading}
-        titleStyle={layout.title}
-      />
-      {external || disabled ? null : (
-        <PressRowPassThrough style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
-          <ThemedChevron
-            size={ICON_SIZE.sm}
-            uniProps={hovered ? hoveredIconColorMapping : mutedIconColorMapping}
-          />
-        </PressRowPassThrough>
-      )}
+      </View>
     </PressRow>
   );
 }
@@ -167,24 +180,21 @@ const HIDDEN_FROM_ASSISTIVE_TECH = {
 
 /** The summary before the chevron, or the external link label in its place. */
 function RowTrailing({
-  hinted,
   external,
   hovered,
   summary,
   summaryLeading,
   titleStyle,
 }: {
-  hinted: boolean;
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
   summaryLeading: ReactNode;
   titleStyle: SettingsRowLayout["title"];
 }) {
-  const style = hinted ? styles.hintedTrailing : styles.labelTrailing;
   const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
   return (
-    <PressRowPassThrough style={style} {...HIDDEN_FROM_ASSISTIVE_TECH}>
+    <View style={styles.summaryLine} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
       {external ? <ExternalLinkLabel hovered={hovered}>{summary}</ExternalLinkLabel> : null}
       {!external && summaryLeading && summary ? (
@@ -195,7 +205,7 @@ function RowTrailing({
           {summary}
         </Text>
       ) : null}
-    </PressRowPassThrough>
+    </View>
   );
 }
 
@@ -266,11 +276,24 @@ const styles = StyleSheet.create((theme) => ({
   // cap lets a long label wrap before it pushes the chevron off the row. Past the cap, the auto
   // margin takes the rest of the row, so the control, summary and chevron stay together at the end.
   labelContent: {
+    flexDirection: "row",
+    alignItems: "center",
     flexGrow: 1,
     flexShrink: 0,
     maxWidth: "75%",
     paddingRight: theme.spacing[3],
     marginRight: "auto",
+  },
+  // Added to a settings row's content column, which holds the leading icon too.
+  contentRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  // Wraps inside the content's cap; the leading icon keeps its size.
+  labelColumn: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
   },
   labelTrailing: {
     flexDirection: "row",
@@ -285,6 +308,12 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     flexShrink: 1,
     maxWidth: "50%",
+  },
+  summaryLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
   },
   hintLine: {
     flexDirection: "row",

@@ -1,10 +1,10 @@
-import { useCallback, useState, type ComponentType, type ReactNode, type Ref } from "react";
+import { useCallback, useMemo, useState, type ComponentType, type ReactNode, type Ref } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
+import { PressRow } from "@/components/ui/press-row";
 import { Shortcut } from "@/components/ui/shortcut";
 import { density, densityIconBox } from "@/styles/density";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -66,6 +66,24 @@ export function SidebarHeaderRow({
     right = <Shortcut chord={shortcutKeys} />;
   }
 
+  // Its own press target, so a press on passive content in the slot presses the row and a button
+  // inside it presses on its own.
+  const actionSlot = useMemo(
+    () =>
+      right === null ? null : (
+        <PressHighlight
+          onPress={onPress}
+          accessible={false}
+          focusable={false}
+          style={isPill ? styles.trailingPill : styles.trailing}
+          highlightStyle={styles.rowPressed}
+        >
+          {right}
+        </PressHighlight>
+      ),
+    [right, onPress, isPill],
+  );
+
   return (
     <View ref={rowRef} collapsable={false} style={getContainerStyle(variant)}>
       <PressRow
@@ -82,28 +100,15 @@ export function SidebarHeaderRow({
         aria-selected={isActive}
         pressTargetStyle={isPill ? styles.pressTargetPill : styles.pressTarget}
         highlightStyle={styles.rowPressed}
+        contentStyle={isPill ? styles.buttonPill : styles.button}
+        actions={actionSlot}
       >
-        <PressRowPassThrough style={isPill ? styles.buttonPill : styles.button}>
-          <SidebarRowLabel
-            icon={icon}
-            label={label}
-            iconSize={iconSize}
-            isHighlighted={isHighlighted}
-          />
-        </PressRowPassThrough>
-        {/* Its own press target, so a press on passive content in the slot presses the row and a
-            button inside it presses on its own. */}
-        {right === null ? null : (
-          <PressHighlight
-            onPress={onPress}
-            accessible={false}
-            focusable={false}
-            style={isPill ? styles.trailingPill : styles.trailing}
-            highlightStyle={styles.rowPressed}
-          >
-            {right}
-          </PressHighlight>
-        )}
+        <SidebarRowLabel
+          icon={icon}
+          label={label}
+          iconSize={iconSize}
+          isHighlighted={isHighlighted}
+        />
       </PressRow>
     </View>
   );
