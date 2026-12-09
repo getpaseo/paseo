@@ -285,6 +285,21 @@ async function createHarness(
       },
     );
 
+  // Records queued agent messages; dispatch is the delivery module's job, not the policy's.
+  const enqueued: Array<{ recipientId: string; sessionMode?: string }> = [];
+  const agentMessages = {
+    enqueue: async (message: { recipientId: string; messageId: string; sessionMode?: string }) => {
+      enqueued.push({ recipientId: message.recipientId, sessionMode: message.sessionMode });
+      return {
+        status: "queued",
+        messageId: message.messageId,
+        activeTurnBehavior: "steer",
+        guidance: "Queued.",
+        dispatched: new Promise(() => {}),
+      };
+    },
+  };
+
   const catalogFor = (
     callerAgentId?: string,
     extra?: { scheduleService?: ScheduleService; serverId?: string },
@@ -298,6 +313,7 @@ async function createHarness(
       scheduleService: extra?.scheduleService,
       finishSubscriptions: () =>
         ({ register: async () => ({ accept: () => {}, reject: async () => {} }) }) as never,
+      agentMessages: () => agentMessages as never,
       ensureWorkspaceForCreate: async () => "wks_created",
       logger,
     });
@@ -311,480 +327,169 @@ async function createHarness(
     providerSnapshotManager: providerStub.manager,
     spawn,
     catalogFor,
+    enqueued,
   };
 }
 
-describe("agent MCP caller authorization policy", () => {
-  it("enforces mode and unattended-option ceilings across set_agent_mode, update_agent, create_agent, and send_agent_prompt", async () => {
-    const h = await createHarness();
-    const planCaller = await h.spawn("claude", { modeId: "plan" });
-    const planChild = await h.spawn("claude", { modeId: "plan", parentId: planCaller.id });
-    const defaultCaller = await h.spawn("claude", { modeId: "default" });
-    const autoCodex = await h.spawn("codex", { modeId: "auto" });
-    const reviewAcp = await h.spawn("custom-acp", { modeId: "review" });
+type Harness = Awaited<ReturnType<typeof createHarness>>;
 
-    const planCatalog = h.catalogFor(planCaller.id);
-    const defaultCatalog = h.catalogFor(defaultCaller.id);
-    const codexCatalog = h.catalogFor(autoCodex.id);
-    const acpCatalog = h.catalogFor(reviewAcp.id);
-
-    // Constrained callers cannot escalate mode on self or child
-    for (const [catalog, tool, args] of [
-      [planCatalog, "set_agent_mode", { agentId: planCaller.id, modeId: "bypassPermissions" }],
-      [planCatalog, "set_agent_mode", { agentId: planChild.id, modeId: "default" }],
-      [
-        planCatalog,
-        "update_agent",
-        { agentId: planCaller.id, settings: { modeId: "bypassPermissions" } },
-      ],
-      [planCatalog, "update_agent", { agentId: planChild.id, settings: { modeId: "acceptEdits" } }],
-      [
-        planCatalog,
-        "send_agent_prompt",
-        { agentId: planCaller.id, prompt: "go", sessionMode: "bypassPermissions" },
-      ],
-      [
-        planCatalog,
-        "create_agent",
-        {
-          provider: "claude/sonnet",
-          title: "x",
-          initialPrompt: "go",
-          settings: { modeId: "bypassPermissions" },
-        },
-      ],
-      [
-        planCatalog,
-        "create_agent",
-        {
-          provider: "codex/gpt-5.4",
-          title: "x",
-          initialPrompt: "go",
-          settings: { modeId: "full-access" },
-        },
-      ],
-      [
-        planCatalog,
-        "create_agent",
-        {
-          provider: "custom-acp/default",
-          title: "x",
-          initialPrompt: "go",
-          settings: { modeId: "yolo" },
-        },
-      ],
-      [
-        planCatalog,
-        "create_agent",
-        {
-          provider: "opencode/gpt-5.4",
-          title: "x",
-          initialPrompt: "go",
-          settings: { modeId: "plan", features: { auto_accept: true } },
-        },
-      ],
-      [defaultCatalog, "set_agent_mode", { agentId: defaultCaller.id, modeId: "auto" }],
-      [
-        defaultCatalog,
-        "set_agent_mode",
-        { agentId: defaultCaller.id, modeId: "unknown-untrusted-mode" },
-      ],
-      [codexCatalog, "set_agent_mode", { agentId: autoCodex.id, modeId: "full-access" }],
-      [
-        codexCatalog,
-        "update_agent",
-        { agentId: autoCodex.id, settings: { features: { approval_policy: "never" } } },
-      ],
-      [acpCatalog, "set_agent_mode", { agentId: reviewAcp.id, modeId: "yolo" }],
-      [acpCatalog, "set_agent_mode", { agentId: reviewAcp.id, modeId: "other-unclassified" }],
-    ] as const) {
-      await expect(catalog.executeTool(tool, args)).rejects.toThrow(PaseoToolInputError);
-    }
-
-    // Downgrading and staying at the exact same mode (including unclassified) remain allowed
-    await expect(
-      defaultCatalog.executeTool("set_agent_mode", { agentId: defaultCaller.id, modeId: "plan" }),
-    ).resolves.toMatchObject({ structuredContent: { success: true, newMode: "plan" } });
-    await expect(
-      codexCatalog.executeTool("create_agent", {
-        provider: "codex/gpt-5.4",
-        title: "Same mode",
-        initialPrompt: "Inspect",
-        settings: { modeId: "auto" },
-      }),
-    ).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ currentModeId: "auto" }),
-    });
-    await expect(
-      acpCatalog.executeTool("create_agent", {
-        provider: "custom-acp/default",
-        title: "Same unclassified mode",
-        initialPrompt: "Inspect",
-        settings: { modeId: "review" },
-      }),
-    ).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ currentModeId: "review" }),
-    });
-  });
-
-  it("blocks constrained cross-provider create_agent with omitted modeId (mode-less pi and remote host)", async () => {
-    const h = await createHarness();
-    const planCaller = await h.spawn("claude", { modeId: "plan" });
-    const unattendedCaller = await h.spawn("claude", { modeId: "bypassPermissions" });
-    const planCatalog = h.catalogFor(planCaller.id);
-    const unattendedCatalog = h.catalogFor(unattendedCaller.id);
-
-    await expect(
-      planCatalog.executeTool("create_agent", {
-        provider: "pi/default",
-        title: "Mode-less pi",
-        initialPrompt: "Run",
-      }),
-    ).rejects.toThrow(PaseoToolInputError);
-
-    // Same-provider omitted modeId inherits plan; unattended caller can spawn pi
-    await expect(
-      planCatalog.executeTool("create_agent", {
-        provider: "claude/sonnet",
-        title: "Same provider",
-        initialPrompt: "Analyze",
-      }),
-    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ type: "claude" }) });
-    await expect(
-      unattendedCatalog.executeTool("create_agent", {
-        provider: "pi/default",
-        title: "Unattended pi",
-        initialPrompt: "Run",
-      }),
-    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ type: "pi" }) });
-
-    // Remote cross-provider create with omitted modeId is also rejected
-    const remoteCreate = vi.fn();
-    const resolver = createHostResolver({
+function remoteResolverFor(
+  h: Harness,
+  callerId: string,
+  remoteAgents: Map<string, Record<string, unknown>> = new Map(),
+) {
+  const createAgent = vi.fn(async (input: { config: Record<string, unknown> }) => ({
+    id: "remote-child",
+    provider: input.config.provider,
+    status: "running",
+    cwd: "/remote",
+    workspaceId: "wks_r",
+    currentModeId: input.config.modeId ?? null,
+    availableModes: [],
+  }));
+  const sendMessage = vi.fn(async () => ({
+    deliveryStatus: "queued",
+    messageId: "m1",
+    activeTurnBehavior: "queue",
+    guidance: "Queued.",
+  }));
+  const resolver = createHostResolver({
+    serverId: "srv_local",
+    callerAgentId: callerId,
+    caller: () => h.agentManager.getAgent(callerId),
+    callerPolicy: createAgentCallerPolicy({
+      callerAgentId: callerId,
       serverId: "srv_local",
-      callerAgentId: planCaller.id,
-      caller: () => h.agentManager.getAgent(planCaller.id),
-      callerPolicy: createAgentCallerPolicy({
-        callerAgentId: planCaller.id,
-        serverId: "srv_local",
-        agentManager: h.agentManager,
-        agentStorage: h.agentStorage,
-        providerSnapshotManager: h.providerSnapshotManager,
-      }),
-      local: {} as never,
-      hosts: () => ({
-        directory: async () => ({ hosts: [] }) as never,
-        use: async (_id, action) =>
-          action({
-            findWorkspace: async () => ({ workspaceDirectory: "/remote" }),
-            createAgent: remoteCreate,
-          } as never),
-      }),
-    });
-    await expect(
-      resolver.use("srv_remote", (host) =>
-        host.createAgent(
-          {
-            provider: "codex/gpt-5.4",
-            title: "Remote",
-            initialPrompt: "Run",
-            workspaceId: "wks_r",
-          },
-          {},
-        ),
-      ),
-    ).rejects.toThrow(PaseoToolInputError);
-    expect(remoteCreate).not.toHaveBeenCalled();
+      agentManager: h.agentManager,
+      agentStorage: h.agentStorage,
+      providerSnapshotManager: h.providerSnapshotManager,
+    }),
+    local: {} as never,
+    hosts: () => ({
+      directory: async () => ({ hosts: [] }) as never,
+      use: async (_hostId, action) =>
+        action({
+          findWorkspace: async () => ({ workspaceDirectory: "/remote" }),
+          createAgent,
+          fetchAgent: async (id: string) =>
+            remoteAgents.has(id) ? { agent: remoteAgents.get(id)! } : null,
+          sendMessage,
+        } as never),
+    }),
   });
+  return { resolver, createAgent, sendMessage };
+}
 
-  it("blocks self-approval, scopes pending permissions to descendants, and stops cross-tree tampering", async () => {
+const createArgs = (provider: string, settings?: Record<string, unknown>) => ({
+  provider,
+  title: "Child",
+  initialPrompt: "Hi",
+  ...(settings ? { settings } : {}),
+});
+
+describe("agent MCP caller authorization policy", () => {
+  it("lets attended Claude callers create a mode-less Pi agent (#12441)", async () => {
     const h = await createHarness();
-    const parent = await h.spawn("claude", { modeId: "bypassPermissions" });
-    const child = await h.spawn("claude", { modeId: "default", parentId: parent.id });
-    const grandchild = await h.spawn("claude", { modeId: "default", parentId: child.id });
-    const sibling = await h.spawn("claude", { modeId: "bypassPermissions", parentId: parent.id });
-    const unrelated = await h.spawn("claude", { modeId: "default" });
-    const foreignParentChild = await h.spawn("claude", {
-      modeId: "default",
-      labels: { [PARENT_AGENT_ID_LABEL]: parent.id, [PARENT_SERVER_ID_LABEL]: "srv_other" },
-    });
-    // Cycle outside any caller tree
-    const cycleA = await h.spawn("claude", { modeId: "default" });
-    const cycleB = await h.spawn("claude", { modeId: "default", parentId: cycleA.id });
-    await h.agentManager.setLabels(cycleA.id, { [PARENT_AGENT_ID_LABEL]: cycleB.id });
-
-    const [parentSession, childSession, grandchildSession, , unrelatedSession] =
-      h.clients.claude.sessions;
-    parentSession!.requestPermission("perm-parent");
-    childSession!.requestPermission("perm-child");
-    grandchildSession!.requestPermission("perm-grandchild");
-    unrelatedSession!.requestPermission("perm-unrelated");
-    await h.agentManager.flush();
-
-    const parentCatalog = h.catalogFor(parent.id, { serverId: "srv_local" });
-    const siblingCatalog = h.catalogFor(sibling.id);
-    const childCatalog = h.catalogFor(child.id);
-
-    const visibleIds = (
-      (await parentCatalog.executeTool("list_pending_permissions", {})).structuredContent as {
-        permissions: Array<{ agentId: string }>;
-      }
-    ).permissions.map((entry) => entry.agentId);
-    expect(visibleIds).toEqual(expect.arrayContaining([child.id, grandchild.id]));
-    expect(visibleIds).not.toContain(parent.id);
-    expect(visibleIds).not.toContain(unrelated.id);
-
-    // Self-approval, unrelated permissions, parent/sibling/cycle/cross-host tampering all fail
-    for (const [catalog, tool, args] of [
-      [
-        parentCatalog,
-        "respond_to_permission",
-        { agentId: parent.id, requestId: "perm-parent", response: { behavior: "allow" } },
-      ],
-      [
-        parentCatalog,
-        "respond_to_permission",
-        { agentId: unrelated.id, requestId: "perm-unrelated", response: { behavior: "allow" } },
-      ],
-      [
-        childCatalog,
-        "respond_to_permission",
-        { agentId: parent.id, requestId: "perm-parent", response: { behavior: "allow" } },
-      ],
-      [siblingCatalog, "set_agent_mode", { agentId: child.id, modeId: "plan" }],
-      [siblingCatalog, "update_agent", { agentId: parent.id, name: "Tampered" }],
-      [siblingCatalog, "set_agent_mode", { agentId: cycleA.id, modeId: "plan" }],
-      [
-        childCatalog,
-        "send_agent_prompt",
-        { agentId: parent.id, prompt: "hi", sessionMode: "plan" },
-      ],
-      [parentCatalog, "set_agent_mode", { agentId: foreignParentChild.id, modeId: "plan" }],
-    ] as const) {
-      await expect(catalog.executeTool(tool, args)).rejects.toThrow(PaseoToolInputError);
-    }
-
-    // Parent CAN answer child and grandchild permissions
-    await expect(
-      parentCatalog.executeTool("respond_to_permission", {
-        agentId: child.id,
-        requestId: "perm-child",
-        response: { behavior: "allow" },
-      }),
-    ).resolves.toMatchObject({ structuredContent: { success: true } });
-    await expect(
-      parentCatalog.executeTool("respond_to_permission", {
-        agentId: grandchild.id,
-        requestId: "perm-grandchild",
-        response: { behavior: "allow" },
-      }),
-    ).resolves.toMatchObject({ structuredContent: { success: true } });
-    expect(parentSession!.responded).toHaveLength(0);
-    expect(childSession!.responded).toHaveLength(1);
-    expect(grandchildSession!.responded).toHaveLength(1);
-  });
-
-  it("enforces remote descendant lineage and mode ceiling on remote send_agent_prompt with sessionMode", async () => {
-    const h = await createHarness();
-    const planCaller = await h.spawn("claude", { modeId: "plan" });
-    const defaultCaller = await h.spawn("claude", { modeId: "default" });
-    const localChild = await h.spawn("claude", { modeId: "default", parentId: defaultCaller.id });
-    const localUnrelated = await h.spawn("claude", { modeId: "default" });
-    const unattendedCaller = await h.spawn("claude", { modeId: "bypassPermissions" });
-
-    const remoteEntry = (
-      id: string,
-      labels: Record<string, string>,
-      modeIds: string[] = ["plan", "default"],
-    ) =>
-      [
-        id,
-        {
-          id,
-          provider: "claude",
-          cwd: "/r",
-          status: "idle",
-          labels,
-          availableModes: modeIds.map((modeId) => ({ id: modeId, label: modeId })),
-        },
-      ] as const;
-    const remoteAgents = new Map([
-      remoteEntry("remote-unrelated", {}, ["plan"]),
-      remoteEntry("remote-wrong-host", { [PARENT_AGENT_ID_LABEL]: planCaller.id }, ["plan"]),
-      remoteEntry(
-        "remote-plan-child",
-        { [PARENT_AGENT_ID_LABEL]: planCaller.id, [PARENT_SERVER_ID_LABEL]: "srv_local" },
-        ["plan", "bypassPermissions"],
-      ),
-      remoteEntry("remote-default-child", {
-        [PARENT_AGENT_ID_LABEL]: defaultCaller.id,
-        [PARENT_SERVER_ID_LABEL]: "srv_local",
-      }),
-      remoteEntry("remote-default-grandchild", {
-        [PARENT_AGENT_ID_LABEL]: "remote-default-child",
-        [PARENT_SERVER_ID_LABEL]: "srv_remote",
-      }),
-      remoteEntry("remote-via-local-child", {
-        [PARENT_AGENT_ID_LABEL]: localChild.id,
-        [PARENT_SERVER_ID_LABEL]: "srv_local",
-      }),
-      remoteEntry(
-        "remote-via-local-unrelated",
-        { [PARENT_AGENT_ID_LABEL]: localUnrelated.id, [PARENT_SERVER_ID_LABEL]: "srv_local" },
-        ["plan"],
-      ),
-      remoteEntry("remote-via-other-host", {
-        [PARENT_AGENT_ID_LABEL]: "other-host-child",
-        [PARENT_SERVER_ID_LABEL]: "srv_other",
-      }),
-      remoteEntry(
-        "remote-unattended-child",
-        { [PARENT_AGENT_ID_LABEL]: unattendedCaller.id, [PARENT_SERVER_ID_LABEL]: "srv_local" },
-        ["plan", "bypassPermissions"],
-      ),
-    ]);
-    const otherHostAgents = new Map([
-      remoteEntry(
-        "other-host-child",
-        { [PARENT_AGENT_ID_LABEL]: defaultCaller.id, [PARENT_SERVER_ID_LABEL]: "srv_local" },
-        ["default"],
-      ),
-    ]);
-
-    const makeRemote = (callerId: string) => {
-      const sendMessage = vi.fn(async () => ({
-        deliveryStatus: "queued",
-        messageId: "m1",
-        activeTurnBehavior: "queue",
-        guidance: "Queued.",
-      }));
-      const resolver = createHostResolver({
-        serverId: "srv_local",
-        callerAgentId: callerId,
-        caller: () => h.agentManager.getAgent(callerId),
-        callerPolicy: createAgentCallerPolicy({
-          callerAgentId: callerId,
-          serverId: "srv_local",
-          agentManager: h.agentManager,
-          agentStorage: h.agentStorage,
-          providerSnapshotManager: h.providerSnapshotManager,
-        }),
-        local: {} as never,
-        hosts: () => ({
-          directory: async () => ({ hosts: [] }) as never,
-          use: async (hostId, action) => {
-            const store = hostId === "srv_other" ? otherHostAgents : remoteAgents;
-            return action({
-              fetchAgent: async (id: string) => (store.has(id) ? { agent: store.get(id)! } : null),
-              sendMessage,
-            } as never);
-          },
-        }),
+    for (const modeId of ["auto", "default", "acceptEdits", "plan"]) {
+      const caller = await h.spawn("claude", { modeId });
+      const created = await h
+        .catalogFor(caller.id)
+        .executeTool("create_agent", createArgs("pi/default"));
+      expect(created.structuredContent).toMatchObject({ type: "pi" });
+      const childId = (created.structuredContent as { agentId: string }).agentId;
+      expect(h.agentManager.getAgent(childId)?.labels).toMatchObject({
+        [PARENT_AGENT_ID_LABEL]: caller.id,
       });
-      return { resolver, sendMessage };
-    };
-
-    const planRemote = makeRemote(planCaller.id);
-    for (const args of [
-      { agentId: "remote-unrelated", prompt: "hi", sessionMode: "plan" },
-      { agentId: "remote-wrong-host", prompt: "hi", sessionMode: "plan" },
-      { agentId: "remote-plan-child", prompt: "go", sessionMode: "bypassPermissions" },
-    ]) {
-      await expect(
-        planRemote.resolver.use("srv_remote", (host) => host.sendPrompt(args, {})),
-      ).rejects.toThrow(PaseoToolInputError);
     }
-    expect(planRemote.sendMessage).not.toHaveBeenCalled();
-
-    // Plain remote message without sessionMode keeps working
-    await expect(
-      planRemote.resolver.use("srv_remote", (host) =>
-        host.sendPrompt({ agentId: "remote-unrelated", prompt: "plain" }, {}),
-      ),
-    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ success: true }) });
-
-    // Constrained caller can downgrade remote grandchildren via remote, local, or third-host children
-    const defaultRemote = makeRemote(defaultCaller.id);
-    for (const agentId of [
-      "remote-default-grandchild",
-      "remote-via-local-child",
-      "remote-via-other-host",
-    ]) {
-      await expect(
-        defaultRemote.resolver.use("srv_remote", (host) =>
-          host.sendPrompt({ agentId, prompt: "plan", sessionMode: "plan" }, {}),
-        ),
-      ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ success: true }) });
-    }
-    await expect(
-      defaultRemote.resolver.use("srv_remote", (host) =>
-        host.sendPrompt(
-          { agentId: "remote-via-local-unrelated", prompt: "tamper", sessionMode: "plan" },
-          {},
-        ),
-      ),
-    ).rejects.toThrow(PaseoToolInputError);
-
-    const unattendedRemote = makeRemote(unattendedCaller.id);
-    await expect(
-      unattendedRemote.resolver.use("srv_remote", (host) =>
-        host.sendPrompt(
-          { agentId: "remote-unattended-child", prompt: "go", sessionMode: "bypassPermissions" },
-          {},
-        ),
-      ),
-    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ success: true }) });
-    await expect(
-      unattendedRemote.resolver.use("srv_remote", (host) =>
-        host.sendPrompt({ agentId: "remote-unrelated", prompt: "tamper", sessionMode: "plan" }, {}),
-      ),
-    ).rejects.toThrow(PaseoToolInputError);
   });
 
-  it("blocks reserved paseo.* labels on create_agent and update_agent while allowing custom labels", async () => {
-    const h = await createHarness();
-    const parent = await h.spawn("claude", { modeId: "bypassPermissions" });
-    const child = await h.spawn("claude", { modeId: "default", parentId: parent.id });
-    const parentCatalog = h.catalogFor(parent.id);
+  it("leaves the provider and mode of agents a constrained caller creates to its harness", async () => {
+    const h = await createHarness({ openCodeDefaults: { auto_accept: true } });
+    const planCaller = await h.spawn("claude", { modeId: "plan" });
+    const planCatalog = h.catalogFor(planCaller.id);
 
-    for (const key of [
-      PARENT_AGENT_ID_LABEL,
-      PARENT_SERVER_ID_LABEL,
-      "paseo.open-agent-tab.client-1",
-      "paseo.schedule-id",
-      "PASEO.parent-agent-id",
-    ]) {
+    for (const [provider, settings, expected] of [
+      ["codex/gpt-5.4", { modeId: "full-access" }, { currentModeId: "full-access" }],
+      ["claude/sonnet", { modeId: "bypassPermissions" }, { currentModeId: "bypassPermissions" }],
+      ["custom-acp/default", { modeId: "yolo" }, { currentModeId: "yolo" }],
+      ["opencode/model", { modeId: "plan" }, { type: "opencode" }],
+      ["opencode/model", { modeId: "plan", features: { auto_accept: true } }, { type: "opencode" }],
+    ] as const) {
       await expect(
-        parentCatalog.executeTool("create_agent", {
-          provider: "claude/sonnet",
-          title: "Spoof",
-          initialPrompt: "Hi",
-          labels: { [key]: "spoof" },
-        }),
-      ).rejects.toThrow(PaseoToolInputError);
-      await expect(
-        parentCatalog.executeTool("update_agent", {
-          agentId: child.id,
-          labels: { [key]: "spoof" },
-        }),
-      ).rejects.toThrow(PaseoToolInputError);
+        planCatalog.executeTool("create_agent", createArgs(provider, settings)),
+      ).resolves.toMatchObject({ structuredContent: expect.objectContaining(expected) });
     }
 
+    const remote = remoteResolverFor(h, planCaller.id);
     await expect(
-      parentCatalog.executeTool("update_agent", { agentId: child.id, labels: { role: "worker" } }),
-    ).resolves.toMatchObject({ structuredContent: { success: true } });
-    expect(h.agentManager.getAgent(child.id)?.labels).toMatchObject({
-      [PARENT_AGENT_ID_LABEL]: parent.id,
-      role: "worker",
-    });
+      remote.resolver.use("srv_remote", (host) =>
+        host.createAgent({ ...createArgs("codex/gpt-5.4"), workspaceId: "wks_r" }, {}),
+      ),
+    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ type: "codex" }) });
+    expect(remote.createAgent).toHaveBeenCalledTimes(1);
   });
 
-  it("enforces caller mode ceiling on create_schedule and update_schedule", async () => {
+  it("leaves mode changes a constrained caller makes on other agents to its harness", async () => {
     const h = await createHarness();
     const planCaller = await h.spawn("claude", { modeId: "plan" });
-    const openCodePlan = await h.spawn("opencode", { modeId: "plan" });
-    const unattendedCaller = await h.spawn("claude", { modeId: "bypassPermissions" });
+    const child = await h.spawn("claude", { modeId: "plan", parentId: planCaller.id });
+    const unrelated = await h.spawn("claude", { modeId: "default" });
+    const codex = await h.spawn("codex", { modeId: "auto" });
+    const planCatalog = h.catalogFor(planCaller.id);
 
+    await expect(
+      planCatalog.executeTool("set_agent_mode", { agentId: child.id, modeId: "bypassPermissions" }),
+    ).resolves.toMatchObject({
+      structuredContent: { success: true, newMode: "bypassPermissions" },
+    });
+    await expect(
+      planCatalog.executeTool("set_agent_mode", { agentId: unrelated.id, modeId: "acceptEdits" }),
+    ).resolves.toMatchObject({ structuredContent: { success: true, newMode: "acceptEdits" } });
+    await expect(
+      planCatalog.executeTool("update_agent", {
+        agentId: codex.id,
+        name: "Renamed",
+        settings: { modeId: "full-access", features: { approval_policy: "never" } },
+      }),
+    ).resolves.toMatchObject({ structuredContent: { success: true } });
+    expect(h.agentManager.getAgent(codex.id)?.currentModeId).toBe("full-access");
+    await expect(
+      planCatalog.executeTool("send_agent_prompt", {
+        agentId: unrelated.id,
+        prompt: "go",
+        sessionMode: "auto",
+      }),
+    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ success: true }) });
+    expect(h.enqueued).toEqual([{ recipientId: unrelated.id, sessionMode: "auto" }]);
+
+    const remote = remoteResolverFor(
+      h,
+      planCaller.id,
+      new Map([
+        [
+          "remote-unrelated",
+          { id: "remote-unrelated", provider: "claude", cwd: "/r", status: "idle", labels: {} },
+        ],
+      ]),
+    );
+    await expect(
+      remote.resolver.use("srv_remote", (host) =>
+        host.sendPrompt(
+          { agentId: "remote-unrelated", prompt: "go", sessionMode: "bypassPermissions" },
+          {},
+        ),
+      ),
+    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ success: true }) });
+    expect(remote.sendMessage).toHaveBeenCalledWith(
+      "remote-unrelated",
+      "go",
+      expect.objectContaining({ sessionMode: "bypassPermissions" }),
+    );
+  });
+
+  it("leaves schedules a constrained caller creates or updates to its harness", async () => {
+    const h = await createHarness();
+    const planCaller = await h.spawn("claude", { modeId: "plan" });
     const baseSchedule: StoredSchedule = {
       id: "sched-plan",
       name: "Plan",
@@ -801,11 +506,6 @@ describe("agent MCP caller authorization policy", () => {
       maxRuns: null,
       runs: [],
     };
-    const unattendedSchedule: StoredSchedule = {
-      ...baseSchedule,
-      id: "sched-unattended",
-      target: { type: "new-agent", config: { provider: "codex", cwd: h.workdir } },
-    };
     const scheduleService = {
       createOrReplace: vi.fn(async (input) => ({
         ...baseSchedule,
@@ -813,95 +513,118 @@ describe("agent MCP caller authorization policy", () => {
         target: input.target,
       })),
       update: vi.fn(async (input) => ({ ...baseSchedule, id: input.id })),
-      inspect: vi.fn(async (id: string) =>
-        id === unattendedSchedule.id ? unattendedSchedule : baseSchedule,
-      ),
+      inspect: vi.fn(async () => baseSchedule),
     } as unknown as ScheduleService;
-
     const planCatalog = h.catalogFor(planCaller.id, { scheduleService });
-    const openCodeCatalog = h.catalogFor(openCodePlan.id, { scheduleService });
-    const unattendedCatalog = h.catalogFor(unattendedCaller.id, { scheduleService });
-    const ownerCatalog = h.catalogFor(undefined, { scheduleService });
-
-    for (const [catalog, tool, args] of [
-      [
-        planCatalog,
-        "create_schedule",
-        { prompt: "Run", cron: "0 9 * * *", provider: "codex/gpt-5.4" },
-      ],
-      [openCodeCatalog, "create_schedule", { prompt: "Run", cron: "0 9 * * *" }],
-      [planCatalog, "update_schedule", { id: baseSchedule.id, mode: "bypassPermissions" }],
-      [planCatalog, "update_schedule", { id: baseSchedule.id, mode: null }],
-      [planCatalog, "update_schedule", { id: unattendedSchedule.id, prompt: "Hijack" }],
-    ] as const) {
-      await expect(catalog.executeTool(tool, args)).rejects.toThrow(PaseoToolInputError);
-    }
 
     await expect(
-      planCatalog.executeTool("create_schedule", { prompt: "Plan", cron: "0 9 * * *" }),
-    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ id: "sched-new" }) });
-    await expect(
-      planCatalog.executeTool("update_schedule", { id: baseSchedule.id, prompt: "Updated plan" }),
-    ).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ id: baseSchedule.id }),
-    });
-    await expect(
-      unattendedCatalog.executeTool("create_schedule", {
-        prompt: "Nightly",
-        cron: "0 2 * * *",
+      planCatalog.executeTool("create_schedule", {
+        prompt: "Run",
+        cron: "0 9 * * *",
         provider: "codex/gpt-5.4",
       }),
     ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ id: "sched-new" }) });
     await expect(
-      ownerCatalog.executeTool("update_schedule", {
-        id: baseSchedule.id,
-        mode: "bypassPermissions",
+      planCatalog.executeTool("create_schedule", {
+        prompt: "Run",
+        cron: "0 9 * * *",
+        provider: "pi/default",
       }),
-    ).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ id: baseSchedule.id }),
-    });
+    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ id: "sched-new" }) });
+    for (const mode of ["bypassPermissions", null]) {
+      await expect(
+        planCatalog.executeTool("update_schedule", { id: baseSchedule.id, mode }),
+      ).resolves.toMatchObject({
+        structuredContent: expect.objectContaining({ id: baseSchedule.id }),
+      });
+    }
   });
 
-  it("ranks a colored OpenCode agent by its built-in tier and keeps the color", async () => {
+  it("stops a constrained caller from raising its own mode or enabling unattended options on itself", async () => {
+    const h = await createHarness({ openCodeDefaults: { auto_accept: true } });
+    const planCaller = await h.spawn("claude", { modeId: "plan" });
+    const defaultCaller = await h.spawn("claude", { modeId: "default" });
+    const autoCaller = await h.spawn("claude", { modeId: "auto" });
+    const autoCodex = await h.spawn("codex", { modeId: "auto" });
+    const reviewAcp = await h.spawn("custom-acp", { modeId: "review" });
+    const openCodeCaller = await h.spawn("opencode", {
+      modeId: "build",
+      providerOptions: { auto_accept: false },
+    });
+
+    const planCatalog = h.catalogFor(planCaller.id);
+    const defaultCatalog = h.catalogFor(defaultCaller.id);
+    const autoCatalog = h.catalogFor(autoCaller.id);
+    const codexCatalog = h.catalogFor(autoCodex.id);
+    const acpCatalog = h.catalogFor(reviewAcp.id);
+    const openCodeCatalog = h.catalogFor(openCodeCaller.id);
+
+    for (const [catalog, tool, args] of [
+      [planCatalog, "set_agent_mode", { agentId: planCaller.id, modeId: "acceptEdits" }],
+      [planCatalog, "update_agent", { agentId: planCaller.id, settings: { modeId: "default" } }],
+      [
+        planCatalog,
+        "send_agent_prompt",
+        { agentId: planCaller.id, prompt: "go", sessionMode: "bypassPermissions" },
+      ],
+      [defaultCatalog, "set_agent_mode", { agentId: defaultCaller.id, modeId: "auto" }],
+      [
+        defaultCatalog,
+        "set_agent_mode",
+        { agentId: defaultCaller.id, modeId: "unknown-untrusted-mode" },
+      ],
+      [autoCatalog, "set_agent_mode", { agentId: autoCaller.id, modeId: "bypassPermissions" }],
+      [codexCatalog, "set_agent_mode", { agentId: autoCodex.id, modeId: "full-access" }],
+      [
+        codexCatalog,
+        "update_agent",
+        { agentId: autoCodex.id, settings: { features: { approval_policy: "never" } } },
+      ],
+      [acpCatalog, "set_agent_mode", { agentId: reviewAcp.id, modeId: "yolo" }],
+      [acpCatalog, "set_agent_mode", { agentId: reviewAcp.id, modeId: "other-unclassified" }],
+      // Resetting auto_accept to null falls back to OpenCode's unattended provider default.
+      [
+        openCodeCatalog,
+        "update_agent",
+        { agentId: openCodeCaller.id, settings: { features: { auto_accept: null } } },
+      ],
+    ] as const) {
+      await expect(catalog.executeTool(tool, args)).rejects.toThrow(PaseoToolInputError);
+    }
+    expect(h.agentManager.getAgent(planCaller.id)?.currentModeId).toBe("plan");
+    expect(h.agentManager.getAgent(autoCaller.id)?.currentModeId).toBe("auto");
+
+    // Downgrading, keeping the same (even unclassified) mode, and plain renames stay allowed.
+    await expect(
+      defaultCatalog.executeTool("set_agent_mode", { agentId: defaultCaller.id, modeId: "plan" }),
+    ).resolves.toMatchObject({ structuredContent: { success: true, newMode: "plan" } });
+    await expect(
+      autoCatalog.executeTool("send_agent_prompt", {
+        agentId: autoCaller.id,
+        prompt: "go",
+        sessionMode: "acceptEdits",
+      }),
+    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ success: true }) });
+    expect(h.enqueued).toEqual([{ recipientId: autoCaller.id, sessionMode: "acceptEdits" }]);
+    await expect(
+      acpCatalog.executeTool("set_agent_mode", { agentId: reviewAcp.id, modeId: "review" }),
+    ).resolves.toMatchObject({ structuredContent: { success: true, newMode: "review" } });
+    await expect(
+      planCatalog.executeTool("update_agent", {
+        agentId: planCaller.id,
+        name: "Renamed",
+        labels: { role: "planner" },
+        settings: { modeId: "plan" },
+      }),
+    ).resolves.toMatchObject({ structuredContent: { success: true } });
+  });
+
+  it("ranks self mode changes by explicit permissionTier and OpenCode built-in tiers", async () => {
     const h = await createHarness({
       openCodeModes: [
         { id: "plan", label: "Plan", colorTier: "#ff6b6b" },
         { id: "build", label: "Build", colorTier: "#4ecdc4" },
-        { id: "review", label: "Review", colorTier: "#ffd166" },
       ],
-    });
-    const modes = await h.realSnapshots.listModes({
-      provider: "opencode",
-      cwd: h.workdir,
-      wait: true,
-    });
-    const claudeCaller = await h.spawn("claude", { modeId: "default" });
-    const openCodePlanCaller = await h.spawn("opencode", { modeId: "plan" });
-    const create = (callerId: string, provider: string, modeId: string) =>
-      h.catalogFor(callerId).executeTool("create_agent", {
-        provider,
-        title: "Child",
-        initialPrompt: "Hi",
-        settings: { modeId },
-      });
-
-    expect(modes.map((mode) => mode.colorTier)).toEqual(["#ff6b6b", "#4ecdc4", "#ffd166"]);
-    await expect(create(claudeCaller.id, "opencode/model", "plan")).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ currentModeId: "plan" }),
-    });
-    await expect(create(openCodePlanCaller.id, "claude/sonnet", "plan")).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ currentModeId: "plan" }),
-    });
-    await expect(create(openCodePlanCaller.id, "opencode/model", "build")).rejects.toThrow(
-      "cannot set more permissive mode 'build'",
-    );
-    await expect(create(claudeCaller.id, "opencode/model", "review")).rejects.toThrow(
-      "cannot switch to unclassified mode 'review'",
-    );
-  });
-
-  it("enforces explicit permissionTier independently of colorTier and keeps COMPAT fallback for external plugins", async () => {
-    const h = await createHarness({
       customAcpModes: [
         {
           id: "auto",
@@ -910,212 +633,186 @@ describe("agent MCP caller authorization policy", () => {
           permissionTier: "dangerous",
           isUnattended: false,
         },
-        {
-          id: "safe-colored",
-          label: "Safe Colored",
-          colorTier: "#38bdf8",
-          permissionTier: "safe",
-        },
+        { id: "safe-colored", label: "Safe Colored", colorTier: "#38bdf8", permissionTier: "safe" },
         { id: "legacy-safe", label: "Legacy Safe", colorTier: "safe" },
       ],
     });
-    const moderateCaller = await h.spawn("claude", { modeId: "acceptEdits" });
-    const planCaller = await h.spawn("claude", { modeId: "plan" });
-    const create = (callerId: string, modeId: string) =>
-      h.catalogFor(callerId).executeTool("create_agent", {
-        provider: "custom-acp/model",
-        title: "Child",
-        initialPrompt: "Hi",
-        settings: { modeId },
-      });
+    const openCodePlan = await h.spawn("opencode", { modeId: "plan" });
+    const acpCaller = await h.spawn("custom-acp", { modeId: "safe-colored" });
+    const setOwnMode = (callerId: string, modeId: string) =>
+      h.catalogFor(callerId).executeTool("set_agent_mode", { agentId: callerId, modeId });
 
-    await expect(create(moderateCaller.id, "auto")).rejects.toThrow(
+    await expect(setOwnMode(openCodePlan.id, "build")).rejects.toThrow(
+      "cannot set more permissive mode 'build'",
+    );
+    await expect(setOwnMode(acpCaller.id, "auto")).rejects.toThrow(
       "cannot set more permissive mode 'auto'",
     );
-    await expect(create(moderateCaller.id, "safe-colored")).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ currentModeId: "safe-colored" }),
+    await expect(setOwnMode(acpCaller.id, "legacy-safe")).resolves.toMatchObject({
+      structuredContent: { success: true, newMode: "legacy-safe" },
     });
-    await expect(create(moderateCaller.id, "legacy-safe")).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ currentModeId: "legacy-safe" }),
-    });
-    await expect(create(planCaller.id, "legacy-safe")).rejects.toThrow(
-      "cannot set more permissive mode 'legacy-safe'",
-    );
   });
 
-  it("allows a same-mode child without loading the provider catalog", async () => {
+  it("blocks self-approval and scopes permission listing and responses to descendants", async () => {
     const h = await createHarness();
-    const parent = await h.spawn("custom-acp", { modeId: "review" });
-    const stub = createProviderSnapshotManagerStub();
-    stub.classifyMode.mockImplementation((input) => h.providerSnapshotManager.classifyMode(input));
-    stub.listModes.mockRejectedValue(new Error("catalog unavailable"));
-    const policy = createAgentCallerPolicy({
-      callerAgentId: parent.id,
-      agentManager: h.agentManager,
-      agentStorage: h.agentStorage,
-      providerSnapshotManager: stub.manager,
+    const parent = await h.spawn("claude", { modeId: "bypassPermissions" });
+    const child = await h.spawn("claude", { modeId: "default", parentId: parent.id });
+    const grandchild = await h.spawn("claude", { modeId: "default", parentId: child.id });
+    const sibling = await h.spawn("claude", { modeId: "bypassPermissions", parentId: parent.id });
+    const unrelated = await h.spawn("claude", { modeId: "default" });
+    const foreignParentChild = await h.spawn("claude", {
+      modeId: "default",
+      labels: { [PARENT_AGENT_ID_LABEL]: parent.id, [PARENT_SERVER_ID_LABEL]: "srv_other" },
     });
+    // Cycle outside any caller tree
+    const cycleA = await h.spawn("claude", { modeId: "default" });
+    const cycleB = await h.spawn("claude", { modeId: "default", parentId: cycleA.id });
+    await h.agentManager.setLabels(cycleA.id, { [PARENT_AGENT_ID_LABEL]: cycleB.id });
+
+    const [
+      parentSession,
+      childSession,
+      grandchildSession,
+      ,
+      unrelatedSession,
+      foreignSession,
+      cycleASession,
+    ] = h.clients.claude.sessions;
+    parentSession!.requestPermission("perm-parent");
+    childSession!.requestPermission("perm-child");
+    grandchildSession!.requestPermission("perm-grandchild");
+    unrelatedSession!.requestPermission("perm-unrelated");
+    foreignSession!.requestPermission("perm-foreign");
+    cycleASession!.requestPermission("perm-cycle");
+    await h.agentManager.flush();
+
+    const parentCatalog = h.catalogFor(parent.id, { serverId: "srv_local" });
+    const siblingCatalog = h.catalogFor(sibling.id);
+    const childCatalog = h.catalogFor(child.id);
+    const visibleTo = async (catalog: ReturnType<Harness["catalogFor"]>) =>
+      (
+        (await catalog.executeTool("list_pending_permissions", {})).structuredContent as {
+          permissions: Array<{ agentId: string }>;
+        }
+      ).permissions
+        .map((entry) => entry.agentId)
+        .sort();
+
+    expect(await visibleTo(parentCatalog)).toEqual([child.id, grandchild.id].sort());
+    expect(await visibleTo(childCatalog)).toEqual([grandchild.id]);
+    expect(await visibleTo(siblingCatalog)).toEqual([]);
+
+    const respond = (agentId: string, requestId: string) => ({
+      agentId,
+      requestId,
+      response: { behavior: "allow" },
+    });
+    for (const [catalog, args] of [
+      [parentCatalog, respond(parent.id, "perm-parent")],
+      [parentCatalog, respond(unrelated.id, "perm-unrelated")],
+      [parentCatalog, respond(foreignParentChild.id, "perm-foreign")],
+      [childCatalog, respond(parent.id, "perm-parent")],
+      [siblingCatalog, respond(child.id, "perm-child")],
+      [siblingCatalog, respond(cycleA.id, "perm-cycle")],
+    ] as const) {
+      await expect(catalog.executeTool("respond_to_permission", args)).rejects.toThrow(
+        PaseoToolInputError,
+      );
+    }
 
     await expect(
-      policy.assertWithinCeiling({ provider: "custom-acp", cwd: h.workdir, modeId: "review" }),
-    ).resolves.toBeUndefined();
+      parentCatalog.executeTool("respond_to_permission", respond(child.id, "perm-child")),
+    ).resolves.toMatchObject({ structuredContent: { success: true } });
+    await expect(
+      parentCatalog.executeTool("respond_to_permission", respond(grandchild.id, "perm-grandchild")),
+    ).resolves.toMatchObject({ structuredContent: { success: true } });
+    expect(parentSession!.responded).toHaveLength(0);
+    expect(childSession!.responded).toHaveLength(1);
+    expect(grandchildSession!.responded).toHaveLength(1);
+    expect(unrelatedSession!.responded).toHaveLength(0);
   });
 
-  it("preserves unattended parent orchestration, owner calls, and provider-owned classifyMode semantics", async () => {
+  it("blocks reserved paseo.* labels on create_agent and update_agent while allowing custom labels", async () => {
+    const h = await createHarness();
+    const parent = await h.spawn("claude", { modeId: "plan" });
+    const child = await h.spawn("claude", { modeId: "default", parentId: parent.id });
+    const parentCatalog = h.catalogFor(parent.id);
+
+    for (const key of [
+      PARENT_AGENT_ID_LABEL,
+      PARENT_SERVER_ID_LABEL,
+      "paseo.open-agent-tab.client-1",
+      "paseo.schedule-id",
+      "PASEO.parent-agent-id",
+    ]) {
+      await expect(
+        parentCatalog.executeTool("create_agent", {
+          ...createArgs("claude/sonnet"),
+          labels: { [key]: "spoof" },
+        }),
+      ).rejects.toThrow(PaseoToolInputError);
+      await expect(
+        parentCatalog.executeTool("update_agent", {
+          agentId: child.id,
+          labels: { [key]: "spoof" },
+        }),
+      ).rejects.toThrow(PaseoToolInputError);
+    }
+
+    const remote = remoteResolverFor(h, parent.id);
+    await expect(
+      remote.resolver.use("srv_remote", (host) =>
+        host.createAgent(
+          {
+            ...createArgs("codex/gpt-5.4"),
+            workspaceId: "wks_r",
+            labels: { [PARENT_AGENT_ID_LABEL]: "spoof" },
+          },
+          {},
+        ),
+      ),
+    ).rejects.toThrow(PaseoToolInputError);
+    expect(remote.createAgent).not.toHaveBeenCalled();
+
+    await expect(
+      parentCatalog.executeTool("update_agent", { agentId: child.id, labels: { role: "worker" } }),
+    ).resolves.toMatchObject({ structuredContent: { success: true } });
+    expect(h.agentManager.getAgent(child.id)?.labels).toMatchObject({
+      [PARENT_AGENT_ID_LABEL]: parent.id,
+      role: "worker",
+    });
+  });
+
+  it("keeps top-level owner calls and unattended callers unrestricted", async () => {
     const h = await createHarness();
     const codexParent = await h.spawn("codex", { modeId: "full-access" });
-    const openCodeParent = await h.spawn("opencode", {
-      modeId: "build",
-      providerOptions: { auto_accept: true },
-    });
-
-    const codexCatalog = h.catalogFor(codexParent.id);
-    const created = await codexCatalog.executeTool("create_agent", {
-      provider: "claude/sonnet",
-      title: "Worker",
-      initialPrompt: "Build",
-      settings: { modeId: "bypassPermissions" },
-      labels: { role: "worker" },
-    });
-    const childId = (created.structuredContent as { agentId: string }).agentId;
-    expect(h.agentManager.getAgent(childId)?.currentModeId).toBe("bypassPermissions");
-
-    await expect(
-      codexCatalog.executeTool("set_agent_mode", { agentId: childId, modeId: "default" }),
-    ).resolves.toMatchObject({ structuredContent: { success: true, newMode: "default" } });
-    await expect(
-      h.catalogFor(openCodeParent.id).executeTool("create_agent", {
-        provider: "claude/sonnet",
-        title: "From auto_accept",
-        initialPrompt: "Build",
-        settings: { modeId: "bypassPermissions" },
-      }),
-    ).resolves.toMatchObject({
-      structuredContent: expect.objectContaining({ currentModeId: "bypassPermissions" }),
-    });
-
-    // Top-level owner retains full access
     const ownerCatalog = h.catalogFor(undefined);
+    const codexCatalog = h.catalogFor(codexParent.id);
+
+    await expect(
+      codexCatalog.executeTool("update_agent", {
+        agentId: codexParent.id,
+        settings: { features: { approval_policy: "never" } },
+      }),
+    ).resolves.toMatchObject({ structuredContent: { success: true } });
+
+    const unrelated = await h.spawn("claude", { modeId: "plan" });
     h.clients.claude.sessions[0]!.requestPermission("perm-owner");
     await h.agentManager.flush();
     await expect(
       ownerCatalog.executeTool("respond_to_permission", {
-        agentId: childId,
+        agentId: unrelated.id,
         requestId: "perm-owner",
         response: { behavior: "allow" },
       }),
     ).resolves.toMatchObject({ structuredContent: { success: true } });
     await expect(
       ownerCatalog.executeTool("update_agent", {
-        agentId: childId,
+        agentId: unrelated.id,
         labels: { "paseo.owner-tag": "ok" },
+        settings: { modeId: "bypassPermissions" },
       }),
     ).resolves.toMatchObject({ structuredContent: { success: true } });
-
-    // Real ProviderSnapshotManager.classifyMode owns manifest enrichment and Codex options
-    expect(
-      h.realSnapshots.classifyMode({
-        provider: "claude",
-        cwd: h.workdir,
-        modeId: "bypassPermissions",
-        availableModes: [{ id: "bypassPermissions", label: "Bypass" }],
-      }).isUnattended,
-    ).toBe(true);
-    expect(
-      h.realSnapshots.classifyMode({
-        provider: "codex",
-        cwd: h.workdir,
-        modeId: "auto",
-        providerOptions: { approval_policy: "never" },
-        availableModes: [{ id: "auto", label: "Auto" }],
-      }).isUnattended,
-    ).toBe(true);
-    expect(
-      h.realSnapshots.classifyMode({
-        provider: "codex",
-        cwd: h.workdir,
-        modeId: "auto",
-        providerOptions: { sandbox_mode: "danger-full-access" },
-        availableModes: [{ id: "auto", label: "Auto" }],
-      }).isUnattended,
-    ).toBe(true);
-
-    // Policy trusts providerSnapshotManager.classifyMode directly with no hardcoded option fallbacks
-    const planAgent = await h.spawn("claude", { modeId: "plan" });
-    const stub = createProviderSnapshotManagerStub();
-    stub.classifyMode.mockReturnValue({
-      provider: "claude",
-      explicitModeId: "plan",
-      modeId: "plan",
-      isUnattended: false,
-      rank: 1,
-    });
-    const policy = createAgentCallerPolicy({
-      callerAgentId: planAgent.id,
-      agentManager: h.agentManager,
-      agentStorage: h.agentStorage,
-      providerSnapshotManager: stub.manager,
-    });
-    await expect(
-      policy.assertWithinCeiling({ agentId: planAgent.id, featurePatch: { auto_accept: true } }),
-    ).resolves.toBeUndefined();
-    expect(stub.classifyMode).toHaveBeenCalled();
-  });
-
-  it("blocks option resets and inherited provider defaults that enable unattended execution", async () => {
-    const h = await createHarness({ openCodeDefaults: { auto_accept: true } });
-    const openCodeCaller = await h.spawn("opencode", {
-      modeId: "build",
-      providerOptions: { auto_accept: false },
-    });
-    const claudePlan = await h.spawn("claude", { modeId: "plan" });
-    const openCodeCatalog = h.catalogFor(openCodeCaller.id);
-    const claudeCatalog = h.catalogFor(claudePlan.id);
-
-    // Resetting auto_accept to null falls back to OpenCode's unattended provider default
-    await expect(
-      openCodeCatalog.executeTool("update_agent", {
-        agentId: openCodeCaller.id,
-        settings: { features: { auto_accept: null } },
-      }),
-    ).rejects.toThrow(PaseoToolInputError);
-
-    // Same-provider create inherits caller's auto_accept: false safely, while resetting it to null fails
-    const inheritedChild = await openCodeCatalog.executeTool("create_agent", {
-      provider: "opencode/model",
-      title: "Inherited safe option",
-      initialPrompt: "Hi",
-    });
-    const inheritedChildId = (inheritedChild.structuredContent as { agentId: string }).agentId;
-    expect(h.agentManager.getAgent(inheritedChildId)?.effectiveOptions?.auto_accept).toBe(false);
-
-    await expect(
-      openCodeCatalog.executeTool("create_agent", {
-        provider: "opencode/model",
-        title: "Reset inherited option",
-        initialPrompt: "Hi",
-        settings: { features: { auto_accept: null } },
-      }),
-    ).rejects.toThrow(PaseoToolInputError);
-
-    // Cross-provider create that omits auto_accept inherits the unattended provider default
-    await expect(
-      claudeCatalog.executeTool("create_agent", {
-        provider: "opencode/model",
-        title: "Cross-provider default",
-        initialPrompt: "Hi",
-        settings: { modeId: "plan" },
-      }),
-    ).rejects.toThrow(PaseoToolInputError);
-
-    // Explicitly opting out of the unattended default stays within ceiling
-    await expect(
-      claudeCatalog.executeTool("create_agent", {
-        provider: "opencode/model",
-        title: "Safe child",
-        initialPrompt: "Hi",
-        settings: { modeId: "plan", features: { auto_accept: false } },
-      }),
-    ).resolves.toMatchObject({ structuredContent: expect.objectContaining({ type: "opencode" }) });
+    expect(h.agentManager.getAgent(unrelated.id)?.currentModeId).toBe("bypassPermissions");
   });
 });

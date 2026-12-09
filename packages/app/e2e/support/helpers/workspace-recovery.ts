@@ -1,24 +1,44 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openChangesPanel } from "./branch-switcher";
+import { archivedHeader, archivedRow, toggleArchivedGroup } from "./sidebar-archived";
 
-export async function restoreArchivedWorkspace(page: Page): Promise<void> {
-  await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
-    timeout: 30_000,
-  });
-  await page.getByRole("button", { name: "Restore", exact: true }).click();
-  await expect(page.getByText("Workspace archived", { exact: true })).toHaveCount(0, {
-    timeout: 30_000,
-  });
+/** The heading of the screen an archived workspace opens on: its name. */
+export function archivedWorkspaceName(page: Page): Locator {
+  return page.getByTestId("workspace-archived-name");
 }
 
-export async function restoreWorkspaceFromHistory(
+/** That screen's one action: Unarchive, or Retry after a failure. */
+export function unarchiveButton(page: Page): Locator {
+  return page.getByTestId("workspace-recovery-action");
+}
+
+export async function unarchiveFromArchivedScreen(page: Page): Promise<void> {
+  await expect(archivedWorkspaceName(page)).toBeVisible({ timeout: 30_000 });
+  await unarchiveButton(page).click();
+  await expect(archivedWorkspaceName(page)).toHaveCount(0, { timeout: 30_000 });
+}
+
+export async function openArchivedWorkspaceFromSidebar(
   page: Page,
-  serverId: string,
-  agentId: string,
+  workspaceId: string,
+  serverId?: string,
 ): Promise<void> {
-  // History rows have no unique accessible name; their stable ID identifies the session.
-  await page.getByTestId(`agent-row-${serverId}-${agentId}`).click();
-  await restoreArchivedWorkspace(page);
+  await expect(archivedHeader(page)).toBeVisible({ timeout: 30_000 });
+  if ((await archivedHeader(page).getAttribute("aria-expanded")) !== "true") {
+    await toggleArchivedGroup(page);
+  }
+  const row = archivedRow(page, workspaceId, serverId);
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.click();
+}
+
+export async function unarchiveWorkspaceFromSidebar(
+  page: Page,
+  workspaceId: string,
+  serverId?: string,
+): Promise<void> {
+  await openArchivedWorkspaceFromSidebar(page, workspaceId, serverId);
+  await unarchiveFromArchivedScreen(page);
 }
 
 export async function expectCommittedFile(page: Page, filename: string): Promise<void> {
@@ -32,7 +52,7 @@ export async function expectCommittedFile(page: Page, filename: string): Promise
 }
 
 export async function expectCommittedFileAfterReload(page: Page, filename: string): Promise<void> {
-  await test.step("See the committed file immediately after Restore", async () => {
+  await test.step("See the committed file immediately after Unarchive", async () => {
     await expectCommittedFile(page, filename);
   });
   await test.step("Reload and see the same committed file", async () => {

@@ -8,6 +8,7 @@ import { AgentManager, AgentProviderSwitchStartError } from "../agent-manager.js
 import { AgentStorage } from "../agent-storage.js";
 import { ensureAgentLoaded } from "../agent-loading.js";
 import { startAgentRun } from "../agent-prompt.js";
+import { buildProviderRegistry } from "../provider-registry.js";
 import {
   createStoredAgentTimeline,
   TimelineRewindSegmentBoundaryError,
@@ -256,17 +257,24 @@ function createHarness() {
   const storage = new AgentStorage(dir, logger);
   const claude = new FakeClient("claude");
   const codex = new FakeClient("codex");
+  const pi = new FakeClient("pi");
+  const definitions = buildProviderRegistry(logger);
   const manager = new AgentManager({
     logger,
     registry: storage,
     timeline,
-    clients: { claude, codex },
+    clients: { claude, codex, pi },
+    providerDefinitions: {
+      claude: definitions.claude,
+      codex: definitions.codex,
+      pi: definitions.pi,
+    },
   });
   onTestFinished(async () => {
     await manager.flush().catch(() => undefined);
     await timeline.close().catch(() => undefined);
   });
-  return { dir, cwd, logger, db, timeline, storage, claude, codex, manager };
+  return { dir, cwd, logger, db, timeline, storage, claude, codex, pi, manager };
 }
 
 async function runAndWaitIdle(
@@ -400,6 +408,28 @@ describe("AgentManager provider switching", () => {
 
     await runAndWaitIdle(manager, created.id, "Still on Claude", "msg-3");
     expect(claude.createdSessions[0]!.receivedPrompts).toHaveLength(2);
+  });
+
+  it("switches a chat with tool preapprovals to a provider that has none of its own, and keeps them", async () => {
+    const { cwd, manager, pi } = createHarness();
+    const mcpServers = { hub: { type: "http" as const, url: "https://hub.test/mcp" } };
+    const toolPolicy = { preapproved: [{ kind: "mcp" as const, server: "hub", tool: "reply" }] };
+    const created = await manager.createAgent(
+      { provider: "claude", cwd, mcpServers, toolPolicy },
+      randomUUID(),
+      {},
+    );
+    await runAndWaitIdle(manager, created.id, "On Claude", "msg-1");
+
+    const switched = await manager.switchAgentProvider(created.id, {
+      toProvider: "pi",
+      prompt: "Continue on Pi",
+      messageId: "msg-2",
+    });
+
+    expect(switched.agent.provider).toBe("pi");
+    expect(pi.createdSessions).toHaveLength(1);
+    expect(manager.getAgent(created.id)?.config.toolPolicy).toEqual(toolPolicy);
   });
 
   it("switches a closed agent directly from SQLite history without booting the old provider", async () => {

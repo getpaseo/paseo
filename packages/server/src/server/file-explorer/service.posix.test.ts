@@ -77,6 +77,30 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
     }
   });
 
+  it("lists symlinks to directories as directories", async () => {
+    const root = await createTempDir("paseo-file-explorer-");
+
+    try {
+      await mkdir(path.join(root, "private", "tmp"), { recursive: true });
+      await writeFile(path.join(root, "private", "tmp", "inside.txt"), "inside\n", "utf-8");
+      await writeFile(path.join(root, "notes.txt"), "notes\n", "utf-8");
+      await symlink("private/tmp", path.join(root, "tmp"));
+      await symlink("notes.txt", path.join(root, "notes-link.txt"));
+
+      const result = await listDirectoryEntries({ root });
+      const kinds = Object.fromEntries(result.entries.map((entry) => [entry.name, entry.kind]));
+
+      expect(kinds.tmp).toBe("directory");
+      expect(kinds["notes-link.txt"]).toBe("file");
+      expect(kinds.private).toBe("directory");
+
+      const nested = await listDirectoryEntries({ root, relativePath: "tmp" });
+      expect(nested.entries.map((entry) => entry.name)).toEqual(["inside.txt"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses canonical paths for downloadable symlink targets inside the workspace", async () => {
     const root = await createTempDir("paseo-file-explorer-");
 

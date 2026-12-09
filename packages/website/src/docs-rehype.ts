@@ -20,6 +20,7 @@ let docsHighlighter: Promise<HighlighterCore> | undefined;
 export function getDocsHighlighter(): Promise<HighlighterCore> {
   docsHighlighter ??= Promise.all([
     import("shiki/themes/catppuccin-mocha.mjs"),
+    import("shiki/themes/github-light.mjs"),
     import("shiki/langs/bash.mjs"),
     import("shiki/langs/json.mjs"),
     import("shiki/langs/javascript.mjs"),
@@ -27,9 +28,9 @@ export function getDocsHighlighter(): Promise<HighlighterCore> {
     import("shiki/langs/tsx.mjs"),
     import("shiki/langs/yaml.mjs"),
     import("shiki/langs/markdown.mjs"),
-  ]).then(([theme, bash, json, javascript, typescript, tsx, yaml, markdown]) =>
+  ]).then(([darkTheme, lightTheme, bash, json, javascript, typescript, tsx, yaml, markdown]) =>
     createHighlighterCore({
-      themes: [theme.default],
+      themes: [darkTheme.default, lightTheme.default],
       langs: [
         bash.default,
         json.default,

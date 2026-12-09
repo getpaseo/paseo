@@ -22,6 +22,7 @@ import {
   type MenuTriggerState,
 } from "@/components/ui/menu";
 import { StatusRing } from "@/components/status-ring";
+import { StatusWaitingRing } from "@/components/status-ring/waiting";
 import { bySizing } from "@/components/ui/control-geometry";
 import {
   HorizontalScrollBoundaryShades,
@@ -362,10 +363,17 @@ export function ComposerTrackMark({
       </View>
     );
   }
+  if (bucket === "waiting") {
+    return (
+      <View style={styles.ringMark}>
+        <StatusWaitingRing />
+      </View>
+    );
+  }
   return <View style={dotColorStyle(bucket)} />;
 }
 
-function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running">) {
+function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running" | "waiting">) {
   switch (bucket) {
     case "needs_input":
       return styles.dotNeedsInput;
@@ -381,7 +389,7 @@ function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running">) {
 const styles = StyleSheet.create((theme) => {
   // Colours come from the one bucket-to-colour map so the pill cannot drift from the status dots
   // everywhere else, and are baked into each variant so the style prop stays a stable object.
-  const statusDot = (bucket: Exclude<SidebarStateBucket, "running">) => ({
+  const statusDot = (bucket: Exclude<SidebarStateBucket, "running" | "waiting">) => ({
     width: STATUS_INDICATOR_FILLED_DOT_SIZE,
     height: STATUS_INDICATOR_FILLED_DOT_SIZE,
     borderRadius: theme.borderRadius.full,

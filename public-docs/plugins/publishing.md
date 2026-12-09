@@ -3,7 +3,7 @@ title: Publish a plugin
 description: Prepare, publish and submit a Paseo plugin to the reviewed registry.
 nav: Publishing
 order: 45
-category: Plugins
+category: Getting started
 ---
 
 # Publish a plugin
