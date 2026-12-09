@@ -158,7 +158,7 @@ export class CheckoutSession {
   private readonly paseoHome: string;
   private readonly worktreesRoot: string | undefined;
   private readonly logger: pino.Logger;
-  private readonly statusUpdateFingerprints = new Map<string, string>();
+  private readonly lastStatusUpdates = new Map<string, LastEmittedStatusUpdate>();
 
   constructor(options: CheckoutSessionOptions) {
     this.host = options.host;
@@ -547,8 +547,18 @@ export class CheckoutSession {
     options?: { force: boolean },
   ): void {
     try {
+      const force = options?.force === true;
+      const lastEntry = this.lastStatusUpdates.get(cwd);
+      if (!force && lastEntry !== undefined) {
+        if (lastEntry.snapshot === snapshot) return;
+        if (matchesEmittedStatusUpdate(lastEntry.payload, snapshot)) {
+          lastEntry.snapshot = snapshot;
+          return;
+        }
+      }
+
       const requestId = `subscription:${cwd}`;
-      const payload = {
+      const payload: CheckoutStatusUpdatePayload = {
         ...buildCheckoutStatusPayloadFromSnapshot({
           cwd,
           requestId,
@@ -560,9 +570,12 @@ export class CheckoutSession {
           snapshot,
         }),
       };
-      const fingerprint = JSON.stringify(payload);
-      if (!options?.force && this.statusUpdateFingerprints.get(cwd) === fingerprint) return;
-      this.statusUpdateFingerprints.set(cwd, fingerprint);
+      if (lastEntry !== undefined) {
+        lastEntry.snapshot = snapshot;
+        lastEntry.payload = payload;
+      } else {
+        this.lastStatusUpdates.set(cwd, { snapshot, payload });
+      }
       this.host.emit({
         type: "checkout_status_update",
         payload,
@@ -1488,8 +1501,368 @@ export class CheckoutSession {
   }
 
   cleanup(): void {
-    this.statusUpdateFingerprints.clear();
+    this.lastStatusUpdates.clear();
   }
+}
+
+type CheckoutStatusUpdatePayload = ReturnType<typeof buildCheckoutStatusPayloadFromSnapshot> & {
+  prStatus: ReturnType<typeof buildCheckoutPrStatusPayloadFromSnapshot>;
+};
+
+type CheckoutPrCheck = NonNullable<
+  CheckoutStatusUpdatePayload["prStatus"]["status"]
+>["checks"][number];
+
+interface LastEmittedStatusUpdate {
+  snapshot: WorkspaceGitRuntimeSnapshot;
+  payload: CheckoutStatusUpdatePayload;
+}
+
+function matchesEmittedStatusUpdate(
+  prev: CheckoutStatusUpdatePayload,
+  snapshot: WorkspaceGitRuntimeSnapshot,
+): boolean {
+  if (!matchesEmittedGitStatus(prev, snapshot)) return false;
+  return matchesEmittedPrStatus(prev.prStatus, snapshot.forge);
+}
+
+function matchesEmittedGitStatus(
+  prev: CheckoutStatusUpdatePayload,
+  snapshot: WorkspaceGitRuntimeSnapshot,
+): boolean {
+  const git = snapshot.git;
+  if (!git.isGit) {
+    return !prev.isGit;
+  }
+  if (!prev.isGit) return false;
+  return (
+    matchesGitCoreFields(prev, git) &&
+    matchesGitRefFields(prev, git) &&
+    matchesGitRemoteFields(prev, git) &&
+    aheadBehindEqual(prev.aheadBehind, git.aheadBehind ?? null) &&
+    baseRefBranchEqual(prev.baseRefBranch, git.baseRefBranch) &&
+    forgeWebEqual(prev.forgeWeb, snapshot.forgeWeb)
+  );
+}
+
+type GitCheckoutStatusPayload = Extract<CheckoutStatusUpdatePayload, { isGit: true }>;
+
+function matchesGitCoreFields(
+  prev: GitCheckoutStatusPayload,
+  git: WorkspaceGitRuntimeSnapshot["git"],
+): boolean {
+  return (
+    prev.isPaseoOwnedWorktree === git.isPaseoOwnedWorktree &&
+    prev.isDirty === git.isDirty &&
+    prev.currentBranch === (git.currentBranch ?? null) &&
+    prev.repoRoot === git.repoRoot &&
+    prev.mainRepoRoot === git.mainRepoRoot
+  );
+}
+
+function matchesGitRefFields(
+  prev: GitCheckoutStatusPayload,
+  git: WorkspaceGitRuntimeSnapshot["git"],
+): boolean {
+  return (
+    prev.baseRef === (git.baseRef ?? null) &&
+    prev.baseRefExact === git.baseRefExact &&
+    prev.comparisonBaseRef === git.comparisonBaseRef &&
+    prev.defaultBaseRef === git.defaultBaseRef &&
+    prev.upstreamRef === (git.upstreamRef ?? null) &&
+    prev.upstreamState === git.upstreamState &&
+    jsonNullableNumberEquals(prev.aheadOfOrigin, git.aheadOfOrigin ?? null) &&
+    jsonNullableNumberEquals(prev.behindOfOrigin, git.behindOfOrigin ?? null)
+  );
+}
+
+function matchesGitRemoteFields(
+  prev: GitCheckoutStatusPayload,
+  git: WorkspaceGitRuntimeSnapshot["git"],
+): boolean {
+  return (
+    prev.hasRemote === git.hasRemote &&
+    prev.pullRemote === git.pullRemote &&
+    prev.pushRemote === git.pushRemote &&
+    prev.firstPushRemote === git.firstPushRemote &&
+    prev.remoteUrl === git.remoteUrl
+  );
+}
+
+function aheadBehindEqual(
+  a: { ahead: number; behind: number } | null,
+  b: { ahead: number; behind: number } | null,
+): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return jsonNullableNumberEquals(a.ahead, b.ahead) && jsonNullableNumberEquals(a.behind, b.behind);
+}
+
+function baseRefBranchEqual(
+  a: GitCheckoutStatusPayload["baseRefBranch"],
+  b: WorkspaceGitRuntimeSnapshot["git"]["baseRefBranch"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.branch === b.branch && a.remote === b.remote && a.isCurrent === b.isCurrent;
+}
+
+function forgeWebEqual(
+  a: GitCheckoutStatusPayload["forgeWeb"],
+  b: WorkspaceGitRuntimeSnapshot["forgeWeb"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.host === b.host && a.referenceRepository === b.referenceRepository;
+}
+
+function matchesEmittedPrStatus(
+  prevPr: CheckoutStatusUpdatePayload["prStatus"],
+  forgeState: WorkspaceGitRuntimeSnapshot["forge"],
+): boolean {
+  const nextForge = forgeState.forge || undefined;
+  const prevForge = prevPr.forge || undefined;
+  if (
+    prevPr.githubFeaturesEnabled !== forgeState.featuresEnabled ||
+    prevPr.authState !== forgeState.authState ||
+    prevForge !== nextForge
+  ) {
+    return false;
+  }
+
+  if (!prErrorsEqual(prevPr.error, forgeState.error)) {
+    return false;
+  }
+
+  const prevStatus = prevPr.status;
+  const nextPr = forgeState.pullRequest;
+  if (prevStatus === null) {
+    return nextPr === null;
+  }
+  if (nextPr === null) return false;
+
+  return (
+    matchesPrIdentityFields(prevStatus, nextPr, nextForge) &&
+    matchesPrStateFields(prevStatus, nextPr) &&
+    matchesProjectedProjectPath(prevStatus.projectPath, nextPr) &&
+    matchesPrChecks(prevStatus.checks ?? [], nextPr.checks) &&
+    matchesForgeSpecific(prevStatus.forgeSpecific, nextPr.forgeSpecific)
+  );
+}
+
+type CheckoutPrPayloadStatus = NonNullable<CheckoutStatusUpdatePayload["prStatus"]["status"]>;
+type SnapshotPullRequest = NonNullable<WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"]>;
+
+function prErrorsEqual(
+  prevError: CheckoutStatusUpdatePayload["prStatus"]["error"],
+  nextError: WorkspaceGitRuntimeSnapshot["forge"]["error"],
+): boolean {
+  if (prevError === null) return nextError === null;
+  return nextError !== null && prevError.message === nextError.message;
+}
+
+function matchesPrIdentityFields(
+  prevStatus: CheckoutPrPayloadStatus,
+  nextPr: SnapshotPullRequest,
+  nextForge: string | undefined,
+): boolean {
+  const prevStatusForge = prevStatus.forge || undefined;
+  return (
+    prevStatusForge === nextForge &&
+    jsonOptionalNumberEquals(prevStatus.number, nextPr.number) &&
+    prevStatus.url === nextPr.url &&
+    prevStatus.title === nextPr.title &&
+    prevStatus.repoOwner === nextPr.repoOwner &&
+    prevStatus.repoName === nextPr.repoName &&
+    prevStatus.baseRefName === nextPr.baseRefName &&
+    prevStatus.headRefName === nextPr.headRefName
+  );
+}
+
+function matchesPrStateFields(
+  prevStatus: CheckoutPrPayloadStatus,
+  nextPr: SnapshotPullRequest,
+): boolean {
+  return (
+    prevStatus.state === nextPr.state &&
+    prevStatus.isMerged === nextPr.isMerged &&
+    prevStatus.isDraft === (nextPr.isDraft ?? false) &&
+    prevStatus.mergeable === (nextPr.mergeable ?? "UNKNOWN") &&
+    prevStatus.checksStatus === nextPr.checksStatus &&
+    prevStatus.reviewDecision === nextPr.reviewDecision
+  );
+}
+
+function matchesPrChecks(
+  prevChecks: readonly CheckoutPrCheck[],
+  nextChecks: SnapshotPullRequest["checks"],
+): boolean {
+  if (nextChecks === undefined) {
+    return prevChecks.length === 0;
+  }
+  return pullRequestChecksEqual(prevChecks, nextChecks);
+}
+
+function matchesForgeSpecific(prevForgeSpecific: unknown, nextForgeSpecific: unknown): boolean {
+  if (prevForgeSpecific === nextForgeSpecific) return true;
+  if (!prevForgeSpecific || !nextForgeSpecific) {
+    return !prevForgeSpecific && !nextForgeSpecific;
+  }
+  return jsonValuesEqual(prevForgeSpecific, nextForgeSpecific);
+}
+
+function matchesProjectedProjectPath(
+  prevProjectPath: string | undefined,
+  nextPr: SnapshotPullRequest,
+): boolean {
+  if (nextPr.projectPath) {
+    return prevProjectPath === nextPr.projectPath;
+  }
+  const owner = nextPr.repoOwner;
+  const repo = nextPr.repoName;
+  if (owner && repo) {
+    return (
+      prevProjectPath !== undefined &&
+      prevProjectPath.length === owner.length + 1 + repo.length &&
+      prevProjectPath.charCodeAt(owner.length) === 47 &&
+      prevProjectPath.startsWith(owner) &&
+      prevProjectPath.endsWith(repo)
+    );
+  }
+  return prevProjectPath === undefined;
+}
+
+function pullRequestChecksEqual(
+  a: readonly CheckoutPrCheck[],
+  b: readonly CheckoutPrCheck[],
+): boolean {
+  if (a === b) return true;
+  const len = a.length;
+  if (len !== b.length) return false;
+  for (let i = 0; i < len; i++) {
+    const itemA = a[i];
+    const itemB = b[i];
+    if (itemA === itemB) continue;
+    if (
+      itemA === undefined ||
+      itemB === undefined ||
+      itemA.name !== itemB.name ||
+      itemA.status !== itemB.status ||
+      itemA.url !== itemB.url ||
+      itemA.workflow !== itemB.workflow ||
+      itemA.duration !== itemB.duration ||
+      !jsonOptionalNumberEquals(itemA.checkRunId, itemB.checkRunId) ||
+      !jsonOptionalNumberEquals(itemA.workflowRunId, itemB.workflowRunId) ||
+      !optionalStringArraysEqual(itemA.traits, itemB.traits)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function optionalStringArraysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function jsonNullableNumberEquals(a: number | null, b: number | null): boolean {
+  if (a === b) return true;
+  return (a === null || !Number.isFinite(a)) && (b === null || !Number.isFinite(b));
+}
+
+function jsonOptionalNumberEquals(a: number | undefined, b: number | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return !Number.isFinite(a) && !Number.isFinite(b);
+}
+
+function isJsonNullLike(value: unknown): boolean {
+  return value === null || (typeof value === "number" && !Number.isFinite(value));
+}
+
+function isJsonOmitted(value: unknown): boolean {
+  return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a === undefined || b === undefined) {
+    return isJsonNullLike(a) && isJsonNullLike(b);
+  }
+  const typeA = typeof a;
+  const typeB = typeof b;
+  if (typeA === "number" && typeB === "number") {
+    return !Number.isFinite(a) && !Number.isFinite(b);
+  }
+  if (typeA !== "object" || typeB !== "object") {
+    return false;
+  }
+
+  const aObj = a as Record<string, unknown>;
+  const bObj = b as Record<string, unknown>;
+  const aHasToJson = typeof aObj.toJSON === "function";
+  const bHasToJson = typeof bObj.toJSON === "function";
+  if (aHasToJson || bHasToJson) {
+    const aJson = aHasToJson ? (aObj.toJSON as () => unknown)() : a;
+    const bJson = bHasToJson ? (bObj.toJSON as () => unknown)() : b;
+    return jsonValuesEqual(aJson, bJson);
+  }
+
+  const aIsArray = Array.isArray(a);
+  const bIsArray = Array.isArray(b);
+  if (aIsArray || bIsArray) {
+    return aIsArray && bIsArray && jsonArraysEqual(a, b);
+  }
+
+  return jsonObjectsEqual(aObj, bObj);
+}
+
+function jsonArraysEqual(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const elemA = a[i];
+    const elemB = b[i];
+    if (elemA === elemB) continue;
+    const nullA = isJsonNullLike(elemA) || isJsonOmitted(elemA);
+    const nullB = isJsonNullLike(elemB) || isJsonOmitted(elemB);
+    if (nullA || nullB) {
+      if (nullA && nullB) continue;
+      return false;
+    }
+    if (!jsonValuesEqual(elemA, elemB)) return false;
+  }
+  return true;
+}
+
+function jsonObjectsEqual(aObj: Record<string, unknown>, bObj: Record<string, unknown>): boolean {
+  let countA = 0;
+  for (const key in aObj) {
+    if (!Object.prototype.hasOwnProperty.call(aObj, key)) continue;
+    const valA = aObj[key];
+    if (isJsonOmitted(valA)) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(bObj, key)) return false;
+    const valB = bObj[key];
+    if (isJsonOmitted(valB)) return false;
+    if (!jsonValuesEqual(valA, valB)) return false;
+  }
+
+  let countB = 0;
+  for (const key in bObj) {
+    if (!Object.prototype.hasOwnProperty.call(bObj, key)) continue;
+    if (isJsonOmitted(bObj[key])) continue;
+    countB++;
+  }
+
+  return countA === countB;
 }
 
 type PullRequestTimelinePayload = Extract<

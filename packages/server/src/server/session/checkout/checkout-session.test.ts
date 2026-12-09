@@ -29,6 +29,10 @@ import {
 } from "../../test-utils/workspace-git-service-stub.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import { expandTilde } from "../../../utils/path.js";
+import {
+  buildCheckoutPrStatusPayloadFromSnapshot,
+  buildCheckoutStatusPayloadFromSnapshot,
+} from "../../checkout/status-projection.js";
 import type { GitMetadataGenerator } from "./git-metadata-generator.js";
 
 function isCheckDetailsResponse(msg: SessionOutboundMessage): boolean {
@@ -654,6 +658,107 @@ describe("CheckoutSession", () => {
   });
 
   describe("status updates", () => {
+    function createRichSnapshot(
+      cwd = "/repo",
+      overrides?: {
+        git?: Partial<WorkspaceGitRuntimeSnapshot["git"]>;
+        forge?: Partial<WorkspaceGitRuntimeSnapshot["forge"]>;
+        forgeWeb?: WorkspaceGitRuntimeSnapshot["forgeWeb"];
+      },
+    ): WorkspaceGitRuntimeSnapshot {
+      return {
+        cwd,
+        git: {
+          isGit: true,
+          repoRoot: cwd,
+          mainRepoRoot: "/main-repo",
+          currentBranch: "feat/status-dedup",
+          headSha: "1111111111111111111111111111111111111111",
+          remoteUrl: "https://github.com/acme/paseo.git",
+          isPaseoOwnedWorktree: true,
+          isDirty: false,
+          baseRef: "origin/main",
+          baseRefExact: "refs/remotes/origin/main",
+          comparisonBaseRef: "refs/remotes/origin/main",
+          defaultBaseRef: "refs/remotes/origin/main",
+          baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+          aheadBehind: { ahead: 2, behind: 1 },
+          upstreamRef: "refs/remotes/origin/feat/status-dedup",
+          aheadOfOrigin: 2,
+          behindOfOrigin: 0,
+          upstreamState: "tracked",
+          hasRemote: true,
+          pullRemote: "origin",
+          pushRemote: "origin",
+          firstPushRemote: "origin",
+          diffStat: { additions: 10, deletions: 3 },
+          ...overrides?.git,
+        },
+        forge: {
+          featuresEnabled: true,
+          authState: "authenticated",
+          forge: "github",
+          pullRequest: {
+            number: 42,
+            repoOwner: "acme",
+            repoName: "paseo",
+            projectPath: "acme/paseo",
+            url: "https://github.com/acme/paseo/pull/42",
+            title: "Optimize status updates",
+            state: "OPEN",
+            baseRefName: "main",
+            headRefName: "feat/status-dedup",
+            headSha: "1111111111111111111111111111111111111111",
+            isMerged: false,
+            isDraft: false,
+            mergeable: "MERGEABLE",
+            checks: [
+              {
+                name: "unit-tests",
+                status: "success",
+                url: "https://github.com/acme/paseo/runs/1001",
+                workflow: "CI",
+                duration: "1m 12s",
+                checkRunId: 1001,
+                workflowRunId: 2001,
+                traits: ["required"],
+              },
+            ],
+            checksStatus: "success",
+            reviewDecision: "approved",
+            forgeSpecific: {
+              forge: "github",
+              mergeStateStatus: "CLEAN",
+              autoMergeRequest: {
+                enabledAt: "2026-01-01T00:00:00Z",
+                mergeMethod: "SQUASH",
+                enabledBy: "alice",
+              },
+              viewerCanEnableAutoMerge: true,
+              viewerCanDisableAutoMerge: false,
+              viewerCanMergeAsAdmin: true,
+              viewerCanUpdateBranch: false,
+              repository: {
+                autoMergeAllowed: true,
+                mergeCommitAllowed: false,
+                squashMergeAllowed: true,
+                rebaseMergeAllowed: false,
+                viewerDefaultMergeMethod: "SQUASH",
+              },
+              isMergeQueueEnabled: false,
+              isInMergeQueue: false,
+            },
+          },
+          error: null,
+          ...overrides?.forge,
+        },
+        forgeWeb:
+          overrides && "forgeWeb" in overrides
+            ? overrides.forgeWeb
+            : { host: "github.com", referenceRepository: "acme/paseo" },
+      };
+    }
+
     it("emits a checkout status update for a workspace git snapshot", () => {
       const { checkout, emitted } = makeCheckoutSession();
 
@@ -667,14 +772,614 @@ describe("CheckoutSession", () => {
       ]);
     });
 
-    it("does not emit the same checkout status twice", () => {
+    it("does not emit the same checkout status twice for identical snapshot reference", () => {
       const { checkout, emitted } = makeCheckoutSession();
-      const snapshot = createGitSnapshot("/repo", "main");
+      const snapshot = createRichSnapshot("/repo");
 
       checkout.emitStatusUpdate("/repo", snapshot);
       checkout.emitStatusUpdate("/repo", snapshot);
 
       expect(emitted).toHaveLength(1);
+    });
+
+    it("suppresses structurally equal new snapshot objects and normalized-equivalent fields", () => {
+      const { checkout, emitted } = makeCheckoutSession();
+      const first = createRichSnapshot("/repo");
+      const second = createRichSnapshot("/repo");
+
+      checkout.emitStatusUpdate("/repo", first);
+      checkout.emitStatusUpdate("/repo", second);
+      expect(emitted).toHaveLength(1);
+
+      // Non-projected snapshot fields (cwd, headSha, diffStat, pullRequest.headSha)
+      checkout.emitStatusUpdate(
+        "/repo",
+        createRichSnapshot("/other-snapshot-cwd", {
+          git: {
+            repoRoot: "/repo",
+            headSha: "2222222222222222222222222222222222222222",
+            diffStat: { additions: 99, deletions: 50 },
+          },
+          forge: {
+            pullRequest: {
+              ...first.forge.pullRequest!,
+              headSha: "2222222222222222222222222222222222222222",
+            },
+          },
+        }),
+      );
+      expect(emitted).toHaveLength(1);
+
+      // Normalized-equivalent PR fields: projectPath derived from repoOwner/repoName,
+      // isDraft undefined vs false, undefined properties in forgeSpecific
+      checkout.emitStatusUpdate(
+        "/repo",
+        createRichSnapshot("/repo", {
+          forge: {
+            pullRequest: {
+              ...first.forge.pullRequest!,
+              projectPath: undefined,
+              isDraft: undefined,
+              forgeSpecific: {
+                ...first.forge.pullRequest!.forgeSpecific!,
+                extraOmitted: undefined,
+              },
+            },
+          },
+        }),
+      );
+      expect(emitted).toHaveLength(1);
+
+      // mergeable undefined vs "UNKNOWN", checks undefined vs [], forge undefined vs ""
+      const minimalA = createRichSnapshot("/repo-minimal", {
+        forge: {
+          forge: undefined,
+          pullRequest: {
+            url: "https://example.com/pr/1",
+            title: "Minimal",
+            state: "OPEN",
+            baseRefName: "main",
+            headRefName: "feat",
+            isMerged: false,
+            isDraft: false,
+            mergeable: "UNKNOWN",
+            checks: [],
+          },
+        },
+        forgeWeb: { host: "github.com", referenceRepository: undefined },
+      });
+      const minimalB = createRichSnapshot("/repo-minimal", {
+        forge: {
+          forge: "",
+          pullRequest: {
+            url: "https://example.com/pr/1",
+            title: "Minimal",
+            state: "OPEN",
+            baseRefName: "main",
+            headRefName: "feat",
+            isMerged: false,
+            isDraft: undefined,
+            mergeable: undefined,
+            checks: undefined,
+          },
+        },
+        forgeWeb: { host: "github.com" },
+      });
+      checkout.emitStatusUpdate("/repo-minimal", minimalA);
+      checkout.emitStatusUpdate("/repo-minimal", minimalB);
+      expect(emitted).toHaveLength(2);
+    });
+
+    it("emits on single-field changes across every status and PR field", () => {
+      const base = createRichSnapshot("/repo");
+      const basePr = base.forge.pullRequest!;
+      const baseCheck = basePr.checks![0]!;
+
+      const mutations: Array<{ label: string; mutate: () => WorkspaceGitRuntimeSnapshot }> = [
+        {
+          label: "git.isGit",
+          mutate: () => createRichSnapshot("/repo", { git: { isGit: false } }),
+        },
+        {
+          label: "git.repoRoot",
+          mutate: () => createRichSnapshot("/repo", { git: { repoRoot: "/repo-2" } }),
+        },
+        {
+          label: "git.mainRepoRoot",
+          mutate: () => createRichSnapshot("/repo", { git: { mainRepoRoot: "/main-repo-2" } }),
+        },
+        {
+          label: "git.currentBranch",
+          mutate: () => createRichSnapshot("/repo", { git: { currentBranch: "other" } }),
+        },
+        {
+          label: "git.isDirty",
+          mutate: () => createRichSnapshot("/repo", { git: { isDirty: true } }),
+        },
+        {
+          label: "git.baseRef",
+          mutate: () => createRichSnapshot("/repo", { git: { baseRef: "origin/develop" } }),
+        },
+        {
+          label: "git.baseRefExact",
+          mutate: () =>
+            createRichSnapshot("/repo", { git: { baseRefExact: "refs/remotes/origin/develop" } }),
+        },
+        {
+          label: "git.comparisonBaseRef",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              git: { comparisonBaseRef: "refs/remotes/origin/develop" },
+            }),
+        },
+        {
+          label: "git.defaultBaseRef",
+          mutate: () =>
+            createRichSnapshot("/repo", { git: { defaultBaseRef: "refs/remotes/origin/develop" } }),
+        },
+        {
+          label: "git.baseRefBranch.branch",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              git: { baseRefBranch: { branch: "develop", remote: "origin", isCurrent: false } },
+            }),
+        },
+        {
+          label: "git.baseRefBranch.remote",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              git: { baseRefBranch: { branch: "main", remote: null, isCurrent: false } },
+            }),
+        },
+        {
+          label: "git.baseRefBranch.isCurrent",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              git: { baseRefBranch: { branch: "main", remote: "origin", isCurrent: true } },
+            }),
+        },
+        {
+          label: "git.baseRefBranch null",
+          mutate: () => createRichSnapshot("/repo", { git: { baseRefBranch: null } }),
+        },
+        {
+          label: "git.aheadBehind.ahead",
+          mutate: () =>
+            createRichSnapshot("/repo", { git: { aheadBehind: { ahead: 3, behind: 1 } } }),
+        },
+        {
+          label: "git.aheadBehind.behind",
+          mutate: () =>
+            createRichSnapshot("/repo", { git: { aheadBehind: { ahead: 2, behind: 2 } } }),
+        },
+        {
+          label: "git.aheadBehind null",
+          mutate: () => createRichSnapshot("/repo", { git: { aheadBehind: null } }),
+        },
+        {
+          label: "git.upstreamRef",
+          mutate: () => createRichSnapshot("/repo", { git: { upstreamRef: null } }),
+        },
+        {
+          label: "git.aheadOfOrigin",
+          mutate: () => createRichSnapshot("/repo", { git: { aheadOfOrigin: 5 } }),
+        },
+        {
+          label: "git.behindOfOrigin",
+          mutate: () => createRichSnapshot("/repo", { git: { behindOfOrigin: 1 } }),
+        },
+        {
+          label: "git.upstreamState",
+          mutate: () => createRichSnapshot("/repo", { git: { upstreamState: "gone" } }),
+        },
+        {
+          label: "git.hasRemote",
+          mutate: () => createRichSnapshot("/repo", { git: { hasRemote: false } }),
+        },
+        {
+          label: "git.pullRemote",
+          mutate: () => createRichSnapshot("/repo", { git: { pullRemote: "upstream" } }),
+        },
+        {
+          label: "git.pushRemote",
+          mutate: () => createRichSnapshot("/repo", { git: { pushRemote: "fork" } }),
+        },
+        {
+          label: "git.firstPushRemote",
+          mutate: () => createRichSnapshot("/repo", { git: { firstPushRemote: null } }),
+        },
+        {
+          label: "git.remoteUrl",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              git: { remoteUrl: "https://github.com/acme/other.git" },
+            }),
+        },
+        {
+          label: "git.isPaseoOwnedWorktree",
+          mutate: () => createRichSnapshot("/repo", { git: { isPaseoOwnedWorktree: false } }),
+        },
+        {
+          label: "forgeWeb.host",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forgeWeb: { host: "gitlab.com", referenceRepository: "acme/paseo" },
+            }),
+        },
+        {
+          label: "forgeWeb.referenceRepository",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forgeWeb: { host: "github.com", referenceRepository: "acme/parent" },
+            }),
+        },
+        {
+          label: "forgeWeb undefined",
+          mutate: () => createRichSnapshot("/repo", { forgeWeb: undefined }),
+        },
+        {
+          label: "forge.featuresEnabled",
+          mutate: () => createRichSnapshot("/repo", { forge: { featuresEnabled: false } }),
+        },
+        {
+          label: "forge.authState",
+          mutate: () => createRichSnapshot("/repo", { forge: { authState: "unauthenticated" } }),
+        },
+        {
+          label: "forge.forge",
+          mutate: () => createRichSnapshot("/repo", { forge: { forge: "gitlab" } }),
+        },
+        {
+          label: "forge.error",
+          mutate: () =>
+            createRichSnapshot("/repo", { forge: { error: { message: "rate limited" } } }),
+        },
+        {
+          label: "forge.pullRequest null",
+          mutate: () => createRichSnapshot("/repo", { forge: { pullRequest: null } }),
+        },
+        {
+          label: "pr.number",
+          mutate: () =>
+            createRichSnapshot("/repo", { forge: { pullRequest: { ...basePr, number: 43 } } }),
+        },
+        {
+          label: "pr.url",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, url: "https://github.com/acme/paseo/pull/43" } },
+            }),
+        },
+        {
+          label: "pr.title",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, title: "Updated title" } },
+            }),
+        },
+        {
+          label: "pr.state",
+          mutate: () =>
+            createRichSnapshot("/repo", { forge: { pullRequest: { ...basePr, state: "MERGED" } } }),
+        },
+        {
+          label: "pr.repoOwner",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, repoOwner: "other-org" } },
+            }),
+        },
+        {
+          label: "pr.repoName",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, repoName: "other-repo" } },
+            }),
+        },
+        {
+          label: "pr.projectPath",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, projectPath: "acme/sub/paseo" } },
+            }),
+        },
+        {
+          label: "pr.baseRefName",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, baseRefName: "release" } },
+            }),
+        },
+        {
+          label: "pr.headRefName",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, headRefName: "feat/other" } },
+            }),
+        },
+        {
+          label: "pr.isMerged",
+          mutate: () =>
+            createRichSnapshot("/repo", { forge: { pullRequest: { ...basePr, isMerged: true } } }),
+        },
+        {
+          label: "pr.isDraft",
+          mutate: () =>
+            createRichSnapshot("/repo", { forge: { pullRequest: { ...basePr, isDraft: true } } }),
+        },
+        {
+          label: "pr.mergeable",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, mergeable: "CONFLICTING" } },
+            }),
+        },
+        {
+          label: "pr.checksStatus",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, checksStatus: "failure" } },
+            }),
+        },
+        {
+          label: "pr.reviewDecision",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, reviewDecision: "changes_requested" } },
+            }),
+        },
+        {
+          label: "pr.checks length",
+          mutate: () =>
+            createRichSnapshot("/repo", { forge: { pullRequest: { ...basePr, checks: [] } } }),
+        },
+        {
+          label: "pr.checks[0].name",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, checks: [{ ...baseCheck, name: "lint" }] } },
+            }),
+        },
+        {
+          label: "pr.checks[0].status",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, checks: [{ ...baseCheck, status: "failure" }] } },
+            }),
+        },
+        {
+          label: "pr.checks[0].url",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, checks: [{ ...baseCheck, url: null }] } },
+            }),
+        },
+        {
+          label: "pr.checks[0].workflow",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: {
+                pullRequest: { ...basePr, checks: [{ ...baseCheck, workflow: "Release" }] },
+              },
+            }),
+        },
+        {
+          label: "pr.checks[0].duration",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, checks: [{ ...baseCheck, duration: "2m 05s" }] } },
+            }),
+        },
+        {
+          label: "pr.checks[0].checkRunId",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: { pullRequest: { ...basePr, checks: [{ ...baseCheck, checkRunId: 1002 }] } },
+            }),
+        },
+        {
+          label: "pr.checks[0].workflowRunId",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: {
+                pullRequest: { ...basePr, checks: [{ ...baseCheck, workflowRunId: 2002 }] },
+              },
+            }),
+        },
+        {
+          label: "pr.checks[0].traits",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: {
+                pullRequest: {
+                  ...basePr,
+                  checks: [{ ...baseCheck, traits: ["required", "warning"] }],
+                },
+              },
+            }),
+        },
+        {
+          label: "pr.forgeSpecific nested field",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: {
+                pullRequest: {
+                  ...basePr,
+                  forgeSpecific: {
+                    ...basePr.forgeSpecific!,
+                    autoMergeRequest: {
+                      enabledAt: "2026-01-01T00:00:00Z",
+                      mergeMethod: "REBASE",
+                      enabledBy: "alice",
+                    },
+                  },
+                },
+              },
+            }),
+        },
+        {
+          label: "pr.forgeSpecific undefined vs null property",
+          mutate: () =>
+            createRichSnapshot("/repo", {
+              forge: {
+                pullRequest: {
+                  ...basePr,
+                  forgeSpecific: {
+                    ...basePr.forgeSpecific!,
+                    extraNull: null,
+                  },
+                },
+              },
+            }),
+        },
+      ];
+
+      for (const { label, mutate } of mutations) {
+        const { checkout, emitted } = makeCheckoutSession();
+        checkout.emitStatusUpdate("/repo", base);
+        checkout.emitStatusUpdate("/repo", mutate());
+        expect(emitted, `expected emit when mutating ${label}`).toHaveLength(2);
+      }
+    });
+
+    it("re-emits when force is true and clears cached state on cleanup", () => {
+      const { checkout, emitted } = makeCheckoutSession();
+      const snapshot = createRichSnapshot("/repo");
+
+      checkout.emitStatusUpdate("/repo", snapshot);
+      checkout.emitStatusUpdate("/repo", snapshot);
+      expect(emitted).toHaveLength(1);
+
+      checkout.emitStatusUpdate("/repo", snapshot, { force: true });
+      expect(emitted).toHaveLength(2);
+
+      checkout.emitStatusUpdate("/repo", createRichSnapshot("/repo"), { force: true });
+      expect(emitted).toHaveLength(3);
+
+      checkout.emitStatusUpdate("/repo", snapshot);
+      expect(emitted).toHaveLength(3);
+
+      checkout.cleanup();
+      checkout.emitStatusUpdate("/repo", snapshot);
+      expect(emitted).toHaveLength(4);
+    });
+
+    it("tracks deduplication independently per cwd", () => {
+      const { checkout, emitted } = makeCheckoutSession();
+      const snapshot = createRichSnapshot("/repo-a");
+
+      checkout.emitStatusUpdate("/repo-a", snapshot);
+      checkout.emitStatusUpdate("/repo-b", snapshot);
+      checkout.emitStatusUpdate("/repo-a", snapshot);
+      checkout.emitStatusUpdate("/repo-b", snapshot);
+
+      expect(emitted).toHaveLength(2);
+      expect(emitted[0]).toMatchObject({
+        type: "checkout_status_update",
+        payload: { cwd: "/repo-a" },
+      });
+      expect(emitted[1]).toMatchObject({
+        type: "checkout_status_update",
+        payload: { cwd: "/repo-b" },
+      });
+    });
+
+    it("matches JSON.stringify baseline deduplication across a full transition sequence", () => {
+      const { checkout, emitted } = makeCheckoutSession();
+      const baselineFingerprints = new Map<string, string>();
+      const baselineEmitted: SessionOutboundMessage[] = [];
+
+      const emitBaseline = (
+        cwd: string,
+        snapshot: WorkspaceGitRuntimeSnapshot,
+        options?: { force: boolean },
+      ) => {
+        try {
+          const requestId = `subscription:${cwd}`;
+          const payload = {
+            ...buildCheckoutStatusPayloadFromSnapshot({ cwd, requestId, snapshot }),
+            prStatus: buildCheckoutPrStatusPayloadFromSnapshot({ cwd, requestId, snapshot }),
+          };
+          const fingerprint = JSON.stringify(payload);
+          if (!options?.force && baselineFingerprints.get(cwd) === fingerprint) return;
+          baselineFingerprints.set(cwd, fingerprint);
+          baselineEmitted.push({ type: "checkout_status_update", payload });
+        } catch {
+          // mirrors CheckoutSession warning-and-drop behavior
+        }
+      };
+
+      const notGitA = createNoGitWorkspaceRuntimeSnapshot("/repo");
+      const notGitB: WorkspaceGitRuntimeSnapshot = {
+        ...createNoGitWorkspaceRuntimeSnapshot("/repo"),
+        git: {
+          ...createNoGitWorkspaceRuntimeSnapshot("/repo").git,
+          currentBranch: "ignored-when-not-git",
+        },
+        forgeWeb: { host: "ignored.example.com" },
+      };
+      const rich1 = createRichSnapshot("/repo");
+      const rich1Clone = createRichSnapshot("/repo");
+      const richDirty = createRichSnapshot("/repo", { git: { isDirty: true } });
+      const richError = createRichSnapshot("/repo", {
+        git: { isDirty: true },
+        forge: { error: { message: "boom" } },
+      });
+      const richErrorSame = createRichSnapshot("/repo", {
+        git: { isDirty: true },
+        forge: { error: { message: "boom" } },
+      });
+      const richErrorDifferent = createRichSnapshot("/repo", {
+        git: { isDirty: true },
+        forge: { error: { message: "boom 2" } },
+      });
+      const invalidGit = createRichSnapshot("/repo", { git: { repoRoot: null } });
+      const gitlabPr = createRichSnapshot("/repo", {
+        forge: {
+          forge: "gitlab",
+          pullRequest: {
+            ...rich1.forge.pullRequest!,
+            forgeSpecific: {
+              forge: "gitlab",
+              detailedMergeStatus: "mergeable",
+              hasConflicts: false,
+            },
+          },
+        },
+      });
+
+      const sequence: Array<{
+        cwd: string;
+        snapshot: WorkspaceGitRuntimeSnapshot;
+        options?: { force: boolean };
+      }> = [
+        { cwd: "/repo", snapshot: notGitA },
+        { cwd: "/repo", snapshot: notGitA },
+        { cwd: "/repo", snapshot: notGitB },
+        { cwd: "/repo", snapshot: rich1 },
+        { cwd: "/repo", snapshot: rich1 },
+        { cwd: "/repo", snapshot: rich1Clone },
+        { cwd: "/repo", snapshot: rich1Clone, options: { force: true } },
+        { cwd: "/repo", snapshot: rich1 },
+        { cwd: "/repo", snapshot: invalidGit },
+        { cwd: "/repo", snapshot: rich1 },
+        { cwd: "/repo", snapshot: richDirty },
+        { cwd: "/repo", snapshot: richError },
+        { cwd: "/repo", snapshot: richErrorSame },
+        { cwd: "/repo", snapshot: richErrorDifferent },
+        { cwd: "/repo", snapshot: gitlabPr },
+        { cwd: "/repo", snapshot: structuredClone(gitlabPr) },
+        { cwd: "/repo-2", snapshot: rich1 },
+        { cwd: "/repo-2", snapshot: rich1Clone },
+        { cwd: "/repo", snapshot: notGitA },
+      ];
+
+      for (const step of sequence) {
+        checkout.emitStatusUpdate(step.cwd, step.snapshot, step.options);
+        emitBaseline(step.cwd, step.snapshot, step.options);
+      }
+
+      expect(emitted).toEqual(baselineEmitted);
     });
   });
 
