@@ -24,7 +24,6 @@ import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/la
 import {
   ShellLayoutProvider,
   useCenterChromeLayout,
-  useLeadingPresentation,
   useLeadingRegionLayout,
   useTrailingRegionLayout,
 } from "./provider";
@@ -288,7 +287,6 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     let centerChromeRenders = 0;
     let trailingRenders = 0;
     let leadingRenders = 0;
-    let presentationRenders = 0;
 
     const CenterProbe = React.memo(function CenterProbe() {
       centerChromeRenders++;
@@ -305,11 +303,6 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       const leading = useLeadingRegionLayout();
       return <Text testID="footer-count">{leading.footerInlineActions.length}</Text>;
     });
-    const PresentationProbe = React.memo(function PresentationProbe() {
-      presentationRenders++;
-      const presentation = useLeadingPresentation();
-      return <Text testID="leading-presentation">{presentation}</Text>;
-    });
 
     function Harness({ usageItemShown }: { usageItemShown: boolean }) {
       const intent = makeIntent({
@@ -320,7 +313,6 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
         <ViewportProvider>
           <ShellLayoutProvider intent={intent}>
             <LeadingProbe />
-            <PresentationProbe />
             <CenterProbe />
             <TrailingProbe />
           </ShellLayoutProvider>
@@ -335,37 +327,24 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="tab-rail-width"]')?.textContent).toBe("640");
     expect(container.querySelector('[data-testid="trailing-width"]')?.textContent).toBe("320");
     expect(container.querySelector('[data-testid="footer-count"]')?.textContent).toBe("5");
-    expect(container.querySelector('[data-testid="leading-presentation"]')?.textContent).toBe(
-      "dock",
-    );
     expect(useWorkspaceLayoutStore.getState().layoutMode).toBe("split-panes");
 
     const centerBefore = centerChromeRenders;
     const trailingBefore = trailingRenders;
     const leadingBefore = leadingRenders;
-    const presentationBefore = presentationRenders;
 
-    // Toggling usageItemShown only changes LeadingRegionContext; center, trailing, and
-    // presentation-only workspace row subscribers do not rerender.
+    // Toggling usageItemShown only changes LeadingRegionContext; center & trailing do not rerender.
     await act(async () => {
       root.render(<Harness usageItemShown={true} />);
     });
     expect(leadingRenders).toBe(leadingBefore + 1);
-    expect(presentationRenders).toBe(presentationBefore);
     expect(centerChromeRenders).toBe(centerBefore);
     expect(trailingRenders).toBe(trailingBefore);
     expect(container.querySelector('[data-testid="footer-count"]')?.textContent).toBe("4");
 
-    // Changing viewport height while presentation stays docked does not rerender presentation subscribers.
-    await setBrowserViewport(1280, 900);
-    expect(presentationRenders).toBe(presentationBefore);
-
     // Crossing below 600px updates workspaceLayoutStore.layoutMode synchronously via ViewportProvider
     await setBrowserViewport(480, 800);
     await expect.poll(() => useWorkspaceLayoutStore.getState().layoutMode).toBe("compact");
-    expect(container.querySelector('[data-testid="leading-presentation"]')?.textContent).toBe(
-      "overlay",
-    );
 
     // Widening back above 600px drops stale compact file-explorer overlay and restores split-panes
     act(() => {
