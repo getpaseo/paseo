@@ -1,7 +1,6 @@
 import { bySizing, controlSizingForLayout, TOUCH_TARGET } from "@/components/ui/control-sizing";
 import { isWeb } from "@/constants/platform";
-import { useViewportSnapshot } from "@/shell-layout/viewport-context";
-import { isCompactViewportWidth } from "@/shell-layout/viewport-model";
+import { useIsCompactViewport } from "@/shell-layout/viewport-context";
 
 export const FOOTER_HEIGHT = 75;
 
@@ -50,7 +49,7 @@ export function isCompactBreakpoint(breakpoint: string | undefined): boolean {
  * Always use this instead of reading UnistylesRuntime.breakpoint directly.
  */
 export function useIsCompactFormFactor(): boolean {
-  return isCompactViewportWidth(useViewportSnapshot().width);
+  return useIsCompactViewport();
 }
 
 // SplitContainer relies on dnd-kit and DOM-backed accessibility helpers.

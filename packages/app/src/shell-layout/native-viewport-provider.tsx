@@ -9,10 +9,11 @@ import {
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { TopBandContext, WindowInsetsContext, WindowLayoutContext } from "@/window-layout/context";
 import type { NativeWindowGeometryEvent } from "./types";
-import { ViewportContext } from "./viewport-context";
+import { CompactViewportContext, ViewportContext } from "./viewport-context";
 import {
   areNativeGeometryEventsEqual,
   buildViewportSnapshotFromNative,
+  isCompactViewportWidth,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
 
@@ -33,15 +34,19 @@ function FallbackNativeViewportProvider({ children }: { children: ReactNode }) {
     [width, height, fontScale, top, right, bottom, left],
   );
 
+  const isCompact = isCompactViewportWidth(snapshot.width);
+
   return (
     <ViewportContext.Provider value={snapshot}>
-      <TopBandContext.Provider value={null}>
-        <WindowLayoutContext.Provider value={null}>
-          <WindowInsetsContext.Provider value={snapshot.windowSafeArea}>
-            {children}
-          </WindowInsetsContext.Provider>
-        </WindowLayoutContext.Provider>
-      </TopBandContext.Provider>
+      <CompactViewportContext.Provider value={isCompact}>
+        <TopBandContext.Provider value={null}>
+          <WindowLayoutContext.Provider value={null}>
+            <WindowInsetsContext.Provider value={snapshot.windowSafeArea}>
+              {children}
+            </WindowInsetsContext.Provider>
+          </WindowLayoutContext.Provider>
+        </TopBandContext.Provider>
+      </CompactViewportContext.Provider>
     </ViewportContext.Provider>
   );
 }
@@ -109,6 +114,8 @@ function AtomicNativeViewportProvider({
     ],
   );
 
+  const isCompact = isCompactViewportWidth(resolved.snapshot.width);
+
   return (
     <View style={styles.root}>
       <Probe
@@ -117,15 +124,17 @@ function AtomicNativeViewportProvider({
         onGeometryChange={onGeometryChange}
       />
       <ViewportContext.Provider value={resolved.snapshot}>
-        <WindowLayoutContext.Provider value={resolved.windowLayout}>
-          <TopBandContext.Provider value={resolved.snapshot.topBand}>
-            <WindowInsetsContext.Provider value={resolved.snapshot.windowSafeArea}>
-              <SafeAreaInsetsContext.Provider value={resolved.snapshot.safeArea}>
-                {children}
-              </SafeAreaInsetsContext.Provider>
-            </WindowInsetsContext.Provider>
-          </TopBandContext.Provider>
-        </WindowLayoutContext.Provider>
+        <CompactViewportContext.Provider value={isCompact}>
+          <WindowLayoutContext.Provider value={resolved.windowLayout}>
+            <TopBandContext.Provider value={resolved.snapshot.topBand}>
+              <WindowInsetsContext.Provider value={resolved.snapshot.windowSafeArea}>
+                <SafeAreaInsetsContext.Provider value={resolved.snapshot.safeArea}>
+                  {children}
+                </SafeAreaInsetsContext.Provider>
+              </WindowInsetsContext.Provider>
+            </TopBandContext.Provider>
+          </WindowLayoutContext.Provider>
+        </CompactViewportContext.Provider>
       </ViewportContext.Provider>
     </View>
   );

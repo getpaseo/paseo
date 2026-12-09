@@ -67,6 +67,59 @@ describe("ViewportProvider (web)", () => {
     await expect.poll(() => latest?.snapshot.width).toBe(600);
     expect(latest!.isCompact).toBe(false);
   });
+
+  it("does not rerender compact-only callers when height or non-crossing width changes", async () => {
+    let compactRenderCount = 0;
+    let lastCompact: boolean | null = null;
+    function CompactOnlyReader() {
+      compactRenderCount++;
+      lastCompact = useIsCompactFormFactor();
+      return null;
+    }
+
+    await page.viewport(1280, 800);
+    await act(async () => {
+      root.render(
+        <ViewportProvider>
+          <CompactOnlyReader />
+        </ViewportProvider>,
+      );
+    });
+
+    await expect.poll(() => lastCompact).toBe(false);
+    const settledRenders = compactRenderCount;
+
+    // Resize width and height while staying on the wide side of 600px
+    await page.viewport(900, 620);
+    await expect.poll(() => window.innerWidth).toBe(900);
+    expect(compactRenderCount).toBe(settledRenders);
+
+    // Crossing below 600px triggers exactly one rerender
+    await page.viewport(480, 620);
+    await expect.poll(() => lastCompact).toBe(true);
+    expect(compactRenderCount).toBe(settledRenders + 1);
+  });
+
+  it("reacts to window resizes outside ViewportProvider (error-boundary fallback)", async () => {
+    let latest: { width: number; isCompact: boolean } | null = null;
+    function FallbackReader() {
+      latest = {
+        width: useViewportSnapshot().width,
+        isCompact: useIsCompactFormFactor(),
+      };
+      return null;
+    }
+
+    await page.viewport(900, 700);
+    await act(async () => {
+      root.render(<FallbackReader />);
+    });
+
+    await expect.poll(() => latest).toEqual({ width: 900, isCompact: false });
+
+    await page.viewport(420, 700);
+    await expect.poll(() => latest).toEqual({ width: 420, isCompact: true });
+  });
 });
 
 describe("NativeViewportProviderView", () => {

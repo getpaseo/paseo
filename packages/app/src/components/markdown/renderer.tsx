@@ -42,20 +42,54 @@ const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
 const MD4C_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
 const JOINED_SOFT_BREAKS_MD4C_FLAGS = { ...MD4C_FLAGS, hardSoftBreaks: false };
 
-const markdownStyle = (compact: boolean, muted: boolean, blockGap: number) => (theme: Theme) =>
-  createMarkdownStyles(theme, {
-    compact,
-    muted,
-    blockGap,
-  });
-const regularCompactLayoutStyle = markdownStyle(false, false, MARKDOWN_BLOCK_GAP.compact);
-const regularWideLayoutStyle = markdownStyle(false, false, MARKDOWN_BLOCK_GAP.wide);
-const compactCompactLayoutStyle = markdownStyle(true, false, MARKDOWN_BLOCK_GAP.compact);
-const compactWideLayoutStyle = markdownStyle(true, false, MARKDOWN_BLOCK_GAP.wide);
-const compactMutedCompactLayoutStyle = markdownStyle(true, true, MARKDOWN_BLOCK_GAP.compact);
-const compactMutedWideLayoutStyle = markdownStyle(true, true, MARKDOWN_BLOCK_GAP.wide);
+const markdownStyle =
+  ({ compact, muted, blockGap }: { compact: boolean; muted: boolean; blockGap: number }) =>
+  (theme: Theme) =>
+    createMarkdownStyles(theme, {
+      compact,
+      muted,
+      blockGap,
+    });
+const regularCompactLayoutStyle = markdownStyle({
+  compact: false,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.compact,
+});
+const regularWideLayoutStyle = markdownStyle({
+  compact: false,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.wide,
+});
+const compactCompactLayoutStyle = markdownStyle({
+  compact: true,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.compact,
+});
+const compactWideLayoutStyle = markdownStyle({
+  compact: true,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.wide,
+});
+const compactMutedCompactLayoutStyle = markdownStyle({
+  compact: true,
+  muted: true,
+  blockGap: MARKDOWN_BLOCK_GAP.compact,
+});
+const compactMutedWideLayoutStyle = markdownStyle({
+  compact: true,
+  muted: true,
+  blockGap: MARKDOWN_BLOCK_GAP.wide,
+});
 
-function pickMarkdownStyle(compact: boolean, muted: boolean, isCompactLayout: boolean) {
+function pickMarkdownStyle({
+  compact,
+  muted,
+  isCompactLayout,
+}: {
+  compact: boolean;
+  muted: boolean;
+  isCompactLayout: boolean;
+}) {
   if (!compact) return isCompactLayout ? regularCompactLayoutStyle : regularWideLayoutStyle;
   if (muted) {
     return isCompactLayout ? compactMutedCompactLayoutStyle : compactMutedWideLayoutStyle;
@@ -284,7 +318,7 @@ const MarkdownPart = memo(function MarkdownPart({
               <MarkdownText
                 key={`${segment.kind}:${segment.id}`}
                 markdown={segment.source}
-                uniProps={pickMarkdownStyle(compact, muted, isCompactLayout)}
+                uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
                 flavor="github"
                 selectable={selectable}
                 md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}

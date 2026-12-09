@@ -1,4 +1,5 @@
 import { useWindowLayout, resolveDesktopDivisionLayout } from "@/window-layout";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { subscribeMobilePanelSelection } from "./selection";
 
 import {
@@ -18,7 +19,7 @@ import {
   useIsMobilePanelActive,
   useSettledMobilePanel,
 } from "./settled-panel";
-import { Keyboard, useWindowDimensions } from "react-native";
+import { Keyboard } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import {
   cancelAnimation,
@@ -89,7 +90,7 @@ function useResolvedLeftPanelWidth(windowWidth: number): number {
   const isCompact = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
-  const { height: windowHeight } = useWindowDimensions();
+  const { height: windowHeight } = useViewportSnapshot();
   const divisionLayout = resolveDesktopDivisionLayout({
     geometry: useWindowLayout(),
     windowWidth,
@@ -108,7 +109,7 @@ function useResolvedLeftPanelWidth(windowWidth: number): number {
 }
 
 export function MobilePanelsProvider({ children }: { children: ReactNode }) {
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth } = useViewportSnapshot();
   const leftPanelWidth = useResolvedLeftPanelWidth(windowWidth);
   const initialSelection = useRef(usePanelStore.getState().mobilePanel).current;
   const position = useSharedValue(getMobilePanelAnchor(initialSelection.target));

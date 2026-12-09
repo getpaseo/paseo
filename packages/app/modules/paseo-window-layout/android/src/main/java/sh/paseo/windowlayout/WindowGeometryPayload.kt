@@ -88,12 +88,17 @@ fun buildWindowGeometryPayload(
     left = insetsPx.left.coerceAtLeast(0) / scale,
   )
   val divisions = separatingFoldBoundsPx.mapNotNull { fold ->
-    if (fold.width <= 0 || fold.height <= 0) {
+    val fitsWindow =
+      fold.left >= windowBoundsPx.left &&
+        fold.top >= windowBoundsPx.top &&
+        fold.right <= windowBoundsPx.right &&
+        fold.bottom <= windowBoundsPx.bottom
+    if (fold.width <= 0 || fold.height <= 0 || !fitsWindow) {
       null
     } else {
       RectDp(
-        x = (fold.left - windowBoundsPx.left).coerceAtLeast(0) / scale,
-        y = (fold.top - windowBoundsPx.top).coerceAtLeast(0) / scale,
+        x = (fold.left - windowBoundsPx.left) / scale,
+        y = (fold.top - windowBoundsPx.top) / scale,
         width = fold.width / scale,
         height = fold.height / scale,
       )

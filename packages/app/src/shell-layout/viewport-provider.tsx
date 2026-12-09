@@ -4,8 +4,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import { resolveWindowChromeObstruction } from "@/utils/desktop-window";
 import { WindowInsetsContext } from "@/window-layout/context";
-import { ViewportContext } from "./viewport-context";
-import { buildViewportSnapshotFromWeb } from "./viewport-model";
+import { CompactViewportContext, ViewportContext } from "./viewport-context";
+import { buildViewportSnapshotFromWeb, isCompactViewportWidth } from "./viewport-model";
 
 export function ViewportProvider({ children }: { children: ReactNode }) {
   const { width, height, fontScale } = useWindowDimensions();
@@ -32,11 +32,15 @@ export function ViewportProvider({ children }: { children: ReactNode }) {
     [width, height, fontScale, top, right, bottom, left, chrome.mode, chrome.isFullscreen],
   );
 
+  const isCompact = isCompactViewportWidth(snapshot.width);
+
   return (
     <ViewportContext.Provider value={snapshot}>
-      <WindowInsetsContext.Provider value={snapshot.windowSafeArea}>
-        {children}
-      </WindowInsetsContext.Provider>
+      <CompactViewportContext.Provider value={isCompact}>
+        <WindowInsetsContext.Provider value={snapshot.windowSafeArea}>
+          {children}
+        </WindowInsetsContext.Provider>
+      </CompactViewportContext.Provider>
     </ViewportContext.Provider>
   );
 }

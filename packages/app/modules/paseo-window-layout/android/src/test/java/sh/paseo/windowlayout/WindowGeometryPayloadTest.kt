@@ -96,4 +96,19 @@ class WindowGeometryPayloadTest {
     assertEquals(first, duplicate)
     assertNotEquals(first, rotated)
   }
+
+  @Test
+  fun excludesStaleFoldBoundsOutsideRotatedWindowBounds() {
+    // A fold rect captured in landscape (2560x1600) must not leak into a rotated portrait
+    // window (1600x2560) before WindowInfoTracker emits updated bounds.
+    val payload = buildWindowGeometryPayload(
+      windowBoundsPx = RectPx(0, 0, 1600, 2560),
+      insetsPx = InsetsPx(64, 0, 48, 0),
+      separatingFoldBoundsPx = listOf(RectPx(1264, 0, 1650, 1600)),
+      density = 2.0f,
+      fontScale = 1.0f,
+    )!!
+
+    assertEquals(emptyList<RectDp>(), payload.divisions)
+  }
 }

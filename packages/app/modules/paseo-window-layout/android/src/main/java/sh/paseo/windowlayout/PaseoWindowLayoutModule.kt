@@ -34,7 +34,6 @@ class WindowLayoutView(
   appContext: AppContext,
 ) : ExpoView(context, appContext) {
   private val onGeometryChange by EventDispatcher<Map<String, Any?>>()
-  private var latestInsetsPx: InsetsPx? = null
   private var separatingFoldBoundsPx: List<RectPx> = emptyList()
   private var previousPayload: WindowGeometryPayload? = null
   private var windowInfoScope: CoroutineScope? = null
@@ -44,8 +43,7 @@ class WindowLayoutView(
     isFocusable = false
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-      latestInsetsPx = extractSafeAreaInsetsPx(insets)
-      publish()
+      publish(insets)
       insets
     }
   }
@@ -71,7 +69,10 @@ class WindowLayoutView(
 
   override fun onConfigurationChanged(newConfig: Configuration?) {
     super.onConfigurationChanged(newConfig)
-    publish()
+    // Do not publish mid-rotation before the layout pass and insets settle; ask Android to
+    // run insets + layout so publish() collects bounds and insets from the same settled pass.
+    ViewCompat.requestApplyInsets(this)
+    requestLayout()
   }
 
   private fun startWindowInfoCollection() {
@@ -110,38 +111,44 @@ class WindowLayoutView(
     return null
   }
 
-  private fun readWindowBoundsPx(): RectPx {
+  private fun readWindowBoundsAndInsetsPx(dispatchedInsets: WindowInsetsCompat?): Pair<RectPx, InsetsPx>? {
     val activity = resolveActivity()
-    if (activity != null) {
+    val windowBoundsPx = if (activity != null) {
       val metricsBounds = WindowMetricsCalculator.getOrCreate()
         .computeCurrentWindowMetrics(activity)
         .bounds
       if (metricsBounds.width() > 0 && metricsBounds.height() > 0) {
-        return RectPx(
+        RectPx(
           metricsBounds.left,
           metricsBounds.top,
           metricsBounds.right,
           metricsBounds.bottom,
         )
+      } else {
+        RectPx(0, 0, width, height)
       }
+    } else {
+      RectPx(0, 0, width, height)
     }
-    return RectPx(0, 0, width, height)
+
+    // Read live unconsumed window-level insets from the decorView (unaffected by ancestors
+    // such as SafeAreaProvider consuming dispatched insets) so bounds and insets always belong
+    // to the same layout pass.
+    val rootInsets =
+      activity?.window?.decorView?.let { ViewCompat.getRootWindowInsets(it) }
+        ?: ViewCompat.getRootWindowInsets(this)
+        ?: dispatchedInsets
+        ?: return null
+
+    return Pair(windowBoundsPx, extractSafeAreaInsetsPx(rootInsets))
   }
 
-  private fun readInsetsPx(): InsetsPx {
-    latestInsetsPx?.let { return it }
-    val rootInsets = ViewCompat.getRootWindowInsets(this)
-    if (rootInsets != null) {
-      return extractSafeAreaInsetsPx(rootInsets)
-    }
-    return InsetsPx(0, 0, 0, 0)
-  }
-
-  private fun publish() {
+  private fun publish(dispatchedInsets: WindowInsetsCompat? = null) {
     if (!isAttachedToWindow) return
+    val (windowBoundsPx, insetsPx) = readWindowBoundsAndInsetsPx(dispatchedInsets) ?: return
     val payload = buildWindowGeometryPayload(
-      windowBoundsPx = readWindowBoundsPx(),
-      insetsPx = readInsetsPx(),
+      windowBoundsPx = windowBoundsPx,
+      insetsPx = insetsPx,
       separatingFoldBoundsPx = separatingFoldBoundsPx,
       density = resources.displayMetrics.density,
       fontScale = resources.configuration.fontScale,

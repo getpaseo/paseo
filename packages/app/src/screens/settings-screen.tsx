@@ -263,7 +263,13 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
 // Trigger + sidebar style helpers
 // ---------------------------------------------------------------------------
 
-function makeSidebarItemStyle(isCompact: boolean, isSelected: boolean) {
+function makeSidebarItemStyle({
+  isCompact,
+  isSelected,
+}: {
+  isCompact: boolean;
+  isSelected: boolean;
+}) {
   return ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
     sidebarStyles.item,
     isCompact ? sidebarStyles.itemCompact : sidebarStyles.itemWide,
@@ -888,7 +894,7 @@ function SidebarSectionButton({
   }, [onSelect, itemId]);
   const accessibilityState = useMemo(() => ({ selected: isSelected }), [isSelected]);
   const itemStyle = useMemo(
-    () => makeSidebarItemStyle(isCompact, isSelected),
+    () => makeSidebarItemStyle({ isCompact, isSelected }),
     [isCompact, isSelected],
   );
   const labelStyle = useMemo(
@@ -940,7 +946,7 @@ function SidebarHostSectionButton({
   }, [onSelect, itemId]);
   const accessibilityState = useMemo(() => ({ selected: isSelected }), [isSelected]);
   const itemStyle = useMemo(
-    () => makeSidebarItemStyle(isCompact, isSelected),
+    () => makeSidebarItemStyle({ isCompact, isSelected }),
     [isCompact, isSelected],
   );
   const labelStyle = useMemo(
@@ -1147,7 +1153,10 @@ function SettingsSidebar({
   const insets = useSafeAreaInsets();
   const isCompact = useIsCompactFormFactor();
   const isDesktop = layout === "desktop";
-  const actionItemStyle = useMemo(() => makeSidebarItemStyle(isCompact, false), [isCompact]);
+  const actionItemStyle = useMemo(
+    () => makeSidebarItemStyle({ isCompact, isSelected: false }),
+    [isCompact],
+  );
   const actionLabelStyle = useMemo(
     () => [sidebarStyles.label, isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide],
     [isCompact],
