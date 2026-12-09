@@ -107,10 +107,24 @@ export function WorkspacePanelHost({
     tabIds,
   });
   const stableTabs = useStableTabs(tabs);
+  const openedBrowserTabs = useRef(new Set<string>());
+  useEffect(() => {
+    const next = new Set(
+      tabs
+        .filter(
+          (tab) =>
+            tab.kind === "browser" &&
+            (tab.tabId === activeTabId || openedBrowserTabs.current.has(tab.tabId)),
+        )
+        .map((tab) => tab.tabId),
+    );
+    openedBrowserTabs.current = next;
+  }, [activeTabId, tabs]);
+  const retainedBrowserAndModifiedTabs = new Set([...retainedTabIds, ...openedBrowserTabs.current]);
   const { mountedTabIds } = useMountedTabSet({
     activeTabId,
     allTabIds: tabIds,
-    retainedTabIds,
+    retainedTabIds: retainedBrowserAndModifiedTabs,
     cap: 3,
   });
   const mountedIds = useMemo(

@@ -83,9 +83,11 @@ import {
   applyInactiveBrowserWebviewViewport,
   getResidentBrowserWebviewPartition,
   prepareBrowserWebview,
+  mountPaneBrowserWebview,
   presentBrowserWebview,
   rememberBrowserWebviewSize,
   releaseResidentBrowserWebview,
+  setPaneBrowserWebviewVisible,
   removeResidentBrowserWebview,
   takeResidentBrowserWebview,
 } from "../resident-webviews";
@@ -1001,7 +1003,12 @@ export function BrowserPane({
     };
     onRegistered();
     webview.addEventListener("paseo-profile-registered", onRegistered);
-    releaseResidentBrowserWebview(browserId, webview);
+    const isPaneOwned = !webview.isConnected;
+    if (!isPaneOwned) {
+      releaseResidentBrowserWebview(browserId, webview);
+    } else {
+      mountPaneBrowserWebview(browserId, webview, host);
+    }
     if (isPresentedRef.current) {
       presentBrowserWebview(browserId, webview, host, clip, browserViewportRef.current);
     } else {
@@ -1161,7 +1168,9 @@ export function BrowserPane({
       const browserStillExists = Boolean(
         useBrowserStore.getState().browsersById[browserIdRef.current],
       );
-      if (browserStillExists && webview.isConnected) {
+      if (isPaneOwned) {
+        removeResidentBrowserWebview(browserId);
+      } else if (browserStillExists && webview.isConnected) {
         releaseResidentBrowserWebview(browserIdRef.current, webview);
       } else if (!browserStillExists) {
         removeResidentBrowserWebview(browserIdRef.current);
@@ -1180,7 +1189,9 @@ export function BrowserPane({
       return;
     }
     if (!isPresented) {
-      releaseResidentBrowserWebview(browserId, webview);
+      if (!setPaneBrowserWebviewVisible(webview, false)) {
+        releaseResidentBrowserWebview(browserId, webview);
+      }
       return;
     }
     const host = webviewHostRef.current;
