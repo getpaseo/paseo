@@ -2575,6 +2575,20 @@ review.remove();
 贡献移入一个共享的溢出菜单。在手机和较窄的窗口中，标题栏没有空间放置插件按钮，因此每个按钮都会成为工作区
 菜单（`···`）中的一行，显示它的图标和标题；它的菜单和弹出框以该底部面板中的页面打开。位置和溢出由宿主决定。
 
+## 过滤输入框的模型菜单 {#composer-model-picker-filters}
+
+如果插件已有专用的角色或提供方入口，可以调用 `client.addModelPickerFilter`，在桌面和紧凑布局的输入框菜单中隐藏指定项。传入当前安装所属主机上的准确 ID，搜索结果也会使用这些规则。
+
+```ts
+const remove = client.addModelPickerFilter({
+  hiddenProviderIds: ["team-planner"],
+  hiddenProfileIds: ["planner"],
+  selectedProviderLabel: "当前团队成员",
+});
+```
+
+当前提供方始终保留自己的模型。可选标签同时作用于提供方和模型行。同一主机上的多条规则合并生效，标签取第一个匹配值。配置变化时调用返回的移除函数，再注册新规则。主机目录、设置页面和已保存的角色继续使用完整数据。
+
 ## Composer 项 {#composer-items}
 
 `client.addComposerItem({ id, Component })` 把一个组件放进 composer：Agent composer、为新 Agent 准备的草稿 composer，以及新建工作区界面上的 composer。`useComposer()` 读取并修改 composer 所配置的内容，`@getpaseo/plugin/client/ui` 中的 `Toggle`、`Select` 和 `Action` 负责绘制控件。
