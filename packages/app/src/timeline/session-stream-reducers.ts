@@ -2137,7 +2137,7 @@ function clearScheduledReducerFlush(handle: ScheduledReducerFlush): void {
 // an arbitrary timer that drifts on and off the display beat. A frame callback
 // never fires in a hidden tab, so a timer races it and wins when nothing is
 // painting — the store has to keep advancing either way.
-function scheduleAgentStreamReducerFlush(callback: () => void): number {
+export function scheduleAgentStreamReducerFlush(callback: () => void): number {
   const id = nextScheduledReducerFlushId;
   nextScheduledReducerFlushId += 1;
 
@@ -2157,7 +2157,7 @@ function scheduleAgentStreamReducerFlush(callback: () => void): number {
   return id;
 }
 
-function cancelAgentStreamReducerFlush(id: number) {
+export function cancelAgentStreamReducerFlush(id: number) {
   const handle = scheduledReducerFlushes.get(id);
   if (!handle) {
     return;

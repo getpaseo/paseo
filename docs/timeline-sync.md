@@ -253,6 +253,8 @@ always took on rewind. The shim is tagged `COMPAT(timelineRewindOperations)`.
 Child transcripts use the same projected-page reconciliation as the main conversation. The client
 retains rendered items and sequence cursors, never a second cache of source events. Pagination
 uses the projected display anchor; live updates advance the source cursor without moving tools.
+The app applies child updates in wire order at the same frame boundary as ordinary chats. This
+gives timeline plugins receiving the same updates time to prepare their rows before projection.
 
 Clients advertising `projected_subagent_timeline` receive child streams and projected fetches.
 Updated clients require `features.projectedSubagentTimeline` for child history; older hosts show

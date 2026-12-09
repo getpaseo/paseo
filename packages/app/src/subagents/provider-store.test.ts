@@ -3,6 +3,7 @@ import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
+  createProviderSubagentUpdateQueue,
   loadOlderProviderSubagentTimeline,
   observeProviderSubagentTimeline,
   providerSubagentKey,
@@ -25,6 +26,73 @@ afterEach(() => {
 });
 
 describe("provider subagent client store", () => {
+  test("projects live rows only after independent readers can handle the frame's updates", () => {
+    vi.useFakeTimers();
+    const scheduledFrames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      scheduledFrames.set(++nextFrame, callback);
+      return nextFrame;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (frameId: number) => scheduledFrames.delete(frameId));
+
+    const queue = createProviderSubagentUpdateQueue(SERVER_ID);
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
+    const pluginCalls = new Set<string>();
+    const prematureCalls: string[] = [];
+    const unsubscribe = useProviderSubagentStore.subscribe((state) => {
+      for (const row of state.timelines.get(key)?.tail ?? []) {
+        if (row.kind !== "tool_call" || row.payload.source !== "agent") continue;
+        const id = row.payload.data.callId;
+        if (!pluginCalls.has(id)) prematureCalls.push(id);
+      }
+    });
+    const deliver = (seq: number, callId: string) => {
+      queue.enqueue({
+        kind: "timeline",
+        parentAgentId: PARENT_ID,
+        subagentId: SUBAGENT_ID,
+        provider: "codex",
+        epoch: "epoch-1",
+        seq,
+        timestamp: "2026-07-12T10:00:02.000Z",
+        item: {
+          type: "tool_call",
+          name: "Read",
+          callId,
+          status: "completed",
+          error: null,
+          detail: { type: "read", filePath: callId },
+        },
+      });
+      pluginCalls.add(callId);
+    };
+    try {
+      deliver(1, "first");
+      deliver(2, "second");
+      expect(useProviderSubagentStore.getState().timelines.get(key)).toBeUndefined();
+      expect(scheduledFrames.size).toBe(1);
+      scheduledFrames.get(nextFrame)?.(16);
+      expect(useProviderSubagentStore.getState().timelines.get(key)?.lastSeq).toBe(2);
+      expect(prematureCalls).toEqual([]);
+
+      deliver(3, "while-hidden");
+      vi.runOnlyPendingTimers();
+      expect(useProviderSubagentStore.getState().timelines.get(key)?.lastSeq).toBe(3);
+      expect(prematureCalls).toEqual([]);
+
+      deliver(4, "after-dispose");
+      queue.dispose();
+      vi.runOnlyPendingTimers();
+      expect(useProviderSubagentStore.getState().timelines.get(key)?.lastSeq).toBe(3);
+    } finally {
+      unsubscribe();
+      queue.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   test("builds a shared stream model from ordered provider updates", () => {
     const subagents = useProviderSubagentStore.getState();
     subagents.applyUpdate(SERVER_ID, {
