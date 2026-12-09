@@ -158,11 +158,132 @@ index a9c1804..f5a3c20 100644
  
          return Insets(
              this._insets.top / density,
+diff --git a/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.cpp b/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.cpp
+index 7960fd7..d84bc0f 100644
+--- a/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.cpp
++++ b/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.cpp
+@@ -60,11 +60,15 @@ void core::UnistylesRegistry::updateTheme(jsi::Runtime& rt, std::string& themeNa
+ 
+ void core::UnistylesRegistry::linkShadowNodeWithUnistyle(
+     jsi::Runtime& rt,
+-    const ShadowNodeFamily* shadowNodeFamily,
++    const ShadowNodeFamily::Shared& linkedFamily,
+     std::vector<std::shared_ptr<UnistyleData>>& unistylesData,
+     std::optional<folly::dynamic> initialScopedUpdate
+ ) {
+-    this->trafficController.withLock([this, &rt, &unistylesData, shadowNodeFamily, &initialScopedUpdate](){
++    const ShadowNodeFamily* shadowNodeFamily = linkedFamily.get();
++
++    this->trafficController.withLock([this, &rt, &unistylesData, shadowNodeFamily, &linkedFamily, &initialScopedUpdate](){
++        this->_linkedFamilies.insert_or_assign(shadowNodeFamily, linkedFamily);
++
+         // Clear suspension state if this family was previously suspended
+         if (_suspendedFamilies.erase(shadowNodeFamily) > 0) {
+             auto* mutableFamily = const_cast<ShadowNodeFamily*>(shadowNodeFamily);
+@@ -111,13 +115,39 @@ void core::UnistylesRegistry::removeDuplicatedUnistyles(const ShadowNodeFamily *
+ }
+ 
+ void core::UnistylesRegistry::unlinkShadowNodeWithUnistyles(const ShadowNodeFamily* shadowNodeFamily) {
+-    this->trafficController.withLock([this, shadowNodeFamily](){
++    // Release the pin after the lock: dropping the last owner frees the family.
++    ShadowNodeFamily::Shared released;
++
++    this->trafficController.withLock([this, shadowNodeFamily, &released](){
+         this->_shadowRegistry.erase(shadowNodeFamily);
+         this->_suspendedFamilies.erase(shadowNodeFamily);
+         this->trafficController.removeShadowNode(shadowNodeFamily);
++
++        auto pinned = this->_linkedFamilies.find(shadowNodeFamily);
++
++        if (pinned != this->_linkedFamilies.end()) {
++            released = std::move(pinned->second);
++            this->_linkedFamilies.erase(pinned);
++        }
+     });
+ }
+ 
++void core::UnistylesRegistry::forgetOrphanedFamiliesUnsafe() {
++    // A family only this registry still owns left the tree without an unlink (for example a
++    // suspended screen that unmounted). Drop it instead of committing styles through it.
++    for (auto it = this->_linkedFamilies.begin(); it != this->_linkedFamilies.end();) {
++        if (it->second.use_count() > 1) {
++            ++it;
++            continue;
++        }
++
++        this->_shadowRegistry.erase(it->first);
++        this->_suspendedFamilies.erase(it->first);
++        this->trafficController.removeShadowNode(it->first);
++        it = this->_linkedFamilies.erase(it);
++    }
++}
++
+ void core::UnistylesRegistry::suspendShadowNode(const ShadowNodeFamily* shadowNodeFamily) {
+     this->trafficController.withLock([this, shadowNodeFamily](){
+         if (this->_shadowRegistry.contains(shadowNodeFamily)) {
+@@ -267,6 +297,7 @@ void core::UnistylesRegistry::destroy() {
+     this->_styleSheetRegistry.clear();
+     this->_shadowRegistry.clear();
+     this->_suspendedFamilies.clear();
++    this->_linkedFamilies.clear();
+     this->_scopedTheme = std::nullopt;
+     _nextStyleSheetTag.store(0);
+ }
+diff --git a/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.h b/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.h
+index f501232..ee7f059 100644
+--- a/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.h
++++ b/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.h
+@@ -40,7 +40,9 @@ struct UnistylesRegistry: public StyleSheetRegistry {
+     UnistylesState& getState();
+     void createState();
+     std::vector<std::shared_ptr<core::StyleSheet>> getStyleSheetsToRefresh(std::vector<UnistyleDependency>& unistylesDependencies);
+-    void linkShadowNodeWithUnistyle(jsi::Runtime& rt, const ShadowNodeFamily*, std::vector<std::shared_ptr<UnistyleData>>& unistylesData, std::optional<folly::dynamic> initialScopedUpdate = std::nullopt);
++    void linkShadowNodeWithUnistyle(jsi::Runtime& rt, const ShadowNodeFamily::Shared&, std::vector<std::shared_ptr<UnistyleData>>& unistylesData, std::optional<folly::dynamic> initialScopedUpdate = std::nullopt);
++    // Call only within trafficController.withLock.
++    void forgetOrphanedFamiliesUnsafe();
+     void unlinkShadowNodeWithUnistyles(const ShadowNodeFamily*);
+     void suspendShadowNode(const ShadowNodeFamily*);
+     bool isSuspended(const ShadowNodeFamily*) const noexcept;
+@@ -63,6 +65,12 @@ private:
+     std::unordered_map<int, std::shared_ptr<core::StyleSheet>> _styleSheetRegistry{};
+     std::unordered_map<const ShadowNodeFamily*, std::vector<std::shared_ptr<UnistyleData>>> _shadowRegistry{};
+     std::unordered_set<const ShadowNodeFamily*> _suspendedFamilies{};
++    // Paseo backport of the core of https://github.com/jpudysz/react-native-unistyles/pull/1266:
++    // pin every linked family, so the raw pointers keyed above and in the pending updates never
++    // outlive it. Fabric can free an unmounted family before its ref cleanup unlinks it; a
++    // dependency change (window size, insets, theme) in that window committed through the freed
++    // family and crashed in ShadowTreeManager::findAffectedNodes or nativeProps_DEPRECATED.
++    std::unordered_map<const ShadowNodeFamily*, ShadowNodeFamily::Shared> _linkedFamilies{};
+ };
+ 
+ inline UnistylesRegistry& UnistylesRegistry::get() {
+diff --git a/node_modules/react-native-unistyles/cxx/hybridObjects/HybridShadowRegistry.cpp b/node_modules/react-native-unistyles/cxx/hybridObjects/HybridShadowRegistry.cpp
+index c3e6061..5429acc 100644
+--- a/node_modules/react-native-unistyles/cxx/hybridObjects/HybridShadowRegistry.cpp
++++ b/node_modules/react-native-unistyles/cxx/hybridObjects/HybridShadowRegistry.cpp
+@@ -102,7 +102,7 @@ jsi::Value HybridShadowRegistry::link(jsi::Runtime &rt, const jsi::Value &thisVa
+ 
+     registry.linkShadowNodeWithUnistyle(
+         rt,
+-        &shadowNodeWrapper->getFamily(),
++        shadowNodeWrapper->getFamilyShared(),
+         unistylesData,
+         std::move(initialScopedUpdate)
+     );
 diff --git a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
-index 01026dc..3786ec4 100644
+index 01026dc..6c6c332 100644
 --- a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
 +++ b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
-@@ -17,13 +17,16 @@ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
+@@ -10,6 +10,8 @@ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
+     auto& registry = core::UnistylesRegistry::get();
+ 
+     registry.trafficController.withLock([&](){
++        registry.forgetOrphanedFamiliesUnsafe();
++
+         auto updates = registry.trafficController.getUpdates();
+ 
+         if (updates.empty()) {
+@@ -17,13 +19,16 @@ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
          }
  
  #if REACT_NATIVE_VERSION_MINOR >= 81
@@ -182,7 +303,7 @@ index 01026dc..3786ec4 100644
              auto* mutableFamily = const_cast<ShadowNodeFamily*>(family);
  
              if (mutableFamily->nativeProps_DEPRECATED && mutableFamily->nativeProps_DEPRECATED->isObject()) {
-@@ -31,9 +34,30 @@ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
+@@ -31,9 +36,30 @@ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
              } else {
                  mutableFamily->nativeProps_DEPRECATED = std::make_unique<folly::dynamic>(safeProps);
              }

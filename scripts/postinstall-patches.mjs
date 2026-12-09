@@ -37,6 +37,10 @@ const patchedPackages = [
   // Web stylesheet: backport of https://github.com/jpudysz/react-native-unistyles/pull/1354
   // (3.8.0). Classes are added and removed as CSSOM rules, not by rewriting the style tag, which
   // made the browser restyle the whole document. Remove the web/css hunks at >= 3.8.0.
+  // Family pinning: backport of the core of https://github.com/jpudysz/react-native-unistyles/pull/1266
+  // (3.4.0). The registry holds each linked ShadowNodeFamily until unlink, so a dependency change
+  // racing an unmount (a fold or rotation) no longer commits through a freed family. Remove the
+  // _linkedFamilies hunks and the getFamilyShared link at >= 3.4.0.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",
