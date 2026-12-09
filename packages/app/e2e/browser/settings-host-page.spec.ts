@@ -99,6 +99,31 @@ async function holdInstructionPolicy(page: Page, port: string) {
   };
 }
 
+async function omitHostInstructionCapability(page: Page, port: string) {
+  await page.routeWebSocket(wsRoutePatternForPort(port), (browser) => {
+    const server = browser.connectToServer();
+    server.onMessage((message) => {
+      if (typeof message === "string" && message.includes('"server_info"')) {
+        const frame = WSOutboundMessageSchema.parse(JSON.parse(message));
+        if (
+          frame.type === "session" &&
+          frame.message.type === "status" &&
+          frame.message.payload.status === "server_info" &&
+          frame.message.payload.features
+        ) {
+          Reflect.deleteProperty(
+            frame.message.payload.features,
+            "hostInstructionWorkspacePolicies",
+          );
+          browser.send(JSON.stringify(frame));
+          return;
+        }
+      }
+      browser.send(message);
+    });
+  });
+}
+
 test.describe("Settings host page", () => {
   test("visits host settings and opens the label editor", async ({ page }) => {
     const serverId = getServerId();
@@ -171,6 +196,10 @@ test.describe("Settings host page", () => {
     await expect(page.getByTestId("host-instruction-policy")).toBeEnabled();
     await expect(page.getByTestId("host-instruction-workspace")).toBeEnabled();
     const instructions = page.getByTestId("host-instructions-section");
+    await expect(instructions.getByText(/Instruction sender is offline/)).toBeVisible();
+    await expect(
+      instructions.getByRole("button", { name: "Save instruction policy" }),
+    ).toBeDisabled();
     await expect(instructions.getByText("Build review · conversation-0")).toBeVisible();
     await expect(instructions.getByText("Release review · conversation-1")).toBeVisible();
     await expect(instructions.getByText("Run the local checks", { exact: true })).toHaveCount(2);
@@ -181,6 +210,38 @@ test.describe("Settings host page", () => {
     ).toBeVisible();
     await expect(instructions.getByText("Instruction does not exist")).toHaveCount(0);
     await expect(deny).toBeEnabled();
+  });
+
+  test("shows when the sending daemon lacks host instruction support", async ({ page }) => {
+    const serverId = getServerId();
+    const sender = await startIsolatedHostDaemon("srv_e2e_instruction_sender");
+    try {
+      await omitHostInstructionCapability(page, String(sender.port));
+      await seedSavedSettingsHosts(page, [
+        { serverId, label: TEST_HOST_LABEL, endpoint: `127.0.0.1:${getE2EDaemonPort()}` },
+        { serverId: sender.serverId, label: "Minibox", endpoint: `127.0.0.1:${sender.port}` },
+      ]);
+      await page.reload();
+      await openSettings(page);
+      await openSettingsHost(page, serverId);
+      await openHostSection(page, serverId, "devices");
+
+      const instructions = page.getByTestId("host-instructions-section");
+      await instructions.getByTestId("host-instruction-source").click();
+      await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Minibox", exact: true })
+        .press("Enter");
+      await expect(instructions.getByText(`Minibox → ${TEST_HOST_LABEL}`)).toBeVisible();
+      await expect(
+        instructions.getByText(/The daemon on Minibox does not support host instructions/),
+      ).toBeVisible();
+      await expect(
+        instructions.getByRole("button", { name: "Save instruction policy" }),
+      ).toBeDisabled();
+    } finally {
+      await sender.close();
+    }
   });
 
   test("a failed remote daemon update remains visible in the host UI", async ({

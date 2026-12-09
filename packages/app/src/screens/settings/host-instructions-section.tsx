@@ -9,7 +9,7 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { useFetchQuery } from "@/data/query";
-import { useHostFeature } from "@/runtime/host-features";
+import { useHostFeature, useHostFeatureAvailability } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
   useHostRuntimeClient,
@@ -68,15 +68,49 @@ function findSourcePolicy(directory: Directory | undefined, sourceId: string | u
   return directory?.hostPolicies?.find((entry) => entry.sourceId === sourceId);
 }
 
-class SourceHostUpdateRequired extends Error {}
+function sourceIssue(connected: boolean, supported: boolean | null) {
+  if (!connected) return "settings.host.instructions.sourceOffline";
+  if (supported === null) return "settings.host.instructions.sourceChecking";
+  if (!supported) return "settings.host.instructions.sourceUnsupported";
+  return null;
+}
+
+type SourceIssue = NonNullable<ReturnType<typeof sourceIssue>>;
+type InstructionErrorKey =
+  | SourceIssue
+  | "settings.host.instructions.changeFailed"
+  | "settings.host.instructions.loadFailed"
+  | "settings.host.instructions.workspacesFailed";
+
+class SourceHostNotReady extends Error {
+  readonly issue: SourceIssue;
+
+  constructor(issue: SourceIssue) {
+    super(issue);
+    this.issue = issue;
+  }
+}
+
+function useSourceIssue({
+  sourceId,
+  directory,
+  saved,
+}: {
+  sourceId: string | undefined;
+  directory: Directory | undefined;
+  saved: ReturnType<typeof findSourcePolicy>;
+}) {
+  const connected = useHostRuntimeIsConnected(sourceId ?? "");
+  const supported = useHostFeatureAvailability(sourceId, "hostInstructionWorkspacePolicies");
+  return sourceId && directory && !saved ? sourceIssue(connected, supported) : null;
+}
 
 function instructionErrorKey(errors: {
   mutation: Error | null;
   directory: Error | null;
   workspaces: Error | null;
-}) {
-  if (errors.mutation instanceof SourceHostUpdateRequired)
-    return "settings.host.instructions.updateSource";
+}): InstructionErrorKey | null {
+  if (errors.mutation instanceof SourceHostNotReady) return errors.mutation.issue;
   if (errors.mutation) return "settings.host.instructions.changeFailed";
   if (errors.directory) return "settings.host.instructions.loadFailed";
   if (errors.workspaces) return "settings.host.instructions.workspacesFailed";
@@ -90,6 +124,7 @@ function useInstructionDirectory(serverId: string, client: DaemonClient) {
     mutate,
     isPending: busy,
     error: mutationError,
+    reset,
   } = useMutation({
     mutationFn: (operation: () => Promise<unknown>) => operation(),
     onMutate: () => queryClient.cancelQueries({ queryKey }),
@@ -122,6 +157,7 @@ function useInstructionDirectory(serverId: string, client: DaemonClient) {
       workspaces: workspaceError,
     }),
     mutate,
+    reset,
   };
 }
 
@@ -135,7 +171,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         .map((item) => ({ id: item.serverId, value: item.serverId, label: item.label })),
     [hosts, host.serverId],
   );
-  const { directory, workspaces, busy, errorKey, mutate } = useInstructionDirectory(
+  const { directory, workspaces, busy, errorKey, mutate, reset } = useInstructionDirectory(
     host.serverId,
     client,
   );
@@ -143,9 +179,11 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
   const [draftPolicy, setDraftPolicy] = useState<"ask" | "unattended">();
   const [draftOverrides, setDraftOverrides] = useState<HostInstructionWorkspaceOverrides>();
   const saved = findSourcePolicy(directory, sourceId);
+  const issue = useSourceIssue({ sourceId, directory, saved });
   const policy = draftPolicy ?? saved?.policy ?? "ask";
   const workspaceOverrides = draftOverrides ?? saved?.workspaceOverrides ?? emptyOverrides;
   const canEditPolicy = Boolean(directory) && !busy;
+  const canSave = canEditPolicy && !issue;
 
   const hostLabel = (id: string) => hosts.find((item) => item.serverId === id)?.label ?? id;
   const workspaceLabel = (id: string) => workspaces.find((item) => item.id === id)?.name ?? id;
@@ -153,25 +191,30 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
     (command: Command) => mutate(() => client.manageHostInstructions(command)),
     [mutate, client],
   );
-  const selectSource = useCallback((id: string) => {
-    setSourceId(id);
-    setDraftPolicy(undefined);
-    setDraftOverrides(undefined);
-  }, []);
+  const selectSource = useCallback(
+    (id: string) => {
+      setSourceId(id);
+      setDraftPolicy(undefined);
+      setDraftOverrides(undefined);
+      reset();
+    },
+    [reset],
+  );
   const save = useCallback(() => {
-    if (!sourceId || !directory) return;
+    if (!sourceId || !canSave) return;
     mutate(async () => {
       const current = findSourcePolicy(
         await client.manageHostInstructions({ action: "list" }),
         sourceId,
       );
       const source = getHostRuntimeStore().getClient(sourceId);
-      if (
-        !current &&
-        (!source?.isConnected ||
-          !source.getLastServerInfoMessage()?.features?.hostInstructionWorkspacePolicies)
-      ) {
-        throw new SourceHostUpdateRequired();
+      const info = source?.getLastServerInfoMessage();
+      const currentIssue = sourceIssue(
+        source?.isConnected === true,
+        info ? info.features?.hostInstructionWorkspacePolicies === true : null,
+      );
+      if (!current && currentIssue) {
+        throw new SourceHostNotReady(currentIssue);
       }
       const canRecover =
         source?.isConnected &&
@@ -193,7 +236,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         recoverRegistration: installed?.hasRegistration === false,
       });
       if (registration) {
-        if (!source) throw new SourceHostUpdateRequired();
+        if (!source) throw new SourceHostNotReady("settings.host.instructions.sourceOffline");
         await source.manageHostInstructions({
           action: "register",
           destinationId: host.serverId,
@@ -202,7 +245,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         });
       }
     });
-  }, [client, directory, host.serverId, mutate, policy, sourceId, workspaceOverrides]);
+  }, [canSave, client, host.serverId, mutate, policy, sourceId, workspaceOverrides]);
 
   const policies = useMemo(
     () =>
@@ -214,7 +257,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
     [t],
   );
   const selectedPolicy = policies.find((entry) => entry.id === policy) ?? null;
-  const selectedSource = sources.find((entry) => entry.id === sourceId) ?? null;
+  const selectedSource = sources.find((entry) => entry.id === sourceId);
 
   return (
     <View style={settingsStyles.card} testID="host-instructions-section">
@@ -222,24 +265,17 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowHint}>{t("settings.host.instructions.help")}</Text>
           <Text style={settingsStyles.rowHint}>{t("settings.host.instructions.trust")}</Text>
-          {errorKey ? <Text style={settingsStyles.rowError}>{t(errorKey)}</Text> : null}
+          <InstructionFormError errorKey={errorKey} issue={issue} source={selectedSource} />
         </View>
       </View>
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <SelectField
-            triggerTestID="host-instruction-source"
-            label={t("settings.host.instructions.source")}
-            placeholder={t("settings.host.instructions.source")}
-            emptyText={t("settings.host.instructions.noSources")}
-            value={sourceId ?? null}
-            selectedDisplay={selectedSource}
-            options={sources}
-            disabled={busy}
-            onChange={selectSource}
-          />
-        </View>
-      </View>
+      <InstructionSourceField
+        destinationLabel={host.label}
+        sources={sources}
+        selectedSource={selectedSource}
+        disabled={busy}
+        issue={issue}
+        onChange={selectSource}
+      />
       <View style={settingsStyles.row}>
         <View style={settingsStyles.rowContent}>
           <SelectField
@@ -265,7 +301,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         />
       ) : null}
       <View style={footerRow}>
-        <Button disabled={!canEditPolicy || !sourceId} onPress={save}>
+        <Button disabled={!canSave || !selectedSource} onPress={save}>
           {t("settings.host.instructions.save")}
         </Button>
       </View>
@@ -300,6 +336,71 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
       ))}
     </View>
   );
+}
+
+interface InstructionSourceOption {
+  id: string;
+  value: string;
+  label: string;
+}
+
+function InstructionSourceField({
+  destinationLabel,
+  sources,
+  selectedSource,
+  disabled,
+  issue,
+  onChange,
+}: {
+  destinationLabel: string;
+  sources: InstructionSourceOption[];
+  selectedSource: InstructionSourceOption | undefined;
+  disabled: boolean;
+  issue: SourceIssue | null;
+  onChange: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={settingsStyles.row}>
+      <View style={settingsStyles.rowContent}>
+        <SelectField
+          triggerTestID="host-instruction-source"
+          label={t("settings.host.instructions.source")}
+          placeholder={t("settings.host.instructions.source")}
+          emptyText={t("settings.host.instructions.noSources")}
+          value={selectedSource?.id ?? null}
+          selectedDisplay={selectedSource ?? null}
+          options={sources}
+          disabled={disabled}
+          onChange={onChange}
+        />
+        {selectedSource ? (
+          <Text style={settingsStyles.rowHint}>
+            {selectedSource.label} → {destinationLabel}
+          </Text>
+        ) : null}
+        {issue && selectedSource ? (
+          <Text accessibilityLiveRegion="polite" style={settingsStyles.rowHint}>
+            {t(issue, { host: selectedSource.label })}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function InstructionFormError({
+  errorKey,
+  issue,
+  source,
+}: {
+  errorKey: ReturnType<typeof instructionErrorKey>;
+  issue: SourceIssue | null;
+  source: InstructionSourceOption | undefined;
+}) {
+  const { t } = useTranslation();
+  if (!errorKey || errorKey === issue) return null;
+  return <Text style={settingsStyles.rowError}>{t(errorKey, { host: source?.label })}</Text>;
 }
 
 function WorkspaceOverrideFields({
