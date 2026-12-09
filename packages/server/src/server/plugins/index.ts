@@ -633,7 +633,7 @@ export class PluginService {
           try {
             await this.startExplicit(pluginId, source.path);
           } catch (error) {
-            if (!this.stopping && this.isEnabledRequired(pluginId) && this.canPublish(pluginId)) {
+            if (await this.shouldFailClosedAfterRestartError(pluginId)) {
               this.reportRequiredPluginFailure(
                 pluginId,
                 error instanceof Error ? error.message : String(error),
@@ -1216,7 +1216,7 @@ export class PluginService {
               await managedSources.discard(candidate);
             }
           } catch (recoveryError) {
-            if (!this.stopping && this.isEnabledRequired(pluginId) && this.canPublish(pluginId)) {
+            if (await this.shouldFailClosedAfterRestartError(pluginId)) {
               this.reportRequiredPluginFailure(
                 pluginId,
                 recoveryError instanceof Error ? recoveryError.message : String(recoveryError),
@@ -1313,6 +1313,21 @@ export class PluginService {
   private isEnabledRequired(pluginId: string): boolean {
     const source = this.configStore.get().plugins?.[pluginId];
     return source !== undefined && source.enabled !== false && source.required === true;
+  }
+
+  private async shouldFailClosedAfterRestartError(pluginId: string): Promise<boolean> {
+    while (true) {
+      const pending = this.pendingOperations.get(pluginId);
+      if (!pending) break;
+      await pending.completion.catch(() => {});
+      if (this.pendingOperations.get(pluginId) === pending) break;
+    }
+    return (
+      !this.stopping &&
+      this.isEnabledRequired(pluginId) &&
+      !this.globalStartsBlocked &&
+      this.configStore.get().pluginsEnabled === true
+    );
   }
 
   private reportRequiredPluginFailure(pluginId: string, reason: string): void {

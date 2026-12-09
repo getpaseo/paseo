@@ -2457,6 +2457,76 @@ describe("PluginService required plugin concurrency", () => {
       await service.stopAllPlugins();
     }
   });
+
+  it("triggers fail-closed shutdown if a concurrent disable fails to save during reload", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-reload-disable-fail-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+    });
+    const running = new Set<string>();
+    let releaseSecondStart: (() => void) | null = null;
+    let releaseDisableSave: (() => void) | null = null;
+    let startCount = 0;
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        startCount += 1;
+        if (startCount >= 2) {
+          await new Promise<void>((resolve) => {
+            releaseSecondStart = resolve;
+          });
+        }
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+
+    store.patch = async () => {
+      await new Promise<void>((resolve) => {
+        releaseDisableSave = resolve;
+      });
+      throw new Error("disk full");
+    };
+
+    const reloadPromise = service.reloadPlugin("guard");
+    await expect.poll(() => releaseSecondStart !== null).toBe(true);
+
+    const disablePromise = service.disablePlugin("guard");
+    await expect.poll(() => releaseDisableSave !== null).toBe(true);
+
+    // Reload sees pending disable and cancels start, then waits for the disable save to settle.
+    releaseSecondStart!();
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    await Promise.resolve();
+    expect(failures).toEqual([]);
+
+    // When the disable save fails, the required plugin is still configured as required but not running.
+    releaseDisableSave!();
+    await expect(disablePromise).rejects.toThrow("disk full");
+    await expect(reloadPromise).rejects.toThrow("Plugin start cancelled: guard");
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "Plugin start cancelled: guard" }]);
+    await service.stopAllPlugins();
+  });
 });
 
 async function applyReviewedUpdate(service: PluginService, pluginId: string) {
