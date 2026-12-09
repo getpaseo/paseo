@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import {
   buildOpenAiModelOptions,
+  buildOpenAiVoiceOptions,
   getSpeechSite,
   formatLanguages,
   formatModelSize,
@@ -91,6 +92,21 @@ describe("voice settings", () => {
     expect(buildOpenAiModelOptions("stt", "my-whisper").at(-1)).toEqual({
       value: "my-whisper",
       label: "my-whisper",
+    });
+    expect(buildOpenAiModelOptions("stt", "GPT-4o-transcribe").at(-1)).toEqual({
+      value: "GPT-4o-transcribe",
+      label: "GPT-4o-transcribe",
+    });
+  });
+
+  it("keeps a custom OpenAI-compatible voice id selectable", () => {
+    expect(buildOpenAiVoiceOptions("ryan").at(-1)).toEqual({
+      value: "ryan",
+      label: "ryan",
+    });
+    expect(buildOpenAiVoiceOptions("Alloy").at(-1)).toEqual({
+      value: "Alloy",
+      label: "Alloy",
     });
   });
 

@@ -18,10 +18,10 @@ import type { LocalSpeechModel, SpeechSettingsPatch } from "@getpaseo/protocol/s
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import {
   SettingsCard,
+  SettingsCombobox,
   SettingsInfoTip,
   SettingsInput,
   SettingsRow,
-  SettingsSelect,
 } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { controlHeightForLayout } from "@/components/ui/control-geometry";
@@ -259,24 +259,32 @@ function OpenAiFields({ state, model }: FormProps) {
         onChangeText={model.setBaseUrl}
         placeholder="https://api.openai.com/v1"
       />
-      <SettingsSelect
+      <SettingsCombobox
         label={t("settings.voice.model")}
         hint={setByHint(t, state.fields.model)}
         value={state.openAiModel}
         options={modelOptions}
         onValueChange={model.setOpenAiModel}
         disabled={state.fields.model.readOnly}
+        allowCustomValue
+        customValuePrefix={t("settings.voice.openai.useCustomPrefix")}
+        searchPlaceholder={t("settings.voice.openai.modelPlaceholder")}
+        triggerTestID="voice-openai-model-trigger"
       />
       {state.kind === "stt" ? (
         <LanguageField state={state} model={model} />
       ) : (
-        <SettingsSelect
+        <SettingsCombobox
           label={t("settings.voice.voice")}
           hint={setByHint(t, state.fields.voice)}
           value={state.voice}
           options={voiceOptions}
           onValueChange={model.setVoice}
           disabled={state.fields.voice.readOnly}
+          allowCustomValue
+          customValuePrefix={t("settings.voice.openai.useCustomPrefix")}
+          searchPlaceholder={t("settings.voice.openai.voicePlaceholder")}
+          triggerTestID="voice-openai-voice-trigger"
         />
       )}
     </SettingsCard>

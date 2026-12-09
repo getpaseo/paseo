@@ -50,6 +50,23 @@ export function baseUrlInput(sheet: Locator): Locator {
   return sheet.getByRole("textbox", { name: "Base URL" });
 }
 
+export async function selectOpenAiCustomValue(
+  page: Page,
+  sheet: Locator,
+  input: {
+    triggerTestId: "voice-openai-model-trigger" | "voice-openai-voice-trigger";
+    searchPlaceholder: string;
+    value: string;
+  },
+): Promise<void> {
+  await sheet.getByTestId(input.triggerTestId).click();
+  const popover = page.getByTestId("combobox-desktop-container");
+  await expect(popover).toBeVisible();
+  await popover.getByPlaceholder(input.searchPlaceholder).fill(input.value);
+  await popover.getByRole("button", { name: `Use "${input.value}"`, exact: true }).click();
+  await expect(popover).toHaveCount(0);
+}
+
 export async function saveSpeechSite(sheet: Locator): Promise<void> {
   await sheet.getByRole("button", { name: "Save", exact: true }).click();
 }

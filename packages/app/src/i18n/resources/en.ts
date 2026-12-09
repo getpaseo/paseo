@@ -3034,6 +3034,9 @@ export const en = {
         missingKey: "API key missing",
         baseUrl: "Base URL",
         baseUrlHint: "For OpenAI-compatible servers. Leave empty to use OpenAI.",
+        modelPlaceholder: "Search or enter model ID...",
+        voicePlaceholder: "Search or enter voice ID...",
+        useCustomPrefix: "Use",
       },
       models: {
         loading: "Loading models...",
