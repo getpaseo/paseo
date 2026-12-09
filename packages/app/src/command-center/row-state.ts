@@ -58,7 +58,6 @@ function sameRanges(left: readonly MatchRange[], right: readonly MatchRange[]): 
   if (left === right) return true;
   if (left.length !== right.length) return false;
   return left.every(
-    (range, index) =>
-      range.start === right[index].start && range.length === right[index].length,
+    (range, index) => range.start === right[index].start && range.length === right[index].length,
   );
 }
