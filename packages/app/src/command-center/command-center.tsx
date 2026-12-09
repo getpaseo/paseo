@@ -120,6 +120,7 @@ import {
   type CommandCenterTab,
 } from "./tabs";
 import { createCommandCenterInteraction, type CommandCenterInteraction } from "./interaction";
+import { CommandCenterPhoneResults, type CommandCenterListScroller } from "./phone-results";
 import {
   CommandCenterRowStateProvider,
   useCommandCenterPointerHover,
@@ -985,21 +986,14 @@ function WorkspaceResultContent({
           )}
         </View>
         <View style={styles.textContent}>
-          <QueryHighlightedText
-            text={result.title}
-            style={styles.title}
-            numberOfLines={1}
-          />
+          <QueryHighlightedText text={result.title} style={styles.title} numberOfLines={1} />
           <SubtitleWithTimestamp
             subtitle={result.subtitle}
             activityAt={result.activityAt}
             testID="command-center-workspace-subtitle"
           />
           {result.matchedAgent ? (
-            <MatchedAgentLine
-              agent={result.matchedAgent}
-              serverId={result.serverId}
-            />
+            <MatchedAgentLine agent={result.matchedAgent} serverId={result.serverId} />
           ) : null}
         </View>
       </View>
@@ -1051,11 +1045,7 @@ function ActionResultContent({
               </View>
             </View>
           ) : (
-            <QueryHighlightedText
-              text={presentation.title}
-              style={titleStyle}
-              numberOfLines={1}
-            />
+            <QueryHighlightedText text={presentation.title} style={titleStyle} numberOfLines={1} />
           )}
           {presentation.subtitle ? (
             <QueryHighlightedText
@@ -1176,7 +1166,11 @@ const TAB_PLACEHOLDER_KEYS = {
 export function CommandCenter() {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const listRef = useRef<FlatList<CommandCenterListRow>>(null);
+  // The phone's LegendList or the panel's FlatList: both scroll by offset.
+  const listRef = useRef<CommandCenterListScroller | null>(null);
+  const setList = useCallback((list: CommandCenterListScroller | null) => {
+    listRef.current = list;
+  }, []);
   const inputRef = useRef<EditingTextInputHandle>(null);
   const showFullscreen = isCompact && usesCompactBottomSheet;
   const getInputHandle = useCallback(() => inputRef.current, []);
@@ -1205,14 +1199,18 @@ export function CommandCenter() {
     },
     [interaction],
   );
-  const renderItem = useCallback(
-    ({ item }: ListRenderItemInfo<CommandCenterListRow>) =>
-      item.kind === "section" ? (
-        <SectionRow title={item.title} divider={item.divider} height={item.height} />
+  const renderRow = useCallback(
+    (row: CommandCenterListRow) =>
+      row.kind === "section" ? (
+        <SectionRow title={row.title} divider={row.divider} height={row.height} />
       ) : (
-        <CommandCenterResultRow result={item.result} height={item.height} onSelect={state.select} />
+        <CommandCenterResultRow result={row.result} height={row.height} onSelect={state.select} />
       ),
     [state.select],
+  );
+  const renderItem = useCallback(
+    ({ item }: ListRenderItemInfo<CommandCenterListRow>) => renderRow(item),
+    [renderRow],
   );
   const getItemLayout = useCallback(
     (_data: ArrayLike<CommandCenterListRow> | null | undefined, index: number) => ({
@@ -1371,17 +1369,19 @@ export function CommandCenter() {
             onListScroll={handleListScroll}
             onListScrollBeginDrag={interaction.beginManualScroll}
           >
-            {({ nearEndClearance, scroll }) => (
+            {(frame) => (
               <>
                 {searchError}
                 <CommandCenterRowStateProvider value={interaction}>
-                  <FlatList
-                    ref={listRef}
-                    inverted
-                    contentContainerStyle={styles.fullscreenResults(nearEndClearance)}
-                    {...commonListProps}
-                    initialNumToRender={FULLSCREEN_INITIAL_ROWS}
-                    {...scroll}
+                  <CommandCenterPhoneResults
+                    listRef={setList}
+                    rows={state.rows}
+                    renderRow={renderRow}
+                    empty={empty}
+                    frame={frame}
+                    onLayout={handleListLayout}
+                    onTouchStart={interaction.beginManualScroll}
+                    onEndReached={state.loadMore}
                   />
                 </CommandCenterRowStateProvider>
               </>
@@ -1421,7 +1421,7 @@ export function CommandCenter() {
               <View style={styles.tabBar}>{scopeBar}</View>
               {searchError}
               <CommandCenterRowStateProvider value={interaction}>
-                <FlatList ref={listRef} {...commonListProps} />
+                <FlatList ref={setList} {...commonListProps} />
               </CommandCenterRowStateProvider>
             </View>
           </View>
@@ -1626,13 +1626,6 @@ function FileSearchLoadingIndicator({ loading, label }: { loading: boolean; labe
     </View>
   );
 }
-
-/**
- * The phone list renders its whole first window as it opens, before the keyboard starts to rise.
- * Rendered in batches, the last rows would commit during the keyboard's motion, and the list and
- * bar would stall behind the keyboard for those frames.
- */
-const FULLSCREEN_INITIAL_ROWS = 40;
 
 const styles = StyleSheet.create((theme) => ({
   overlay: {
@@ -1848,8 +1841,4 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
-  fullscreenResults: (nearEndClearance: number) => ({
-    // The list is inverted, so its top padding is the end under the floating bar.
-    paddingTop: nearEndClearance,
-  }),
 }));
