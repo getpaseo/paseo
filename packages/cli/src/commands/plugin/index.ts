@@ -29,6 +29,7 @@ interface PluginOptions extends CommandOptions {
   version?: string;
   check?: boolean;
   yes?: boolean;
+  serverOnly?: boolean;
 }
 
 const pluginSchema: OutputSchema<PluginListItem> = {
@@ -91,7 +92,10 @@ export async function runPluginInitCommand(
 ): Promise<SingleResult<PluginScaffold>> {
   return {
     type: "single",
-    data: await scaffoldPluginDirectory(directory, options.id),
+    data: await scaffoldPluginDirectory(directory, {
+      id: options.id,
+      serverOnly: options.serverOnly,
+    }),
     schema: scaffoldSchema,
   };
 }
@@ -214,7 +218,11 @@ export function createPluginCommand(): Command {
       .command("init")
       .description("Create a typecheckable local plugin")
       .argument("<directory>")
-      .option("--id <id>", "Manifest plugin ID (defaults to the directory name)"),
+      .option("--id <id>", "Manifest plugin ID (defaults to the directory name)")
+      .option(
+        "--server-only",
+        "Create a server-only plugin without client UI files or React dependencies",
+      ),
   ).action(withOutput(runPluginInitCommand));
   addJsonAndDaemonHostOptions(
     plugin.command("ls").description("List configured plugins").argument("[id]"),

@@ -615,7 +615,7 @@
       }
     },
     // Press feedback is owned by the primitives in components/ui. Raw pressable burn-down:
-    // 85 files. They may only leave this list.
+    // 80 files. They may only leave this list.
     {
       "files": [
         "packages/app/src/components/ui/**/*.{ts,tsx}",
@@ -655,8 +655,6 @@
         "packages/app/src/components/sidebar-resize-handle.tsx",
         "packages/app/src/components/sidebar-workspace-list.tsx",
         "packages/app/src/components/sidebar/sidebar-group-toggle-row.tsx",
-        "packages/app/src/components/sidebar/sidebar-header-row.tsx",
-        "packages/app/src/components/sidebar/sidebar-section-header.tsx",
         "packages/app/src/components/sidebar/sidebar-status-list.tsx",
         "packages/app/src/components/sidebar/workspace-meta-row/index.tsx",
         "packages/app/src/components/terminal-copy-paste-actions.tsx",
@@ -699,7 +697,6 @@
         "packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx",
         "packages/app/src/screens/workspace/workspace-tab-presentation.tsx",
         "packages/app/src/usage/sidebar-item.tsx",
-        "packages/app/src/usage/window-bar.tsx",
         "packages/app/src/workspace-labels/manager-modal.tsx",
         "packages/app/src/workspace-labels/swatch.tsx",
         "packages/app/src/workspace/open-in-editor/button.tsx"

@@ -1,3 +1,5 @@
+import type { McpToolIdentity } from "./agent-types.js";
+
 const TOOL_TOKEN_REGEX = /[a-z0-9]+/g;
 const STANDARD_NAMESPACE_SEPARATOR_REGEX = /[.:/]/;
 
@@ -39,45 +41,35 @@ export function isLikelyNamespacedToolName(name: string): boolean {
   return false;
 }
 
-export function isPaseoToolName(name: string): boolean {
-  const normalized = normalizeToolName(name);
+function isPaseoServerName(server: string): boolean {
+  const normalized = normalizeToolName(server);
+  return normalized === "paseo" || normalized.startsWith("paseo_");
+}
+
+/** `mcp` decides when the call carries it; the name is read for calls recorded without it. */
+export function isPaseoToolName(name: string, mcp?: McpToolIdentity): boolean {
+  const normalized = normalizeToolName(mcp ? mcp.tool : name);
   if (isSpeakToolName(normalized)) {
     return false;
   }
-  if (normalized.includes("__")) {
-    const segments = normalized.split("__").filter((s) => s.length > 0);
-    return (
-      segments.length >= 3 &&
-      segments[0] === "mcp" &&
-      (segments[1] === "paseo" || segments[1].startsWith("paseo_"))
-    );
-  }
-  if (normalized.includes(".")) {
-    const firstSegment = normalized.split(".")[0];
-    return firstSegment === "paseo" || firstSegment.startsWith("paseo_");
-  }
-  return false;
+  return getPaseoToolLeafName(name, mcp) !== null;
 }
 
-export function getPaseoToolLeafName(name: string): string | null {
+export function getPaseoToolLeafName(name: string, mcp?: McpToolIdentity): string | null {
+  if (mcp) {
+    return isPaseoServerName(mcp.server) ? normalizeToolName(mcp.tool) : null;
+  }
   const normalized = normalizeToolName(name);
   if (normalized.includes("__")) {
     const segments = normalized.split("__").filter((s) => s.length > 0);
-    if (
-      segments.length >= 3 &&
-      segments[0] === "mcp" &&
-      (segments[1] === "paseo" || segments[1].startsWith("paseo_"))
-    ) {
+    if (segments.length >= 3 && segments[0] === "mcp" && isPaseoServerName(segments[1])) {
       return segments.slice(2).join("__");
     }
     return null;
   }
   if (normalized.includes(".")) {
-    const firstSegment = normalized.split(".")[0];
-    if (firstSegment === "paseo" || firstSegment.startsWith("paseo_")) {
-      return normalized.split(".").slice(1).join(".");
-    }
-    return null;
+    const [firstSegment, ...rest] = normalized.split(".");
+    return isPaseoServerName(firstSegment) ? rest.join(".") : null;
   }
   return null;
 }

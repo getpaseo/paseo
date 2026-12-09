@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { AgentRunState } from "./agent-run-state.js";
+import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
 
 function track(promise: Promise<void>): { readonly resolved: boolean } {
   const state = { resolved: false };
@@ -91,5 +91,33 @@ describe("notificationOnly tracking", () => {
     }
     expect(runs.wasTurnNotificationOnly("agent-1", "turn-1")).toBe(false);
     expect(runs.wasTurnNotificationOnly("agent-201", "turn-201")).toBe(true);
+  });
+});
+
+describe("ForegroundPromptStart", () => {
+  test("holds started until canonical prompt publication finishes", async () => {
+    const runs = new AgentRunState();
+    const run = runs.createPendingRun("agent");
+    const promptStart = new ForegroundPromptStart("agent");
+    promptStart.bind(run);
+    const started = track(promptStart.started);
+
+    let finishPublish!: () => void;
+    const promptPublished = new Promise<void>((resolve) => {
+      finishPublish = resolve;
+    });
+    promptStart.holdStartUntil(promptPublished);
+    runs.settleForegroundStart(run, { status: "started", turnId: "turn-1" });
+    await flushMicrotasks();
+    expect(started.resolved).toBe(false);
+
+    // Even if the stream ends early while publication is still in flight, started waits for it.
+    promptStart.end();
+    await flushMicrotasks();
+    expect(started.resolved).toBe(false);
+
+    finishPublish();
+    await flushMicrotasks();
+    expect(started.resolved).toBe(true);
   });
 });

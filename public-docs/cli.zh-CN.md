@@ -247,6 +247,7 @@ Paseo 默认选择目录为当前目录的工作区。传入 `--cwd <path>` 选�
 
 ```bash
 paseo plugin init ./plugin
+paseo plugin init ./plugin --server-only
 paseo plugin install ./plugin
 paseo plugin add owner/slug
 paseo plugin add git:owner/repository

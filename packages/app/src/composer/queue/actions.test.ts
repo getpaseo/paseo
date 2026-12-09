@@ -141,4 +141,79 @@ describe("sendQueuedMessageNow", () => {
 
     expect(queue.promoted()).toEqual([expected]);
   });
+
+  it("notifies onMessageSent once when the promoted row lands in the live stream", async () => {
+    const daemon = await startAgentQueueDaemon();
+    daemons.push(daemon);
+    await daemon.publish("agent", { held: true, items: [{ ...queued, held: true }] });
+    daemon.setPromoteDispatchedIds(["a"]);
+    const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
+    model.subscribe(() => {});
+    await daemon.settle();
+
+    let triggerDelivered: (() => void) | null = null;
+    let unsubscribed = false;
+    let sentCalls = 0;
+
+    daemon.holdCommands();
+    const pending = sendQueuedMessageNow({
+      model,
+      messageId: "a",
+      sendBehavior: "queue",
+      subscribeDelivered: (onDelivered) => {
+        triggerDelivered = onDelivered;
+        return () => {
+          unsubscribed = true;
+        };
+      },
+      onMessageSent: () => {
+        sentCalls += 1;
+      },
+    });
+
+    // Does not scroll early on click; scrolls on the exact commit the prompt lands.
+    expect(sentCalls).toBe(0);
+    triggerDelivered!();
+    expect(sentCalls).toBe(1);
+
+    daemon.releaseCommands();
+    await pending;
+    expect(sentCalls).toBe(1);
+    expect(unsubscribed).toBe(true);
+  });
+
+  it("does not notify onMessageSent when promotion is refused or stopped before admission (empty dispatchedIds)", async () => {
+    const daemon = await startAgentQueueDaemon();
+    daemons.push(daemon);
+    await daemon.publish("agent", { held: true, items: [{ ...queued, held: true }] });
+    const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
+    model.subscribe(() => {});
+    await daemon.settle();
+
+    let sentCalls = 0;
+    daemon.setPromoteDispatchedIds([]);
+    await sendQueuedMessageNow({
+      model,
+      messageId: "a",
+      sendBehavior: "steer",
+      onMessageSent: () => {
+        sentCalls += 1;
+      },
+    });
+    expect(sentCalls).toBe(0);
+    expect(model.getSnapshot().held).toBe(true);
+    expect(model.getSnapshot().items.map((item) => item.id)).toEqual(["a"]);
+
+    daemon.setPromoteDispatchedIds(null);
+    daemon.refusePromotions("already_dispatching");
+    await sendQueuedMessageNow({
+      model,
+      messageId: "a",
+      sendBehavior: "steer",
+      onMessageSent: () => {
+        sentCalls += 1;
+      },
+    });
+    expect(sentCalls).toBe(0);
+  });
 });

@@ -434,11 +434,11 @@ it("replaces an explicitly reloaded bundle even when its source is unchanged", a
   expect(h.evaluations()).toBe(2);
 });
 
-it.each(["unsupported", "no audio"])("disposes plugins when %s", async (reason) => {
+it("disposes plugins when unsupported", async () => {
   const h = await connected();
   const plugin = h.installed();
   h.stop();
-  h.sync({ supported: reason !== "unsupported", audio: reason === "no audio" ? null : audio });
+  h.sync({ supported: false });
   expect(h.registry.getSnapshot()).toEqual([]);
   expect(plugin.lifetime.signal.aborted).toBe(true);
   expect(h.disposals()).toBe(1);

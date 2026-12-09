@@ -2,7 +2,7 @@ import { piAuthPath, readHarness, type StoreLookup } from "./stores.js";
 import type { UsageInput } from "../shared/input.js";
 import {
   assertNotRateLimited,
-  clearRateLimit,
+  decayRateLimit,
   RateLimitedError,
   recordRateLimit,
 } from "./rate-limit.js";
@@ -41,6 +41,8 @@ const ClaudeCredentialsSchema = z.object({
       refreshToken: z.string().optional(),
       subscriptionType: z.string().optional(),
       rateLimitTier: z.string().optional(),
+      accountUuid: z.string().min(1).optional(),
+      organizationUuid: z.string().min(1).optional(),
     })
     .optional(),
 });
@@ -383,6 +385,7 @@ export async function readClaudeKeychainCredentials(
 interface ClaudeCredentialLookup extends StoreLookup {
   readKeychainCredentials?: (service: string, account: string) => Promise<unknown | null>;
   claudeHome?: string;
+  random?: () => number;
 }
 
 function claudeCredentialPath(lookup: ClaudeCredentialLookup): string {
@@ -439,27 +442,69 @@ export async function discover(
       provider,
       input: { ...input, accountKey: profile.key },
     });
-    try {
-      const profile = await readProfile(
-        credentials.oauth.accessToken,
-        login,
-        fetchApi,
-        lookup.now ?? Date.now,
-      );
-      if ("status" in profile) {
-        accounts.push(fallback);
-        continue;
-      }
-      knownIdentities.set(login, profile);
-      accounts.push(identified(profile));
-    } catch {
-      // Keep the login visible, as the account it last belonged to so its report keeps its
-      // identity while the profile API is rate limited or down; fetching usage reports the failure.
-      const known = knownIdentities.get(login);
-      accounts.push(known ? identified(known) : fallback);
-    }
+    const offline = scope.kind === "session" && Boolean(scope.offline);
+    const profile = await discoverProfile({
+      credentials,
+      login,
+      offline,
+      lookup,
+      fetchApi,
+    });
+    // Offline discovery (live observation routing) only emits an account when the current
+    // credentials prove who owns it; never fall back to a locator hash or prior login identity.
+    if (offline && !profile) continue;
+    accounts.push(profile ? identified(profile) : fallback);
   }
   return accounts;
+}
+
+async function discoverProfile({
+  credentials,
+  login,
+  offline,
+  lookup,
+  fetchApi,
+}: {
+  credentials: ClaudeCredentialRecord;
+  login: string;
+  offline: boolean;
+  lookup: ClaudeCredentialLookup;
+  fetchApi: typeof fetch;
+}): Promise<ClaudeAccountIdentity | null> {
+  const now = lookup.now ?? Date.now;
+  const localKey = localAccountKey(credentials.oauth);
+  if (localKey) {
+    const cached = await cachedProfile(credentials.oauth.accessToken, now());
+    const known = knownIdentities.get(login);
+    const label =
+      (cached && !("status" in cached) && cached.key === localKey ? cached.label : undefined) ??
+      (known?.key === localKey ? known.label : undefined);
+    return { key: localKey, ...(label ? { label } : {}) };
+  }
+  if (offline) {
+    const cached = await cachedProfile(credentials.oauth.accessToken, now());
+    if (cached && !("status" in cached)) {
+      knownIdentities.set(login, cached);
+      return cached;
+    }
+    return null;
+  }
+  try {
+    const profile = await readProfile(
+      credentials.oauth.accessToken,
+      login,
+      fetchApi,
+      now,
+      lookup.random,
+    );
+    if ("status" in profile) return null;
+    knownIdentities.set(login, profile);
+    return profile;
+  } catch {
+    // Keep the login visible, as the account it last belonged to so its report keeps its
+    // identity while the profile API is rate limited or down; fetching usage reports the failure.
+    return knownIdentities.get(login) ?? null;
+  }
 }
 
 function claudeKeychainRoute(lookup: ClaudeCredentialLookup) {
@@ -629,6 +674,7 @@ function extraUsageBalances(extraUsage: ClaudeUsageResponse["extra_usage"]) {
     {
       id: "extra_usage_monthly",
       label: "Extra usage",
+      shortLabel: "extra",
       used,
       remaining: used != null && limit != null ? Math.max(0, limit - used) : undefined,
       limit,
@@ -700,10 +746,17 @@ export async function fetchUsage(
     login: string,
     now: number,
   ): Promise<ClaudeUsageResponse | number> {
-    const res = await callOAuthApi({ path: "usage", token, login, fetchApi, now });
+    const res = await callOAuthApi({
+      path: "usage",
+      token,
+      login,
+      fetchApi,
+      now,
+      random: credentialLookup.random,
+    });
     if (res.status === 401 || res.status === 403) return res.status;
     if (!res.ok) throw new Error(`Claude usage API returned ${res.status}`);
-    clearRateLimit(login);
+    decayRateLimit(login);
     return ClaudeUsageResponseSchema.parse(await res.json());
   }
 
@@ -729,11 +782,12 @@ export async function fetchUsage(
   let resp: ClaudeUsageResponse | number;
   try {
     verification = await verifyLoginAccount({
-      token: oauth.accessToken,
+      oauth,
       login,
       accountKey: input.accountKey,
       fetchApi,
       now,
+      random: credentialLookup.random,
     });
     if (!verification.ok)
       return unavailable({ kind: "rejected", status: verification.status, refreshedBy });
@@ -780,6 +834,7 @@ interface OAuthApiCall {
   login: string;
   fetchApi: typeof fetch;
   now: number;
+  random?: () => number;
 }
 
 /** Calls a Claude OAuth endpoint, unless the login waits after a 429; a 429 starts a wait. */
@@ -789,6 +844,7 @@ async function callOAuthApi({
   login,
   fetchApi,
   now,
+  random,
 }: OAuthApiCall): Promise<Response> {
   assertNotRateLimited(login, now);
   const response = await fetchApi(`https://api.anthropic.com/api/oauth/${path}`, {
@@ -800,8 +856,14 @@ async function callOAuthApi({
     },
   });
   if (response.status === 429)
-    throw recordRateLimit(login, response.headers.get("retry-after"), now);
+    throw recordRateLimit(login, response.headers.get("retry-after"), now, random);
   return response;
+}
+
+function localAccountKey(oauth: ClaudeCredentialRecord["oauth"]): string | undefined {
+  return oauth.accountUuid && oauth.organizationUuid
+    ? `${oauth.accountUuid}.${oauth.organizationUuid}`
+    : undefined;
 }
 
 // The OAuth usage endpoint meters the active organization selected by the token.
@@ -814,7 +876,7 @@ type ClaudeIdentity = ClaudeAccountIdentity | { status: number };
 type LoginVerification =
   | { ok: true; profile?: ClaudeAccountIdentity }
   | { ok: false; status: number };
-const PROFILE_TTL_MS = 300_000;
+const PROFILE_TTL_MS = 24 * 60 * 60_000;
 const PROFILE_CACHE_LIMIT = 128;
 const profileCache = new Map<string, { at: number; result: Promise<ClaudeIdentity> }>();
 // The account each login last resolved to, by login. Discovery answers with it when the profile
@@ -822,26 +884,35 @@ const profileCache = new Map<string, { at: number; result: Promise<ClaudeIdentit
 const knownIdentities = new Map<string, ClaudeAccountIdentity>();
 
 interface VerifyLoginAccount {
-  token: string;
+  oauth: ClaudeCredentialRecord["oauth"];
   login: string;
   accountKey: string | undefined;
   fetchApi: typeof fetch;
   now: () => number;
+  random?: () => number;
 }
 
 async function verifyLoginAccount({
-  token,
+  oauth,
   login,
   accountKey,
   fetchApi,
   now,
+  random,
 }: VerifyLoginAccount): Promise<LoginVerification> {
+  const localKey = localAccountKey(oauth);
+  if (localKey && accountKey && localKey !== accountKey)
+    throw new Error(
+      "This Claude login now belongs to a different account. Refresh the usage list.",
+    );
   pruneProfileCache(now());
+  const token = oauth.accessToken;
   const profile = accountKey
-    ? await readProfile(token, login, fetchApi, now)
-    : await profileCache.get(hashAccountKey(token))?.result;
+    ? await readProfile(token, login, fetchApi, now, random)
+    : await cachedProfile(token, now());
   if (!profile) return { ok: true };
   if ("status" in profile) return { ok: false, status: profile.status };
+  knownIdentities.set(login, profile);
   if (accountKey && profile.key !== accountKey)
     throw new Error(
       "This Claude login now belongs to a different account. Refresh the usage list.",
@@ -855,11 +926,23 @@ function pruneProfileCache(now: number): void {
   }
 }
 
+async function cachedProfile(token: string, now: number): Promise<ClaudeIdentity | undefined> {
+  pruneProfileCache(now);
+  const pending = profileCache.get(hashAccountKey(token));
+  if (!pending) return undefined;
+  try {
+    return await pending.result;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readProfile(
   token: string,
   login: string,
   fetchApi: typeof fetch,
   now: () => number,
+  random?: () => number,
 ): Promise<ClaudeIdentity> {
   const tokenHash = hashAccountKey(token);
   pruneProfileCache(now());
@@ -871,7 +954,14 @@ async function readProfile(
     profileCache.delete(oldest);
   }
   const request = (async () => {
-    const response = await callOAuthApi({ path: "profile", token, login, fetchApi, now: now() });
+    const response = await callOAuthApi({
+      path: "profile",
+      token,
+      login,
+      fetchApi,
+      now: now(),
+      random,
+    });
     if (response.status === 401 || response.status === 403) return { status: response.status };
     if (!response.ok) throw new Error(`Claude profile API returned ${response.status}`);
     const profile = ClaudeProfileResponseSchema.parse(await response.json());

@@ -43,8 +43,8 @@ export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedPr
   const claimProps = useClaimFocusProps(claim);
   const isPaneFocused = composer !== null && isSurfaceActive && isFocused;
   const surface = useMemo<ConversationSurface>(
-    () => ({ kind: "embed", id: viewerId, composer, isActive: isSurfaceActive }),
-    [composer, isSurfaceActive, viewerId],
+    () => ({ kind: "embed", id: viewerId, composer, isActive: isSurfaceActive, claimFocus: claim }),
+    [claim, composer, isSurfaceActive, viewerId],
   );
   const focus = useMemo(
     () => createPaneFocusContextValue({ isWorkspaceFocused: isSurfaceActive, isPaneFocused }),

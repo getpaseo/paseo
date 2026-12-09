@@ -3,7 +3,7 @@ title: Discord for Hub
 description: Create the Discord application your self-hosted Hub uses and connect a server.
 nav: Discord app
 order: 81
-category: Hub
+category: Operations
 ---
 
 # Discord for Hub

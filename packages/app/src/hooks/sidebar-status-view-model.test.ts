@@ -4,6 +4,7 @@ import type { SidebarWorkspaceEntry } from "./sidebar-workspaces-view-model";
 import {
   buildStatusGroups,
   buildStatusShortcutIndex,
+  compareWorkspacesByStatus,
   getStatusBucketLabel,
   STATUS_BUCKET_ORDER,
   type StatusGroup,
@@ -27,6 +28,10 @@ function ws(
     currentBranch: input.currentBranch ?? null,
     statusBucket: input.statusBucket ?? "done",
     statusEnteredAt: input.statusEnteredAt ?? null,
+    waitingOn: 0,
+    heartbeatCount: 0,
+    createdAt: null,
+    lastUserMessageAt: null,
     archivingAt: null,
     diffStat: null,
     prHint: null,
@@ -62,6 +67,42 @@ describe("buildStatusGroups", () => {
     expect(groups[0]?.label).toBe("Needs input");
     expect(groups[1]?.label).toBe("Working");
     expect(groups[2]?.label).toBe("Done");
+  });
+
+  it("gives waiting workspaces their own Waiting group between Working and Done", () => {
+    const workspaces = [
+      ws({ workspaceKey: "srv:done-ws", statusBucket: "done", name: "done-ws" }),
+      ws({ workspaceKey: "srv:waiting-ws", statusBucket: "waiting", name: "waiting-ws" }),
+      ws({ workspaceKey: "srv:running-ws", statusBucket: "running", name: "running-ws" }),
+    ];
+
+    const groups = buildStatusGroups(workspaces, emptyProjectNames, i18n.t);
+
+    expect(groups.map((g) => g.bucket)).toEqual(["running", "waiting", "done"]);
+    expect(groups.map((g) => g.label)).toEqual(["Working", "Waiting", "Done"]);
+    expect(groups[0]?.rows.map((w) => w.name)).toEqual(["running-ws"]);
+    expect(groups[1]?.rows.map((w) => w.name)).toEqual(["waiting-ws"]);
+  });
+
+  it("orders waiting rows like every other group, newest entry first", () => {
+    const workspaces = [
+      ws({
+        workspaceKey: "srv:older",
+        statusBucket: "waiting",
+        name: "older",
+        statusEnteredAt: d("2026-01-01T10:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:newer",
+        statusBucket: "waiting",
+        name: "newer",
+        statusEnteredAt: d("2026-01-01T11:00:00Z"),
+      }),
+    ];
+
+    const groups = buildStatusGroups(workspaces, emptyProjectNames, i18n.t);
+
+    expect(groups[0]?.rows.map((w) => w.name)).toEqual(["newer", "older"]);
   });
 
   it("omits empty buckets", () => {
@@ -178,6 +219,11 @@ describe("buildStatusGroups", () => {
         statusBucket: "running",
         statusEnteredAt: d("2026-01-01T00:00:00Z"),
       }),
+      ws({
+        workspaceKey: "srv:wait",
+        statusBucket: "waiting",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
       ws({ workspaceKey: "srv:dn", statusBucket: "done", statusEnteredAt: null }),
     ];
 
@@ -192,6 +238,71 @@ describe("buildStatusGroups", () => {
       expect(group.rows).toHaveLength(1);
       expect(group.rows[0]?.statusBucket).toBe(group.bucket);
     }
+  });
+
+  it("matches compareWorkspacesByStatus order when flattened", () => {
+    const projectNames = new Map<string, string>([
+      ["proj-a", "Alpha"],
+      ["proj-b", "Beta"],
+    ]);
+    const workspaces = [
+      ws({
+        workspaceKey: "srv:done-old",
+        statusBucket: "done",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:running-old",
+        statusBucket: "running",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:running-new",
+        statusBucket: "running",
+        statusEnteredAt: d("2026-02-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:attention",
+        statusBucket: "attention",
+        statusEnteredAt: d("2026-01-05T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:waiting",
+        statusBucket: "waiting",
+        statusEnteredAt: d("2026-01-10T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:failed",
+        statusBucket: "failed",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:needs-input",
+        statusBucket: "needs_input",
+        statusEnteredAt: d("2026-01-01T00:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:done-tie-b",
+        statusBucket: "done",
+        projectViewKey: "proj-b",
+        name: "beta",
+      }),
+      ws({
+        workspaceKey: "srv:done-tie-a",
+        statusBucket: "done",
+        projectViewKey: "proj-a",
+        name: "alpha",
+      }),
+    ];
+
+    const flattenedGroups = buildStatusGroups(workspaces, projectNames, i18n.t)
+      .flatMap((group) => group.rows)
+      .map((row) => row.workspaceKey);
+    const sorted = [...workspaces]
+      .sort((a, b) => compareWorkspacesByStatus(a, b, projectNames))
+      .map((row) => row.workspaceKey);
+
+    expect(sorted).toEqual(flattenedGroups);
   });
 });
 
@@ -241,6 +352,7 @@ describe("getStatusBucketLabel", () => {
         "Échec",
         "À relire",
         "En cours",
+        "En attente",
         "Terminé",
       ]);
     } finally {

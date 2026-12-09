@@ -1,6 +1,6 @@
 /**
- * Company sponsors. This file is the inventory: every page of the site shows
- * these logos above the footer, and the open spots invite the next sponsor.
+ * Company sponsors. This file is the inventory: the homepage, the docs and every
+ * page footer show these logos, and the open spots invite the next sponsor.
  *
  * Approving a sponsor means three edits, or the site promises something it does
  * not deliver:
@@ -55,19 +55,28 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
       onDark: "/sponsors/logits-on-dark.svg",
       onLight: "/sponsors/logits-on-light.svg",
     },
-    description: "Optimized intelligence per token, second, dollar.",
+    description:
+      "Logits is a neolab that trains custom models and offers optimized inference for enterprises.",
   },
 ];
 
-/** Where a sponsor link is shown. Becomes the link's `utm_medium`. */
-export type SponsorPlacement = "website" | "readme" | "discord" | "x";
+/** Where on the website a sponsor link is shown. Becomes the link's `utm_content`. */
+export type SponsorSurface = "home" | "docs-toc" | "docs-footer" | "footer" | "sponsor-page";
 
-export function sponsorHref(sponsor: Sponsor, placement: SponsorPlacement): string {
+/** A sponsor's URL, tagged with the channel (`utm_medium`) and, on the website, the surface. */
+export function sponsorHref(sponsor: Sponsor, medium: "website", surface: SponsorSurface): string;
+export function sponsorHref(sponsor: Sponsor, medium: "readme" | "discord" | "x"): string;
+export function sponsorHref(sponsor: Sponsor, medium: string, surface?: SponsorSurface): string {
   const url = new URL(sponsor.url);
   url.searchParams.set("utm_source", "paseo");
-  url.searchParams.set("utm_medium", placement);
+  url.searchParams.set("utm_medium", medium);
   url.searchParams.set("utm_campaign", "sponsor");
+  if (surface) url.searchParams.set("utm_content", surface);
   return url.toString();
+}
+
+export function sponsorDomain(sponsor: Sponsor): string {
+  return new URL(sponsor.url).hostname;
 }
 
 export const SPONSOR_SPOT_COUNT = 4;
