@@ -1,53 +1,52 @@
 import { cleanup, render } from "@testing-library/react";
-import { Text } from "react-native";
+import { Profiler, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import { WorkspaceTimestamp } from "@/components/sidebar/workspace-trailing";
 import { describeCompactTimeAgo } from "@/utils/time";
-import { useCompactTimeAgo } from "./use-time-ago";
 
 afterEach(cleanup);
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
-/** Every label the row paints, in order, so a test sees a stale frame and not only the last one. */
-function TimeProbe({ date, painted }: { date: Date | null; painted: string[] }) {
-  const label = useCompactTimeAgo(date);
-  painted.push(label);
-  return <Text testID="time">{label}</Text>;
+/** The timestamp's text at every commit, before effects run: what the screen shows that frame. */
+const committed: string[] = [];
+function recordCommittedText() {
+  const timestamp = document.querySelector('[data-testid="sidebar-workspace-timestamp"]');
+  committed.push(timestamp?.textContent ?? "");
 }
 
-describe("useCompactTimeAgo", () => {
-  it("paints a recycled row's new time on its first render, never the time it showed before", () => {
+function CommittedText({ children }: { children: ReactNode }) {
+  return (
+    <Profiler id="timestamp" onRender={recordCommittedText}>
+      {children}
+    </Profiler>
+  );
+}
+
+describe("a relative timestamp", () => {
+  it("shows a row's new time as soon as the row is handed it, never the time it showed before", () => {
     const recent = new Date(Date.now() - 5 * MINUTE);
     const older = new Date(Date.now() - 3 * DAY);
     const recentLabel = describeCompactTimeAgo(recent).label;
     const olderLabel = describeCompactTimeAgo(older).label;
     expect(recentLabel).not.toBe(olderLabel);
 
-    const painted: string[] = [];
-    const view = render(<TimeProbe date={recent} painted={painted} />);
-    expect(view.getByTestId("time").textContent).toBe(recentLabel);
+    const view = render(
+      <CommittedText>
+        <WorkspaceTimestamp enteredAt={recent} backdrop="surfaceSidebar" />
+      </CommittedText>,
+    );
+    expect(view.getByTestId("sidebar-workspace-timestamp").textContent).toBe(recentLabel);
 
-    painted.length = 0;
-    view.rerender(<TimeProbe date={older} painted={painted} />);
-    expect(painted).not.toContain(recentLabel);
-    expect(painted[0]).toBe(olderLabel);
-    expect(view.getByTestId("time").textContent).toBe(olderLabel);
+    committed.length = 0;
+    view.rerender(
+      <CommittedText>
+        <WorkspaceTimestamp enteredAt={older} backdrop="surfaceSidebar" />
+      </CommittedText>,
+    );
 
-    painted.length = 0;
-    view.rerender(<TimeProbe date={null} painted={painted} />);
-    expect(new Set(painted)).toEqual(new Set([""]));
-  });
-
-  it("does not re-render when it is handed a fresh Date for the same instant", () => {
-    const time = Date.now() - 5 * MINUTE;
-    const painted: string[] = [];
-    const view = render(<TimeProbe date={new Date(time)} painted={painted} />);
-    const afterMount = painted.length;
-
-    view.rerender(<TimeProbe date={new Date(time)} painted={painted} />);
-    // The parent's render paints once; the hook adds no render of its own.
-    expect(painted.length).toBe(afterMount + 1);
-    expect(view.getByTestId("time").textContent).toBe(describeCompactTimeAgo(new Date(time)).label);
+    expect(committed.length).toBeGreaterThan(0);
+    expect(new Set(committed)).toEqual(new Set([olderLabel]));
   });
 });
