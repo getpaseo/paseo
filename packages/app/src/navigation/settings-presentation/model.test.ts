@@ -317,4 +317,83 @@ describe("Settings sidebar return", () => {
     expect(settings.getSidebarWorkspace()).toBeNull();
     expect(selectSettingsSidebarWorkspace(settings.store.getState())).toBeNull();
   });
+
+  it("restarts the sidebar close if the user swipes the sidebar closed mid slide-in", () => {
+    const settings = createSettingsPresentation();
+    const origin = { serverId: "host", workspaceId: "workspace" };
+    let nextRevision = 2;
+    let openCalls = 0;
+    const openSidebar = () => {
+      openCalls += 1;
+      nextRevision += 1;
+      return nextRevision;
+    };
+
+    settings.syncSettledPanel({ target: "agent-list", revision: 1 });
+    settings.beginSidebarVisit(origin);
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+    settings.presentContent();
+    settings.syncSettledPanel({ target: "agent", revision: 2 });
+
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent", revision: 2 },
+        openSidebar,
+      }),
+    ).toEqual({ kind: "closing" });
+    expect(openCalls).toBe(1);
+
+    // Swiping the sidebar closed before the slide settles moves the panel back to agent.
+    expect(settings.syncSettledPanel({ target: "agent", revision: 4 })).toBeNull();
+    expect(settings.store.getState().sidebarReturn).toEqual({
+      workspace: origin,
+      phase: "open",
+    });
+
+    // Pressing Back again reopens the sidebar instead of waiting forever on revision 3.
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent", revision: 4 },
+        openSidebar,
+      }),
+    ).toEqual({ kind: "closing" });
+    expect(openCalls).toBe(2);
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 5 })).toEqual(origin);
+  });
+
+  it("restarts the sidebar close immediately when canceled before settling", () => {
+    const settings = createSettingsPresentation();
+    const origin = { serverId: "host", workspaceId: "workspace" };
+    let nextRevision = 2;
+    let openCalls = 0;
+    const openSidebar = () => {
+      openCalls += 1;
+      nextRevision += 1;
+      return nextRevision;
+    };
+
+    settings.syncSettledPanel({ target: "agent-list", revision: 1 });
+    settings.beginSidebarVisit(origin);
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+    settings.presentContent();
+    settings.syncSettledPanel({ target: "agent", revision: 2 });
+
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent", revision: 2 },
+        openSidebar,
+      }),
+    ).toEqual({ kind: "closing" });
+    expect(openCalls).toBe(1);
+
+    // Panel already switched away to rev 4 before settledPanel caught up.
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent", revision: 4 },
+        openSidebar,
+      }),
+    ).toEqual({ kind: "closing" });
+    expect(openCalls).toBe(2);
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 5 })).toEqual(origin);
+  });
 });

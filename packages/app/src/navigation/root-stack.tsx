@@ -16,7 +16,7 @@ const ROOT_STACK_NESTED_NAVIGATOR_SCREENS = ["h/[serverId]"] as const;
 // Settings owns reactive typography leaves; its scroll and form state survive appearance edits.
 const ROOT_STACK_SCREEN_OWNED_APPEARANCE = ["settings/[section]"] as const;
 
-const PROTECTED_ROOT_SCREENS = [
+export const PROTECTED_ROOT_SCREENS = [
   "welcome",
   "settings/index",
   "settings/[section]",
@@ -27,7 +27,7 @@ const PROTECTED_ROOT_SCREENS = [
   "schedules",
 ] as const;
 
-const UNPROTECTED_ROOT_SCREENS = [
+export const UNPROTECTED_ROOT_SCREENS = [
   "h/[serverId]",
   "settings/device-hosts/[serverId]",
   "settings/hosts/[serverId]/index",
@@ -44,7 +44,7 @@ function isSettingsDetailScreen(name: string): boolean {
   return name.startsWith("settings/") && name !== "settings/index";
 }
 
-function resolveRootStackScreenOptions(
+export function resolveRootStackScreenOptions(
   name: string,
   isCompactLayout: boolean,
 ): typeof COMPACT_SETTINGS_DETAIL_OPTIONS | undefined {

@@ -4,6 +4,7 @@ import { createSettingsPresentation, type SettingsSidebarCloseDecision } from ".
 /** @package */
 export const settingsPresentation = createSettingsPresentation();
 export const beginSettingsSidebarVisit = settingsPresentation.beginSidebarVisit;
+export const clearSettingsSidebarVisit = settingsPresentation.clearSidebarReturn;
 
 export function requestSettingsSidebarClose(): SettingsSidebarCloseDecision {
   return settingsPresentation.beginSidebarClose({

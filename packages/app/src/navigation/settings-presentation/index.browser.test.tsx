@@ -11,10 +11,14 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 function createTestNavigation() {
   let focused = true;
+  let options: Record<string, unknown> = {};
   const listeners = new Map<string, Set<(event: unknown) => void>>();
 
   const navigation = {
     isFocused: () => focused,
+    setOptions: (next: Record<string, unknown>) => {
+      options = { ...options, ...next };
+    },
     addListener: (event: string, listener: (event: unknown) => void) => {
       let bucket = listeners.get(event);
       if (!bucket) {
@@ -30,6 +34,9 @@ function createTestNavigation() {
 
   return {
     navigation: navigation as never,
+    getOptions() {
+      return options;
+    },
     listenerCount(event: string) {
       return listeners.get(event)?.size ?? 0;
     },
@@ -169,6 +176,7 @@ describe("useSettingsContentPresented", () => {
     });
 
     // Layout on native precedes transition appearance and must not slide the sidebar yet.
+    expect(nav.getOptions().gestureEnabled).toBe(false);
     triggerLayout();
     expect(settingsPresentation.store.getState().sidebarReturn?.phase).toBe("opening");
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
@@ -219,8 +227,13 @@ describe("useSettingsContentPresented", () => {
       },
     });
 
-    expect(nav.emitBeforeRemove("GO_BACK")).toBe(true);
+    let prevented = false;
+    act(() => {
+      prevented = nav.emitBeforeRemove("GO_BACK");
+    });
+    expect(prevented).toBe(true);
     expect(settingsPresentation.store.getState().sidebarReturn?.phase).toBe("completing");
+    expect(nav.getOptions().gestureEnabled).toBeUndefined();
     expect(navigated).toEqual([origin]);
 
     // Once completing, removal is no longer intercepted.
@@ -241,6 +254,7 @@ describe("useSettingsContentPresented", () => {
     // On compact root without a sidebar visit, beforeRemove is attached but allows default Back.
     rerender({ isRoot: true, deps: { platform: "native", isCompact: true } });
     expect(nav.listenerCount("beforeRemove")).toBe(1);
+    expect(nav.getOptions().gestureEnabled).toBeUndefined();
     expect(nav.emitBeforeRemove("GO_BACK")).toBe(false);
   });
 });

@@ -68,7 +68,12 @@ export function createSettingsPresentation() {
   }): SettingsSidebarCloseDecision {
     const origin = store.getState().sidebarReturn;
     if (!origin || origin.phase === "completing") return { kind: "none" };
-    if (origin.phase === "closing") return { kind: "closing" };
+    if (
+      origin.phase === "closing" &&
+      (input.panel.target === "agent-list" || input.panel.revision < origin.closeRevision)
+    ) {
+      return { kind: "closing" };
+    }
 
     const destination = origin.workspace;
     const isSidebarCovered =
@@ -90,11 +95,12 @@ export function createSettingsPresentation() {
   function syncSettledPanel(next: MobilePanelSelection): ActiveWorkspaceSelection | null {
     settledPanel = next;
     const origin = store.getState().sidebarReturn;
-    if (
-      origin?.phase !== "closing" ||
-      next.target !== "agent-list" ||
-      next.revision < origin.closeRevision
-    ) {
+    if (origin?.phase !== "closing" || next.revision < origin.closeRevision) {
+      return null;
+    }
+    if (next.target !== "agent-list") {
+      // Swiping or tapping the sidebar away aborts the close so Back starts a new close.
+      store.setState({ sidebarReturn: { workspace: origin.workspace, phase: "open" } });
       return null;
     }
     const destination = origin.workspace;

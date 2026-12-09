@@ -84,6 +84,11 @@ import { expectHostsSettingsOpen, manageHostsButton } from "../support/helpers/h
 import { getServerId } from "../support/helpers/server-id";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
+import {
+  openCommandCenterWithShortcut,
+  selectCommandCenterTab,
+} from "../support/helpers/command-center";
+import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
@@ -646,6 +651,60 @@ test.describe("Settings — compact master-detail", () => {
     expect(backWorkspaceFrames.length).toBeGreaterThan(0);
     expect(backWorkspaceFrames.every((frame) => frame.sidebarVisible)).toBe(true);
     await expectCompactSidebarOpen(page);
+    await closeCompactSidebar(page);
+  });
+
+  test("explicit navigation to the originating workspace from compact Settings does not reopen the sidebar", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-explicit-return-" });
+    await openWorkspace(page, workspace);
+    await openCompactSidebar(page);
+    await expectCompactSidebarOpen(page);
+    await openSettingsFromCompactSidebar(page);
+
+    await openCommandCenterWithShortcut(page);
+    const panel = page.getByTestId("command-center-panel");
+    await selectCommandCenterTab(panel, "Workspaces");
+    await panel
+      .getByTestId(`command-center-workspace-${getServerId()}:${workspace.workspaceId}`)
+      .click();
+
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+    await expect(
+      page.getByRole("button", { name: "Open menu", exact: true }).first(),
+    ).toBeInViewport();
+    await expect(
+      page.getByRole("button", { name: "Close sidebar", exact: true }),
+    ).not.toBeInViewport();
+  });
+
+  test("status-grouped compact sidebar keeps the originating workspace selected through Settings", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-status-selection-" });
+    await openWorkspace(page, workspace);
+    await openCompactSidebar(page);
+    await expectCompactSidebarOpen(page);
+    await selectSidebarStatusGrouping(page);
+
+    const workspaceRow = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
+    );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await openSettingsFromCompactSidebar(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await openSettingsSection(page, "appearance");
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await goBackInSettings(page);
+    await closeCompactSettings(page);
+    await expectCompactSidebarOpen(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await closeCompactSidebar(page);
   });
 

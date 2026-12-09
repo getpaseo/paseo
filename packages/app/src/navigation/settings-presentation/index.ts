@@ -89,6 +89,22 @@ export function useSettingsContentPresented(
   const isWebPlatform = (deps?.platform ?? (isWeb ? "web" : "native")) === "web";
   const onNavigateToWorkspace = deps?.onNavigateToWorkspace ?? navigateToOriginWorkspace;
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
+  const disableNativeBackSwipe = useStore(
+    selection.store,
+    (state) =>
+      !isWebPlatform &&
+      isRoot &&
+      isCompact &&
+      state.sidebarReturn !== null &&
+      state.sidebarReturn.phase !== "completing",
+  );
+
+  // Settings root uses animation:"none", so an iOS edge swipe would remove the native screen
+  // while beforeRemove leaves Settings active in JS state.
+  useLayoutEffect(() => {
+    if (isWebPlatform || !isRoot) return;
+    navigation.setOptions({ gestureEnabled: disableNativeBackSwipe ? false : undefined });
+  }, [disableNativeBackSwipe, isRoot, isWebPlatform, navigation]);
 
   useLayoutEffect(() => {
     if (isWebPlatform) return;
