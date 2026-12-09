@@ -234,7 +234,7 @@ export async function runPluginSetRequiredCommand(
     }
     const home = options.daemonTarget.home;
     const instance = await readDaemonInstance(home);
-    if (instance?.listen) {
+    if (instance) {
       throw new Error("Daemon is running; omit --offline to update the running daemon.");
     }
     PluginIdSchema.parse(pluginId);
@@ -271,7 +271,7 @@ export async function runPluginSetRequiredCommand(
   } catch (error) {
     if (options.daemonTarget.kind === "instance") {
       const instance = await readDaemonInstance(options.daemonTarget.home).catch(() => null);
-      if (!instance?.listen) {
+      if (!instance) {
         const subcommand = required ? "require" : "unrequire";
         throw new Error(
           `Daemon is not running. Pass --offline to edit config.json directly: paseo plugin ${subcommand} ${pluginId} --offline`,

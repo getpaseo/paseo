@@ -117,6 +117,8 @@ export class PluginService {
    * so the gap never reads as the plugin's removal. A restart that fails to start reads as one.
    */
   private readonly restarts = new Set<Promise<void>>();
+  /** Restarts of required plugins in progress; pre-launch hooks wait so launches never skip a required plugin. */
+  private readonly requiredRestarts = new Set<Promise<void>>();
   private readonly listeners = new Set<(pluginId: string) => void>();
   private readonly providers = new Map<string, ProviderRegistration>();
   private readonly usageSources: UsageSourceRegistry;
@@ -193,6 +195,7 @@ export class PluginService {
   };
 
   readonly openSession: PluginSessionsRuntime["openSession"] = async (request) => {
+    await this.waitForRequiredPluginsReady();
     if (this.runtime.sessionAttachments) return this.runtime.sessionAttachments.open(request);
     return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
   };
@@ -207,6 +210,7 @@ export class PluginService {
 
   readonly refreshSession: PluginSessionsRuntime["refreshSession"] = async (agentId, options) => {
     while (this.restarts.size > 0) await Promise.all(this.restarts);
+    await this.waitForRequiredPluginsReady();
     return (await this.runtime.sessionAttachments?.refresh(agentId, options)) ?? { stale: false };
   };
 
@@ -240,6 +244,7 @@ export class PluginService {
   }
 
   readonly before: PluginLifecycle["before"] = async (name, request) => {
+    await this.waitForRequiredPluginsReady();
     if (this.runtime.before) {
       return this.runtime.before(name, request);
     }
@@ -622,20 +627,23 @@ export class PluginService {
         await this.runtime.validatePlugin(source.path);
       }
       this.errors.delete(pluginId);
-      await this.restart(async () => {
-        await this.stopPlugin(pluginId);
-        try {
-          await this.startExplicit(pluginId, source.path);
-        } catch (error) {
-          if (required) {
-            this.reportRequiredPluginFailure(
-              pluginId,
-              error instanceof Error ? error.message : String(error),
-            );
+      await this.restart(
+        async () => {
+          await this.stopPlugin(pluginId);
+          try {
+            await this.startExplicit(pluginId, source.path);
+          } catch (error) {
+            if (!this.stopping && this.isEnabledRequired(pluginId) && this.canPublish(pluginId)) {
+              this.reportRequiredPluginFailure(
+                pluginId,
+                error instanceof Error ? error.message : String(error),
+              );
+            }
+            throw error;
           }
-          throw error;
-        }
-      });
+        },
+        { required },
+      );
       this.notify(pluginId);
       return this.requireItem(pluginId);
     });
@@ -657,7 +665,24 @@ export class PluginService {
             `Cannot mark failed plugin "${pluginId}" as required; fix and reload it first`,
           );
         }
-        await this.patchSource(pluginId, (current) => ({ ...current, required: true }));
+        await this.patchSource(pluginId, (current) => {
+          if (current.enabled === false) {
+            throw new Error(
+              `Cannot mark disabled plugin "${pluginId}" as required; enable it first`,
+            );
+          }
+          return { ...current, required: true };
+        });
+        const stillRunning = this.runtime.catalog().some((plugin) => plugin.id === pluginId);
+        if (!stillRunning && this.isEnabledRequired(pluginId) && !this.stopping) {
+          this.reportRequiredPluginFailure(
+            pluginId,
+            this.errors.get(pluginId) ?? "Plugin exited while being marked as required",
+          );
+          throw new Error(
+            `Required plugin "${pluginId}" exited while saving configuration; daemon is shutting down`,
+          );
+        }
       } else {
         await this.patchSource(pluginId, (current) => {
           const { required: _ignored, ...rest } = current;
@@ -1109,14 +1134,26 @@ export class PluginService {
     for (const listener of this.providerListeners) listener();
   }
 
-  private async restart(run: () => Promise<void>): Promise<void> {
+  private async waitForRequiredPluginsReady(): Promise<void> {
+    while (this.requiredRestarts.size > 0) await Promise.all(this.requiredRestarts);
+    if (this.requiredFailureReported) {
+      throw new Error("A required plugin failed; daemon is shutting down");
+    }
+  }
+
+  private async restart(
+    run: () => Promise<void>,
+    options: { required?: boolean } = {},
+  ): Promise<void> {
     const restart = run();
     const settled = restart.catch(() => {});
     this.restarts.add(settled);
+    if (options.required) this.requiredRestarts.add(settled);
     try {
       await restart;
     } finally {
       this.restarts.delete(settled);
+      if (options.required) this.requiredRestarts.delete(settled);
     }
   }
 
@@ -1159,41 +1196,44 @@ export class PluginService {
     const isRunning = this.runtime.catalog().some((plugin) => plugin.id === pluginId);
     const shouldActivate =
       current.enabled !== false && this.configStore.get().pluginsEnabled === true;
-    await this.restart(async () => {
-      if (shouldActivate && isRunning) await this.stopPlugin(pluginId);
-      try {
-        if (shouldActivate) await this.startExplicit(pluginId, candidate.directory);
-        await this.patchSource(pluginId, (currentSource) => ({
-          ...currentSource,
-          path: candidate.directory,
-        }));
-      } catch (error) {
+    await this.restart(
+      async () => {
+        if (shouldActivate && isRunning) await this.stopPlugin(pluginId);
         try {
-          if (shouldActivate) await this.stopPlugin(pluginId);
+          if (shouldActivate) await this.startExplicit(pluginId, candidate.directory);
+          await this.patchSource(pluginId, (currentSource) => ({
+            ...currentSource,
+            path: candidate.directory,
+          }));
+        } catch (error) {
           try {
-            this.errors.delete(pluginId);
-            if (isRunning && this.canPublish(pluginId))
-              await this.startExplicit(pluginId, source.path);
-          } finally {
-            await managedSources.discard(candidate);
-          }
-        } catch (recoveryError) {
-          if (current.required === true) {
-            this.reportRequiredPluginFailure(
-              pluginId,
-              recoveryError instanceof Error ? recoveryError.message : String(recoveryError),
+            if (shouldActivate) await this.stopPlugin(pluginId);
+            try {
+              this.errors.delete(pluginId);
+              if (isRunning && this.canPublish(pluginId))
+                await this.startExplicit(pluginId, source.path);
+            } finally {
+              await managedSources.discard(candidate);
+            }
+          } catch (recoveryError) {
+            if (!this.stopping && this.isEnabledRequired(pluginId) && this.canPublish(pluginId)) {
+              this.reportRequiredPluginFailure(
+                pluginId,
+                recoveryError instanceof Error ? recoveryError.message : String(recoveryError),
+              );
+            }
+            throw new Error(
+              `Update failed: ${error instanceof Error ? error.message : String(error)}; restoring previous plugin also failed: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`,
+              { cause: recoveryError },
             );
+          } finally {
+            this.notify(pluginId);
           }
-          throw new Error(
-            `Update failed: ${error instanceof Error ? error.message : String(error)}; restoring previous plugin also failed: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`,
-            { cause: recoveryError },
-          );
-        } finally {
-          this.notify(pluginId);
+          throw error;
         }
-        throw error;
-      }
-    });
+      },
+      { required: current.required === true },
+    );
     this.errors.delete(pluginId);
     this.notify(pluginId);
     let warning: string | undefined;

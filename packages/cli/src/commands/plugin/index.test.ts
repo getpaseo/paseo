@@ -468,6 +468,41 @@ describe("plugin require and unrequire commands", () => {
     }
   });
 
+  it("rejects --offline when a daemon instance is running without a listen address", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-offline-starting-"));
+    try {
+      await writeFile(
+        path.join(home, "config.json"),
+        JSON.stringify({
+          version: 1,
+          pluginsEnabled: true,
+          plugins: {
+            guard: { source: "directory", path: "/plugins/guard", enabled: true },
+          },
+        }),
+      );
+      await writeFile(
+        path.join(home, "paseo.pid"),
+        JSON.stringify({
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+          hostname: "localhost",
+          uid: 0,
+          listen: null,
+        }),
+      );
+      await expect(
+        runPluginSetRequiredCommand("guard", true, {
+          daemonTarget: { kind: "instance", home },
+          offline: true,
+        }),
+      ).rejects.toThrow("Daemon is running; omit --offline to update the running daemon.");
+      expect(readPersistedConfig(home).plugins?.guard?.required).toBeUndefined();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("rejects --offline when targeting a remote host", async () => {
     await expect(
       runPluginSetRequiredCommand("guard", false, { daemonTarget, offline: true }),

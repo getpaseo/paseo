@@ -408,16 +408,16 @@ test("schedules do not dispatch before required plugins finish starting", async 
   const markerPath = path.join(root, "events.jsonl");
   await mkdir(schedulesDir, { recursive: true });
 
-  // Schedule due shortly after bootstrap starts, while the plugin is still loading.
+  // Schedule due shortly after bootstrap starts, while the required plugin is still loading.
   const nowIso = new Date().toISOString();
-  const soonIso = new Date(Date.now() + 50).toISOString();
+  const soonIso = new Date(Date.now() + 600).toISOString();
   await writeFile(
     path.join(schedulesDir, "sch_boot_order.json"),
     JSON.stringify({
       id: "sch_boot_order",
       name: "Boot order check",
       prompt: "run after plugins",
-      cadence: { type: "every", everyMs: 60_000 },
+      cadence: { type: "every", everyMs: 1_500 },
       target: {
         type: "new-agent",
         config: { provider: "claude", cwd: root },
@@ -440,13 +440,13 @@ test("schedules do not dispatch before required plugins finish starting", async 
     "slow-guard",
     `
 import { appendFileSync } from "node:fs";
-const deadline = Date.now() + 300;
+const deadline = Date.now() + 1_000;
 while (Date.now() < deadline) {}
 export default function contribute(server) {
   appendFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ event: "plugin_ready" }) + "\\n");
-  server.addHook("agent.create.before", async ({ request }) => {
+  server.addHook("agent.create.before", async () => {
     appendFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ event: "hook_agent_create" }) + "\\n");
-    return request;
+    throw new Error("test guard intercepted schedule launch");
   });
   return () => {};
 }
@@ -461,21 +461,28 @@ export default function contribute(server) {
       "slow-guard": { source: "directory", path: pluginDir, enabled: true, required: true },
     },
   });
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: "0.20.4",
-  });
   try {
-    await client.connect();
-    await client.scheduleRunOnce({ id: "sch_boot_order" });
+    await expect
+      .poll(
+        async () => {
+          const content = await readFile(markerPath, "utf8").catch(() => "");
+          return content
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as { event: string });
+        },
+        { timeout: 15_000, interval: 100 },
+      )
+      .toContainEqual({ event: "hook_agent_create" });
     const lines = (await readFile(markerPath, "utf8"))
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line) as { event: string });
     expect(lines[0]).toEqual({ event: "plugin_ready" });
     expect(lines).toContainEqual({ event: "hook_agent_create" });
   } finally {
-    await client.close();
     await daemon.close();
     await rm(root, { recursive: true, force: true });
   }
