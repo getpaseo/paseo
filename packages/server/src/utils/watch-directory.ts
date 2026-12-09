@@ -19,8 +19,9 @@ export function watchDirectory(
     // On Windows, Node reports removal of the watched directory as a "rename"
     // named by the directory's own absolute path (children are relative). It
     // never emits "error" and repeats that event in a tight loop, pinning a CPU
-    // core, until the watcher is closed (getpaseo/paseo#12675).
-    if (filename !== null && isAbsolute(filename)) {
+    // core, until the watcher is closed (getpaseo/paseo#12675). macOS reports
+    // every child of a watch on "/" by absolute path, so the check is Windows-only.
+    if (process.platform === "win32" && filename !== null && isAbsolute(filename)) {
       watcher.close();
       watcher.emit("error", watchedDirectoryRemoved(directory));
       return;
