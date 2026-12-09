@@ -15,18 +15,19 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { requestSettingsSidebarClose, settingsPresentation as selection } from "./session";
+import {
+  attachSettingsNativeTransitions,
+  attachSettingsRootBackGuard,
+  presentSettingsWebContent,
+  shouldDisableSettingsNativeBackSwipe,
+  syncSettingsNativeBackSwipeGesture,
+} from "./content-presentation";
 export { useSettingsSidebarPresentation, useSettingsSidebarWorkspace } from "./sidebar-workspace";
 
 function presentSettingsContent(): void {
   if (selection.presentContent()) {
     usePanelStore.getState().showMobileAgent();
   }
-}
-
-export interface SettingsContentPresentationDeps {
-  platform?: "web" | "native";
-  isCompact?: boolean;
-  onNavigateToWorkspace?: (destination: ActiveWorkspaceSelection) => void;
 }
 
 function navigateToOriginWorkspace(destination: ActiveWorkspaceSelection): void {
@@ -79,64 +80,56 @@ export function useSettingsHostSelection(): string | null {
 
 // Native layout precedes screen appearance; start sliding the sidebar away once the native
 // navigator begins presenting Settings, and slide it back in over the root before removal.
-export function useSettingsContentPresented(
-  isRoot = false,
-  deps?: SettingsContentPresentationDeps,
-) {
+export function useSettingsContentPresented(isRoot = false) {
   const focused = useIsFocused();
-  const compactBreakpoint = useIsCompactFormFactor();
-  const isCompact = deps?.isCompact ?? compactBreakpoint;
-  const isWebPlatform = (deps?.platform ?? (isWeb ? "web" : "native")) === "web";
-  const onNavigateToWorkspace = deps?.onNavigateToWorkspace ?? navigateToOriginWorkspace;
+  const isCompact = useIsCompactFormFactor();
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
-  const disableNativeBackSwipe = useStore(
-    selection.store,
-    (state) =>
-      !isWebPlatform &&
-      isRoot &&
-      isCompact &&
-      state.sidebarReturn !== null &&
-      state.sidebarReturn.phase !== "completing",
+  const disableNativeBackSwipe = useStore(selection.store, (state) =>
+    shouldDisableSettingsNativeBackSwipe({
+      isWebPlatform: isWeb,
+      isRoot,
+      isCompact,
+      sidebarReturn: state.sidebarReturn,
+    }),
   );
 
   // Settings root uses animation:"none", so an iOS edge swipe would remove the native screen
   // while beforeRemove leaves Settings active in JS state.
   useLayoutEffect(() => {
-    if (isWebPlatform || !isRoot) return;
-    navigation.setOptions({ gestureEnabled: disableNativeBackSwipe ? false : undefined });
-  }, [disableNativeBackSwipe, isRoot, isWebPlatform, navigation]);
+    syncSettingsNativeBackSwipeGesture({
+      isWebPlatform: isWeb,
+      isRoot,
+      disableNativeBackSwipe,
+      navigation,
+    });
+  }, [disableNativeBackSwipe, isRoot, navigation]);
 
   useLayoutEffect(() => {
-    if (isWebPlatform) return;
-    const onPresent = ({ data }: { data: { closing: boolean } }) => {
-      if (!data.closing) presentSettingsContent();
-    };
-    const unsubscribeStart = navigation.addListener("transitionStart", onPresent);
-    const unsubscribeEnd = navigation.addListener("transitionEnd", onPresent);
-    return () => {
-      unsubscribeStart();
-      unsubscribeEnd();
-    };
-  }, [isWebPlatform, navigation]);
+    return attachSettingsNativeTransitions({
+      isWebPlatform: isWeb,
+      navigation,
+      onPresent: presentSettingsContent,
+    });
+  }, [navigation]);
 
   useEffect(() => {
-    if (isWebPlatform || !isRoot || !isCompact) return;
-    return navigation.addListener("beforeRemove", (event) => {
-      if (event.data.action.type !== "GO_BACK" && event.data.action.type !== "POP") {
-        return;
-      }
-      const close = requestSettingsSidebarClose();
-      if (close.kind === "none") return;
-      event.preventDefault();
-      if (close.kind === "complete") {
-        onNavigateToWorkspace(close.destination);
-      }
+    return attachSettingsRootBackGuard({
+      isWebPlatform: isWeb,
+      isRoot,
+      isCompact,
+      navigation,
+      onRequestClose: requestSettingsSidebarClose,
+      onNavigateToWorkspace: navigateToOriginWorkspace,
     });
-  }, [isCompact, isRoot, isWebPlatform, navigation, onNavigateToWorkspace]);
+  }, [isCompact, isRoot, navigation]);
 
   return useCallback(() => {
-    if (isWebPlatform && focused) presentSettingsContent();
-  }, [focused, isWebPlatform]);
+    presentSettingsWebContent({
+      isWebPlatform: isWeb,
+      focused,
+      onPresent: presentSettingsContent,
+    });
+  }, [focused]);
 }
 
 export const selectSettingsHost = selection.selectHost;
