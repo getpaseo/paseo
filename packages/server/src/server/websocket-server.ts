@@ -20,7 +20,6 @@ import {
 import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
-import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
 import {
@@ -82,7 +81,12 @@ import {
   wrapSessionMessage,
 } from "./messages.js";
 import { NetworkTunnelService } from "./network-tunnel/index.js";
-import { asUint8Array, decodeBinaryFrame } from "@getpaseo/protocol/binary-frames/index";
+import {
+  asUint8Array,
+  decodeBinaryFrame,
+  HOST_ROUTE_OPCODE,
+  PluginFrameOpcode,
+} from "@getpaseo/protocol/binary-frames/index";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import {
@@ -123,6 +127,7 @@ import type {
 } from "./workspace-git-service.js";
 import type { GitCommandRuntimeMetricsSnapshot } from "../utils/git-command-runtime-metrics.js";
 import { snapshotGitCommandRuntimeMetrics } from "../utils/run-git-command.js";
+import type { PluginNotificationDelivery } from "./plugins/notifications.js";
 import { createPluginClientId, isPluginClientId } from "./plugins/plugin-session-identity.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
@@ -295,6 +300,8 @@ function createFallbackWorkspaceGitSnapshot(cwd: string): WorkspaceGitRuntimeSna
       isPaseoOwnedWorktree: false,
       isDirty: null,
       baseRef: null,
+      defaultBaseRef: null,
+      baseRefBranch: null,
       aheadBehind: null,
       upstreamRef: null,
       aheadOfOrigin: null,
@@ -346,7 +353,6 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
       return deriveProjectSlug(cwd, snapshot.git.isGit ? snapshot.git.remoteUrl : null);
     },
     resolveRepoRoot: async (cwd: string) => cwd,
-    resolveDefaultBranch: async () => "main",
     resolveRepoRemoteUrl: async () => null,
     refresh: async () => {},
     requestWorkingTreeWatch: async () => ({
@@ -733,7 +739,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
-  private readonly messageReceipts: MessageReceipts;
+  public readonly messageReceipts: MessageReceipts;
   readonly agentMessages: AgentMessageDelivery;
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
   readonly agentQueue: AgentQueueBackend;
@@ -933,6 +939,9 @@ export class VoiceAssistantWebSocketServer {
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
               : {}),
+            ...(request.uploadedImagesByMessageId.size > 0
+              ? { uploadedImagesByMessageId: request.uploadedImagesByMessageId }
+              : {}),
           },
           onAccepted,
         ),
@@ -947,6 +956,7 @@ export class VoiceAssistantWebSocketServer {
           { replayState: false },
         ),
       onStop: (notify) => agentManager.onStop(notify),
+      onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
       dispatch: async (batch) => {
         const send = {
           agentManager,
@@ -954,6 +964,10 @@ export class VoiceAssistantWebSocketServer {
           agentId: batch.recipientId,
           prompt: batch.prompt,
           ...(batch.uploadedImages.length > 0 ? { uploadedImages: batch.uploadedImages } : {}),
+          ...(batch.uploadedImagesByMessageId.size > 0
+            ? { uploadedImagesByMessageId: batch.uploadedImagesByMessageId }
+            : {}),
+          publishPromptBeforeTurnStart: true,
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
@@ -984,6 +998,10 @@ export class VoiceAssistantWebSocketServer {
           { err, agentId: batch.recipientId, messageIds: batch.messageIds },
           "Agent message delivery failed",
         ),
+    });
+    agentManager.setQueuedFollowUpHook({
+      hasReadyFollowUp: (agentId) => this.agentMessages.hasReadyFollowUp(agentId),
+      onForegroundTurnFinalized: (agentId) => this.agentMessages.notifyTurnEnded(agentId),
     });
     this.agentQueue = createAgentQueueBackend({
       agentMessages: this.agentMessages,
@@ -2505,6 +2523,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceRequestReceipts: true,
         creationLifecycle: true,
         hubAgentRpc: true,
+        // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.
+        toolPolicyEvaluation: true,
         backgroundWorkspaces: true,
         // COMPAT(backgroundAgents): added in v0.15.0; remove gate after 2027-05-03.
         backgroundAgents: true,
@@ -2517,6 +2537,8 @@ export class VoiceAssistantWebSocketServer {
         directorySync: true,
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         ...(this.workspaceLabelService ? { workspaceLabels: true } : {}),
+        // COMPAT(discoveryQuery): added in v0.20.x, remove gate after 2027-06-06.
+        discoveryQuery: true,
         terminalCollection: true,
         // COMPAT(workspaceSetupRun): added in v0.7.3, remove gate after 2027-09-02.
         workspaceSetupRun: true,
@@ -2635,6 +2657,10 @@ export class VoiceAssistantWebSocketServer {
         workspaceRecovery: true,
         // COMPAT(workspaceArchiveUndo): added in v0.15.3, remove gate after 2027-05-06.
         workspaceArchiveUndo: true,
+        // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
+        workspaceArchiveList: true,
+        // COMPAT(archivedAgentsFilter): added in v0.21.0, remove gate after 2027-06-08.
+        archivedAgentsFilter: true,
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: true,
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
@@ -3209,16 +3235,31 @@ export class VoiceAssistantWebSocketServer {
       }
       return true;
     }
-    void Promise.resolve(activeConnection.session.handleBinaryFrame(decodedFrame, ws)).catch(
-      (error: unknown) => {
-        this.handleRawMessageError({
-          ws,
-          data: buffer,
-          error,
-          log: activeConnection.connectionLogger,
-        });
-      },
-    );
+    let handling: Promise<void>;
+    if (decodedFrame.kind === "plugin") {
+      const { frame } = decodedFrame;
+      if (frame.opcode !== PluginFrameOpcode.Input) return true;
+      handling = this.dispatchSessionMessage(ws, activeConnection, {
+        type: "session",
+        message: {
+          type: "plugin.rpc.invoke.request",
+          requestId: frame.requestId,
+          pluginId: frame.pluginId,
+          method: frame.method,
+          input: frame.payload,
+        },
+      });
+    } else {
+      handling = activeConnection.session.handleBinaryFrame(decodedFrame, ws);
+    }
+    void Promise.resolve(handling).catch((error: unknown) => {
+      this.handleRawMessageError({
+        ws,
+        data: buffer,
+        error,
+        log: activeConnection.connectionLogger,
+      });
+    });
     return true;
   }
 
@@ -3503,6 +3544,7 @@ export class VoiceAssistantWebSocketServer {
       activeConnection.connectionLogger.warn(
         {
           requestType: message.message.type,
+          ...getPluginRpcLogFields(message.message),
           durationMs: Math.round(durationMs),
           inflightRequests: activeConnection.session.getRuntimeMetrics().inflightRequests,
         },
@@ -3785,7 +3827,7 @@ export class VoiceAssistantWebSocketServer {
     }
     const unreadFinishAt = params.attentionTimestamp.getTime();
     if (this.notifiedUnreadFinishAt.get(params.agentId) === unreadFinishAt) {
-      return { inAppRecipientIndex: null, shouldPush: false };
+      return { inAppRecipientIndex: null, shouldPush: false, suppressedByFocus: false };
     }
     if (plan.shouldPush || plan.inAppRecipientIndex !== null) {
       this.notifiedUnreadFinishAt.set(params.agentId, unreadFinishAt);
@@ -3895,7 +3937,7 @@ export class VoiceAssistantWebSocketServer {
     body: string;
     open?: import("@getpaseo/protocol/messages").PluginNotificationOpenTarget;
     data?: Record<string, import("@getpaseo/protocol/agent-types").JsonValue>;
-  }): void {
+  }): PluginNotificationDelivery {
     const clientEntries: Array<{
       ws: WebSocketLike;
       state: ClientPresenceState;
@@ -3975,6 +4017,10 @@ export class VoiceAssistantWebSocketServer {
         this.sessions.get(ws)!.session.publishToSource(ws, message.message);
       else this.sendToClient(ws, message);
     }
+
+    return plan.suppressedByFocus
+      ? { status: "suppressed", reason: "focused" }
+      : { status: "delivered" };
   }
 }
 
@@ -4265,6 +4311,19 @@ function stringifyCloseReason(reason: unknown): string | null {
   }
   const text = String(reason);
   return text.length > 0 ? text : null;
+}
+
+/** Every plugin RPC shares one request type; name the plugin and method so a slow one can be found. */
+function getPluginRpcLogFields(
+  message: Extract<WSInboundMessage, { type: "session" }>["message"],
+): { pluginId: string; method: string } | null {
+  if (
+    message.type === "plugin.rpc.invoke.request" ||
+    message.type === "plugin.rpc.subscribe.request"
+  ) {
+    return { pluginId: message.pluginId, method: message.method };
+  }
+  return null;
 }
 
 function getControlRpcLogInfo(

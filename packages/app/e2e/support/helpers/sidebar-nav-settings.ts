@@ -8,7 +8,6 @@ const APP_SETTINGS_KEY = "@paseo:app-settings";
 /** Persisted nav key -> the testID the app shell renders that item with. */
 const SHELL_ROW_TEST_IDS = {
   "new-workspace": "sidebar-global-new-workspace",
-  history: "sidebar-sessions",
   search: "sidebar-search",
   schedules: "sidebar-schedules",
 } as const;
@@ -33,7 +32,6 @@ function settingsRow(page: Page, key: SidebarNavKey): Locator {
 function itemLabel(key: SidebarNavKey): string {
   return {
     "new-workspace": "New workspace",
-    history: "History",
     search: "Search",
     schedules: "Schedules",
   }[key];
@@ -242,9 +240,16 @@ const FOOTER_GEOMETRY_TOLERANCE = 0.01;
 
 /**
  * One line of same-size icons: Add project, Usage and Hosts together on the left, Help and
- * Settings together at the end.
+ * Settings together at the end. The Usage icon is there only while the Usage item is off, since the
+ * item is the way to Usage while it is on.
  */
-export async function expectFooterIconRow(page: Page): Promise<void> {
+export async function expectFooterIconRow(
+  page: Page,
+  input: { usageIcon: boolean },
+): Promise<void> {
+  const testIDs = FOOTER_ICON_TEST_IDS.filter(
+    (testID) => input.usageIcon || testID !== "sidebar-usage-icon",
+  );
   // Read one browser-frame snapshot: the compact drawer can translate between separate RPCs.
   const boxes = await page
     .locator(FOOTER_ICON_TEST_IDS.map((testID) => `[data-testid="${testID}"]:visible`).join(","))
@@ -254,17 +259,19 @@ export async function expectFooterIconRow(page: Page): Promise<void> {
         return { testID: element.getAttribute("data-testid"), x, y, width, height };
       }),
     );
-  expect(boxes.map((box) => box.testID)).toEqual(FOOTER_ICON_TEST_IDS);
+  expect(boxes.map((box) => box.testID)).toEqual(testIDs);
   const [first] = boxes;
   for (const box of boxes) {
     expect(Math.abs(box.y + box.height / 2 - first!.y - first!.height / 2)).toBeLessThan(2);
     expect(Math.abs(box.width - first!.width)).toBeLessThan(FOOTER_GEOMETRY_TOLERANCE);
   }
   const gaps = boxes.slice(1).map((box, index) => box.x - (boxes[index]!.x + boxes[index]!.width));
-  for (const index of [0, 1, 3]) {
-    expect(Math.abs(gaps[index]!)).toBeLessThan(FOOTER_GEOMETRY_TOLERANCE);
-  }
-  expect(gaps[2]).toBeGreaterThan(first!.width);
+  // The one wide gap sits between the left group and Help; every other icon touches the next.
+  const spacerGap = testIDs.indexOf("sidebar-help") - 1;
+  gaps.forEach((gap, index) => {
+    if (index === spacerGap) expect(gap).toBeGreaterThan(first!.width);
+    else expect(Math.abs(gap)).toBeLessThan(FOOTER_GEOMETRY_TOLERANCE);
+  });
 }
 
 export async function expectFooterSeparator(page: Page, shown: boolean): Promise<void> {

@@ -67,7 +67,11 @@ import {
 import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
-import { PluginNotificationDispatcher, type ValidatedPluginNotification } from "./notifications.js";
+import {
+  PluginNotificationDispatcher,
+  type PluginNotificationDelivery,
+  type ValidatedPluginNotification,
+} from "./notifications.js";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
@@ -297,7 +301,7 @@ export interface PluginPaseoSessionHost {
     pluginId: string,
     socket: PluginSessionSocket,
   ): Promise<{ closed: Promise<void> }>;
-  sendPluginNotification?(notification: ValidatedPluginNotification): void | Promise<void>;
+  sendPluginNotification(notification: ValidatedPluginNotification): PluginNotificationDelivery;
 }
 
 function resolveWorkerUrl(): URL {
@@ -322,11 +326,12 @@ function resolveWorkerExecArgv(): string[] {
   ];
 }
 
-function spawnPluginChild(): PluginChild {
-  return fork(fileURLToPath(resolveWorkerUrl()), [], {
+export function spawnPluginChild(forkChild: typeof fork = fork): PluginChild {
+  return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
     execArgv: resolveWorkerExecArgv(),
     serialization: "advanced",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
+    windowsHide: true,
   }) as PluginChild;
 }
 
@@ -404,10 +409,10 @@ export class PluginRuntime {
     private readonly dependencies: PluginRuntimeDependencies = {},
   ) {
     this.logger = logger.child({ module: "plugins" });
-    this.spawnChild = dependencies.spawnChild ?? spawnPluginChild;
+    this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
-      deliver: (notification) => this.sessionHost?.sendPluginNotification?.(notification),
+      deliver: (notification) => this.requireSessionHost().sendPluginNotification(notification),
     });
     this.sessionAttachments = new SessionAttachments(
       {
@@ -416,6 +421,11 @@ export class PluginRuntime {
       },
       this.logger,
     );
+  }
+
+  private requireSessionHost(): PluginPaseoSessionHost {
+    if (!this.sessionHost) throw new Error("Plugin Paseo session host is not attached");
+    return this.sessionHost;
   }
 
   bindPaseoSessionHost(sessionHost: PluginPaseoSessionHost): void {
@@ -820,6 +830,11 @@ export class PluginRuntime {
     };
   }
 
+  hasHook(name: keyof PluginHookEvents): boolean {
+    for (const loaded of this.plugins.values()) if (loaded.hooks.includes(name)) return true;
+    return false;
+  }
+
   emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void {
     for (const loaded of this.plugins.values()) {
       if (!loaded.hooks.includes(name)) {
@@ -1133,7 +1148,11 @@ export class PluginRuntime {
                 );
               if (message.type === "tunnel.status")
                 void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
-              reject(new Error(`Plugin RPC timed out: ${pluginId}.${message.type}`));
+              const operation =
+                message.type === "invoke" || message.type === "subscribe"
+                  ? message.method
+                  : message.type;
+              reject(new Error(`Plugin RPC timed out: ${pluginId}.${operation}`));
             }, timeoutMs);
       signal?.addEventListener("abort", cancel, { once: true });
       loaded.pending.set(requestId, {
@@ -1222,8 +1241,7 @@ export class PluginRuntime {
     clientBundle: string;
   }): Promise<LoadedPlugin> {
     const { pluginId, requirements, child, bundle, clientBundle } = input;
-    const sessionHost = this.sessionHost;
-    if (!sessionHost) throw new Error("Plugin Paseo session host is not attached");
+    const sessionHost = this.requireSessionHost();
     const outputCapture = new PluginOutputCapture(child, (stream, message) => {
       this.appendLog(pluginId, stream, message);
     });
@@ -1747,7 +1765,6 @@ export class PluginRuntime {
     if (input.type === "session.open" && !state.sessions.has(input.sessionId)) {
       state.sessions.set(input.sessionId, []);
     }
-    if (input.type === "session.close") state.sessions.delete(input.sessionId);
   }
 
   private handleMalformedChildMessage(

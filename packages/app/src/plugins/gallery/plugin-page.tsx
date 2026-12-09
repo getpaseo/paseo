@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { Download } from "lucide-react-native";
+import Download from "lucide-react-native/icons/download";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, ScrollView, Text, View, useWindowDimensions } from "react-native";
@@ -710,6 +710,7 @@ function ListedPluginLayout({
   categoryLabels: readonly string[];
   authorPluginCount: number;
 }) {
+  const { i18n } = useTranslation();
   const hero = (
     <>
       <View style={styles.heroHeader}>
@@ -739,7 +740,7 @@ function ListedPluginLayout({
           <Alert size="sm" variant="error" title={model.updateError} />
         </View>
       ) : null}
-      <MediaStrip urls={listingImages(listing)} />
+      <MediaStrip urls={listingImages(listing, i18n.language)} />
     </>
   );
 

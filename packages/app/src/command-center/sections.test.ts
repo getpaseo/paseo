@@ -85,6 +85,8 @@ function listed(
     sublist?: CommandCenterSublist | null;
     extraContributions?: readonly CommandCenterContribution[];
     extraWorkspaces?: readonly CommandCenterWorkspaceResult[];
+    archivedWorkspaces?: readonly CommandCenterWorkspaceResult[];
+    archivedFootnote?: string;
   } = {},
 ) {
   const sections = buildCommandCenterSections({
@@ -93,7 +95,8 @@ function listed(
     query,
     rankWorkspaces: createWorkspaceRanker(),
     workspaces: options.extraWorkspaces ? [...workspaces, ...options.extraWorkspaces] : workspaces,
-    archivedWorkspaces: query ? archived : [],
+    archivedWorkspaces: options.archivedWorkspaces ?? (query ? archived : []),
+    archivedFootnote: options.archivedFootnote,
     archivedMatchedByHost: options.archivedMatchedByHost ?? true,
     showBackground: options.showBackground ?? false,
     currentWorkspaceId: "workspace:server:current",
@@ -266,5 +269,48 @@ describe("command center tabs", () => {
       "Settings",
       "Group by status",
     ]);
+  });
+});
+
+describe("command center archived workspaces list", () => {
+  const sublist: CommandCenterSublist = {
+    kind: "archived-workspaces",
+    id: "archived-workspaces",
+    title: "Archived workspaces",
+    placeholder: "Search archived workspaces",
+  };
+  // Latest archive first, as the hosts send them.
+  const archivedWorkspaces = [
+    workspace("receipts", {
+      daysAgo: 1,
+      title: "Emails",
+      agentTitle: "Add receipts",
+      archived: true,
+    }),
+    workspace("export", { daysAgo: 2, title: "Receipts export", archived: true }),
+  ];
+
+  it("lists them without a query", () => {
+    expect(listed("all", "", { sublist, archivedWorkspaces })).toEqual([
+      "workspace:server:receipts",
+      "workspace:server:export",
+    ]);
+  });
+
+  it("keeps archive order under a query, even when a later row matches better", () => {
+    expect(listed("all", "receipts", { sublist, archivedWorkspaces })).toEqual([
+      "workspace:server:receipts",
+      "workspace:server:export",
+    ]);
+  });
+
+  it("ends with a note when the list was cut", () => {
+    const rows = listed("all", "", {
+      sublist,
+      archivedWorkspaces,
+      archivedFootnote: "Showing the latest 200",
+    });
+
+    expect(rows.at(-1)).toBe("# Showing the latest 200");
   });
 });

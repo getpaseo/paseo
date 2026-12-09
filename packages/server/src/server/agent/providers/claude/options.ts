@@ -101,6 +101,8 @@ export function applyClaudeToolPolicy(
   const allowedTools = Array.isArray(options.allowedTools)
     ? options.allowedTools.filter((tool): tool is string => typeof tool === "string")
     : [];
-  const grants = toolPolicy.preapproved.map((grant) => `mcp__${grant.server}__${grant.tool}`);
+  const grants = toolPolicy.preapproved.map((grant) =>
+    grant.kind === "mcp" ? `mcp__${grant.server}__${grant.tool}` : grant.name,
+  );
   return { ...options, allowedTools: [...new Set([...allowedTools, ...grants])] };
 }

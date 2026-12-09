@@ -1,5 +1,13 @@
 import securityPlugin from "./overview.fixture.json" with { type: "json" };
-import { expect, test, waitForHydration, type Page, type Locator } from "./fixtures";
+import {
+  copiedText,
+  expect,
+  recordClipboard,
+  test,
+  waitForHydration,
+  type Page,
+  type Locator,
+} from "./fixtures";
 import registry from "./registry.fixture.json" with { type: "json" };
 import { CATEGORIES } from "../src/plugins/categories";
 import copy from "../src/i18n/resources/en.json" with { type: "json" };
@@ -16,22 +24,8 @@ function pluginCards(page: Page, section: string): Locator {
     .filter({ hasNotText: /^See all$/ });
 }
 
-test("browses from the directory into a category, a plugin, and its author", async ({
-  page,
-  context,
-}) => {
-  // WebKit has no clipboard permission to grant; record what the page writes instead.
-  await context.addInitScript(() => {
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: {
-        writeText: (text: string) => {
-          (window as unknown as { __copied?: string }).__copied = text;
-          return Promise.resolve();
-        },
-      },
-    });
-  });
+test("browses from the directory into a category, a plugin, and its author", async ({ page }) => {
+  await recordClipboard(page);
   await openPlugins(page);
   await waitForHydration(page);
 
@@ -50,9 +44,7 @@ test("browses from the directory into a category, a plugin, and its author", asy
     page.getByRole("heading", { level: 2, name: "Behavior", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Copy to clipboard" }).click();
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __copied?: string }).__copied))
-    .toBe("paseo plugin add omercnet/fresh-worktrees");
+  await expect.poll(() => copiedText(page)).toBe("paseo plugin add omercnet/fresh-worktrees");
   await expect(page.getByRole("link", { name: "Git", exact: true })).toHaveAttribute(
     "href",
     "/plugins/category/git",
@@ -530,6 +522,46 @@ test.describe("registry fixture layout", () => {
     await expect(
       page.getByRole("img", { name: "Base2Tone screenshot 1", exact: true }),
     ).toHaveAttribute("src", source);
+  });
+
+  test("shows localized card thumbnails, detail gallery media, and og:image while keeping English default", async ({
+    page,
+  }) => {
+    const plugin = registry.plugins.find((entry) => entry.id === "gpambrozio/herald")!;
+    const defaultShot = plugin.media[0];
+    const localizedShot = plugin.translations!["zh-CN"].media![0];
+
+    await openPlugins(page);
+    await expectThumbnailCard(
+      page.getByRole("region", { name: "Featured" }).getByRole("link", { name: /Herald/ }),
+      defaultShot,
+      plugin.id,
+    );
+
+    await page.goto("/zh-CN/plugins");
+    await expectThumbnailCard(
+      page.getByRole("region", { name: "精选" }).getByRole("link", { name: /传令官/ }),
+      localizedShot,
+      plugin.id,
+    );
+
+    await page.goto(`/plugins/${plugin.id}`);
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute("content", defaultShot);
+    await expect(page.getByRole("img", { name: /^Herald screenshot \d$/ })).toHaveCount(2);
+    await expect(
+      page.getByRole("img", { name: "Herald screenshot 1", exact: true }),
+    ).toHaveAttribute("src", defaultShot);
+
+    await page.goto(`/zh-CN/plugins/${plugin.id}`);
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+      "content",
+      localizedShot,
+    );
+    await expect(page.getByRole("img", { name: /^传令官 截图 \d$/ })).toHaveCount(1);
+    await expect(page.getByRole("img", { name: "传令官 截图 1", exact: true })).toHaveAttribute(
+      "src",
+      localizedShot,
+    );
   });
 
   test("shows images and videos as gallery tiles in registry order and opens each in the viewer", async ({

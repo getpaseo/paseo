@@ -1,7 +1,7 @@
 import { memo, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { ChartNoAxesColumn } from "lucide-react-native";
+import ChartNoAxesColumn from "lucide-react-native/icons/chart-no-axes-column";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import {
@@ -13,7 +13,7 @@ import {
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { DetailsSheet } from "./details-sheet";
@@ -25,7 +25,7 @@ const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.for
 
 /**
  * The turn footer's stats button: what the provider reported about this turn, in a hover card on
- * desktop, a tooltip opened by press on wide native screens, and a sheet on compact screens and
+ * desktop, a tooltip opened by press on wide touch screens, and a sheet on compact screens and
  * touch-first browsers.
  */
 export const TurnMetricsButton = memo(function TurnMetricsButton({
@@ -36,7 +36,7 @@ export const TurnMetricsButton = memo(function TurnMetricsButton({
   const isCompact = useIsCompactFormFactor();
   const { finePointer } = usePointerCapabilities();
   if (isCompact || (isWeb && !finePointer)) return <TurnMetricsSheetButton metrics={metrics} />;
-  if (isNative) return <TurnMetricsTooltipButton metrics={metrics} />;
+  if (!finePointer) return <TurnMetricsTooltipButton metrics={metrics} />;
   return <TurnMetricsHoverCardButton metrics={metrics} />;
 });
 

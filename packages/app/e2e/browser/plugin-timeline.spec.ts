@@ -6,6 +6,10 @@ import {
 } from "../support/helpers/assistant-fork";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
+  verifyChatFooterItemsJourney,
+  verifyNullChatFooterKeepsEmptyMessage,
+} from "../support/helpers/plugin-chat-footer";
+import {
   ASSISTANT_TEXT,
   withTimelinePlugin,
   viewInlineThinkingExample,
@@ -97,3 +101,19 @@ test("keeps older plugin replacements readable when source messages reuse local 
     await expectOldestPluginReplacementReadable(page);
   });
 });
+
+test("null-returning addChatFooterItem keeps empty-chat message in archived chat", async ({
+  page,
+}) => {
+  await verifyNullChatFooterKeepsEmptyMessage(page);
+});
+
+for (const width of [1100, 390]) {
+  test(`multi-plugin addChatFooterItem scrolls, preserves anchoring, isolates errors, and works in AgentChat at width ${width}`, async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width, height: 900 });
+    await verifyChatFooterItemsJourney(page);
+  });
+}
