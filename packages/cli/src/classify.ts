@@ -101,7 +101,9 @@ export function classifyInvocation(input: { argv: string[]; cwd: string }): CliI
     }
     if (ROOT_VALUE_OPTIONS.has(arg)) {
       index += 1;
-    } else if (!arg.startsWith("-")) {
+    } else if (arg.startsWith("-")) {
+      return cli;
+    } else {
       targets.push(arg);
     }
   }

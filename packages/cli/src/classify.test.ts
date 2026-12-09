@@ -52,10 +52,10 @@ describe("opening a project", () => {
     expect(classify(argv)).toEqual(openProject(project));
   });
 
-  it("takes the folder named by --open-project, whatever surrounds it", () => {
+  it("takes the folder named by --open-project, ignoring launch switches and trailing args", () => {
     const project = createTempDir();
 
-    expect(classify(["--disable-gpu", "--open-project", project, "extra"])).toEqual(
+    expect(classify(["--no-sandbox", "--open-project", project, "extra"])).toEqual(
       openProject(project),
     );
   });
@@ -74,15 +74,13 @@ describe("opening a project", () => {
     expect(classify([folder, file])).toEqual(openProject(folder));
   });
 
-  it("ignores switches added by Electron, Chromium and the OS", () => {
+  it("ignores launch switches added by Electron and the OS", () => {
     const project = createTempDir();
     const argv = [
       "-psn_0_12345",
       "--no-sandbox",
       "--class=Paseo",
       "--remote-debugging-port=9233",
-      "--allow-file-access-from-files",
-      "--secure-schemes=paseo",
       project,
     ];
 
@@ -106,6 +104,19 @@ describe("paseo:// links", () => {
     expect(classify(argv)).toEqual({ kind: "cli", argv });
   });
 
+  it("leaves a link embedded in a flag value to the CLI", () => {
+    const project = createTempDir();
+
+    expect(classify([`--title=${link}`, project])).toEqual({
+      kind: "cli",
+      argv: [`--title=${link}`, project],
+    });
+    expect(classify(["workspace", "create", `--title=${link}`, "--path", project])).toEqual({
+      kind: "cli",
+      argv: ["workspace", "create", `--title=${link}`, "--path", project],
+    });
+  });
+
   it("leaves a link that is not navigable to the CLI", () => {
     const argv = ["paseo://pair#offer=secret"];
 
@@ -127,6 +138,10 @@ describe("CLI invocations", () => {
     ["root options first", (dir: string) => ["--home", dir, "--json", "workspace", "create", dir]],
     ["--home with --help", (dir: string) => ["--home", dir, "--help"]],
     ["--home alone", (dir: string) => ["--home", dir]],
+    ["combined short flags before a folder", (dir: string) => ["-qh", dir]],
+    ["combined short flags before dot", () => ["-qh", "."]],
+    ["an unknown flag before a folder", (dir: string) => ["--typo", dir]],
+    ["an unknown flag before dot", () => ["--typo", "."]],
     ["--version before a folder", (dir: string) => ["--version", dir]],
     ["--help after a folder", (dir: string) => [dir, "--help"]],
     ["help", (dir: string) => ["help", dir]],
