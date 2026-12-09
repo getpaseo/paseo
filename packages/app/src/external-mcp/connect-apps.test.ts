@@ -61,6 +61,22 @@ describe("app setup", () => {
     ]);
   });
 
+  it("quotes a URL the shell would otherwise run or split", () => {
+    const quoted = {
+      "https://app$(id).example.com/mcp": "'https://app$(id).example.com/mcp'",
+      "https://app`id`.example.com/mcp": "'https://app`id`.example.com/mcp'",
+      "https://it's.example.com/mcp": "'https://it'\\''s.example.com/mcp'",
+    };
+    for (const [hostile, safe] of Object.entries(quoted)) {
+      expect(app("claude-code").snippet!.text(hostile)).toBe(
+        `claude mcp add --transport http paseo ${safe}`,
+      );
+      expect(app("openclaw").snippet!.text(hostile).split("\n")[1]).toBe(
+        `openclaw mcp add paseo --url ${safe} --transport streamable-http --auth oauth`,
+      );
+    }
+  });
+
   it("adds Paseo to Claude Code and Cursor without a token", () => {
     expect(app("claude-code").snippet!.text(url)).toBe(
       `claude mcp add --transport http paseo ${url}`,

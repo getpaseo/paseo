@@ -41,6 +41,17 @@ const DISPLAY_NAME = "Paseo";
 
 const encoded = encodeURIComponent;
 
+/** Characters a POSIX shell reads literally outside quotes. */
+const SHELL_SAFE = /^[A-Za-z0-9@%+=:,./_-]+$/u;
+
+/**
+ * One literal shell word. A public URL may hold `$(...)`, backticks, or quotes, and the owner
+ * pastes these commands into a terminal, so anything outside the safe set is single-quoted.
+ */
+function shellWord(value: string): string {
+  return SHELL_SAFE.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "claude",
@@ -84,7 +95,7 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
       text: (url) =>
         [
           "openclaw gateway stop",
-          `openclaw mcp add ${SERVER_NAME} --url ${url} --transport streamable-http --auth oauth`,
+          `openclaw mcp add ${SERVER_NAME} --url ${shellWord(url)} --transport streamable-http --auth oauth`,
           `openclaw mcp login ${SERVER_NAME}`,
           "openclaw gateway start",
         ].join("\n"),
@@ -97,7 +108,7 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
     offersToken: false,
     snippet: {
       kind: "command",
-      text: (url) => `claude mcp add --transport http ${SERVER_NAME} ${url}`,
+      text: (url) => `claude mcp add --transport http ${SERVER_NAME} ${shellWord(url)}`,
     },
   },
   {
