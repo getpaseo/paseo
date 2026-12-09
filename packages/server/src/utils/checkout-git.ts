@@ -268,7 +268,7 @@ function normalizeBranchSuggestionName(raw: string): string | null {
   return normalized;
 }
 
-interface GitRef {
+export interface GitRef {
   name: string;
   committerDate: number;
   oid: string;
@@ -293,19 +293,24 @@ async function listGitRefs(cwd: string, refPrefix: string): Promise<GitRef[]> {
     ],
     { cwd, envOverlay: READ_ONLY_GIT_ENV },
   );
-  return stdout
-    .split("\n")
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return null;
-      const [name, dateStr, oid] = trimmed.split("\t");
-      if (!name || !oid) return null;
-      return { name, committerDate: Number(dateStr) || 0, oid };
-    })
-    .filter((ref): ref is GitRef => ref !== null);
+  const refs: GitRef[] = [];
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const firstTab = trimmed.indexOf("\t");
+    if (firstTab <= 0) continue;
+    const secondTab = trimmed.indexOf("\t", firstTab + 1);
+    if (secondTab === -1) continue;
+    const name = trimmed.slice(0, firstTab);
+    const oid = trimmed.slice(secondTab + 1);
+    if (!oid) continue;
+    const dateStr = trimmed.slice(firstTab + 1, secondTab);
+    refs.push({ name, committerDate: Number(dateStr) || 0, oid });
+  }
+  return refs;
 }
 
-interface BranchSuggestionMeta {
+export interface BranchSuggestionMeta {
   committerDate: number;
   hasLocal: boolean;
   hasRemote: boolean;
@@ -313,31 +318,326 @@ interface BranchSuggestionMeta {
   remoteOid?: string;
 }
 
-function sortBranchSuggestions(
-  branchNames: string[],
-  branchMeta: Map<string, BranchSuggestionMeta>,
-  query: string,
-): string[] {
-  const normalizedQuery = query.trim().toLowerCase();
-  const hasQuery = normalizedQuery.length > 0;
-  return branchNames.sort((a, b) => {
-    if (hasQuery) {
-      const aPrefix = a.toLowerCase().startsWith(normalizedQuery);
-      const bPrefix = b.toLowerCase().startsWith(normalizedQuery);
-      if (aPrefix !== bPrefix) {
-        return aPrefix ? -1 : 1;
+const BRANCH_NAME_COLLATOR = new Intl.Collator();
+
+interface BranchSuggestionCandidate {
+  name: string;
+  isPrefix: boolean;
+  committerDate: number;
+  index: number;
+}
+
+function compareBranchSuggestionCandidates(
+  a: BranchSuggestionCandidate,
+  b: BranchSuggestionCandidate,
+): number {
+  if (a.isPrefix !== b.isPrefix) {
+    return a.isPrefix ? -1 : 1;
+  }
+  if (a.committerDate !== b.committerDate) {
+    return b.committerDate - a.committerDate;
+  }
+  const nameOrder = BRANCH_NAME_COLLATOR.compare(a.name, b.name);
+  if (nameOrder !== 0) {
+    return nameOrder;
+  }
+  return a.index - b.index;
+}
+
+function isBranchCandidateBetterThan(
+  name: string,
+  isPrefix: boolean,
+  committerDate: number,
+  worst: BranchSuggestionCandidate,
+): boolean {
+  if (isPrefix !== worst.isPrefix) {
+    return isPrefix;
+  }
+  if (committerDate !== worst.committerDate) {
+    return committerDate > worst.committerDate;
+  }
+  return BRANCH_NAME_COLLATOR.compare(name, worst.name) < 0;
+}
+
+function siftDownWorstCandidate(
+  heap: BranchSuggestionCandidate[],
+  startIndex: number,
+  size: number,
+): void {
+  let idx = startIndex;
+  const item = heap[idx]!;
+  const half = size >> 1;
+  while (idx < half) {
+    let worstChildIdx = (idx << 1) + 1;
+    let worstChild = heap[worstChildIdx]!;
+    const rightIdx = worstChildIdx + 1;
+    if (rightIdx < size) {
+      const rightChild = heap[rightIdx]!;
+      if (compareBranchSuggestionCandidates(rightChild, worstChild) > 0) {
+        worstChildIdx = rightIdx;
+        worstChild = rightChild;
       }
     }
+    if (compareBranchSuggestionCandidates(item, worstChild) >= 0) {
+      break;
+    }
+    heap[idx] = worstChild;
+    idx = worstChildIdx;
+  }
+  heap[idx] = item;
+}
 
-    const aMeta = branchMeta.get(a);
-    const bMeta = branchMeta.get(b);
-    const aDate = aMeta?.committerDate ?? 0;
-    const bDate = bMeta?.committerDate ?? 0;
-    if (aDate !== bDate) {
-      return bDate - aDate;
+function buildWorstCandidateHeap(heap: BranchSuggestionCandidate[]): void {
+  const size = heap.length;
+  for (let i = (size >> 1) - 1; i >= 0; i -= 1) {
+    siftDownWorstCandidate(heap, i, size);
+  }
+}
+
+function extractSortedBranchNames(candidates: BranchSuggestionCandidate[]): string[] {
+  candidates.sort(compareBranchSuggestionCandidates);
+  return candidates.map((candidate) => candidate.name);
+}
+
+function sortAllBranchSuggestions(
+  branchNames: readonly string[],
+  branchMeta: ReadonlyMap<string, BranchSuggestionMeta>,
+  normalizedQuery: string,
+  hasQuery: boolean,
+): string[] {
+  const candidates: BranchSuggestionCandidate[] = [];
+  for (let i = 0; i < branchNames.length; i += 1) {
+    const name = branchNames[i]!;
+    candidates.push({
+      name,
+      isPrefix: hasQuery && name.toLowerCase().startsWith(normalizedQuery),
+      committerDate: branchMeta.get(name)?.committerDate ?? 0,
+      index: i,
+    });
+  }
+  return extractSortedBranchNames(candidates);
+}
+
+function isExactBranchRefName(name: string): boolean {
+  const isBranch = name.startsWith("refs/heads/") || name.startsWith("refs/remotes/");
+  return isBranch && !name.endsWith("/HEAD");
+}
+
+function replaceWorstCandidate(
+  heap: BranchSuggestionCandidate[],
+  worst: BranchSuggestionCandidate,
+  name: string,
+  isPrefix: boolean,
+  committerDate: number,
+  index: number,
+  size: number,
+): void {
+  worst.name = name;
+  worst.isPrefix = isPrefix;
+  worst.committerDate = committerDate;
+  worst.index = index;
+  siftDownWorstCandidate(heap, 0, size);
+}
+
+export function sortBranchSuggestions(
+  branchNames: readonly string[],
+  branchMeta: ReadonlyMap<string, BranchSuggestionMeta>,
+  query: string,
+  limit?: number,
+): string[] {
+  const count = branchNames.length;
+  if (count === 0) {
+    return [];
+  }
+  const maxResults = limit === undefined ? count : Math.floor(limit);
+  if (maxResults <= 0) {
+    return [];
+  }
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const hasQuery = normalizedQuery.length > 0;
+  if (maxResults >= count) {
+    return sortAllBranchSuggestions(branchNames, branchMeta, normalizedQuery, hasQuery);
+  }
+
+  const heap: BranchSuggestionCandidate[] = [];
+  let heapBuilt = false;
+
+  for (let i = 0; i < count; i += 1) {
+    const name = branchNames[i]!;
+    const committerDate = branchMeta.get(name)?.committerDate ?? 0;
+
+    if (heap.length < maxResults) {
+      heap.push({
+        name,
+        isPrefix: hasQuery && name.toLowerCase().startsWith(normalizedQuery),
+        committerDate,
+        index: i,
+      });
+      continue;
     }
 
-    return a.localeCompare(b);
+    if (!heapBuilt) {
+      buildWorstCandidateHeap(heap);
+      heapBuilt = true;
+    }
+
+    const worst = heap[0]!;
+    if ((!hasQuery || worst.isPrefix) && committerDate < worst.committerDate) {
+      continue;
+    }
+
+    const isPrefix = hasQuery && name.toLowerCase().startsWith(normalizedQuery);
+    if (isBranchCandidateBetterThan(name, isPrefix, committerDate, worst)) {
+      replaceWorstCandidate(heap, worst, name, isPrefix, committerDate, i, maxResults);
+    }
+  }
+
+  return extractSortedBranchNames(heap);
+}
+
+export function selectBranchSuggestionNames(
+  branchMeta: ReadonlyMap<string, BranchSuggestionMeta>,
+  query: string,
+  limit: number,
+): string[] {
+  const maxResults = Math.floor(limit);
+  if (maxResults <= 0 || branchMeta.size === 0) {
+    return [];
+  }
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const hasQuery = normalizedQuery.length > 0;
+  const heap: BranchSuggestionCandidate[] = [];
+  let heapBuilt = false;
+  let index = 0;
+
+  branchMeta.forEach((meta, name) => {
+    const candidateIndex = index;
+    index += 1;
+    const committerDate = meta.committerDate;
+
+    if (heap.length === maxResults) {
+      if (!heapBuilt) {
+        buildWorstCandidateHeap(heap);
+        heapBuilt = true;
+      }
+      const worst = heap[0]!;
+      if ((!hasQuery || worst.isPrefix) && committerDate < worst.committerDate) {
+        return;
+      }
+      let isPrefix = false;
+      if (hasQuery) {
+        const matchIndex = name.toLowerCase().indexOf(normalizedQuery);
+        if (matchIndex === -1) {
+          return;
+        }
+        isPrefix = matchIndex === 0;
+      }
+      if (isBranchCandidateBetterThan(name, isPrefix, committerDate, worst)) {
+        replaceWorstCandidate(
+          heap,
+          worst,
+          name,
+          isPrefix,
+          committerDate,
+          candidateIndex,
+          maxResults,
+        );
+      }
+    } else {
+      let isPrefix = false;
+      if (hasQuery) {
+        const matchIndex = name.toLowerCase().indexOf(normalizedQuery);
+        if (matchIndex === -1) {
+          return;
+        }
+        isPrefix = matchIndex === 0;
+      }
+      heap.push({
+        name,
+        isPrefix,
+        committerDate,
+        index: candidateIndex,
+      });
+    }
+  });
+
+  if (heap.length === 0) {
+    return [];
+  }
+  return extractSortedBranchNames(heap);
+}
+
+export function selectExactBranchSuggestions(
+  refs: readonly GitRef[],
+  query: string,
+  limit: number,
+): BranchSuggestion[] {
+  const maxResults = Math.floor(limit);
+  if (maxResults <= 0 || refs.length === 0) {
+    return [];
+  }
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const hasQuery = normalizedQuery.length > 0;
+  const heap: BranchSuggestionCandidate[] = [];
+  let heapBuilt = false;
+
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i]!;
+    const name = ref.name;
+    const committerDate = ref.committerDate;
+
+    if (heap.length === maxResults) {
+      if (!heapBuilt) {
+        buildWorstCandidateHeap(heap);
+        heapBuilt = true;
+      }
+      const worst = heap[0]!;
+      if (committerDate < worst.committerDate) {
+        continue;
+      }
+      if (!isExactBranchRefName(name)) {
+        continue;
+      }
+      if (hasQuery && !name.toLowerCase().includes(normalizedQuery)) {
+        continue;
+      }
+      if (
+        committerDate > worst.committerDate ||
+        BRANCH_NAME_COLLATOR.compare(name, worst.name) < 0
+      ) {
+        replaceWorstCandidate(heap, worst, name, false, committerDate, i, maxResults);
+      }
+    } else {
+      if (!isExactBranchRefName(name)) {
+        continue;
+      }
+      if (hasQuery && !name.toLowerCase().includes(normalizedQuery)) {
+        continue;
+      }
+      heap.push({
+        name,
+        isPrefix: false,
+        committerDate,
+        index: i,
+      });
+    }
+  }
+
+  if (heap.length === 0) {
+    return [];
+  }
+  heap.sort(compareBranchSuggestionCandidates);
+  return heap.map((candidate) => {
+    const hasLocal = candidate.name.startsWith("refs/heads/");
+    return {
+      name: candidate.name,
+      committerDate: candidate.committerDate,
+      hasLocal,
+      hasRemote: !hasLocal && candidate.name.startsWith("refs/remotes/"),
+    };
   });
 }
 
@@ -354,17 +654,7 @@ export async function listBranchSuggestions(
 
   if (options.refMode === "exact") {
     const refs = await listGitRefs(cwd, "refs");
-    const branches = refs.filter((ref) => {
-      const isBranch = ref.name.startsWith("refs/heads/") || ref.name.startsWith("refs/remotes/");
-      return isBranch && !ref.name.endsWith("/HEAD") && ref.name.toLowerCase().includes(rawQuery);
-    });
-    branches.sort((a, b) => b.committerDate - a.committerDate || a.name.localeCompare(b.name));
-    return branches.slice(0, limit).map((ref) => ({
-      name: ref.name,
-      committerDate: ref.committerDate,
-      hasLocal: ref.name.startsWith("refs/heads/"),
-      hasRemote: ref.name.startsWith("refs/remotes/"),
-    }));
+    return selectExactBranchSuggestions(refs, rawQuery, limit);
   }
 
   const [localRefs, remoteRefs] = await Promise.all([
@@ -378,13 +668,20 @@ export async function listBranchSuggestions(
     const normalized = normalizeBranchSuggestionName(ref.name);
     if (!normalized) continue;
     const existing = branchMeta.get(normalized);
-    branchMeta.set(normalized, {
-      hasLocal: true,
-      hasRemote: existing?.hasRemote ?? false,
-      localOid: ref.oid,
-      ...(existing?.remoteOid ? { remoteOid: existing.remoteOid } : {}),
-      committerDate: Math.max(ref.committerDate, existing?.committerDate ?? 0),
-    });
+    if (!existing) {
+      branchMeta.set(normalized, {
+        hasLocal: true,
+        hasRemote: false,
+        localOid: ref.oid,
+        committerDate: Math.max(ref.committerDate, 0),
+      });
+    } else {
+      existing.hasLocal = true;
+      existing.localOid = ref.oid;
+      if (ref.committerDate > existing.committerDate) {
+        existing.committerDate = ref.committerDate;
+      }
+    }
   }
 
   for (const ref of remoteRefs) {
@@ -399,25 +696,21 @@ export async function listBranchSuggestions(
         committerDate: ref.committerDate,
       });
     } else {
-      branchMeta.set(normalized, {
-        ...existing,
-        hasRemote: true,
-        remoteOid: ref.oid,
-        committerDate: Math.max(ref.committerDate, existing.committerDate),
-      });
+      existing.hasRemote = true;
+      existing.remoteOid = ref.oid;
+      if (ref.committerDate > existing.committerDate) {
+        existing.committerDate = ref.committerDate;
+      }
     }
   }
 
-  const filteredNames = Array.from(branchMeta.keys()).filter((name) =>
-    query ? name.toLowerCase().includes(query) : true,
-  );
-  if (filteredNames.length === 0) {
+  const ordered = selectBranchSuggestionNames(branchMeta, query, limit);
+  if (ordered.length === 0) {
     return [];
   }
 
-  const ordered = sortBranchSuggestions(filteredNames, branchMeta, query);
   return Promise.all(
-    ordered.slice(0, limit).map(async (name): Promise<BranchSuggestion> => {
+    ordered.map(async (name): Promise<BranchSuggestion> => {
       const meta = branchMeta.get(name);
       const suggestion: BranchSuggestion = {
         name,
