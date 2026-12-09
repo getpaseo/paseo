@@ -33,7 +33,7 @@ import {
   mutedIconColorMapping,
 } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
+import { PressRow } from "@/components/ui/press-row";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { settingsStyles } from "@/styles/settings";
@@ -233,7 +233,7 @@ function AgentProfileRowContent({
 
   if (isStacked) {
     return (
-      <PressRowPassThrough style={styles.stackedMain}>
+      <>
         {iconTile}
         <View style={styles.stackedContent}>
           <Text style={styles.nameText} numberOfLines={1}>
@@ -252,12 +252,12 @@ function AgentProfileRowContent({
             </Text>
           ) : null}
         </View>
-      </PressRowPassThrough>
+      </>
     );
   }
 
   return (
-    <PressRowPassThrough style={styles.columns}>
+    <>
       <View style={styles.colProfile}>
         {iconTile}
         <Text style={styles.nameText} numberOfLines={1}>
@@ -290,7 +290,7 @@ function AgentProfileRowContent({
           </Text>
         )}
       </View>
-    </PressRowPassThrough>
+    </>
   );
 }
 
@@ -389,6 +389,22 @@ export function AgentProfileRow({
     () => [styles.kebabSlot, !showRowAffordances && styles.affordanceHidden],
     [showRowAffordances],
   );
+  const stackedKebabStyle = useMemo(
+    () => [styles.kebabStacked, !showRowAffordances && styles.affordanceHidden],
+    [showRowAffordances],
+  );
+
+  const chevronColor =
+    isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
+  const trailingChevron = useMemo(
+    () =>
+      isStacked ? null : (
+        <View {...HIDDEN_FROM_ASSISTIVE_TECH}>
+          <ThemedChevronRight size={ICON_SIZE.sm} uniProps={chevronColor} />
+        </View>
+      ),
+    [isStacked, chevronColor],
+  );
 
   return (
     <PressRow
@@ -401,9 +417,47 @@ export function AgentProfileRow({
       onPress={handleEdit}
       highlightStyle={styles.rowPressed}
       pressTestID={`agent-profile-row-press-${profile.id}`}
+      contentStyle={isStacked ? styles.stackedMain : styles.columns}
+      actions={
+        <>
+          {/* A stacked row opens on tap like the wide one; the kebab alone ends it, on the
+              trailing rail. */}
+          <View
+            style={isStacked ? stackedKebabStyle : kebabVisibilityStyle}
+            pointerEvents={showRowAffordances ? "auto" : "none"}
+          >
+            <AgentProfileRowMenu
+              profileId={profile.id}
+              profileName={profile.name}
+              isFirst={isFirst}
+              isLast={isLast}
+              reorderable={reorderable}
+              menuProps={menuProps}
+              onEdit={handleEdit}
+              onDuplicate={handleDuplicate}
+              onMoveUp={handleMoveUp}
+              onMoveDown={handleMoveDown}
+              onMoveToTop={handleMoveToTop}
+              onRemove={handleRemove}
+            />
+          </View>
+          {reorderable ? (
+            <DraggableListHandle
+              accessibilityLabel={t("settings.host.agentProfiles.reorderProfile", {
+                name: profile.name,
+              })}
+              style={gripStyle}
+              testID={`agent-profile-drag-${profile.id}`}
+            >
+              <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
+            </DraggableListHandle>
+          ) : null}
+        </>
+      }
+      trailing={trailingChevron}
+      trailingStyle={styles.chevron}
     >
-      {selected ? <PressRowPassThrough style={styles.selectedIndicator} /> : null}
-
+      {selected ? <View style={styles.selectedIndicator} /> : null}
       <AgentProfileRowContent
         serverId={serverId}
         profile={profile}
@@ -413,46 +467,6 @@ export function AgentProfileRow({
         fullSummary={fullSummary}
         isStacked={isStacked}
       />
-
-      {/* A stacked row opens on tap like the wide one; the kebab alone ends it, on the trailing rail. */}
-      <View style={isStacked ? styles.trailingStacked : styles.trailing}>
-        <View style={kebabVisibilityStyle} pointerEvents={showRowAffordances ? "auto" : "none"}>
-          <AgentProfileRowMenu
-            profileId={profile.id}
-            profileName={profile.name}
-            isFirst={isFirst}
-            isLast={isLast}
-            reorderable={reorderable}
-            menuProps={menuProps}
-            onEdit={handleEdit}
-            onDuplicate={handleDuplicate}
-            onMoveUp={handleMoveUp}
-            onMoveDown={handleMoveDown}
-            onMoveToTop={handleMoveToTop}
-            onRemove={handleRemove}
-          />
-        </View>
-        {isStacked ? null : (
-          <PressRowPassThrough style={styles.chevron} {...HIDDEN_FROM_ASSISTIVE_TECH}>
-            <ThemedChevronRight
-              size={ICON_SIZE.sm}
-              uniProps={isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping}
-            />
-          </PressRowPassThrough>
-        )}
-      </View>
-
-      {reorderable ? (
-        <DraggableListHandle
-          accessibilityLabel={t("settings.host.agentProfiles.reorderProfile", {
-            name: profile.name,
-          })}
-          style={gripStyle}
-          testID={`agent-profile-drag-${profile.id}`}
-        >
-          <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
-        </DraggableListHandle>
-      ) : null}
     </PressRow>
   );
 }
@@ -472,11 +486,13 @@ const styles = StyleSheet.create((theme) => ({
   rowSelected: {
     backgroundColor: theme.colors.surface3,
   },
+  // In the content, which spans the row inside its padding: the bar reaches back to the row's
+  // edge and ends a little inside its top and bottom.
   selectedIndicator: {
     position: "absolute",
-    left: 0,
-    top: theme.spacing[2],
-    bottom: theme.spacing[2],
+    left: -theme.spacing[4],
+    top: theme.spacing[2] - theme.spacing[3],
+    bottom: theme.spacing[2] - theme.spacing[3],
     width: theme.borderWidth[2],
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.accent,
@@ -514,6 +530,7 @@ const styles = StyleSheet.create((theme) => ({
   columns: {
     flex: 1,
     minWidth: 0,
+    alignSelf: "stretch",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[4],
@@ -568,6 +585,7 @@ const styles = StyleSheet.create((theme) => ({
   stackedMain: {
     flex: 1,
     minWidth: 0,
+    alignSelf: "stretch",
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[3],
@@ -587,25 +605,30 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     marginTop: theme.spacing[0.5],
   },
-  trailing: {
-    width: ROSTER_TRAILING_WIDTH,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: theme.spacing[1],
-    flexShrink: 0,
-  },
-  trailingStacked: {
-    flexShrink: 0,
-    marginRight: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
-    marginVertical: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
-  },
+  // The kebab and chevron end the row in the roster header's trailing column, the kebab a
+  // spacing[1] before the chevron.
   kebabSlot: {
+    marginLeft: mapLayout(
+      ROSTER_TRAILING_WIDTH,
+      (width) =>
+        width -
+        ICON_BUTTON_SIZES.small.pointer -
+        theme.spacing[1] -
+        (ICON_SIZE.sm - theme.spacing[1]),
+    ),
     alignItems: "center",
     justifyContent: "center",
   },
-  // Optical: matches SettingsRowHeader so the chevron sits on the card's trailing rail.
+  kebabStacked: {
+    marginRight: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
+    marginVertical: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // Optical: matches SettingsRowHeader so the chevron sits on the card's trailing rail. It sits a
+  // spacing[1] after the kebab, closer than the row's gap.
   chevron: {
+    marginLeft: theme.spacing[1] - theme.spacing[2],
     marginRight: -theme.spacing[1],
   },
 }));

@@ -4,7 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { DensityIcon } from "@/components/ui/density-icon";
-import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
+import { PressRow } from "@/components/ui/press-row";
 import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import {
   SIDEBAR_CONTENT_END_INSET,
@@ -67,6 +67,22 @@ export function SidebarSectionHeader({
   const tone = lit ? "foreground" : "foregroundMuted";
 
   const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
+  const actionSlot = useMemo(
+    () => (actions ? <View style={styles.actions}>{actions}</View> : null),
+    [actions],
+  );
+  const trailingChevron = useMemo(
+    () =>
+      chevron === "trailing" ? (
+        <SidebarGroupChevron
+          collapsed={collapsed}
+          opens={opens}
+          color={tone}
+          testID={`${testID}-chevron`}
+        />
+      ) : null,
+    [chevron, collapsed, opens, tone, testID],
+  );
 
   // Hover is the press target's own: an action's menu is a portal that React counts as inside the
   // header, so a hover tracked on the row stays lit when that menu closes away from the pointer.
@@ -82,42 +98,33 @@ export function SidebarSectionHeader({
       onHoverOut={handleHoverOut}
       highlightStyle={sidebarGroupStyles.headerPressed}
       pressTestID={testID}
+      contentStyle={styles.content}
+      actions={actionSlot}
+      trailing={trailingChevron}
     >
       {icon ? (
-        <PressRowPassThrough style={styles.iconSlot} aria-hidden>
+        <View style={styles.iconSlot} aria-hidden>
           <DensityIcon icon={icon} size="sm" color={tone} />
-        </PressRowPassThrough>
+        </View>
       ) : null}
       {/* The press target carries the title and state; a screen reader reads the header once. */}
-      <PressRowPassThrough style={styles.titleSlot} aria-hidden>
-        <Text
-          style={lit ? styles.titleLit : styles.title}
-          numberOfLines={1}
-          testID={`${testID}-title`}
-        >
-          {title}
-        </Text>
-      </PressRowPassThrough>
+      <Text
+        style={lit ? styles.titleLit : styles.title}
+        numberOfLines={1}
+        aria-hidden
+        testID={`${testID}-title`}
+      >
+        {title}
+      </Text>
       {chevronAfterTitle ? (
-        <PressRowPassThrough aria-hidden testID={`${testID}-chevron`}>
+        <View aria-hidden testID={`${testID}-chevron`}>
           {/* Passive chrome behind the muted title: the bar's fold state, never its subject. */}
           <DensityIcon
             icon={collapsed ? ChevronRight : ChevronDown}
             size="xs"
             color="foregroundExtraMuted"
           />
-        </PressRowPassThrough>
-      ) : null}
-      <PressRowPassThrough style={styles.spacer} />
-      {actions ? <View style={styles.actions}>{actions}</View> : null}
-      {/* The group chevron is a view that lets presses through on its own. */}
-      {chevron === "trailing" ? (
-        <SidebarGroupChevron
-          collapsed={collapsed}
-          opens={opens}
-          color={tone}
-          testID={`${testID}-chevron`}
-        />
+        </View>
       ) : null}
     </PressRow>
   );
@@ -154,20 +161,23 @@ const styles = StyleSheet.create((theme) => {
       alignItems: "center",
       justifyContent: "center",
     },
-    titleSlot: {
+    // Takes the free space, so the actions and a trailing chevron end the bar.
+    content: {
+      flex: 1,
       minWidth: 0,
-      flexShrink: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
     },
     title: {
       ...title,
+      flexShrink: 1,
       color: theme.colors.foregroundMuted,
     },
     titleLit: {
       ...title,
+      flexShrink: 1,
       color: theme.colors.foreground,
-    },
-    spacer: {
-      flex: 1,
     },
     actions: {
       flexDirection: "row",

@@ -38,7 +38,7 @@ import {
 } from "@/components/mobile-model-page-view";
 import { SettingsCard } from "@/components/settings";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { PressRow, PressRowPassThrough } from "@/components/ui/press-row";
+import { PressRow } from "@/components/ui/press-row";
 import {
   FlatList as SheetFlatList,
   ScrollView as SheetScrollView,
@@ -423,7 +423,7 @@ export function CollapsibleProfilesCard({
         leading={leading}
         title={t("modelSelector.profiles")}
         expanded={expanded}
-        trailing={trailingAction}
+        action={trailingAction}
         onToggle={onToggle}
         testID="agent-controls-profiles"
       />
@@ -544,14 +544,18 @@ function CollapsibleSectionHeader({
   leading,
   title,
   expanded,
-  trailing,
+  action,
+  status,
   onToggle,
   testID,
 }: {
   leading: ReactNode;
   title: string;
   expanded: boolean;
-  trailing?: ReactNode;
+  /** A control before the chevron; it takes its own presses. */
+  action?: ReactNode;
+  /** A passive mark before the chevron, such as a spinner. */
+  status?: ReactNode;
   onToggle?: () => void;
   testID: string;
 }) {
@@ -562,23 +566,25 @@ function CollapsibleSectionHeader({
   );
   const content = (
     <>
-      <PressRowPassThrough style={styles.glyph}>{leading}</PressRowPassThrough>
-      <PressRowPassThrough style={styles.sectionTitleWrap}>
-        <Text style={styles.sectionTitle} numberOfLines={1} testID={onToggle ? undefined : testID}>
-          {title}
-        </Text>
-      </PressRowPassThrough>
-      <View style={[styles.sectionTrailing, styles.boxNone]}>
-        {trailing}
-        {onToggle ? (
-          <PressRowPassThrough style={[styles.chevronSlot, expanded && styles.chevronExpanded]}>
-            <ThemedChevronDown size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
-          </PressRowPassThrough>
-        ) : null}
-      </View>
+      <View style={styles.glyph}>{leading}</View>
+      <Text
+        style={styles.sectionTitle}
+        numberOfLines={1}
+        testID={onToggle ? undefined : testID}
+      >
+        {title}
+      </Text>
     </>
   );
-  if (!onToggle) return <View style={styles.sectionHeader}>{content}</View>;
+  if (!onToggle) {
+    return (
+      <View style={styles.sectionHeader}>
+        <View style={styles.sectionContent}>{content}</View>
+        {action}
+        {status}
+      </View>
+    );
+  }
   return (
     <PressRow
       {...webExpandedProps}
@@ -589,6 +595,17 @@ function CollapsibleSectionHeader({
       accessibilityState={accessibilityState}
       highlightStyle={styles.sectionHeaderPressed}
       pressTestID={testID}
+      contentStyle={styles.sectionContent}
+      actions={action}
+      trailing={
+        <>
+          {status}
+          <View style={[styles.chevronSlot, expanded && styles.chevronExpanded]}>
+            <ThemedChevronDown size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
+          </View>
+        </>
+      }
+      trailingStyle={styles.sectionTrailing}
     >
       {content}
     </PressRow>
@@ -609,7 +626,7 @@ function ProfilesSectionHeader({
     () => <ThemedLayers size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />,
     [],
   );
-  const trailing = useMemo(
+  const action = useMemo(
     () => (expanded && onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null),
     [expanded, onEditProfiles],
   );
@@ -618,7 +635,7 @@ function ProfilesSectionHeader({
       leading={leading}
       title={t("modelSelector.profiles")}
       expanded={expanded}
-      trailing={trailing}
+      action={action}
       onToggle={onToggle}
       testID={expanded ? "model-profiles-section" : "model-picker-rail-profiles"}
     />
@@ -642,39 +659,39 @@ function ProviderSectionHeader({
     ),
     [section.providerId, serverId],
   );
-  const trailing = useMemo(() => {
-    if (section.expanded) {
-      return serverId ? (
+  const action = useMemo(
+    () =>
+      section.expanded && serverId ? (
         <CustomizeProviderButton
           serverId={serverId}
           providerId={section.providerId}
           providerLabel={section.label}
         />
-      ) : null;
-    }
+      ) : null,
+    [section.expanded, section.label, section.providerId, serverId],
+  );
+  const status = useMemo(() => {
+    if (section.expanded) return null;
     if (section.status === "loading") {
       return (
-        <PressRowPassThrough style={styles.spinner}>
+        <View style={styles.spinner}>
           <ThemedLoadingSpinner size="small" uniProps={foregroundMutedMapping} />
-        </PressRowPassThrough>
+        </View>
       );
     }
     if (section.status === "error") {
-      return (
-        <PressRowPassThrough>
-          <ThemedAlertTriangle size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
-        </PressRowPassThrough>
-      );
+      return <ThemedAlertTriangle size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />;
     }
     return null;
-  }, [section.expanded, section.label, section.providerId, section.status, serverId]);
+  }, [section.expanded, section.status]);
 
   return (
     <CollapsibleSectionHeader
       leading={leading}
       title={section.label}
       expanded={section.expanded}
-      trailing={trailing}
+      action={action}
+      status={status}
       onToggle={collapsible ? onToggle : undefined}
       testID={
         section.expanded
@@ -861,19 +878,21 @@ const styles = StyleSheet.create((theme) => ({
   sectionHeaderPressed: {
     backgroundColor: theme.colors.surface2,
   },
-  boxNone: {
-    pointerEvents: "box-none",
-  },
   glyph: {
     width: 16,
     alignItems: "center",
     justifyContent: "center",
   },
-  sectionTitleWrap: {
+  // Takes the free space, so the action and the chevron end the header.
+  sectionContent: {
     flex: 1,
     minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
   },
   sectionTitle: {
+    flexShrink: 1,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foreground,
