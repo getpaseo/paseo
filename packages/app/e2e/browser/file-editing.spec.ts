@@ -592,6 +592,22 @@ test.describe("CodeMirror workspace file editing", () => {
     ).toHaveCSS("font-family", "monospace");
   });
 
+  test("shows the full file tab title when the workspace row has room", async ({
+    page,
+    withWorkspace,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    const workspace = await withWorkspace({ prefix: "wide-file-tab-" });
+    const name = "workspace-tab-layout-regression-notes.md";
+    await writeFile(path.join(workspace.repoPath, name), "# Layout notes\n");
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, name);
+    const tab = page.getByTestId(`workspace-tab-file_${name}`).filter({ visible: true });
+    const label = tab.getByText(name, { exact: true });
+    await expect(label).toBeVisible();
+    await expect.poll(() => label.evaluate(hasHorizontalOverflow)).toBe(false);
+  });
+
   test("wraps Markdown while source code remains horizontally scrollable", async ({
     page,
     withWorkspace,
