@@ -17271,6 +17271,94 @@ test("an agent is waiting on its counted background work plus the agents it awai
   expect(events).toContainEqual({ type: "waiting_on", agentId: snapshot.id });
 });
 
+async function createProviderSubagentWaitingFixture() {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-provider-waiting-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let activeSession: TestAgentSession | null = null;
+  class ProviderSubagentClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      activeSession = new TestAgentSession(config);
+      return activeSession;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ProviderSubagentClient() },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000204",
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const events: AgentManagerEvent[] = [];
+  manager.subscribe((event) => events.push(event), { agentId: agent.id, replayState: false });
+  const pushChild = (id: string, status: "running" | "completed") => {
+    activeSession?.pushEvent({
+      type: "provider_subagent",
+      provider: "codex",
+      event: { type: "upsert", id, title: "Child", status },
+    });
+  };
+  const providerEvents = () => events.filter((event) => event.type === "provider_subagent");
+  const waitingEvents = () => events.filter((event) => event.type === "waiting_on");
+  return { manager, agent, events, pushChild, providerEvents, waitingEvents };
+}
+
+test("running provider subagents count toward waitingOn and stop counting when they end", async () => {
+  const { manager, agent, pushChild } = await createProviderSubagentWaitingFixture();
+  expect(manager.getAgentWaitingOn(agent.id)).toBe(0);
+  pushChild("child-1", "running");
+  await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(1));
+  pushChild("child-2", "running");
+  await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(2));
+  pushChild("child-1", "completed");
+  await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(1));
+  pushChild("child-2", "completed");
+  await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(0));
+});
+
+test("running provider subagents announce every change of waitingOn", async () => {
+  const { agent, events, pushChild, providerEvents, waitingEvents } =
+    await createProviderSubagentWaitingFixture();
+  pushChild("child-1", "running");
+  await vi.waitFor(() => expect(waitingEvents()).toHaveLength(1));
+  expect(events).toContainEqual({ type: "waiting_on", agentId: agent.id });
+  pushChild("child-1", "running");
+  await vi.waitFor(() => expect(providerEvents()).toHaveLength(2));
+  expect(waitingEvents()).toHaveLength(1);
+  pushChild("child-2", "running");
+  await vi.waitFor(() => expect(waitingEvents()).toHaveLength(2));
+  pushChild("child-1", "completed");
+  await vi.waitFor(() => expect(waitingEvents()).toHaveLength(3));
+  pushChild("child-2", "completed");
+  await vi.waitFor(() => expect(waitingEvents()).toHaveLength(4));
+  expect(waitingEvents()).toEqual(
+    Array.from({ length: 4 }, () => ({ type: "waiting_on", agentId: agent.id })),
+  );
+});
+
+test("closing the runtime of an agent with running provider subagents returns waitingOn to zero and announces it", async () => {
+  const { manager, agent, pushChild, waitingEvents } = await createProviderSubagentWaitingFixture();
+  pushChild("child-1", "running");
+  await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(1));
+  const beforeClose = waitingEvents().length;
+  await manager.closeAgent(agent.id);
+  expect(manager.getAgentWaitingOn(agent.id)).toBe(0);
+  expect(waitingEvents().slice(beforeClose)).toContainEqual({
+    type: "waiting_on",
+    agentId: agent.id,
+  });
+});
+
+test("a provider subagent that is not running adds nothing to waitingOn", async () => {
+  const { manager, agent, pushChild, providerEvents, waitingEvents } =
+    await createProviderSubagentWaitingFixture();
+  pushChild("child-1", "completed");
+  await vi.waitFor(() => expect(providerEvents()).toHaveLength(1));
+  expect(manager.getAgentWaitingOn(agent.id)).toBe(0);
+  expect(waitingEvents()).toHaveLength(0);
+});
+
 test("PR watches count toward waitingOn across idle runtime cleanup while heartbeats stay excluded", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-pr-watch-waiting-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

@@ -299,6 +299,15 @@ function parseBackgroundShellMs(prompt: AgentPromptInput): number | null {
   return Number.isSafeInteger(durationMs) ? Math.min(durationMs, MAX_HELD_TOOL_CALL_MS) : null;
 }
 
+function parseProviderSubagentMs(prompt: AgentPromptInput): number | null {
+  const match = /start a provider subagent for (\d+)ms/i.exec(promptToText(prompt));
+  if (!match) {
+    return null;
+  }
+  const durationMs = Number(match[1]);
+  return Number.isSafeInteger(durationMs) ? Math.min(durationMs, MAX_HELD_TOOL_CALL_MS) : null;
+}
+
 function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | null {
   const match = /^emit settled assistant image markdown:\s*(!\[[^\]\r\n]*\]\(.+\))\s*$/i.exec(
     promptToText(prompt),
@@ -972,6 +981,7 @@ export class MockLoadTestAgentSession implements AgentSession {
     const steeringReplayShape = parseSteeringReplayShape(prompt);
     const heldToolCallMs = parseHeldToolCallMs(prompt);
     const backgroundShellMs = parseBackgroundShellMs(prompt);
+    const providerSubagentMs = parseProviderSubagentMs(prompt);
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
@@ -992,6 +1002,8 @@ export class MockLoadTestAgentSession implements AgentSession {
         this.scheduleHeldToolCallTurn(turn, heldToolCallMs);
       } else if (backgroundShellMs !== null) {
         this.scheduleBackgroundShellTurn(turn, backgroundShellMs);
+      } else if (providerSubagentMs !== null) {
+        this.scheduleProviderSubagentTurn(turn, providerSubagentMs);
       } else if (steeringReplayShape) {
         this.scheduleSteeringReplayTurn(turn, steeringReplayShape);
       } else if (this.streamingAssistantResponse !== null) {
@@ -1416,6 +1428,39 @@ export class MockLoadTestAgentSession implements AgentSession {
       this.emitSettledAssistantTurn(turn, "Started a background shell command.");
       const finish = setTimeout(() => {
         this.emit({ type: "background_work", provider: this.provider, items: [] });
+      }, durationMs);
+      finish.unref?.();
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleProviderSubagentTurn(turn: ActiveTurn, durationMs: number): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      this.emit({
+        type: "provider_subagent",
+        provider: this.provider,
+        event: {
+          type: "upsert",
+          id: `${turn.turnId}:subagent`,
+          title: "Background child",
+          status: "running",
+        },
+      });
+      this.emitSettledAssistantTurn(turn, "Started a provider subagent.");
+      const finish = setTimeout(() => {
+        this.emit({
+          type: "provider_subagent",
+          provider: this.provider,
+          event: {
+            type: "upsert",
+            id: `${turn.turnId}:subagent`,
+            title: "Background child",
+            status: "completed",
+          },
+        });
       }, durationMs);
       finish.unref?.();
     }, 0);

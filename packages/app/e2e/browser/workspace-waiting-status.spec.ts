@@ -223,3 +223,85 @@ test.describe("Waiting on background work", () => {
     }
   });
 });
+
+async function readWaitingOn(
+  client: MockAgentWorkspace["client"],
+  agentId: string,
+): Promise<number> {
+  const result = await client.fetchAgent({ agentId });
+  const waitingOn = (result?.agent as { waitingOn?: number } | undefined)?.waitingOn;
+  return typeof waitingOn === "number" ? waitingOn : 0;
+}
+
+test.describe("Waiting on provider subagents", () => {
+  test.describe.configure({ timeout: 120_000 });
+  const seeded: MockAgentWorkspace[] = [];
+
+  test.afterEach(async () => {
+    for (const workspace of seeded.splice(0)) await workspace.cleanup();
+  });
+
+  test("the agent's tab shows waiting, not the finished dot, while a provider subagent runs", async ({
+    page,
+  }) => {
+    const subject = await seedMockAgentWorkspace({
+      repoPrefix: "provider-waiting-tab-",
+      title: "Provider child parent",
+      initialPrompt: "Please start a provider subagent for 90000ms.",
+    });
+    seeded.push(subject);
+    await openAgentRoute(page, { workspaceId: subject.workspaceId, agentId: subject.agentId });
+    const tab = page.getByTestId(`workspace-tab-agent_${subject.agentId}`).first();
+    await expect(tab.getByLabel("Agent waiting")).toBeVisible({ timeout: 30_000 });
+  });
+
+  test("the tab leaves the waiting mark and the row shows the unread dot once the provider subagent ends", async ({
+    page,
+  }) => {
+    const other = await seedMockAgentWorkspace({
+      repoPrefix: "provider-waiting-other-",
+      title: "Other agent",
+      initialPrompt: "Finish this turn.",
+    });
+    seeded.push(other);
+    await other.client.waitForFinish(other.agentId, 20_000);
+    await other.client.clearWorkspaceAttention(other.workspaceId);
+    await openAgentRoute(page, { workspaceId: other.workspaceId, agentId: other.agentId });
+
+    // Stay here. The subject's turn ends as soon as the provider subagent
+    // starts, and that finish marks the workspace unread. Opening the subject
+    // clears the unread, and the subagent's own end does not mark it again.
+    // The row is not a clock: while the subagent runs the workspace bucket is
+    // running, which outranks waiting, so the waiting mark never shows.
+    // waitingOn on the daemon client does count that subagent.
+    const subject = await seedMockAgentWorkspace({
+      repoPrefix: "provider-waiting-end-",
+      title: "Provider child parent",
+      initialPrompt: `Please start a provider subagent for ${BACKGROUND_COMMAND_MS}ms.`,
+    });
+    seeded.push(subject);
+    await expect
+      .poll(async () => readWaitingOn(subject.client, subject.agentId), {
+        timeout: 30_000,
+        intervals: [250],
+        message:
+          "a running provider subagent must raise waitingOn; 0 means the row is the finished unread dot",
+      })
+      .toBeGreaterThan(0);
+    await expect
+      .poll(async () => readWaitingOn(subject.client, subject.agentId), {
+        timeout: BACKGROUND_COMMAND_MS + 15_000,
+        intervals: [250],
+        message: "waitingOn must return to 0 once the provider subagent ends",
+      })
+      .toBe(0);
+
+    const row = workspaceRow(page, subject.workspaceId);
+    await expect(row.getByTestId("workspace-status-indicator-attention")).toBeVisible({
+      timeout: 15_000,
+    });
+    await openAgentRoute(page, { workspaceId: subject.workspaceId, agentId: subject.agentId });
+    const tab = page.getByTestId(`workspace-tab-agent_${subject.agentId}`).first();
+    await expect(tab.getByLabel("Agent waiting")).toHaveCount(0);
+  });
+});
