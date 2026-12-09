@@ -120,6 +120,77 @@ export async function findSteeredMessageParent(
   return null;
 }
 
+interface ForkOrigin {
+  sessionId: string;
+  messageUuid: string;
+}
+
+/** Each message of a session by uuid, with the message of the parent session it was copied from. */
+async function readForkOrigins(transcriptPath: string): Promise<Map<string, ForkOrigin | null>> {
+  const origins = new Map<string, ForkOrigin | null>();
+  let text: string;
+  try {
+    text = await readFile(transcriptPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return origins;
+    throw error;
+  }
+  for (const line of text.split("\n")) {
+    if (!line.includes('"uuid"')) continue;
+    let record: {
+      uuid?: unknown;
+      forkedFrom?: { sessionId?: unknown; messageUuid?: unknown };
+    };
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof record.uuid !== "string") continue;
+    const from = record.forkedFrom;
+    origins.set(
+      record.uuid,
+      typeof from?.sessionId === "string" && typeof from.messageUuid === "string"
+        ? { sessionId: from.sessionId, messageUuid: from.messageUuid }
+        : null,
+    );
+  }
+  return origins;
+}
+
+/**
+ * The uuid a message has in the current session. A fork copies every message it keeps under a new
+ * uuid and records the original in `forkedFrom`, while Paseo's timeline keeps the uuid the message
+ * had when it was sent. Walks each current message back through the sessions it was copied from,
+ * and returns the one that descends from `messageId`. Null when none does.
+ */
+export async function findForkCopy(input: {
+  sessionId: string;
+  messageId: string;
+  transcriptPathOf: (sessionId: string) => Promise<string | null>;
+}): Promise<string | null> {
+  const sessions = new Map<string, Map<string, ForkOrigin | null>>();
+  const originsOf = async (sessionId: string): Promise<Map<string, ForkOrigin | null>> => {
+    const known = sessions.get(sessionId);
+    if (known) return known;
+    const transcriptPath = await input.transcriptPathOf(sessionId);
+    const origins = transcriptPath ? await readForkOrigins(transcriptPath) : new Map();
+    sessions.set(sessionId, origins);
+    return origins;
+  };
+  const current = await originsOf(input.sessionId);
+  for (const [uuid, firstOrigin] of current) {
+    let origin = firstOrigin;
+    const visited = new Set<string>();
+    while (origin && !visited.has(origin.sessionId)) {
+      if (origin.messageUuid === input.messageId) return uuid;
+      visited.add(origin.sessionId);
+      origin = (await originsOf(origin.sessionId)).get(origin.messageUuid) ?? null;
+    }
+  }
+  return null;
+}
+
 export async function revertClaudeConversation(input: {
   sdk: ClaudeRewindSdk;
   sessionId: string | null;
