@@ -13,6 +13,8 @@ import {
   useIsLastWorkspaceSelectionHydrated,
   useLastWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import { selectSettingsSidebarWorkspace } from "./model";
 import { requestSettingsSidebarClose, settingsPresentation as selection } from "./session";
 
 function presentSettingsContent(): void {
@@ -75,6 +77,16 @@ export function useSettingsSidebarPresentation(
     return "suspended";
   }
   return presentation;
+}
+
+export function useSettingsSidebarWorkspace(): ActiveWorkspaceSelection | null {
+  const workspace = useStore(selection.store, selectSettingsSidebarWorkspace);
+  const pathname = usePathname();
+  const compact = useIsCompactFormFactor();
+  if (compact && (pathname === "/settings" || pathname.startsWith("/settings/"))) {
+    return workspace;
+  }
+  return null;
 }
 
 // Native layout precedes screen appearance; start sliding the sidebar away once the native

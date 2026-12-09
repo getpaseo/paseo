@@ -9,8 +9,8 @@ interface SettingsRouteEntry {
 }
 
 export type SettingsSidebarVisit =
-  | (ActiveWorkspaceSelection & { phase: "opening" | "open" | "completing" })
-  | (ActiveWorkspaceSelection & { phase: "closing"; closeRevision: number });
+  | { workspace: ActiveWorkspaceSelection; phase: "opening" | "open" | "completing" }
+  | { workspace: ActiveWorkspaceSelection; phase: "closing"; closeRevision: number };
 
 export type SettingsSidebarCloseDecision =
   | { kind: "none" }
@@ -22,6 +22,12 @@ export type SettingsRouteExitSidebarAction = "none" | "discard" | "restore";
 interface SettingsSelectionState {
   selectedServerId: string | null;
   sidebarReturn: SettingsSidebarVisit | null;
+}
+
+export function selectSettingsSidebarWorkspace(
+  state: SettingsSelectionState,
+): ActiveWorkspaceSelection | null {
+  return state.sidebarReturn?.workspace ?? null;
 }
 
 export function createSettingsPresentation() {
@@ -36,7 +42,12 @@ export function createSettingsPresentation() {
   let settledPanel: MobilePanelSelection = { target: "agent", revision: 0 };
 
   function beginSidebarVisit(workspace: ActiveWorkspaceSelection) {
-    store.setState({ sidebarReturn: { ...workspace, phase: "opening" } });
+    store.setState({
+      sidebarReturn: {
+        workspace: { serverId: workspace.serverId, workspaceId: workspace.workspaceId },
+        phase: "opening",
+      },
+    });
   }
 
   function presentContent(): boolean {
@@ -44,8 +55,7 @@ export function createSettingsPresentation() {
     if (origin?.phase !== "opening") return false;
     store.setState({
       sidebarReturn: {
-        serverId: origin.serverId,
-        workspaceId: origin.workspaceId,
+        workspace: origin.workspace,
         phase: "open",
       },
     });
@@ -60,18 +70,20 @@ export function createSettingsPresentation() {
     if (!origin || origin.phase === "completing") return { kind: "none" };
     if (origin.phase === "closing") return { kind: "closing" };
 
-    const destination = { serverId: origin.serverId, workspaceId: origin.workspaceId };
+    const destination = origin.workspace;
     const isSidebarCovered =
       input.panel.target === "agent-list" &&
       settledPanel.target === "agent-list" &&
       settledPanel.revision === input.panel.revision;
     if (isSidebarCovered) {
-      store.setState({ sidebarReturn: { ...destination, phase: "completing" } });
+      store.setState({ sidebarReturn: { workspace: destination, phase: "completing" } });
       return { kind: "complete", destination };
     }
 
     const closeRevision = input.openSidebar();
-    store.setState({ sidebarReturn: { ...destination, phase: "closing", closeRevision } });
+    store.setState({
+      sidebarReturn: { workspace: destination, phase: "closing", closeRevision },
+    });
     return { kind: "closing" };
   }
 
@@ -85,13 +97,17 @@ export function createSettingsPresentation() {
     ) {
       return null;
     }
-    const destination = { serverId: origin.serverId, workspaceId: origin.workspaceId };
-    store.setState({ sidebarReturn: { ...destination, phase: "completing" } });
+    const destination = origin.workspace;
+    store.setState({ sidebarReturn: { workspace: destination, phase: "completing" } });
     return destination;
   }
 
   function clearSidebarReturn() {
     if (store.getState().sidebarReturn) store.setState({ sidebarReturn: null });
+  }
+
+  function getSidebarWorkspace(): ActiveWorkspaceSelection | null {
+    return selectSettingsSidebarWorkspace(store.getState());
   }
 
   function attachSidebar() {
@@ -121,8 +137,8 @@ export function createSettingsPresentation() {
       let sidebarAction: SettingsRouteExitSidebarAction = "none";
       if (origin !== null) {
         const matchesOrigin =
-          origin.serverId === destination?.serverId &&
-          origin.workspaceId === destination?.workspaceId;
+          origin.workspace.serverId === destination?.serverId &&
+          origin.workspace.workspaceId === destination?.workspaceId;
         if (!matchesOrigin) {
           sidebarAction = "discard";
         } else if (origin.phase !== "completing") {
@@ -164,6 +180,7 @@ export function createSettingsPresentation() {
     beginSidebarClose,
     syncSettledPanel,
     clearSidebarReturn,
+    getSidebarWorkspace,
     presentContent,
   };
 }

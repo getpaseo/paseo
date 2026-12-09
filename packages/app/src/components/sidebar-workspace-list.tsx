@@ -32,6 +32,7 @@ import {
   useActiveWorkspaceSelection,
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { density, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -2243,8 +2244,10 @@ function ProjectModeList({
     () => Boolean(pathname && parseHostWorkspaceRouteFromPathname(pathname)),
     [pathname],
   );
-  const selectionEnabled = isWorkspaceRoute;
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const routeWorkspaceSelection = useActiveWorkspaceSelection();
+  const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
+  const selectionEnabled = isWorkspaceRoute || settingsSidebarWorkspace !== null;
+  const activeWorkspaceSelection = routeWorkspaceSelection ?? settingsSidebarWorkspace;
   const { pinnedChats, unpinnedProjects } = pinnedGroups;
   const [pinnedChatsExpanded, setPinnedChatsExpanded] = useState(false);
   const togglePinnedChatsExpanded = useCallback(

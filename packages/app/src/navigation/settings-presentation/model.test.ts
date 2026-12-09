@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSettingsPresentation } from "./model";
+import { createSettingsPresentation, selectSettingsSidebarWorkspace } from "./model";
 
 describe("Settings host selection", () => {
   it("keeps picker choices across sections, replacement and Back", () => {
@@ -139,11 +139,14 @@ describe("Settings sidebar return", () => {
     settings.beginSidebarVisit(origin);
     settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
     settings.enterRoute({ key: "appearance", pathname: "/settings/appearance" }, "host");
-    expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "opening" });
+    expect(settings.store.getState().sidebarReturn).toEqual({
+      workspace: origin,
+      phase: "opening",
+    });
 
     expect(settings.presentContent()).toBe(true);
     expect(settings.presentContent()).toBe(false);
-    expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "open" });
+    expect(settings.store.getState().sidebarReturn).toEqual({ workspace: origin, phase: "open" });
 
     settings.syncSettledPanel({ target: "agent", revision: 2 });
 
@@ -160,7 +163,7 @@ describe("Settings sidebar return", () => {
     ).toEqual({ kind: "closing" });
     expect(openCalls).toBe(1);
     expect(settings.store.getState().sidebarReturn).toEqual({
-      ...origin,
+      workspace: origin,
       phase: "closing",
       closeRevision: 3,
     });
@@ -178,7 +181,10 @@ describe("Settings sidebar return", () => {
     expect(settings.syncSettledPanel({ target: "agent-list", revision: 1 })).toBeNull();
     expect(settings.syncSettledPanel({ target: "agent", revision: 2 })).toBeNull();
     expect(settings.syncSettledPanel({ target: "agent-list", revision: 3 })).toEqual(origin);
-    expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "completing" });
+    expect(settings.store.getState().sidebarReturn).toEqual({
+      workspace: origin,
+      phase: "completing",
+    });
 
     // Once completing, removal is no longer intercepted.
     expect(
@@ -272,5 +278,43 @@ describe("Settings sidebar return", () => {
       }),
     ).toEqual({ kind: "none" });
     expect(createSettingsPresentation().store.getState().sidebarReturn).toBeNull();
+  });
+
+  it("keeps the originating workspace selected through every phase of a sidebar visit", () => {
+    const settings = createSettingsPresentation();
+    const origin = { serverId: "host", workspaceId: "workspace" };
+
+    expect(settings.getSidebarWorkspace()).toBeNull();
+    expect(selectSettingsSidebarWorkspace(settings.store.getState())).toBeNull();
+
+    settings.syncSettledPanel({ target: "agent-list", revision: 1 });
+    settings.beginSidebarVisit(origin);
+    const openingSelection = settings.getSidebarWorkspace();
+    expect(openingSelection).toEqual(origin);
+
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    expect(settings.presentContent()).toBe(true);
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    settings.enterRoute({ key: "appearance", pathname: "/settings/appearance" }, "host");
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    settings.syncSettledPanel({ target: "agent", revision: 2 });
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent", revision: 2 },
+        openSidebar: () => 3,
+      }),
+    ).toEqual({ kind: "closing" });
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 3 })).toEqual(origin);
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host");
+    expect(settings.getSidebarWorkspace()).toBeNull();
+    expect(selectSettingsSidebarWorkspace(settings.store.getState())).toBeNull();
   });
 });
