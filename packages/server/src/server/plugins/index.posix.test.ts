@@ -2552,7 +2552,19 @@ describe("PluginService required plugin concurrency", () => {
     const beforeSeenRunning: boolean[] = [];
     const failures: Array<{ pluginId: string; reason: string }> = [];
     let releaseCandidateStart: (() => void) | null = null;
+    let markCandidateStartReached!: () => void;
+    const candidateStartReached = new Promise<void>((resolve) => {
+      markCandidateStartReached = resolve;
+    });
     let releaseDisableSave: (() => void) | null = null;
+    let markDisableSaveReached!: () => void;
+    const disableSaveReached = new Promise<void>((resolve) => {
+      markDisableSaveReached = resolve;
+    });
+    let markSecondStopReached!: () => void;
+    const secondStopReached = new Promise<void>((resolve) => {
+      markSecondStopReached = resolve;
+    });
     let startCount = 0;
     let stopCount = 0;
 
@@ -2568,6 +2580,7 @@ describe("PluginService required plugin concurrency", () => {
         if (startCount === 2) {
           await new Promise<void>((resolve) => {
             releaseCandidateStart = resolve;
+            markCandidateStartReached();
           });
         }
         if (startCount === 3 && failRestore) {
@@ -2578,6 +2591,7 @@ describe("PluginService required plugin concurrency", () => {
       },
       stopPluginById: async (pluginId) => {
         stopCount += 1;
+        if (stopCount >= 2) markSecondStopReached();
         return running.delete(pluginId);
       },
       stopAll: async () => running.clear(),
@@ -2614,19 +2628,20 @@ describe("PluginService required plugin concurrency", () => {
     store.patch = async () => {
       await new Promise<void>((resolve) => {
         releaseDisableSave = resolve;
+        markDisableSaveReached();
       });
       throw new Error("disk full");
     };
 
     const updatePromise = service.applyUpdates([preview!.proposal!]);
-    await expect.poll(() => releaseCandidateStart !== null).toBe(true);
+    await candidateStartReached;
 
     const disablePromise = service.disablePlugin("guard");
-    await expect.poll(() => releaseDisableSave !== null).toBe(true);
+    await disableSaveReached;
 
     releaseCandidateStart!();
     const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
-    await expect.poll(() => stopCount >= 2).toBe(true);
+    await secondStopReached;
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(beforeSeenRunning).toEqual([]);
 
