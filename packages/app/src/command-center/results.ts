@@ -408,6 +408,15 @@ export function buildContributionSections(
  */
 export type CommandCenterListDirection = "top-down" | "bottom-up";
 
+/** Which way an arrow key moves the selection: the next result is drawn further from the field. */
+export function moveForArrowKey(
+  direction: CommandCenterListDirection,
+  key: "ArrowUp" | "ArrowDown",
+): "next" | "previous" {
+  const towardNext = direction === "top-down" ? "ArrowDown" : "ArrowUp";
+  return key === towardNext ? "next" : "previous";
+}
+
 export function projectCommandCenterRows(
   sections: readonly CommandCenterResultSection[],
   metrics: CommandCenterListMetrics,

@@ -102,6 +102,7 @@ import { COMMAND_CENTER_SCOPE, useCommandCenterContributions } from "./provider"
 import { createWorkspaceRanker } from "./workspace-search";
 import {
   joinSubtitleParts,
+  moveForArrowKey,
   projectCommandCenterRows,
   type CommandCenterFileResult,
   type CommandCenterListDirection,
@@ -705,9 +706,7 @@ function useCommandCenterState(
         return interaction.confirm(select);
       }
       if (pressed !== "ArrowDown" && pressed !== "ArrowUp") return false;
-      // The next result is the one drawn further from the field.
-      const towardNext = listDirection === "top-down" ? "ArrowDown" : "ArrowUp";
-      return interaction.move(pressed === towardNext ? "next" : "previous");
+      return interaction.move(moveForArrowKey(listDirection, pressed));
     },
     [
       activeSublist,
