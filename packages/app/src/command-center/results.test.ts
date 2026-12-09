@@ -354,6 +354,21 @@ describe("Command Center relevance ordering", () => {
     expect(sectionResultIds(sections)).toEqual(["settings", "reset"]);
   });
 
+  it("hands back the same row for a contribution on every keystroke while ranking it anew", () => {
+    const contributions = [
+      action({ id: "reset", group: "actions", groupRank: 0, rank: 0, title: "Reset device" }),
+      action({ id: "settings", group: "actions", groupRank: 0, rank: 1, title: "Settings" }),
+    ];
+    const rowsFor = (query: string) => buildContributionSections(contributions, query)[0]!.results;
+
+    const browsing = rowsFor("");
+    const searching = rowsFor("set");
+    expect(browsing.map((row) => row.id)).toEqual(["reset", "settings"]);
+    expect(searching.map((row) => row.id)).toEqual(["settings", "reset"]);
+    expect(searching[0]).toBe(browsing[1]);
+    expect(searching[1]).toBe(browsing[0]);
+  });
+
   it("breaks an equal-score tie with registry order, not alphabetically", () => {
     const sections = buildContributionSections(
       [
