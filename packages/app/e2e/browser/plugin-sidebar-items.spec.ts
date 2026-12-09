@@ -448,12 +448,15 @@ test.describe("Plugin sidebar items", () => {
     await approveSidebarPluginsInUi(page);
     const entry = headerRow(page, LEGACY_PLUGIN_ID, "entry");
     await expect(entry).toBeVisible({ timeout: 30_000 });
+    // The entry is the row's press target, which lies under its content, so the icon is a
+    // sibling of it inside the row.
+    const entryIconLocator = entry.locator("xpath=..").locator("svg");
     let entryIcon = "";
 
     await test.step("the saved order and visibility still apply", async () => {
       await expect(entry).toHaveAccessibleName("Legacy entry");
-      await expect(entry.locator("svg")).toHaveCount(1);
-      entryIcon = await entry.locator("svg").innerHTML();
+      await expect(entryIconLocator).toHaveCount(1);
+      entryIcon = await entryIconLocator.innerHTML();
       await expect(headerRow(page, LEGACY_PLUGIN_ID, "hidden")).toHaveCount(0);
       const entryBox = (await entry.boundingBox())!;
       const newWorkspaceBox = (await visibleTestId(
