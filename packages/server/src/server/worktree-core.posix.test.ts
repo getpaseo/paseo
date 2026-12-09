@@ -1036,21 +1036,12 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
         second.worktree.worktreePath,
         `branch.${second.worktree.branchName}.pushRemote`,
       );
-      const pushRefspec = getGitConfigValue(
-        second.worktree.worktreePath,
-        "remote.paseo-pr-14.push",
-      );
-      const pushRemoteUrl = getGitConfigValue(
-        second.worktree.worktreePath,
-        "remote.paseo-pr-14.url",
-      );
       const metadata = await readPaseoWorktreeMetadata(second.worktree.worktreePath);
       const facts = await getCheckoutSnapshotFacts(second.worktree.worktreePath, { paseoHome });
 
       expect(second.worktree.branchName).toBe("feature/gitlab-mr-1");
       expect(pushRemote).toBeNull();
-      expect(pushRefspec).toBeNull();
-      expect(pushRemoteUrl).toBeNull();
+      expect(git(repoDir, "remote")).not.toMatch(/^paseo-pr-/m);
       expect(metadata?.changeRequestLookupTarget).toEqual({
         headRef: "feature/gitlab-mr",
         changeRequestNumber: 14,
@@ -1220,6 +1211,47 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       },
     );
 
+    test("keeps renamed PR worktrees pushing to their own repositories when PR numbers match", async () => {
+      const { tempDir, repoDir, remoteDir, paseoHome } = createSameRepoGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const headRef = "daemon-shutdown-diagnostics";
+      const prRef = "refs/pull/1790/head";
+      const upstreamDir = path.join(tempDir, "upstream.git");
+      git(repoDir, "clone", "--bare", remoteDir, upstreamDir);
+      git(repoDir, `--git-dir=${upstreamDir}`, "update-ref", prRef, "main");
+      git(repoDir, `--git-dir=${upstreamDir}`, "update-ref", `refs/heads/${headRef}`, "main");
+      git(repoDir, "remote", "add", "upstream", upstreamDir);
+      git(repoDir, "branch", headRef);
+
+      const worktrees = [];
+      for (const remoteName of ["origin", "upstream"]) {
+        worktrees.push(
+          await createWorktree({
+            cwd: repoDir,
+            paseoHome,
+            worktreeSlug: `${remoteName}-pr-1790`,
+            source: {
+              kind: "checkout-change-request",
+              forge: "github",
+              changeRequestNumber: 1790,
+              baseRefName: "main",
+              headRef,
+              checkoutRefs: [{ remoteName, remoteRef: prRef }],
+              trackOriginHead: true,
+            },
+          }),
+        );
+      }
+
+      const [fork, upstream] = worktrees;
+      expect(git(fork.worktreePath, "push", "--dry-run", "--porcelain")).toContain(
+        `To ${remoteDir}`,
+      );
+      expect(git(upstream.worktreePath, "push", "--dry-run", "--porcelain")).toContain(
+        `To ${upstreamDir}`,
+      );
+    });
+
     test("pushes a deduplicated same-repo GitHub PR branch to the PR head", async () => {
       const { tempDir, repoDir, remoteDir, paseoHome } = createSameRepoGitHubPrRemoteRepo();
       cleanupPaths.push(tempDir);
@@ -1289,13 +1321,13 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       )
         .toString()
         .trim();
-      const pushRefspec = execFileSync("git", ["config", "remote.paseo-pr-1790.push"], {
+      const pushRefspec = execFileSync("git", ["config", `remote.${pushRemote}.push`], {
         cwd: second.worktree.worktreePath,
         stdio: "pipe",
       })
         .toString()
         .trim();
-      const pushRemoteUrl = execFileSync("git", ["config", "remote.paseo-pr-1790.url"], {
+      const pushRemoteUrl = execFileSync("git", ["config", `remote.${pushRemote}.url`], {
         cwd: second.worktree.worktreePath,
         stdio: "pipe",
       })
@@ -1332,7 +1364,6 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       expect(getBranchUpstream(second.worktree.worktreePath)).toBe(
         "origin/daemon-shutdown-diagnostics",
       );
-      expect(pushRemote).toBe("paseo-pr-1790");
       expect(pushRefspec).toBe("HEAD:refs/heads/daemon-shutdown-diagnostics");
       expect(pushRemoteUrl).toBe(remoteDir);
       expect(remotePrHead).toBe(localHead);
@@ -1447,7 +1478,12 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
         .trim();
       const readme = readFileSync(path.join(result.worktree.worktreePath, "README.md"), "utf8");
       const cleanStatus = await getCheckoutStatus(result.worktree.worktreePath, { paseoHome });
-      const pushRefspec = execFileSync("git", ["config", "remote.paseo-pr-526.push"], {
+      const pushRemote = git(
+        result.worktree.worktreePath,
+        "config",
+        `branch.${result.worktree.branchName}.pushRemote`,
+      );
+      const pushRefspec = execFileSync("git", ["config", `remote.${pushRemote}.push`], {
         cwd: result.worktree.worktreePath,
         stdio: "pipe",
       })
@@ -1497,7 +1533,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       expect(path.basename(result.worktree.worktreePath)).toBe("therainisme-main");
       expect(worktreeBranch).toBe("therainisme/main");
       expect(readme.replace(/\r\n/g, "\n")).toBe("fork pr main branch\n");
-      expect(getBranchUpstream(result.worktree.worktreePath)).toBe("paseo-pr-526/main");
+      expect(getBranchUpstream(result.worktree.worktreePath)).toBe(`${pushRemote}/main`);
       expect(pushRefspec).toBe("HEAD:refs/heads/main");
       expect(cleanStatus).toMatchObject({
         isGit: true,
@@ -1547,7 +1583,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       )
         .toString()
         .trim();
-      const pushRefspec = execFileSync("git", ["config", "remote.paseo-pr-526.push"], {
+      const pushRefspec = execFileSync("git", ["config", `remote.${pushRemote}.push`], {
         cwd: result.worktree.worktreePath,
         stdio: "pipe",
       })
@@ -1582,7 +1618,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
         .trim();
       const trackedPrRemoteHead = execFileSync(
         "git",
-        ["rev-parse", "refs/remotes/paseo-pr-526/main"],
+        ["rev-parse", `refs/remotes/${pushRemote}/main`],
         {
           cwd: result.worktree.worktreePath,
           stdio: "pipe",
@@ -1594,8 +1630,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
 
       expect(result.worktree.branchName).toBe("therainisme/main");
       expect(upstreamBeforePush).toBeNull();
-      expect(getBranchUpstream(result.worktree.worktreePath)).toBe("paseo-pr-526/main");
-      expect(pushRemote).toBe("paseo-pr-526");
+      expect(getBranchUpstream(result.worktree.worktreePath)).toBe(`${pushRemote}/main`);
       expect(pushRefspec).toBe("HEAD:refs/heads/main");
       expect(remotePrHead).toBe(localHead);
       expect(trackedPrRemoteHead).toBe(localHead);
@@ -1648,8 +1683,13 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
 
       expect(first.worktree.branchName).toBe("therainisme/main");
       expect(second.worktree.branchName).toBe("therainisme/main-1");
-      expect(getBranchUpstream(first.worktree.worktreePath)).toBe("paseo-pr-526/main");
-      expect(getBranchUpstream(second.worktree.worktreePath)).toBe("paseo-pr-526/main");
+      const pushRemote = git(
+        first.worktree.worktreePath,
+        "config",
+        `branch.${first.worktree.branchName}.pushRemote`,
+      );
+      expect(getBranchUpstream(first.worktree.worktreePath)).toBe(`${pushRemote}/main`);
+      expect(getBranchUpstream(second.worktree.worktreePath)).toBe(`${pushRemote}/main`);
     });
 
     test("rejects and rolls back a managed fork PR checkout whose HEAD is behind the current PR head", async () => {
@@ -2296,7 +2336,7 @@ exit 1
       });
     });
 
-    test("checks out the base repository's pull request when the fork has its own pull request with that number", async () => {
+    test.each([false, true])("tracks the base PR from a fork (managed: %s)", async (managed) => {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);
       // A fork clone: origin is the fork, upstream is the base repository, and both have a
@@ -2326,6 +2366,13 @@ exit 1
           "refs/pull/42/head",
           pullRequestHeads[name],
         ]);
+        git(
+          repoDir,
+          `--git-dir=${bareDir}`,
+          "update-ref",
+          "refs/heads/feature/base-pr",
+          pullRequestHeads[name],
+        );
       }
       const remotes = [
         { name: "origin", url: "https://github.com/someone/paseo.git", dir: "fork.git" },
@@ -2365,6 +2412,19 @@ exit 1
         resolveGhPath: async () => "/usr/bin/gh",
       });
 
+      const deps: Parameters<typeof createCoreWorktree>[1] = createCoreDeps({ github });
+      if (managed) {
+        deps.worktreeManagers = {
+          hasWorktreeManager: () => true,
+          createWorktree: async (request) => {
+            const managedPath = path.join(tempDir, "managed-base-pr");
+            expect(request.headSha).toBe(pullRequestHeads.base);
+            git(repoDir, "worktree", "add", "-b", "feature/base-pr", managedPath, request.headSha!);
+            return { pluginId: "test-manager", path: managedPath };
+          },
+          removeWorktree: async () => null,
+        };
+      }
       const result = await createCoreWorktree(
         {
           cwd: repoDir,
@@ -2372,11 +2432,31 @@ exit 1
           checkoutSource: { kind: "change_request", forge: "github", number: 42 },
           paseoHome,
         },
-        createCoreDeps({ github }),
+        deps,
       );
 
       expect(result.worktree.branchName).toBe("feature/base-pr");
       expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(pullRequestHeads.base);
+      expect(getBranchUpstream(result.worktree.worktreePath)).toBe("upstream/feature/base-pr");
+
+      const baseRemote = `--git-dir=${path.join(tempDir, "base.git")}`;
+      const nextHead = git(
+        repoDir,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@test.com",
+        baseRemote,
+        "commit-tree",
+        "main^{tree}",
+        "-p",
+        pullRequestHeads.base,
+        "-m",
+        "Update base pull request",
+      );
+      git(repoDir, baseRemote, "update-ref", "refs/heads/feature/base-pr", nextHead);
+      git(result.worktree.worktreePath, "pull", "--ff-only");
+      expect(git(result.worktree.worktreePath, "rev-parse", "HEAD")).toBe(nextHead);
     });
 
     test("branches off a fork pull request's head without checking it out", async () => {
@@ -2464,9 +2544,9 @@ exit 1
         "main",
       );
       expect(git(repoDir, "branch", "--list", "therainisme/main")).toBe("");
-      expect(getGitConfigValue(repoDir, "remote.paseo-pr-526.url")).toBeNull();
+      expect(git(repoDir, "remote")).not.toMatch(/^paseo-pr-/m);
       // Base branch pickers list remote-tracking refs; the fork's head is not one of them.
-      expect(git(repoDir, "for-each-ref", "refs/remotes/paseo-pr-526")).toBe("");
+      expect(git(repoDir, "for-each-ref", "refs/remotes")).not.toContain("refs/remotes/paseo-pr-");
     });
 
     test("branches off a fork pull request in a clone that calls the base repository upstream", async () => {
