@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ComponentType, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
@@ -13,8 +13,12 @@ import {
 } from "@/components/sidebar/sidebar-metrics";
 import { ICON_BUTTON_SIZES, mapLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
-import { placeSidebarNavItemsForPhone, type PhonePlacement } from "@/sidebar-nav/phone-placement";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+import {
+  shownSidebarItems,
+  useSidebarArrangement,
+  type PluginSidebarNavItem,
+  type SidebarArrangement,
+} from "@/sidebar-nav";
 import { UsageSidebarItem, UsageSidebarRoot } from "@/usage";
 import {
   PhoneFloatingControls,
@@ -52,19 +56,26 @@ export function PhoneSidebarChrome({
   children: (top: PhoneListTop) => ReactNode;
 }) {
   const insets = useSafeAreaInsets();
-  const placement = usePhonePlacement();
+  const { arrangement } = useSidebarArrangement("compact");
+  const top = useMemo(
+    () => ({
+      leading: shownSidebarItems(arrangement.listTop),
+      plugins: shownSidebarItems(arrangement.plugins),
+    }),
+    [arrangement],
+  );
   const bottomInsets = useMemo<SidebarListBottomInsets>(
     () => phoneFloatingControlsInsets(insets.bottom),
     [insets.bottom],
   );
-  const leadsWithRow = placement.usage || placement.plugins.length > 0;
+  const leadsWithRow = top.leading.length > 0 || top.plugins.length > 0;
   const topProps = {
-    placement,
+    top,
     closeButton,
     rightInset: insets.right,
     onBeforeNavigate: actions.closeSidebar,
   };
-  const top: PhoneListTop = {
+  const listTop: PhoneListTop = {
     leading: <PhoneListTopView {...topProps} closeKeepsLine={false} />,
     aboveReplacement: <PhoneListTopView {...topProps} closeKeepsLine />,
   };
@@ -72,11 +83,11 @@ export function PhoneSidebarChrome({
     <UsageSidebarRoot>
       <SidebarListBottomInsetsProvider insets={bottomInsets}>
         <SidebarListFirstLineReserveProvider reserve={leadsWithRow ? 0 : CLOSE_BUTTON_SIZE}>
-          {children(top)}
+          {children(listTop)}
         </SidebarListFirstLineReserveProvider>
       </SidebarListBottomInsetsProvider>
       <PhoneFloatingControls
-        placement={placement}
+        more={arrangement.more}
         actions={actions}
         bottomSafeArea={insets.bottom}
       />
@@ -84,50 +95,61 @@ export function PhoneSidebarChrome({
   );
 }
 
-function usePhonePlacement(): PhonePlacement {
-  const { items: header } = useSidebarNavItems("header");
-  const { items: footer } = useSidebarNavItems("footer");
-  return useMemo(() => placeSidebarNavItemsForPhone(header, footer), [header, footer]);
+type ListTopItem = SidebarArrangement<"compact">["listTop"]["entries"][number]["item"];
+
+/** What the list top draws: the Top of list items, then the plugin pills. */
+interface ListTopItems {
+  leading: ListTopItem[];
+  plugins: PluginSidebarNavItem[];
 }
+
+/** A row for each item Top of list can hold. */
+const LIST_TOP_ROWS = {
+  usage: UsageSidebarItem,
+} satisfies Record<ListTopItem["id"], ComponentType>;
 
 /** The close button's frame: one touch target, on the list's first line. */
 const CLOSE_BUTTON_SIZE = TOUCH_TARGET;
 
 /**
- * Usage, then the Plugins group, then the rule above the list. The close button has one frame
+ * Top of list, then the Plugins group, then the rule above the list. The close button has one frame
  * whatever comes first: it is drawn over the end of the list's first line, centred on the
- * trailing glyph rail, and that line's row leaves its end free for it. Usage and the Plugins
+ * trailing glyph rail, and that line's row leaves its end free for it. Top of list and the Plugins
  * header leave it here; the list's first section header reads it from the list's first-line
  * reserve. `closeKeepsLine` gives the button its line to itself, for content that cannot leave
  * room for it.
  */
 function PhoneListTopView({
-  placement,
+  top,
   closeButton,
   rightInset,
   closeKeepsLine,
   onBeforeNavigate,
 }: {
-  placement: PhonePlacement;
+  top: ListTopItems;
   closeButton: ReactNode;
   rightInset: number;
   closeKeepsLine: boolean;
   onBeforeNavigate: () => void;
 }) {
-  const hasPlugins = placement.plugins.length > 0;
-  const leadsWithRow = placement.usage || hasPlugins;
+  const hasLeading = top.leading.length > 0;
+  const hasPlugins = top.plugins.length > 0;
+  const leadsWithRow = hasLeading || hasPlugins;
   const content = (
     <>
-      {placement.usage ? (
-        <View style={styles.usageRow}>
-          <UsageSidebarItem />
-        </View>
-      ) : null}
+      {top.leading.map((item) => {
+        const Row = LIST_TOP_ROWS[item.id];
+        return (
+          <View key={item.key} style={styles.leadingRow}>
+            <Row />
+          </View>
+        );
+      })}
       {hasPlugins ? (
         <PhonePluginsGroup
-          items={placement.plugins}
-          ruled={placement.usage}
-          endReserve={placement.usage ? 0 : CLOSE_BUTTON_SIZE}
+          items={top.plugins}
+          ruled={hasLeading}
+          endReserve={hasLeading ? 0 : CLOSE_BUTTON_SIZE}
           onBeforeNavigate={onBeforeNavigate}
         />
       ) : null}
@@ -143,7 +165,7 @@ function PhoneListTopView({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  usageRow: {
+  leadingRow: {
     minHeight: CLOSE_BUTTON_SIZE,
     justifyContent: "center",
     paddingLeft: theme.spacing[2],

@@ -3297,6 +3297,16 @@ export const en = {
           description:
             "Choose which rows appear at the bottom of the sidebar and in what order. Add project and the icon row always show",
         },
+        listTop: {
+          title: "Top of list",
+          description: "Off, Usage moves to the More menu",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "More menu",
+        },
         moveUp: "Move up",
         moveDown: "Move down",
       },

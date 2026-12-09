@@ -1,7 +1,6 @@
 import { SidebarViewSlot } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
-import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import Server from "lucide-react-native/icons/server";
@@ -14,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -52,13 +52,13 @@ import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
   SIDEBAR_RESIZE_FAIL_OFFSET,
 } from "@/components/sidebar-resize-handle-layout";
-import { HostPicker } from "@/components/hosts/host-picker";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarSelectionHost } from "@/sidebar-selection";
 import { SidebarNavRows, useVisibleSidebarNavItems } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarFooterIconHighlight } from "@/components/sidebar/sidebar-footer-icon-highlight";
 import { SidebarHelpMenu } from "@/components/sidebar/sidebar-help-menu";
+import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { SidebarFooterOverflowMenu } from "@/components/sidebar/sidebar-footer-overflow-menu";
 import {
   resolveSidebarFooterLayout,
@@ -91,10 +91,14 @@ import { RetainedPanelActivity } from "@/components/retained-panel";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
 import { type SidebarGroupMode, useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { useHosts } from "@/runtime/host-runtime";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+import {
+  builtinSidebarNavIcon,
+  builtinSidebarNavLabelKey,
+  shownSidebarItems,
+  useSidebarArrangement,
+  type BuiltinSidebarItemId,
+} from "@/sidebar-nav";
 import { usePanelStore } from "@/stores/panel-store";
 import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
@@ -318,10 +322,6 @@ export const LeftSidebar = memo(function LeftSidebar({
   );
 });
 
-function sidebarHostOptionTestID(serverId: string): string {
-  return `sidebar-host-row-${serverId}`;
-}
-
 function FooterIconButton({
   buttonRef,
   onPress,
@@ -374,7 +374,7 @@ function FooterIconButton({
   );
 }
 
-function SidebarHostPicker({
+function SidebarFooterHostPicker({
   label,
   onAddHost,
   onManageHosts,
@@ -385,37 +385,19 @@ function SidebarHostPicker({
   onManageHosts: () => void;
   onOpenHostSettings: (serverId: string) => void;
 }) {
-  const hosts = useHosts();
   const triggerRef = useRef<View | null>(null);
   const [isOpen, setIsOpen] = useState(false);
-
-  const handleSelect = useCallback(
-    (id: string) => {
-      onOpenHostSettings(id);
-    },
-    [onOpenHostSettings],
-  );
-
   const handleOpen = useCallback(() => setIsOpen(true), []);
 
   return (
-    <HostPicker
-      hosts={hosts}
-      value=""
-      onSelect={handleSelect}
+    <SidebarHostPicker
+      label={label}
       open={isOpen}
       onOpenChange={setIsOpen}
       anchorRef={triggerRef}
-      includeAddHost
       onAddHost={onAddHost}
       onManageHosts={onManageHosts}
-      showActiveConnection
-      searchable
-      title={label}
-      desktopPlacement="top-start"
-      desktopMinWidth={328}
-      addHostTestID="sidebar-host-add"
-      hostOptionTestID={sidebarHostOptionTestID}
+      onOpenHostSettings={onOpenHostSettings}
     >
       <FooterIconButton
         buttonRef={triggerRef}
@@ -426,7 +408,7 @@ function SidebarHostPicker({
         // Server's two boxes fill more of the square than the other glyphs.
         iconSizeAdjustment={-1}
       />
-    </HostPicker>
+    </SidebarHostPicker>
   );
 }
 
@@ -510,7 +492,7 @@ function SidebarFooter({
           ) : null}
           {isInline("usage") ? <SidebarUsageIcon label={labels.usage} /> : null}
           {isInline("hosts") ? (
-            <SidebarHostPicker
+            <SidebarFooterHostPicker
               label={labels.hosts}
               onAddHost={handleAddHost}
               onManageHosts={handleManageHosts}
@@ -552,36 +534,43 @@ function SidebarUsageIcon({ label }: { label: string }) {
       onPress={openUsage}
       testID="sidebar-usage-icon"
       label={label}
-      icon={CircleGauge}
+      icon={builtinSidebarNavIcon("usage")}
     />
   );
 }
+
+/** A row for each built-in item of the footer. */
+const FOOTER_BUILTIN_ROWS: Record<BuiltinSidebarItemId<"footer">, ComponentType> = {
+  usage: UsageSidebarItem,
+};
 
 /**
  * The footer rows in the user's `sidebarFooterItems` order: the Usage item and plugin rows. Each
  * row the user keeps on is there from the first frame, whatever its data.
  */
 function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { items } = useSidebarNavItems("footer");
+  const { arrangement } = useSidebarArrangement("wide");
   const rowsRef = useRef<View | null>(null);
-  const visibleItems = items.filter((item) => item.visible);
+  const visibleItems = shownSidebarItems(arrangement.footer);
   if (visibleItems.length === 0) return null;
   return (
     <>
       <View ref={rowsRef} collapsable={false} style={styles.footerRows}>
-        {visibleItems.map((item) =>
-          item.kind === "plugin" ? (
-            <PluginSidebarItem
-              key={item.key}
-              group={item.group}
-              section="footer"
-              fallbackAnchorRef={rowsRef}
-              onBeforeNavigate={onBeforeNavigate}
-            />
-          ) : (
-            <UsageSidebarItem key={item.key} />
-          ),
-        )}
+        {visibleItems.map((item) => {
+          if (item.kind === "plugin") {
+            return (
+              <PluginSidebarItem
+                key={item.key}
+                group={item.group}
+                section="footer"
+                fallbackAnchorRef={rowsRef}
+                onBeforeNavigate={onBeforeNavigate}
+              />
+            );
+          }
+          const Row = FOOTER_BUILTIN_ROWS[item.id];
+          return <Row key={item.key} />;
+        })}
       </View>
       <SidebarSeparator testID="sidebar-footer-separator" />
     </>

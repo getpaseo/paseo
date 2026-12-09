@@ -3214,6 +3214,16 @@ export const fr: TranslationResources = {
           description:
             "Choisissez les lignes affichées en bas de la barre latérale et leur ordre. « Ajouter un projet » et la rangée d’icônes restent toujours visibles",
         },
+        listTop: {
+          title: "Haut de la liste",
+          description: "Désactivé, Utilisation passe dans le menu Plus",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "Menu Plus",
+        },
         moveUp: "Monter",
         moveDown: "Descendre",
       },

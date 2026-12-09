@@ -8,7 +8,7 @@ import {
 import type { QueryClient } from "@tanstack/react-query";
 import type { DesktopSettings } from "@/desktop/settings/desktop-settings";
 import type { AppLanguage } from "@/i18n/locales";
-import type { SidebarNavPreference } from "@/sidebar-nav/model";
+import type { SidebarNavPreference } from "@/sidebar-nav";
 import {
   DEFAULT_USAGE_PREFERENCES,
   UsagePreferencesSchema,

@@ -1,18 +1,15 @@
 import { router } from "expo-router";
 import Archive from "lucide-react-native/icons/archive";
-import CalendarClock from "lucide-react-native/icons/calendar-clock";
-import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Server from "lucide-react-native/icons/server";
-import Settings from "lucide-react-native/icons/settings";
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { SidebarHostsMenuPage } from "@/components/sidebar/sidebar-footer-overflow-menu";
+import { withUnistyles } from "react-native-unistyles";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
+import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { DensityIcon } from "@/components/ui/density-icon";
 import type { IconButtonChromeState } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
@@ -27,16 +24,22 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
-import type { PhonePlacement } from "@/sidebar-nav/phone-placement";
+import {
+  builtinSidebarNavIcon,
+  builtinSidebarNavLabelKey,
+  shownSidebarItems,
+  type PluginSidebarNavItem,
+  type SidebarPlace,
+} from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { useOpenSidebarUsage } from "@/usage";
+import { useOpenSidebarUsage, useUsageInSidebar } from "@/usage";
 import { buildSchedulesRoute } from "@/utils/host-routes";
 
 /** What the More sheet's rows do. The sidebar owns these. */
 export interface PhoneMoreActions {
   closeSidebar: () => void;
   onAddProject: () => void;
+  /** The capsule's Settings button runs this; the sheet has no Settings row. */
   onSettings: () => void;
   onAddHost: () => void;
   onManageHosts: () => void;
@@ -45,38 +48,43 @@ export interface PhoneMoreActions {
 
 const ThemedEllipsis = withUnistyles(Ellipsis);
 const archivedLeading = <DensityIcon icon={Archive} size="sm" color="foregroundMuted" />;
-const schedulesLeading = <DensityIcon icon={CalendarClock} size="sm" color="foregroundMuted" />;
-const usageLeading = <DensityIcon icon={CircleGauge} size="sm" color="foregroundMuted" />;
+const schedulesLeading = (
+  <DensityIcon icon={builtinSidebarNavIcon("schedules")} size="sm" color="foregroundMuted" />
+);
+const usageLeading = (
+  <DensityIcon icon={builtinSidebarNavIcon("usage")} size="sm" color="foregroundMuted" />
+);
 const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregroundMuted" />;
 const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;
-const settingsLeading = <DensityIcon icon={Settings} size="sm" color="foregroundMuted" />;
 
-const HOSTS_PAGE_ID = "hosts";
 const HELP_PAGE_ID = "help";
 
 /**
- * The More button and the sheet it opens: Archived and Schedules, the plugin footer items, then
- * what the desktop footer's icon line holds.
+ * The More button and the sheet it opens: Archived and Schedules, Usage while the list top does
+ * not show it, the footer plugin items its place shows, then what the desktop footer's icon line
+ * holds. Hosts closes the sheet and opens the footer's host picker, with each host's connection
+ * and latency.
  */
 export function PhoneMoreSheet({
-  placement,
+  place,
   actions,
   triggerStyle,
   glyphSize,
 }: {
-  placement: PhonePlacement;
+  place: SidebarPlace<PluginSidebarNavItem>;
   actions: PhoneMoreActions;
   triggerStyle: (state: IconButtonChromeState) => StyleProp<ViewStyle>;
   glyphSize: number;
 }): ReactElement {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [hostsOpen, setHostsOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
   const openUsage = useOpenSidebarUsage();
+  const { inSidebar: usageInList } = useUsageInSidebar();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
-  const { closeSidebar, onAddProject, onSettings, onAddHost, onManageHosts, onOpenHostSettings } =
-    actions;
+  const { closeSidebar, onAddProject, onAddHost, onManageHosts, onOpenHostSettings } = actions;
   const helpLabel = t("sidebar.help.trigger");
   const hostsLabel = t("sidebar.actions.hosts");
 
@@ -87,6 +95,7 @@ export function PhoneMoreSheet({
     closeSidebar();
     router.push(buildSchedulesRoute());
   }, [closeSidebar]);
+  const openHosts = useCallback(() => setHostsOpen(true), []);
   const beforePluginNavigate = useCallback(() => {
     setOpen(false);
     closeSidebar();
@@ -94,25 +103,12 @@ export function PhoneMoreSheet({
 
   const pages = useMemo(
     (): MenuPageDefinition[] => [
-      {
-        id: HOSTS_PAGE_ID,
-        title: hostsLabel,
-        content: (
-          <SidebarHostsMenuPage
-            onAddHost={onAddHost}
-            onManageHosts={onManageHosts}
-            onOpenHostSettings={onOpenHostSettings}
-          />
-        ),
-      },
       { id: HELP_PAGE_ID, title: helpLabel, content: <SidebarHelpMenuItems /> },
     ],
-    [helpLabel, hostsLabel, onAddHost, onManageHosts, onOpenHostSettings],
+    [helpLabel],
   );
 
-  const pluginItems = placement.more.flatMap((entry) =>
-    entry.kind === "plugin" ? [entry.item] : [],
-  );
+  const pluginItems = shownSidebarItems(place);
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen} compactMode="sheet">
@@ -131,57 +127,41 @@ export function PhoneMoreSheet({
         scrollable
         testID="sidebar-more-sheet"
       >
-        {placement.more.map((entry) => {
-          switch (entry.kind) {
-            case "archived":
-              return (
-                <DropdownMenuItem
-                  key="archived"
-                  testID="sidebar-more-archived"
-                  leading={archivedLeading}
-                  onSelect={openArchived}
-                >
-                  {t("sidebar.archived.title")}
-                </DropdownMenuItem>
-              );
-            case "schedules":
-              return (
-                <DropdownMenuItem
-                  key="schedules"
-                  testID="sidebar-schedules"
-                  leading={schedulesLeading}
-                  onSelect={openSchedules}
-                >
-                  {t(builtinSidebarNavLabelKey("schedules"))}
-                </DropdownMenuItem>
-              );
-            case "plugin":
-              return null;
-          }
-          return null;
-        })}
-        {pluginItems.length > 0 ? (
-          <>
-            <DropdownMenuSeparator />
-            <View style={styles.pluginRows}>
-              {pluginItems.map((item) => (
-                <PluginSidebarItem
-                  key={item.key}
-                  group={item.group}
-                  section="footer"
-                  fallbackAnchorRef={triggerRef}
-                  onBeforeNavigate={beforePluginNavigate}
-                />
-              ))}
-            </View>
-          </>
-        ) : null}
-        <DropdownMenuSeparator />
-        {placement.usage ? null : (
+        <DropdownMenuItem
+          testID="sidebar-more-archived"
+          leading={archivedLeading}
+          onSelect={openArchived}
+        >
+          {t("sidebar.archived.title")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          testID="sidebar-schedules"
+          leading={schedulesLeading}
+          onSelect={openSchedules}
+        >
+          {t(builtinSidebarNavLabelKey("schedules"))}
+        </DropdownMenuItem>
+        {usageInList ? null : (
           <DropdownMenuItem testID="sidebar-usage-icon" leading={usageLeading} onSelect={openUsage}>
             {t(builtinSidebarNavLabelKey("usage"))}
           </DropdownMenuItem>
         )}
+        {pluginItems.length > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            {pluginItems.map((item) => (
+              <PluginSidebarItem
+                key={item.key}
+                group={item.group}
+                section="footer"
+                presentation="menu"
+                fallbackAnchorRef={triggerRef}
+                onBeforeNavigate={beforePluginNavigate}
+              />
+            ))}
+          </>
+        ) : null}
+        <DropdownMenuSeparator />
         <DropdownMenuItem
           testID="sidebar-add-project"
           leading={addProjectLeading}
@@ -189,27 +169,27 @@ export function PhoneMoreSheet({
         >
           {t("sidebar.actions.addProject")}
         </DropdownMenuItem>
-        <DropdownMenuSubTrigger
-          id={HOSTS_PAGE_ID}
+        <DropdownMenuItem
           testID="sidebar-hosts-trigger"
           leading={hostsLeading}
+          onSelect={openHosts}
         >
           {hostsLabel}
-        </DropdownMenuSubTrigger>
+        </DropdownMenuItem>
         <DropdownMenuSubTrigger id={HELP_PAGE_ID} testID="sidebar-help" leading={helpLeading}>
           {helpLabel}
         </DropdownMenuSubTrigger>
-        <DropdownMenuItem testID="sidebar-settings" leading={settingsLeading} onSelect={onSettings}>
-          {t("sidebar.actions.settings")}
-        </DropdownMenuItem>
       </DropdownMenuContent>
+      {/* Outside the sheet, so it opens as the sheet closes. */}
+      <SidebarHostPicker
+        label={hostsLabel}
+        open={hostsOpen}
+        onOpenChange={setHostsOpen}
+        anchorRef={triggerRef}
+        onAddHost={onAddHost}
+        onManageHosts={onManageHosts}
+        onOpenHostSettings={onOpenHostSettings}
+      />
     </DropdownMenu>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  pluginRows: {
-    paddingHorizontal: theme.spacing[2],
-    gap: theme.spacing[0.5],
-  },
-}));

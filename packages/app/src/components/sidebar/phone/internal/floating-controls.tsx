@@ -1,5 +1,4 @@
-import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
+import Settings from "lucide-react-native/icons/settings";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -20,8 +19,12 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
-import type { PhonePlacement } from "@/sidebar-nav/phone-placement";
+import {
+  builtinSidebarNavIcon,
+  builtinSidebarNavLabelKey,
+  type PluginSidebarNavItem,
+  type SidebarPlace,
+} from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { PhoneMoreSheet, type PhoneMoreActions } from "./more-sheet";
 
@@ -35,18 +38,20 @@ export function phoneFloatingControlsInsets(bottomSafeArea: number): SidebarList
   };
 }
 
-const ThemedSearch = withUnistyles(Search);
+const ThemedSearch = withUnistyles(builtinSidebarNavIcon("search"));
+const ThemedSettings = withUnistyles(Settings);
 
 /**
- * Search and More in a capsule on the left, New workspace as a plus button on the right, floating
+ * Search, Settings and More in a capsule on the left, New workspace as a plus button on the right, floating
  * over the list. Rows scroll behind all of it.
  */
 export function PhoneFloatingControls({
-  placement,
+  more,
   actions,
   bottomSafeArea,
 }: {
-  placement: PhonePlacement;
+  /** The More sheet's place. */
+  more: SidebarPlace<PluginSidebarNavItem>;
   actions: PhoneMoreActions;
   bottomSafeArea: number;
 }) {
@@ -74,8 +79,17 @@ export function PhoneFloatingControls({
           >
             <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
           </ToolbarButton>
+          <ToolbarButton
+            size="floating"
+            compact
+            label={t("sidebar.actions.settings")}
+            onPress={actions.onSettings}
+            testID="sidebar-settings"
+          >
+            <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
+          </ToolbarButton>
           <PhoneMoreSheet
-            placement={placement}
+            place={more}
             actions={actions}
             triggerStyle={capsuleButtonStyle}
             glyphSize={glyphSize}
@@ -83,7 +97,7 @@ export function PhoneFloatingControls({
         </FloatingCapsule>
         <View style={styles.spacer} />
         <FloatingButton
-          icon={Plus}
+          icon={builtinSidebarNavIcon("new-workspace")}
           tone="primary"
           accessibilityLabel={t(builtinSidebarNavLabelKey("new-workspace"))}
           onPress={openNewWorkspace}

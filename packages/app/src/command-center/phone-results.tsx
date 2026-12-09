@@ -78,6 +78,7 @@ export function CommandCenterPhoneResults({
       getFixedItemSize={rowSize}
       recycleItems={RECYCLE_ROWS}
       ListEmptyComponent={flippedEmpty}
+      ListFooterComponent={frame.list.ListFooterComponent}
       style={LIST_STYLE}
       contentContainerStyle={contentStyle}
       testID="command-center-results"
@@ -88,10 +89,10 @@ export function CommandCenterPhoneResults({
       onEndReachedThreshold={0.5}
       onTouchStart={onTouchStart}
       scrollEventThrottle={16}
-      keyboardDismissMode={frame.scroll.keyboardDismissMode}
-      onScroll={frame.scroll.onScroll}
-      onScrollBeginDrag={frame.scroll.onScrollBeginDrag}
-      onScrollEndDrag={frame.scroll.onScrollEndDrag}
+      keyboardDismissMode={frame.list.keyboardDismissMode}
+      onScroll={frame.list.onScroll}
+      onScrollBeginDrag={frame.list.onScrollBeginDrag}
+      onScrollEndDrag={frame.list.onScrollEndDrag}
     />
   );
 }

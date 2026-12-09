@@ -1,8 +1,20 @@
+import type { PluginIconProps } from "@getpaseo/plugin";
 import type { SidebarRowProps } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type ComponentType,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
+import { DensityIcon } from "@/components/ui/density-icon";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Pill, PillIcon } from "@/components/ui/pill";
 import { SidebarSeparator as AppSidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { parsePluginIcon, pluginIconComponent } from "../icons";
@@ -44,33 +56,85 @@ export function SidebarRow({ id, icon, label, onPress, active, trailing }: Sideb
     () => (iconComponent ? <PillIcon icon={iconComponent} selected={active} /> : undefined),
     [active, iconComponent],
   );
+  const rowLabel = label ?? frame.title;
+  let row: ReactElement;
+  if (presentation === "menu") {
+    row = (
+      <MenuRow
+        icon={iconComponent}
+        label={rowLabel}
+        trailing={trailing}
+        onSelect={handlePress}
+        testID={testID}
+      />
+    );
+  } else if (presentation === "pill") {
+    row = (
+      <Pill
+        icon={pillIcon}
+        label={rowLabel}
+        trailing={trailing}
+        selected={active}
+        touchLine
+        onPress={handlePress}
+        testID={testID}
+        accessibilityRole="button"
+        accessibilityLabel={rowLabel}
+        accessibilityState={active ? SELECTED_STATE : undefined}
+      />
+    );
+  } else {
+    row = (
+      <SidebarHeaderRow
+        icon={iconComponent}
+        label={rowLabel}
+        onPress={handlePress}
+        isActive={active}
+        trailing={trailing}
+        testID={testID}
+        variant={ROW_VARIANTS[presentation]}
+      />
+    );
+  }
   return (
     <View ref={rowRef} collapsable={false} onStartShouldSetResponderCapture={anchorHere}>
-      {presentation === "pill" ? (
-        <Pill
-          icon={pillIcon}
-          label={label ?? frame.title}
-          trailing={trailing}
-          selected={active}
-          touchLine
-          onPress={handlePress}
-          testID={testID}
-          accessibilityRole="button"
-          accessibilityLabel={label ?? frame.title}
-          accessibilityState={active ? SELECTED_STATE : undefined}
-        />
-      ) : (
-        <SidebarHeaderRow
-          icon={iconComponent}
-          label={label ?? frame.title}
-          onPress={handlePress}
-          isActive={active}
-          trailing={trailing}
-          testID={testID}
-          variant={ROW_VARIANTS[presentation]}
-        />
-      )}
+      {row}
     </View>
+  );
+}
+
+/** A row of the menu sheet the item sits in, drawn like the sheet's own rows. */
+function MenuRow({
+  icon,
+  label,
+  trailing,
+  onSelect,
+  testID,
+}: {
+  icon: ComponentType<PluginIconProps> | null;
+  label: string;
+  trailing: ReactNode;
+  onSelect: () => void;
+  testID: string;
+}) {
+  const leading = useMemo(
+    () => (icon ? <DensityIcon icon={icon} size="sm" color="foregroundMuted" /> : null),
+    [icon],
+  );
+  const trailingElement = useMemo(
+    () => (trailing == null ? null : <View>{trailing}</View>),
+    [trailing],
+  );
+  return (
+    <DropdownMenuItem
+      leading={leading}
+      trailing={trailingElement}
+      onSelect={onSelect}
+      closeOnSelect={false}
+      testID={testID}
+    >
+      {label}
+    </DropdownMenuItem>
   );
 }
 
@@ -79,7 +143,6 @@ const SELECTED_STATE = { selected: true } as const;
 const ROW_VARIANTS = {
   row: "compact",
   inline: "inline",
-  menu: "inline",
 } as const;
 
 /**
@@ -89,6 +152,7 @@ const ROW_VARIANTS = {
 export function SidebarSeparator() {
   const frame = useSidebarItemFrame("SidebarSeparator");
   if (frame.presentation === "pill") return null;
+  if (frame.presentation === "menu") return <DropdownMenuSeparator />;
   return (
     <View style={frame.presentation === "row" ? styles.header : styles.footer}>
       <AppSidebarSeparator />

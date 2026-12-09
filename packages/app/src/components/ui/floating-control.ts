@@ -2,7 +2,7 @@ import { BORDER_WIDTH, SPACING, type Theme } from "@/styles/theme";
 
 /**
  * The height of every control that floats over scrolling content: a floating button, the phone
- * sidebar's Search and More capsule, and the command center's field and close button on a phone.
+ * sidebar's capsule, and the command center's field and close button on a phone.
  */
 export const FLOATING_CONTROL_SIZE = 48;
 
@@ -10,14 +10,24 @@ export const FLOATING_CONTROL_SIZE = 48;
 export const FLOATING_CHROME_BORDER_WIDTH = BORDER_WIDTH[1];
 
 /**
- * The box inside the hairline. A capsule's buttons and a floating field's leading glyph slot fill
- * it, so every glyph centre sits half a control in from the chrome's edge.
+ * The box inside the hairline. A floating field's leading glyph slot fills it, so its glyph centre
+ * sits half a control in from the chrome's edge. A capsule's buttons are its height.
  */
 export const FLOATING_CONTROL_CONTENT_SIZE =
   FLOATING_CONTROL_SIZE - 2 * FLOATING_CHROME_BORDER_WIDTH;
 
-/** Two icon buttons in one chrome, such as the phone sidebar's Search and More. */
-export const FLOATING_CAPSULE_WIDTH = FLOATING_CONTROL_SIZE * 2 + SPACING[2];
+/**
+ * The distance between neighbouring glyph centres in a capsule, such as the phone sidebar's Search,
+ * Settings and More. Each button is one pitch wide, so the buttons meet with no gap between them.
+ */
+export const FLOATING_CAPSULE_PITCH = 40;
+
+/**
+ * The padding at each end of a capsule. It puts the end glyphs half a control in from the chrome's
+ * edge, centred in the round ends, like a floating button's glyph.
+ */
+export const FLOATING_CAPSULE_END_INSET =
+  (FLOATING_CONTROL_CONTENT_SIZE - FLOATING_CAPSULE_PITCH) / 2;
 
 /** The side rail floating controls sit on. */
 export const FLOATING_RAIL = SPACING[4];

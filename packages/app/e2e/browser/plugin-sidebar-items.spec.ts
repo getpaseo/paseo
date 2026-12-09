@@ -532,8 +532,14 @@ test.describe("Plugin sidebar items", () => {
         "phase5-settings-sidebar-footer",
         page.getByTestId("sidebar-nav-section-footer"),
       );
+      // On a phone the page lists the phone's places: the footer item is in the More menu.
       await page.setViewportSize(COMPACT);
-      await expect(page.getByTestId("sidebar-nav-section-footer").first()).toBeAttached();
+      await expect(page.getByTestId("sidebar-nav-section-footer")).toHaveCount(0);
+      await expect(
+        page
+          .getByTestId("sidebar-nav-section-more")
+          .getByTestId(`sidebar-nav-item-plugin:${SHOWCASE_PLUGIN_ID}:sync`),
+      ).toBeVisible();
       await qaScreenshot(page, "phase2-compact-settings-sidebar");
     });
   });
