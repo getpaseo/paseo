@@ -21,12 +21,7 @@ import {
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import {
-  ShellLayoutProvider,
-  useCenterChromeLayout,
-  useLeadingRegionLayout,
-  useTrailingRegionLayout,
-} from "./provider";
+import { ShellLayoutProvider } from "./provider";
 import type { ShellIntent } from "./types";
 import { ViewportProvider } from "./viewport-provider";
 
@@ -111,6 +106,45 @@ function SidebarFooterHarness({ queryClient }: { queryClient: QueryClient }) {
             handleManageHosts={NOOP}
             handleOpenHostSettings={NOOP}
           />
+        </ShellLayoutProvider>
+      </ViewportProvider>
+    </TabRailProviders>
+  );
+}
+
+const COMPACT_HEADER_LABEL = <Text testID="sync-header-compact">compact</Text>;
+const FULL_HEADER_LABEL = <Text testID="sync-header-full">full</Text>;
+
+function SyncShellHarness({
+  queryClient,
+  usageItemShown,
+}: {
+  queryClient: QueryClient;
+  usageItemShown: boolean;
+}) {
+  const intent = React.useMemo(
+    () =>
+      makeIntent({
+        trailingWantedOpen: true,
+        leadingUsageItemShown: usageItemShown,
+      }),
+    [usageItemShown],
+  );
+  return (
+    <TabRailProviders queryClient={queryClient}>
+      <ViewportProvider>
+        <ShellLayoutProvider intent={intent}>
+          <SidebarFooter
+            handleOpenProject={NOOP}
+            handleSettings={NOOP}
+            labels={FOOTER_LABELS}
+            handleAddHost={NOOP}
+            handleManageHosts={NOOP}
+            handleOpenHostSettings={NOOP}
+          />
+          <AdaptiveWorkspaceChrome compactHeader={COMPACT_HEADER_LABEL}>
+            {FULL_HEADER_LABEL}
+          </AdaptiveWorkspaceChrome>
         </ShellLayoutProvider>
       </ViewportProvider>
     </TabRailProviders>
@@ -281,72 +315,33 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(observedInsets.every((inset) => inset === 108)).toBe(true);
   });
 
-  it("isolates focused slice hooks and syncs workspace layoutMode across 600px without a publisher", async () => {
+  it("updates SidebarFooter, AdaptiveWorkspaceChrome, layoutMode, and overlay targets across 600px resizes", async () => {
     await setBrowserViewport(1280, 800);
-
-    let centerChromeRenders = 0;
-    let trailingRenders = 0;
-    let leadingRenders = 0;
-
-    const CenterProbe = React.memo(function CenterProbe() {
-      centerChromeRenders++;
-      const chrome = useCenterChromeLayout();
-      return <Text testID="tab-rail-width">{chrome.tabRailWidth}</Text>;
-    });
-    const TrailingProbe = React.memo(function TrailingProbe() {
-      trailingRenders++;
-      const trailing = useTrailingRegionLayout();
-      return <Text testID="trailing-width">{trailing.width}</Text>;
-    });
-    const LeadingProbe = React.memo(function LeadingProbe() {
-      leadingRenders++;
-      const leading = useLeadingRegionLayout();
-      return <Text testID="footer-count">{leading.footerInlineActions.length}</Text>;
-    });
-
-    function Harness({ usageItemShown }: { usageItemShown: boolean }) {
-      const intent = makeIntent({
-        trailingWantedOpen: true,
-        leadingUsageItemShown: usageItemShown,
-      });
-      return (
-        <ViewportProvider>
-          <ShellLayoutProvider intent={intent}>
-            <LeadingProbe />
-            <CenterProbe />
-            <TrailingProbe />
-          </ShellLayoutProvider>
-        </ViewportProvider>
-      );
-    }
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     await act(async () => {
-      root.render(<Harness usageItemShown={false} />);
+      root.render(<SyncShellHarness queryClient={queryClient} usageItemShown={false} />);
     });
 
-    expect(container.querySelector('[data-testid="tab-rail-width"]')?.textContent).toBe("640");
-    expect(container.querySelector('[data-testid="trailing-width"]')?.textContent).toBe("320");
-    expect(container.querySelector('[data-testid="footer-count"]')?.textContent).toBe("5");
+    expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sync-header-compact"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).not.toBeNull();
     expect(useWorkspaceLayoutStore.getState().layoutMode).toBe("split-panes");
 
-    const centerBefore = centerChromeRenders;
-    const trailingBefore = trailingRenders;
-    const leadingBefore = leadingRenders;
-
-    // Toggling usageItemShown only changes LeadingRegionContext; center & trailing do not rerender.
+    // Showing the Usage sidebar row removes the duplicate footer icon while keeping the full header.
     await act(async () => {
-      root.render(<Harness usageItemShown={true} />);
+      root.render(<SyncShellHarness queryClient={queryClient} usageItemShown={true} />);
     });
-    expect(leadingRenders).toBe(leadingBefore + 1);
-    expect(centerChromeRenders).toBe(centerBefore);
-    expect(trailingRenders).toBe(trailingBefore);
-    expect(container.querySelector('[data-testid="footer-count"]')?.textContent).toBe("4");
+    expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
 
-    // Crossing below 600px updates workspaceLayoutStore.layoutMode synchronously via ViewportProvider
+    // Crossing below 600px switches AdaptiveWorkspaceChrome to compact and updates layoutMode synchronously.
     await setBrowserViewport(480, 800);
     await expect.poll(() => useWorkspaceLayoutStore.getState().layoutMode).toBe("compact");
+    expect(container.querySelector('[data-testid="sync-header-compact"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sync-header-full"]')).toBeNull();
 
-    // Widening back above 600px drops stale compact file-explorer overlay and restores split-panes
+    // Widening back above 600px drops stale compact file-explorer overlay and restores split-panes.
     act(() => {
       usePanelStore.getState().showMobileFileExplorer();
     });
@@ -354,6 +349,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
 
     await setBrowserViewport(1280, 800);
     await expect.poll(() => useWorkspaceLayoutStore.getState().layoutMode).toBe("split-panes");
+    expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
     expect(usePanelStore.getState().mobilePanel.immediate).toBe(true);
 
