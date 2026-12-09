@@ -719,6 +719,84 @@ describe("createOpenProjectLaunchCoordinator", () => {
     expect(coordinator.getState()).toEqual({ kind: "idle" });
   });
 
+  it("caps DAEMON_CONNECTION_LOST retries to once and clears to idle on a second transport drop", async () => {
+    const coordinator = createOpenProjectLaunchCoordinator();
+    const firstAttempt = createDeferred<void>();
+    const secondAttempt = createDeferred<void>();
+    const addedPaths: string[] = [];
+
+    coordinator.queuePath("/repo/drop-twice");
+    coordinator.sync({
+      hostChoiceMode: "auto",
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost: ({ onChooseHost }) => {
+        onChooseHost("host-1");
+        return true;
+      },
+      openProject: async () => undefined,
+    });
+
+    coordinator.sync({
+      hostChoiceMode: "auto",
+      hasHosts: true,
+      isHostConnected: true,
+      chooseHost: () => true,
+      openProject: (path) => {
+        addedPaths.push(path);
+        return firstAttempt.promise;
+      },
+    });
+    firstAttempt.reject(new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST"));
+    await flushMicrotasks();
+    expect(coordinator.getState().kind).toBe("awaiting-reconnect");
+
+    coordinator.sync({
+      hostChoiceMode: "auto",
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost: () => true,
+      openProject: async () => undefined,
+    });
+    coordinator.sync({
+      hostChoiceMode: "auto",
+      hasHosts: true,
+      isHostConnected: true,
+      chooseHost: () => true,
+      openProject: (path) => {
+        addedPaths.push(path);
+        return secondAttempt.promise;
+      },
+    });
+    expect(addedPaths).toEqual(["/repo/drop-twice", "/repo/drop-twice"]);
+
+    secondAttempt.reject(
+      new DaemonConnectionError("Connection lost again", "DAEMON_CONNECTION_LOST"),
+    );
+    await flushMicrotasks();
+    expect(coordinator.getState()).toEqual({ kind: "idle" });
+
+    coordinator.sync({
+      hostChoiceMode: "auto",
+      hasHosts: true,
+      isHostConnected: false,
+      chooseHost: () => true,
+      openProject: async (path) => {
+        addedPaths.push(path);
+      },
+    });
+    coordinator.sync({
+      hostChoiceMode: "auto",
+      hasHosts: true,
+      isHostConnected: true,
+      chooseHost: () => true,
+      openProject: async (path) => {
+        addedPaths.push(path);
+      },
+    });
+    expect(addedPaths).toEqual(["/repo/drop-twice", "/repo/drop-twice"]);
+  });
+
   it("clears the request on daemon rejection or non-connection errors so reconnect does not retry", async () => {
     const coordinator = createOpenProjectLaunchCoordinator();
     const deferred = createDeferred<void>();

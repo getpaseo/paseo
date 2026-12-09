@@ -20,18 +20,21 @@ export type OpenProjectLaunchState =
       readonly id: number;
       readonly serverId: string;
       readonly path: string;
+      readonly retried: boolean;
     }
   | {
       readonly kind: "awaiting-reconnect";
       readonly id: number;
       readonly serverId: string;
       readonly path: string;
+      readonly retried: boolean;
     }
   | {
       readonly kind: "submitting";
       readonly id: number;
       readonly serverId: string;
       readonly path: string;
+      readonly retried: boolean;
     };
 
 export type OpenProjectChooseHost = (input: {
@@ -109,7 +112,7 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
       requireExplicitChoice,
       onChooseHost: (serverId) => {
         if (state.kind === "choosing-host" && state.id === id) {
-          setState({ kind: "awaiting-connection", id, serverId, path });
+          setState({ kind: "awaiting-connection", id, serverId, path, retried: false });
         }
       },
       onDismiss: () => {
@@ -130,8 +133,8 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
     current: Extract<OpenProjectLaunchState, { kind: "awaiting-connection" }>,
     openProject: (path: string) => Promise<unknown>,
   ): void {
-    const { id, serverId, path } = current;
-    setState({ kind: "submitting", id, serverId, path });
+    const { id, serverId, path, retried } = current;
+    setState({ kind: "submitting", id, serverId, path, retried });
     void (async () => {
       try {
         await openProject(path);
@@ -142,14 +145,15 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
         if (state.kind !== "submitting" || state.id !== id) {
           return;
         }
-        // Retry only on transport drops; daemon rejections resolve `{ ok: false }` above,
+        // Retry at most once on transport drops; daemon rejections resolve `{ ok: false }` above,
         // and `project.add.request` is idempotent on the daemon by resolved root path.
-        if (isDaemonConnectionLostError(error)) {
+        if (!retried && isDaemonConnectionLostError(error)) {
           setState({
             kind: lastIsHostConnected ? "awaiting-reconnect" : "awaiting-connection",
             id,
             serverId,
             path,
+            retried: true,
           });
           return;
         }
@@ -193,6 +197,7 @@ export function createOpenProjectLaunchCoordinator(): OpenProjectLaunchCoordinat
           id: state.id,
           serverId: state.serverId,
           path: state.path,
+          retried: state.retried,
         });
         return;
       }
