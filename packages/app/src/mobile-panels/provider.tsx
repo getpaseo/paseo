@@ -13,7 +13,12 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { createStore, useStore } from "zustand";
+import {
+  createSettledPanelStore,
+  SettledPanelContext,
+  useIsMobilePanelActive,
+  useSettledMobilePanel,
+} from "./settled-panel";
 import { Keyboard, useWindowDimensions } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import {
@@ -74,13 +79,6 @@ interface FinishGestureInput {
 }
 
 const MobilePanelsContext = createContext<MobilePanelsRuntime | null>(null);
-function createSettledPanelStore(selection: MobilePanelSelection) {
-  return createStore<MobilePanelSelection>(() => selection);
-}
-
-const SettledPanelContext = createContext(
-  createSettledPanelStore({ target: "agent", revision: 0 }),
-);
 
 /**
  * The left sidebar's width: the full window for the compact drawer, the saved sidebar width
@@ -315,13 +313,7 @@ export function useLeftPanelWidth(): number {
   return useMobilePanelsRuntime().leftPanelWidth;
 }
 
-export function useIsMobilePanelActive(panel: MobilePanelView): boolean {
-  return useStore(useContext(SettledPanelContext), (settled) => settled.target === panel);
-}
-
-export function useSettledMobilePanel(): MobilePanelSelection {
-  return useStore(useContext(SettledPanelContext));
-}
+export { useIsMobilePanelActive, useSettledMobilePanel };
 
 export function useBlockMobilePanelOpenGestures(blocked: boolean): void {
   const { setOpenGestureBlocked } = useMobilePanelsRuntime();

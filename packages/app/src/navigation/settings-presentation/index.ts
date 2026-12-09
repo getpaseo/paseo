@@ -1,10 +1,10 @@
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useSettledMobilePanel } from "@/mobile-panels/provider";
-import { usePanelStore, type LeftSidebarPresentation } from "@/stores/panel-store";
+import { useSettledMobilePanel } from "@/mobile-panels/settled-panel";
+import { usePanelStore } from "@/stores/panel-store";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { ScrollView, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
-import { usePathname, useRootNavigationState, useNavigation } from "expo-router";
-import { useIsFocused, type ParamListBase } from "expo-router/react-navigation";
+import { usePathname, useRootNavigationState } from "expo-router";
+import { useIsFocused, useNavigation, type ParamListBase } from "expo-router/react-navigation";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
 import { isWeb } from "@/constants/platform";
 import { useStore } from "zustand";
@@ -14,13 +14,27 @@ import {
   useLastWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import { selectSettingsSidebarWorkspace } from "./model";
 import { requestSettingsSidebarClose, settingsPresentation as selection } from "./session";
+export { useSettingsSidebarPresentation, useSettingsSidebarWorkspace } from "./sidebar-workspace";
 
 function presentSettingsContent(): void {
   if (selection.presentContent()) {
     usePanelStore.getState().showMobileAgent();
   }
+}
+
+export interface SettingsContentPresentationDeps {
+  platform?: "web" | "native";
+  isCompact?: boolean;
+  onNavigateToWorkspace?: (destination: ActiveWorkspaceSelection) => void;
+}
+
+function navigateToOriginWorkspace(destination: ActiveWorkspaceSelection): void {
+  navigateToWorkspace({
+    serverId: destination.serverId,
+    workspaceId: destination.workspaceId,
+    surface: "sidebar",
+  });
 }
 
 // Mount once above the sibling Settings routes so replacements and Back share
@@ -63,41 +77,21 @@ export function useSettingsHostSelection(): string | null {
   return useStore(selection.store, (state) => state.selectedServerId);
 }
 
-export function useSettingsSidebarPresentation(
-  presentation: LeftSidebarPresentation,
-): LeftSidebarPresentation {
-  const hasSidebarVisit = useStore(selection.store, (state) => state.sidebarReturn !== null);
-  const pathname = usePathname();
-  const compact = useIsCompactFormFactor();
-  if (
-    compact &&
-    hasSidebarVisit &&
-    (pathname === "/settings" || pathname.startsWith("/settings/"))
-  ) {
-    return "suspended";
-  }
-  return presentation;
-}
-
-export function useSettingsSidebarWorkspace(): ActiveWorkspaceSelection | null {
-  const workspace = useStore(selection.store, selectSettingsSidebarWorkspace);
-  const pathname = usePathname();
-  const compact = useIsCompactFormFactor();
-  if (compact && (pathname === "/settings" || pathname.startsWith("/settings/"))) {
-    return workspace;
-  }
-  return null;
-}
-
 // Native layout precedes screen appearance; start sliding the sidebar away once the native
 // navigator begins presenting Settings, and slide it back in over the root before removal.
-export function useSettingsContentPresented(isRoot = false) {
+export function useSettingsContentPresented(
+  isRoot = false,
+  deps?: SettingsContentPresentationDeps,
+) {
   const focused = useIsFocused();
-  const isCompact = useIsCompactFormFactor();
+  const compactBreakpoint = useIsCompactFormFactor();
+  const isCompact = deps?.isCompact ?? compactBreakpoint;
+  const isWebPlatform = (deps?.platform ?? (isWeb ? "web" : "native")) === "web";
+  const onNavigateToWorkspace = deps?.onNavigateToWorkspace ?? navigateToOriginWorkspace;
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
 
   useLayoutEffect(() => {
-    if (isWeb) return;
+    if (isWebPlatform) return;
     const onPresent = ({ data }: { data: { closing: boolean } }) => {
       if (!data.closing) presentSettingsContent();
     };
@@ -107,10 +101,10 @@ export function useSettingsContentPresented(isRoot = false) {
       unsubscribeStart();
       unsubscribeEnd();
     };
-  }, [navigation]);
+  }, [isWebPlatform, navigation]);
 
   useEffect(() => {
-    if (isWeb || !isRoot || !isCompact) return;
+    if (isWebPlatform || !isRoot || !isCompact) return;
     return navigation.addListener("beforeRemove", (event) => {
       if (event.data.action.type !== "GO_BACK" && event.data.action.type !== "POP") {
         return;
@@ -119,18 +113,14 @@ export function useSettingsContentPresented(isRoot = false) {
       if (close.kind === "none") return;
       event.preventDefault();
       if (close.kind === "complete") {
-        navigateToWorkspace({
-          serverId: close.destination.serverId,
-          workspaceId: close.destination.workspaceId,
-          surface: "sidebar",
-        });
+        onNavigateToWorkspace(close.destination);
       }
     });
-  }, [isCompact, isRoot, navigation]);
+  }, [isCompact, isRoot, isWebPlatform, navigation, onNavigateToWorkspace]);
 
   return useCallback(() => {
-    if (isWeb && focused) presentSettingsContent();
-  }, [focused]);
+    if (isWebPlatform && focused) presentSettingsContent();
+  }, [focused, isWebPlatform]);
 }
 
 export const selectSettingsHost = selection.selectHost;

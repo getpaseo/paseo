@@ -589,6 +589,10 @@ test.describe("Settings — compact master-detail", () => {
     await openWorkspace(page, workspace);
     await openCompactSidebar(page);
     await expectCompactSidebarOpen(page);
+    const workspaceRow = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
+    );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     const expectContextPreserved = await captureCompactSidebarContext(page);
     const openingFrames = await captureCompactSidebarReturn(page, () =>
       openSettingsFromCompactSidebar(page),
@@ -601,7 +605,9 @@ test.describe("Settings — compact master-detail", () => {
     expect(openingFrames.every((frame) => frame.sidebarVisible || frame.settingsVisible)).toBe(
       true,
     );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await openSettingsSection(page, "appearance");
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await goBackInSettings(page);
     const frames = await captureCompactSidebarReturn(page, () => closeCompactSettings(page));
     await writeFile(
@@ -620,6 +626,7 @@ test.describe("Settings — compact master-detail", () => {
       workspaceFrames.every((frame) => Math.abs((frame.closeX ?? Infinity) - firstX!) < 1),
     ).toBe(true);
     await expectCompactSidebarOpen(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await expectContextPreserved();
     await openSettingsFromCompactSidebar(page);
     const backFrames = await captureCompactSidebarReturn(page, async () => {

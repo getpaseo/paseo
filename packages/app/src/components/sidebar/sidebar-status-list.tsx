@@ -16,8 +16,7 @@ import { useTranslation } from "react-i18next";
 import { View, Text } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
+import { useSidebarSelectedWorkspace } from "@/components/sidebar/sidebar-selected-workspace";
 import { type SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
@@ -161,7 +160,7 @@ export function SidebarStatusWorkspaceList({
   dragGestureHostActive,
 }: StatusWorkspaceListProps) {
   const { t } = useTranslation();
-  const activeWorkspaceSelection = useStatusListWorkspaceSelection();
+  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
   );
@@ -472,7 +471,7 @@ function StatusGroupRows({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
-  const activeWorkspaceSelection = useStatusListWorkspaceSelection();
+  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   // A group with no header has nothing to collapse it with.
   const hasHeader = group.leading !== null;
   const collapsed = hasHeader && collapsedByHeader;
@@ -641,12 +640,6 @@ function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
   }
 }
 
-function useStatusListWorkspaceSelection() {
-  const routeWorkspaceSelection = useActiveWorkspaceSelection();
-  const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
-  return routeWorkspaceSelection ?? settingsSidebarWorkspace;
-}
-
 const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
   workspace,
   hostBadge,
@@ -675,7 +668,7 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
   isDragging?: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
 }) {
-  const activeWorkspaceSelection = useStatusListWorkspaceSelection();
+  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const selected =
     activeWorkspaceSelection?.serverId === workspace.serverId &&
     activeWorkspaceSelection?.workspaceId === workspace.workspaceId;

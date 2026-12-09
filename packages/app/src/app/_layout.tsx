@@ -20,7 +20,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native/context";
 import * as Linking from "expo-linking";
-import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
+import { useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import {
   createContext,
   type ReactNode,
@@ -101,7 +101,7 @@ import {
   useSettingsRouteEntry,
   useSettingsSidebarPresentation,
 } from "@/navigation/settings-presentation";
-import { ThemedStack } from "@/navigation/themed-stack";
+import { AppRootStack } from "@/navigation/root-stack";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { AgentNavigationListener } from "@/desktop/agent-navigation";
 import { LegacyAgentSkillsMigration } from "@/agent-skills/legacy-migration";
@@ -868,72 +868,10 @@ function FaviconStatusSync() {
   return null;
 }
 
-const ROOT_STACK_SCREEN_OPTIONS = {
-  headerShown: false,
-  animation: "none" as const,
-};
-const COMPACT_SETTINGS_DETAIL_OPTIONS = {
-  animation: "default" as const,
-};
-const ROOT_STACK_NESTED_NAVIGATOR_SCREENS = ["h/[serverId]"] as const;
-// Settings owns reactive typography leaves; its scroll and form state survive appearance edits.
-const ROOT_STACK_SCREEN_OWNED_APPEARANCE = ["settings/[section]"] as const;
-
 function RootStack() {
   const storeReady = useStoreReady();
-  const isCompactLayout = useIsCompactFormFactor();
-  const settingsDetailOptions = isCompactLayout ? COMPACT_SETTINGS_DETAIL_OPTIONS : undefined;
   useNativeSplashLaunchCommit();
-  return (
-    <ThemedStack
-      screenOptions={ROOT_STACK_SCREEN_OPTIONS}
-      nestedNavigatorScreens={ROOT_STACK_NESTED_NAVIGATOR_SCREENS}
-      screenOwnedAppearance={ROOT_STACK_SCREEN_OWNED_APPEARANCE}
-    >
-      <Stack.Screen name="index" />
-      <Stack.Protected guard={storeReady}>
-        <Stack.Screen name="welcome" />
-        <Stack.Screen name="settings/index" />
-        <Stack.Screen name="settings/[section]" options={settingsDetailOptions} />
-        <Stack.Screen name="settings/hosts/index" options={settingsDetailOptions} />
-        <Stack.Screen name="new" />
-        <Stack.Screen name="open-project" />
-        <Stack.Screen name="sessions" />
-        <Stack.Screen name="schedules" />
-      </Stack.Protected>
-      <Stack.Screen name="h/[serverId]" />
-      <Stack.Screen name="settings/device-hosts/[serverId]" options={settingsDetailOptions} />
-      <Stack.Screen name="settings/hosts/[serverId]/index" options={settingsDetailOptions} />
-      <Stack.Screen
-        name="settings/hosts/[serverId]/[hostSection]"
-        options={settingsDetailOptions}
-      />
-      <Stack.Screen
-        name="settings/hosts/[serverId]/plugins/[pluginId]/index"
-        options={settingsDetailOptions}
-      />
-      <Stack.Screen
-        name="settings/hosts/[serverId]/plugins/[pluginId]/[screenId]"
-        options={settingsDetailOptions}
-      />
-      <Stack.Screen
-        name="settings/hosts/[serverId]/plugin-directory/[owner]/[slug]"
-        options={settingsDetailOptions}
-      />
-      <Stack.Screen
-        name="settings/hosts/[serverId]/projects/index"
-        options={settingsDetailOptions}
-      />
-      <Stack.Screen
-        name="settings/hosts/[serverId]/projects/[projectId]"
-        options={settingsDetailOptions}
-      />
-      <Stack.Screen
-        name="settings/hosts/[serverId]/providers/[providerId]"
-        options={settingsDetailOptions}
-      />
-    </ThemedStack>
-  );
+  return <AppRootStack storeReady={storeReady} />;
 }
 
 function WorkspaceRouteNavigationBridge() {

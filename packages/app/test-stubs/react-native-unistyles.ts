@@ -177,13 +177,22 @@ export const withUnistyles = <T>(Component: T, mapping?: UniPropsMapping): T => 
   return ThemedComponent as T;
 };
 
-export const useUnistyles = () => ({
-  theme: testTheme,
-  rt: {},
-  breakpoint: undefined,
-});
-
 export const UnistylesRuntime = {
   setTheme: () => undefined,
   themeName: "light",
+  breakpoint: undefined as string | undefined,
 };
+
+export function setTestBreakpoint(next: string | undefined): void {
+  UnistylesRuntime.breakpoint = next;
+}
+
+export const useUnistyles = () => ({
+  theme: testTheme,
+  rt: {
+    get breakpoint() {
+      return UnistylesRuntime.breakpoint;
+    },
+  },
+  breakpoint: undefined,
+});
