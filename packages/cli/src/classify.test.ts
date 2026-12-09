@@ -141,6 +141,33 @@ describe("CLI invocations", () => {
     expect(classify(["--no-sandbox"])).toEqual({ kind: "cli", argv: [] });
   });
 
+  it("preserves launcher-switch-shaped literals after --, commands, or value options", () => {
+    expect(classify(["run", "--", "--disable-gpu"])).toEqual({
+      kind: "cli",
+      argv: ["run", "--", "--disable-gpu"],
+    });
+    expect(classify(["--no-sandbox", "run", "--", "--disable-gpu"])).toEqual({
+      kind: "cli",
+      argv: ["run", "--", "--disable-gpu"],
+    });
+    expect(classify(["run", "--", "--no-sandbox"])).toEqual({
+      kind: "cli",
+      argv: ["run", "--", "--no-sandbox"],
+    });
+    expect(classify(["--", "--disable-gpu"])).toEqual({
+      kind: "cli",
+      argv: ["--", "--disable-gpu"],
+    });
+    expect(classify(["--host", "--disable-gpu"])).toEqual({
+      kind: "cli",
+      argv: ["--host", "--disable-gpu"],
+    });
+    expect(classify(["--open-project", "--disable-gpu"])).toEqual({
+      kind: "cli",
+      argv: ["--open-project", "--disable-gpu"],
+    });
+  });
+
   it.each([
     ["workspace create", (dir: string) => ["workspace", "create", "--path", dir]],
     ["root options first", (dir: string) => ["--home", dir, "--json", "workspace", "create", dir]],

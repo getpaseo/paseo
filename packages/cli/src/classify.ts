@@ -101,7 +101,7 @@ function findInternalLink(args: string[]): CliInvocation | null {
 }
 
 function isCliOnlyArg(arg: string): boolean {
-  return arg === "help" || ROOT_STOP_FLAGS.has(arg) || KNOWN_CLI_COMMANDS.has(arg);
+  return arg === "--" || arg === "help" || ROOT_STOP_FLAGS.has(arg) || KNOWN_CLI_COMMANDS.has(arg);
 }
 
 /**
@@ -109,25 +109,35 @@ function isCliOnlyArg(arg: string): boolean {
  * this, because on Windows one executable serves both.
  */
 export function classifyInvocation(input: { argv: string[]; cwd: string }): CliInvocation {
-  const args = input.argv.filter((arg) => !isLaunchSwitch(arg));
-  const cli: CliInvocation = { kind: "cli", argv: args };
-
+  const cliArgs: string[] = [];
   const targets: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index]!;
-    if (isCliOnlyArg(arg)) {
-      return cli;
+
+  for (let index = 0; index < input.argv.length; index += 1) {
+    const arg = input.argv[index]!;
+    if (isLaunchSwitch(arg)) {
+      continue;
     }
     if (arg === "--open-project") {
-      return openFirstDroppedDirectory(args.slice(index + 1, index + 2), input.cwd) ?? cli;
+      return (
+        openFirstDroppedDirectory(input.argv.slice(index + 1, index + 2), input.cwd) ?? {
+          kind: "cli",
+          argv: [...cliArgs, ...input.argv.slice(index)],
+        }
+      );
     }
     if (ROOT_VALUE_OPTIONS.has(arg)) {
+      cliArgs.push(...input.argv.slice(index, index + 2));
       index += 1;
-    } else if (arg.startsWith("-")) {
-      return cli;
-    } else {
-      targets.push(arg);
+      continue;
     }
+    if (isCliOnlyArg(arg) || arg.startsWith("-")) {
+      return { kind: "cli", argv: [...cliArgs, ...input.argv.slice(index)] };
+    }
+    cliArgs.push(arg);
+    targets.push(arg);
   }
-  return findInternalLink(targets) ?? openFirstDroppedDirectory(targets, input.cwd) ?? cli;
+  return (
+    findInternalLink(targets) ??
+    openFirstDroppedDirectory(targets, input.cwd) ?? { kind: "cli", argv: cliArgs }
+  );
 }

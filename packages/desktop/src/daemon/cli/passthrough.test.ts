@@ -31,6 +31,14 @@ describe("passthrough CLI", () => {
       ["--no-sandbox", "--class=paseo-desktop", "daemon", "status"],
       ["daemon", "status"],
     ],
+    [
+      ["--no-sandbox", "run", "--", "--disable-gpu"],
+      ["run", "--", "--disable-gpu"],
+    ],
+    [
+      ["run", "--", "--disable-gpu"],
+      ["run", "--", "--disable-gpu"],
+    ],
   ])("hands %j to the CLI", (argv, expected) => {
     expect(passthroughArgsFor(argv)).toEqual(expected);
   });
