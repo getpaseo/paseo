@@ -19,10 +19,13 @@ export type PluginCatalogStatus = "loading" | "ready" | "error";
 export class PluginRegistry {
   private readonly byHost = new Map<string, InstalledPlugin[]>();
   private readonly listeners = new Set<() => void>();
+  private readonly catalogListeners = new Set<() => void>();
   private snapshot: InstalledPlugin[] = [];
   private readonly disposed = new WeakSet<InstalledPlugin>();
   private readonly evaluationErrors = new Map<string, string>();
   private readonly catalogStatuses = new Map<string, PluginCatalogStatus>();
+  /** The loadable plugin ids in each host's current daemon catalog, including entries whose client code is not approved. */
+  private readonly catalogIdsByHost = new Map<string, Set<string>>();
   /** The client each host's installations were bound to; their Paseo API and RPCs call it. */
   private readonly clientByHost = new Map<string, DaemonClient>();
 
@@ -60,7 +63,20 @@ export class PluginRegistry {
     return () => this.listeners.delete(listener);
   };
 
+  subscribeCatalog = (listener: () => void): (() => void) => {
+    this.catalogListeners.add(listener);
+    return () => this.catalogListeners.delete(listener);
+  };
+
   getSnapshot = (): InstalledPlugin[] => this.snapshot;
+
+  /**
+   * Whether the host's current daemon catalog has a loadable entry for this plugin.
+   * Uses the same eligibility as catalog sync's promptable entries: a client bundle and compatible requirements.
+   */
+  hasCatalogEntry(serverId: string, pluginId: string): boolean {
+    return this.catalogIdsByHost.get(serverId)?.has(pluginId) ?? false;
+  }
 
   getEvaluationError(serverId: string, pluginId: string): string | undefined {
     return this.evaluationErrors.get(`${serverId}/${pluginId}`);
@@ -122,6 +138,17 @@ export class PluginRegistry {
       }),
     );
     const configuredIds = new Set(catalog.map((entry) => entry.id));
+    const catalogIds = new Set(
+      catalog
+        .filter((entry) => Boolean(entry.clientBundle) && this.isCompatible(entry))
+        .map((entry) => entry.id),
+    );
+    const previousCatalogIds = this.catalogIdsByHost.get(serverId);
+    const catalogIdsChanged =
+      !previousCatalogIds ||
+      previousCatalogIds.size !== catalogIds.size ||
+      [...catalogIds].some((id) => !previousCatalogIds.has(id));
+    this.catalogIdsByHost.set(serverId, catalogIds);
     for (const key of this.evaluationErrors.keys()) {
       if (key.startsWith(`${serverId}/`) && !configuredIds.has(key.slice(serverId.length + 1))) {
         this.evaluationErrors.delete(key);
@@ -135,6 +162,7 @@ export class PluginRegistry {
       installed.every((plugin, index) => plugin === previous[index]) &&
       this.hostEvaluationErrors(serverId) === previousErrors;
     if (!unchanged) this.publish();
+    if (catalogIdsChanged) this.notifyCatalog();
     const installedTimelineBundles = installed
       .filter((plugin) => plugin.timelineTransformers.length > 0)
       .map((plugin) => `${plugin.id}\0${plugin.clientBundle}`);
@@ -161,11 +189,11 @@ export class PluginRegistry {
 
   removeHost(serverId: string): void {
     const hadCatalog = this.catalogStatuses.delete(serverId);
+    const hadCatalogIds = this.catalogIdsByHost.delete(serverId);
     const installed = this.byHost.get(serverId);
     if (!installed) {
-      if (hadCatalog) {
-        for (const listener of this.listeners) listener();
-      }
+      if (hadCatalog) this.notify();
+      if (hadCatalogIds) this.notifyCatalog();
       return;
     }
     for (const plugin of installed) this.dispose(plugin);
@@ -175,6 +203,7 @@ export class PluginRegistry {
     this.byHost.delete(serverId);
     this.clientByHost.delete(serverId);
     this.publish();
+    if (hadCatalogIds) this.notifyCatalog();
   }
 
   // Keep the closures for one installation out of the scope that holds the previous catalog.
@@ -314,7 +343,15 @@ export class PluginRegistry {
       .sort((left, right) =>
         `${left.serverId}/${left.id}`.localeCompare(`${right.serverId}/${right.id}`),
       );
+    this.notify();
+  }
+
+  private notify(): void {
     for (const listener of this.listeners) listener();
+  }
+
+  private notifyCatalog(): void {
+    for (const listener of this.catalogListeners) listener();
   }
 }
 
@@ -355,6 +392,15 @@ export function usePluginCatalogStatus(serverId: string): PluginCatalogStatus {
     pluginRegistry.subscribe,
     () => pluginRegistry.getCatalogStatus(serverId),
     () => pluginRegistry.getCatalogStatus(serverId),
+  );
+}
+
+/** Whether the host's current daemon catalog has a loadable entry for this plugin; disabled or incompatible plugins are absent. */
+export function usePluginCatalogEntry(serverId: string, pluginId: string): boolean {
+  return useSyncExternalStore(
+    pluginRegistry.subscribeCatalog,
+    () => pluginRegistry.hasCatalogEntry(serverId, pluginId),
+    () => pluginRegistry.hasCatalogEntry(serverId, pluginId),
   );
 }
 

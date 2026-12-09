@@ -7,12 +7,14 @@ import type {
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
+import { Button } from "@/components/ui/button";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
@@ -21,11 +23,12 @@ import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { Theme } from "@/styles/theme";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import type { PluginWorkspaceTabTarget } from "@/workspace-tabs/model";
+import { pluginExecutionApprovals, usePluginExecutionDecision } from "../execution-approval";
 import { usePluginHostNavigation } from "../host-navigation";
 import { usePluginOpenScreen } from "../navigation";
 import { toPluginTheme } from "../theme";
 import { pluginIconComponent } from "../icons";
-import { useInstalledPlugin } from "../registry";
+import { useInstalledPlugin, usePluginCatalogEntry } from "../registry";
 import { PluginInstallationProvider } from "../installation-provider";
 import { PluginSurfaceScope } from "../shortcuts";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
@@ -160,6 +163,7 @@ function ValidatedPluginPanel({
 }
 
 function PluginPanelBody({ theme }: { theme: PluginTheme }) {
+  const { t } = useTranslation();
   const { serverId, workspaceId, target, panelRevision } = usePaneContext();
   const { isInteractive } = usePaneFocus();
   invariant(target.kind === "plugin", "PluginPanel requires plugin target");
@@ -183,15 +187,32 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const navigation = usePluginHostNavigation(serverId);
   const openScreen = usePluginOpenScreen(plugin);
+  const decision = usePluginExecutionDecision(serverId, target.pluginId);
+  const catalogEntryExists = usePluginCatalogEntry(serverId, target.pluginId);
+  const allowPlugin = useCallback(() => {
+    pluginExecutionApprovals.setDecision(serverId, target.pluginId, "approved");
+  }, [serverId, target.pluginId]);
 
-  if (!plugin || !contribution || !workspaceExists) {
+  if (!workspaceExists || (target.context === "agent" && !agentExists)) {
+    return <PluginPanelUnavailable />;
+  }
+  if (decision === "declined" && catalogEntryExists) {
+    return (
+      <View style={styles.unavailable}>
+        <Text style={styles.unavailableText}>
+          {t("settings.plugins.clientExecution.surfaceBlocked")}
+        </Text>
+        <Button variant="outline" onPress={allowPlugin} testID="plugin-panel-execution-allow">
+          {t("settings.plugins.clientExecution.allowAction")}
+        </Button>
+      </View>
+    );
+  }
+  if (!plugin || !contribution) {
     return <PluginPanelUnavailable />;
   }
   if (!client) {
     return <PluginPanelUnavailable message="Plugin host is offline." />;
-  }
-  if (contribution.context === "agent" && !agentExists) {
-    return <PluginPanelUnavailable />;
   }
 
   return (
@@ -281,6 +302,7 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+    gap: theme.spacing[3],
     padding: theme.spacing[4],
     backgroundColor: theme.colors.surface0,
   },
