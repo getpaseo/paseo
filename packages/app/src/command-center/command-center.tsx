@@ -30,10 +30,11 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Search from "lucide-react-native/icons/search";
+import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { BottomSheetFlatList, type BottomSheetFlatListMethods } from "@gorhom/bottom-sheet";
 import { resolveAgentLabel } from "@/agent-presentation";
 import {
   ARCHIVED_WORKSPACES_LIST_LIMIT,
@@ -47,7 +48,7 @@ import { ArchivedBadge } from "@/components/archived-mark";
 import { StatusIcon } from "@/components/status-icon";
 import { useWorkspaceStatus } from "@/workspace-status";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { SPACING, type Theme } from "@/styles/theme";
+import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 import { HighlightedText, type HighlightedTextProps } from "@/components/ui/highlighted-text";
 import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
 import { MaterialFileIcon } from "@/components/material-file-icon";
@@ -64,10 +65,7 @@ import { getScrollOffsetToRevealItem } from "@/components/ui/scroll-reveal";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Shortcut } from "@/components/ui/shortcut";
-import {
-  IsolatedBottomSheetModal,
-  useIsolatedBottomSheetVisibility,
-} from "@/components/ui/isolated-bottom-sheet-modal";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usesCompactBottomSheet } from "@/constants/presentation";
@@ -122,6 +120,7 @@ import {
 } from "./tabs";
 import { createCommandCenterInteraction, type CommandCenterInteraction } from "./interaction";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
+import { CommandCenterFullscreen } from "./fullscreen";
 
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
@@ -130,7 +129,8 @@ const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
-const COMMAND_CENTER_SNAP_POINTS = ["60%", "90%"];
+const ThemedSearch = withUnistyles(Search, (theme) => ({ color: theme.colors.foregroundMuted }));
+const ThemedX = withUnistyles(X, (theme) => ({ color: theme.colors.foregroundMuted }));
 const KEYBOARD_SHOULD_PERSIST_TAPS = "always" as const;
 
 function createWorkspaceResultAction(serverId: string, workspaceId: string) {
@@ -1190,18 +1190,12 @@ export function CommandCenter() {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const listRef = useRef<FlatList<CommandCenterListRow>>(null);
-  const bottomSheetListRef = useRef<BottomSheetFlatListMethods>(null);
   const inputRef = useRef<EditingTextInputHandle>(null);
-  const bottomSheetInputRef = useRef<EditingTextInputHandle>(null);
-  const showBottomSheet = isCompact && usesCompactBottomSheet;
-  const getInputHandle = useCallback(
-    () => (showBottomSheet ? bottomSheetInputRef.current : inputRef.current),
-    [showBottomSheet],
-  );
+  const showFullscreen = isCompact && usesCompactBottomSheet;
+  const getInputHandle = useCallback(() => inputRef.current, []);
   const [interaction] = useState(() =>
     createCommandCenterInteraction((offset) => {
-      const list = listRef.current ?? bottomSheetListRef.current;
-      list?.scrollToOffset({ offset, animated: false });
+      listRef.current?.scrollToOffset({ offset, animated: false });
     }),
   );
   const state = useCommandCenterState(
@@ -1210,11 +1204,6 @@ export function CommandCenter() {
     getInputHandle,
   );
   const modalLayer = useGlobalOverlayLayer("modal", state.open);
-  const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
-    visible: state.open,
-    isEnabled: showBottomSheet,
-    onClose: state.close,
-  });
 
   const handleListLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -1228,12 +1217,6 @@ export function CommandCenter() {
     },
     [interaction],
   );
-  useEffect(() => {
-    if (!showBottomSheet || !state.open) return;
-    const timer = setTimeout(() => bottomSheetInputRef.current?.focus(), 300);
-    return () => clearTimeout(timer);
-  }, [showBottomSheet, state.open]);
-
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<CommandCenterListRow>) =>
       item.kind === "section" ? (
@@ -1364,44 +1347,36 @@ export function CommandCenter() {
   );
   const placeholder = state.activeSublist?.placeholder ?? t(TAB_PLACEHOLDER_KEYS[state.tab]);
 
-  if (showBottomSheet) {
+  if (!state.open) return null;
+  if (showFullscreen) {
     return (
-      <IsolatedBottomSheetModal
-        ref={sheetRef}
-        contextBridge={null}
-        snapPoints={COMMAND_CENTER_SNAP_POINTS}
-        index={0}
-        enableDynamicSizing={false}
-        onChange={handleSheetChange}
-        onDismiss={handleSheetDismiss}
-        backdropOpacity={0.45}
-        enablePanDownToClose
-        backgroundStyle={styles.sheetBackground}
-        handleIndicatorStyle={styles.sheetHandle}
-        keyboardBehavior="extend"
-        keyboardBlurBehavior="restore"
-        accessible={false}
-      >
-        <OverlayLayerProvider layer={modalLayer}>
-          <ActionScope activation={overlayHandle.actionScope}>
-            <CommandCenterSearchHeader
-              inputRef={bottomSheetInputRef}
-              variant="bottom-sheet"
-              query={state.query}
-              onChangeQuery={state.setQuery}
-              onSubmit={submit}
-              placeholder={placeholder}
-              loading={state.fileSearchLoading}
-            />
-            <View style={styles.tabBar}>{scopeBar}</View>
+      <OverlayLayerProvider layer={modalLayer}>
+        <ActionScope activation={overlayHandle.actionScope}>
+          <CommandCenterFullscreen
+            panelRef={overlayHandle.ref}
+            onRequestClose={state.requestClose}
+            bar={
+              <>
+                <View style={styles.fullscreenScopeBar}>{scopeBar}</View>
+                <CommandCenterFullscreenField
+                  inputRef={inputRef}
+                  query={state.query}
+                  onChangeQuery={state.setQuery}
+                  onSubmit={submit}
+                  onClose={state.close}
+                  placeholder={placeholder}
+                  loading={state.fileSearchLoading}
+                />
+              </>
+            }
+          >
             {searchError}
-            <BottomSheetFlatList ref={bottomSheetListRef} {...commonListProps} />
-          </ActionScope>
-        </OverlayLayerProvider>
-      </IsolatedBottomSheetModal>
+            <FlatList ref={listRef} {...commonListProps} />
+          </CommandCenterFullscreen>
+        </ActionScope>
+      </OverlayLayerProvider>
     );
   }
-  if (!state.open) return null;
   return (
     <OverlayLayerProvider layer={modalLayer}>
       {/* On web, useOverlayRegistration owns Escape on keydown; React Native Web's Modal listens
@@ -1528,7 +1503,6 @@ function CommandCenterTabPills({
 
 function CommandCenterSearchHeader({
   inputRef,
-  variant,
   query,
   onChangeQuery,
   onSubmit,
@@ -1536,7 +1510,6 @@ function CommandCenterSearchHeader({
   loading,
 }: {
   inputRef: React.RefObject<EditingTextInputHandle | null>;
-  variant?: "bottom-sheet";
   query: string;
   onChangeQuery: (query: string) => void;
   onSubmit?: () => void;
@@ -1551,7 +1524,6 @@ function CommandCenterSearchHeader({
           testID="command-center-input"
           ref={inputRef}
           initialValue={query}
-          variant={variant}
           onChangeText={onChangeQuery}
           onSubmitEditing={onSubmit}
           placeholder={placeholder}
@@ -1565,6 +1537,60 @@ function CommandCenterSearchHeader({
           label={t("shell.commandCenter.searchingFiles")}
         />
       </View>
+    </View>
+  );
+}
+
+/** The phone's search field: docked at the bottom, with a close button beside it. */
+function CommandCenterFullscreenField({
+  inputRef,
+  query,
+  onChangeQuery,
+  onSubmit,
+  onClose,
+  placeholder,
+  loading,
+}: {
+  inputRef: React.RefObject<EditingTextInputHandle | null>;
+  query: string;
+  onChangeQuery: (query: string) => void;
+  onSubmit: () => void;
+  onClose: () => void;
+  placeholder: string;
+  loading: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.fullscreenFieldRow} testID="command-center-header">
+      <View style={styles.fullscreenField}>
+        <ThemedSearch size={ICON_SIZE.md} />
+        <TextInput
+          testID="command-center-input"
+          ref={inputRef}
+          initialValue={query}
+          onChangeText={onChangeQuery}
+          onSubmitEditing={onSubmit}
+          placeholder={placeholder}
+          style={[styles.input, styles.growingInput]}
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoFocus
+        />
+        <FileSearchLoadingIndicator
+          loading={loading}
+          label={t("shell.commandCenter.searchingFiles")}
+        />
+      </View>
+      <PressHighlight
+        style={styles.fullscreenClose}
+        highlightStyle={styles.fullscreenClosePressed}
+        onPress={onClose}
+        accessibilityRole="button"
+        accessibilityLabel={t("common.actions.close")}
+        testID="command-center-close"
+      >
+        <ThemedX size={ICON_SIZE.lg} />
+      </PressHighlight>
     </View>
   );
 }
@@ -1799,6 +1825,36 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
-  sheetBackground: { backgroundColor: theme.colors.surface0 },
-  sheetHandle: { backgroundColor: theme.colors.palette.zinc[600] },
+  fullscreenScopeBar: {
+    paddingTop: theme.spacing[3],
+  },
+  fullscreenFieldRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingLeft: theme.spacing[4],
+    paddingRight: theme.spacing[2],
+    paddingBottom: theme.spacing[3],
+  },
+  fullscreenField: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface2,
+  },
+  fullscreenClose: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: theme.borderRadius.full,
+  },
+  fullscreenClosePressed: {
+    backgroundColor: theme.colors.surface2,
+  },
 }));
