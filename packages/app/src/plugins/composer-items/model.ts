@@ -3,11 +3,22 @@ import type { PluginComposer } from "@getpaseo/plugin/client";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { ComposerModel, ComposerState } from "@/composer/model";
 import type { InstalledPlugin } from "../types";
-import { createPluginResourceAttachment } from "../attachments/model";
+import {
+  createPluginResourceAttachment,
+  type PluginResourceComposerAttachment,
+} from "../attachments/model";
 import { cloneAndFreeze, ownCopy } from "../freeze";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 
-function isPluginAttachment(
+function isOwnPluginAttachment(
+  attachment: PluginResourceComposerAttachment,
+  pluginId: string,
+): boolean {
+  // A source host tag marks a snapshot from another installation of the plugin.
+  return attachment.sourceServerId === undefined && attachment.pluginId === pluginId;
+}
+
+function matchesOwnPluginAttachment(
   attachment: UserComposerAttachment,
   pluginId: string,
   sourceId: string,
@@ -15,7 +26,7 @@ function isPluginAttachment(
 ): boolean {
   return (
     attachment.kind === "plugin_resource" &&
-    attachment.pluginId === pluginId &&
+    isOwnPluginAttachment(attachment, pluginId) &&
     attachment.sourceId === sourceId &&
     (itemId === undefined || attachment.item.id === itemId)
   );
@@ -35,7 +46,7 @@ export function toPluginComposer(input: {
     context: state.context,
     prompt: state.prompt,
     attachments: state.attachments.flatMap((attachment) =>
-      attachment.kind === "plugin_resource" && attachment.pluginId === plugin.id
+      attachment.kind === "plugin_resource" && isOwnPluginAttachment(attachment, plugin.id)
         ? [{ sourceId: attachment.sourceId, item: cloneAndFreeze(attachment.item) }]
         : [],
     ),
@@ -68,14 +79,18 @@ export function toPluginComposer(input: {
         ownCopy(item),
       );
       model.changeAttachments((current) =>
-        current.some((candidate) => isPluginAttachment(candidate, plugin.id, sourceId, item.id))
+        current.some((candidate) =>
+          matchesOwnPluginAttachment(candidate, plugin.id, sourceId, item.id),
+        )
           ? current
           : [...current, attachment],
       );
     },
     removeAttachment({ sourceId, itemId }) {
       model.changeAttachments((current) =>
-        current.filter((candidate) => !isPluginAttachment(candidate, plugin.id, sourceId, itemId)),
+        current.filter(
+          (candidate) => !matchesOwnPluginAttachment(candidate, plugin.id, sourceId, itemId),
+        ),
       );
     },
     setProvider: (provider) => model.setProvider(provider),
