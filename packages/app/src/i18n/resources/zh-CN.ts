@@ -1394,6 +1394,7 @@ export const zhCN: TranslationResources = {
       hosts: "Hosts",
       settings: "设置",
       closeSidebar: "关闭侧边栏",
+      more: "更多",
       moreActions: "更多操作",
     },
     footer: {

@@ -1422,6 +1422,7 @@ export const ru: TranslationResources = {
       hosts: "Хосты",
       settings: "Настройки",
       closeSidebar: "Закрыть боковую панель",
+      more: "Ещё",
       moreActions: "Дополнительные действия",
     },
     footer: {

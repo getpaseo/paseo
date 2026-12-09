@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -72,6 +73,34 @@ function createRowsPastBottom(): RowsPastBottom {
 }
 
 const RowsPastBottomContext = createContext<RowsPastBottom | null>(null);
+
+/**
+ * What floats over the bottom of the sidebar list, in pixels from the list's bottom edge: `list`
+ * is the room the list leaves after its last row so that row can scroll clear, and `toasts` is
+ * where the toast stage ends.
+ */
+export interface SidebarListBottomInsets {
+  list: number;
+  toasts: number;
+}
+
+const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
+const BottomInsetsContext = createContext<SidebarListBottomInsets>(NO_BOTTOM_INSETS);
+
+/** Declares controls floating over the sidebar list's bottom edge. */
+export function SidebarListBottomInsetsProvider({
+  insets,
+  children,
+}: {
+  insets: SidebarListBottomInsets;
+  children: ReactNode;
+}) {
+  return <BottomInsetsContext.Provider value={insets}>{children}</BottomInsetsContext.Provider>;
+}
+
+export function useSidebarListBottomInsets(): SidebarListBottomInsets {
+  return useContext(BottomInsetsContext);
+}
 
 /** Shares the sidebar list's extent with what is drawn over its bottom, such as Archived. */
 export function SidebarListExtentProvider({ children }: { children: ReactNode }) {
@@ -177,6 +206,8 @@ export function SidebarListScroll({
   const scrollRef = useRef<ScrollView>(null);
   const extent = useRowsPastBottomReporter();
   const { scrolledTo } = extent;
+  const bottomInsets = useSidebarListBottomInsets();
+  const endClearanceStyle = useMemo(() => ({ height: bottomInsets.list }), [bottomInsets.list]);
 
   const reveal = useCallback(
     async (block: View) => {
@@ -209,6 +240,7 @@ export function SidebarListScroll({
         </View>
       </View>
       <SidebarToastClearance />
+      {bottomInsets.list > 0 ? <View style={endClearanceStyle} /> : null}
     </View>
   );
 

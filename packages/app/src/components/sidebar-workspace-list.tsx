@@ -97,6 +97,7 @@ import { useToast } from "@/contexts/toast-context";
 import {
   SidebarListExtentProvider,
   SidebarListScroll,
+  useSidebarListBottomInsets,
   useSidebarGroupReveal,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarArchivedGroup } from "@/sidebar-archived-group";
@@ -2005,6 +2006,9 @@ export function SidebarWorkspaceList({
     setSpace(event.nativeEvent.layout.height);
   }, []);
   const rowItems = useSidebarRowItems();
+  const isCompact = useIsCompactFormFactor();
+  const { toasts: toastsEnd } = useSidebarListBottomInsets();
+  const toastAreaStyle = useMemo(() => [styles.toastArea, { bottom: toastsEnd }], [toastsEnd]);
   // Host badge visibility is a lattice, not three competing switches: this gate is the global
   // "off", `shouldShowSidebarHostLabels` is the automatic "there is only one host so it says
   // nothing", and each host's own `badgeDisplay` decides name vs icon vs hidden. Turning the
@@ -2102,18 +2106,25 @@ export function SidebarWorkspaceList({
     );
 
   // Archived sits outside the scroll, so it stays above the footer at every scroll position. The
-  // toast stage ends on Archived's top edge, so a toast never covers it.
+  // toast stage ends on Archived's top edge, so a toast never covers it. A phone reaches Archived
+  // from its More sheet instead, and its toasts end above the controls floating over the list.
   return (
     <View style={styles.container} onLayout={handleLayout}>
       <SidebarListExtentProvider>
         <View style={styles.listArea}>{content}</View>
-        <SidebarArchivedGroup
-          space={space}
-          hostBadgeByServerId={hostBadgeByServerId}
-          onNavigate={onWorkspacePress}
-        >
-          <SidebarToastStage />
-        </SidebarArchivedGroup>
+        {isCompact ? (
+          <View style={toastAreaStyle} pointerEvents="box-none">
+            <SidebarToastStage />
+          </View>
+        ) : (
+          <SidebarArchivedGroup
+            space={space}
+            hostBadgeByServerId={hostBadgeByServerId}
+            onNavigate={onWorkspacePress}
+          >
+            <SidebarToastStage />
+          </SidebarArchivedGroup>
+        )}
       </SidebarListExtentProvider>
     </View>
   );
@@ -2715,6 +2726,12 @@ const styles = StyleSheet.create((theme) => ({
   listArea: {
     flex: 1,
     minHeight: 0,
+  },
+  toastArea: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
   },
   projectListContainer: {
     width: "100%",

@@ -22,6 +22,10 @@ export interface FloatingActionButtonProps {
   label?: string;
   disabled?: boolean;
   bottomInset?: number;
+  /** The bottom corner it pins to. */
+  placement?: "end" | "start";
+  /** `primary` fills it with the accent, for the surface's main action. */
+  tone?: "raised" | "primary";
   testID?: string;
 }
 
@@ -31,19 +35,31 @@ export interface FloatingActionButtonProps {
  */
 export const FloatingActionButton = forwardRef<View, FloatingActionButtonProps>(
   function FloatingActionButton(
-    { icon: Icon, accessibilityLabel, onPress, label, disabled = false, bottomInset = 0, testID },
+    {
+      icon: Icon,
+      accessibilityLabel,
+      onPress,
+      label,
+      disabled = false,
+      bottomInset = 0,
+      placement = "end",
+      tone = "raised",
+      testID,
+    },
     ref,
   ) {
     const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
     const buttonStyle = useCallback(
       ({ pressed }: PressableStateCallbackType) => [
         styles.button,
+        placement === "start" && styles.start,
+        tone === "primary" && styles.primary,
         label && styles.labeled,
-        pressed && styles.pressed,
+        pressed && (tone === "primary" ? styles.primaryPressed : styles.pressed),
         disabled && styles.disabled,
         { bottom: FLOATING_ACTION_BUTTON_INSET + bottomInset },
       ],
-      [bottomInset, disabled, label],
+      [bottomInset, disabled, label, placement, tone],
     );
     return (
       <PressHighlight
@@ -56,8 +72,13 @@ export const FloatingActionButton = forwardRef<View, FloatingActionButtonProps>(
         style={buttonStyle}
         testID={testID}
       >
-        <Icon size={ICON_SIZE.lg} color={styles.glyph.color} />
-        {label ? <Text style={styles.label}>{label}</Text> : null}
+        <Icon
+          size={ICON_SIZE.lg}
+          color={tone === "primary" ? styles.primaryGlyph.color : styles.glyph.color}
+        />
+        {label ? (
+          <Text style={tone === "primary" ? styles.primaryLabel : styles.label}>{label}</Text>
+        ) : null}
       </PressHighlight>
     );
   },
@@ -83,12 +104,26 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     gap: theme.spacing[2],
   },
+  start: {
+    right: undefined,
+    left: FLOATING_ACTION_BUTTON_INSET,
+  },
+  primary: {
+    backgroundColor: theme.colors.accent,
+  },
+  primaryPressed: {
+    backgroundColor: theme.colors.accentBright,
+  },
   label: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  primaryLabel: { color: theme.colors.accentForeground, fontSize: theme.fontSize.base },
   disabled: { opacity: theme.opacity[50] },
   pressed: {
     backgroundColor: theme.colors.surface2,
   },
   glyph: {
     color: theme.colors.foreground,
+  },
+  primaryGlyph: {
+    color: theme.colors.accentForeground,
   },
 }));

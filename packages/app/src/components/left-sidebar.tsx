@@ -111,6 +111,7 @@ import {
 } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
+import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 
 type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
@@ -158,7 +159,6 @@ interface SidebarLabels {
 interface MobileSidebarProps extends SidebarSharedProps {
   active: boolean;
   insetsTop: number;
-  insetsBottom: number;
   closeSidebar: () => void;
 }
 
@@ -297,7 +297,6 @@ export const LeftSidebar = memo(function LeftSidebar({
             {...handlers}
             active={active}
             insetsTop={insets.top}
-            insetsBottom={insets.bottom}
             closeSidebar={showMobileAgent}
           />
         ) : (
@@ -615,7 +614,6 @@ function MobileSidebar({
   handleManageHosts,
   handleOpenHostSettings,
   insetsTop,
-  insetsBottom,
   closeSidebar,
 }: MobileSidebarProps) {
   const insets = useSafeAreaInsets();
@@ -639,39 +637,72 @@ function MobileSidebar({
     [labels.closeSidebar, closeSidebar, insets.right],
   );
 
+  // The list runs to the screen's bottom edge, under the system navigation area; the controls
+  // floating over it clear that area themselves.
   const mobileSidebarInsetStyle = useMemo(
     () => ({
       paddingTop: insetsTop,
-      paddingBottom: insetsBottom,
       backgroundColor: theme.colors.surfaceSidebar,
     }),
-    [insetsTop, insetsBottom, theme.colors.surfaceSidebar],
+    [insetsTop, theme.colors.surfaceSidebar],
   );
 
-  const navRows = useMemo(
-    () => (
-      <SidebarNavRows
-        style={styles.mobileNavRowsGroup}
-        onBeforeNavigate={closeSidebar}
-        firstRowTrailing={closeButton}
-      />
-    ),
-    [closeSidebar, closeButton],
+  const moreActions = useMemo<PhoneMoreActions>(
+    () => ({
+      closeSidebar,
+      onAddProject: handleOpenProject,
+      onSettings: handleSettings,
+      onAddHost: handleAddHost,
+      onManageHosts: handleManageHosts,
+      onOpenHostSettings: handleOpenHostSettings,
+    }),
+    [
+      closeSidebar,
+      handleOpenProject,
+      handleSettings,
+      handleAddHost,
+      handleManageHosts,
+      handleOpenHostSettings,
+    ],
   );
-  // The nav rows lead the workspace list and scroll with it. What stands in for the list has no
-  // scroller to put them in, so they sit above it in their own.
-  const navInList = useMemo(
-    () => (
-      <>
-        {navRows}
-        <SidebarSeparator testID="sidebar-nav-separator" />
-      </>
-    ),
-    [navRows],
-  );
-  const navAboveList = useMemo(
-    () => <SidebarNavScroll closeGestureRef={closeGestureRef}>{navRows}</SidebarNavScroll>,
-    [closeGestureRef, navRows],
+
+  // What stands in for the list has no scroller to put the leading rows in, so they sit above it.
+  const renderList = (leading: ReactNode) => (
+    <SidebarViewSlot dismiss={handleWorkspacePress} aboveReplacement={leading}>
+      <SidebarToastRegion active={active}>
+        {isInitialLoad && !hasActiveHostFilter ? (
+          <>
+            {leading}
+            <SidebarToastStage>
+              <SidebarAgentListSkeleton />
+            </SidebarToastStage>
+          </>
+        ) : (
+          <SidebarWorkspaceList
+            leading={leading}
+            collapsedProjectKeys={collapsedProjectKeys}
+            onToggleProjectCollapsed={toggleProjectCollapsed}
+            shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+            groupMode={groupMode}
+            workspaceGroups={workspaceGroups}
+            projectIconTargets={projectIconTargets}
+            pinnedGroups={pinnedGroups}
+            projects={projects}
+            hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+            hasActiveProjectFilter={hasActiveProjectFilter}
+            workspaceEntriesByKey={workspaceEntriesByKey}
+            isRefreshing={isManualRefresh && isRevalidating}
+            onRefresh={handleRefresh}
+            onWorkspacePress={handleWorkspacePress}
+            onAddProject={handleOpenProject}
+            onImportSession={handleImportSession}
+            parentGestureRef={closeGestureRef}
+            dragGestureHostActive={active}
+          />
+        )}
+        <SidebarSelectionHost active={active} workspaceEntriesByKey={workspaceEntriesByKey} />
+      </SidebarToastRegion>
+    </SidebarViewSlot>
   );
 
   return (
@@ -682,52 +713,9 @@ function MobileSidebar({
     >
       <View style={styles.sidebarContent}>
         <WindowChromeSafeArea placement="below" />
-
-        <SidebarViewSlot dismiss={handleWorkspacePress} aboveReplacement={navAboveList}>
-          <SidebarToastRegion active={active}>
-            {isInitialLoad && !hasActiveHostFilter ? (
-              <>
-                {navAboveList}
-                <SidebarToastStage>
-                  <SidebarAgentListSkeleton />
-                </SidebarToastStage>
-              </>
-            ) : (
-              <SidebarWorkspaceList
-                leading={navInList}
-                collapsedProjectKeys={collapsedProjectKeys}
-                onToggleProjectCollapsed={toggleProjectCollapsed}
-                shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-                groupMode={groupMode}
-                workspaceGroups={workspaceGroups}
-                projectIconTargets={projectIconTargets}
-                pinnedGroups={pinnedGroups}
-                projects={projects}
-                hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-                hasActiveProjectFilter={hasActiveProjectFilter}
-                workspaceEntriesByKey={workspaceEntriesByKey}
-                isRefreshing={isManualRefresh && isRevalidating}
-                onRefresh={handleRefresh}
-                onWorkspacePress={handleWorkspacePress}
-                onAddProject={handleOpenProject}
-                onImportSession={handleImportSession}
-                parentGestureRef={closeGestureRef}
-                dragGestureHostActive={active}
-              />
-            )}
-            <SidebarSelectionHost active={active} workspaceEntriesByKey={workspaceEntriesByKey} />
-          </SidebarToastRegion>
-        </SidebarViewSlot>
-
-        <SidebarFooter
-          handleOpenProject={handleOpenProject}
-          handleSettings={handleSettings}
-          labels={labels}
-          handleAddHost={handleAddHost}
-          handleManageHosts={handleManageHosts}
-          handleOpenHostSettings={handleOpenHostSettings}
-          onBeforeNavigate={closeSidebar}
-        />
+        <PhoneSidebarChrome closeButton={closeButton} actions={moreActions}>
+          {renderList}
+        </PhoneSidebarChrome>
       </View>
     </MobilePanelOverlay>
   );
@@ -738,8 +726,7 @@ interface SidebarNavScrollProps {
   children: ReactNode;
 }
 
-// The capped, scrolling nav block above the desktop list, and above whatever stands in for
-// the mobile one, with the divider below it. The divider is a sibling because Unistyles does
+// The capped, scrolling nav block above the desktop list, with the divider below it. The divider is a sibling because Unistyles does
 // not patch the gesture-handler ScrollView.
 function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScrollProps) {
   return (
@@ -1024,11 +1011,6 @@ const styles = StyleSheet.create((theme) => ({
     flexGrow: 0,
     flexShrink: 1,
     maxHeight: "50%",
-  },
-  mobileNavRowsGroup: {
-    paddingTop: theme.spacing[2],
-    gap: 2,
-    paddingBottom: theme.spacing[1.5],
   },
   sidebarContent: {
     flex: 1,
