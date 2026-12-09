@@ -9,7 +9,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useGlobalSearchParams, usePathname } from "expo-router";
 import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
 import { View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { withUnistyles } from "react-native-unistyles";
 import {
   SidebarPopoverRoot,
   SidebarPopoverSurface,
@@ -208,14 +208,10 @@ function SidebarItemContent({
     [anchorToFallback, fallbackAnchorRef, showPopover],
   );
   const close = useCallback(() => showPopover(null), [showPopover]);
-  // An item that draws kit rows as pills takes their width; anything else keeps a full line.
-  const [drawsPills, setDrawsPills] = useState(false);
-  const claimPill = useCallback(() => setDrawsPills(true), []);
   const frame = useMemo<SidebarItemFrame>(
     () => ({
       section,
       presentation,
-      claimPill,
       title: plugin.i18n.resolve(item.title, plugin.locale),
       testID:
         section === "header"
@@ -227,7 +223,6 @@ function SidebarItemContent({
     }),
     [
       anchorTo,
-      claimPill,
       item.id,
       item.title,
       offerAnchor,
@@ -245,13 +240,7 @@ function SidebarItemContent({
   const Popover = popover;
   return (
     <SidebarItemFrameContext.Provider value={frame}>
-      {presentation === "pill" ? (
-        <View style={drawsPills ? styles.pills : styles.fullLine}>
-          <Item {...itemProps} />
-        </View>
-      ) : (
-        <Item {...itemProps} />
-      )}
+      <Item {...itemProps} />
       {Popover ? (
         <SidebarPopoverSurface
           section={section}
@@ -270,15 +259,3 @@ function SidebarItemContent({
     </SidebarItemFrameContext.Provider>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  pills: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    columnGap: theme.spacing[2],
-    maxWidth: "100%",
-  },
-  fullLine: {
-    width: "100%",
-  },
-}));

@@ -8,8 +8,9 @@ import type { PluginSidebarNavItem } from "@/sidebar-nav";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 
 /**
- * The plugin header items under a "Plugins" header, drawn as pills that wrap. The header folds the
- * group like Pinned, and the fold is remembered per device.
+ * The plugin header items under a "Plugins" header, one row each, with their icons on the avatar
+ * rail and their labels on the titles' rail. The header folds the group like Pinned, and the fold
+ * is remembered per device.
  */
 export function PhonePluginsGroup({
   items,
@@ -27,7 +28,7 @@ export function PhonePluginsGroup({
   const { t } = useTranslation();
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPlugins);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.togglePluginsCollapsed);
-  const pillsRef = useRef<View | null>(null);
+  const rowsRef = useRef<View | null>(null);
   return (
     <View style={styles.group}>
       <SidebarSectionHeader
@@ -39,14 +40,14 @@ export function PhonePluginsGroup({
         testID="sidebar-plugins-header"
       />
       {collapsed ? null : (
-        <View ref={pillsRef} collapsable={false} style={styles.pills} testID="sidebar-plugins">
+        <View ref={rowsRef} collapsable={false} style={styles.rows} testID="sidebar-plugins">
           {items.map((item) => (
             <PluginSidebarItem
               key={item.key}
               group={item.group}
               section="header"
-              presentation="pill"
-              fallbackAnchorRef={pillsRef}
+              presentation="inline"
+              fallbackAnchorRef={rowsRef}
               onBeforeNavigate={onBeforeNavigate}
             />
           ))}
@@ -60,13 +61,9 @@ const styles = StyleSheet.create((theme) => ({
   group: {
     paddingHorizontal: theme.spacing[2],
   },
-  // Each pill takes presses across a full touch line, so the lines touch and only the columns
-  // need a gap.
-  pills: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    columnGap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
-    paddingBottom: theme.spacing[1.5],
+  // The kit's header rows sit 2px apart.
+  rows: {
+    rowGap: theme.spacing[0.5],
+    paddingBottom: theme.spacing[0.5],
   },
 }));

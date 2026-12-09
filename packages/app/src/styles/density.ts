@@ -20,6 +20,9 @@ import type { Theme } from "@/styles/theme";
 
 export type DensityIconSize = IconSize;
 
+/** A glyph that takes a different named size per sizing, such as a row icon. */
+export type DensityIconSizes = DensityIconSize | { touch: DensityIconSize; pointer: DensityIconSize };
+
 /** A list row such as a sidebar entry, for code that adds row heights up outside a stylesheet. */
 export const ROW_HEIGHTS = { touch: TOUCH_TARGET, pointer: 36 } satisfies SizingValue;
 
@@ -43,11 +46,15 @@ export function resolveDensity<T>(rt: { breakpoint?: string }, value: { xs: T; m
 }
 
 /** The width or height of a slot that holds an icon of `size`. */
-export function densityIconBox(size: DensityIconSize) {
-  return bySizing(iconSizeFor(size));
+export function densityIconBox(size: DensityIconSizes) {
+  if (typeof size === "string") return bySizing(iconSizeFor(size));
+  return bySizing({
+    touch: iconSizeFor(size.touch).touch,
+    pointer: iconSizeFor(size.pointer).pointer,
+  });
 }
 
-export function densityIconSize(rt: { breakpoint?: string }, size: DensityIconSize): number {
+export function densityIconSize(rt: { breakpoint?: string }, size: DensityIconSizes): number {
   return resolveDensity(rt, densityIconBox(size));
 }
 

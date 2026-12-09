@@ -3,7 +3,6 @@ import type { SidebarRowProps } from "@getpaseo/plugin/client/ui";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   type ComponentType,
@@ -15,7 +14,6 @@ import { StyleSheet } from "react-native-unistyles";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { Pill, PillIcon } from "@/components/ui/pill";
 import { SidebarSeparator as AppSidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { parsePluginIcon, pluginIconComponent } from "../icons";
 import { useSidebarItemFrame } from "./frame";
@@ -27,11 +25,8 @@ import { useSidebarItemFrame } from "./frame";
  */
 export function SidebarRow({ id, icon, label, onPress, active, trailing }: SidebarRowProps) {
   const frame = useSidebarItemFrame("SidebarRow");
-  const { anchorTo, offerAnchor, releaseAnchor, claimPill, presentation } = frame;
+  const { anchorTo, offerAnchor, releaseAnchor, presentation } = frame;
   const rowRef = useRef<View | null>(null);
-  useLayoutEffect(() => {
-    if (presentation === "pill") claimPill();
-  }, [claimPill, presentation]);
   useEffect(() => {
     const node = rowRef.current;
     offerAnchor(node);
@@ -52,10 +47,6 @@ export function SidebarRow({ id, icon, label, onPress, active, trailing }: Sideb
     onPress();
   }, [anchorTo, onPress]);
   const testID = id ? `${frame.testID}-${id}` : frame.testID;
-  const pillIcon = useMemo(
-    () => (iconComponent ? <PillIcon icon={iconComponent} selected={active} /> : undefined),
-    [active, iconComponent],
-  );
   const rowLabel = label ?? frame.title;
   let row: ReactElement;
   if (presentation === "menu") {
@@ -66,21 +57,6 @@ export function SidebarRow({ id, icon, label, onPress, active, trailing }: Sideb
         trailing={trailing}
         onSelect={handlePress}
         testID={testID}
-      />
-    );
-  } else if (presentation === "pill") {
-    row = (
-      <Pill
-        icon={pillIcon}
-        label={rowLabel}
-        trailing={trailing}
-        selected={active}
-        touchLine
-        onPress={handlePress}
-        testID={testID}
-        accessibilityRole="button"
-        accessibilityLabel={rowLabel}
-        accessibilityState={active ? SELECTED_STATE : undefined}
       />
     );
   } else {
@@ -138,20 +114,14 @@ function MenuRow({
   );
 }
 
-const SELECTED_STATE = { selected: true } as const;
-
 const ROW_VARIANTS = {
   row: "compact",
   inline: "inline",
 } as const;
 
-/**
- * The sidebar's separator line, run edge to edge across the section like the app's own. Pills
- * wrap side by side, so between them it draws nothing.
- */
+/** The sidebar's separator line, run edge to edge across the section like the app's own. */
 export function SidebarSeparator() {
   const frame = useSidebarItemFrame("SidebarSeparator");
-  if (frame.presentation === "pill") return null;
   if (frame.presentation === "menu") return <DropdownMenuSeparator />;
   return (
     <View style={frame.presentation === "row" ? styles.header : styles.footer}>

@@ -7,7 +7,6 @@ import {
   type Ref,
 } from "react";
 import {
-  Pressable,
   Text,
   View,
   type StyleProp,
@@ -16,7 +15,6 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
-import { TOUCH_TARGET } from "./control-geometry";
 import { PressHighlight } from "./press-highlight";
 import type { PressHighlightProps } from "./press-highlight.types";
 import { PressRow } from "./press-row";
@@ -46,11 +44,6 @@ export interface PillProps extends PillPressProps {
   raised?: boolean;
   /** The pill for what is on screen: raised, with its label in the foreground colour. */
   selected?: boolean;
-  /**
-   * Takes presses across a full touch-target line centred on the pill, for pills that wrap in
-   * lines. The pill still draws `PILL_HEIGHT` tall; the line adds the rest above and below it.
-   */
-  touchLine?: boolean;
   /** Added to the pill, such as a width limit. */
   style?: StyleProp<ViewStyle>;
   /** On the press target: the button that assistive tech and tests press. */
@@ -61,7 +54,7 @@ export interface PillProps extends PillPressProps {
 
 /**
  * A rounded button with an icon and a short label, raised while hovered, pressed or open: the
- * pills above the composer and the plugin items at the top of the phone sidebar.
+ * pills above the composer.
  */
 export function Pill({
   ref,
@@ -70,7 +63,6 @@ export function Pill({
   trailing,
   raised = false,
   selected = false,
-  touchLine = false,
   style,
   testID,
   onPointerEnter,
@@ -123,7 +115,7 @@ export function Pill({
       ) : null,
     [disabled, onPress, trailing],
   );
-  const pill = (
+  return (
     <PressRow
       {...pressProps}
       ref={ref}
@@ -150,20 +142,6 @@ export function Pill({
         </Text>
       ) : null}
     </PressRow>
-  );
-  if (!touchLine) return pill;
-  // The line's own press covers the strips above and below the pill; the pill's target, drawn
-  // over it, takes every press on the pill and shows the highlight.
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      accessible={false}
-      focusable={false}
-      style={styles.touchLine}
-    >
-      {pill}
-    </Pressable>
   );
 }
 
@@ -247,8 +225,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   disabled: {
     opacity: theme.opacity[50],
-  },
-  touchLine: {
-    paddingVertical: (TOUCH_TARGET - PILL_HEIGHT) / 2,
   },
 }));
