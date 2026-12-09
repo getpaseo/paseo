@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { orderedEntries } from "./detail-sections.js";
 import { buildPaseoToolDetailSections } from "./index.js";
 
 describe("Paseo tool-call detail presentation", () => {
@@ -152,6 +153,189 @@ describe("Paseo tool-call detail presentation", () => {
 
   it("leaves non-Paseo tools alone", () => {
     expect(buildPaseoToolDetailSections("mcp__github__create_issue", {}, {})).toBeNull();
+  });
+
+  it("handles empty and single-key payloads and mixes known with unknown keys", () => {
+    expect(buildPaseoToolDetailSections("mcp__paseo__create_agent", {}, {})).toEqual([]);
+    expect(
+      buildPaseoToolDetailSections(
+        "mcp__paseo__create_agent",
+        { workspaceId: "wks_1", zebra: "z", alpha: "a", title: "Worker", ignored: undefined },
+        { agentId: "agt_1" },
+      ),
+    ).toEqual([
+      {
+        kind: "fields",
+        title: "Details",
+        fields: [
+          { label: "Title", value: "Worker" },
+          { label: "Workspace", value: "wks_1" },
+          { label: "Alpha", value: "a" },
+          { label: "Zebra", value: "z" },
+        ],
+      },
+      {
+        kind: "fields",
+        title: "Result",
+        fields: [{ label: "Agent", value: "agt_1" }],
+      },
+    ]);
+  });
+});
+
+function baselineOrderedEntries(
+  value: Record<string, unknown>,
+  order: readonly string[] = [],
+  omittedKey?: string,
+  includedKeys?: readonly string[],
+): Array<[string, unknown]> {
+  const included = includedKeys ? new Set(includedKeys) : null;
+  const keys = Object.keys(value).filter(
+    (key) => key !== omittedKey && value[key] !== undefined && (!included || included.has(key)),
+  );
+  const rank = new Map(order.map((key, index) => [key, index]));
+  keys.sort((left, right) => {
+    const leftRank = rank.get(left) ?? Number.MAX_SAFE_INTEGER;
+    const rightRank = rank.get(right) ?? Number.MAX_SAFE_INTEGER;
+    return leftRank - rightRank || left.localeCompare(right);
+  });
+  return keys.map((key) => [key, value[key]]);
+}
+
+describe("orderedEntries", () => {
+  it("handles empty and single-key payloads without unnecessary sorting", () => {
+    expect(orderedEntries({})).toEqual([]);
+    expect(orderedEntries({ only: undefined })).toEqual([]);
+    expect(orderedEntries({ only: 1 }, ["a", "b"])).toEqual([["only", 1]]);
+    expect(orderedEntries({ only: 1, skip: 2 }, ["a"], "skip")).toEqual([["only", 1]]);
+    expect(orderedEntries({ a: null, b: undefined }, ["b", "a"])).toEqual([["a", null]]);
+  });
+
+  it("orders known keys by rank and falls back to alphabetical order for unknown keys", () => {
+    const order = ["title", "provider", "workspaceId"] as const;
+    const payload = {
+      zeta: 1,
+      workspaceId: "wks_1",
+      alpha: 2,
+      title: "Agent",
+      beta: 3,
+      provider: "codex",
+      omitted: "skip",
+      missing: undefined,
+    };
+    const expected = baselineOrderedEntries(payload, order, "omitted");
+    // Call twice to exercise WeakMap cache hit on repeated `order` reference.
+    expect(orderedEntries(payload, order, "omitted")).toEqual(expected);
+    expect(orderedEntries(payload, order, "omitted")).toEqual([
+      ["title", "Agent"],
+      ["provider", "codex"],
+      ["workspaceId", "wks_1"],
+      ["alpha", 2],
+      ["beta", 3],
+      ["zeta", 1],
+    ]);
+  });
+
+  it("supports custom includedKeys with both matching and distinct order arrays", () => {
+    const sameOrderAndIncluded = ["id", "status", "nextRunAt", "expiresAt"] as const;
+    const payload = {
+      extra: "ignore",
+      nextRunAt: "2026-09-07",
+      id: "sch_1",
+      status: undefined,
+      expiresAt: null,
+    };
+    expect(orderedEntries(payload, sameOrderAndIncluded, undefined, sameOrderAndIncluded)).toEqual([
+      ["id", "sch_1"],
+      ["nextRunAt", "2026-09-07"],
+      ["expiresAt", null],
+    ]);
+    expect(orderedEntries(payload, sameOrderAndIncluded, "id", sameOrderAndIncluded)).toEqual([
+      ["nextRunAt", "2026-09-07"],
+      ["expiresAt", null],
+    ]);
+
+    // Distinct order & includedKeys: included keys not in `order` sort alphabetically after ranked keys.
+    const customOrder = ["status", "id"] as const;
+    const customIncluded = ["zebra", "id", "alpha", "status"] as const;
+    const distinctPayload = {
+      zebra: "z",
+      alpha: "a",
+      id: "1",
+      status: "ok",
+      hidden: "no",
+    };
+    expect(orderedEntries(distinctPayload, customOrder, undefined, customIncluded)).toEqual([
+      ["status", "ok"],
+      ["id", "1"],
+      ["alpha", "a"],
+      ["zebra", "z"],
+    ]);
+
+    // Empty includedKeys always yields an empty list.
+    expect(orderedEntries(distinctPayload, customOrder, undefined, [])).toEqual([]);
+  });
+
+  it("falls back to alphabetical sorting when order is omitted or empty", () => {
+    const twoKeys = { beta: 2, alpha: 1 };
+    expect(orderedEntries(twoKeys)).toEqual([
+      ["alpha", 1],
+      ["beta", 2],
+    ]);
+    expect(orderedEntries({ alpha: 1, beta: 2 }, [])).toEqual([
+      ["alpha", 1],
+      ["beta", 2],
+    ]);
+
+    const manyKeys = { delta: 4, alpha: 1, charlie: 3, bravo: 2 };
+    expect(orderedEntries(manyKeys, [])).toEqual([
+      ["alpha", 1],
+      ["bravo", 2],
+      ["charlie", 3],
+      ["delta", 4],
+    ]);
+  });
+
+  it("matches baseline identically across edge cases (duplicates, prototype keys, non-enumerable, null-proto)", () => {
+    const dupOrder = ["b", "a", "b"] as const;
+    const withProto: Record<string, unknown> = Object.assign(Object.create({ inherited: "nope" }), {
+      a: 1,
+      b: 2,
+      c: 3,
+    });
+    Object.defineProperty(withProto, "nonEnum", { value: "hidden", enumerable: false });
+
+    const nullProto = Object.create(null) as Record<string, unknown>;
+    nullProto.z = 1;
+    nullProto.a = 2;
+    nullProto.m = 3;
+
+    const protoKeysOrder = ["toString", "inherited", "nonEnum", "b", "a"] as const;
+
+    const cases: Array<{
+      value: Record<string, unknown>;
+      order?: readonly string[];
+      omittedKey?: string;
+      includedKeys?: readonly string[];
+    }> = [
+      { value: {} },
+      { value: { a: 1 } },
+      { value: { b: 2, a: 1 } },
+      { value: { b: 2, a: 1 }, order: ["b", "a"] },
+      { value: { b: 2, a: 1 }, order: ["a", "b"] },
+      { value: { a: 1, b: 2, c: 3 }, order: dupOrder, includedKeys: dupOrder },
+      { value: withProto, order: protoKeysOrder, includedKeys: protoKeysOrder },
+      { value: withProto, order: protoKeysOrder },
+      { value: nullProto, order: ["m", "a"] },
+      { value: nullProto, order: ["m", "a"], includedKeys: ["m", "a"] },
+      { value: nullProto, order: ["m"], omittedKey: "m" },
+    ];
+
+    for (const c of cases) {
+      const expected = baselineOrderedEntries(c.value, c.order, c.omittedKey, c.includedKeys);
+      const actual = orderedEntries(c.value, c.order, c.omittedKey, c.includedKeys);
+      expect(actual).toEqual(expected);
+    }
   });
 });
 
