@@ -92,7 +92,7 @@ export function SidebarFooterOverflowMenu({
         id: HOSTS_PAGE_ID,
         title: labels.hosts,
         content: (
-          <SidebarHostsMenuPage
+          <HostsPage
             onAddHost={onAddHost}
             onManageHosts={onManageHosts}
             onOpenHostSettings={onOpenHostSettings}
@@ -195,7 +195,7 @@ export function SidebarFooterOverflowMenu({
  * The host picker's choices as a menu page: each host opens its settings, then Add host and Manage
  * hosts, which the picker shows as a cog.
  */
-export function SidebarHostsMenuPage({
+function HostsPage({
   onAddHost,
   onManageHosts,
   onOpenHostSettings,

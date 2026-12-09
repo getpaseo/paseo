@@ -10,8 +10,8 @@ import { useCallback, useMemo, useRef, useState, type ReactElement } from "react
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { SidebarHostsMenuPage } from "@/components/sidebar/sidebar-footer-overflow-menu";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
+import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { DensityIcon } from "@/components/ui/density-icon";
 import type { IconButtonChromeState } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
@@ -55,13 +55,13 @@ const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregr
 const hostsLeading = <DensityIcon icon={Server} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;
 
-const HOSTS_PAGE_ID = "hosts";
 const HELP_PAGE_ID = "help";
 
 /**
  * The More button and the sheet it opens: Archived and Schedules, Usage while the list top does
  * not show it, the footer plugin items its place shows, then what the desktop footer's icon line
- * holds.
+ * holds. Hosts closes the sheet and opens the footer's host picker, with each host's connection
+ * and latency.
  */
 export function PhoneMoreSheet({
   place,
@@ -76,6 +76,7 @@ export function PhoneMoreSheet({
 }): ReactElement {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [hostsOpen, setHostsOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
   const openUsage = useOpenSidebarUsage();
   const { inSidebar: usageInList } = useUsageInSidebar();
@@ -91,6 +92,7 @@ export function PhoneMoreSheet({
     closeSidebar();
     router.push(buildSchedulesRoute());
   }, [closeSidebar]);
+  const openHosts = useCallback(() => setHostsOpen(true), []);
   const beforePluginNavigate = useCallback(() => {
     setOpen(false);
     closeSidebar();
@@ -98,20 +100,9 @@ export function PhoneMoreSheet({
 
   const pages = useMemo(
     (): MenuPageDefinition[] => [
-      {
-        id: HOSTS_PAGE_ID,
-        title: hostsLabel,
-        content: (
-          <SidebarHostsMenuPage
-            onAddHost={onAddHost}
-            onManageHosts={onManageHosts}
-            onOpenHostSettings={onOpenHostSettings}
-          />
-        ),
-      },
       { id: HELP_PAGE_ID, title: helpLabel, content: <SidebarHelpMenuItems /> },
     ],
-    [helpLabel, hostsLabel, onAddHost, onManageHosts, onOpenHostSettings],
+    [helpLabel],
   );
 
   const pluginItems = shownSidebarItems(place);
@@ -176,17 +167,27 @@ export function PhoneMoreSheet({
         >
           {t("sidebar.actions.addProject")}
         </DropdownMenuItem>
-        <DropdownMenuSubTrigger
-          id={HOSTS_PAGE_ID}
+        <DropdownMenuItem
           testID="sidebar-hosts-trigger"
           leading={hostsLeading}
+          onSelect={openHosts}
         >
           {hostsLabel}
-        </DropdownMenuSubTrigger>
+        </DropdownMenuItem>
         <DropdownMenuSubTrigger id={HELP_PAGE_ID} testID="sidebar-help" leading={helpLeading}>
           {helpLabel}
         </DropdownMenuSubTrigger>
       </DropdownMenuContent>
+      {/* Outside the sheet, so it opens as the sheet closes. */}
+      <SidebarHostPicker
+        label={hostsLabel}
+        open={hostsOpen}
+        onOpenChange={setHostsOpen}
+        anchorRef={triggerRef}
+        onAddHost={onAddHost}
+        onManageHosts={onManageHosts}
+        onOpenHostSettings={onOpenHostSettings}
+      />
     </DropdownMenu>
   );
 }
