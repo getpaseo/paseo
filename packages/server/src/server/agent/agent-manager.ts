@@ -1937,14 +1937,21 @@ export class AgentManager {
         }
       }),
     );
-    const sessions = providerResults.flatMap((result) => result.sessions);
-
     const limit = options?.limit ?? 20;
+    const providerSessionLists: ManagedImportableProviderSession[][] = [];
+    const providerErrors: ImportableSessionProviderError[] = [];
+    for (const result of providerResults) {
+      if (result.sessions.length > 0) {
+        providerSessionLists.push(result.sessions);
+      }
+      if (result.error) {
+        providerErrors.push(result.error);
+      }
+    }
+
     return {
-      sessions: sessions
-        .sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime())
-        .slice(0, limit),
-      providerErrors: providerResults.flatMap((result) => (result.error ? [result.error] : [])),
+      sessions: mergeTopImportableProviderSessions(providerSessionLists, limit),
+      providerErrors,
     };
   }
 
@@ -9125,6 +9132,264 @@ function matchesImportableSessionQuery(
   return [session.title, session.firstPromptPreview, session.lastPromptPreview, cwdBasename].some(
     (value) => value?.toLowerCase().includes(query),
   );
+}
+
+const IMPORTABLE_SESSION_TOP_K_HEAP_THRESHOLD = 1024;
+
+function isWorseImportableSessionCandidate(
+  timeA: number,
+  indexA: number,
+  timeB: number,
+  indexB: number,
+): boolean {
+  if (timeA !== timeB) {
+    if (timeA !== timeA) {
+      // NaN timestamps are ordered after all valid timestamps, preserving input order on ties.
+      return timeB === timeB || indexA > indexB;
+    }
+    if (timeB !== timeB) {
+      return false;
+    }
+    return timeA < timeB;
+  }
+  return indexA > indexB;
+}
+
+function siftDownImportableSessionMinHeap(
+  sessions: ManagedImportableProviderSession[],
+  times: Float64Array,
+  indices: Int32Array,
+  startIndex: number,
+  size: number,
+): void {
+  const session = sessions[startIndex]!;
+  const time = times[startIndex]!;
+  const index = indices[startIndex]!;
+  let pos = startIndex;
+  const half = size >>> 1;
+
+  while (pos < half) {
+    let worstChild = (pos << 1) + 1;
+    const rightChild = worstChild + 1;
+    if (
+      rightChild < size &&
+      isWorseImportableSessionCandidate(
+        times[rightChild]!,
+        indices[rightChild]!,
+        times[worstChild]!,
+        indices[worstChild]!,
+      )
+    ) {
+      worstChild = rightChild;
+    }
+
+    if (!isWorseImportableSessionCandidate(times[worstChild]!, indices[worstChild]!, time, index)) {
+      break;
+    }
+
+    sessions[pos] = sessions[worstChild]!;
+    times[pos] = times[worstChild]!;
+    indices[pos] = indices[worstChild]!;
+    pos = worstChild;
+  }
+
+  sessions[pos] = session;
+  times[pos] = time;
+  indices[pos] = index;
+}
+
+function buildImportableSessionMinHeap(
+  sessions: ManagedImportableProviderSession[],
+  times: Float64Array,
+  indices: Int32Array,
+  size: number,
+): void {
+  for (let i = (size >>> 1) - 1; i >= 0; i -= 1) {
+    siftDownImportableSessionMinHeap(sessions, times, indices, i, size);
+  }
+}
+
+function extractImportableSessionHeapDescending(
+  sessions: ManagedImportableProviderSession[],
+  times: Float64Array,
+  indices: Int32Array,
+  size: number,
+): ManagedImportableProviderSession[] {
+  const result: ManagedImportableProviderSession[] = [];
+  result.length = size;
+  let remaining = size;
+  for (let outIndex = size - 1; outIndex >= 0; outIndex -= 1) {
+    result[outIndex] = sessions[0]!;
+    remaining -= 1;
+    if (remaining > 0) {
+      sessions[0] = sessions[remaining]!;
+      times[0] = times[remaining]!;
+      indices[0] = indices[remaining]!;
+      siftDownImportableSessionMinHeap(sessions, times, indices, 0, remaining);
+    }
+  }
+  return result;
+}
+
+function comparePreExtractedImportableSessions(
+  a: { time: number; index: number },
+  b: { time: number; index: number },
+): number {
+  const timeA = a.time;
+  const timeB = b.time;
+  if (timeA !== timeB) {
+    if (timeA !== timeA) {
+      return timeB === timeB ? 1 : a.index - b.index;
+    }
+    if (timeB !== timeB) {
+      return -1;
+    }
+    return timeB - timeA;
+  }
+  return a.index - b.index;
+}
+
+function selectSingleBestImportableProviderSession(
+  providerResults: readonly (readonly ManagedImportableProviderSession[])[],
+): ManagedImportableProviderSession[] {
+  let bestSession: ManagedImportableProviderSession | undefined;
+  let bestTime = Number.NaN;
+  for (let p = 0; p < providerResults.length; p += 1) {
+    const list = providerResults[p]!;
+    for (let i = 0; i < list.length; i += 1) {
+      const session = list[i]!;
+      const time = session.lastActivityAt.getTime();
+      if (
+        bestSession === undefined ||
+        time > bestTime ||
+        (bestTime !== bestTime && time === time)
+      ) {
+        bestSession = session;
+        bestTime = time;
+      }
+    }
+  }
+  return bestSession === undefined ? [] : [bestSession];
+}
+
+function selectTopKImportableProviderSessionsWithHeap(
+  providerResults: readonly (readonly ManagedImportableProviderSession[])[],
+  maxItems: number,
+): ManagedImportableProviderSession[] {
+  const heapSessions: ManagedImportableProviderSession[] = [];
+  heapSessions.length = maxItems;
+  const heapTimes = new Float64Array(maxItems);
+  const heapIndices = new Int32Array(maxItems);
+  let seen = 0;
+  let worstTime = Number.NaN;
+
+  for (let p = 0; p < providerResults.length; p += 1) {
+    const list = providerResults[p]!;
+    for (let i = 0; i < list.length; i += 1) {
+      const session = list[i]!;
+      const time = session.lastActivityAt.getTime();
+      if (seen < maxItems) {
+        heapSessions[seen] = session;
+        heapTimes[seen] = time;
+        heapIndices[seen] = seen;
+        seen += 1;
+        if (seen === maxItems) {
+          buildImportableSessionMinHeap(heapSessions, heapTimes, heapIndices, maxItems);
+          worstTime = heapTimes[0]!;
+        }
+        continue;
+      }
+      if (time > worstTime || (worstTime !== worstTime && time === time)) {
+        heapSessions[0] = session;
+        heapTimes[0] = time;
+        heapIndices[0] = seen;
+        siftDownImportableSessionMinHeap(heapSessions, heapTimes, heapIndices, 0, maxItems);
+        worstTime = heapTimes[0]!;
+      }
+      seen += 1;
+    }
+  }
+
+  return extractImportableSessionHeapDescending(heapSessions, heapTimes, heapIndices, maxItems);
+}
+
+function sortAllImportableProviderSessions(
+  providerResults: readonly (readonly ManagedImportableProviderSession[])[],
+  totalCount: number,
+  maxItems: number,
+): ManagedImportableProviderSession[] {
+  const collected: Array<{
+    session: ManagedImportableProviderSession;
+    time: number;
+    index: number;
+  }> = [];
+  collected.length = totalCount;
+  let index = 0;
+  for (let p = 0; p < providerResults.length; p += 1) {
+    const list = providerResults[p]!;
+    for (let i = 0; i < list.length; i += 1) {
+      const session = list[i]!;
+      collected[index] = {
+        session,
+        time: session.lastActivityAt.getTime(),
+        index,
+      };
+      index += 1;
+    }
+  }
+  collected.sort(comparePreExtractedImportableSessions);
+
+  const result: ManagedImportableProviderSession[] = [];
+  result.length = maxItems;
+  for (let i = 0; i < maxItems; i += 1) {
+    result[i] = collected[i]!.session;
+  }
+  return result;
+}
+
+/**
+ * Merges importable sessions across provider result arrays and returns the top `limit`
+ * ordered by descending `lastActivityAt` (with stable input-order tie-breaking and
+ * invalid/`NaN` dates deterministically placed after valid dates).
+ *
+ * Uses O(K) bounded min-heap selection when `1 < limit < totalCount` and `limit <= 1024`,
+ * avoiding `flatMap` array materialization and O(N log N) full sorting.
+ */
+export function mergeTopImportableProviderSessions(
+  providerResults: readonly (readonly ManagedImportableProviderSession[])[],
+  limit: number,
+): ManagedImportableProviderSession[] {
+  if (Number.isNaN(limit) || limit <= 0) {
+    return [];
+  }
+
+  let totalCount = 0;
+  for (let p = 0; p < providerResults.length; p += 1) {
+    totalCount += providerResults[p]!.length;
+  }
+  if (totalCount === 0) {
+    return [];
+  }
+
+  let maxItems: number;
+  if (!Number.isFinite(limit) || limit >= totalCount) {
+    maxItems = totalCount;
+  } else {
+    maxItems = Math.trunc(limit);
+    if (maxItems <= 0) {
+      return [];
+    }
+  }
+
+  if (maxItems === 1) {
+    return selectSingleBestImportableProviderSession(providerResults);
+  }
+
+  if (maxItems < totalCount && maxItems <= IMPORTABLE_SESSION_TOP_K_HEAP_THRESHOLD) {
+    return selectTopKImportableProviderSessionsWithHeap(providerResults, maxItems);
+  }
+
+  return sortAllImportableProviderSessions(providerResults, totalCount, maxItems);
 }
 
 export function commandMayHaveChangedExternalState(command: string): boolean {
