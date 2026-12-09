@@ -20,7 +20,7 @@ import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 import { usePanelStore } from "@/stores/panel-store";
 import {
   beginSettingsSidebarVisit,
-  getSettingsSidebarReturn,
+  requestSettingsSidebarClose,
 } from "@/navigation/settings-presentation/session";
 
 export function openSettingsFromSidebar(input: {
@@ -65,11 +65,12 @@ export function openProviderSettings(serverId: string, providerId: string): void
 
 export function returnFromSettings(view: SettingsView): void {
   if (view.kind === "root") {
-    const destination = getSettingsSidebarReturn();
-    if (destination && usePanelStore.getState().mobilePanel.target === "agent-list") {
+    const close = requestSettingsSidebarClose();
+    if (close.kind === "closing") return;
+    if (close.kind === "complete") {
       navigateToWorkspace({
-        serverId: destination.serverId,
-        workspaceId: destination.workspaceId,
+        serverId: close.destination.serverId,
+        workspaceId: close.destination.workspaceId,
         surface: "sidebar",
       });
       return;

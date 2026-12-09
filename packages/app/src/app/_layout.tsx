@@ -459,16 +459,14 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       viewportWidth,
     }),
   });
-  const { presentation: sidebarPresentation, visible: sidebarVisible } =
-    useSettingsSidebarPresentation({
-      visible: chromeEnabled,
-      presentation: resolveLeftSidebarPresentation({
-        chromeEnabled,
-        isCompactLayout,
-        isFocusModeEnabled: isWorkspaceFocusModeEnabled,
-        desktopSidebarVisible,
-      }),
-    });
+  const sidebarPresentation = useSettingsSidebarPresentation(
+    resolveLeftSidebarPresentation({
+      chromeEnabled,
+      isCompactLayout,
+      isFocusModeEnabled: isWorkspaceFocusModeEnabled,
+      desktopSidebarVisible,
+    }),
+  );
   const applyPanelLayout = usePanelStore((state) => state.applyPanelLayout);
   // Publishes the layout to the store, which owns the panel targets each layout allows.
   useLayoutEffect(() => {
@@ -539,9 +537,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <FloatingPanelPortalHost />
       </AppearanceStyleBoundary>
       {isCompactLayout ? (
-        <CompactSidebarHost visible={sidebarVisible} interactive={chromeEnabled}>
-          {themedSidebarChrome}
-        </CompactSidebarHost>
+        <CompactSidebarHost interactive={chromeEnabled}>{themedSidebarChrome}</CompactSidebarHost>
       ) : null}
       <AppearanceStyleBoundary>
         <DownloadToast />
@@ -584,26 +580,19 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   );
 }
 
-// Keep native scroll ranges and gesture hosts intact while Settings covers the sidebar.
+// Keep native scroll ranges and gesture hosts intact while Settings uses the sidebar slide.
 function CompactSidebarHost({
-  visible,
   interactive,
   children,
 }: {
-  visible: boolean;
   interactive: boolean;
   children: ReactNode;
 }) {
   return (
     <View
       collapsable={false}
-      dataSet={visible ? WINDOW_OVERLAY_HOST_DATASET : undefined}
-      style={[
-        layoutStyles.compactSidebarHost,
-        { opacity: visible ? 1 : 0 },
-        // DOM descendants can override pointer-events:none.
-        isWeb && !visible && { display: "none" },
-      ]}
+      dataSet={interactive ? WINDOW_OVERLAY_HOST_DATASET : undefined}
+      style={layoutStyles.compactSidebarHost}
       pointerEvents={interactive ? "box-none" : "none"}
       accessibilityElementsHidden={!interactive}
       importantForAccessibility={interactive ? "auto" : "no-hide-descendants"}
@@ -883,12 +872,17 @@ const ROOT_STACK_SCREEN_OPTIONS = {
   headerShown: false,
   animation: "none" as const,
 };
+const COMPACT_SETTINGS_DETAIL_OPTIONS = {
+  animation: "default" as const,
+};
 const ROOT_STACK_NESTED_NAVIGATOR_SCREENS = ["h/[serverId]"] as const;
 // Settings owns reactive typography leaves; its scroll and form state survive appearance edits.
 const ROOT_STACK_SCREEN_OWNED_APPEARANCE = ["settings/[section]"] as const;
 
 function RootStack() {
   const storeReady = useStoreReady();
+  const isCompactLayout = useIsCompactFormFactor();
+  const settingsDetailOptions = isCompactLayout ? COMPACT_SETTINGS_DETAIL_OPTIONS : undefined;
   useNativeSplashLaunchCommit();
   return (
     <ThemedStack
@@ -900,23 +894,44 @@ function RootStack() {
       <Stack.Protected guard={storeReady}>
         <Stack.Screen name="welcome" />
         <Stack.Screen name="settings/index" />
-        <Stack.Screen name="settings/[section]" />
-        <Stack.Screen name="settings/hosts/index" />
+        <Stack.Screen name="settings/[section]" options={settingsDetailOptions} />
+        <Stack.Screen name="settings/hosts/index" options={settingsDetailOptions} />
         <Stack.Screen name="new" />
         <Stack.Screen name="open-project" />
         <Stack.Screen name="sessions" />
         <Stack.Screen name="schedules" />
       </Stack.Protected>
       <Stack.Screen name="h/[serverId]" />
-      <Stack.Screen name="settings/device-hosts/[serverId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/[hostSection]" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugins/[pluginId]/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugins/[pluginId]/[screenId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugin-directory/[owner]/[slug]" />
-      <Stack.Screen name="settings/hosts/[serverId]/projects/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/projects/[projectId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/providers/[providerId]" />
+      <Stack.Screen name="settings/device-hosts/[serverId]" options={settingsDetailOptions} />
+      <Stack.Screen name="settings/hosts/[serverId]/index" options={settingsDetailOptions} />
+      <Stack.Screen
+        name="settings/hosts/[serverId]/[hostSection]"
+        options={settingsDetailOptions}
+      />
+      <Stack.Screen
+        name="settings/hosts/[serverId]/plugins/[pluginId]/index"
+        options={settingsDetailOptions}
+      />
+      <Stack.Screen
+        name="settings/hosts/[serverId]/plugins/[pluginId]/[screenId]"
+        options={settingsDetailOptions}
+      />
+      <Stack.Screen
+        name="settings/hosts/[serverId]/plugin-directory/[owner]/[slug]"
+        options={settingsDetailOptions}
+      />
+      <Stack.Screen
+        name="settings/hosts/[serverId]/projects/index"
+        options={settingsDetailOptions}
+      />
+      <Stack.Screen
+        name="settings/hosts/[serverId]/projects/[projectId]"
+        options={settingsDetailOptions}
+      />
+      <Stack.Screen
+        name="settings/hosts/[serverId]/providers/[providerId]"
+        options={settingsDetailOptions}
+      />
     </ThemedStack>
   );
 }

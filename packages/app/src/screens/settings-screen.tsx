@@ -1402,7 +1402,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const appVersion = resolveAppVersion();
   const appVersionText = formatVersionWithPrefix(appVersion);
   const isCompactLayout = useIsCompactFormFactor();
-  const onContentLayout = useSettingsContentPresented();
+  const onContentLayout = useSettingsContentPresented(view.kind === "root");
   const insets = useSafeAreaInsets();
   const insetBottomStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   const hosts = useHosts();

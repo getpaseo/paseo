@@ -74,11 +74,13 @@ interface FinishGestureInput {
 }
 
 const MobilePanelsContext = createContext<MobilePanelsRuntime | null>(null);
-function createSettledPanelStore(panel: MobilePanelView) {
-  return createStore(() => panel);
+function createSettledPanelStore(selection: MobilePanelSelection) {
+  return createStore<MobilePanelSelection>(() => selection);
 }
 
-const SettledPanelContext = createContext(createSettledPanelStore("agent"));
+const SettledPanelContext = createContext(
+  createSettledPanelStore({ target: "agent", revision: 0 }),
+);
 
 /**
  * The left sidebar's width: the full window for the compact drawer, the saved sidebar width
@@ -118,7 +120,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leftOpenGestureRef = useRef<GestureType | undefined>(undefined);
   const leftCloseGestureRef = useRef<GestureType | undefined>(undefined);
   const rightOpenGestureRef = useRef<GestureType | undefined>(undefined);
-  const [settledPanel] = useState(() => createSettledPanelStore(initialSelection.target));
+  const [settledPanel] = useState(() => createSettledPanelStore(initialSelection));
 
   const setOpenGestureBlocked = useCallback(
     (owner: symbol, blocked: boolean) => {
@@ -141,7 +143,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (hasSoftwareKeyboard && panel !== "agent") {
         Keyboard.dismiss();
       }
-      settledPanel.setState(panel);
+      settledPanel.setState({ target: panel, revision });
     },
     [settledPanel],
   );
@@ -165,11 +167,6 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const animateTransition = useCallback(
     (transition: MobilePanelTransition) => {
       "worklet";
-      if (transition.immediateTarget) {
-        cancelAnimation(position);
-        position.value = getMobilePanelAnchor(transition.immediateTarget);
-        return;
-      }
       if (!transition.animationTarget) {
         return;
       }
@@ -183,27 +180,25 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   );
 
   const applySelection = useCallback(
-    (selection: MobilePanelSelection, immediate: boolean) => {
+    (selection: MobilePanelSelection) => {
       "worklet";
       const currentState = motionState.value;
       const transition = transitionMobilePanel(currentState, {
         type: "command",
         selection,
-        immediate,
       });
       if (transition.state === currentState) {
         return;
       }
       motionState.value = transition.state;
       animateTransition(transition);
-      if (immediate) scheduleOnRN(publishActivePanel, selection.target, selection.revision);
     },
-    [animateTransition, motionState, publishActivePanel],
+    [animateTransition, motionState],
   );
 
   useEffect(() => {
-    return subscribeMobilePanelSelection((selection, immediate) => {
-      scheduleOnUI(applySelection, selection, immediate);
+    return subscribeMobilePanelSelection((selection) => {
+      scheduleOnUI(applySelection, selection);
     });
   }, [applySelection]);
 
@@ -321,7 +316,11 @@ export function useLeftPanelWidth(): number {
 }
 
 export function useIsMobilePanelActive(panel: MobilePanelView): boolean {
-  return useStore(useContext(SettledPanelContext), (settledPanel) => settledPanel === panel);
+  return useStore(useContext(SettledPanelContext), (settled) => settled.target === panel);
+}
+
+export function useSettledMobilePanel(): MobilePanelSelection {
+  return useStore(useContext(SettledPanelContext));
 }
 
 export function useBlockMobilePanelOpenGestures(blocked: boolean): void {

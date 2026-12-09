@@ -1,4 +1,5 @@
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import type { MobilePanelSelection } from "@/stores/panel-store";
 import { parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import { createStore } from "zustand/vanilla";
 
@@ -7,9 +8,20 @@ interface SettingsRouteEntry {
   pathname: string;
 }
 
+export type SettingsSidebarVisit =
+  | (ActiveWorkspaceSelection & { phase: "opening" | "open" | "completing" })
+  | (ActiveWorkspaceSelection & { phase: "closing"; closeRevision: number });
+
+export type SettingsSidebarCloseDecision =
+  | { kind: "none" }
+  | { kind: "closing" }
+  | { kind: "complete"; destination: ActiveWorkspaceSelection };
+
+export type SettingsRouteExitSidebarAction = "none" | "discard" | "restore";
+
 interface SettingsSelectionState {
   selectedServerId: string | null;
-  sidebarReturn: (ActiveWorkspaceSelection & { phase: "opening" | "covered" }) | null;
+  sidebarReturn: SettingsSidebarVisit | null;
 }
 
 export function createSettingsPresentation() {
@@ -21,16 +33,61 @@ export function createSettingsPresentation() {
   let inSettings = false;
   let sidebarOffset = 0;
   let sidebarOwner: object | null = null;
+  let settledPanel: MobilePanelSelection = { target: "agent", revision: 0 };
 
   function beginSidebarVisit(workspace: ActiveWorkspaceSelection) {
     store.setState({ sidebarReturn: { ...workspace, phase: "opening" } });
   }
 
-  function presentContent() {
+  function presentContent(): boolean {
     const origin = store.getState().sidebarReturn;
-    if (origin?.phase === "opening") {
-      store.setState({ sidebarReturn: { ...origin, phase: "covered" } });
+    if (origin?.phase !== "opening") return false;
+    store.setState({
+      sidebarReturn: {
+        serverId: origin.serverId,
+        workspaceId: origin.workspaceId,
+        phase: "open",
+      },
+    });
+    return true;
+  }
+
+  function beginSidebarClose(input: {
+    panel: MobilePanelSelection;
+    openSidebar: () => number;
+  }): SettingsSidebarCloseDecision {
+    const origin = store.getState().sidebarReturn;
+    if (!origin || origin.phase === "completing") return { kind: "none" };
+    if (origin.phase === "closing") return { kind: "closing" };
+
+    const destination = { serverId: origin.serverId, workspaceId: origin.workspaceId };
+    const isSidebarCovered =
+      input.panel.target === "agent-list" &&
+      settledPanel.target === "agent-list" &&
+      settledPanel.revision === input.panel.revision;
+    if (isSidebarCovered) {
+      store.setState({ sidebarReturn: { ...destination, phase: "completing" } });
+      return { kind: "complete", destination };
     }
+
+    const closeRevision = input.openSidebar();
+    store.setState({ sidebarReturn: { ...destination, phase: "closing", closeRevision } });
+    return { kind: "closing" };
+  }
+
+  function syncSettledPanel(next: MobilePanelSelection): ActiveWorkspaceSelection | null {
+    settledPanel = next;
+    const origin = store.getState().sidebarReturn;
+    if (
+      origin?.phase !== "closing" ||
+      next.target !== "agent-list" ||
+      next.revision < origin.closeRevision
+    ) {
+      return null;
+    }
+    const destination = { serverId: origin.serverId, workspaceId: origin.workspaceId };
+    store.setState({ sidebarReturn: { ...destination, phase: "completing" } });
+    return destination;
   }
 
   function clearSidebarReturn() {
@@ -56,24 +113,31 @@ export function createSettingsPresentation() {
   function enterRoute(
     { key, pathname }: SettingsRouteEntry,
     workspaceServerId: string | null,
-  ): boolean {
+  ): SettingsRouteExitSidebarAction {
     const isSettings = pathname === "/settings" || pathname.startsWith("/settings/");
     if (!isSettings) {
       const origin = store.getState().sidebarReturn;
       const destination = parseHostWorkspaceRouteFromPathname(pathname);
-      const discardSidebar =
-        origin !== null &&
-        (origin.serverId !== destination?.serverId ||
-          origin.workspaceId !== destination?.workspaceId);
+      let sidebarAction: SettingsRouteExitSidebarAction = "none";
+      if (origin !== null) {
+        const matchesOrigin =
+          origin.serverId === destination?.serverId &&
+          origin.workspaceId === destination?.workspaceId;
+        if (!matchesOrigin) {
+          sidebarAction = "discard";
+        } else if (origin.phase !== "completing") {
+          sidebarAction = "restore";
+        }
+      }
       clearSidebarReturn();
       sidebarOffset = 0;
       sidebarOwner = null;
       inSettings = false;
       enteredRoutes.clear();
-      return discardSidebar;
+      return sidebarAction;
     }
     // A retained route returning through Back must not replay its old host intent.
-    if (enteredRoutes.get(key) === pathname) return false;
+    if (enteredRoutes.get(key) === pathname) return "none";
     const isNewVisit = !inSettings;
     inSettings = true;
     enteredRoutes.set(key, pathname);
@@ -84,7 +148,7 @@ export function createSettingsPresentation() {
     } else if (isNewVisit) {
       store.setState({ selectedServerId: workspaceServerId });
     }
-    return false;
+    return "none";
   }
 
   function selectHost(serverId: string): void {
@@ -97,6 +161,8 @@ export function createSettingsPresentation() {
     selectHost,
     attachSidebar,
     beginSidebarVisit,
+    beginSidebarClose,
+    syncSettledPanel,
     clearSidebarReturn,
     presentContent,
   };

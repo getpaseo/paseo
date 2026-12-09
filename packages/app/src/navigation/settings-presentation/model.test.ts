@@ -132,18 +132,120 @@ describe("Settings sidebar presentation", () => {
 });
 
 describe("Settings sidebar return", () => {
-  it("retains the origin through nested Settings and consumes it on return", () => {
+  it("slides out on content presentation, slides back in on close, and completes once covered", () => {
     const settings = createSettingsPresentation();
     const origin = { serverId: "host", workspaceId: "workspace" };
+    settings.syncSettledPanel({ target: "agent-list", revision: 1 });
     settings.beginSidebarVisit(origin);
     settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
     settings.enterRoute({ key: "appearance", pathname: "/settings/appearance" }, "host");
     expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "opening" });
-    settings.presentContent();
-    expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "covered" });
+
+    expect(settings.presentContent()).toBe(true);
+    expect(settings.presentContent()).toBe(false);
+    expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "open" });
+
+    settings.syncSettledPanel({ target: "agent", revision: 2 });
+
+    let openCalls = 0;
+    const openSidebar = () => {
+      openCalls += 1;
+      return 3;
+    };
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent", revision: 2 },
+        openSidebar,
+      }),
+    ).toEqual({ kind: "closing" });
+    expect(openCalls).toBe(1);
+    expect(settings.store.getState().sidebarReturn).toEqual({
+      ...origin,
+      phase: "closing",
+      closeRevision: 3,
+    });
+
+    // Duplicate Back taps during the slide-in wait without restarting the command.
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent-list", revision: 3 },
+        openSidebar,
+      }),
+    ).toEqual({ kind: "closing" });
+    expect(openCalls).toBe(1);
+
+    // Stale settlements do not pop Settings before the closing slide covers it.
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 1 })).toBeNull();
+    expect(settings.syncSettledPanel({ target: "agent", revision: 2 })).toBeNull();
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 3 })).toEqual(origin);
+    expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "completing" });
+
+    // Once completing, removal is no longer intercepted.
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent-list", revision: 3 },
+        openSidebar,
+      }),
+    ).toEqual({ kind: "none" });
     expect(
       settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host"),
-    ).toBe(false);
+    ).toBe("none");
+    expect(settings.store.getState().sidebarReturn).toBeNull();
+  });
+
+  it("waits for the reversal revision when closing mid-slide before open has settled", () => {
+    const settings = createSettingsPresentation();
+    const origin = { serverId: "host", workspaceId: "workspace" };
+    settings.syncSettledPanel({ target: "agent-list", revision: 1 });
+    settings.beginSidebarVisit(origin);
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+    expect(settings.presentContent()).toBe(true);
+
+    // Panel target is already "agent" (rev 2), while settledPanel is still "agent-list" (rev 1).
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent", revision: 2 },
+        openSidebar: () => 3,
+      }),
+    ).toEqual({ kind: "closing" });
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 1 })).toBeNull();
+    expect(settings.syncSettledPanel({ target: "agent-list", revision: 3 })).toEqual(origin);
+  });
+
+  it("completes immediately if closed before the open slide starts", () => {
+    const settings = createSettingsPresentation();
+    const origin = { serverId: "host", workspaceId: "workspace" };
+    settings.syncSettledPanel({ target: "agent-list", revision: 1 });
+    settings.beginSidebarVisit(origin);
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+
+    let openCalls = 0;
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent-list", revision: 1 },
+        openSidebar: () => {
+          openCalls += 1;
+          return 2;
+        },
+      }),
+    ).toEqual({ kind: "complete", destination: origin });
+    expect(openCalls).toBe(0);
+    // Late presentation after an immediate close must not slide the sidebar away.
+    expect(settings.presentContent()).toBe(false);
+    expect(
+      settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host"),
+    ).toBe("none");
+  });
+
+  it("restores the sidebar when returning to the origin without a coordinated close", () => {
+    const settings = createSettingsPresentation();
+    const origin = { serverId: "host", workspaceId: "workspace" };
+    settings.beginSidebarVisit(origin);
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+    settings.presentContent();
+    expect(
+      settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host"),
+    ).toBe("restore");
     expect(settings.store.getState().sidebarReturn).toBeNull();
   });
 
@@ -152,7 +254,7 @@ describe("Settings sidebar return", () => {
     settings.beginSidebarVisit({ serverId: "host", workspaceId: "workspace" });
     settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
     expect(settings.enterRoute({ key: "other", pathname: "/h/host/workspace/other" }, "host")).toBe(
-      true,
+      "discard",
     );
     expect(settings.store.getState().sidebarReturn).toBeNull();
   });
@@ -163,6 +265,12 @@ describe("Settings sidebar return", () => {
     settings.clearSidebarReturn();
     settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
     expect(settings.store.getState().sidebarReturn).toBeNull();
+    expect(
+      settings.beginSidebarClose({
+        panel: { target: "agent", revision: 1 },
+        openSidebar: () => 2,
+      }),
+    ).toEqual({ kind: "none" });
     expect(createSettingsPresentation().store.getState().sidebarReturn).toBeNull();
   });
 });

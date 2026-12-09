@@ -306,21 +306,35 @@ describe("mobile panel ownership", () => {
   });
 });
 
-it("lands an explicit destination while the sidebar is suspended without a slide", () => {
-  const state = createMobilePanelMotionState({ target: "agent-list", revision: 1 });
-  const result = transitionMobilePanel(state, {
+it("publishes a new settled revision when a mid-slide reversal returns to the same panel", () => {
+  const initial = createMobilePanelMotionState({ target: "agent-list", revision: 1 });
+  const closing = transitionMobilePanel(initial, {
     type: "command",
     selection: { target: "agent", revision: 2 },
-    immediate: true,
+  }).state;
+  const reversing = transitionMobilePanel(closing, {
+    type: "command",
+    selection: { target: "agent-list", revision: 3 },
   });
-  expect(result).toEqual({
-    immediateTarget: "agent",
-    state: {
-      target: "agent",
-      revision: 2,
-      gesture: null,
-      motionTarget: "agent",
-      settledTarget: "agent",
-    },
+  expect(reversing.animationTarget).toBe("agent-list");
+  expect(reversing.state.settledRevision).toBe(1);
+
+  const midSlide = transitionMobilePanel(reversing.state, {
+    type: "position.changed",
+    position: -0.5,
+  });
+  expect(midSlide.state).toBe(reversing.state);
+
+  const settled = transitionMobilePanel(reversing.state, {
+    type: "position.changed",
+    position: -1,
+  });
+  expect(settled.state).toEqual({
+    target: "agent-list",
+    revision: 3,
+    gesture: null,
+    motionTarget: "agent-list",
+    settledTarget: "agent-list",
+    settledRevision: 3,
   });
 });
