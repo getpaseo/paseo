@@ -25,6 +25,7 @@ import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useAppVisible } from "@/hooks/use-app-visible";
+import { useAppSettings } from "@/hooks/use-settings";
 import { builtinSidebarNavIcon, builtinSidebarNavLabelKey } from "@/sidebar-nav";
 import { useUsageDisplay } from "./display";
 import { useSidebarUsageHost } from "./hosts";
@@ -86,12 +87,17 @@ export function UsageSidebarItem() {
   const { t } = useTranslation();
   const state = useUsageSidebarItemState();
   const openUsage = useOpenSidebarUsage();
+  const {
+    settings: { uiBaseFontSize, uiFontFamily },
+  } = useAppSettings();
+  const typographyKey = `${uiBaseFontSize}:${uiFontFamily ?? ""}`;
   return (
     <UsageItemButton
       label={t(builtinSidebarNavLabelKey("usage"))}
       state={state}
       errorLabel={t("providerUsage.refreshFailed")}
       onPress={openUsage}
+      typographyKey={typographyKey}
     />
   );
 }
@@ -180,9 +186,12 @@ interface MeasuredSummary {
  * off-screen copies. Each copy's width is tagged with the content it measured, so a layout is
  * chosen only once all three report for the current content, never from the previous content's.
  */
-function useMeasuredSummary(sources: readonly PinnedUsageSource[]): MeasuredSummary {
+function useMeasuredSummary(
+  sources: readonly PinnedUsageSource[],
+  typographyKey: string,
+): MeasuredSummary {
   const { fontScale } = useWindowDimensions();
-  const measureKey = `${fontScale}:${pinnedUsageMeasureKey(sources)}`;
+  const measureKey = `${fontScale}:${typographyKey}:${pinnedUsageMeasureKey(sources)}`;
   const [available, setAvailable] = useState<number | null>(null);
   const [labelsWidth, setLabelsWidth] = useState<MeasuredWidth | null>(null);
   const [compactWidth, setCompactWidth] = useState<MeasuredWidth | null>(null);
@@ -301,16 +310,18 @@ export const UsageItemButton = memo(function UsageItemButton({
   state,
   errorLabel,
   onPress,
+  typographyKey = "",
 }: {
   label: string;
   state: UsageSidebarItemState;
   errorLabel: string;
   onPress: () => void;
+  typographyKey?: string;
 }) {
   const { t } = useTranslation();
   const entry = state.kind === "entry";
   const sources = state.kind === "summary" ? state.sources : NO_SOURCES;
-  const measure = useMeasuredSummary(sources);
+  const measure = useMeasuredSummary(sources, typographyKey);
   const { line, lines } = useShownSummary(state, measure.layout);
   const style = useCallback(
     (pressState: HoverablePressState) => [

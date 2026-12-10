@@ -9,50 +9,6 @@ import { UsageItemButton } from "./sidebar-item";
 
 beforeEach(() => vi.stubGlobal("React", React));
 
-interface FiberNode {
-  type: unknown;
-  child: FiberNode | null;
-  sibling: FiberNode | null;
-}
-
-function fiberName(type: unknown): string | null {
-  if (typeof type === "function") {
-    return (type as { displayName?: string }).displayName || type.name || null;
-  }
-  if (!type || typeof type !== "object") return null;
-  const obj = type as { displayName?: string; render?: unknown; type?: unknown };
-  return obj.displayName || fiberName(obj.render) || fiberName(obj.type);
-}
-
-function countMountedFibers(
-  container: HTMLElement,
-  targetNames: Set<string>,
-): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const name of targetNames) counts[name] = 0;
-
-  const rootKey = Object.keys(container).find((k) => k.startsWith("__reactContainer$"));
-  if (!rootKey) return counts;
-  const fiberRoot = Reflect.get(container, rootKey) as {
-    stateNode?: { current?: FiberNode };
-  } | null;
-  const rootFiber = fiberRoot?.stateNode?.current ?? (Reflect.get(container, rootKey) as FiberNode);
-  if (!rootFiber) return counts;
-
-  const stack: FiberNode[] = [rootFiber];
-  while (stack.length > 0) {
-    const fiber = stack.pop()!;
-    const name = typeof fiber.type === "string" ? null : fiberName(fiber.type);
-    if (name && targetNames.has(name)) {
-      counts[name] = (counts[name] ?? 0) + 1;
-    }
-    for (let child = fiber.child; child; child = child.sibling) {
-      stack.push(child);
-    }
-  }
-  return counts;
-}
-
 interface Mounted {
   root: Root;
   container: HTMLDivElement;
@@ -63,6 +19,25 @@ const mounted: Mounted[] = [];
 const WIDTH_244 = { width: 244 };
 const WIDTH_90 = { width: 90 };
 const NOOP = () => {};
+
+function makeSource(percent: string): PinnedUsageSource {
+  return {
+    key: "claude:acct",
+    icon: null,
+    hasError: false,
+    values: [
+      {
+        key: "claude:acct/5h",
+        label: `Claude 5h ${percent}`,
+        valueText: percent,
+        shortLabel: "5h",
+        compactLabel: "5h",
+        meter: { percent: 31, tone: "default" },
+      },
+    ],
+  };
+}
+
 const STATE_1: UsageSidebarItemState = {
   kind: "summary",
   sources: [makeSource("31%")],
@@ -104,31 +79,19 @@ afterEach(() => {
   }
 });
 
-function makeSource(percent: string): PinnedUsageSource {
-  return {
-    key: "claude:acct",
-    icon: null,
-    hasError: false,
-    values: [
-      {
-        key: "claude:acct/5h",
-        label: `Claude 5h ${percent}`,
-        valueText: percent,
-        shortLabel: "5h",
-        compactLabel: "5h",
-        meter: { percent: 31, tone: "default" },
-      },
-    ],
-  };
-}
-
 describe("UsageItemButton measurement and hover stability", () => {
   it("unmounts off-screen measurement copies once settled and avoids re-rendering PinnedUsageLine on hover/press", async () => {
     itemCommits = 0;
 
     const container = mount(
       <Profiler id="usage-item" onRender={handleProfilerRender}>
-        <UsageItemButton label="Usage" state={STATE_1} errorLabel="Error" onPress={NOOP} />
+        <UsageItemButton
+          label="Usage"
+          state={STATE_1}
+          errorLabel="Error"
+          onPress={NOOP}
+          typographyKey="14:system"
+        />
       </Profiler>,
     );
 
@@ -142,18 +105,14 @@ describe("UsageItemButton measurement and hover stability", () => {
       container.querySelector('[data-testid="sidebar-usage-pinned-value"]')?.textContent,
     ).toContain("31%");
 
-    // Once settled, only the 1 visible PinnedUsageLine remains mounted (0 hidden copies).
-    await expect
-      .poll(
-        () =>
-          countMountedFibers(container, new Set(["PinnedUsageLine", "UsageSourceIcon"]))
-            .UsageSourceIcon,
-      )
-      .toBe(1);
-
-    // Hover and press interactions must not re-render UsageItemButton or PinnedUsageLine.
+    // Once settled, the hidden off-screen measurement container is removed from the DOM.
     const trigger = container.querySelector('[data-testid="sidebar-usage"]');
     if (!(trigger instanceof HTMLElement)) throw new Error("sidebar-usage missing");
+    await expect.poll(() => container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
+    expect(trigger.parentElement?.children.length).toBe(1);
+    expect(container.querySelectorAll('[data-testid="sidebar-usage-source"]').length).toBe(1);
+
+    // Hover and press interactions must not re-render UsageItemButton or remount measurement copies.
     itemCommits = 0;
 
     act(() => {
@@ -172,7 +131,8 @@ describe("UsageItemButton measurement and hover stability", () => {
     });
 
     expect(itemCommits).toBe(0);
-    expect(countMountedFibers(container, new Set(["UsageSourceIcon"])).UsageSourceIcon).toBe(1);
+    expect(trigger.parentElement?.children.length).toBe(1);
+    expect(container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
 
     // Changing measureKey remounts measurement copies, settles to the new value, and unmounts them again.
     const root = mounted[0]!.root;
@@ -181,7 +141,13 @@ describe("UsageItemButton measurement and hover stability", () => {
         <I18nextProvider i18n={i18n}>
           <View style={WIDTH_244}>
             <Profiler id="usage-item" onRender={handleProfilerRender}>
-              <UsageItemButton label="Usage" state={STATE_2} errorLabel="Error" onPress={NOOP} />
+              <UsageItemButton
+                label="Usage"
+                state={STATE_2}
+                errorLabel="Error"
+                onPress={NOOP}
+                typographyKey="14:system"
+              />
             </Profiler>
           </View>
         </I18nextProvider>,
@@ -193,25 +159,50 @@ describe("UsageItemButton measurement and hover stability", () => {
           container.querySelector('[data-testid="sidebar-usage-pinned-value"]')?.textContent ?? "",
       )
       .toContain("88%");
-    await expect
-      .poll(() => countMountedFibers(container, new Set(["UsageSourceIcon"])).UsageSourceIcon)
-      .toBe(1);
+    await expect.poll(() => container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
+    expect(trigger.parentElement?.children.length).toBe(1);
 
-    // Narrowing available width recomputes layout from cached widths without remounting measurement copies.
+    // Changing UI typography settings remounts measurement copies cleanly and settles again.
     act(() => {
       root.render(
         <I18nextProvider i18n={i18n}>
-          <View style={WIDTH_90}>
+          <View style={WIDTH_244}>
             <Profiler id="usage-item" onRender={handleProfilerRender}>
-              <UsageItemButton label="Usage" state={STATE_2} errorLabel="Error" onPress={NOOP} />
+              <UsageItemButton
+                label="Usage"
+                state={STATE_2}
+                errorLabel="Error"
+                onPress={NOOP}
+                typographyKey="18:mono"
+              />
             </Profiler>
           </View>
         </I18nextProvider>,
       );
     });
-    await expect
-      .poll(() => countMountedFibers(container, new Set(["UsageSourceIcon"])).UsageSourceIcon)
-      .toBe(1);
+    await expect.poll(() => container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
+    expect(trigger.parentElement?.children.length).toBe(1);
+
+    // Narrowing available width recomputes layout from cached widths without leaving measurement copies mounted.
+    act(() => {
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <View style={WIDTH_90}>
+            <Profiler id="usage-item" onRender={handleProfilerRender}>
+              <UsageItemButton
+                label="Usage"
+                state={STATE_2}
+                errorLabel="Error"
+                onPress={NOOP}
+                typographyKey="18:mono"
+              />
+            </Profiler>
+          </View>
+        </I18nextProvider>,
+      );
+    });
+    await expect.poll(() => container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
+    expect(trigger.parentElement?.children.length).toBe(1);
 
     // Entry state renders plain Usage row with zero measurement copies.
     act(() => {
@@ -231,6 +222,8 @@ describe("UsageItemButton measurement and hover stability", () => {
       );
     });
     expect(container.textContent).toContain("Usage");
-    expect(countMountedFibers(container, new Set(["UsageSourceIcon"])).UsageSourceIcon).toBe(0);
+    expect(container.querySelector('[data-testid="sidebar-usage-pinned-value"]')).toBeNull();
+    expect(container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
+    expect(trigger.parentElement?.children.length).toBe(1);
   });
 });

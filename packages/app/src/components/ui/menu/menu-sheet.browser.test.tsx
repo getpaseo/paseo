@@ -1,4 +1,6 @@
-import React, { act, useCallback, useState, type ReactNode } from "react";
+import React, { act, useCallback, useEffect, useState, type ReactNode } from "react";
+import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
+import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text } from "react-native";
@@ -16,7 +18,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "../context-menu";
-import { MenuItem, MenuRoot, MenuSurface, MenuTrigger } from "./index";
+import { MenuRoot, MenuSurface, MenuTrigger } from "./index";
 
 beforeEach(() => vi.stubGlobal("React", React));
 
@@ -26,48 +28,32 @@ const SAFE_AREA = {
 };
 const NOOP = () => {};
 
-interface FiberNode {
-  type: unknown;
-  child: FiberNode | null;
-  sibling: FiberNode | null;
+interface ProbeTracker {
+  mounts: number;
+  unmounts: number;
+  active: boolean;
 }
 
-function fiberName(type: unknown): string | null {
-  if (typeof type === "function") {
-    return (type as { displayName?: string }).displayName || type.name || null;
-  }
-  if (!type || typeof type !== "object") return null;
-  const obj = type as { displayName?: string; render?: unknown; type?: unknown };
-  return obj.displayName || fiberName(obj.render) || fiberName(obj.type);
+const CLOSED_SHEET_TRACKER: ProbeTracker = { mounts: 0, unmounts: 0, active: false };
+const CLOSED_MODAL_TRACKER: ProbeTracker = { mounts: 0, unmounts: 0, active: false };
+const DESKTOP_MODAL_TRACKER: ProbeTracker = { mounts: 0, unmounts: 0, active: false };
+
+function resetTracker(tracker: ProbeTracker) {
+  tracker.mounts = 0;
+  tracker.unmounts = 0;
+  tracker.active = false;
 }
 
-function countMountedFibers(
-  container: HTMLElement,
-  targetNames: Set<string>,
-): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const name of targetNames) counts[name] = 0;
-
-  const rootKey = Object.keys(container).find((k) => k.startsWith("__reactContainer$"));
-  if (!rootKey) return counts;
-  const fiberRoot = Reflect.get(container, rootKey) as {
-    stateNode?: { current?: FiberNode };
-  } | null;
-  const rootFiber = fiberRoot?.stateNode?.current ?? (Reflect.get(container, rootKey) as FiberNode);
-  if (!rootFiber) return counts;
-
-  const stack: FiberNode[] = [rootFiber];
-  while (stack.length > 0) {
-    const fiber = stack.pop()!;
-    const name = typeof fiber.type === "string" ? null : fiberName(fiber.type);
-    if (name && targetNames.has(name)) {
-      counts[name] = (counts[name] ?? 0) + 1;
-    }
-    for (let child = fiber.child; child; child = child.sibling) {
-      stack.push(child);
-    }
-  }
-  return counts;
+function MountProbe({ tracker, label }: { tracker: ProbeTracker; label: string }) {
+  useEffect(() => {
+    tracker.mounts += 1;
+    tracker.active = true;
+    return () => {
+      tracker.unmounts += 1;
+      tracker.active = false;
+    };
+  }, [tracker]);
+  return <Text>{label}</Text>;
 }
 
 interface Mounted {
@@ -89,7 +75,12 @@ function mount(node: ReactNode, panelActive = true): HTMLDivElement {
         <SafeAreaProvider initialMetrics={SAFE_AREA}>
           <ViewportProvider>
             <CoreRegistriesProvider>
-              <RetainedPanelActivity active={panelActive}>{node}</RetainedPanelActivity>
+              <PortalProvider>
+                <BottomSheetModalProvider>
+                  <RetainedPanelActivity active={panelActive}>{node}</RetainedPanelActivity>
+                  <PortalHost name="bottom-sheet" />
+                </BottomSheetModalProvider>
+              </PortalProvider>
             </CoreRegistriesProvider>
           </ViewportProvider>
         </SafeAreaProvider>
@@ -101,6 +92,9 @@ function mount(node: ReactNode, panelActive = true): HTMLDivElement {
 }
 
 afterEach(() => {
+  resetTracker(CLOSED_SHEET_TRACKER);
+  resetTracker(CLOSED_MODAL_TRACKER);
+  resetTracker(DESKTOP_MODAL_TRACKER);
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
     entry.container.remove();
@@ -108,45 +102,39 @@ afterEach(() => {
 });
 
 describe("lazy sheet & modal presentation mounting in Chromium", () => {
-  it("does not mount MenuSheetSurface or AdaptiveModalSheetPresentation while closed on compact viewport", async () => {
+  it("does not mount MenuSurface sheet content or AdaptiveModalSheet content while closed on compact viewport", async () => {
     await page.viewport(390, 844);
     await expect.poll(() => Dimensions.get("window").width).toBe(390);
 
-    const targets = new Set([
-      "MenuSheetSurface",
-      "AdaptiveModalSheetPresentation",
-      "IsolatedBottomSheetModal",
-    ]);
-
-    const container = mount(
+    mount(
       <>
         <MenuRoot compactMode="sheet">
           <MenuTrigger testID="open-sheet" accessibilityLabel="Open sheet">
             <Text>Open</Text>
           </MenuTrigger>
           <MenuSurface sheetTitle="Actions" testID="sheet-menu">
-            <MenuItem>Action</MenuItem>
+            <MountProbe tracker={CLOSED_SHEET_TRACKER} label="Sheet action" />
           </MenuSurface>
         </MenuRoot>
         <AdaptiveModalSheet visible={false} onClose={NOOP} contextBridge={null} testID="modal">
-          <Text>Modal body</Text>
+          <MountProbe tracker={CLOSED_MODAL_TRACKER} label="Modal body" />
         </AdaptiveModalSheet>
       </>,
     );
 
-    expect(countMountedFibers(container, targets)).toEqual({
-      MenuSheetSurface: 0,
-      AdaptiveModalSheetPresentation: 0,
-      IsolatedBottomSheetModal: 0,
-    });
+    expect(CLOSED_SHEET_TRACKER).toEqual({ mounts: 0, unmounts: 0, active: false });
+    expect(CLOSED_MODAL_TRACKER).toEqual({ mounts: 0, unmounts: 0, active: false });
+    expect(document.querySelector('[data-testid="sheet-menu"]')).toBeNull();
+    expect(document.querySelector('[data-testid="modal"]')).toBeNull();
   });
 
-  it("lazy-mounts AdaptiveModalSheetPresentation on desktop web open and unmounts after exit", async () => {
+  it("lazy-mounts AdaptiveModalSheet on desktop web open and unmounts after exit", async () => {
     await page.viewport(1280, 800);
     await expect.poll(() => Dimensions.get("window").width).toBe(1280);
 
     let setVisible!: (next: boolean) => void;
     const onDismiss = vi.fn();
+
     function Harness() {
       const [visible, updateVisible] = useState(false);
       setVisible = updateVisible;
@@ -159,26 +147,26 @@ describe("lazy sheet & modal presentation mounting in Chromium", () => {
           contextBridge={null}
           testID="desktop-modal"
         >
-          <Text>Desktop modal body</Text>
+          <MountProbe tracker={DESKTOP_MODAL_TRACKER} label="Desktop modal body" />
         </AdaptiveModalSheet>
       );
     }
 
-    const targets = new Set(["AdaptiveModalSheetPresentation"]);
-    const container = mount(<Harness />);
+    mount(<Harness />);
 
-    expect(countMountedFibers(container, targets)).toEqual({ AdaptiveModalSheetPresentation: 0 });
+    expect(DESKTOP_MODAL_TRACKER).toEqual({ mounts: 0, unmounts: 0, active: false });
     expect(document.querySelector('[data-testid="desktop-modal"]')).toBeNull();
 
     act(() => setVisible(true));
-    expect(countMountedFibers(container, targets)).toEqual({ AdaptiveModalSheetPresentation: 1 });
-    expect(document.querySelector('[data-testid="desktop-modal"]')).not.toBeNull();
+    await expect
+      .poll(() => document.querySelector('[data-testid="desktop-modal"]') !== null)
+      .toBe(true);
+    expect(DESKTOP_MODAL_TRACKER).toEqual({ mounts: 1, unmounts: 0, active: true });
 
     act(() => setVisible(false));
     await expect.poll(() => onDismiss.mock.calls.length).toBe(1);
-    await expect
-      .poll(() => countMountedFibers(container, targets))
-      .toEqual({ AdaptiveModalSheetPresentation: 0 });
+    await expect.poll(() => DESKTOP_MODAL_TRACKER.active).toBe(false);
+    expect(DESKTOP_MODAL_TRACKER).toEqual({ mounts: 1, unmounts: 1, active: false });
     expect(document.querySelector('[data-testid="desktop-modal"]')).toBeNull();
   });
 
@@ -187,8 +175,8 @@ describe("lazy sheet & modal presentation mounting in Chromium", () => {
     await expect.poll(() => Dimensions.get("window").width).toBe(1280);
 
     mount(
-      <ContextMenu>
-        <ContextMenuTrigger enabledOnMobile={false} testID="desktop-ctx-trigger">
+      <ContextMenu enabledOnMobile={false}>
+        <ContextMenuTrigger testID="desktop-ctx-trigger">
           <Text>Workspace row</Text>
         </ContextMenuTrigger>
         <ContextMenuContent testID="desktop-ctx-menu">
