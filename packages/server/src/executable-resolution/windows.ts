@@ -51,13 +51,20 @@ async function find(input: string, options: WindowsFindExecutableOptions): Promi
     return findFirstProbeable(enumerateLiteralPathCandidates(input), options);
   }
 
+  const localAppData = options.localAppData ?? process.env.LOCALAPPDATA;
   const pathCandidates = await options.enumeratePathCandidates(input);
-  const wingetCandidates = enumerateWingetPackageCandidates(
-    input,
-    options.localAppData ?? process.env.LOCALAPPDATA,
-  ).filter(options.exists);
+  const wingetCandidates = enumerateWingetPackageCandidates(input, localAppData).filter(
+    options.exists,
+  );
+  const found = await findFirstProbeable([...pathCandidates, ...wingetCandidates], options);
+  if (found || !localAppData) {
+    return found;
+  }
 
-  return findFirstProbeable([...pathCandidates, ...wingetCandidates], options);
+  // PATH lookup and existsSync() cannot see a Microsoft Store app execution alias, because
+  // Windows denies stat() on it. Launching it works, so probe it directly.
+  const alias = join(localAppData, "Microsoft", "WindowsApps", `${input}.exe`);
+  return (await options.probeExecutable(alias, options.probeTimeoutMs)) ? alias : null;
 }
 
 async function findFirstProbeable(
