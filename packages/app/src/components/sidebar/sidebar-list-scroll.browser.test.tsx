@@ -14,6 +14,7 @@ import {
 const rowStyle = { height: 40 };
 const containerStyle = { height: 160 };
 const gapStyle = { height: 800 };
+const beforeRow = { height: 110 };
 
 function Row({ id }: { id: string }) {
   const reveal = useSidebarRevealRow(id);
@@ -85,8 +86,32 @@ it.each([true, false])(
   },
 );
 
+it.each([
+  { offset: 650, expected: 800 }, // Clipped at the bottom.
+  { offset: 810, expected: 800 }, // Clipped at the top.
+  { offset: 720, expected: 720 }, // Already fully visible.
+])("reveals a project from offset $offset at $expected", async ({ offset, expected }) => {
+  const store = createSidebarRowRevealStore();
+  const tree = render(
+    <View style={containerStyle}>
+      <SidebarRowRevealContext.Provider value={store}>
+        <SidebarListScroll testID="scroll">
+          <View style={gapStyle} />
+          <Row id="project:target" />
+          <View style={gapStyle} />
+        </SidebarListScroll>
+      </SidebarRowRevealContext.Provider>
+    </View>,
+  );
+  const scroll = tree.getByTestId("scroll");
+  scroll.scrollTop = offset;
+  act(() => store.setState({ request: { key: "project:target", complete: false } }));
+  await waitFor(() => expect(store.getState().request?.complete).toBe(true));
+  expect(scroll.scrollTop).toBe(expected);
+});
+
 it.each([0, 64])(
-  "keeps the final row above Archived with an initial overlap of %i",
+  "top-aligns the final row with an initial Archived overlap of %i",
   async (initialOverlap) => {
     const store = createSidebarRowRevealStore();
     const list = (overlap: number) => (
@@ -106,13 +131,41 @@ it.each([0, 64])(
     const row = tree.getByTestId("last");
     act(() => store.setState({ request: { key: "last", complete: false } }));
     await waitFor(() => expect(store.getState().request?.complete).toBe(true));
+    const expectTopAligned = () =>
+      expect(
+        Math.abs(row.getBoundingClientRect().top - scroll.getBoundingClientRect().top),
+      ).toBeLessThanOrEqual(1);
+    await waitFor(expectTopAligned);
     const overlap = 64;
     tree.rerender(list(overlap));
     await waitFor(() => {
       const viewport = scroll.getBoundingClientRect();
       const target = row.getBoundingClientRect();
-      expect(target.top).toBeGreaterThanOrEqual(viewport.top);
+      expectTopAligned();
       expect(target.bottom).toBeLessThanOrEqual(viewport.bottom - overlap + 1);
     });
   },
 );
+
+it("top-aligns a previously visible row when Archived grows over it", async () => {
+  const store = createSidebarRowRevealStore();
+  const list = (overlap: number) => (
+    <View style={containerStyle}>
+      <SidebarListExtentProvider bottomOverlap={overlap}>
+        <SidebarRowRevealContext.Provider value={store}>
+          <SidebarListScroll testID="scroll">
+            <View style={beforeRow} />
+            <Row id="target" />
+          </SidebarListScroll>
+        </SidebarRowRevealContext.Provider>
+      </SidebarListExtentProvider>
+    </View>
+  );
+  const tree = render(list(0));
+  const scroll = tree.getByTestId("scroll");
+  act(() => store.setState({ request: { key: "target", complete: false } }));
+  await waitFor(() => expect(store.getState().request?.complete).toBe(true));
+  expect(scroll.scrollTop).toBe(0);
+  tree.rerender(list(64));
+  await waitFor(() => expect(scroll.scrollTop).toBe(110));
+});

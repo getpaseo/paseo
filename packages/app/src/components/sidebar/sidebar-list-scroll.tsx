@@ -25,7 +25,6 @@ import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { useSidebarJump } from "./sidebar-jump";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
-import { getScrollOffsetToRevealItem } from "@/components/ui/scroll-reveal";
 import { isNative } from "@/constants/platform";
 
 interface RowReveal {
@@ -107,7 +106,20 @@ function FillingCell({ children, style, onLayout }: CellRendererProps<number>) {
 const FILL = { flexGrow: 1 } as const;
 const NATIVE_FILL_PROPS = { CellRendererComponent: FillingCell } as object;
 
-function measure(view: View | null): Promise<{ y: number; height: number } | null> {
+interface VerticalBounds {
+  y: number;
+  height: number;
+}
+
+function isRowClipped(row: VerticalBounds, viewport: VerticalBounds, bottomOverlap: number) {
+  const visibleHeight = viewport.height - bottomOverlap;
+  return (
+    visibleHeight > 0 &&
+    (row.y < viewport.y - 0.5 || row.y + row.height > viewport.y + visibleHeight + 0.5)
+  );
+}
+
+function measure(view: View | null): Promise<VerticalBounds | null> {
   if (!view) return Promise.resolve(null);
   return new Promise((resolve) => {
     view.measureInWindow((_x, y, _width, height) => resolve({ y, height }));
@@ -282,6 +294,9 @@ export function SidebarListScroll({
 }) {
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
+  const tailRef = useRef<View>(null);
+  const [tailHeight, setTailHeight] = useState(0);
+  const tailStyle = useMemo(() => ({ height: tailHeight }), [tailHeight]);
   const scrollRef = useRef<ScrollView>(null);
   const extent = useRowsPastBottomReporter();
   const bottomOverlap = useContext(BottomOverlapContext) + useSidebarListBottomInsets().list;
@@ -296,15 +311,21 @@ export function SidebarListScroll({
 
   // Opening a workspace can resize the list again after the row first appears (e.g. Archived
   // measures its footer). Keep that row visible across the resize until the user scrolls away.
-  const lastReveal = useRef<{ block: View; current: () => boolean; offset: number } | null>(null);
+  const lastReveal = useRef<{
+    block: View;
+    current: () => boolean;
+    offset: number;
+    alignTop: boolean;
+  } | null>(null);
   const measurement = useRef(0);
   const reveal = useCallback(
     async (block: View, isCurrent?: () => boolean) => {
       const revision = ++measurement.current;
-      const [viewport, content, group] = await Promise.all([
+      const [viewport, content, group, tail] = await Promise.all([
         measure(viewportRef.current),
         measure(contentRef.current),
         measure(block),
+        isCurrent ? measure(tailRef.current) : null,
       ]);
       if (
         revision !== measurement.current ||
@@ -315,19 +336,28 @@ export function SidebarListScroll({
       )
         return false;
       const offset = viewport.y - content.y;
-      const next = isCurrent
-        ? getScrollOffsetToRevealItem({
-            currentOffset: offset,
-            viewportHeight: Math.max(0, viewport.height - overlapRef.current),
-            itemTop: group.y - content.y,
-            itemHeight: group.height,
-          })
-        : offset +
-          Math.max(
-            0,
-            Math.min(group.y + group.height - viewport.y - viewport.height, group.y - viewport.y),
-          );
-      lastReveal.current = isCurrent ? { block, current: isCurrent, offset: next } : null;
+      let next = offset;
+      if (isCurrent) {
+        if (!tail) return false;
+        const alignTop =
+          isRowClipped(group, viewport, overlapRef.current) ||
+          (lastReveal.current?.current === isCurrent && lastReveal.current.alignTop);
+        if (alignTop) next = Math.max(0, group.y - content.y);
+
+        // Without room below the final rows, both scroll views clamp a top-aligned jump.
+        const room =
+          next > 0.5 ? Math.max(0, Math.ceil(content.y + next + viewport.height - tail.y)) : 0;
+        setTailHeight(room);
+        // If the scroll range needs to grow, the tail's onLayout retries the jump.
+        if (next > content.height - viewport.height + 0.5) next = offset;
+        lastReveal.current = { block, current: isCurrent, offset: next, alignTop };
+      } else {
+        lastReveal.current = null;
+        next += Math.max(
+          0,
+          Math.min(group.y + group.height - viewport.y - viewport.height, group.y - viewport.y),
+        );
+      }
       if (Math.abs(next - offset) > 0.5) {
         scrollRef.current?.scrollTo({ y: next, animated: !isCurrent });
         scrolledTo(next);
@@ -390,6 +420,7 @@ export function SidebarListScroll({
       </View>
       <SidebarToastClearance />
       {bottomOverlap > 0 ? <View style={overlapStyle} /> : null}
+      <View ref={tailRef} style={tailStyle} collapsable={false} onLayout={followLastReveal} />
     </View>
   );
 

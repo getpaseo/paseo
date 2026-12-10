@@ -42,24 +42,28 @@ function Row() {
 
 afterEach(cleanup);
 
-it("a native drag cancels a pending content-size correction and later corrections", async () => {
+it("keeps the native jump at the top as cells resize until a drag cancels corrections", async () => {
   const store = createSidebarRowRevealStore();
-  const tree = render(
+  const list = (beforeRow: typeof gapStyle) => (
     <View style={containerStyle}>
       <SidebarRowRevealContext.Provider value={store}>
         <SidebarListScroll testID="scroll">
-          <View style={gapStyle} />
+          <View style={beforeRow} />
           <Row />
           <View style={gapStyle} />
         </SidebarListScroll>
       </SidebarRowRevealContext.Provider>
-    </View>,
+    </View>
   );
+  const tree = render(list(gapStyle));
   act(() => store.setState({ request: { key: "target", complete: false } }));
   await waitFor(() => expect(store.getState().request?.complete).toBe(true));
   const scroll = tree.getByTestId("scroll");
-  const offset = scroll.scrollTop;
-  expect(offset).toBeGreaterThan(0);
+  expect(scroll.scrollTop).toBe(gapStyle.height);
+  const offset = gapStyle.height + 60;
+  tree.rerender(list({ height: offset }));
+  act(() => native.contentSizeChanged!(320, 1700));
+  await waitFor(() => expect(scroll.scrollTop).toBe(offset));
   const row = tree.getByTestId("row");
   let finish: (() => void) | undefined;
   const measure = vi

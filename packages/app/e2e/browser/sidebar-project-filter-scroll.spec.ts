@@ -214,7 +214,8 @@ test("a workspace jump opens its project and scrolls the row into the sidebar", 
     await page.keyboard.press("Enter");
     await expect(header).toHaveAttribute("aria-expanded", "true");
     await expect(async () => {
-      await expectInsideFlyout(scroll, sidebarRow(page, subject.workspaceId));
+      const row = await requireBox(sidebarRow(page, subject.workspaceId));
+      expect(Math.abs(row.y - (await requireBox(scroll)).y)).toBeLessThanOrEqual(1);
     }).toPass({ timeout: 10000 });
   } finally {
     await subject.cleanup();
@@ -224,7 +225,8 @@ test("a workspace jump opens its project and scrolls the row into the sidebar", 
 
 test("Cmd-K reveals an empty project while keeping the active workspace", async ({ page }) => {
   const projects = await seedManyProjects();
-  const subject = await seedWorkspace({ repoPrefix: "current-chat-" });
+  const title = "Drawer return target";
+  const subject = await seedWorkspace({ repoPrefix: "current-chat-", title });
   try {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto(buildHostWorkspaceRoute(getServerId(), subject.workspaceId));
@@ -268,7 +270,7 @@ test("Cmd-K reveals an empty project while keeping the active workspace", async 
 
     // Open a workspace from the drawer. It closes as usual and follows the route when reopened.
     const switcher = await openCommandCenter(page);
-    await switcher.getByTestId("command-center-input").fill(subject.workspaceName);
+    await switcher.getByTestId("command-center-input").fill(title);
     await switcher
       .getByTestId(`command-center-workspace-${getServerId()}:${subject.workspaceId}`)
       .click();
