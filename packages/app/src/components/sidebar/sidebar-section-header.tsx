@@ -56,6 +56,7 @@ export function SidebarSectionHeader({
   onToggle,
   icon,
   ruled = true,
+  showRule = true,
   actions,
   chevron = "afterTitle",
   opens = "down",
@@ -67,6 +68,8 @@ export function SidebarSectionHeader({
   onToggle: () => void;
   icon?: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
   ruled?: boolean;
+  /** When false, a ruled header keeps its 1pt rule height as transparent space. */
+  showRule?: boolean;
   actions?: ReactNode;
   chevron?: "afterTitle" | "trailing";
   opens?: "down" | "up";
@@ -108,15 +111,17 @@ export function SidebarSectionHeader({
     [placement, collapsed, opens, tone, testID],
   );
 
+  let headerStyle = styles.header;
+  if (ruled) {
+    headerStyle = showRule ? styles.ruledHeader : styles.ruledHeaderQuiet;
+  }
+
   // Hover is the press target's own: an action's menu is a portal that React counts as inside the
   // header, so a hover tracked on the row stays lit when that menu closes away from the pointer.
   return (
     <PressRow
       // A bar under its body is a dock's, which its own edge sets apart.
-      style={[
-        ruled ? styles.ruledHeader : styles.header,
-        opens === "down" && collapsed && !peek && styles.foldedTail,
-      ]}
+      style={[headerStyle, opens === "down" && collapsed && !peek && styles.foldedTail]}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={accessibilityState}
@@ -185,6 +190,12 @@ const styles = StyleSheet.create((theme) => {
       height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
       borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: theme.colors.border,
+    },
+    ruledHeaderQuiet: {
+      ...header,
+      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+      borderTopWidth: SIDEBAR_SECTION_RULE,
+      borderTopColor: "transparent",
     },
     foldedTail: {
       marginBottom: SIDEBAR_FOLDED_SECTION_TAIL,

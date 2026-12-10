@@ -24,6 +24,7 @@ export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek:
       collapsed={collapsed}
       onToggle={toggle}
       ruled={ruled}
+      showRule={false}
       peek={peek}
       testID="sidebar-workspaces-section-header"
       actions={displayMenuAction}

@@ -90,6 +90,7 @@ describe("solveShellLayout", () => {
       "add-project",
       "usage",
       "hosts",
+      "schedules",
       "help",
       "settings",
     ]);
@@ -359,7 +360,7 @@ describe("solveShellLayout", () => {
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
     expect(narrowTouch.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(narrowTouch.leading.footerOverflowActions).toEqual(["usage", "help"]);
+    expect(narrowTouch.leading.footerOverflowActions).toEqual(["usage", "schedules", "help"]);
 
     const withoutUsage = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
@@ -369,13 +370,8 @@ describe("solveShellLayout", () => {
         leadingUsageItemShown: true,
       }),
     );
-    expect(withoutUsage.leading.footerInlineActions).toEqual([
-      "add-project",
-      "hosts",
-      "help",
-      "settings",
-    ]);
-    expect(withoutUsage.leading.footerOverflowActions).toEqual([]);
+    expect(withoutUsage.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
+    expect(withoutUsage.leading.footerOverflowActions).toEqual(["schedules", "help"]);
   });
 
   it("solves chromeCorners, sidebarToggleOwner, and trailing tabRailWidth with window controls", () => {

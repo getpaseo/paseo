@@ -248,10 +248,10 @@ async function readSettledFrameBorder(page: Page): Promise<string> {
   });
 }
 
-// `borderAccent` at rest, `borderFocus` while focused: greys in both themes, never the accent.
+// Soft translucent `border` at rest, `borderFocus` while focused: neutral in both themes, never the accent.
 const FRAME_BORDERS = {
-  dark: { rest: "rgb(47, 53, 52)", focus: "rgb(66, 70, 69)" },
-  light: { rest: "rgb(236, 236, 241)", focus: "rgb(208, 208, 213)" },
+  dark: { rest: "rgba(250, 250, 250, 0.035)", focus: "rgb(66, 70, 69)" },
+  light: { rest: "rgba(26, 26, 30, 0.063)", focus: "rgb(208, 208, 213)" },
 } as const;
 
 for (const colorScheme of ["dark", "light"] as const) {

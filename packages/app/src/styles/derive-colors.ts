@@ -64,6 +64,10 @@ const TERTIARY_TEXT_FLOOR = 2.55;
 // stays equally legible across dark and light palettes without borrowing `surface4`.
 const BORDER_FOCUS_STEP = 1.3;
 
+// Structural hairlines (sidebar seams, headers, dividers). Translucent, so one token reads at the
+// same ~1.09–1.12:1 weight across the sidebar, the page and raised `surface1` surfaces.
+const BORDER_HAIRLINE_STEPS = { dark: 1.09, light: 1.12 } as const;
+
 function deriveStates({
   surface,
   foreground,
@@ -107,6 +111,14 @@ export function derivePageSurfaceStates({
  */
 export function deriveTreeGuide(sidebar: string, foreground: string, scheme: ColorScheme): string {
   return translucentStep(sidebar, foreground, TREE_GUIDE_STEPS[scheme]);
+}
+
+/**
+ * Translucent hairline border calibrated against `surface0` so seams keep consistent quiet
+ * weight across the sidebar, page and `surface1`.
+ */
+export function deriveBorder(surface0: string, foreground: string, scheme: ColorScheme): string {
+  return translucentStep(surface0, foreground, BORDER_HAIRLINE_STEPS[scheme]);
 }
 
 /** The neutral fills that sit on the page background. */

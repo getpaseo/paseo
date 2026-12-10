@@ -160,7 +160,7 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
 
     await page.setViewportSize(DESKTOP);
     await openSidebarSettings(page);
-    await expectPlaceCards(page, ["header", "footer"]);
+    await expectPlaceCards(page, ["footer"]);
     await qaScreenshot(page, "desktop-stock-settings");
 
     // Crossing the width class switches the page with the sidebar, without a reload.

@@ -19,8 +19,6 @@ import {
 } from "@/archived-workspaces";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import { SidebarGroupLink } from "@/components/sidebar/sidebar-group-link";
-import { useSidebarListRowsCutOff } from "@/components/sidebar/sidebar-list-scroll";
-import { EdgeFade } from "@/components/ui/edge-fade";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -234,26 +232,6 @@ function ArchivedDock({
   );
 }
 
-/**
- * Dissolves the list's last visible rows into Archived's top edge when rows run on out of sight
- * under it, so a row cut by the edge reads as more to come. `cover` is how far the rows reach
- * above the list's bottom while they are up, opening or closing. It rides the rows' slide, so it
- * stays on the edge in every frame.
- */
-function CutOffFade({ cover }: { cover: number }) {
-  const cutOff = useSidebarListRowsCutOff(cover);
-  if (!cutOff) return null;
-  return (
-    <EdgeFade
-      edge="bottom"
-      solidFraction={0}
-      backdrop="surfaceSidebar"
-      style={revealStyles.fill}
-      testID="sidebar-list-cut-off-fade"
-    />
-  );
-}
-
 type SheetPhase = "open" | "closing" | "closed";
 
 // Rows coming in decelerate into place; rows going out accelerate away, a little faster.
@@ -303,12 +281,7 @@ function useSheet(group: ArchivedGroup, expanded: boolean, travel: number) {
  * The rows, sliding from `from` (pixels below their place) to theirs, or away from it while
  * closing. A press during a slide turns the rows around from where they are. They lay out in
  * place from the first frame, so an opening row takes presses at once; a closing one takes none
- * and is hidden from screen readers. The list's fade sits in a band on the rows' top edge and
- * slides with them; with no rows it sits on the header.
- *
- * Closed, the band stays out of the sliding view. The offset returns to 0 from JS once the rows
- * are gone, and on native that write can land a frame after the closed layout, which would carry
- * the band a full slide down, out of sight, for that frame.
+ * and is hidden from screen readers.
  */
 function RevealSheet({
   phase,
@@ -346,24 +319,14 @@ function RevealSheet({
   }, [phase, from, travel, offset, onClosed]);
   const motion = useAnimatedStyle(() => ({ transform: [{ translateY: offset.value }] }));
   const closing = phase === "closing";
-  const resting = phase === "closed";
-  const band = (
-    <View style={styles.edgeBand} pointerEvents="none">
-      <CutOffFade cover={travel} />
-    </View>
-  );
   return (
-    <>
-      {resting ? band : null}
-      <Animated.View
-        style={motion}
-        pointerEvents={closing ? "none" : "box-none"}
-        aria-hidden={closing}
-      >
-        {resting ? null : band}
-        {children}
-      </Animated.View>
-    </>
+    <Animated.View
+      style={motion}
+      pointerEvents={closing ? "none" : "box-none"}
+      aria-hidden={closing}
+    >
+      {children}
+    </Animated.View>
   );
 }
 
@@ -402,7 +365,6 @@ const styles = StyleSheet.create((theme) => ({
     bottom: 0,
     left: 0,
   },
-  // Over the dock, so toasts paint over the band the fade takes above the dock's edge.
   aboveDock: {
     flex: 1,
     minHeight: 0,
@@ -414,19 +376,11 @@ const styles = StyleSheet.create((theme) => ({
   //
   // The header comes first in reading order, so a screen reader and Tab reach the group's name
   // before its rows, and the reversed column draws it at the bottom, under the rows.
-  //
-  // The dock reaches one fade band above its edge, over the list, so the fade on the rows' top
-  // edge is inside it. The list keeps its room and the edge stays where it was.
   dock: {
     flexDirection: "column-reverse",
     flexShrink: 1,
     minHeight: 0,
     overflow: "hidden",
-    marginTop: -theme.spacing[6],
-  },
-  // Clear, so the list shows through where no fade is painted.
-  edgeBand: {
-    height: theme.spacing[6],
   },
   // The list's horizontal inset, so the rows line up with the ones above.
   headerGround: {
@@ -454,12 +408,5 @@ const revealStyles = RNStyleSheet.create({
     overflow: "hidden",
     flexShrink: 1,
     minHeight: 0,
-  },
-  fill: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
   },
 });
