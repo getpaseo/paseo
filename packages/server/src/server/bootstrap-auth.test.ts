@@ -109,6 +109,46 @@ describe("daemon bearer auth", () => {
         },
       });
       expect(forwardedExternal.status).toBe(401);
+
+      const forwardedMcp = await fetch(`http://127.0.0.1:${daemonHandle.port}/mcp/agents`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${localToken}`,
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.9",
+        },
+        body: "{}",
+      });
+      expect(forwardedMcp.status).toBe(401);
+
+      const forwardedWs = new WebSocket(`ws://127.0.0.1:${daemonHandle.port}/ws`, {
+        headers: { "X-Forwarded-For": "203.0.113.9" },
+      });
+      await new Promise<void>((resolve, reject) => {
+        forwardedWs.once("open", () => resolve());
+        forwardedWs.once("error", reject);
+      });
+      const forwardedWsFrames: unknown[] = [];
+      const forwardedWsClosed = new Promise<{ code: number; reason: string }>((resolve) => {
+        forwardedWs.on("message", (data) => forwardedWsFrames.push(JSON.parse(data.toString())));
+        forwardedWs.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+      });
+      forwardedWs.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: "forwarded-local-cred",
+          clientType: "cli",
+          protocolVersion: 1,
+          auth: { kind: "localCredential", token: localToken },
+        }),
+      );
+      await expect(forwardedWsClosed).resolves.toEqual({
+        code: 4401,
+        reason: "Incorrect password",
+      });
+      expect(forwardedWsFrames).toEqual([
+        { type: "hello.rejected", reason: "incorrect_password", accepts: ["password"] },
+      ]);
     } finally {
       await daemonHandle.close();
     }

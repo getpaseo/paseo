@@ -4,6 +4,8 @@ import type { RequestHandler } from "express";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { matchesLocalCredential } from "./local-credential.js";
 
+export type RequestPeerLocality = "loopback" | "local_ipc" | "external";
+
 export function isLoopbackIp(address: string): boolean {
   const normalized = address.trim().toLowerCase();
   if (normalized === "::1" || normalized === "0:0:0:0:0:0:0:1") {
@@ -13,38 +15,142 @@ export function isLoopbackIp(address: string): boolean {
   return isIPv4(ipv4) && ipv4.startsWith("127.");
 }
 
-export function isLocalSocketRequest(request: unknown): boolean {
-  if (!request || typeof request !== "object") {
+function normalizeForwardedHostToken(raw: string): string | null {
+  let token = raw.trim();
+  if (!token) return null;
+  if (token.startsWith('"') && token.endsWith('"') && token.length >= 2) {
+    token = token.slice(1, -1).trim();
+  }
+  if (token.startsWith("[")) {
+    const end = token.indexOf("]");
+    return end === -1 ? null : token.slice(1, end);
+  }
+  const colonCount = token.split(":").length - 1;
+  if (colonCount === 1) {
+    const [host, port] = token.split(":");
+    if (host && port && /^\d+$/.test(port)) {
+      return host;
+    }
+  }
+  return token;
+}
+
+function toHeaderValues(header: unknown): unknown[] {
+  if (Array.isArray(header)) return header;
+  if (typeof header === "string") return [header];
+  return [];
+}
+
+function hasExternalXForwardedFor(header: unknown): boolean {
+  for (const value of toHeaderValues(header)) {
+    if (typeof value !== "string") return true;
+    for (const part of value.split(",")) {
+      const host = normalizeForwardedHostToken(part);
+      if (!host || !isLoopbackIp(host)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasExternalForwardedHeader(header: unknown): boolean {
+  for (const value of toHeaderValues(header)) {
+    if (typeof value !== "string") return true;
+    for (const element of value.split(",")) {
+      for (const param of element.split(";")) {
+        const trimmed = param.trim();
+        if (!trimmed.toLowerCase().startsWith("for=")) continue;
+        const host = normalizeForwardedHostToken(trimmed.slice(4));
+        if (!host || !isLoopbackIp(host)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function hasExternalForwardedClient(record: {
+  ip?: unknown;
+  headers?: Record<string, unknown>;
+}): boolean {
+  if (typeof record.ip === "string" && !isLoopbackIp(record.ip)) {
+    return true;
+  }
+  const headers = record.headers;
+  if (!headers) return false;
+  return (
+    hasExternalXForwardedFor(headers["x-forwarded-for"]) ||
+    hasExternalForwardedHeader(headers.forwarded)
+  );
+}
+
+function resolveServerInstance(
+  socket: { server?: unknown },
+  fallbackServer?: object,
+): object | undefined {
+  if (socket.server && typeof socket.server === "object" && "address" in socket.server) {
+    return socket.server;
+  }
+  if (fallbackServer && "address" in fallbackServer) {
+    return fallbackServer;
+  }
+  return undefined;
+}
+
+function resolveServerIsTcp(socket: { server?: unknown }, fallbackServer?: object): boolean {
+  const server = resolveServerInstance(socket, fallbackServer);
+  if (!server || typeof (server as { address?: unknown }).address !== "function") {
     return false;
+  }
+  const address = (server as { address: () => unknown }).address();
+  return typeof address === "object" && address !== null;
+}
+
+export function classifyRequestPeer(
+  request: unknown,
+  fallbackServer?: object,
+): RequestPeerLocality {
+  if (!request || typeof request !== "object") {
+    return "external";
   }
   const record = request as {
     ip?: unknown;
+    headers?: Record<string, unknown>;
     socket?: {
       remoteAddress?: unknown;
       localPort?: unknown;
       destroyed?: unknown;
-      server?: { address?: () => unknown };
+      server?: unknown;
     };
   };
   const socket = record.socket;
   if (!socket || socket.destroyed === true) {
-    return false;
+    return "external";
   }
-  if (typeof record.ip === "string" && !isLoopbackIp(record.ip)) {
-    return false;
-  }
+
+  let basePeer: "loopback" | "local_ipc";
   if (typeof socket.remoteAddress === "string") {
-    return isLoopbackIp(socket.remoteAddress);
+    if (!isLoopbackIp(socket.remoteAddress)) {
+      return "external";
+    }
+    basePeer = "loopback";
+  } else if (
+    socket.remoteAddress !== undefined ||
+    typeof socket.localPort === "number" ||
+    resolveServerIsTcp(socket, fallbackServer)
+  ) {
+    return "external";
+  } else {
+    basePeer = "local_ipc";
   }
-  if (socket.remoteAddress !== undefined || typeof socket.localPort === "number") {
-    return false;
-  }
-  const serverAddress =
-    typeof socket.server?.address === "function" ? socket.server.address() : undefined;
-  if (typeof serverAddress === "object" && serverAddress !== null) {
-    return false;
-  }
-  return true;
+
+  return hasExternalForwardedClient(record) ? "external" : basePeer;
+}
+
+export function isLocalSocketRequest(request: unknown, fallbackServer?: object): boolean {
+  return classifyRequestPeer(request, fallbackServer) !== "external";
 }
 
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;

@@ -153,10 +153,10 @@ import {
 import { createGitHubService } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
+  classifyRequestPeer,
   extractHttpBearerToken,
   extractWsBearerProtocol,
   extractWsBearerToken,
-  isLoopbackIp,
   type DaemonAuthConfig,
 } from "./auth.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
@@ -1824,8 +1824,13 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    const requestMetadata = extractSocketRequestMetadata(request, this.httpServer);
-    const identity = createWebSocketConnectionIdentity(requestMetadata, metadata);
+    const requestMetadata = extractSocketRequestMetadata(request);
+    const identity = createWebSocketConnectionIdentity(
+      request,
+      requestMetadata,
+      metadata,
+      this.httpServer,
+    );
     if (requestMetadata.localEndpoint)
       this.socketLocalEndpoints.set(ws, requestMetadata.localEndpoint);
     this.socketIdentities.set(ws, identity);
@@ -4037,10 +4042,6 @@ export class VoiceAssistantWebSocketServer {
 }
 
 interface SocketRequestMetadata {
-  hasSocket: boolean;
-  socketDestroyed: boolean;
-  localPort?: number;
-  serverIsTcp: boolean;
   localEndpoint?: string;
   host?: string;
   origin?: string;
@@ -4049,13 +4050,15 @@ interface SocketRequestMetadata {
 }
 
 function createWebSocketConnectionIdentity(
+  request: unknown,
   requestMetadata: SocketRequestMetadata,
   metadata: ExternalSocketMetadata | undefined,
+  httpServer: HTTPServer,
 ): WebSocketConnectionIdentity {
   return {
     connectionId: `conn_${randomUUID().replaceAll("-", "")}`,
     transport: metadata?.transport ?? "direct",
-    peer: resolveConnectionPeer(requestMetadata, metadata),
+    peer: metadata !== undefined ? "external" : classifyRequestPeer(request, httpServer),
     browserOrigin: requestMetadata.origin !== undefined,
     ...(requestMetadata.host ? { host: requestMetadata.host } : {}),
     ...(requestMetadata.origin ? { origin: requestMetadata.origin } : {}),
@@ -4128,91 +4131,9 @@ function toConnectionLogFields(identity: WebSocketConnectionIdentity): Record<st
   };
 }
 
-function resolveConnectionPeer(
-  requestMetadata: SocketRequestMetadata,
-  metadata: ExternalSocketMetadata | undefined,
-): WebSocketConnectionIdentity["peer"] {
-  if (metadata !== undefined) return "external";
-  if (!requestMetadata.hasSocket || requestMetadata.socketDestroyed) return "external";
-  if (requestMetadata.remoteAddress) {
-    return isLoopbackIp(requestMetadata.remoteAddress) ? "loopback" : "external";
-  }
-  if (requestMetadata.localPort !== undefined || requestMetadata.serverIsTcp) {
-    return "external";
-  }
-  return "local_ipc";
-}
-
-function resolveServerInstance(request: unknown, httpServer?: HTTPServer): object | undefined {
-  const socketServer =
-    request && typeof request === "object"
-      ? (request as { socket?: { server?: unknown } }).socket?.server
-      : undefined;
-  if (socketServer && typeof socketServer === "object" && "address" in socketServer) {
-    return socketServer;
-  }
-  if (httpServer && "address" in httpServer) {
-    return httpServer;
-  }
-  return undefined;
-}
-
-function resolveServerIsTcp(request: unknown, httpServer?: HTTPServer): boolean {
-  const server = resolveServerInstance(request, httpServer);
-  if (!server || typeof (server as { address?: unknown }).address !== "function") {
-    return false;
-  }
-  const serverAddress = (server as { address: () => unknown }).address();
-  return typeof serverAddress === "object" && serverAddress !== null;
-}
-
-function extractSocketMetadata(
-  socket:
-    | {
-        remoteAddress?: unknown;
-        localAddress?: unknown;
-        localPort?: unknown;
-        destroyed?: unknown;
-      }
-    | undefined,
-  request: unknown,
-  httpServer?: HTTPServer,
-): Pick<
-  SocketRequestMetadata,
-  "hasSocket" | "socketDestroyed" | "serverIsTcp" | "localPort" | "localEndpoint" | "remoteAddress"
-> {
-  if (!socket) {
-    return { hasSocket: false, socketDestroyed: false, serverIsTcp: false };
-  }
-  const remoteAddress = typeof socket.remoteAddress === "string" ? socket.remoteAddress : undefined;
-  const localPort = typeof socket.localPort === "number" ? socket.localPort : undefined;
-  const localEndpoint =
-    typeof socket.localAddress === "string" && localPort !== undefined
-      ? `${socket.localAddress}:${localPort}`
-      : undefined;
-  return {
-    hasSocket: true,
-    socketDestroyed: socket.destroyed === true,
-    serverIsTcp:
-      remoteAddress === undefined &&
-      localPort === undefined &&
-      resolveServerIsTcp(request, httpServer),
-    ...(localPort !== undefined ? { localPort } : {}),
-    ...(localEndpoint ? { localEndpoint } : {}),
-    ...(remoteAddress ? { remoteAddress } : {}),
-  };
-}
-
-function extractSocketRequestMetadata(
-  request: unknown,
-  httpServer?: HTTPServer,
-): SocketRequestMetadata {
+function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
   if (!request || typeof request !== "object") {
-    return {
-      hasSocket: false,
-      socketDestroyed: false,
-      serverIsTcp: false,
-    };
+    return {};
   }
 
   const record = request as {
@@ -4225,7 +4146,6 @@ function extractSocketRequestMetadata(
       remoteAddress?: unknown;
       localAddress?: unknown;
       localPort?: unknown;
-      destroyed?: unknown;
     };
   };
 
@@ -4233,12 +4153,18 @@ function extractSocketRequestMetadata(
   const origin = typeof record.headers?.origin === "string" ? record.headers.origin : undefined;
   const userAgent =
     typeof record.headers?.["user-agent"] === "string" ? record.headers["user-agent"] : undefined;
+  const remoteAddress =
+    typeof record.socket?.remoteAddress === "string" ? record.socket.remoteAddress : undefined;
 
   return {
-    ...extractSocketMetadata(record.socket, request, httpServer),
+    ...(typeof record.socket?.localAddress === "string" &&
+    typeof record.socket.localPort === "number"
+      ? { localEndpoint: `${record.socket.localAddress}:${record.socket.localPort}` }
+      : {}),
     ...(host ? { host } : {}),
     ...(origin ? { origin } : {}),
     ...(userAgent ? { userAgent } : {}),
+    ...(remoteAddress ? { remoteAddress } : {}),
   };
 }
 

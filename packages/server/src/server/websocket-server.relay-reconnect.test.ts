@@ -423,12 +423,16 @@ function createHelloMessage(
   };
 }
 
-function createDirectRequest(remoteAddress: string | null = "127.0.0.1") {
+function createDirectRequest(
+  remoteAddress: string | null = "127.0.0.1",
+  extraHeaders?: Record<string, string>,
+) {
   return {
     headers: {
       host: "localhost:6767",
       origin: "http://localhost:6767",
       "user-agent": "vitest",
+      ...extraHeaders,
     },
     socket: remoteAddress !== null ? { remoteAddress } : {},
     url: "/ws",
@@ -667,6 +671,33 @@ describe("relay external socket reconnect behavior", () => {
       unavailablePeerSocket.emit("message", helloWithLocalCredential("tcp-missing-peer"));
       await vi.waitFor(() => expect(unavailablePeerSocket.readyState).toBe(3));
       expect(sentServerInfoEnvelopes(unavailablePeerSocket)).toHaveLength(0);
+
+      // Same-machine reverse-proxied requests forwarding remote clients are rejected.
+      for (const [label, server] of [
+        ["protected", protectedServer],
+        ["passwordless", passwordlessServer],
+      ] as const) {
+        for (const [headerName, headerValue] of [
+          ["x-forwarded-for", "203.0.113.9"],
+          ["forwarded", "for=203.0.113.9;proto=https"],
+        ] as const) {
+          const proxiedSocket = new MockSocket();
+          await asInternals<WebSocketServerInternals>(server).attachSocket(
+            proxiedSocket,
+            createDirectRequest("127.0.0.1", { [headerName]: headerValue }),
+          );
+          proxiedSocket.emit("message", helloWithLocalCredential(`proxied-${label}-${headerName}`));
+          await vi.waitFor(() => expect(proxiedSocket.readyState).toBe(3));
+          expect(sentServerInfoEnvelopes(proxiedSocket)).toHaveLength(0);
+          expect(proxiedSocket.sent).toContain(
+            JSON.stringify({
+              type: "hello.rejected",
+              reason: "incorrect_password",
+              accepts: label === "protected" ? ["password"] : [],
+            }),
+          );
+        }
+      }
 
       // Loopback IPv4, IPv6, IPv4-mapped IPv6, and local IPC (Unix socket / named pipe) succeed.
       for (const [label, remoteAddress] of [
