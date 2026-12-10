@@ -1,4 +1,6 @@
 import type { ChildProcess } from "node:child_process";
+import { statSync } from "node:fs";
+import { extname, join } from "node:path";
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
@@ -109,6 +111,28 @@ const HELP_OUTPUT_PATTERN = /^\s*(?:USAGE|Usage:|Commands:|FLAGS)\b/m;
 function isNotFoundError(error: unknown): boolean {
   if (!(error instanceof Error) || !("code" in error)) return false;
   return error.code === "ENOENT" || error.code === "EACCES";
+}
+
+function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === name);
+  return key === undefined ? undefined : env[key];
+}
+
+// On Windows, spawnProcess hands a bare name that is not on PATH to cmd.exe as a possible builtin.
+// A missing omp then exits 1 with a localized "is not recognized" message instead of failing the
+// spawn with ENOENT, so look the name up the way cmd.exe would before launching it.
+function isMissingWindowsCommand(command: string, env: NodeJS.ProcessEnv): boolean {
+  if (process.platform !== "win32") return false;
+  if (/[\\/]/u.test(command) || extname(command)) return false;
+  const extensions = (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  for (const directory of (readEnv(env, "PATH") ?? "").split(";").filter(Boolean)) {
+    for (const extension of extensions) {
+      if (statSync(join(directory, command + extension), { throwIfNoEntry: false })?.isFile()) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function firstLine(text: string): string {
@@ -252,6 +276,8 @@ export async function runOmpUsageCommand(
   if (signal?.aborted) {
     return { status: "aborted", error: "Oh My Pi usage command was aborted." };
   }
+
+  if (isMissingWindowsCommand(launch.command, launch.env)) return { status: "unavailable" };
 
   let child: ChildProcess;
   try {
