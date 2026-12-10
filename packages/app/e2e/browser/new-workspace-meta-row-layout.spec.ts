@@ -159,8 +159,26 @@ test.describe("New workspace starting ref popover", () => {
     expect(prBox).not.toBeNull();
     expect(Math.abs(prBox!.height - settledBox!.height)).toBeLessThanOrEqual(1);
 
+    // Close and reopen with prefetched branches already cached: rows must appear on the first visible frame.
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden({ timeout: 5_000 });
+    await startPopoverFrameSampler(page);
+    await openStartingRefPicker(page);
+    await expect(page.getByTestId("new-workspace-ref-picker-branch-feat/branch-12")).toBeVisible({
+      timeout: 10_000,
+    });
+    await page.waitForTimeout(60);
+    const prefetchedSamples = await stopPopoverFrameSampler(page);
+    const firstVisiblePrefetched = prefetchedSamples.find((s) => s.opacity > 0.9);
+    expect(firstVisiblePrefetched).toBeDefined();
+    expect(
+      firstVisiblePrefetched!.rowCount,
+      `expected prefetched branches on first visible frame: ${JSON.stringify(prefetchedSamples.slice(0, 6))}`,
+    ).toBeGreaterThan(5);
+
     // Close and verify short viewport clamping keeps the popover inside the window.
     await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden({ timeout: 5_000 });
     await page.setViewportSize({ width: 1280, height: 500 });
     await openStartingRefPicker(page);
     await expect(popover).toBeVisible({ timeout: 10_000 });
