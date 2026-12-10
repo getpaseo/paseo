@@ -128,7 +128,6 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addTimelineTransformer({ id: "transformer", query: { itemType: "tool_call" }, transform() { return { items: [] }; } }),
           plugin.addTimelineRenderer({ kind: "card", version: 1, schema, Component }),
           plugin.onNotificationOpen(function handleOpen() {}),
-          plugin.addChangesMenuItem({ id: "review", title: "Review", onPress() {} }),
           plugin.addSidebarView({ id: "view", title: "View", Component }),
           plugin.sidebarView.subscribe(function handleViewChange() {}),
         ];
@@ -165,7 +164,6 @@ describe("evaluatePluginClientBundle", () => {
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
-        plugin.changesMenuItems,
         plugin.sidebarViews,
       ].every((items) => items.length === 1),
     ).toBe(true);
@@ -191,7 +189,6 @@ describe("evaluatePluginClientBundle", () => {
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
-        plugin.changesMenuItems,
         plugin.sidebarViews,
       ].every((items) => items.length === 0),
     ).toBe(true);

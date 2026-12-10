@@ -53,7 +53,6 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | `addAction`, `addKeybinding`                    | A named action the user can run with a key, rebind in Settings > Shortcuts, and find in the Command Center                   | Reference > Actions and keyboard shortcuts   | `shortcuts`                         |
 | `addSlashCommand`                               | A `/name args` command that runs plugin code and sends nothing to the agent                                                  | Reference > Slash commands                   | `translations`                      |
 | `addHeaderButton`                               | An action, menu, or popover in the workspace header                                                                          | Reference > Header buttons                   | `buttons`                           |
-| `addChangesMenuItem`                            | A conditional action in the Changes pane options menu, receiving the active diff comparison                                  | Reference > Changes menu items               |                                     |
 | `addComposerPillItem`                           | Declarative pills above the composer of visible agent tabs, drawn with `ComposerPill`                                        | Reference > Composer pills                   |                                     |
 | `addComposerPill`                               | An imperative button above the composer of one agent, beside Tasks and Subagents                                             | Reference > Composer pills                   | `local-plugin`                      |
 | `addComposerItem`                               | Composer controls that change the prompt, model, mode, provider options, or agent metadata through `useComposer()`           | Reference > Composer items                   | `composer-controls`                 |
@@ -471,27 +470,6 @@ export default function contribute(client: PluginClientContext) {
     stopFooter();
     stopScreen();
   };
-}
-```
-
-### Add a Changes menu item
-
-`addChangesMenuItem` appends an item behind a separator in the Changes pane options menu on the plugin's host. `when` and `onPress` receive `{ workspaceId, cwd, comparison }`.
-
-```ts
-// index.client.tsx
-import type { PluginClientContext } from "@getpaseo/plugin/client";
-
-export default function contribute(client: PluginClientContext) {
-  return client.addChangesMenuItem({
-    id: "open-diff-review",
-    title: "Open diff review",
-    icon: "GitCompare",
-    when: ({ comparison }) => comparison.head.kind === "worktree",
-    onPress({ workspaceId, cwd, comparison }) {
-      void [workspaceId, cwd, comparison.mode];
-    },
-  });
 }
 ```
 
