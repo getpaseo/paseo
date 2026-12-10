@@ -93,6 +93,29 @@ function createLogger(): pino.Logger {
   } as unknown as pino.Logger;
 }
 
+function createStubTerminalManager(overrides: Partial<TerminalManager> = {}): TerminalManager {
+  return {
+    getTerminals: vi.fn(async () => []),
+    createTerminal: vi.fn(),
+    registerCwdEnv: vi.fn(),
+    validateTerminalActivityToken: vi.fn(() => "unknown" as const),
+    getTerminal: vi.fn(),
+    replayTerminal: async () => null,
+    setTerminalTitle: vi.fn(),
+    setTerminalActivity: vi.fn(),
+    clearTerminalAttention: vi.fn(),
+    killTerminal: vi.fn(),
+    killTerminalAndWait: vi.fn(),
+    captureTerminal: vi.fn(),
+    listDirectories: vi.fn(() => []),
+    killAll: vi.fn(),
+    subscribeTerminalsChanged: vi.fn(() => vi.fn()),
+    subscribeTerminalActivity: vi.fn(() => vi.fn()),
+    subscribeTerminalWorkspaceContributionChanged: vi.fn(() => vi.fn()),
+    ...overrides,
+  };
+}
+
 function decodedTerminalFrames(frames: TerminalStreamFrame[]): string {
   return frames.map((frame) => new TextDecoder().decode(frame.payload)).join("");
 }
@@ -369,27 +392,13 @@ describe("terminal-session-controller with terminals held by a newer Paseo", () 
   });
 
   function incompatibleManager(): TerminalManager {
-    return {
+    return createStubTerminalManager({
       getUnavailableError: () => incompatible,
       getTerminals: vi.fn(async () => Promise.reject(incompatible)),
       createTerminal: vi.fn(async () => Promise.reject(incompatible)),
-      registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
-      getTerminal: vi.fn(),
-      replayTerminal: async () => null,
-      setTerminalTitle: vi.fn(),
-      setTerminalActivity: vi.fn(),
-      clearTerminalAttention: vi.fn(),
-      killTerminal: vi.fn(),
-      killTerminalAndWait: vi.fn(),
-      captureTerminal: vi.fn(),
       // The incompatible worker's terminals are not in this daemon's view.
       listDirectories: vi.fn(() => []),
-      killAll: vi.fn(),
-      subscribeTerminalsChanged: vi.fn(() => vi.fn()),
-      subscribeTerminalActivity: vi.fn(() => vi.fn()),
-      subscribeTerminalWorkspaceContributionChanged: vi.fn(() => vi.fn()),
-    };
+    });
   }
 
   test("reports incompatible workers to a legacy subscription without a request id", async () => {
@@ -634,6 +643,124 @@ describe("terminal-session-controller subdirectory aggregation", () => {
       },
     ]);
   });
+});
+
+describe("terminal-session-controller list_terminals_request errors", () => {
+  function createListController(terminalManager: TerminalManager | null) {
+    const outboundMessages: SessionOutboundMessage[] = [];
+    const controller = createController({
+      terminalManager,
+      emit: (message) => outboundMessages.push(message),
+      emitBinary: vi.fn(),
+      hasBinaryChannel: () => true,
+      isPathWithinRoot: isSameOrDescendantPath,
+      sessionLogger: createLogger(),
+    });
+    return { controller, outboundMessages };
+  }
+
+  function createFailingListManager(
+    overrides: Partial<Pick<TerminalManager, "getTerminals" | "getUnavailableError">>,
+  ): TerminalManager {
+    return createStubTerminalManager({
+      listDirectories: vi.fn(() => ["/work/repo"]),
+      ...overrides,
+    });
+  }
+
+  test("answers list_terminals_request with rpc_error when terminalManager is null", async () => {
+    const { controller, outboundMessages } = createListController(null);
+
+    await controller.dispatch({
+      type: "list_terminals_request",
+      requestId: "req-null-manager",
+    });
+
+    expect(outboundMessages).toEqual([
+      {
+        type: "rpc_error",
+        payload: {
+          requestId: "req-null-manager",
+          requestType: "list_terminals_request",
+          error: "Terminal manager not available",
+          code: "list_terminals_failed",
+        },
+      },
+    ]);
+  });
+
+  const scopedRequests = [
+    {
+      label: "unscoped",
+      request: { type: "list_terminals_request" as const, requestId: "req-all" },
+    },
+    {
+      label: "cwd-scoped",
+      request: {
+        type: "list_terminals_request" as const,
+        cwd: "/work/repo",
+        requestId: "req-cwd",
+      },
+    },
+    {
+      label: "workspaceId-scoped",
+      request: {
+        type: "list_terminals_request" as const,
+        workspaceId: "ws-1",
+        requestId: "req-ws",
+      },
+    },
+  ];
+
+  test.each(scopedRequests)(
+    "answers $label list_terminals_request with rpc_error when getTerminals throws",
+    async ({ request }) => {
+      const terminalManager = createFailingListManager({
+        getTerminals: vi.fn(async () => {
+          throw new Error("worker IPC timeout");
+        }),
+      });
+      const { controller, outboundMessages } = createListController(terminalManager);
+
+      await controller.dispatch(request);
+
+      expect(outboundMessages).toEqual([
+        {
+          type: "rpc_error",
+          payload: {
+            requestId: request.requestId,
+            requestType: "list_terminals_request",
+            error: "worker IPC timeout",
+            code: "list_terminals_failed",
+          },
+        },
+      ]);
+    },
+  );
+
+  test.each(scopedRequests)(
+    "answers $label list_terminals_request with rpc_error when getUnavailableError returns a generic error",
+    async ({ request }) => {
+      const terminalManager = createFailingListManager({
+        getUnavailableError: () => new Error("worker IPC timeout"),
+      });
+      const { controller, outboundMessages } = createListController(terminalManager);
+
+      await controller.dispatch(request);
+
+      expect(outboundMessages).toEqual([
+        {
+          type: "rpc_error",
+          payload: {
+            requestId: request.requestId,
+            requestType: "list_terminals_request",
+            error: "worker IPC timeout",
+            code: "list_terminals_failed",
+          },
+        },
+      ]);
+    },
+  );
 });
 
 describe("terminal-session-controller workspace-scoped subscriptions", () => {
