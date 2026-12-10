@@ -7,10 +7,17 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Pressable, Text, View, type PointerEvent as RNPointerEvent } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type GestureResponderEvent,
+  type PointerEvent as RNPointerEvent,
+} from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
@@ -51,6 +58,34 @@ const PREVIEW_HEIGHT = 48;
 const PREVIEW_GAP = CHAT_OUTLINE_POPOVER_GAP;
 const LIST_CLOSE_GRACE_MS = 160;
 
+function isTouchRecord(record: unknown): boolean {
+  if (typeof record !== "object" || record === null) return false;
+  if (Reflect.get(record, "pointerType") === "touch") return true;
+  const type = Reflect.get(record, "type");
+  if (typeof type === "string" && type.startsWith("touch")) return true;
+  const sourceCapabilities = Reflect.get(record, "sourceCapabilities");
+  return (
+    typeof sourceCapabilities === "object" &&
+    sourceCapabilities !== null &&
+    Reflect.get(sourceCapabilities, "firesTouchEvents") === true
+  );
+}
+
+function isTouchPressEvent(event: unknown): boolean {
+  if (typeof event !== "object" || event === null) return false;
+  return isTouchRecord(event) || isTouchRecord(Reflect.get(event, "nativeEvent"));
+}
+
+function isPointerClickEvent(event: unknown): boolean {
+  if (typeof event !== "object" || event === null) return false;
+  const nativeEvent = Reflect.get(event, "nativeEvent");
+  const detail =
+    typeof nativeEvent === "object" && nativeEvent !== null
+      ? Reflect.get(nativeEvent, "detail")
+      : Reflect.get(event, "detail");
+  return typeof detail === "number" && detail > 0;
+}
+
 export const ChatOutlineRail = memo(function ChatOutlineRail({
   prompts,
   activePrompt,
@@ -75,9 +110,6 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   const listScrollRef = useRef<HTMLDivElement>(null);
   const closeTimerRef = useRef<number | null>(null);
   const pointerDownRef = useRef(false);
-  const activePressPointerTypeRef = useRef<string | null>(null);
-  const pressTokenRef = useRef(0);
-  const releasePressListenersRef = useRef<(() => void) | null>(null);
   const isLongRef = useRef(isLong);
   const isListOpenRef = useRef(isListOpen);
   isLongRef.current = isLong;
@@ -143,7 +175,6 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   useEffect(
     () => () => {
       clearCloseTimer();
-      releasePressListenersRef.current?.();
       hoverIntent.dispose();
     },
     [clearCloseTimer, hoverIntent],
@@ -178,33 +209,11 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
     return () => railElement.removeEventListener("wheel", handleWheel);
   }, [clearCloseTimer, isListOpen, isLong, measuredListHeight]);
 
-  const handlePointerDownRail = useCallback((event: RNPointerEvent) => {
-    const pointerType = event.nativeEvent.pointerType || "mouse";
-    const pressToken = ++pressTokenRef.current;
+  const handlePointerDownRail = useCallback(() => {
     pointerDownRef.current = true;
-    activePressPointerTypeRef.current = pointerType;
     window.requestAnimationFrame(() => {
       pointerDownRef.current = false;
     });
-    releasePressListenersRef.current?.();
-    const clearAfterRelease = () => {
-      releasePressListenersRef.current?.();
-      window.requestAnimationFrame(() => {
-        if (pressTokenRef.current === pressToken) {
-          activePressPointerTypeRef.current = null;
-        }
-      });
-    };
-    const removeListeners = () => {
-      window.removeEventListener("pointerup", clearAfterRelease, true);
-      window.removeEventListener("pointercancel", clearAfterRelease, true);
-      if (releasePressListenersRef.current === removeListeners) {
-        releasePressListenersRef.current = null;
-      }
-    };
-    releasePressListenersRef.current = removeListeners;
-    window.addEventListener("pointerup", clearAfterRelease, true);
-    window.addEventListener("pointercancel", clearAfterRelease, true);
   }, []);
 
   const handlePointerEnterRail = useCallback(
@@ -291,9 +300,9 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   );
 
   const handlePressRangeTick = useCallback(
-    (tickIndex: number) => {
-      const isTouchPress = activePressPointerTypeRef.current === "touch";
-      activePressPointerTypeRef.current = null;
+    (tickIndex: number, event?: GestureResponderEvent) => {
+      const isTouchPress =
+        isTouchPressEvent(event) || (!hasFinePointer() && isPointerClickEvent(event));
       if (isTouchPress) {
         hoverIntent.dispose();
         clearCloseTimer();
@@ -500,7 +509,7 @@ interface ChatOutlineSlotProps {
   magnification: number;
   onHover: (index: number, pointerType?: string) => void;
   onFocusChange: (index: number, focused: boolean) => void;
-  onPress: (index: number) => void;
+  onPress: (index: number, event?: GestureResponderEvent) => void;
 }
 
 const ChatOutlineSlot = memo(function ChatOutlineSlot({
@@ -516,7 +525,10 @@ const ChatOutlineSlot = memo(function ChatOutlineSlot({
   onFocusChange,
   onPress,
 }: ChatOutlineSlotProps) {
-  const handlePress = useCallback(() => onPress(index), [index, onPress]);
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => onPress(index, event),
+    [index, onPress],
+  );
   const handlePointerEnter = useCallback(
     (event: RNPointerEvent) => onHover(index, event.nativeEvent.pointerType),
     [index, onHover],
