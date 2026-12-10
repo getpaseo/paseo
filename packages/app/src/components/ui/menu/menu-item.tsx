@@ -1,4 +1,5 @@
 import {
+  isValidElement,
   useCallback,
   useMemo,
   useState,
@@ -313,7 +314,6 @@ export interface MenuItemProps {
   tooltip?: string;
   accessibilityLabel?: string;
   "aria-busy"?: boolean;
-  customContent?: ReactNode;
 }
 
 export function MenuItem(props: PropsWithChildren<MenuItemProps>): ReactElement {
@@ -367,7 +367,6 @@ function MenuRow({
   tooltip,
   accessibilityLabel,
   "aria-busy": ariaBusy,
-  customContent,
   accessibilityRole,
 }: PropsWithChildren<
   MenuItemProps & { accessibilityRole: "menuitem" | "checkbox" }
@@ -455,8 +454,8 @@ function MenuRow({
         </View>
       ) : null}
       {leadingContent ? <View style={styles.leadingSlot}>{leadingContent}</View> : null}
-      {customContent !== undefined ? (
-        <View style={styles.customItemContent}>{customContent}</View>
+      {isValidElement(label) ? (
+        <View style={styles.customItemContent}>{label}</View>
       ) : (
         <View style={styles.itemContent}>
           <Text numberOfLines={1} style={itemTextStyle}>

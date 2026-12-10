@@ -124,10 +124,6 @@ export function UsageMoreMenuItem({ onSelect }: { onSelect: () => void }) {
   const sources = state.kind === "summary" ? state.sources : NO_SOURCES;
   const measure = useMeasuredSummary(sources, typographyKey);
   const { line } = useShownSummary(state, measure.layout);
-  const customContent = useMemo(
-    () => <UsageSummaryMeasurer sources={sources} measure={measure} line={line} />,
-    [line, measure, sources],
-  );
 
   if (state.kind === "entry") {
     return (
@@ -144,8 +140,9 @@ export function UsageMoreMenuItem({ onSelect }: { onSelect: () => void }) {
       onSelect={onSelect}
       accessibilityLabel={line ? pinnedUsageLabel(label, line.sources, errorLabel) : label}
       aria-busy={line === null}
-      customContent={customContent}
-    />
+    >
+      <UsageSummaryMeasurer sources={sources} measure={measure} line={line} />
+    </DropdownMenuItem>
   );
 }
 
