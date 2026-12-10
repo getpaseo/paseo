@@ -28,6 +28,7 @@ import {
 } from "../utils/worktree-metadata.js";
 import { validateBeforeRequest, validateBeforeResult } from "./plugins/lifecycle/index.js";
 import {
+  deletePaseoWorktree,
   createWorktree,
   isPaseoOwnedWorktreeCwd,
   listGitWorktrees,
@@ -2656,6 +2657,222 @@ exit 1
         trackOriginHead: true,
       });
       expect(result.worktree.branchName).toBe("feature/from-service");
+    });
+
+    test("records and preserves untrusted provenance across checkout-branch and branch-off of fork PR branches", async () => {
+      const { tempDir, repoDir, headRemoteDir, paseoHome } = createForkGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      // Mirror the fork PR head ref under refs/heads/fork-feature on the contributor remote.
+      execFileSync(
+        "git",
+        [`--git-dir=${headRemoteDir}`, "update-ref", "refs/heads/fork-feature", "refs/heads/main"],
+        { stdio: "pipe" },
+      );
+      const github = {
+        ...createGitHubServiceStub(),
+        getPullRequestCheckoutTarget: async () => ({
+          number: 526,
+          baseRefName: "main",
+          headRefName: "fork-feature",
+          headOwnerLogin: "therainisme",
+          headRepositorySshUrl: headRemoteDir,
+          headRepositoryUrl: headRemoteDir,
+          isCrossRepository: true,
+          checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/526/head" }],
+        }),
+      };
+      const expectedSource = {
+        kind: "change_request" as const,
+        forge: "github",
+        number: 526,
+        headRepository: "therainisme/therainisme",
+      };
+
+      const prWorktree = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          githubPrNumber: 526,
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(prWorktree.worktree.branchName).toBe("therainisme/fork-feature");
+      expect(prWorktree.untrustedSource).toEqual(expectedSource);
+
+      const branchConfig = getGitConfigValue(
+        repoDir,
+        "branch.therainisme/fork-feature.paseoUntrustedSource",
+      );
+      expect(branchConfig ? JSON.parse(branchConfig) : null).toEqual(expectedSource);
+
+      const remoteConfig = getGitConfigValue(repoDir, "remote.paseo-pr-526.paseoUntrustedSource");
+      expect(remoteConfig ? JSON.parse(remoteConfig) : null).toEqual(expectedSource);
+
+      // Delete the PR worktree while keeping the local fork branch and synthetic PR remote.
+      await deletePaseoWorktree({
+        cwd: repoDir,
+        worktreePath: prWorktree.worktree.worktreePath,
+        paseoHome,
+        untrusted: true,
+      });
+
+      // 1. Subsequent checkout-branch targeting the retained fork branch preserves untrustedSource.
+      const rechecked = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          refName: "therainisme/fork-feature",
+          worktreeSlug: "rechecked-fork",
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(rechecked.untrustedSource).toEqual(expectedSource);
+      expect(
+        (await readPaseoWorktreeMetadata(rechecked.worktree.worktreePath))?.untrustedSource,
+      ).toEqual(expectedSource);
+
+      // Concurrent checkout-branch of the already checked-out fork branch creates a suffixed branch
+      // and propagates provenance to it.
+      const concurrent = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          refName: "therainisme/fork-feature",
+          worktreeSlug: "concurrent-fork",
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(concurrent.worktree.branchName).toBe("therainisme/fork-feature-1");
+      expect(concurrent.untrustedSource).toEqual(expectedSource);
+      const concurrentConfig = getGitConfigValue(
+        repoDir,
+        "branch.therainisme/fork-feature-1.paseoUntrustedSource",
+      );
+      expect(concurrentConfig ? JSON.parse(concurrentConfig) : null).toEqual(expectedSource);
+
+      // 2. Subsequent branch-off from the local fork branch preserves untrustedSource and propagates it.
+      const branchedOff = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "branch-off",
+          refName: "therainisme/fork-feature",
+          branchName: "fork-followup",
+          worktreeSlug: "fork-followup",
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(branchedOff.untrustedSource).toEqual(expectedSource);
+      expect(
+        (await readPaseoWorktreeMetadata(branchedOff.worktree.worktreePath))?.untrustedSource,
+      ).toEqual(expectedSource);
+      const followupConfig = getGitConfigValue(
+        repoDir,
+        "branch.fork-followup.paseoUntrustedSource",
+      );
+      expect(followupConfig ? JSON.parse(followupConfig) : null).toEqual(expectedSource);
+
+      // 3. Branch-off from explicit refs/remotes/paseo-pr-526/fork-feature preserves untrustedSource.
+      const fromPrRemote = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "branch-off",
+          refName: "paseo-pr-526/fork-feature",
+          branchName: "from-pr-remote",
+          worktreeSlug: "from-pr-remote",
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(fromPrRemote.untrustedSource).toEqual(expectedSource);
+
+      // 4. ensureLocalBranch skips paseo-pr-* remotes when resolving an unqualified branch name.
+      await expect(
+        createCoreWorktree(
+          {
+            cwd: repoDir,
+            action: "checkout",
+            refName: "fork-feature",
+            worktreeSlug: "bare-fork-feature",
+            paseoHome,
+          },
+          createCoreDeps({ github }),
+        ),
+      ).rejects.toBeInstanceOf(UnknownBranchError);
+
+      // 5. Ordinary local branches and main-branch branch-offs remain trusted.
+      git(repoDir, "branch", "ordinary-branch", "main");
+      const ordinaryCheckout = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          refName: "ordinary-branch",
+          worktreeSlug: "ordinary-checkout",
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(ordinaryCheckout.untrustedSource).toBeUndefined();
+      expect(getGitConfigValue(repoDir, "branch.ordinary-branch.paseoUntrustedSource")).toBeNull();
+
+      // 6. Deleting the fork branch automatically cleans up its provenance config, so a newly
+      // created branch of the same name from main is trusted.
+      await deletePaseoWorktree({
+        cwd: repoDir,
+        worktreePath: rechecked.worktree.worktreePath,
+        paseoHome,
+        untrusted: true,
+      });
+      git(repoDir, "branch", "-D", "therainisme/fork-feature");
+      expect(
+        getGitConfigValue(repoDir, "branch.therainisme/fork-feature.paseoUntrustedSource"),
+      ).toBeNull();
+      git(repoDir, "branch", "therainisme/fork-feature", "main");
+      const recreatedTrusted = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          refName: "therainisme/fork-feature",
+          worktreeSlug: "recreated-trusted",
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(recreatedTrusted.untrustedSource).toBeUndefined();
+    });
+
+    test("does not record untrusted provenance on same-repo PR checkouts", async () => {
+      const { tempDir, repoDir, remoteDir, paseoHome } = createSameRepoGitHubPrRemoteRepo();
+      cleanupPaths.push(tempDir);
+      const github = {
+        ...createGitHubServiceStub(),
+        getPullRequestCheckoutTarget: async () => ({
+          number: 1790,
+          baseRefName: "main",
+          headRefName: "daemon-shutdown-diagnostics",
+          headOwnerLogin: "getpaseo",
+          headRepositorySshUrl: remoteDir,
+          headRepositoryUrl: remoteDir,
+          isCrossRepository: false,
+        }),
+      };
+
+      const prWorktree = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          githubPrNumber: 1790,
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(prWorktree.untrustedSource).toBeUndefined();
+      expect(
+        getGitConfigValue(repoDir, "branch.daemon-shutdown-diagnostics.paseoUntrustedSource"),
+      ).toBeNull();
     });
   });
 });
