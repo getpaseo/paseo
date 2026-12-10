@@ -1600,6 +1600,7 @@ async function assemblePaseoDaemon({
       .clearRecipient(agentId)
       .catch((err) => logger.warn({ err, agentId }, "Could not clear archived agent's queue"));
     wsServer?.agentQueue.evict({ agentId });
+    wsServer?.evictAgentNotificationState(agentId);
     await changeRequestWatches
       .archive(agentId)
       .catch((err) =>
@@ -1660,6 +1661,7 @@ async function assemblePaseoDaemon({
   function connectAgentMessageLifecycle(
     agentMessages: AgentMessageDelivery,
     agentQueue: AgentQueueBackend,
+    onAgentRemoved?: (agentId: string) => void,
   ): void {
     agentManager.subscribe(
       (event) => {
@@ -1670,6 +1672,7 @@ async function assemblePaseoDaemon({
             logger.warn({ err, agentId: event.agentId }, "Could not clear deleted agent's queue"),
           );
         agentQueue.evict({ agentId: event.agentId });
+        onAgentRemoved?.(event.agentId);
       },
       { replayState: false, includeInternal: true },
     );
@@ -2142,7 +2145,9 @@ async function assemblePaseoDaemon({
             // Scheduled runs open agents, so dispatch waits until plugins have started.
             await scheduleService.start();
             providerSnapshotManager.settlePluginProviders();
-            connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
+            connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue, (agentId) =>
+              wsServer?.evictAgentNotificationState(agentId),
+            );
             // Queues are restored before anything can prompt an agent or observe it as finished.
             await wsServer.agentMessages.start({
               waitForResume: (agentId) =>
