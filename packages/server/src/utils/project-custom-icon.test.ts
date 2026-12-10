@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 async function tempDir(prefix: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), prefix)));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -173,5 +173,55 @@ describe("project custom icon", () => {
     expect(first.customIconRevision).toEqual(expect.any(String));
     expect(second.customIconRevision).toBeNull();
     await expect(target.read()).resolves.toBeNull();
+  });
+
+  it("skips symlinked icon candidates pointing into daemon state in snapshots", async () => {
+    const target = await project();
+    await writeFile(join(target.paseoHome, "local-credential"), "secret-credential");
+    await writeFile(join(target.paseoHome, "daemon-keypair.json"), '{"secretKey":"k"}');
+
+    for (const [name, secretFile] of [
+      ["favicon.svg", "local-credential"],
+      ["favicon.ico", "daemon-keypair.json"],
+      ["icon.png", "local-credential"],
+    ]) {
+      await symlink(join(target.paseoHome, secretFile), join(target.rootPath, name));
+    }
+
+    await expect(target.snapshot()).resolves.toEqual({
+      icon: null,
+      revision: "automatic:none:v1",
+    });
+    await expect(target.advertisedSnapshot()).resolves.toEqual({
+      icon: null,
+      revision: "automatic:none:v1",
+    });
+
+    // Adding a normal asset outside daemon state still works
+    await mkdir(join(target.rootPath, "public"));
+    await writeFile(join(target.rootPath, "public", "favicon.png"), PNG_1X1);
+    const resolved = await target.snapshot();
+    expect(resolved.icon).toEqual(PNG_1X1_ICON);
+    expect(resolved.revision).toMatch(/^automatic:[a-f0-9]{64}$/);
+  });
+
+  it("returns no automatic icon when the project root is inside daemon state", async () => {
+    const target = await project();
+    await writeFile(join(target.paseoHome, "favicon.svg"), "<svg></svg>");
+    const daemonProject = createPersistedProjectRecord({
+      projectId: "project-daemon",
+      rootPath: target.paseoHome,
+      kind: "git",
+      displayName: "daemon",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+
+    await expect(
+      readProjectIconSnapshot({ paseoHome: target.paseoHome, project: daemonProject }),
+    ).resolves.toEqual({
+      icon: null,
+      revision: "automatic:none:v1",
+    });
   });
 });
