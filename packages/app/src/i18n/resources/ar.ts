@@ -1798,26 +1798,6 @@ export const ar: TranslationResources = {
       loadFailed: "غير قادر على تحميل سجلات البرنامج الخفي:{{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "أضف مشروعًا",
-        description: "افتح مجلدًا على جهازك",
-      },
-      importSession: {
-        title: "جلسة الاستيراد",
-        description: "أحضر جلسات CLI الخارجية الأخيرة",
-      },
-      setupProviders: {
-        title: "موفري الإعداد",
-        description: "قم بتكوين Claude Code و Codex والمزيد",
-      },
-      pairDevice: {
-        title: "إقران الجهاز",
-        description: "قم بتوصيل هاتفك بهذا البرنامج الخفي",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "اكتب للبحث...",
     browse: "استعراض…",

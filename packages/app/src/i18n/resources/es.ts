@@ -1842,26 +1842,6 @@ export const es: TranslationResources = {
       loadFailed: "No se pueden cargar registros de demonio:{{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Agregar un proyecto",
-        description: "Abra una carpeta en su máquina",
-      },
-      importSession: {
-        title: "Importar sesión",
-        description: "Incorporar sesionesCLIexternas recientes",
-      },
-      setupProviders: {
-        title: "Proveedores de configuración",
-        description: "ConfigurarClaude Code,Codexy más",
-      },
-      pairDevice: {
-        title: "Emparejar dispositivo",
-        description: "Conecta tu teléfono a este demonio",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "Escriba para buscar...",
     browse: "Explorar…",

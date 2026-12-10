@@ -1811,26 +1811,6 @@ export const ja: TranslationResources = {
       loadFailed: "デーモンログの読み込みに失敗しました: {{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "プロジェクトを追加",
-        description: "マシン上のフォルダを開く",
-      },
-      importSession: {
-        title: "セッションをインポート",
-        description: "最近の外部CLIセッションを取り込む",
-      },
-      setupProviders: {
-        title: "プロバイダーをセットアップ",
-        description: "Claude Code、Codexなどを設定",
-      },
-      pairDevice: {
-        title: "デバイスをペアリング",
-        description: "このデーモンにスマートフォンを接続",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "入力して検索...",
     browse: "参照…",

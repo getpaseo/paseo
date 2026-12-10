@@ -1,5 +1,5 @@
 import { expect, test } from "../support/fixtures";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { runCommandCenterItem } from "../support/helpers/command-center";
 import {
   chooseProjectWithKeyboard,
@@ -187,7 +187,7 @@ test.describe("New workspace entry points", () => {
       await waitForSidebarHydration(page);
       await openGlobalNewWorkspaceComposer(page);
 
-      await openGlobalNewWorkspaceComposer(page);
+      await openSettings(page);
       await page.goBack();
       await openNewWorkspaceProjectPickerWithShortcut(page, "Control+N");
     } finally {

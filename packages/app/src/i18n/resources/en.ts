@@ -1822,26 +1822,6 @@ export const en = {
       loadFailed: "Unable to load daemon logs: {{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Add a project",
-        description: "Open a folder on your machine",
-      },
-      importSession: {
-        title: "Import session",
-        description: "Open a Claude Code, Codex or other session you started in a terminal",
-      },
-      setupProviders: {
-        title: "Setup providers",
-        description: "Configure Claude Code, Codex, and more",
-      },
-      pairDevice: {
-        title: "Pair device",
-        description: "Connect your phone to this daemon",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "Type to search...",
     browse: "Browse…",
