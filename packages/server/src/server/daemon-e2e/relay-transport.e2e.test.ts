@@ -585,6 +585,8 @@ async function waitForCapturedLog(
         await mcp.connect(
           new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${source.port}/mcp/agents`)),
         );
+        const directory = await mcp.callTool({ name: "list_hosts", arguments: {} });
+        expect(directory.structuredContent?.instructionHint).toContain("list_instruction_targets");
         await expect
           .poll(
             async () => {

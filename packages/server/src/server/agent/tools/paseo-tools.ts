@@ -1702,7 +1702,13 @@ function createToolCatalog(
     },
     async () => ({
       content: [],
-      structuredContent: ensureValidJson(await hostResolver.directory()),
+      structuredContent: ensureValidJson({
+        ...(await hostResolver.directory()),
+        ...(tools.has("list_instruction_targets") && {
+          instructionHint:
+            "For cross-host instructions, call list_instruction_targets to find shared conversations, including those on hosts absent from this list.",
+        }),
+      }),
     }),
   );
 
