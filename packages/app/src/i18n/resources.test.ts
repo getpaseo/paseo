@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
@@ -38,7 +39,9 @@ function canonicalKeys(value: unknown): string[] {
     ...new Set(
       keys.map((key) => {
         const baseKey = key.replace(pluralSuffixPattern, "");
-        return baseKey !== key && keySet.has(baseKey) ? baseKey : key;
+        const isPluralForm =
+          baseKey !== key && (keySet.has(baseKey) || keySet.has(`${baseKey}_other`));
+        return isPluralForm ? baseKey : key;
       }),
     ),
   ].sort();
@@ -188,6 +191,30 @@ describe("translation resources", () => {
     }
   });
 
+  it("says the heartbeat count in the selected language for every count", async () => {
+    const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
+    const i18n = createInstance();
+    await i18n.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: Object.fromEntries(
+        Object.entries({ en, ...locales }).map(([locale, resource]) => [
+          locale,
+          { translation: resource },
+        ]),
+      ),
+    });
+    const english = i18n.getFixedT("en");
+    for (const locale of Object.keys(locales)) {
+      const t = i18n.getFixedT(locale);
+      for (let count = 0; count <= 120; count++) {
+        expect(t("sidebar.heartbeatCount", { count }), `${locale} ${count}`).not.toBe(
+          english("sidebar.heartbeatCount", { count }),
+        );
+      }
+    }
+  });
+
   it("keeps non-English supported languages translated beyond fallback labels", () => {
     const totalStrings = Object.keys(flattenStrings(en)).length;
     const maxFallbackStrings = Math.floor(totalStrings * 0.25);
@@ -255,6 +282,32 @@ describe("translation resources", () => {
     expect(ko.desktop.daemon.status.notRunning).toBe("실행 중이 아님");
   });
 
+  it("keeps Korean workflow and daemon warning text localized", () => {
+    const english = flattenStrings(en);
+    const korean = flattenStrings(ko);
+    const keys = [
+      "newWorkspace.tooltips.project",
+      "newWorkspace.launch.commandPlaceholder",
+      "newWorkspace.launch.chat",
+      "newWorkspace.launch.terminal",
+      "newWorkspace.launch.submit",
+      "desktop.daemon.lifecycle.stopTitle",
+      "desktop.daemon.lifecycle.stopMessage",
+      "settings.layout.openInSidePane.sources.chatFiles.description",
+      "settings.plugins.logs.errorTitle",
+      "settings.host.skills.unsupported",
+      "importSession.chooseHostTitle",
+      "composer.input.terminalAccessibilityLabel",
+    ];
+    for (const key of keys) {
+      expect(korean[key], key).toBeDefined();
+      expect(korean[key], key).not.toBe(english[key]);
+      expect(korean[key], key).toMatch(/[가-힣]/);
+    }
+    expect(ko.desktop.daemon.lifecycle.stopMessage).toContain("에이전트 작업이 중단");
+    expect(ko.desktop.daemon.lifecycle.stopMessage.split("\n")).toHaveLength(4);
+  });
+
   it("uses the French navigation and Git meanings for reported labels", () => {
     expect(fr.common.back).toBe("Retour");
     expect(fr.common.actions.back).toBe("Retour");
@@ -319,9 +372,10 @@ describe("translation resources", () => {
     expect(en.shell.menu.toggleSidebar).toBe("Toggle sidebar");
     expect(en.shell.menu.open).toBe("Open menu");
     expect(en.shell.menu.close).toBe("Close menu");
-    expect(en.shell.commandCenter.placeholder).toBe("Search workspaces, files, and actions...");
-    expect(en.shell.commandCenter.placeholderWithoutFiles).toBe("Search workspaces and actions...");
+    expect(en.shell.commandCenter.placeholder).toBe("Search workspaces and actions...");
     expect(en.shell.commandCenter.filePlaceholder).toBe("Search files...");
+    expect(en.shell.commandCenter.modelPlaceholder).toBe("Search models...");
+    expect(en.shell.commandCenter.profilePlaceholder).toBe("Search profiles...");
     expect(en.shell.commandCenter.files).toBe("Files");
     expect(en.shell.commandCenter.noMatches).toBe("No matches");
     expect(en.shell.commandCenter.actions).toBe("Actions");
@@ -492,23 +546,9 @@ describe("translation resources", () => {
     );
   });
 
-  it("includes sessions and agent list keys for the Batch 4H migration", () => {
-    expect(en.sessions.title).toBe("History");
-    expect(en.sessions.empty).toBe("No sessions yet");
-    expect(en.sessions.actions.loadMore).toBe("Load more");
+  it("includes agent list keys for the Batch 4H migration", () => {
     expect(en.agentList.fallbackTitle).toBe("New session");
-    expect(en.agentList.dateSections.today).toBe("Today");
-    expect(en.agentList.dateSections.older).toBe("Older");
-    expect(en.agentList.status.initializing).toBe("Starting");
-    expect(en.agentList.status.running).toBe("Running");
     expect(en.agentList.badges.archived).toBe("Archived");
-    expect(en.agentList.badges.pending).toBe("{{count}} pending");
-    expect(en.agentList.badges.attention).toBe("Attention");
-    expect(en.agentList.archiveSheet.hostOffline).toBe("Host offline");
-    expect(en.agentList.archiveSheet.runningAgent).toBe(
-      "This agent is still running. Archiving it will stop the agent.",
-    );
-    expect(en.agentList.archiveSheet.archive).toBe("Archive");
   });
 
   it("includes message utility keys for the Batch 4I migration", () => {
@@ -562,7 +602,6 @@ describe("translation resources", () => {
     expect(en.sidebar.actions.hosts).toBe("Hosts");
     expect(en.sidebar.actions.settings).toBe("Settings");
     expect(en.sidebar.actions.closeSidebar).toBe("Close sidebar");
-    expect(en.sidebar.sections.sessions).toBe("History");
     expect(en.sidebar.workspace.actions.newWorkspace).toBe("New workspace");
     expect(en.sidebar.workspace.actions.createWorkspaceFor).toBe(
       "Create a new workspace for {{projectName}}",
@@ -627,7 +666,6 @@ describe("translation resources", () => {
     expect(en.common.connectionStatus.connecting).toBe("Connecting");
     expect(en.common.connectionStatus.offline).toBe("Offline");
     expect(en.common.connectionStatus.idle).toBe("Idle");
-    expect(en.agentList.dateSections.recent).toBe("Recent");
     expect(en.message.attachments.imagePreviewUnavailable).toBe("Image preview unavailable.");
     expect(en.message.attachments.imagePreviewLoadFailed).toBe("Unable to load image preview.");
     expect(en.workspace.tabs.explorerSidebar.changes).toBe("Changes");
@@ -687,7 +725,7 @@ describe("translation resources", () => {
     expect(en.workspace.route.hostOffline).toBe("{{hostName}} is offline");
     expect(en.workspace.route.cannotReachHost).toBe("Cannot reach {{hostName}}");
     expect(en.workspace.route.hostStatus).toBe("Host status: {{status}}");
-    expect(en.workspace.route.recovery.archivedTitle).toBe("Workspace archived");
+    expect(en.workspace.route.recovery.unarchiveAction).toBe("Unarchive");
     expect(en.workspace.route.recovery.unavailableTitle).toBe("Workspace unavailable");
     expect(en.message.compaction.loading).toBe("Compacting...");
     expect(en.message.compaction.auto).toBe("Context automatically compacted");

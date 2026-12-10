@@ -5,9 +5,11 @@ import {
   type DiffState,
 } from "./diff/index.js";
 import {
-  ChunkedTransport,
-  ChunkedTransportProtocolError,
-} from "@getpaseo/protocol/chunked-transport";
+  FrameTransport,
+  FrameTransportProtocolError,
+  selectFrameCodec,
+  type FrameCodec,
+} from "@getpaseo/protocol/frame-transport";
 import {
   HOST_ROUTE_OPCODE,
   encodeHostRouteFrame,
@@ -159,6 +161,7 @@ import type {
   PaseoConfigRevision,
   WorkspaceCreateRequest,
   WorkspaceRecoveryState,
+  ArchivedWorkspacePayload,
   PluginListItem,
   PluginLogEntry,
   PluginSourceStatusItem,
@@ -208,6 +211,8 @@ import {
   createRelayUpgradeTransportFactory,
   describeEndpointSecurityClose,
 } from "./daemon-client-relay-utils.js";
+import { DaemonConnectionError } from "./daemon-connection-error.js";
+export { DaemonConnectionError } from "./daemon-connection-error.js";
 import {
   createWebSocketTransportFactory,
   defaultWebSocketFactory,
@@ -671,6 +676,8 @@ export interface DaemonClientConfig {
   runtimeMetricsWindowMs?: number;
   trace?: DaemonClientTrace;
   capabilities?: Partial<Record<ClientCapability, unknown>>;
+  /** Host-supplied stateless per-frame codecs (e.g. Node zlib, Web CompressionStream, native libz). */
+  frameCodecs?: readonly FrameCodec[];
   /**
    * Optional wire protocol codec. `DaemonClient` defaults to strict Zod/AOT validation;
    * `DaemonClientCore` / `createLeanHostClient` defaults to zero-Zod envelope parsing.
@@ -1350,7 +1357,7 @@ export type AgentQueueWithdrawResult =
   | { withdrawn: false; reason: "not_found" | "already_dispatching" };
 export type AgentQueuePromotePayload = CorrelatedResponsePayload<"agent.queue.promote.response">;
 export type AgentQueuePromoteResult =
-  | { promoted: true }
+  | { promoted: true; dispatchedIds?: string[] }
   | { promoted: false; reason: "not_found" | "already_dispatching" };
 
 type PluginCatalogResponseEntry =
@@ -1358,21 +1365,6 @@ type PluginCatalogResponseEntry =
 export type PluginCatalogEntry = Omit<PluginCatalogResponseEntry, "clientBundle"> & {
   clientBundle: string;
 };
-
-export class DaemonConnectionError extends Error {
-  readonly serverId?: string;
-  readonly outcome?: "unknown";
-  constructor(
-    message: string,
-    readonly code: "DAEMON_CONNECTION_LOST" | "DAEMON_REQUEST_TIMEOUT" = "DAEMON_CONNECTION_LOST",
-    context?: { serverId?: string; outcome?: "unknown"; cause?: Error },
-  ) {
-    super(message, context?.cause ? { cause: context.cause } : undefined);
-    this.serverId = context?.serverId;
-    this.outcome = context?.outcome;
-    this.name = "DaemonConnectionError";
-  }
-}
 
 export class DaemonRpcError extends Error {
   readonly requestId: string;
@@ -1681,6 +1673,7 @@ function buildFetchAgentsRequest(
     requestId,
     ...(options?.scope ? { scope: options.scope } : {}),
     ...(options?.filter ? { filter: options.filter } : {}),
+    ...(options?.order ? { order: options.order } : {}),
     ...(options?.sort ? { sort: options.sort } : {}),
     ...(options?.page ? { page: options.page } : {}),
     ...(options?.subscribe ? { subscribe: options.subscribe } : {}),
@@ -1741,7 +1734,7 @@ export class DaemonClientCore {
   /** The current state of a synced resource partition, without keeping a subscription. */
   readonly readSync: SyncedStoreRegistry["read"];
   private transport: DaemonTransport | null = null;
-  private chunkedTransport: ChunkedTransport | null = null;
+  private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
   private transportCleanup: Array<() => void> = [];
   private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
@@ -1989,7 +1982,7 @@ export class DaemonClientCore {
       });
       this.traceConnectionAttempt += 1;
       this.transport = transport;
-      this.chunkedTransport = new ChunkedTransport({
+      this.frameTransport = new FrameTransport({
         get supportsDrain() {
           return transport.supportsDrain;
         },
@@ -1998,6 +1991,7 @@ export class DaemonClientCore {
         },
         send: (frame) => transport.send(frame),
         onFailure: () => transport.close(4003, "Transport send failed"),
+        onProtocolError: () => transport.close(4003, "Invalid frame transport"),
         deliver: (frame) => this.handleTransportMessage(frame),
         onActivity: () => this.recordTransportActivity(),
       });
@@ -2087,12 +2081,13 @@ export class DaemonClientCore {
           if (this.transport !== transport) return;
           const bytes = asUint8Array(data);
           try {
-            if (typeof data === "string" || bytes)
-              this.chunkedTransport!.receive(typeof data === "string" ? data : bytes!);
-            else this.handleTransportMessage(data);
+            if (typeof data === "string" || bytes) {
+              return this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
+            }
+            this.handleTransportMessage(data);
           } catch (error) {
-            if (!(error instanceof ChunkedTransportProtocolError)) throw error;
-            transport.close(4003, "Invalid chunked transport");
+            if (!(error instanceof FrameTransportProtocolError)) throw error;
+            transport.close(4003, "Invalid frame transport");
           }
         }),
       ];
@@ -2568,7 +2563,7 @@ export class DaemonClientCore {
     try {
       submitted?.();
       const payload = typeof frame === "string" ? frame : asUint8Array(frame)!;
-      return this.chunkedTransport!.send(payload);
+      return this.frameTransport!.send(payload);
     } finally {
       this.endTraceSection(isOpen);
     }
@@ -3411,6 +3406,38 @@ export class DaemonClientCore {
     });
   }
 
+  /** Fetches a single active workspace by id via `fetch_workspace_request`. */
+  async fetchWorkspace(
+    workspaceId: string,
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<FetchWorkspacesEntry | null> {
+    const resolvedRequestId = this.createRequestId(options?.requestId);
+    const message = this.codec.parseInbound({
+      type: "fetch_workspace_request",
+      requestId: resolvedRequestId,
+      workspaceId,
+    });
+    const payload = await this.sendRequest({
+      requestId: resolvedRequestId,
+      message,
+      timeout: options?.timeout,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "fetch_workspace_response") {
+          return null;
+        }
+        if (msg.payload.requestId !== resolvedRequestId) {
+          return null;
+        }
+        return msg.payload;
+      },
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return payload.workspace ?? null;
+  }
+
   /** Finds one workspace by id across pages, background ones included when the host has them. */
   async findWorkspace(
     workspaceId: string,
@@ -3884,6 +3911,18 @@ export class DaemonClientCore {
     }
   }
 
+  // An older host drops `unmatched` and leaves the agent waiting for someone, so refuse to send it.
+  // COMPAT(toolPolicyEvaluation): added in v0.21.0, remove after 2027-06-08.
+  private requireToolPolicyEvaluation(policy: AgentSessionConfig["toolPolicy"]): void {
+    const needsEvaluation =
+      policy?.unmatched !== undefined ||
+      policy?.denyMessage !== undefined ||
+      policy?.preapproved.some((ref) => ref.kind === "tool");
+    if (needsEvaluation && this.lastServerInfoMessage?.features?.toolPolicyEvaluation !== true) {
+      throw new Error("Update the host to use this tool policy.");
+    }
+  }
+
   // Background workspaces are gated once at the transport boundary.
   private requireBackgroundWorkspaces(): void {
     if (this.lastServerInfoMessage?.features?.backgroundWorkspaces !== true) {
@@ -3915,6 +3954,7 @@ export class DaemonClientCore {
     if (options.background !== undefined) this.requireBackgroundCreation(options);
     if (options.metadata !== undefined) this.requireEntityMetadata();
     const config = resolveAgentConfig(options);
+    this.requireToolPolicyEvaluation(config.toolPolicy);
     const result = await this.creations.createAgent({
       ...options,
       config: this.carriesLegacyOptions(config)
@@ -4257,6 +4297,24 @@ export class DaemonClientCore {
     return payload.state;
   }
 
+  /** Latest archive first. Gate on `server_info.features.workspaceArchiveList`. */
+  async listArchivedWorkspaces(
+    options: {
+      limit: number;
+      query?: string;
+      workspaceId?: string;
+      includeBackground?: boolean;
+    },
+    requestId?: string,
+  ): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.list.response">({
+        requestId,
+        message: { type: "workspace.archive.list.request", ...options },
+      });
+    return { workspaces: payload.workspaces, hasMore: payload.hasMore };
+  }
+
   async restoreWorkspace(workspaceId: string, requestId?: string): Promise<void> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.restore.response">({
@@ -4296,6 +4354,7 @@ export class DaemonClientCore {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
   ): Promise<AgentSnapshotPayload> {
+    this.requireToolPolicyEvaluation(overrides?.toolPolicy);
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "resume_agent_request",
@@ -4643,7 +4702,7 @@ export class DaemonClientCore {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.queue.promote.response">({
         requestId: options.requestId,
-        timeout: options.timeout,
+        timeout: options.timeout ?? SEND_AGENT_MESSAGE_TIMEOUT_MS,
         message: {
           type: "agent.queue.promote.request",
           agentId,
@@ -4652,7 +4711,11 @@ export class DaemonClientCore {
         },
       });
     if (payload.error) throw new Error(payload.error);
-    if (payload.promoted) return { promoted: true };
+    if (payload.promoted) {
+      return payload.dispatchedIds
+        ? { promoted: true, dispatchedIds: payload.dispatchedIds }
+        : { promoted: true };
+    }
     if (!payload.reason) throw new Error("Missing queue promote failure reason.");
     return { promoted: false, reason: payload.reason };
   }
@@ -6133,6 +6196,7 @@ export class DaemonClientCore {
     if (input.metadata !== undefined || input.agent?.metadata !== undefined)
       this.requireEntityMetadata();
     let agentConfig = input.agent ? resolveAgentConfig(input.agent) : undefined;
+    this.requireToolPolicyEvaluation(agentConfig?.toolPolicy);
     if (agentConfig && this.carriesLegacyOptions(agentConfig)) {
       agentConfig = await this.routeLegacyCreateConfig(agentConfig);
     }
@@ -8234,6 +8298,22 @@ export class DaemonClientCore {
     try {
       if (this.transport !== transport) return;
       const auth = this.helloAuth;
+      const capabilities: Record<string, unknown> = {
+        ...DEFAULT_CLIENT_CAPABILITIES,
+        ...this.config.capabilities,
+      };
+      const advertised = this.advertisedFrameCodecs();
+      if (this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false) {
+        delete capabilities[CLIENT_CAPS.frameCodecs];
+      } else if (Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs])) {
+        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+          new Set(advertised.map((codec) => codec.id)),
+        );
+      } else if (advertised.length > 0) {
+        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+          new Set(advertised.map((codec) => codec.id)),
+        );
+      }
       this.sendJsonMessage("hello", "hello", {
         type: "hello",
         ...(this.config.sessionPermissions
@@ -8243,10 +8323,7 @@ export class DaemonClientCore {
         clientType: this.config.clientType ?? "cli",
         protocolVersion: 1,
         ...(auth ? { auth } : {}),
-        capabilities: {
-          ...DEFAULT_CLIENT_CAPABILITIES,
-          ...this.config.capabilities,
-        },
+        capabilities,
         ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
         ...(this.config.clientInfo ? { clientInfo: this.config.clientInfo } : {}),
         ...(this.config.hostLink ? { hostLink: true } : {}),
@@ -8263,8 +8340,8 @@ export class DaemonClientCore {
   }
 
   private disposeTransport(code = 1001, reason = "Reconnecting"): void {
-    this.chunkedTransport?.close();
-    this.chunkedTransport = null;
+    this.frameTransport?.close();
+    this.frameTransport = null;
     this.owned.disconnected();
     this.syncStores.disconnected();
     this.diffStreams.disconnected();
@@ -8844,6 +8921,38 @@ export class DaemonClientCore {
     this.deliverSessionMessage(msg);
   }
 
+  /** Codecs this client may use on any connection, including hosts routed through it. */
+  getFrameCodecs(): readonly FrameCodec[] {
+    const installed = this.config.frameCodecs;
+    if (!installed?.length) return [];
+    const override = this.config.capabilities?.[CLIENT_CAPS.frameCodecs];
+    if (override === false) return [];
+    if (Array.isArray(override)) {
+      const allowed = new Set(override.filter((id): id is string => typeof id === "string"));
+      return installed.filter((codec) => allowed.has(codec.id));
+    }
+    return installed;
+  }
+
+  /** Compression costs CPU and saves no bandwidth when bytes never leave this machine. */
+  private advertisedFrameCodecs(): readonly FrameCodec[] {
+    const explicit = Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs]);
+    if (this.transport?.local === true && !explicit) return [];
+    return this.getFrameCodecs();
+  }
+
+  private applyServerFrameNegotiation(serverInfo: ServerInfoStatusPayload): void {
+    if (!this.frameTransport) return;
+    this.frameTransport.enabled =
+      serverInfo.features?.binaryChunkingV1 === true &&
+      this.config.capabilities?.[CLIENT_CAPS.binaryChunkingV1] !== false;
+    // COMPAT(frameCodecs): added in v0.20.0; older daemons omit features.frameCodecs and stay uncompressed.
+    this.frameTransport.codec = selectFrameCodec(
+      serverInfo.features?.frameCodecs,
+      this.advertisedFrameCodecs(),
+    );
+  }
+
   private deliverSessionMessage(msg: SessionOutboundMessage): void {
     const consumerMessage = normalizeProviderSnapshotUpdateMessage(
       msg,
@@ -8853,10 +8962,7 @@ export class DaemonClientCore {
     if (consumerMessage.type === "status") {
       const serverInfo = this.codec.parseServerInfo(consumerMessage.payload);
       if (serverInfo) {
-        if (this.chunkedTransport)
-          this.chunkedTransport.enabled =
-            serverInfo.features?.binaryChunkingV1 === true &&
-            this.config.capabilities?.[CLIENT_CAPS.binaryChunkingV1] !== false;
+        this.applyServerFrameNegotiation(serverInfo);
         this.lastServerInfoMessage = serverInfo;
         this.destinationServerId = serverInfo.serverId;
         this.connectionFailure = undefined;

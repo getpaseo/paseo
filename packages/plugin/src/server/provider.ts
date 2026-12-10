@@ -1,6 +1,13 @@
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentModePermissionTier,
+  type JsonValue,
+  type McpToolIdentity,
+} from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
+
+export type { McpToolIdentity };
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -444,12 +451,16 @@ export interface ProviderModel {
   defaultThinkingOptionId?: string;
 }
 
+export type ProviderModePermissionTier = AgentModePermissionTier;
+
 export interface ProviderMode {
   id: string;
   label: string;
   description?: string;
   icon?: string;
   colorTier?: string;
+  /** Security tier used for MCP mode-ceiling checks; independent of display `colorTier` and `isUnattended`. */
+  permissionTier?: ProviderModePermissionTier;
   isUnattended?: boolean;
 }
 
@@ -562,6 +573,8 @@ export interface ProviderPermissionAction {
 export interface ProviderPermissionRequest {
   id: string;
   name: string;
+  /** Set when the request is for an MCP tool. */
+  mcp?: McpToolIdentity;
   kind: "tool" | "plan" | "question" | "mode" | "other";
   title?: string;
   description?: string;
@@ -693,6 +706,8 @@ type ProviderToolCallItem = ProviderTimelineIdentity & {
   type: "tool_call";
   callId: string;
   name: string;
+  /** Set when the call is to an MCP tool. */
+  mcp?: McpToolIdentity;
   detail: ProviderToolCallDetail;
   metadata?: Readonly<Record<string, JsonValue>>;
 } & (
@@ -1172,6 +1187,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
   z.object({ type: z.literal("request.cancel"), requestId: idSchema }).strip(),
 ]);
 
+const modePermissionTierSchema = z.enum(AGENT_MODE_PERMISSION_TIERS);
 const modeSchema = z
   .object({
     id: idSchema,
@@ -1179,6 +1195,7 @@ const modeSchema = z
     description: z.string().optional(),
     icon: z.string().optional(),
     colorTier: z.string().optional(),
+    permissionTier: modePermissionTierSchema.optional(),
     isUnattended: z.boolean().optional(),
   })
   .strip();
@@ -1434,12 +1451,14 @@ const toolCallDetailSchema: z.ZodType<ProviderToolCallDetail> = z.discriminatedU
   z.object({ type: z.literal("plan"), text: z.string() }).strip(),
   z.object({ type: z.literal("unknown"), input: z.json(), output: z.json() }).strip(),
 ]);
+const mcpToolIdentitySchema = z.object({ server: z.string(), tool: z.string() }).strip();
 const timelineIdentityShape = { id: idSchema, revertToken: z.json().optional() };
 const toolCallBaseShape = {
   ...timelineIdentityShape,
   type: z.literal("tool_call"),
   callId: idSchema,
   name: z.string(),
+  mcp: mcpToolIdentitySchema.optional(),
   detail: toolCallDetailSchema,
   metadata: jsonObjectSchema.optional(),
 };
@@ -1525,6 +1544,7 @@ const providerPermissionRequestSchema: z.ZodType<ProviderPermissionRequest> = z
   .object({
     id: idSchema,
     name: z.string(),
+    mcp: mcpToolIdentitySchema.optional(),
     kind: z.enum(["tool", "plan", "question", "mode", "other"]),
     title: z.string().optional(),
     description: z.string().optional(),

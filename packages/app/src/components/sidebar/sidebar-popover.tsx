@@ -1,7 +1,6 @@
-import { useCallback, type ReactNode, type RefObject } from "react";
-import type { View } from "react-native";
-import { MenuRoot, useMenuContext } from "@/components/ui/menu";
-import { PluginPopoverSurface } from "@/plugins/popover";
+import type { ReactNode } from "react";
+import { MenuRoot } from "@/components/ui/menu";
+import { PluginPopoverSurface, usePluginPopoverAnchor } from "@/plugins/popover";
 import type { SidebarSection } from "@/sidebar-nav/model";
 
 /**
@@ -26,41 +25,7 @@ export function SidebarPopoverRoot({
   );
 }
 
-function assignRef(ref: RefObject<View | null>, node: View | null) {
-  Object.assign(ref, { current: node });
-}
-
-/**
- * Where the popover anchors. `anchorTo` moves it to an element, such as the row just pressed;
- * `offerAnchor` sets it only when nothing is anchored; `releaseAnchor` drops an element that is
- * going away; `anchorToFallback` covers an item that anchored nothing.
- */
-export function useSidebarPopoverAnchor(name: string): {
-  anchorTo: (node: View | null) => void;
-  offerAnchor: (node: View | null) => void;
-  releaseAnchor: (node: View | null) => void;
-  anchorToFallback: (fallback: RefObject<View | null>) => void;
-} {
-  const { triggerRef } = useMenuContext(name);
-  const anchorTo = useCallback((node: View | null) => assignRef(triggerRef, node), [triggerRef]);
-  const offerAnchor = useCallback(
-    (node: View | null) => {
-      if (!triggerRef.current) assignRef(triggerRef, node);
-    },
-    [triggerRef],
-  );
-  const releaseAnchor = useCallback(
-    (node: View | null) => {
-      if (triggerRef.current === node) assignRef(triggerRef, null);
-    },
-    [triggerRef],
-  );
-  const anchorToFallback = useCallback(
-    (fallback: RefObject<View | null>) => offerAnchor(fallback.current),
-    [offerAnchor],
-  );
-  return { anchorTo, offerAnchor, releaseAnchor, anchorToFallback };
-}
+export const useSidebarPopoverAnchor = usePluginPopoverAnchor;
 
 const PLACEMENT = {
   header: { side: "right", align: "start" },

@@ -9,8 +9,8 @@ import {
 } from "../support/helpers/workspace-archive-undo";
 
 // The archive shortcut used to be registered by the sidebar row itself, so it did nothing whenever
-// the row was unmounted — a collapsed project section being the common case. It now lives in a
-// single always-mounted handler keyed on the active route selection, like the pin shortcut.
+// the row was unmounted. It now lives in a single always-mounted handler keyed on the active route
+// selection, like the pin shortcut, so it works under any folded header.
 // Returns the workspace route, so the test can assert archiving redirected off it.
 async function openWorkspace(page: Page, workspaceId: string): Promise<string> {
   const row = workspaceRow(page, workspaceId);
@@ -29,7 +29,9 @@ async function collapseProjectSection(page: Page, project: SeededWorkspace): Pro
   await expect(header).toHaveCount(1, { timeout: 30_000 });
 
   await header.click();
-  await expect(workspaceRow(page, project.workspaceId)).toHaveCount(0, { timeout: 10_000 });
+  await expect(header).toHaveAttribute("aria-expanded", "false", { timeout: 10_000 });
+  // The open workspace's row stays under the folded header; nothing else does.
+  await expect(workspaceRow(page, project.workspaceId)).toHaveCount(1);
 }
 
 async function collapseStatusGroupContaining(page: Page, workspaceId: string): Promise<void> {
@@ -42,8 +44,10 @@ async function collapseStatusGroupContaining(page: Page, workspaceId: string): P
   const bucket = rowsTestId?.replace("sidebar-status-group-rows-", "");
   expect(bucket).toBeTruthy();
 
-  await page.getByTestId(`sidebar-status-group-${bucket}`).click();
-  await expect(workspaceRow(page, workspaceId)).toHaveCount(0, { timeout: 10_000 });
+  const header = page.getByTestId(`sidebar-status-group-${bucket}`);
+  await header.click();
+  await expect(header).toHaveAttribute("aria-expanded", "false", { timeout: 10_000 });
+  await expect(workspaceRow(page, workspaceId)).toHaveCount(1);
 }
 
 async function expectArchived(page: Page, workspace: SeededWorkspace, workspaceUrl: string) {

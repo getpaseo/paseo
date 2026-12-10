@@ -1,9 +1,17 @@
-import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { useCallback, useState, type ComponentType, type ReactNode, type Ref } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ComponentType,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { DensityIcon } from "@/components/ui/density-icon";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { PressRow } from "@/components/ui/press-row";
 import { Shortcut } from "@/components/ui/shortcut";
 import { density, densityIconBox } from "@/styles/density";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -55,10 +63,6 @@ export function SidebarHeaderRow({
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  // The button and its trailing slot are siblings, so the row owns the pressed fill for both.
-  const [isPressed, setIsPressed] = useState(false);
-  const handlePressIn = useCallback(() => setIsPressed(true), []);
-  const handlePressOut = useCallback(() => setIsPressed(false), []);
   const isHighlighted = isHovered || isActive;
   const iconSize = variant === "header" ? "md" : "sm";
 
@@ -67,51 +71,82 @@ export function SidebarHeaderRow({
     right = <Shortcut chord={shortcutKeys} />;
   }
 
+  // Its own press target, so a press on passive content in the slot presses the row and a button
+  // inside it presses on its own.
+  const actionSlot = useMemo(
+    () =>
+      right === null ? null : (
+        <PressHighlight
+          onPress={onPress}
+          accessible={false}
+          focusable={false}
+          style={styles.trailing}
+          highlightStyle={styles.rowPressed}
+        >
+          {right}
+        </PressHighlight>
+      ),
+    [right, onPress],
+  );
+
   return (
     <View ref={rowRef} collapsable={false} style={getContainerStyle(variant)}>
-      <View
-        style={[styles.row, isHighlighted && styles.rowHighlighted, isPressed && styles.rowPressed]}
+      <PressRow
+        style={[styles.row, isHighlighted && styles.rowHighlighted]}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
+        onPress={onPress}
+        pressTestID={testID}
+        nativeID={nativeID}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel ?? label}
+        accessibilityState={isActive ? SELECTED_STATE : undefined}
+        aria-selected={isActive}
+        pressTargetStyle={styles.pressTarget}
+        highlightStyle={styles.rowPressed}
+        contentStyle={styles.button}
+        actions={actionSlot}
       >
-        <Pressable
-          onPress={onPress}
-          onPressIn={handlePressIn}
-          onPressOut={handlePressOut}
-          testID={testID}
-          nativeID={nativeID}
-          accessible
-          accessibilityRole="button"
-          accessibilityLabel={accessibilityLabel ?? label}
-          accessibilityState={isActive ? SELECTED_STATE : undefined}
-          aria-selected={isActive}
-          style={styles.button}
-        >
-          {icon ? (
-            <DensityIcon
-              icon={icon}
-              size={iconSize}
-              color={isHighlighted ? "foreground" : "foregroundMuted"}
-            />
-          ) : (
-            <View style={variant === "header" ? styles.iconSpacer : styles.iconSpacerCompact} />
-          )}
-          <Text style={[styles.label, isHighlighted && styles.labelHighlighted]}>{label}</Text>
-        </Pressable>
-        {right === null ? null : (
-          <Pressable
-            onPress={onPress}
-            onPressIn={handlePressIn}
-            onPressOut={handlePressOut}
-            accessible={false}
-            focusable={false}
-            style={styles.trailing}
-          >
-            {right}
-          </Pressable>
-        )}
-      </View>
+        <SidebarRowLabel
+          icon={icon}
+          label={label}
+          iconSize={iconSize}
+          isHighlighted={isHighlighted}
+        />
+      </PressRow>
     </View>
+  );
+}
+
+/**
+ * A sidebar row's icon and label, muted until the row is highlighted. A row with its own button
+ * lays them out in a row with a `theme.spacing[2]` gap.
+ */
+export function SidebarRowLabel({
+  icon,
+  label,
+  iconSize = "sm",
+  isHighlighted,
+}: {
+  icon: SidebarRowIcon | null;
+  label: string;
+  iconSize?: "sm" | "md";
+  isHighlighted: boolean;
+}) {
+  return (
+    <>
+      {icon ? (
+        <DensityIcon
+          icon={icon}
+          size={iconSize}
+          color={isHighlighted ? "foreground" : "foregroundMuted"}
+        />
+      ) : (
+        <View style={iconSize === "md" ? styles.iconSpacer : styles.iconSpacerCompact} />
+      )}
+      <Text style={[styles.label, isHighlighted && styles.labelHighlighted]}>{label}</Text>
+    </>
   );
 }
 
@@ -152,7 +187,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   // The workspace rows' pressed fill.
   rowPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  // The press target follows the row's corners, so the fill and the Android ripple do too.
+  pressTarget: {
+    borderRadius: theme.borderRadius.lg,
   },
   button: {
     flex: 1,

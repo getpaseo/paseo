@@ -1,77 +1,61 @@
-import { SPONSORS, sponsorHref } from "../src/data/sponsors";
-import { expect, test } from "./fixtures";
+import { SPONSORS, sponsorHref, type SponsorSurface } from "../src/data/sponsors";
+import { expect, test, type Locator } from "./fixtures";
 
-const PAGES = ["/", "/docs/connectivity", "/changelog"];
+const PAGES: ReadonlyArray<{ path: string; surface: SponsorSurface }> = [
+  { path: "/", surface: "home" },
+  { path: "/docs/connectivity", surface: "docs-footer" },
+  { path: "/changelog", surface: "footer" },
+  { path: "/sponsor", surface: "sponsor-page" },
+];
 
-for (const path of PAGES) {
+async function expectSponsorLinks(block: Locator, surface: SponsorSurface) {
+  for (const sponsor of SPONSORS) {
+    await expect(block.getByRole("link", { name: sponsor.name })).toHaveAttribute(
+      "href",
+      sponsorHref(sponsor, "website", surface),
+    );
+  }
+  await expect(block.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
+    "href",
+    "/sponsor#spot",
+  );
+}
+
+for (const { path, surface } of PAGES) {
   test(`${path} shows the sponsors and invites the next one`, async ({ page }) => {
     await page.goto(path);
 
     const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
+    await expectSponsorLinks(sponsors, surface);
     for (const sponsor of SPONSORS) {
-      await expect(sponsors.getByRole("link", { name: sponsor.name })).toHaveAttribute(
-        "href",
-        sponsorHref(sponsor, "website"),
-      );
       await expect(sponsors.getByText(sponsor.description, { exact: true })).toBeVisible();
     }
-    await expect(sponsors.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
-      "href",
-      "/sponsor#spot",
-    );
   });
 }
 
-test("keeps the invitation beside a sponsor instead of alone on its own row", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
+test("the docs sponsors sit in one row", async ({ page }) => {
+  await page.goto("/docs/connectivity");
 
-  await test.step("homepage keeps all sponsors and the invitation in one row", async () => {
-    await page.goto("/");
-
-    const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
-    const firstLogo = await sponsors.getByRole("img", { name: SPONSORS[0].name }).boundingBox();
-    const invitation = await sponsors.getByRole("link", { name: "Become a sponsor" }).boundingBox();
-
-    expect(invitation!.y).toBeLessThan(firstLogo!.y + firstLogo!.height);
-  });
-
-  await test.step("docs column pairs the invitation beside the last sponsor", async () => {
-    await page.goto("/docs/connectivity");
-
-    const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
-    const lastLogo = await sponsors
-      .getByRole("img", { name: SPONSORS[SPONSORS.length - 1].name })
-      .boundingBox();
-    const invitation = await sponsors.getByRole("link", { name: "Become a sponsor" }).boundingBox();
-
-    expect(invitation!.y).toBeLessThan(lastLogo!.y + lastLogo!.height);
-  });
+  const logos = page.getByRole("region", { name: "Sponsors", exact: true }).getByRole("img");
+  await expect(logos).toHaveCount(SPONSORS.length);
+  const tops = await logos.evaluateAll((images) =>
+    images.map((image) => Math.round(image.getBoundingClientRect().top)),
+  );
+  expect(new Set(tops).size).toBe(1);
 });
 
-test("arranges sponsors in two columns on mobile without overflowing", async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 812 });
+test("a long docs outline scrolls above the sponsors", async ({ page }) => {
+  await page.goto("/docs/plugins/hooks");
 
-  for (const path of ["/", "/docs/connectivity", "/sponsor"]) {
-    await test.step(`${path} renders two sponsors per row on mobile`, async () => {
-      await page.goto(path);
+  const rail = page.getByRole("group", { name: "Sponsors", exact: true });
+  await expectSponsorLinks(rail, "docs-toc");
+  await expect(rail).toBeInViewport({ ratio: 1 });
 
-      const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
-      const first = await sponsors.getByRole("img", { name: SPONSORS[0].name }).boundingBox();
-      const second = await sponsors.getByRole("img", { name: SPONSORS[1].name }).boundingBox();
-      const third = await sponsors.getByRole("img", { name: SPONSORS[2].name }).boundingBox();
-      const invitation = await sponsors
-        .getByRole("link", { name: "Become a sponsor" })
-        .boundingBox();
-
-      expect(second!.x).toBeGreaterThan(first!.x + first!.width);
-      expect(second!.y).toBeLessThan(first!.y + first!.height);
-      expect(invitation!.x).toBeGreaterThan(third!.x + third!.width);
-      expect(invitation!.y).toBeLessThan(third!.y + third!.height);
-
-      const hasHorizontalOverflow = await page.evaluate(
-        () => document.documentElement.scrollWidth > window.innerWidth,
-      );
-      expect(hasHorizontalOverflow).toBe(false);
-    });
-  }
+  const outline = page.getByRole("navigation", { name: "On this page" });
+  const lastHeading = outline.getByRole("link").last();
+  await expect(lastHeading).not.toBeInViewport();
+  await lastHeading.scrollIntoViewIfNeeded();
+  await expect(lastHeading).toBeInViewport();
+  await expect(rail).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });

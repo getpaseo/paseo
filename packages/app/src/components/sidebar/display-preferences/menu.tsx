@@ -9,23 +9,24 @@ import {
 import { useTranslation } from "react-i18next";
 import type { PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  Captions,
-  Circle,
-  CircleCheck,
-  CircleDashed,
-  Clock,
-  Diff,
-  EyeOff,
-  Folder,
-  GitBranch,
-  GitPullRequest,
-  Globe,
-  Server,
-  Settings2,
-  Tag,
-  Type,
-} from "lucide-react-native";
+import Captions from "lucide-react-native/icons/captions";
+import Circle from "lucide-react-native/icons/circle";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleDashed from "lucide-react-native/icons/circle-dashed";
+import Clock from "lucide-react-native/icons/clock";
+import Diff from "lucide-react-native/icons/diff";
+import EyeOff from "lucide-react-native/icons/eye-off";
+import Folder from "lucide-react-native/icons/folder";
+import List from "lucide-react-native/icons/list";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import Globe from "lucide-react-native/icons/globe";
+import HeartPulse from "lucide-react-native/icons/heart-pulse";
+import Hourglass from "lucide-react-native/icons/hourglass";
+import Server from "lucide-react-native/icons/server";
+import Settings2 from "lucide-react-native/icons/settings-2";
+import Tag from "lucide-react-native/icons/tag";
+import Type from "lucide-react-native/icons/type";
 import {
   MenuItem,
   MenuRoot,
@@ -52,6 +53,12 @@ import {
 } from "@/stores/sidebar-view-store";
 import { workspaceLabelKey, type WorkspaceLabelColor } from "@getpaseo/protocol/workspace-labels";
 import type { WorkspaceTitleSource } from "@/hooks/use-settings";
+import {
+  offeredSidebarSorts,
+  resolveSidebarSort,
+  sortNeedsHostSortTimes,
+  type SidebarSort,
+} from "../sidebar-sort";
 import { SIDEBAR_CHECKS_DISPLAYS, type SidebarChecksDisplay } from "./checks-display";
 import { useSidebarDisplayPreferences, type SidebarTrailingChoice } from "./model";
 import { SIDEBAR_ROW_ITEMS, type SidebarRowItem } from "./row-items";
@@ -92,6 +99,7 @@ type OptionIcon = ComponentType<{
 const GROUPING_ICONS: Record<SidebarGroupMode, OptionIcon> = {
   project: withUnistyles(Folder),
   status: withUnistyles(CircleDashed),
+  none: withUnistyles(List),
 };
 
 const TITLE_SOURCE_ICONS: Record<WorkspaceTitleSource, OptionIcon> = {
@@ -108,6 +116,8 @@ const ROW_ITEM_ICONS: Record<SidebarRowItem, OptionIcon> = {
   changeRequest: withUnistyles(GitPullRequest),
   services: withUnistyles(Globe),
   labels: withUnistyles(Tag),
+  waitingCount: withUnistyles(Hourglass),
+  heartbeats: withUnistyles(HeartPulse),
 };
 
 // These mark how much of the row an option spends, not what CI is, so they are the shapes each
@@ -123,13 +133,22 @@ const TRAILING_ICONS: Record<SidebarTrailingChoice, OptionIcon> = {
   timestamp: withUnistyles(Clock),
 };
 
-const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status"];
+const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status", "none"];
 const TITLE_SOURCES: readonly WorkspaceTitleSource[] = ["title", "branch"];
 const TRAILING_CHOICES: readonly SidebarTrailingChoice[] = ["diff", "timestamp"];
 
 const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
   project: "sidebar.display.grouping.project",
   status: "sidebar.display.grouping.status",
+  none: "sidebar.display.grouping.none",
+};
+
+const SORT_LABEL_KEYS: Record<SidebarSort, string> = {
+  manual: "sidebar.display.sort.manual",
+  created: "sidebar.display.sort.created",
+  lastPrompt: "sidebar.display.sort.lastPrompt",
+  status: "sidebar.display.sort.status",
+  statusChange: "sidebar.display.sort.statusChange",
 };
 
 const TITLE_SOURCE_LABEL_KEYS: Record<WorkspaceTitleSource, string> = {
@@ -144,6 +163,8 @@ const ROW_ITEM_LABEL_KEYS: Record<SidebarRowItem, string> = {
   changeRequest: "sidebar.display.show.changeRequest",
   services: "sidebar.display.show.services",
   labels: "sidebar.display.show.labels",
+  waitingCount: "sidebar.display.show.waitingCount",
+  heartbeats: "sidebar.display.show.heartbeats",
 };
 
 const CHECKS_DISPLAY_LABEL_KEYS: Record<SidebarChecksDisplay, string> = {
@@ -164,6 +185,9 @@ const TRAILING_LABEL_KEYS: Record<SidebarTrailingChoice, string> = {
  * shape is deliberate — every option of every decision on one surface is what this menu used to
  * be, and it grew a row for each host on top of that.
  */
+/** The trigger's square box; the header that holds it centres it on the trailing glyph rail. */
+export const SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE = 28;
+
 export function SidebarDisplayPreferencesMenu(): ReactElement {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
@@ -184,6 +208,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
     [],
   );
 
+  const sortChoice = resolveSidebarSort(preferences.grouping, preferences.workspaceSort);
   const showHostFilter = hosts.length > 1;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
   const showProjectFilter = allProjects.length > 1;
@@ -243,12 +268,17 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
       },
     ];
 
-    if (preferences.grouping === "project") {
+    if (sortChoice !== null) {
       definitions.push({
         id: "sort",
         title: t("sidebar.display.sort.label"),
         content: (
-          <SortPage preferences={preferences} automaticSortSupported={workspaceSortSupported} />
+          <SortPage
+            grouping={preferences.grouping}
+            selectedSort={sortChoice}
+            onSelect={preferences.setWorkspaceSort}
+            hostSortTimesSupported={workspaceSortSupported}
+          />
         ),
       });
     }
@@ -286,6 +316,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
   }, [
     t,
     preferences,
+    sortChoice,
     workspaceSortSupported,
     hosts,
     showHostFilter,
@@ -308,9 +339,13 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
         >
           <ThemedSettings2 size={14} uniProps={mutedIconMapping} />
         </MenuTrigger>
+        {/* Host, project, and label pages grow with the host's data, so the popover has to
+            scroll once they outgrow the window. A sheet already scrolls; without this the wide
+            presentation clipped every row past the bottom edge. */}
         <MenuSurface
           align="end"
           width={MENU_WIDTH}
+          scrollable
           pages={pages}
           sheetTitle={t("sidebar.display.heading")}
           testID="sidebar-display-preferences-content"
@@ -322,14 +357,15 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
           >
             {t("sidebar.display.grouping.label")}
           </MenuSubTrigger>
-          {preferences.grouping === "project" ? (
+          {sortChoice !== null ? (
             <MenuSubTrigger
               id="sort"
               value={
-                workspaceSortSupported || preferences.workspaceSort === "manual"
-                  ? t(`sidebar.display.sort.${preferences.workspaceSort}`)
+                workspaceSortSupported || !sortNeedsHostSortTimes(sortChoice)
+                  ? t(SORT_LABEL_KEYS[sortChoice])
                   : undefined
               }
+              testID="sidebar-display-sort"
             >
               {t("sidebar.display.sort.label")}
             </MenuSubTrigger>
@@ -401,38 +437,61 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
 }
 
 function SortPage({
-  preferences,
-  automaticSortSupported,
+  grouping,
+  selectedSort,
+  onSelect,
+  hostSortTimesSupported,
 }: {
-  preferences: Preferences;
-  automaticSortSupported: boolean;
-}): ReactElement {
+  grouping: SidebarGroupMode;
+  selectedSort: SidebarSort;
+  onSelect: (sort: SidebarSort) => void;
+  hostSortTimesSupported: boolean;
+}): ReactNode {
   const { t } = useTranslation();
-  const { setWorkspaceSort } = preferences;
-  const selectManual = useCallback(() => setWorkspaceSort("manual"), [setWorkspaceSort]);
-  const selectCreated = useCallback(() => setWorkspaceSort("created"), [setWorkspaceSort]);
-  const selectLastPrompt = useCallback(() => setWorkspaceSort("lastPrompt"), [setWorkspaceSort]);
+  const items: ReactElement[] = [];
+  let updateHostShown = false;
+  for (const sort of offeredSidebarSorts(grouping)) {
+    if (sortNeedsHostSortTimes(sort) && !hostSortTimesSupported) {
+      // One row stands in for every sort this host cannot do.
+      if (!updateHostShown) {
+        items.push(
+          <MenuItem key="updateHost" disabled>
+            {t("sidebar.display.sort.updateHost")}
+          </MenuItem>,
+        );
+        updateHostShown = true;
+      }
+      continue;
+    }
+    items.push(
+      <SortOption
+        key={sort}
+        sort={sort}
+        selected={sort === selectedSort}
+        onSelect={onSelect}
+        label={t(SORT_LABEL_KEYS[sort])}
+      />,
+    );
+  }
+  return items;
+}
+
+function SortOption({
+  sort,
+  selected,
+  onSelect,
+  label,
+}: {
+  sort: SidebarSort;
+  selected: boolean;
+  onSelect: (sort: SidebarSort) => void;
+  label: string;
+}): ReactElement {
+  const handleSelect = useCallback(() => onSelect(sort), [onSelect, sort]);
   return (
-    <>
-      <MenuItem selected={preferences.workspaceSort === "manual"} onSelect={selectManual}>
-        {t("sidebar.display.sort.manual")}
-      </MenuItem>
-      {automaticSortSupported ? (
-        <>
-          <MenuItem selected={preferences.workspaceSort === "created"} onSelect={selectCreated}>
-            {t("sidebar.display.sort.created")}
-          </MenuItem>
-          <MenuItem
-            selected={preferences.workspaceSort === "lastPrompt"}
-            onSelect={selectLastPrompt}
-          >
-            {t("sidebar.display.sort.lastPrompt")}
-          </MenuItem>
-        </>
-      ) : (
-        <MenuItem disabled>{t("sidebar.display.sort.updateHost")}</MenuItem>
-      )}
-    </>
+    <MenuItem selected={selected} onSelect={handleSelect} testID={`sidebar-sort-${sort}`}>
+      {label}
+    </MenuItem>
   );
 }
 
@@ -830,8 +889,8 @@ function HostFilterPage({
 
 const styles = StyleSheet.create((theme) => ({
   trigger: {
-    width: 28,
-    height: 28,
+    width: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
+    height: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.md,

@@ -650,7 +650,12 @@ async function refExists(cwd: string, ref: string): Promise<boolean> {
 }
 
 async function revParse(cwd: string, ref: string): Promise<string> {
-  const { stdout } = await runGitCommand(["rev-parse", "--verify", ref], { cwd });
+  // Blobless clones register a promisor remote; keep revision lookups local so rev-parse
+  // does not lazily fetch unadvertised commits or bypass credentialed remote rewriting.
+  const { stdout } = await runGitCommand(["rev-parse", "--verify", ref], {
+    cwd,
+    envOverlay: { ...GIT_ENV, GIT_NO_LAZY_FETCH: "1" },
+  });
   return stdout.trim();
 }
 
