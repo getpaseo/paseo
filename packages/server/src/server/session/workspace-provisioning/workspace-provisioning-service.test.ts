@@ -695,6 +695,51 @@ test("ensureWorkspaceRecordUnarchived restores the owning archived project with 
   expect((await projectRegistry.get(created.projectId))?.archivedAt).toBeNull();
 });
 
+test.each([
+  { path: "Git fallback", manager: undefined },
+  { path: "plugin restore", manager: "restored-manager" },
+])(
+  "reconciles the worktree manager after $path and preserves the current title",
+  async ({ manager }) => {
+    const repo = path.join(tmpDir, "repo");
+    mkdirSync(repo, { recursive: true });
+    gitRoots.add(repo);
+    const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
+    const recoveryInput = { ...created, archivedAt: ARCHIVED_AT, title: "Previous title" };
+    await workspaceRegistry.upsert({
+      ...recoveryInput,
+      worktreeManagerPluginId: "previous-manager",
+    });
+
+    const renamed = await workspaceRegistry.update(created.workspaceId, (current) => ({
+      ...withTitleFields(
+        current,
+        resolveTitleChange(current, "My title", { source: "user" }, new Date().toISOString()),
+      ),
+      metadata: { concurrentlyCommitted: true },
+    }));
+
+    const restored = await provisioning.ensureWorkspaceRecordUnarchived({
+      ...recoveryInput,
+      ...(manager ? { worktreeManagerPluginId: manager } : {}),
+    });
+
+    expect(restored).toMatchObject({
+      archivedAt: null,
+      title: "My title",
+      titleSource: "user",
+      nameHistory: renamed?.nameHistory,
+      metadata: { concurrentlyCommitted: true },
+    });
+    if (manager) {
+      expect(restored.worktreeManagerPluginId).toBe(manager);
+    } else {
+      expect(restored).not.toHaveProperty("worktreeManagerPluginId");
+    }
+    expect(await workspaceRegistry.get(created.workspaceId)).toEqual(restored);
+  },
+);
+
 test("ensureWorkspaceRecordUnarchived preserves the consumed auto-archive change request", async () => {
   const repo = path.join(tmpDir, "repo");
   const changeRequestUrl = "https://github.com/getpaseo/paseo/pull/2714";

@@ -615,8 +615,13 @@ export function createWorkspaceProvisioningService(deps: {
         const placed =
           reconcileWorkspacePlacement({ workspace: current, checkout, updatedAt })?.workspace ??
           current;
+        const { worktreeManagerPluginId: _previous, ...withoutManager } =
+          applyUnarchivedCheckoutUntrustedSource(placed, untrusted);
         return {
-          ...applyUnarchivedCheckoutUntrustedSource(placed, untrusted),
+          ...withoutManager,
+          ...(workspace.worktreeManagerPluginId
+            ? { worktreeManagerPluginId: workspace.worktreeManagerPluginId }
+            : {}),
           archivedAt: null,
           autoArchivedChangeRequestUrl:
             autoArchivedChangeRequestUrl ?? current.autoArchivedChangeRequestUrl,
