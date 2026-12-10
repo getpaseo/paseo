@@ -118,7 +118,8 @@ import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/keyboard";
+import { useOverlayRegistration, useShortcutKeys } from "@/keyboard";
+import { useOverlayLayer } from "@/lib/overlay-root";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
@@ -948,6 +949,21 @@ function ComposerAutocompleteBinding({
   });
   // A recalled message is sent as is; its leading `/command` must not open the picker.
   const isShown = show && !recall.isShowing(userInput);
+  const { isActiveComposer, isInputFocused } = useComposerKeyboardScope();
+  const layer = useOverlayLayer("floating");
+  const { dismissSuggestions } = autocomplete;
+  useOverlayRegistration({
+    active: isWeb && isShown && isActiveComposer && isInputFocused && !!dismissSuggestions,
+    keys: ["Escape"],
+    layer,
+    manageFocus: false,
+    onKeyDown(event) {
+      if (event.key !== "Escape" || !dismissSuggestions) return false;
+      event.preventDefault();
+      dismissSuggestions();
+      return true;
+    },
+  });
   const handleKeyPress = autocomplete.onKeyPress;
   useImperativeHandle(ref, () => ({ onKeyPress: (event) => isShown && handleKeyPress(event) }), [
     isShown,

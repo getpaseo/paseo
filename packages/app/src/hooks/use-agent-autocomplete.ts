@@ -78,6 +78,7 @@ interface AgentAutocompleteResult {
   status: AutocompleteStatus | null;
   onSelectOption: (option: AutocompleteOption, input?: AgentAutocompleteInputSnapshot) => void;
   onKeyPress: (event: AgentAutocompleteKeyPressEvent) => boolean;
+  dismissSuggestions: (() => void) | undefined;
 }
 
 interface AgentAutocompleteSnapshot {
@@ -492,6 +493,15 @@ function resolveCommandsEmptyText(args: {
   return args.t("agentAutocomplete.noCommands");
 }
 
+function useAutocompleteDismissal(draft: string) {
+  const [dismissedDraft, setDismissedDraft] = useState<string | null>(null);
+  if (dismissedDraft !== null && dismissedDraft !== draft) {
+    setDismissedDraft(null);
+  }
+  const dismiss = useCallback(() => setDismissedDraft(draft), [draft]);
+  return { isDismissed: dismissedDraft === draft, dismiss };
+}
+
 export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAutocompleteResult {
   const { t } = useTranslation();
   const {
@@ -515,6 +525,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       }),
     [cursorIndex, userInput],
   );
+  const { isDismissed, dismiss: dismissSuggestions } = useAutocompleteDismissal(userInput);
   const showCommandAutocomplete = activeSlashCommand !== null;
   const commandFilterQuery = activeSlashCommand?.query ?? "";
 
@@ -554,7 +565,9 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
 
-  const mode = resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
+  const mode = isDismissed
+    ? null
+    : resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
   const canShowAutocomplete = resolveAutocompleteIsVisible({
     mode,
     canLoadCommands,
@@ -776,10 +789,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     options,
     query: mode === "command" ? commandFilterQuery : fileFilterQuery,
     onSelectOption: selectOptionFromKeyPress,
-    onEscape:
-      mode === "command" && activeSlashCommand?.position === "start"
-        ? () => setUserInput("")
-        : undefined,
   });
 
   return {
@@ -789,5 +798,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     status,
     onSelectOption,
     onKeyPress,
+    dismissSuggestions: isVisible ? dismissSuggestions : undefined,
   };
 }

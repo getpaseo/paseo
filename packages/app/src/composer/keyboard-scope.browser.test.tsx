@@ -80,7 +80,7 @@ function renderApp(children: React.ReactNode) {
     );
 }
 
-function press(key: string, modifiers: { ctrlKey?: boolean } = {}) {
+function press(key: string, modifiers: { ctrlKey?: boolean; repeat?: boolean } = {}) {
   act(() => {
     core.keybindings.dispatchKeyDown(
       {
@@ -90,7 +90,7 @@ function press(key: string, modifiers: { ctrlKey?: boolean } = {}) {
         ctrlKey: modifiers.ctrlKey ?? false,
         metaKey: false,
         shiftKey: false,
-        repeat: false,
+        repeat: modifiers.repeat ?? false,
       },
       DESKTOP,
     );
@@ -206,6 +206,18 @@ describe("composer keyboard actions", () => {
     press("Escape");
 
     expect(ran).toEqual(["main pane paseo/agent.interrupt"]);
+  });
+
+  it("interrupt once per Escape press, however long the key is held", () => {
+    const ran: string[] = [];
+    renderApp(<Composer name="main pane" ran={ran} isInputFocused />);
+
+    press("Escape");
+    for (let i = 0; i < 30; i += 1) press("Escape", { repeat: true });
+    expect(ran).toEqual(["main pane paseo/agent.interrupt"]);
+
+    press("Escape");
+    expect(ran).toEqual(["main pane paseo/agent.interrupt", "main pane paseo/agent.interrupt"]);
   });
 });
 
