@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -215,7 +215,7 @@ test("Windows bare commands resolve on PATH regardless of shell and reject unfou
   }
 });
 
-test("Windows command resolution cache returns cached path, evicts deleted files, and respects PATH and PATHEXT changes", async () => {
+test("Windows command resolution cache returns cached path and respects PATH and PATHEXT changes", async () => {
   const dirA = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-a-"));
   const dirB = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-b-"));
   roots.push(dirA, dirB);
@@ -232,18 +232,11 @@ test("Windows command resolution cache returns cached path, evicts deleted files
     shell: false,
   });
 
-  // Adding a binary to an earlier PATH directory still returns the cached path while it exists.
+  // Deleting the cached file and adding one earlier on PATH still returns the cached path without sync FS I/O.
+  await rm(exeInB);
   await writeFile(exeInA, "");
   expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envAB)).toEqual({
     command: exeInB,
-    args: [],
-    shell: false,
-  });
-
-  // Deleting the cached executable invalidates the entry and falls back to rescanning PATH.
-  await rm(exeInB);
-  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envAB)).toEqual({
-    command: exeInA,
     args: [],
     shell: false,
   });
@@ -271,6 +264,32 @@ test("Windows command resolution cache returns cached path, evicts deleted files
     shell: false,
   });
 });
+
+test.runIf(process.platform === "win32")(
+  "execCommand evicts a deleted cached executable on ENOENT and falls back to PATH",
+  async () => {
+    const dirA = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-recover-a-"));
+    const dirB = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-recover-b-"));
+    roots.push(dirA, dirB);
+
+    const script = await writeArgumentReader();
+    const exeInA = path.join(dirA, "paseo-recover.exe");
+    const exeInB = path.join(dirB, "paseo-recover.exe");
+    await copyFile(process.execPath, exeInA);
+    await copyFile(process.execPath, exeInB);
+
+    const env = { ...process.env, PATH: `${dirB};${dirA}`, Path: `${dirB};${dirA}` };
+    const first = await execCommand("paseo-recover", [script, "ok"], { env, shell: false });
+    expect(JSON.parse(first.stdout)).toEqual(["ok"]);
+
+    await rm(exeInB);
+    const recovered = await execCommand("paseo-recover", [script, "recovered"], {
+      env,
+      shell: false,
+    });
+    expect(JSON.parse(recovered.stdout)).toEqual(["recovered"]);
+  },
+);
 
 test("withWindowsChildEnv sets NoDefaultCurrentDirectoryInExePath=1 on win32 unless provided", () => {
   expect(withWindowsChildEnv({ PATH: "C:\\Windows" }, "win32")).toEqual({

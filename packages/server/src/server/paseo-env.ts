@@ -125,9 +125,7 @@ export function applyWindowsNoDefaultCurrentDirectoryInExePath(
 }
 
 function buildInternalProcessEnv<T extends ProcessEnvRecord>(baseEnv: T): T {
-  const env = { ...baseEnv };
-  applyWindowsNoDefaultCurrentDirectoryInExePath(env);
-  return env;
+  return { ...baseEnv };
 }
 
 function buildExternalProcessEnv(
@@ -144,7 +142,6 @@ function buildExternalProcessEnv(
       delete sanitized[key];
     }
   }
-  applyWindowsNoDefaultCurrentDirectoryInExePath(sanitized);
   return sanitized as ExternalProcessEnv;
 }
 

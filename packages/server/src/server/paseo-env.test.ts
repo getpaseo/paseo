@@ -148,23 +148,6 @@ describe("paseo env contract", () => {
     expect(linuxEnv.NoDefaultCurrentDirectoryInExePath).toBeUndefined();
   });
 
-  test.runIf(process.platform === "win32")(
-    "includes NoDefaultCurrentDirectoryInExePath=1 in external and internal envs on win32 unless provided",
-    () => {
-      const external = createExternalProcessEnv({ PATH: "C:\\Windows" });
-      expect(external.NoDefaultCurrentDirectoryInExePath).toBe("1");
-
-      const externalOverride = createExternalProcessEnv(
-        { PATH: "C:\\Windows" },
-        { NoDefaultCurrentDirectoryInExePath: "0" },
-      );
-      expect(externalOverride.NoDefaultCurrentDirectoryInExePath).toBe("0");
-
-      const internal = createPaseoInternalEnv({ PATH: "C:\\Windows" });
-      expect(internal.NoDefaultCurrentDirectoryInExePath).toBe("1");
-    },
-  );
-
   test("does not use user NODE_ENV as Paseo runtime mode", () => {
     expect(resolvePaseoNodeEnv({ NODE_ENV: "development" })).toBeUndefined();
     expect(resolvePaseoNodeEnv({ NODE_ENV: "development", PASEO_NODE_ENV: "production" })).toBe(
