@@ -225,12 +225,13 @@ describe("plugin <ProjectIcon />", () => {
       .not.toBeNull();
     expect(iconFetches).toBe(0);
 
-    // 2. Uncached project fetches once and renders image; missing project falls back to displayName initial.
+    // 2. Uncached project fetches once and renders image; missing project falls back to displayName initial (including surrogate pairs).
     await act(async () => {
       root?.render(
         <PluginInstallationProvider plugin={plugin}>
           <Screen project={alphaRef} testID="alpha-icon" />
           <Screen project={missingRef} size={28} displayName="Custom Repo" testID="missing-icon" />
+          <Screen project={missingRef} size={20} displayName="🚀 Rocket" testID="emoji-icon" />
         </PluginInstallationProvider>,
       );
     });
@@ -246,6 +247,10 @@ describe("plugin <ProjectIcon />", () => {
     expect(missingBox?.textContent).toBe("C");
     expect(missingBox?.style.width).toBe("28px");
     expect(missingBox?.style.height).toBe("28px");
+
+    const emojiBox = container.querySelector('[data-testid="emoji-icon"]') as HTMLElement | null;
+    expect(emojiBox).not.toBeNull();
+    expect(emojiBox?.textContent).toBe("🚀");
 
     // 3. Flushed projectIconCache restores from persistence on remount after clearing queryClient without refetching.
     await projectIconCache.flush();

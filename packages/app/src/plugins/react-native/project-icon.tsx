@@ -1,7 +1,7 @@
 import type { ProjectIconProps } from "@getpaseo/plugin/client/ui";
 import { useMemo, type ReactElement } from "react";
 import { useShallow } from "zustand/shallow";
-import { ProjectIconView } from "@/components/project-icon-view";
+import { projectIconInitial, ProjectIconView } from "@/components/project-icon-view";
 import { queryClient } from "@/data/query-client";
 import { createProjectIconTarget } from "@/projects/icon-target";
 import { useProjectIcons } from "@/projects/icons";
@@ -9,10 +9,7 @@ import { createProjectViewKey } from "@/projects/workspace-structure";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { FONT_WEIGHT } from "@/styles/theme";
-import {
-  projectDisplayNameFromProjectId,
-  projectIconPlaceholderLabelFromDisplayName,
-} from "@/utils/project-display-name";
+import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 
 const DEFAULT_SIZE = 16;
 
@@ -90,8 +87,7 @@ export function ProjectIcon({
 
   const resolvedName =
     displayName?.trim() || projectInfo?.name || projectDisplayNameFromProjectId(projectId);
-  const initial =
-    projectIconPlaceholderLabelFromDisplayName(resolvedName).charAt(0).toUpperCase() || "?";
+  const initial = projectIconInitial(resolvedName) || "?";
   const textStyle = useMemo(
     () => ({
       fontSize: Math.max(9, Math.round(resolvedSize * 0.5)),
