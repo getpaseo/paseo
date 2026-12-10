@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import { OpenCodeHttpError } from "../http-error.js";
+import { createLinkedAbort } from "./abort-scope.js";
 import { V2Runtime } from "./runtime.js";
 import { EXTERNAL_SERVER_PASSWORD_ENV, EXTERNAL_SERVER_URL_ENV } from "./external-server.js";
 
@@ -338,4 +339,14 @@ describe("V2Runtime against an external server", () => {
       await runtime.shutdown();
     }
   }, 30_000);
+
+  test("createLinkedAbort does not leave listeners on live signals when a later input is already aborted", () => {
+    const live = new AbortController();
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort(new Error("done"));
+    const linked = createLinkedAbort([live.signal, alreadyAborted.signal]);
+    expect(linked.signal.aborted).toBe(true);
+    expect(getEventListeners(live.signal, "abort")).toHaveLength(0);
+    linked.dispose();
+  });
 });

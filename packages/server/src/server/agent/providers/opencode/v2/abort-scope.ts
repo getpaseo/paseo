@@ -151,8 +151,7 @@ export function createLinkedAbort(
   };
 
   for (const parent of signals) {
-    if (!parent) continue;
-    if (parent.aborted) {
+    if (parent?.aborted) {
       controller.abort(parent.reason);
       return {
         signal: controller.signal,
@@ -161,6 +160,10 @@ export function createLinkedAbort(
         dispose: noop,
       };
     }
+  }
+
+  for (const parent of signals) {
+    if (!parent) continue;
     const onAbort = () => {
       dispose();
       controller.abort(parent.reason);

@@ -6,8 +6,7 @@ import { isAssistantSettled } from "./timeline.js";
 const TAIL_PAGE_LIMIT = 25;
 const MAX_TAIL_PAGES = 8;
 const MIN_PARENT_HISTORY_TAIL = 32;
-const MAX_PARENT_HISTORY_IDLE = 64;
-const MAX_PARENT_HISTORY_ACTIVE = 256;
+const MAX_PARENT_HISTORY_RETAINED = 2_048;
 
 export interface TailSyncResult {
   history: SessionMessageInfo[];
@@ -198,14 +197,14 @@ export function retainParentHistory(history: readonly SessionMessageInfo[]): Ses
   if (history.length === 0) return [];
   const last = history.at(-1);
   const isIdle = last?.type === "idle";
-  const maxRetained = isIdle ? MAX_PARENT_HISTORY_IDLE : MAX_PARENT_HISTORY_ACTIVE;
 
   let turnStart = Math.max(0, history.length - MIN_PARENT_HISTORY_TAIL);
   if (isIdle) {
-    // Keep back to the prior idle marker (or user prompt) of the just-completed turn.
+    // Keep the full just-completed turn back to the prior idle marker so
+    // latestTurnMetrics and structuredOutput.assert see the entire turn even
+    // when it spans more than 64 steps, while evicting earlier turns.
     for (let i = history.length - 2; i >= 0; i--) {
-      const msg = history[i];
-      if (msg.type === "idle") {
+      if (history[i].type === "idle") {
         turnStart = Math.min(turnStart, i);
         break;
       }
@@ -232,7 +231,6 @@ export function retainParentHistory(history: readonly SessionMessageInfo[]): Ses
     }
   }
 
-  const start = Math.max(turnStart, history.length - maxRetained);
-  const slice = history.slice(start);
-  return slice.map(compactSettledMessage);
+  const start = Math.max(turnStart, history.length - MAX_PARENT_HISTORY_RETAINED);
+  return history.slice(start).map(compactSettledMessage);
 }
