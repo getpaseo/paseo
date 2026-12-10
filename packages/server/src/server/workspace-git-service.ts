@@ -1051,30 +1051,41 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd = resolve(cwd);
     const request = this.normalizeRefreshRequest(options, "getSnapshot");
     const target = this.ensureWorkspaceTarget(cwd);
-    // Restoration clears folderMissing before the fresh snapshot is ready.
-    if (target.folderRestorePromise) {
-      await target.folderRestorePromise;
-    } else if (target.folderMissing) {
-      await this.resumeWorkspaceIfFolderRestored(target);
+    let scheduledBackgroundRevalidation = false;
+    if (target.listeners.size === 0 && this.releaseGraceMs > 0) {
+      this.scheduleOrphanWorkspaceRelease(target);
     }
-    if (request.force) {
-      this.resumeRepoFetchIfPausedOrErrored(target);
-    }
-    if (!request.force && this.snapshotSatisfiesRequest(target, request)) {
-      return target.latestSnapshot!;
-    }
-    if (!request.force && !target.folderMissing && !target.latestSnapshot) {
-      const retained = this.retainedSnapshots.get(cwd);
-      if (retained) {
-        this.scheduleBackgroundRevalidation(target, request);
-        return retained.snapshot;
+    try {
+      // Restoration clears folderMissing before the fresh snapshot is ready.
+      if (target.folderRestorePromise) {
+        await target.folderRestorePromise;
+      } else if (target.folderMissing) {
+        await this.resumeWorkspaceIfFolderRestored(target);
+      }
+      if (request.force) {
+        this.resumeRepoFetchIfPausedOrErrored(target);
+      }
+      if (!request.force && this.snapshotSatisfiesRequest(target, request)) {
+        return target.latestSnapshot!;
+      }
+      if (!request.force && !target.folderMissing && !target.latestSnapshot) {
+        const retained = this.retainedSnapshots.get(cwd);
+        if (retained) {
+          this.scheduleBackgroundRevalidation(target, request);
+          scheduledBackgroundRevalidation = true;
+          return retained.snapshot;
+        }
+      }
+      const effectiveRequest = this.needsForgeOnlyHydration(target, request)
+        ? { ...request, refreshStructure: false, refreshWorktree: false }
+        : request;
+
+      return await this.requestWorkspaceSnapshot(target, effectiveRequest);
+    } finally {
+      if (target.listeners.size === 0 && !scheduledBackgroundRevalidation) {
+        this.scheduleOrphanWorkspaceRelease(target);
       }
     }
-    const effectiveRequest = this.needsForgeOnlyHydration(target, request)
-      ? { ...request, refreshStructure: false, refreshWorktree: false }
-      : request;
-
-    return this.requestWorkspaceSnapshot(target, effectiveRequest);
   }
 
   private snapshotSatisfiesRequest(
@@ -1330,20 +1341,26 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.assertNotDisposed();
     cwd = resolve(cwd);
     const target = this.ensureWorkspaceTarget(cwd);
-    if (target.folderMissing) {
-      await this.resumeWorkspaceIfFolderRestored(target);
+    try {
+      if (target.folderMissing) {
+        await this.resumeWorkspaceIfFolderRestored(target);
+      }
+      await this.refreshWorkspaceTarget(target, {
+        origin: "demand",
+        force: false,
+        refreshStructure: true,
+        refreshWorktree: true,
+        includeForge: false,
+        reason: "refresh",
+        queueIfBusy: false,
+        movedRemoteRefs: new Set(),
+      });
+      this.scheduleWorkspaceObservationSetup(target);
+    } finally {
+      if (target.listeners.size === 0) {
+        this.scheduleOrphanWorkspaceRelease(target);
+      }
     }
-    await this.refreshWorkspaceTarget(target, {
-      origin: "demand",
-      force: false,
-      refreshStructure: true,
-      refreshWorktree: true,
-      includeForge: false,
-      reason: "refresh",
-      queueIfBusy: false,
-      movedRemoteRefs: new Set(),
-    });
-    this.scheduleWorkspaceObservationSetup(target);
   }
 
   async requestWorkingTreeWatch(
@@ -1656,6 +1673,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         target.latestSnapshot ||
         this.workspaceTargets.get(target.cwd) !== target
       ) {
+        if (target.listeners.size === 0) {
+          this.scheduleOrphanWorkspaceRelease(target);
+        }
         return;
       }
       void this.refreshWorkspaceTarget(target, {
@@ -3893,6 +3913,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (state.status === "in-flight" && state.promise === promise) {
         target.refreshState = { status: "idle" };
       }
+      if (target.listeners.size === 0) {
+        this.scheduleOrphanWorkspaceRelease(target);
+      }
     });
     this.pendingRefreshes.add(promise);
     target.refreshState = {
@@ -5138,18 +5161,50 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.removeWorkspaceTarget(target);
       return;
     }
+    this.armWorkspaceReleaseTimer(target);
+  }
+
+  private scheduleOrphanWorkspaceRelease(target: WorkspaceGitTarget): void {
+    if (
+      this.disposed ||
+      target.closed ||
+      target.listeners.size > 0 ||
+      this.workspaceTargets.get(target.cwd) !== target
+    ) {
+      return;
+    }
+    if (this.releaseGraceMs <= 0) {
+      if (
+        target.refreshState.status === "idle" &&
+        !target.folderRestorePromise &&
+        !target.observationSetupPromise
+      ) {
+        this.removeWorkspaceTarget(target);
+      }
+      return;
+    }
+    this.armWorkspaceReleaseTimer(target);
+  }
+
+  private armWorkspaceReleaseTimer(target: WorkspaceGitTarget): void {
     // Keep the snapshot and watchers warm for a reconnecting client; stop forge polling now.
     this.stopForgePrStatusPollForTarget(target);
     this.cancelWorkspaceRelease(target);
     target.releaseTimer = setTimeout(() => {
       target.releaseTimer = null;
       if (
-        !target.closed &&
-        target.listeners.size === 0 &&
-        this.workspaceTargets.get(target.cwd) === target
+        this.disposed ||
+        target.closed ||
+        target.listeners.size > 0 ||
+        this.workspaceTargets.get(target.cwd) !== target
       ) {
-        this.removeWorkspaceTarget(target);
+        return;
       }
+      if (target.refreshState.status === "in-flight" || target.folderRestorePromise) {
+        this.scheduleOrphanWorkspaceRelease(target);
+        return;
+      }
+      this.removeWorkspaceTarget(target);
     }, this.releaseGraceMs);
     target.releaseTimer.unref?.();
   }
@@ -5167,7 +5222,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   /** A change seen while nobody listens ends the grace: the next consumer re-reads, nobody pays now. */
   private releaseChangedWarmTarget(target: WorkspaceGitTarget): boolean {
-    if (target.listeners.size > 0 || !target.releaseTimer) {
+    if (
+      target.listeners.size > 0 ||
+      !target.releaseTimer ||
+      !this.isWorkspaceObservationEstablished(target)
+    ) {
       return false;
     }
     this.cancelWorkspaceRelease(target);
