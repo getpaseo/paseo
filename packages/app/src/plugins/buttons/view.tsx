@@ -707,7 +707,10 @@ export function PluginHeaderButtons({
     <View
       accessibilityRole="toolbar"
       accessibilityLabel={t("workspace.header.actions.workspaceActions")}
-      style={styles.headerButtons}
+      style={[
+        styles.headerButtons,
+        compact ? styles.headerButtonsCompact : styles.headerButtonsWide,
+      ]}
     >
       {visible.map((entry) => (
         <ThemedPluginButton
@@ -738,7 +741,12 @@ const styles = StyleSheet.create((theme) => ({
   headerButtons: {
     flexDirection: "row",
     alignItems: "center",
-    gap: { xs: theme.spacing[1], md: theme.spacing[2] },
+  },
+  headerButtonsCompact: {
+    gap: theme.spacing[1],
+  },
+  headerButtonsWide: {
+    gap: theme.spacing[2],
   },
   headerButton: {
     height: HEADER_CONTROL_HEIGHT,

@@ -4,7 +4,8 @@ import { commitsPressOnPointerDown } from "@/constants/touch-timing";
 import { isNative } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { isMousePress } from "@/keyboard";
-import { usePanelStore } from "@/stores/panel-store";
+import { useLeadingPresentation } from "@/shell-layout/provider";
+import { usePanelStore, type LeftSidebarPresentation } from "@/stores/panel-store";
 import { acceptWorkspaceRowPress, acceptsWorkspaceRowPressDown } from "../accept";
 import { RowFeedback, type RowFeedbackHandle } from "./feedback";
 
@@ -18,7 +19,10 @@ export function useWorkspaceRowPress({
   selected: boolean;
 }) {
   const feedback = useRef<RowFeedbackHandle>(null);
-  const docked = usePanelStore((state) => state.layout.leftSidebar === "dock");
+  const leftSidebar = useLeadingPresentation();
+  const leftSidebarRef = useRef<LeftSidebarPresentation>(leftSidebar);
+  leftSidebarRef.current = leftSidebar;
+  const docked = leftSidebar === "dock";
   const touchFirst = useRevealsWithoutHover();
   // react-native-web holds press-in back 50ms unless told otherwise. A docked row that opens on
   // mouse-down cannot wait; a touch-first screen keeps the hold so a scroll start paints no fill.
@@ -26,11 +30,10 @@ export function useWorkspaceRowPress({
   /** Opens the row when this press commits on press-down. Returns whether it did. */
   const handlePressIn = useCallback(
     (event: GestureResponderEvent): boolean => {
-      const panel = usePanelStore.getState();
       const opensNow = acceptsWorkspaceRowPressDown({
         commitsOnPointerDown: commitsPressOnPointerDown,
         mouse: isMousePress(event),
-        sidebar: panel.layout.leftSidebar,
+        sidebar: leftSidebarRef.current,
       });
       if (opensNow) onPress();
       return opensNow;
@@ -45,7 +48,7 @@ export function useWorkspaceRowPress({
       cancelled,
       native: isNative,
       selected,
-      sidebar: panel.layout.leftSidebar,
+      sidebar: leftSidebarRef.current,
       target: panel.mobilePanel.target,
       // Paint on the native UI thread before navigation occupies JS; never wait for paint.
       acknowledge: () => {

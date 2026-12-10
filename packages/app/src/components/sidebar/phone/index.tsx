@@ -1,6 +1,5 @@
 import { useMemo, type ComponentType, type ReactNode } from "react";
 import { View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import {
   SidebarListBottomInsetsProvider,
@@ -18,6 +17,7 @@ import {
   TOUCH_TARGET,
 } from "@/components/ui/control-geometry";
 import { SidebarSectionRule } from "@/components/sidebar/sidebar-section-header";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
   shownSidebarItems,
   useSidebarArrangement,
@@ -34,23 +34,28 @@ import { PhonePluginsGroup } from "./internal/plugins-group";
 
 export type { PhoneMoreActions };
 
+const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
+
 /**
  * The phone sidebar's chrome around its list: what leads the list (Usage, the plugin items, and
  * the close button), and the controls floating over the list's bottom (Search, More, and New
  * workspace). `children` renders the list with what leads it; the list leaves room at its end for
- * the controls.
+ * the controls. When `enabled` is false, the wrapper providers stay mounted so the sidebar list
+ * keeps its tree identity across compact <-> wide transitions.
  */
 export function PhoneSidebarChrome({
+  enabled = true,
   closeButton,
   actions,
   children,
 }: {
+  enabled?: boolean;
   closeButton: ReactNode;
   actions: PhoneMoreActions;
   /** Renders the list, led by `top`, or what a plugin puts in the list's place, under `top`. */
   children: (top: ReactNode) => ReactNode;
 }) {
-  const insets = useSafeAreaInsets();
+  const { safeArea } = useViewportSnapshot();
   const { arrangement } = useSidebarArrangement("compact");
   const top = useMemo(
     () => ({
@@ -60,27 +65,29 @@ export function PhoneSidebarChrome({
     [arrangement],
   );
   const bottomInsets = useMemo<SidebarListBottomInsets>(
-    () => phoneFloatingControlsInsets(insets.bottom),
-    [insets.bottom],
+    () => (enabled ? phoneFloatingControlsInsets(safeArea.bottom) : NO_BOTTOM_INSETS),
+    [enabled, safeArea.bottom],
   );
-  const listTop = (
+  const listTop = enabled ? (
     <PhoneListTopView
       top={top}
       closeButton={closeButton}
-      rightInset={insets.right}
+      rightInset={safeArea.right}
       onBeforeNavigate={actions.closeSidebar}
     />
-  );
+  ) : undefined;
   return (
     <UsageSidebarRoot>
       <SidebarListBottomInsetsProvider insets={bottomInsets}>
         {children(listTop)}
       </SidebarListBottomInsetsProvider>
-      <PhoneFloatingControls
-        more={arrangement.more}
-        actions={actions}
-        bottomSafeArea={insets.bottom}
-      />
+      {enabled ? (
+        <PhoneFloatingControls
+          more={arrangement.more}
+          actions={actions}
+          bottomSafeArea={safeArea.bottom}
+        />
+      ) : null}
     </UsageSidebarRoot>
   );
 }

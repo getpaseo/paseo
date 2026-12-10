@@ -13,14 +13,13 @@ import {
   MIN_SIDEBAR_WIDTH,
   migratePanelState,
   PanelPersistedStateSchema,
+  reconcileOverlayTarget,
   selectIsAgentListOpen,
   selectIsCompactFileExplorerOpen,
   setMobilePanelTarget,
-  reconcileMobilePanel,
   type DesktopSidebarState,
   type MobilePanelView,
   type MobilePanelSelection,
-  type PanelLayout,
   type PanelLayoutInput,
   type SortOption,
 } from "./state";
@@ -31,7 +30,6 @@ export type {
   LeftSidebarPresentation,
   MobilePanelView,
   MobilePanelSelection,
-  PanelLayout,
   PanelLayoutInput,
   SortOption,
 } from "./state";
@@ -52,7 +50,6 @@ export type ExpandedPathsUpdate = string[] | ((currentPaths: string[]) => string
 export interface PanelState {
   // Mobile: React's durable target plus the generation that owns it.
   mobilePanel: MobilePanelSelection;
-  layout: PanelLayout;
 
   // Desktop: independent sidebar toggles
   desktop: DesktopSidebarState;
@@ -87,7 +84,11 @@ export interface PanelState {
   openAgentListForLayout: (input: PanelLayoutInput) => void;
   closeAgentListForLayout: (input: PanelLayoutInput) => void;
   toggleAgentListForLayout: (input: PanelLayoutInput) => void;
-  applyPanelLayout: (layout: PanelLayout) => void;
+  reconcileOverlayTarget: (input: {
+    allowLeading: boolean;
+    allowTrailing: boolean;
+    invalidateLeadingGesture: boolean;
+  }) => void;
 
   // File explorer settings actions
   setExpandedPathsForWorkspace: (workspaceKey: string, paths: ExpandedPathsUpdate) => void;
@@ -123,7 +124,6 @@ export const usePanelStore = create<PanelState>()(
     (set) => ({
       // Mobile always starts at agent view
       mobilePanel: { target: "agent", revision: 0 },
-      layout: { isCompact: false, leftSidebar: "hidden" },
 
       // Desktop defaults based on platform
       desktop: {
@@ -218,15 +218,10 @@ export const usePanelStore = create<PanelState>()(
             : dockAgentListPatch(state);
         }),
 
-      applyPanelLayout: (layout) =>
+      reconcileOverlayTarget: (input) =>
         set((state) => {
-          const mobilePanel = reconcileMobilePanel(state.mobilePanel, layout);
-          const layoutUnchanged =
-            state.layout.isCompact === layout.isCompact &&
-            state.layout.leftSidebar === layout.leftSidebar;
-          return mobilePanel === state.mobilePanel && layoutUnchanged
-            ? state
-            : { mobilePanel, layout };
+          const next = reconcileOverlayTarget(state.mobilePanel, input);
+          return next === state.mobilePanel ? state : { mobilePanel: next };
         }),
 
       setExpandedPathsForWorkspace: (workspaceKey, paths) =>

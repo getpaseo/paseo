@@ -64,14 +64,16 @@ export function OpenProjectScreen() {
     <View style={styles.container}>
       <MenuHeader borderless />
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-        <View style={styles.content}>
+        <View
+          style={[styles.content, isCompactLayout ? styles.contentCompact : styles.contentWide]}
+        >
           <View style={styles.logo}>
             <PaseoLogo size={52} />
           </View>
           {hosts.map((host) => (
             <HostError key={host.serverId} serverId={host.serverId} label={host.label} />
           ))}
-          <View style={styles.tiles}>
+          <View style={[styles.tiles, isCompactLayout ? styles.tilesCompact : styles.tilesWide]}>
             <HomeTile
               icon={FolderOpen}
               title={t("openProject.tiles.addProject.title")}
@@ -105,7 +107,12 @@ export function OpenProjectScreen() {
             ) : null}
           </View>
         </View>
-        <View style={styles.communityRow}>
+        <View
+          style={[
+            styles.communityRow,
+            isCompactLayout ? styles.communityRowCompact : styles.communityRowWide,
+          ]}
+        >
           <CommunityLinks />
         </View>
       </ScrollView>
@@ -141,6 +148,7 @@ interface HomeTileProps {
 function HomeTile({ icon: Icon, title, description, onPress, testID, accent }: HomeTileProps) {
   // useUnistyles is acceptable here: leaf component, off the hot path (home screen renders once).
   const { theme } = useUnistyles();
+  const isCompactLayout = useIsCompactFormFactor();
   const [hovered, setHovered] = useState(false);
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
@@ -150,10 +158,11 @@ function HomeTile({ icon: Icon, title, description, onPress, testID, accent }: H
   const pressableStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.tile,
+      isCompactLayout ? styles.tileCompact : styles.tileWide,
       hovered && styles.tileHovered,
       pressed && styles.tilePressed,
     ],
-    [hovered],
+    [hovered, isCompactLayout],
   );
 
   return (
@@ -189,11 +198,17 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     flexGrow: 1,
     flexShrink: 0,
-    justifyContent: { xs: "flex-start", md: "center" },
     alignItems: "center",
     gap: 0,
     padding: theme.spacing[6],
-    paddingTop: { xs: theme.spacing[12], md: theme.spacing[6] },
+  },
+  contentCompact: {
+    justifyContent: "flex-start",
+    paddingTop: theme.spacing[12],
+  },
+  contentWide: {
+    justifyContent: "center",
+    paddingTop: theme.spacing[6],
   },
   logo: {
     marginBottom: theme.spacing[8],
@@ -205,7 +220,6 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: "center",
   },
   tiles: {
-    marginTop: { xs: theme.spacing[6], md: theme.spacing[12] },
     width: "100%",
     maxWidth: 452,
     flexDirection: "row",
@@ -213,15 +227,27 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "flex-start",
     gap: theme.spacing[3],
   },
+  tilesCompact: {
+    marginTop: theme.spacing[6],
+  },
+  tilesWide: {
+    marginTop: theme.spacing[12],
+  },
   tile: {
-    width: { xs: "100%", md: 220 },
-    minHeight: { xs: 0, md: 132 },
     padding: theme.spacing[4],
     backgroundColor: theme.colors.surface1,
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.xl,
     gap: theme.spacing[3],
+  },
+  tileCompact: {
+    width: "100%",
+    minHeight: 0,
+  },
+  tileWide: {
+    width: 220,
+    minHeight: 132,
   },
   tileHovered: {
     backgroundColor: theme.colors.surface2,
@@ -245,13 +271,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   communityRow: {
     flexShrink: 0,
-    paddingBottom: {
-      xs: HEADER_INNER_HEIGHT_MOBILE + HEADER_TOP_PADDING_MOBILE + theme.spacing[2],
-      md: HEADER_INNER_HEIGHT + theme.spacing[2],
-    },
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
     gap: 0,
+  },
+  communityRowCompact: {
+    paddingBottom: HEADER_INNER_HEIGHT_MOBILE + HEADER_TOP_PADDING_MOBILE + theme.spacing[2],
+  },
+  communityRowWide: {
+    paddingBottom: HEADER_INNER_HEIGHT + theme.spacing[2],
   },
 }));

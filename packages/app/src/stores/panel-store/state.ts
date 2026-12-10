@@ -5,6 +5,7 @@ export type MobilePanelView = "agent" | "agent-list" | "file-explorer";
 export interface MobilePanelSelection {
   target: MobilePanelView;
   revision: number;
+  /** True when motion must snap immediately without animating (e.g. uncoordinated back or layout drop). */
   immediate?: boolean;
 }
 
@@ -29,11 +30,6 @@ export interface PanelLayoutInput {
 
 /** Sidebar presentation; suspended retains an overlay while Settings covers it. */
 export type LeftSidebarPresentation = "overlay" | "dock" | "hidden" | "suspended";
-
-/** The panels app chrome presents, which decide the mobile panel targets that can stay selected. */
-export interface PanelLayout extends PanelLayoutInput {
-  leftSidebar: LeftSidebarPresentation;
-}
 
 export interface PanelCoreState {
   mobilePanel: MobilePanelSelection;
@@ -92,26 +88,36 @@ export function dropOverlayAgentList(selection: MobilePanelSelection): MobilePan
   return {
     target: selection.target === "agent-list" ? "agent" : selection.target,
     revision: selection.revision + 1,
+    immediate: true,
   };
 }
 
 /**
- * Keeps only the targets the layout presents. The `file-explorer` target exists on compact layouts
- * only; a wide layout docks the Explorer instead, and a stale target there would block the
- * navigation swipe, which begins only from `agent`.
+ * Reconciles transient overlay targets against the solved shell placements in one atomic update.
+ * Drops any overlay target whose region no longer presents as an overlay (or suspended behind
+ * compact Settings), and bumps revision with `immediate: true` when leading loses overlay
+ * eligibility so in-flight opening gestures are invalidated immediately.
  */
-export function reconcileMobilePanel(
+export function reconcileOverlayTarget(
   selection: MobilePanelSelection,
-  layout: PanelLayout,
+  input: {
+    allowLeading: boolean;
+    allowTrailing: boolean;
+    invalidateLeadingGesture: boolean;
+  },
 ): MobilePanelSelection {
-  const sidebarReconciled =
-    layout.leftSidebar === "overlay" || layout.leftSidebar === "suspended"
-      ? selection
-      : dropOverlayAgentList(selection);
-  if (!layout.isCompact && sidebarReconciled.target === "file-explorer") {
-    return setMobilePanelTarget(sidebarReconciled, "agent");
+  const dropLeading = !input.allowLeading && selection.target === "agent-list";
+  const dropTrailing = !input.allowTrailing && selection.target === "file-explorer";
+  const nextTarget: MobilePanelView = dropLeading || dropTrailing ? "agent" : selection.target;
+  const mustInvalidate = input.invalidateLeadingGesture && !input.allowLeading;
+  if (nextTarget === selection.target && !mustInvalidate) {
+    return selection;
   }
-  return sidebarReconciled;
+  return {
+    target: nextTarget,
+    revision: selection.revision + 1,
+    immediate: true,
+  };
 }
 
 const ExplorerTabSchema = z.enum(["changes", "files", "pr"]);
