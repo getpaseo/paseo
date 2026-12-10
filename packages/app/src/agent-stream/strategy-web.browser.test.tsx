@@ -219,6 +219,8 @@ function mountTimeline(
     ) => act(() => render(segments, overrides)),
     hold: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge = "top") =>
       act(() => viewportRef.current!.holdRow(rowId, apply, triggerEdge)),
+    scrollToBottom: (reason: Parameters<StreamViewportHandle["scrollToBottom"]>[0]) =>
+      act(() => viewportRef.current!.scrollToBottom(reason)),
     rowTop: (id: string) =>
       rowElement(id).getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top,
     rowBottom: (id: string) =>
@@ -969,6 +971,93 @@ describe("web virtualizer reconcile stability", () => {
     await timeline.settle(4);
     act(() => setFooterHeight?.(null));
     await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("web prompt anchor", () => {
+  const PROMPT_VIEWPORT_HEIGHT = 400;
+
+  it.each([
+    { isMobileBreakpoint: true, inset: 16 },
+    { isMobileBreakpoint: false, inset: PROMPT_VIEWPORT_HEIGHT * 0.3 },
+  ])(
+    "keeps a sent prompt at its inset while the reply grows past the viewport (compact: $isMobileBreakpoint)",
+    async ({ isMobileBreakpoint, inset }) => {
+      const history = Array.from({ length: 20 }, (_, index) => row(index));
+      const timeline = mountTimeline(history, {
+        isMobileBreakpoint,
+        viewportHeight: PROMPT_VIEWPORT_HEIGHT,
+      });
+      await timeline.settle();
+      expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+      timeline.scrollToBottom("message-sent");
+      timeline.render({ liveHead: [row(100)] });
+      await timeline.settle();
+      expect(timeline.rowTop("message-100")).toBeCloseTo(inset, 0);
+
+      for (const height of [40, 200, 900]) {
+        timeline.render({ liveHead: [row(100), assistantRow(1, height)] });
+        await timeline.settle();
+        expect(timeline.rowTop("message-100")).toBeCloseTo(inset, 0);
+      }
+      // The reply has outgrown the room the prompt left, and the reader goes to get the rest.
+      expect(timeline.distanceFromEnd()).toBeGreaterThan(0);
+    },
+  );
+
+  it("leaves room below a prompt sent into a chat that fits the viewport", async () => {
+    const timeline = mountTimeline([row(0), row(1)], {
+      isMobileBreakpoint: true,
+      viewportHeight: PROMPT_VIEWPORT_HEIGHT,
+    });
+    await timeline.settle();
+
+    timeline.scrollToBottom("message-sent");
+    timeline.render({ liveHead: [row(100)] });
+    await timeline.settle();
+    expect(timeline.rowTop("message-100")).toBeCloseTo(16, 0);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    timeline.render({ liveHead: [row(100), assistantRow(1, 120)] });
+    await timeline.settle();
+    expect(timeline.rowTop("message-100")).toBeCloseTo(16, 0);
+  });
+
+  it("anchors the new prompt when the reader had scrolled away from the end", async () => {
+    const history = Array.from({ length: 30 }, (_, index) => row(index));
+    const timeline = mountTimeline(history, {
+      isMobileBreakpoint: true,
+      viewportHeight: PROMPT_VIEWPORT_HEIGHT,
+    });
+    await timeline.settle();
+    timeline.scrollUp(500);
+    await timeline.settle();
+
+    timeline.scrollToBottom("message-sent");
+    timeline.render({ liveHead: [row(100)] });
+    await timeline.settle();
+    expect(timeline.rowTop("message-100")).toBeCloseTo(16, 0);
+  });
+
+  it("follows the end again on a jump to the bottom after the reply outgrows the viewport", async () => {
+    const history = Array.from({ length: 20 }, (_, index) => row(index));
+    const timeline = mountTimeline(history, {
+      isMobileBreakpoint: true,
+      viewportHeight: PROMPT_VIEWPORT_HEIGHT,
+    });
+    await timeline.settle();
+    timeline.scrollToBottom("message-sent");
+    timeline.render({ liveHead: [row(100)] });
+    await timeline.settle();
+    timeline.render({ liveHead: [row(100), assistantRow(1, 900)] });
+    await timeline.settle();
+
+    timeline.scrollToBottom("jump-to-bottom");
+    await timeline.settle();
+    timeline.render({ liveHead: [row(100), assistantRow(1, 1200)] });
+    await timeline.settle();
     expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
   });
 });

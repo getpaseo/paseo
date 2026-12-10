@@ -70,6 +70,7 @@ interface BottomAnchorControllerDriver {
   beginUserScroll: () => void;
   endUserScroll: (params: { isAtEnd: boolean }) => void;
   detachByUser: () => void;
+  detachForPrompt: () => void;
   holdForDisclosure: () => void;
   releaseDisclosure: (params: { isAtEnd: boolean }) => void;
   handleViewportMetricsChange: (params: {
@@ -541,6 +542,12 @@ function createBottomAnchorControllerDriver(
       cancelPendingRequest("user_scrolled_away");
       setModeInternal("detached");
     },
+    // A sent prompt keeps its place near the top while the reply grows below it. Following
+    // resumes as after a user scroll: from the end of the content.
+    detachForPrompt() {
+      cancelPendingRequest("prompt_anchor");
+      setModeInternal("detached");
+    },
     // A disclosure keeps its trigger in place, so following output stops while it applies.
     holdForDisclosure() {
       cancelPendingRequest("disclosure");
@@ -762,6 +769,9 @@ export function useBottomAnchorController(input: {
     },
     detachByUser() {
       driverRef.current?.detachByUser();
+    },
+    detachForPrompt() {
+      driverRef.current?.detachForPrompt();
     },
     holdForDisclosure() {
       driverRef.current?.holdForDisclosure();

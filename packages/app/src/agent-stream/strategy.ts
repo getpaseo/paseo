@@ -56,6 +56,10 @@ export type DisclosureTriggerEdge = "top" | "bottom";
 export interface StreamViewportHandle {
   /** Give keyboard navigation back to the scrolling surface on web. */
   focus?: () => void;
+  /**
+   * "message-sent" anchors the sent prompt near the top of the viewport instead, and the reply
+   * grows below it without following (`prompt-anchor.ts`).
+   */
   scrollToBottom: (reason?: BottomAnchorLocalRequest["reason"]) => void;
   prepareForViewportChange: () => void;
   /**
