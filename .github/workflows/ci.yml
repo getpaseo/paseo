@@ -395,7 +395,7 @@ jobs:
       - name: Build server dependencies
         run: npm run build:server-deps
 
-      - name: Run file observation tests
+      - name: Run macOS regression tests
         run: |
           npm run test:unit --workspace=@getpaseo/server -- \
             src/server/file-observer \
@@ -404,19 +404,11 @@ jobs:
             src/utils/watch-directory.test.ts \
             src/server/workspace-git-service.observation.test.ts \
             src/server/workspace-git-service.observation.integration.test.ts \
-            --bail=1
-
-      - name: Verify Git process cleanup on macOS
-        run: |
-          npm run test:unit --workspace=@getpaseo/server -- \
             src/utils/run-git-command.posix.test.ts \
-            src/utils/run-git-command.windows-shell.test.ts --bail=1
-
-      - name: Verify path casing on macOS
-        run: |
-          npm run test:unit --workspace=@getpaseo/server -- \
+            src/utils/run-git-command.windows-shell.test.ts \
             src/server/agent/agent-storage.test.ts \
             src/utils/directory-suggestions.test.ts \
+            src/server/plugins/session-socket.posix.test.ts \
             --bail=1
 
       - name: Verify plugin compiler children are reaped
@@ -424,11 +416,6 @@ jobs:
           npm run test:unit --workspace=@getpaseo/server -- \
             src/server/plugins/index.posix.test.ts \
             -t "reaps compiler children" --bail=1
-
-      - name: Verify plugin session sockets survive a dead plugin child
-        run: |
-          npm run test:unit --workspace=@getpaseo/server -- \
-            src/server/plugins/session-socket.posix.test.ts --bail=1
 
   desktop-tests-ubuntu:
     name: desktop-tests (ubuntu-latest)
@@ -589,10 +576,10 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           E2E_WORKERS: "2"
-          # File groups are weighted by observed reporter durations.
-          # Share of the test list per shard, rebalanced from main and PR eight-shard
-          # durations so the slowest and fastest shards meet.
-          PWTEST_SHARD_WEIGHTS: "90:114:100:104:108:112:112:90"
+          # File groups are weighted by observed reporter durations from main run 48531098854
+          # after test cleanups and consolidations, shrinking the plugin-heavy shard 5 weight so
+          # all eight shards converge within ~1.3 minutes of wall clock.
+          PWTEST_SHARD_WEIGHTS: "102:120:104:84:64:107:114:105"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -101,15 +101,24 @@ import {
 
 let templateRepoRoot: string | null = null;
 let templateRepoDir: string | null = null;
+let templateBareRepoDir: string | null = null;
+
+function ensureTemplateRoot(): string {
+  if (!templateRepoRoot) {
+    templateRepoRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "checkout-git-template-")));
+  }
+  return templateRepoRoot;
+}
 
 function getTemplateRepoDir(): string {
   if (templateRepoDir) return templateRepoDir;
-  templateRepoRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "checkout-git-template-")));
-  templateRepoDir = join(templateRepoRoot, "repo");
+  templateRepoDir = join(ensureTemplateRoot(), "repo");
   mkdirSync(templateRepoDir, { recursive: true });
   execFileSync("git", ["init", "-b", "main"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
   writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
   execFileSync("git", ["add", "."], { cwd: templateRepoDir });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
@@ -118,11 +127,24 @@ function getTemplateRepoDir(): string {
   return templateRepoDir;
 }
 
+function getTemplateBareRepoDir(): string {
+  if (templateBareRepoDir) return templateBareRepoDir;
+  templateBareRepoDir = join(ensureTemplateRoot(), "bare.git");
+  execFileSync("git", ["init", "--bare", "-b", "main", templateBareRepoDir]);
+  execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateBareRepoDir });
+  return templateBareRepoDir;
+}
+
+function initBareRepo(targetDir: string): void {
+  cpSync(getTemplateBareRepoDir(), targetDir, { recursive: true });
+}
+
 afterAll(() => {
   if (templateRepoRoot) {
     rmSync(templateRepoRoot, { recursive: true, force: true });
     templateRepoRoot = null;
     templateRepoDir = null;
+    templateBareRepoDir = null;
   }
 });
 
@@ -254,7 +276,7 @@ function setupRemoteTrackingMain(
   remoteName = "origin",
 ): { remoteDir: string; cloneUpstream: () => string } {
   const remoteDir = join(tempDir, "remote.git");
-  execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+  initBareRepo(remoteDir);
   execFileSync("git", ["remote", "add", remoteName, remoteDir], { cwd: repoDir });
   execFileSync("git", ["push", "-u", remoteName, "main"], { cwd: repoDir });
 
@@ -994,7 +1016,7 @@ const x = 1;
     });
 
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
 
     const status = await getCheckoutStatus(repoDir);
@@ -1008,7 +1030,7 @@ const x = 1;
   it("reports ahead/behind relative to origin on the base branch", async () => {
     const remoteDir = join(tempDir, "remote.git");
     const cloneDir = join(tempDir, "clone");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -1065,7 +1087,7 @@ const x = 1;
   it("reports the fork remote, not origin, when the branch tracks a second remote", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
     const forkDir = join(tempDir, "fork.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", forkDir]);
+    initBareRepo(forkDir);
     execFileSync("git", ["remote", "add", "upstream", forkDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "upstream", "main"], { cwd: repoDir });
 
@@ -1095,7 +1117,7 @@ const x = 1;
 
   it("reports the upstream when the repo's only remote is not origin", async () => {
     const forkDir = join(tempDir, "fork.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", forkDir]);
+    initBareRepo(forkDir);
     execFileSync("git", ["remote", "add", "upstream", forkDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "upstream", "main"], { cwd: repoDir });
 
@@ -1152,7 +1174,7 @@ const x = 1;
   ])("does not publish to origin when $name sends the branch to a fork", async ({ key }) => {
     const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
     const forkDir = join(tempDir, "fork.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", forkDir]);
+    initBareRepo(forkDir);
     execFileSync("git", ["remote", "add", "fork", forkDir], { cwd: repoDir });
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     execFileSync("git", ["config", key, "fork"], { cwd: repoDir });
@@ -1204,7 +1226,7 @@ const x = 1;
     it("does not publish to origin when the branch's pushRemote sends it to a fork", async () => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
       const forkDir = join(tempDir, "fork.git");
-      execFileSync("git", ["init", "--bare", "-b", "main", forkDir]);
+      initBareRepo(forkDir);
       execFileSync("git", ["remote", "add", "fork", forkDir], { cwd: repoDir });
       execFileSync("git", ["checkout", "-b", "release"], { cwd: repoDir });
       execFileSync("git", ["config", "branch.release.pushRemote", "fork"], { cwd: repoDir });
@@ -1240,7 +1262,7 @@ const x = 1;
     it("pushes a branch that tracks a fork to the fork", async () => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
       const forkDir = join(tempDir, "fork.git");
-      execFileSync("git", ["init", "--bare", "-b", "main", forkDir]);
+      initBareRepo(forkDir);
       execFileSync("git", ["remote", "add", "fork", forkDir], { cwd: repoDir });
       execFileSync("git", ["checkout", "-b", "release"], { cwd: repoDir });
       commitFile(repoDir, "release.txt", "release\n", "release commit");
@@ -1272,7 +1294,7 @@ const x = 1;
   it("still publishes a never-pushed Paseo worktree branch to origin in a fork setup", async () => {
     const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
     const forkDir = join(tempDir, "fork.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", forkDir]);
+    initBareRepo(forkDir);
     execFileSync("git", ["remote", "add", "fork", forkDir], { cwd: repoDir });
     execFileSync("git", ["config", "remote.pushDefault", "fork"], { cwd: repoDir });
     const worktree = await createLegacyWorktreeForTest({
@@ -1307,7 +1329,7 @@ const x = 1;
   // Push's first push targets origin, so without origin a never-pushed branch has nowhere to go.
   it("reports a never-pushed branch and refuses its first push when origin is missing", async () => {
     const forkDir = join(tempDir, "fork.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", forkDir]);
+    initBareRepo(forkDir);
     execFileSync("git", ["remote", "add", "upstream", forkDir], { cwd: repoDir });
     execFileSync("git", ["checkout", "-b", "local-only"], { cwd: repoDir });
     commitFile(repoDir, "local-only.txt", "local\n", "local commit");
@@ -1513,7 +1535,7 @@ const x = 1;
     ])("does not push when $name", async ({ config }) => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir, "upstream");
       const forkDir = join(tempDir, "fork.git");
-      execFileSync("git", ["init", "--bare", "-b", "main", forkDir]);
+      initBareRepo(forkDir);
       execFileSync("git", ["remote", "add", "fork", forkDir], { cwd: repoDir });
       for (const [key, value] of config) {
         execFileSync("git", ["config", key, value], { cwd: repoDir });
@@ -1542,7 +1564,7 @@ const x = 1;
     it("pushes a Paseo worktree to the push refspec Paseo configured for it", async () => {
       setupRemoteTrackingMain(repoDir, tempDir, "upstream");
       const prRemoteDir = join(tempDir, "pr-remote.git");
-      execFileSync("git", ["init", "--bare", "-b", "main", prRemoteDir]);
+      initBareRepo(prRemoteDir);
       const worktree = await createLegacyWorktreeForTest({
         branchName: "contributor/feature",
         cwd: repoDir,
@@ -1606,7 +1628,7 @@ const x = 1;
   it("reports a PR worktree as not ahead when its branch is pushed to the configured PR remote", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
     const prRemoteDir = join(tempDir, "pr-remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", prRemoteDir]);
+    initBareRepo(prRemoteDir);
     execFileSync("git", ["checkout", "-b", "aaronzhongg/open-button-targets-active-file"], {
       cwd: repoDir,
     });
@@ -1647,7 +1669,7 @@ const x = 1;
     setupRemoteTrackingMain(repoDir, tempDir);
     const prRemoteDir = join(tempDir, "pr-remote.git");
     const prCloneDir = join(tempDir, "pr-clone");
-    execFileSync("git", ["init", "--bare", "-b", "main", prRemoteDir]);
+    initBareRepo(prRemoteDir);
     execFileSync("git", ["checkout", "-b", "aaronzhongg/open-button-targets-active-file"], {
       cwd: repoDir,
     });
@@ -2027,7 +2049,7 @@ const x = 1;
   it("uses the freshest comparison base for status and shortstat when local main is stale", async () => {
     const remoteDir = join(tempDir, "remote.git");
     const cloneDir = join(tempDir, "clone");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -2064,7 +2086,7 @@ const x = 1;
   it("does not count origin base commits as feature changes when local main is stale", async () => {
     const remoteDir = join(tempDir, "remote.git");
     const otherClone = join(tempDir, "other-clone");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -2202,7 +2224,7 @@ const x = 1;
   it("keeps an explicit origin base ref instead of stripping it to a stale local branch", async () => {
     const remoteDir = join(tempDir, "remote.git");
     const otherClone = join(tempDir, "other-clone");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -2230,7 +2252,7 @@ const x = 1;
 
   it("shows feature commits when the local and origin base branches are up to date", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
@@ -2709,7 +2731,7 @@ const x = 1;
 
   it("merges from the most-ahead base ref (origin/main when it is ahead)", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -2745,7 +2767,7 @@ const x = 1;
 
   it("merges from the most-ahead base ref (local main when it is ahead)", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -2811,7 +2833,7 @@ const x = 1;
 
   it("pulls the current branch from origin", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -2839,7 +2861,7 @@ const x = 1;
 
   it("invalidates GitHub cache after successful local git mutation paths", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -2856,7 +2878,7 @@ const x = 1;
 
   it("aborts pull on merge conflicts and leaves no merge in progress", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -2890,7 +2912,7 @@ const x = 1;
 
   it("aborts pull on rebase conflicts and leaves no rebase in progress", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
     execFileSync("git", ["config", "pull.rebase", "true"], { cwd: repoDir });
@@ -2935,7 +2957,7 @@ const x = 1;
 
   it("pushes the current branch to origin", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -3138,7 +3160,7 @@ const x = 1;
 
   it("lists merged local and remote branch suggestions with provenance", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -3204,7 +3226,7 @@ const x = 1;
 
   it("reports local and origin divergence for branch suggestions", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -3238,7 +3260,7 @@ const x = 1;
 
   it("resolves branch checkout targets with local precedence and origin normalization", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -3301,7 +3323,7 @@ const x = 1;
 
   it("checks out a remote-only branch as a local tracking branch", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -3338,7 +3360,7 @@ const x = 1;
 
   it("normalizes explicit origin input when checking out a remote-only branch", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
@@ -3375,7 +3397,7 @@ const x = 1;
 
   it("checks out the local branch when local and remote branches share a name", async () => {
     const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    initBareRepo(remoteDir);
     execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
     execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
     execFileSync("git", ["checkout", "-b", "feature/shared"], { cwd: repoDir });

@@ -892,25 +892,11 @@ async function holdPluginLifecycleQueue(
   };
 }
 
-async function capturePluginSurface(page: Page, testInfo: TestInfo, name: string): Promise<void> {
-  await page.screenshot({
-    path: testInfo.outputPath(name),
-    fullPage: true,
-    animations: "disabled",
-  });
-}
-
-/** The wait under test is the daemon's lifecycle queue, so the scenario has to spend real time. */
-async function waitPastFormerReloadDeadline(page: Page, requestedAt: number): Promise<void> {
-  const remaining = 66_000 - (Date.now() - requestedAt);
-  if (remaining > 0) await page.waitForTimeout(remaining);
-}
-
-test("keeps Reload pending past a minute while the plugin queue is busy", async ({
-  page,
-  pluginEnvironment,
-}, testInfo) => {
-  test.setTimeout(180_000);
+// The >60s RPC deadline contract is covered with fake timers in
+// packages/client/src/daemon-client.test.ts; this E2E test verifies the UI pending/settlement flow
+// against a real blocked daemon lifecycle queue without idling 66 wall-clock seconds.
+test("keeps Reload pending while the plugin queue is busy", async ({ page, pluginEnvironment }) => {
+  test.setTimeout(120_000);
   const { client, directory } = pluginEnvironment;
   const pluginDirectory = await createDirectoryPlugin(
     directory,
@@ -935,17 +921,9 @@ test("keeps Reload pending past a minute while the plugin queue is busy", async 
   try {
     await selectPluginPageAction(page, "e2e-plugin", "Reload");
     await reload.waitForRequest();
-    // Pending: the plugin's controls stay disabled, so a second action cannot be submitted.
-    await expectPluginActionPending(page, "e2e-plugin");
-    await capturePluginSurface(page, testInfo, "plugin-reload-pending.png");
-
-    await waitPastFormerReloadDeadline(page, reload.requestedAt());
-
-    // Past the former deadline the reload is still pending; a request timeout would have settled
-    // it and released the switch.
+    // Pending: the plugin's controls stay disabled with no premature error toast.
     await expectPluginActionPending(page, "e2e-plugin");
     await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
-    await capturePluginSurface(page, testInfo, "plugin-reload-past-deadline.png");
 
     await queue.release();
     await approveClientPluginsInUi(page, ["gated-build-plugin"]);
@@ -954,7 +932,6 @@ test("keeps Reload pending past a minute while the plugin queue is busy", async 
     expect(reload.requestCount()).toBe(1);
     await expectToast(page, "Reloaded e2e-plugin");
     await expectPluginOn(page, "e2e-plugin");
-    await capturePluginSurface(page, testInfo, "plugin-reload-completed.png");
   } finally {
     await queue.settle();
   }

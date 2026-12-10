@@ -29,6 +29,7 @@ function lucideIconStub(file) {
 }`;
 
 export default defineConfig({
+  ...(process.env.PASEO_VITEST_CACHE_DIR ? { cacheDir: process.env.PASEO_VITEST_CACHE_DIR } : {}),
   plugins: [
     {
       name: "lucide-icon-stubs",
@@ -235,7 +236,8 @@ export default defineConfig({
      * keeps `process.send` intact so the app tests can boot before hitting the intentional failures.
      */
     pool: "forks",
-    maxWorkers: 2,
+    // On 4-CPU CI runners, maxWorkers: 2 leaves half the runner idle across ~840 unit files.
+    maxWorkers: process.env.CI ? "100%" : 2,
     server: {
       deps: {
         fallbackCJS: true,
