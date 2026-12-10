@@ -1750,6 +1750,7 @@ export const DaemonGetStatusRequestSchema = z.object({
   type: z.literal("daemon.get_status.request"),
   requestId: z.string(),
   includeProviders: z.boolean().optional(),
+  forceRefresh: z.boolean().optional(),
 });
 
 export const DaemonGetPairingOfferRequestSchema = z.object({

@@ -65,8 +65,10 @@ import { listPaseoWorktrees, type PaseoWorktreeInfo } from "../utils/worktree.js
 import { READ_ONLY_GIT_ENV } from "./checkout-git-utils.js";
 import { classifyGitMetadataPath, getPrunedGitMetadataPaths } from "./git-metadata-event-rules.js";
 import {
+  collectWorkspaceGitRemoteRefs,
   fetchWorkspaceGitRemote,
   isGitFetchAuthError,
+  tryReadWorkspaceGitRefs,
   type WorkspaceGitFetchResult,
   type WorkspaceGitFetchObserver,
   type WorkspaceGitRemoteRefChange,
@@ -719,6 +721,9 @@ interface RepoGitTarget {
     { change: WorkspaceGitRemoteRefChange; expiresAtMs: number }
   >;
   knownRemoteRefs: Set<string> | null;
+  knownRefs: Map<string, string> | null;
+  packedRefsResolveInFlight: Promise<void> | null;
+  packedRefsResolvePending: boolean;
   closed: boolean;
 }
 
@@ -2871,6 +2876,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       bufferedFetchMetadataEvents: [],
       recentFetchRemoteRefChanges: new Map(),
       knownRemoteRefs: null,
+      knownRefs: null,
+      packedRefsResolveInFlight: null,
+      packedRefsResolvePending: false,
       closed: false,
     };
     this.repoTargets.set(repoGitRoot, repoTarget);
@@ -3008,13 +3016,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
                 : relevantEvents;
             if (immediateEvents.length > 0) {
               this.refreshWorkingTreeIgnoresFromRepoMetadataEvents(target, immediateEvents);
-              const routedRefreshes = this.routeRepoMetadataEvents(target, immediateEvents);
-              this.scheduleRepoMetadataRefresh(
-                target,
-                "git-metadata-watch",
-                routedRefreshes === null || [...routedRefreshes.values()].some((r) => r.structural),
-                routedRefreshes,
-              );
+              this.processRepoMetadataBatch(target, immediateEvents, "git-metadata-watch");
             }
           }
         },
@@ -3396,9 +3398,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     for (const [workspaceKey, refresh] of refreshes) {
       const workspaceTarget = this.workspaceTargets.get(workspaceKey);
       if (workspaceTarget) {
-        let scope: ScheduledWorkspaceGitRefreshOptions["scope"];
-        if (!refreshWorktree) {
-          scope = refresh.structural ? "structure" : "refs";
+        let scope: ScheduledWorkspaceGitRefreshOptions["scope"] = "refs";
+        if (refresh.structural) {
+          scope = refreshWorktree ? undefined : "structure";
         }
         if (refresh.refreshBase) {
           this.invalidateCheckoutDiffCache(workspaceTarget.cwd, "base");
@@ -3406,7 +3408,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             this.invalidateCheckoutDiffCache(workspaceTarget.latestFacts.worktreeRoot, "base");
           }
         }
-        if (refreshWorktree) {
+        if (refreshWorktree && refresh.structural) {
           const workingTreeTarget = this.getWorkingTreeWatchTargetForWorkspace(workspaceTarget);
           if (workingTreeTarget) {
             workingTreeTargets.add(workingTreeTarget);
@@ -4916,6 +4918,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!result || result.changes === null) {
       target.recentFetchRemoteRefChanges.clear();
       target.knownRemoteRefs = null;
+      target.knownRefs = null;
       this.flushBufferedFetchMetadataEvents(target);
       if (result && !result.error) {
         this.logger.warn(
@@ -4939,6 +4942,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       !setsEqual(target.knownRemoteRefs, result.remoteRefs);
     if (result.remoteRefs) {
       target.knownRemoteRefs = new Set(result.remoteRefs);
+    }
+    if (result.allRefs) {
+      target.knownRefs = new Map(result.allRefs);
     }
     target.recentFetchRemoteRefChanges.clear();
     for (const change of result.changes) {
@@ -4971,14 +4977,150 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (events.length === 0) {
       return;
     }
-    const routedRefreshes = this.routeRepoMetadataEvents(target, events);
-    this.scheduleRepoMetadataRefresh(
-      target,
-      "git-metadata-watch-after-fetch",
-      routedRefreshes === null ||
-        [...routedRefreshes.values()].some((refresh) => refresh.structural),
-      routedRefreshes,
+    this.processRepoMetadataBatch(target, events, "git-metadata-watch-after-fetch");
+  }
+
+  private isPackedRefStoreEvent(target: RepoGitTarget, event: FileChange): boolean {
+    const relative = target.paths.relative(event.path);
+    if (!relative) {
+      return false;
+    }
+    const effect = classifyGitMetadataPath("common", relative);
+    return (
+      effect.kind === "all" && (relative === "packed-refs" || relative.startsWith("reftable/"))
     );
+  }
+
+  private processRepoMetadataBatch(
+    target: RepoGitTarget,
+    events: FileChange[],
+    reason: string,
+  ): void {
+    const nonPackedEvents: FileChange[] = [];
+    const packedRefEvents: FileChange[] = [];
+    for (const event of events) {
+      if (this.isPackedRefStoreEvent(target, event)) {
+        packedRefEvents.push(event);
+      } else {
+        nonPackedEvents.push(event);
+      }
+    }
+
+    let scheduledRepoWide = false;
+    if (nonPackedEvents.length > 0) {
+      const routed = this.routeRepoMetadataEvents(target, nonPackedEvents);
+      scheduledRepoWide = routed === null;
+      this.scheduleRepoMetadataRefresh(target, reason, true, routed);
+    }
+
+    if (packedRefEvents.length === 0) {
+      return;
+    }
+
+    if (target.knownRefs === null) {
+      if (!scheduledRepoWide) {
+        target.knownRemoteRefs = null;
+        this.scheduleRepoMetadataRefresh(target, reason, true, null);
+      }
+      this.triggerPackedRefsResolution(target, reason, true);
+      return;
+    }
+
+    this.triggerPackedRefsResolution(target, reason, scheduledRepoWide);
+  }
+
+  private triggerPackedRefsResolution(
+    target: RepoGitTarget,
+    reason: string,
+    seedOnly: boolean,
+  ): void {
+    if (target.packedRefsResolveInFlight) {
+      target.packedRefsResolvePending = true;
+      return;
+    }
+
+    target.packedRefsResolveInFlight = (async () => {
+      let skipRefreshFirstPass = seedOnly;
+      do {
+        target.packedRefsResolvePending = false;
+        const after = await tryReadWorkspaceGitRefs(target.cwd, this.deps.runGitCommand);
+        if (target.closed || this.repoTargets.get(target.repoGitRoot) !== target) {
+          return;
+        }
+        this.applyPackedRefsSnapshot(target, reason, after, skipRefreshFirstPass);
+        skipRefreshFirstPass = false;
+      } while (target.packedRefsResolvePending && !target.closed);
+    })().finally(() => {
+      target.packedRefsResolveInFlight = null;
+    });
+  }
+
+  private applyPackedRefsSnapshot(
+    target: RepoGitTarget,
+    reason: string,
+    after: Map<string, string> | null,
+    skipRefresh: boolean,
+  ): void {
+    const before = target.knownRefs;
+    if (after === null) {
+      if (!skipRefresh) {
+        target.knownRemoteRefs = null;
+        target.knownRefs = null;
+        this.scheduleRepoMetadataRefresh(target, reason, true, null);
+      }
+      return;
+    }
+    if (before === null) {
+      target.knownRefs = after;
+      target.knownRemoteRefs = collectWorkspaceGitRemoteRefs(after);
+      if (!skipRefresh) {
+        this.scheduleRepoMetadataRefresh(target, reason, true, null);
+      }
+      return;
+    }
+
+    const changedRefs: string[] = [];
+    for (const [ref, oid] of after) {
+      if (before.get(ref) !== oid) {
+        changedRefs.push(ref);
+      }
+    }
+    for (const ref of before.keys()) {
+      if (!after.has(ref)) {
+        changedRefs.push(ref);
+      }
+    }
+
+    target.knownRefs = after;
+    const afterRemoteRefs = collectWorkspaceGitRemoteRefs(after);
+    if (skipRefresh) {
+      target.knownRemoteRefs = afterRemoteRefs;
+      return;
+    }
+
+    const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
+    let requiresRepoWideRefresh = false;
+    for (const ref of changedRefs) {
+      if (ref.startsWith("refs/remotes/")) {
+        const remoteRef = ref.slice("refs/remotes/".length);
+        if (target.knownRemoteRefs?.has(remoteRef)) {
+          this.routeRemoteBranchRef(target, remoteRef, refreshes, { narrow: true });
+        } else {
+          requiresRepoWideRefresh = true;
+          break;
+        }
+      } else if (ref.startsWith("refs/heads/")) {
+        const branch = ref.slice("refs/heads/".length);
+        this.routeLocalBranchRef(target, branch, refreshes);
+      }
+    }
+
+    target.knownRemoteRefs = afterRemoteRefs;
+    if (requiresRepoWideRefresh) {
+      this.scheduleRepoMetadataRefresh(target, reason, true, null);
+    } else if (refreshes.size > 0) {
+      this.scheduleRepoMetadataRefresh(target, reason, true, refreshes);
+    }
   }
 
   private removeWorkspaceListener(cwd: string, listener: WorkspaceGitListener): void {

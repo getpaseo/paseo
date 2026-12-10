@@ -3571,3 +3571,86 @@ test("grace-deadline timer does not race an in-flight refresh and stamp a newer 
     vi.useRealTimers();
   }
 });
+
+test("deduplicates concurrent shared-scope discovery and respects discoveryTtlMs, empty negative cache, and forceRefresh", async () => {
+  let now = 10_000;
+  let discoverCount = 0;
+  let globalAvailable = false;
+  let resolveSlowDiscover: (() => void) | null = null;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        discoverCount += 1;
+        if (resolveSlowDiscover) {
+          await new Promise<void>((resolve) => {
+            resolveSlowDiscover = resolve;
+          });
+        }
+        return globalAvailable ? [{ key: "acct", input: { id: "acct" } }] : [];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  // Concurrent calls coalesce into a single discover() call and cache empty (negative) results.
+  let releasePending!: () => void;
+  resolveSlowDiscover = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releasePending = resolve;
+  });
+  registry.unregister("omp");
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        discoverCount += 1;
+        await gate;
+        return globalAvailable ? [{ key: "acct", input: { id: "acct" } }] : [];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  const first = registry.listReports();
+  const second = registry.listReports();
+  expect(discoverCount).toBe(1);
+  releasePending();
+  await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
+
+  // Empty result stays cached within discoveryTtlMs even if binary becomes available.
+  globalAvailable = true;
+  now += 30_000;
+  await expect(registry.listReports()).resolves.toEqual([]);
+  expect(discoverCount).toBe(1);
+
+  // forceRefresh: true bypasses the cached discovery immediately.
+  const forced = await registry.listReports({ forceRefresh: true });
+  expect(forced).toHaveLength(1);
+  expect(discoverCount).toBe(2);
+
+  // Cached non-empty discovery persists inside TTL and expires after TTL.
+  now += 30_000;
+  await registry.listReports();
+  expect(discoverCount).toBe(2);
+  now += 35_000;
+  await registry.listReports();
+  expect(discoverCount).toBe(3);
+
+  // invalidateDiscovery clears cached discovery before TTL expires.
+  registry.invalidateDiscovery("omp");
+  await registry.listReports();
+  expect(discoverCount).toBe(4);
+});

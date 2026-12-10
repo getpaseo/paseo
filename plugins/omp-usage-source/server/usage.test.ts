@@ -535,6 +535,16 @@ describe("OmpUsageSource", () => {
       }),
     ).toEqual([]);
 
+    // Missing binary via Windows cmd.exe shim error treats it as unavailable cleanly.
+    const cmdMissingOmp = await writeFakeOmp(
+      "win-missing-omp.mjs",
+      `
+      process.stderr.write("'omp' is not recognized as an internal or external command,\\r\\noperable program or batch file.\\r\\n");
+      process.exit(1);
+      `,
+    );
+    expect(await source.discover({ kind: "global", launch: launchOf(cmdMissingOmp) })).toEqual([]);
+
     // Older omp without `usage` / `--json` (unknown flag)
     const oldFlagOmp = await writeFakeOmp(
       "old-flag-omp.mjs",

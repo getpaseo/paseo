@@ -68,7 +68,9 @@ export interface DaemonSessionOptions {
   listAgents: () => ManagedAgent[];
   listProjects: () => Promise<PersistedProjectRecord[]>;
   listWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
-  listProviderAvailability: () => Promise<ProviderAvailability[]>;
+  listProviderAvailability: (options?: {
+    forceRefresh?: boolean;
+  }) => Promise<ProviderAvailability[]>;
   /** Why this host's terminals cannot be served (held by a newer Paseo's worker), if so. */
   getTerminalsUnavailable?: () => string | null;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
@@ -102,7 +104,9 @@ export class DaemonSession {
   private readonly listAgents: () => ManagedAgent[];
   private readonly listProjects: () => Promise<PersistedProjectRecord[]>;
   private readonly listWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
-  private readonly listProviderAvailability: () => Promise<ProviderAvailability[]>;
+  private readonly listProviderAvailability: (options?: {
+    forceRefresh?: boolean;
+  }) => Promise<ProviderAvailability[]>;
   private readonly getTerminalsUnavailable: () => string | null;
   private readonly getWebSocketRuntimeMetrics: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   private readonly getObservationMetrics: DaemonSessionOptions["getObservationMetrics"];
@@ -290,7 +294,11 @@ export class DaemonSession {
     try {
       const pidInfo = await getPidLockInfo(this.paseoHome);
       const availability =
-        msg.includeProviders === false ? [] : await this.listProviderAvailability();
+        msg.includeProviders === false
+          ? []
+          : await this.listProviderAvailability(
+              msg.forceRefresh ? { forceRefresh: true } : undefined,
+            );
       const providers = availability.map((p) => ({
         provider: p.provider,
         available: p.available,
