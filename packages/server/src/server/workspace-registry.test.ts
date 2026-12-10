@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 
 import { beforeEach, afterEach, describe, expect, test } from "vitest";
 
@@ -811,5 +811,70 @@ describe("workspace registries", () => {
     expect(settlingWaiterWaited).toBe(true);
     expect(await workspaceRegistry.waitForDeferredPublication(record.workspaceId)).toBe(false);
     expect(events).toEqual(["mutation-start:upsert", "mutation-end:upsert", "waiter-resolved"]);
+  });
+
+  test("persists projectless workspaces in companion file so workspaces.json remains readable by older daemons", async () => {
+    await workspaceRegistry.initialize();
+    const owned = createPersistedWorkspaceRecord({
+      workspaceId: "wks_owned_rollback",
+      projectId: "prj_1",
+      cwd: "/tmp/owned",
+      kind: "directory",
+      displayName: "owned",
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+    });
+    const unowned = createPersistedWorkspaceRecord({
+      workspaceId: "wks_unowned_rollback",
+      projectId: null,
+      cwd: "/tmp/paseo/workspaces/wks_unowned_rollback",
+      kind: "directory",
+      isPaseoOwnedDirectory: true,
+      displayName: "Standalone",
+      createdAt: "2026-07-01T00:01:00.000Z",
+      updatedAt: "2026-07-01T00:01:00.000Z",
+    });
+
+    await workspaceRegistry.upsert(owned);
+    await workspaceRegistry.upsert(unowned);
+
+    const primaryRaw = JSON.parse(
+      readFileSync(path.join(tmpDir, "projects", "workspaces.json"), "utf8"),
+    ) as Array<Record<string, unknown>>;
+    expect(primaryRaw).toHaveLength(1);
+    expect(primaryRaw[0]).toMatchObject({
+      workspaceId: owned.workspaceId,
+      projectId: "prj_1",
+    });
+
+    const companionRaw = JSON.parse(
+      readFileSync(path.join(tmpDir, "projects", "workspaces.unowned.json"), "utf8"),
+    ) as Array<Record<string, unknown>>;
+    expect(companionRaw).toHaveLength(1);
+    expect(companionRaw[0]).toMatchObject({
+      workspaceId: unowned.workspaceId,
+      projectId: null,
+      isPaseoOwnedDirectory: true,
+    });
+
+    const reloaded = new FileBackedWorkspaceRegistry(
+      path.join(tmpDir, "projects", "workspaces.json"),
+      logger,
+    );
+    await reloaded.initialize();
+    expect((await reloaded.listAll()).map((w) => w.workspaceId).sort()).toEqual([
+      owned.workspaceId,
+      unowned.workspaceId,
+    ]);
+
+    await reloaded.remove(unowned.workspaceId);
+    const reloadedAfterRemove = new FileBackedWorkspaceRegistry(
+      path.join(tmpDir, "projects", "workspaces.json"),
+      logger,
+    );
+    await reloadedAfterRemove.initialize();
+    expect((await reloadedAfterRemove.listAll()).map((w) => w.workspaceId)).toEqual([
+      owned.workspaceId,
+    ]);
   });
 });

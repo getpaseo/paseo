@@ -1,7 +1,7 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
 
-import { createHostResolver, type HostOperations } from "./index.js";
+import { createHostResolver, createToolHosts, type HostOperations } from "./index.js";
 
 type Handler = ((event?: unknown) => void) | null;
 
@@ -1205,5 +1205,234 @@ test("older remote POSIX daemon preserves case and backslashes regardless of cal
     totalCount: 1,
     hasMore: false,
     agents: [expect.objectContaining({ agentId: "ag_lower" })],
+  });
+});
+
+test("routed host client advertises projectless_workspaces and rounds-trip isolation managed", async () => {
+  const hellos: Array<Record<string, unknown>> = [];
+  const workspacesOnRemote: Array<Record<string, unknown>> = [];
+  const agentsOnRemote: Array<Record<string, unknown>> = [];
+  const makeRemoteRoute = () => {
+    const messageListeners = new Set<(data: Uint8Array) => void>();
+    const closeListeners = new Set<(event: { code: number; reason: string }) => void>();
+    const reply = (message: object) => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ type: "session", message }));
+      for (const listener of messageListeners) {
+        listener(bytes);
+      }
+    };
+    return {
+      send(data: Uint8Array) {
+        const frame = JSON.parse(new TextDecoder().decode(data)) as {
+          type: string;
+          capabilities?: Record<string, unknown>;
+          message?: Record<string, unknown>;
+        };
+        if (frame.type === "hello") {
+          hellos.push(frame.capabilities ?? {});
+          reply({
+            type: "status",
+            payload: {
+              status: "server_info",
+              serverId: "srv_modern_projectless",
+              hostname: null,
+              version: null,
+              features: {
+                ownedSubscriptions: true,
+                discoveryQuery: true,
+                projectlessWorkspaces: true,
+              },
+            },
+          });
+          return;
+        }
+        if (frame.type !== "session" || !frame.message) return;
+        const msg = frame.message;
+        const supportsProjectless = hellos.at(-1)?.projectless_workspaces === true;
+        if (msg.type === "workspace.create.request") {
+          const source = msg.source as { kind: string };
+          if (source.kind === "managed_directory") {
+            const created = {
+              id: "wks_managed_remote_1",
+              projectId: null,
+              projectDisplayName: null,
+              projectRootPath: null,
+              workspaceDirectory: "/remote/paseo/workspaces/wks_managed_remote_1",
+              projectKind: null,
+              workspaceKind: "directory",
+              name: (msg.title as string | undefined) ?? "New workspace",
+              title: (msg.title as string | undefined) ?? null,
+              archivingAt: null,
+              status: "done",
+              statusEnteredAt: null,
+              activityAt: null,
+              updatedAt: "2026-07-01T00:00:00.000Z",
+              createdAt: "2026-07-01T00:00:00.000Z",
+              lastUserMessageAt: null,
+              diffStat: { additions: 0, deletions: 0 },
+              scripts: [],
+              labels: [],
+              metadata: {},
+              gitRuntime: null,
+              githubRuntime: null,
+            };
+            workspacesOnRemote.push(created);
+            agentsOnRemote.push({
+              agent: {
+                ...makeCompatAgentRecord({
+                  id: "ag_managed_remote_1",
+                  cwd: created.workspaceDirectory,
+                  workspaceId: created.id,
+                  title: "Remote task",
+                }),
+                provider: "codex",
+                model: "gpt-5.4",
+              },
+              project: null,
+            });
+            reply({
+              type: "workspace.create.response",
+              payload: {
+                requestId: msg.requestId,
+                workspace: created,
+                error: null,
+                setupTerminalId: null,
+              },
+            });
+          }
+          return;
+        }
+        if (msg.type === "fetch_workspaces_request") {
+          reply({
+            type: "fetch_workspaces_response",
+            payload: {
+              requestId: msg.requestId,
+              entries: supportsProjectless
+                ? workspacesOnRemote
+                : workspacesOnRemote.filter((w) => w.projectId !== null),
+              pageInfo: {
+                ...emptyPage,
+                totalCount: supportsProjectless ? workspacesOnRemote.length : 0,
+              },
+            },
+          });
+          return;
+        }
+        if (msg.type === "fetch_workspace_request") {
+          const found =
+            (supportsProjectless
+              ? workspacesOnRemote.find((w) => w.id === msg.workspaceId)
+              : undefined) ?? null;
+          reply({
+            type: "fetch_workspace_response",
+            payload: { requestId: msg.requestId, workspace: found, error: null },
+          });
+          return;
+        }
+        if (msg.type === "fetch_agents_request") {
+          reply({
+            type: "fetch_agents_response",
+            payload: {
+              requestId: msg.requestId,
+              entries: supportsProjectless
+                ? agentsOnRemote
+                : agentsOnRemote.filter((e) => e.project !== null),
+              pageInfo: {
+                ...emptyPage,
+                totalCount: supportsProjectless ? agentsOnRemote.length : 0,
+              },
+            },
+          });
+        }
+      },
+      close() {
+        for (const listener of closeListeners) {
+          listener({ code: 1000, reason: "closed" });
+        }
+      },
+      onMessage(listener: (data: Uint8Array) => void) {
+        messageListeners.add(listener);
+        return () => {
+          messageListeners.delete(listener);
+        };
+      },
+      onClose(listener: (event: { code: number; reason: string }) => void) {
+        closeListeners.add(listener);
+        return () => {
+          closeListeners.delete(listener);
+        };
+      },
+    };
+  };
+
+  const toolHosts = createToolHosts({
+    list: async () => ({
+      self: { serverId: "origin", label: "Origin" },
+      hosts: [{ serverId: "srv_modern_projectless", label: "Remote", status: "connected" }],
+    }),
+    openRoute: async ({ frame, ended }) => {
+      const route = makeRemoteRoute();
+      const unsubMsg = route.onMessage((bytes) => frame(new TextDecoder().decode(bytes)));
+      const unsubClose = route.onClose((ev) => ended(ev.code, ev.reason));
+      return {
+        send: (data: Uint8Array | string) =>
+          route.send(typeof data === "string" ? new TextEncoder().encode(data) : data),
+        close: () => {
+          unsubMsg();
+          unsubClose();
+          route.close();
+        },
+      };
+    },
+  } as never);
+
+  const routedResolver = createHostResolver({
+    serverId: "origin",
+    caller: () => null,
+    callerPolicy: { assertMutableLabels() {} },
+    local: {} as HostOperations,
+    hosts: () => toolHosts,
+  });
+
+  const created = await routedResolver.use("srv_modern_projectless", (host) =>
+    host.createWorkspace({ isolation: "managed", title: "Remote standalone" }, {} as never),
+  );
+  expect(hellos.at(-1)?.projectless_workspaces).toBe(true);
+  expect(created.structuredContent).toMatchObject({
+    workspaceId: "wks_managed_remote_1",
+    projectId: null,
+    isolation: "managed",
+  });
+
+  const listed = await routedResolver.use("srv_modern_projectless", (host) =>
+    host.listWorkspaces({}, {} as never),
+  );
+  expect(listed.structuredContent).toMatchObject({
+    totalCount: 1,
+    workspaces: [
+      {
+        workspaceId: "wks_managed_remote_1",
+        projectId: null,
+        project: null,
+        isolation: "managed",
+      },
+    ],
+  });
+
+  const inspected = await routedResolver.use("srv_modern_projectless", (host) =>
+    host.inspectWorkspace({ workspaceId: "wks_managed_remote_1" }, {} as never),
+  );
+  expect(inspected.structuredContent).toMatchObject({
+    workspaceId: "wks_managed_remote_1",
+    projectId: null,
+    isolation: "managed",
+  });
+
+  const listedAgents = await routedResolver.use("srv_modern_projectless", (host) =>
+    host.listAgents({ workspaceId: "wks_managed_remote_1" }, {} as never),
+  );
+  expect(listedAgents.structuredContent).toMatchObject({
+    totalCount: 1,
+    agents: [{ agentId: "ag_managed_remote_1", workspaceId: "wks_managed_remote_1" }],
   });
 });

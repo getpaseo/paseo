@@ -1,6 +1,7 @@
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { AgentActiveTurnBehavior, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
@@ -172,6 +173,7 @@ export function createToolHosts(hosts: ConnectedHosts): ToolHosts {
       const client = new DaemonClient({
         url: "ws://host-route/ws",
         clientId: randomUUID(),
+        capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
         transportFactory,
         reconnect: { enabled: false },
       });
