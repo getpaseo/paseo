@@ -573,6 +573,50 @@ test.describe("Sidebar workspace list", () => {
     }
   });
 
+  test("workspace hover card closes while dragging a pinned row and reopens on hover after drop", async ({
+    page,
+  }) => {
+    const first = await seedWorkspace({ repoPrefix: "sidebar-hover-drag-1-", title: "Drag row 1" });
+    try {
+      const second = await seedWorkspace({
+        repoPrefix: "sidebar-hover-drag-2-",
+        title: "Drag row 2",
+      });
+      try {
+        await first.client.setWorkspacePinned(first.workspaceId, true);
+        await second.client.setWorkspacePinned(second.workspaceId, true);
+        await gotoAppShell(page);
+        const firstRow = await waitForSidebarWorkspace(page, first.workspaceId);
+        const secondRow = await waitForSidebarWorkspace(page, second.workspaceId);
+
+        await firstRow.hover();
+        await expectOnlyWorkspaceHoverCardFor(page, first.workspaceName);
+
+        const firstBox = await firstRow.boundingBox();
+        const secondBox = await secondRow.boundingBox();
+        if (!firstBox || !secondBox) throw new Error("Expected visible pinned workspace rows");
+
+        await page.mouse.down();
+        await page.mouse.move(
+          secondBox.x + secondBox.width / 2,
+          secondBox.y + secondBox.height / 2,
+          { steps: 6 },
+        );
+        await expectWorkspaceHoverCardClosed(page);
+        await page.mouse.up();
+
+        await movePointerAwayFromWorkspaceHoverCard(page);
+        await expectWorkspaceHoverCardClosed(page);
+        await firstRow.hover();
+        await expectOnlyWorkspaceHoverCardFor(page, first.workspaceName);
+      } finally {
+        await second.cleanup();
+      }
+    } finally {
+      await first.cleanup();
+    }
+  });
+
   test("marks a finished workspace unread until it is opened again", async ({ page }) => {
     const workspace = await seedMockAgentWorkspace({
       repoPrefix: "sidebar-mark-unread-",
@@ -627,7 +671,8 @@ test.describe("Mobile sidebar panelState transition", () => {
     await openMobileAgentSidebar(page);
     await expectMobileAgentSidebarVisible(page);
 
-    const firstRow = await page.getByTestId("sidebar-global-new-workspace").boundingBox();
+    // Usage leads the phone list by default.
+    const firstRow = await page.locator('[data-testid="sidebar-usage"]:visible').boundingBox();
     const closeButton = await page.getByTestId("sidebar-close").boundingBox();
     if (!firstRow || !closeButton) throw new Error("first nav row and close button must render");
     expect(closeButton.x).toBeGreaterThanOrEqual(firstRow.x + firstRow.width);

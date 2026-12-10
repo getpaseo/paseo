@@ -483,6 +483,7 @@ export type AgentStreamEvent =
       usage?: AgentUsage;
       turnId?: string;
       metrics?: AgentMetric[];
+      nextTurnPending?: boolean;
     }
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   | {
@@ -505,7 +506,13 @@ export type AgentStreamEvent =
       diagnostic?: string;
       turnId?: string;
     }
-  | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  | {
+      type: "turn_canceled";
+      provider: AgentProvider;
+      reason: string;
+      turnId?: string;
+      nextTurnPending?: boolean;
+    }
   | {
       type: "timeline";
       item: AgentTimelineItem;
@@ -610,8 +617,27 @@ export interface McpToolRef extends McpToolIdentity {
   kind: "mcp";
 }
 
+/** A tool the provider reports without an MCP identity, by the provider's own name for it. */
+export interface NativeToolRef {
+  kind: "tool";
+  name: string;
+}
+
+export type ToolRef = McpToolRef | NativeToolRef;
+
+export type UnmatchedPermissionBehavior = "ask" | "deny";
+
+/**
+ * How the daemon answers the permission requests and questions an agent raises. It sits on top of
+ * the provider's mode: it only decides requests the provider sends to the daemon.
+ */
 export interface ToolPolicy {
-  preapproved: McpToolRef[];
+  /** Approved without asking anyone. */
+  preapproved: ToolRef[];
+  /** What happens to every other request. Defaults to "ask". */
+  unmatched?: UnmatchedPermissionBehavior;
+  /** What the agent is told when "deny" refuses a request. */
+  denyMessage?: string;
 }
 
 export interface AgentSessionConfig {

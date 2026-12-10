@@ -117,7 +117,7 @@ export type WorkspaceRanker = (
   workspaces: readonly CommandCenterWorkspaceResult[],
   query: string,
   options?: { keepUnmatched?: boolean },
-) => CommandCenterWorkspaceResult[];
+) => readonly CommandCenterWorkspaceResult[];
 
 /**
  * Rank workspaces for a query, best match first. A workspace matches on its own title, project,
@@ -132,6 +132,9 @@ export type WorkspaceRanker = (
  *
  * The ranker remembers the row it made for each workspace and agent, so a row matched through
  * the same agent is the same object on every keystroke and its list row does not re-render.
+ * It also remembers its last ranking of each list: the sections rebuild when any of their
+ * sources changes, such as the host's archived matches landing after a keystroke, and the
+ * active workspaces need not be ranked again for the same query.
  */
 export function createWorkspaceRanker(): WorkspaceRanker {
   const viaAgent = new WeakMap<
@@ -156,7 +159,25 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     return row;
   }
 
+  const rankings = new WeakMap<
+    readonly CommandCenterWorkspaceResult[],
+    { query: string; keepUnmatched: boolean; ranked: readonly CommandCenterWorkspaceResult[] }
+  >();
+
   return (workspaces, query, options = {}) => {
+    const keepUnmatched = options.keepUnmatched ?? false;
+    const last = rankings.get(workspaces);
+    if (last && last.query === query && last.keepUnmatched === keepUnmatched) return last.ranked;
+    const ranked = rank(workspaces, query, keepUnmatched);
+    rankings.set(workspaces, { query, keepUnmatched, ranked });
+    return ranked;
+  };
+
+  function rank(
+    workspaces: readonly CommandCenterWorkspaceResult[],
+    query: string,
+    keepUnmatched: boolean,
+  ): CommandCenterWorkspaceResult[] {
     if (!query.trim()) return [...workspaces].sort(compareByRecency);
 
     const changeRequestNumber = parseChangeRequestQuery(query);
@@ -181,7 +202,7 @@ export function createWorkspaceRanker(): WorkspaceRanker {
         });
       } else if (own || changeRequestHit) {
         matches.push({ workspace, via: OWN_MATCH, candidate: own, agent: null, changeRequestHit });
-      } else if (options.keepUnmatched) {
+      } else if (keepUnmatched) {
         matches.push({
           workspace,
           via: HOST_MATCH,
@@ -195,5 +216,5 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     return matches.map((match) =>
       match.agent ? matchedThrough(match.workspace, match.agent) : match.workspace,
     );
-  };
+  }
 }

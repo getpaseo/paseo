@@ -129,11 +129,11 @@ describe("toolbar glyphs and spacing", () => {
     expect(toolbarSlot()).toEqual({ width: TOOLBAR_DISC_SIZE, height: TOOLBAR_DISC_SIZE });
   });
 
-  it("paints touch toolbar glyphs at the header icons' 20pt and 1.5px stroke and leaves pointer unchanged", () => {
+  it("paints touch toolbar glyphs at the header icons' 20pt and touch stroke and leaves pointer unchanged", () => {
     const pointerGlyph = { size: 16, strokeWidth: 1.5, tone: "muted" };
     expect(toolbarGlyphsFor("touch").icon).toEqual({
       size: 20,
-      strokeWidth: 1.5,
+      strokeWidth: 1.75,
       tone: "foreground",
     });
     expect(toolbarGlyphsFor("pointer")).toEqual({ icon: pointerGlyph, label: pointerGlyph });
@@ -147,7 +147,7 @@ describe("toolbar glyphs and spacing", () => {
   it("keeps a touch glyph beside a label at the label's 20pt scale", () => {
     expect(toolbarGlyphsFor("touch").label).toEqual({
       size: 20,
-      strokeWidth: 1.5,
+      strokeWidth: 1.75,
       tone: "muted",
     });
     expect(TOOLBAR_GLYPH_SIZES.label).toEqual({ xs: 20, md: 16 });

@@ -100,6 +100,8 @@ function createServer(
   const agentManager = {
     subscribe: vi.fn(() => () => {}),
     onStop: () => () => {},
+    setQueuedFollowUpHook: vi.fn(),
+    releasePendingTurnClaim: vi.fn(),
     setAgentAttentionCallback: vi.fn(),
     getAgent: vi.fn(() => ({ workspaceId: WORKSPACE_ID, pendingPermissions: new Map() })),
     getLastAssistantMessage: vi.fn(async () => null),

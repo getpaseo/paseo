@@ -114,6 +114,8 @@ test.describe("on a phone", () => {
 
       await expectDoc(page, "/docs/plugins", "Plugin quickstart");
       await expect(sidebar(page).getByRole("link", { name: "API reference" })).toBeVisible();
+      // The menu fades out for 150 ms; reopening it mid-fade can leave the old one in the page.
+      await expect(page.getByRole("menu")).toHaveCount(0);
     });
 
     await test.step("closes the product menu before the drawer on Escape", async () => {

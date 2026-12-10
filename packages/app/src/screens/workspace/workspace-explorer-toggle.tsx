@@ -51,7 +51,6 @@ function WorkspaceExplorerToggle({
     >
       <ThemedPanelRight
         size={iconButtonChromeGlyphSize("large")}
-        strokeWidth={1.5}
         uniProps={mobile ? mutedIconColorMapping : extraMutedIconColorMapping}
       />
     </HeaderToggleButton>

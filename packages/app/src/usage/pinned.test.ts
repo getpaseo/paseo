@@ -4,6 +4,7 @@ import {
   canPinBalance,
   choosePinnedUsageLayout,
   resolvePinnedUsage,
+  resolveUsageSidebarItem,
   type PinnedUsageSource,
   type PinnedUsageValue,
 } from "./pinned";
@@ -104,6 +105,36 @@ describe("choosePinnedUsageLayout", () => {
     expect(choosePinnedUsageLayout({ ...widths, available: 999, labelsWidth: null })).toBeNull();
     expect(choosePinnedUsageLayout({ ...widths, available: 999, compactWidth: null })).toBeNull();
     expect(choosePinnedUsageLayout({ ...widths, available: 999, valuesWidth: null })).toBeNull();
+  });
+});
+
+describe("resolveUsageSidebarItem", () => {
+  const summary: PinnedUsageSource[] = [
+    { key: "claude:default", icon: null, hasError: false, values: [] },
+  ];
+
+  it("holds a placeholder while the host connects or its first report list loads", () => {
+    expect(
+      resolveUsageSidebarItem({ hostPending: true, reportsSettled: true, sources: [] }),
+    ).toEqual({ kind: "loading" });
+    expect(
+      resolveUsageSidebarItem({ hostPending: false, reportsSettled: false, sources: [] }),
+    ).toEqual({ kind: "loading" });
+  });
+
+  it("shows the summary as soon as a pinned value has data, even while other reports load", () => {
+    expect(
+      resolveUsageSidebarItem({ hostPending: false, reportsSettled: false, sources: summary }),
+    ).toEqual({ kind: "summary", sources: summary, complete: false });
+    expect(
+      resolveUsageSidebarItem({ hostPending: false, reportsSettled: true, sources: summary }),
+    ).toEqual({ kind: "summary", sources: summary, complete: true });
+  });
+
+  it("is a plain Usage entry once loading settles with nothing pinned to show", () => {
+    expect(
+      resolveUsageSidebarItem({ hostPending: false, reportsSettled: true, sources: [] }),
+    ).toEqual({ kind: "entry" });
   });
 });
 

@@ -8,6 +8,14 @@ import { join, relative } from "node:path";
 // workspace root live in their workspace's own node_modules, and patch-package resolves
 // the patch's node_modules/... paths relative to its working directory.
 const patchedPackages = [
+  // Wait 1000 ms (react-navigation#13217) instead of 100 ms for browser popstate after
+  // history.go(n), and track the target entry id + replacement path so a late popstate settles
+  // in place instead of triggering the user-Back resetRoot listener (#9189, expo/expo#50374).
+  // Remove when the installed expo-router includes this fix.
+  {
+    nodeModulesPath: "node_modules/expo-router",
+    patchPrefix: "expo-router+",
+  },
   // Backport for expo-modules-core 57.0.23: https://github.com/expo/expo/pull/49634.
   // Also retain in-flight picker callbacks across same-process Activity recreation (#7557).
   // Remove when the installed Expo SDK includes both Activity recreation fixes.
@@ -18,6 +26,8 @@ const patchedPackages = [
   // Registry cleanup: remove after react-native-unistyles ships
   // https://github.com/jpudysz/react-native-unistyles/pull/1203.
   // Adaptive themes: keep until colorScheme reads no longer consume listener-owned media changes.
+  // Adaptive themes: also keep setAdaptiveThemes(true) from leaving a `:root.<theme>` class that
+  // outranks the OS color scheme rules (#12536, jpudysz/react-native-unistyles#1411).
   // withUnistyles: also keep the uniProps filter until upstream consumes its control prop.
   // Android configuration: backport 3.5.3; remove the two NativePlatform hunks at >= 3.5.3.
   // https://github.com/jpudysz/react-native-unistyles/compare/v3.5.2...v3.5.3
@@ -68,6 +78,9 @@ const patchedPackages = [
   // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
   // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
   // on launch. No upstream fix.
+  // A nested list measures its position in that container again when a drag begins: content above
+  // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
+  // autoscroll then worked from the old position. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",

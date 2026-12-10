@@ -16,6 +16,7 @@ import {
   openSettingsFromCompactSidebar,
   captureCompactSidebarContext,
   expectCompactSidebarOpen,
+  expectCompactSidebarListOnScreen,
   closeCompactSidebar,
   scrollSettingsSidebarToEnd,
   revealSettingsSidebarSection,
@@ -84,8 +85,14 @@ import { expectHostsSettingsOpen, manageHostsButton } from "../support/helpers/h
 import { getServerId } from "../support/helpers/server-id";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
+import {
+  openCommandCenterWithShortcut,
+  selectCommandCenterTab,
+} from "../support/helpers/command-center";
+import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { chooseFromPhoneMore } from "../support/helpers/phone-sidebar";
 
 async function openWorkspace(
   page: import("@playwright/test").Page,
@@ -589,6 +596,10 @@ test.describe("Settings — compact master-detail", () => {
     await openWorkspace(page, workspace);
     await openCompactSidebar(page);
     await expectCompactSidebarOpen(page);
+    const workspaceRow = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
+    );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     const expectContextPreserved = await captureCompactSidebarContext(page);
     const openingFrames = await captureCompactSidebarReturn(page, () =>
       openSettingsFromCompactSidebar(page),
@@ -601,7 +612,9 @@ test.describe("Settings — compact master-detail", () => {
     expect(openingFrames.every((frame) => frame.sidebarVisible || frame.settingsVisible)).toBe(
       true,
     );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await openSettingsSection(page, "appearance");
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await goBackInSettings(page);
     const frames = await captureCompactSidebarReturn(page, () => closeCompactSettings(page));
     await writeFile(
@@ -619,9 +632,11 @@ test.describe("Settings — compact master-detail", () => {
     expect(
       workspaceFrames.every((frame) => Math.abs((frame.closeX ?? Infinity) - firstX!) < 1),
     ).toBe(true);
-    await expectCompactSidebarOpen(page);
+    await expectCompactSidebarListOnScreen(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await expectContextPreserved();
     await openSettingsFromCompactSidebar(page);
+    await expect(page.getByTestId("sidebar-close")).toBeHidden();
     const backFrames = await captureCompactSidebarReturn(page, async () => {
       await page.goBack();
     });
@@ -638,7 +653,61 @@ test.describe("Settings — compact master-detail", () => {
     );
     expect(backWorkspaceFrames.length).toBeGreaterThan(0);
     expect(backWorkspaceFrames.every((frame) => frame.sidebarVisible)).toBe(true);
+    await expectCompactSidebarListOnScreen(page);
+    await closeCompactSidebar(page);
+  });
+
+  test("explicit navigation to the originating workspace from compact Settings does not reopen the sidebar", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-explicit-return-" });
+    await openWorkspace(page, workspace);
+    await openCompactSidebar(page);
     await expectCompactSidebarOpen(page);
+    await openSettingsFromCompactSidebar(page);
+
+    await openCommandCenterWithShortcut(page);
+    const panel = page.getByTestId("command-center-panel");
+    await selectCommandCenterTab(panel, "Workspaces");
+    await panel
+      .getByTestId(`command-center-workspace-${getServerId()}:${workspace.workspaceId}`)
+      .click();
+
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+    await expect(
+      page.getByRole("button", { name: "Open menu", exact: true }).first(),
+    ).toBeInViewport();
+    await expect(
+      page.getByRole("button", { name: "Close sidebar", exact: true }),
+    ).not.toBeInViewport();
+  });
+
+  test("status-grouped compact sidebar keeps the originating workspace selected through Settings", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-status-selection-" });
+    await openWorkspace(page, workspace);
+    await openCompactSidebar(page);
+    await expectCompactSidebarOpen(page);
+    await selectSidebarStatusGrouping(page);
+
+    const workspaceRow = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
+    );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await openSettingsFromCompactSidebar(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await openSettingsSection(page, "appearance");
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await goBackInSettings(page);
+    await closeCompactSettings(page);
+    await expectCompactSidebarOpen(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
     await closeCompactSidebar(page);
   });
 
@@ -739,7 +808,7 @@ test.describe("Settings — compact master-detail", () => {
 
     await openWorkspace(page, workspace);
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
-    await page.getByTestId("sidebar-hosts-trigger").click();
+    await chooseFromPhoneMore(page, "Hosts");
     await sidebarHostRowButton(page).click();
 
     await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "daemon"));
@@ -752,7 +821,7 @@ test.describe("Settings — compact master-detail", () => {
     await expectAppRoute(page, workspaceRoute);
 
     await test.step("the picker's cog opens Hosts and backs through the same way", async () => {
-      await page.getByTestId("sidebar-hosts-trigger").click();
+      await chooseFromPhoneMore(page, "Hosts");
       await manageHostsButton(page).click();
       await expectHostsSettingsOpen(page);
 
@@ -817,15 +886,15 @@ test.describe("Settings — compact master-detail", () => {
 
 async function measureDockedNavigation(page: import("@playwright/test").Page, width: number) {
   await page.setViewportSize({ width, height: 951 });
-  const history = page.getByRole("button", { name: /^History/ }).filter({ visible: true });
+  const schedules = page.getByRole("button", { name: /^Schedules/ }).filter({ visible: true });
   const settings = page
     .getByRole("button", { name: "Settings", exact: true })
     .filter({ visible: true });
-  await expect(history).toBeVisible();
+  await expect(schedules).toBeVisible();
   await expect(settings).toBeVisible();
   return {
     width,
-    history: await history.evaluate((el) => el.getBoundingClientRect().height),
+    schedules: await schedules.evaluate((el) => el.getBoundingClientRect().height),
     settings: await settings.evaluate((el) => el.getBoundingClientRect().height),
   };
 }
@@ -848,8 +917,8 @@ async function expectConsistentDockedNavigation(page: import("@playwright/test")
   for (const width of [600, 669, 719, 720]) {
     const narrow = await measureDockedNavigation(page, width);
     expect
-      .soft(narrow.history, `History keeps its wide-layout density at ${width}`)
-      .toBeCloseTo(wide.history, 0);
+      .soft(narrow.schedules, `Schedules keeps its wide-layout density at ${width}`)
+      .toBeCloseTo(wide.schedules, 0);
     expect
       .soft(narrow.settings, `Settings keeps its wide-layout density at ${width}`)
       .toBeCloseTo(wide.settings, 0);

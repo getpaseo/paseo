@@ -20,7 +20,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native/context";
 import * as Linking from "expo-linking";
-import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
+import { useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import {
   createContext,
   type ReactNode,
@@ -98,10 +98,11 @@ import {
 } from "@/navigation/host-runtime-bootstrap";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
+  resolveSettingsSidebarGesturesEnabled,
   useSettingsRouteEntry,
   useSettingsSidebarPresentation,
 } from "@/navigation/settings-presentation";
-import { ThemedStack } from "@/navigation/themed-stack";
+import { AppRootStack } from "@/navigation/root-stack";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { AgentNavigationListener } from "@/desktop/agent-navigation";
 import { LegacyAgentSkillsMigration } from "@/agent-skills/legacy-migration";
@@ -118,6 +119,12 @@ import { useFaviconStatus } from "@/hooks/use-favicon-status";
 import { reportNativeUserActivity } from "@/hooks/native-user-activity";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
+import {
+  createOpenProjectLaunchCoordinator,
+  getOpenProjectTargetServerId,
+  resolveOpenProjectHostChoiceMode,
+} from "@/hooks/open-project-launch";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useOpenProject } from "@/hooks/use-open-project";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
@@ -127,7 +134,6 @@ import { polyfillCrypto } from "@/polyfills/crypto";
 import {
   getHostRuntimeStore,
   hasConfiguredLocalDaemonOverride,
-  useHostRegistryLoaded,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHosts,
@@ -135,7 +141,8 @@ import {
 import { getDaemonStartService } from "@/runtime/daemon-start-service";
 import { usePanelStore, type LeftSidebarPresentation } from "@/stores/panel-store";
 import { flushDraftPersistStorage } from "@/stores/draft-store";
-import { getNextThemePreference, ICON_STROKE_WIDTH } from "@/styles/theme";
+import { getNextThemePreference } from "@/styles/theme";
+import { iconStrokeWidthForLayout } from "@/components/ui/control-geometry";
 import { useSessionStore } from "@/stores/session-store";
 import { WorkspaceLayoutModePublisher } from "@/workspace-tabs/layout-mode-publisher";
 import { installWebScrollbarStyles } from "@/styles/install-web-scrollbar-styles";
@@ -151,7 +158,6 @@ import {
   parseHostWorkspaceRouteFromPathname,
   parseServerIdFromPathname,
 } from "@/utils/host-routes";
-import { PluginCatalogSync } from "@/plugins";
 import { NotificationOpenRouter } from "@/notification-open/react";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
 
@@ -185,7 +191,6 @@ function ManagedDaemonSession({ daemon }: { daemon: HostProfile }) {
   return (
     <SessionProvider key={daemon.serverId} serverId={daemon.serverId} client={client}>
       <LegacyFavoriteProfileMigrationBootstrap serverId={daemon.serverId} client={client} />
-      <PluginCatalogSync serverId={daemon.serverId} client={client} />
     </SessionProvider>
   );
 }
@@ -456,16 +461,14 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       viewportWidth,
     }),
   });
-  const { presentation: sidebarPresentation, visible: sidebarVisible } =
-    useSettingsSidebarPresentation({
-      visible: chromeEnabled,
-      presentation: resolveLeftSidebarPresentation({
-        chromeEnabled,
-        isCompactLayout,
-        isFocusModeEnabled: isWorkspaceFocusModeEnabled,
-        desktopSidebarVisible,
-      }),
-    });
+  const sidebarPresentation = useSettingsSidebarPresentation(
+    resolveLeftSidebarPresentation({
+      chromeEnabled,
+      isCompactLayout,
+      isFocusModeEnabled: isWorkspaceFocusModeEnabled,
+      desktopSidebarVisible,
+    }),
+  );
   const applyPanelLayout = usePanelStore((state) => state.applyPanelLayout);
   // Publishes the layout to the store, which owns the panel targets each layout allows.
   useLayoutEffect(() => {
@@ -536,9 +539,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <FloatingPanelPortalHost />
       </AppearanceStyleBoundary>
       {isCompactLayout ? (
-        <CompactSidebarHost visible={sidebarVisible} interactive={chromeEnabled}>
-          {themedSidebarChrome}
-        </CompactSidebarHost>
+        <CompactSidebarHost interactive={chromeEnabled}>{themedSidebarChrome}</CompactSidebarHost>
       ) : null}
       <AppearanceStyleBoundary>
         <DownloadToast />
@@ -575,32 +576,30 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   );
 
   return (
-    <AppContainerLifetime sidebarGesturesEnabled={sidebarPresentation === "overlay"}>
+    <AppContainerLifetime
+      sidebarGesturesEnabled={resolveSettingsSidebarGesturesEnabled({
+        presentation: sidebarPresentation,
+        pathname,
+      })}
+    >
       <SheetHostScope enabled={isCompactLayout}>{surface}</SheetHostScope>
     </AppContainerLifetime>
   );
 }
 
-// Keep native scroll ranges and gesture hosts intact while Settings covers the sidebar.
+// Keep native scroll ranges and gesture hosts intact while Settings uses the sidebar slide.
 function CompactSidebarHost({
-  visible,
   interactive,
   children,
 }: {
-  visible: boolean;
   interactive: boolean;
   children: ReactNode;
 }) {
   return (
     <View
       collapsable={false}
-      dataSet={visible ? WINDOW_OVERLAY_HOST_DATASET : undefined}
-      style={[
-        layoutStyles.compactSidebarHost,
-        { opacity: visible ? 1 : 0 },
-        // DOM descendants can override pointer-events:none.
-        isWeb && !visible && { display: "none" },
-      ]}
+      dataSet={interactive ? WINDOW_OVERLAY_HOST_DATASET : undefined}
+      style={layoutStyles.compactSidebarHost}
       pointerEvents={interactive ? "box-none" : "none"}
       accessibilityElementsHidden={!interactive}
       importantForAccessibility={interactive ? "auto" : "no-hide-descendants"}
@@ -761,99 +760,78 @@ interface OpenProjectEventPayload {
   path?: unknown;
 }
 
-interface PendingOpenProjectRequest {
-  id: number;
-  serverId: string;
-  path: string;
-}
-
-let nextOpenProjectRequestId = 1;
-
 function OpenProjectListener() {
   const chooseHost = useHostChooser();
-  const hostRegistryLoaded = useHostRegistryLoaded();
-  const [request, setRequest] = useState<PendingOpenProjectRequest | null>(null);
-  const [pendingPath, setPendingPath] = useState<string | null>(null);
-  const openProject = useOpenProject(request?.serverId ?? null);
-
-  const openPathOnChosenHost = useCallback(
-    (path: string) => {
-      const nextPath = path.trim();
-      if (!nextPath) {
-        return;
-      }
-
-      if (!hostRegistryLoaded) {
-        setPendingPath(nextPath);
-        return;
-      }
-
-      chooseHost({
-        title: "Choose host",
-        onChooseHost: (serverId) => {
-          setRequest({
-            id: nextOpenProjectRequestId++,
-            serverId,
-            path: nextPath,
-          });
-        },
-      });
-    },
-    [chooseHost, hostRegistryLoaded],
+  const hosts = useHosts();
+  const hasHosts = hosts.length > 0;
+  const localDaemonServerId = useLocalDaemonServerId();
+  const isLocalHostRegistered =
+    localDaemonServerId !== null && hosts.some((host) => host.serverId === localDaemonServerId);
+  const { isWaitingForHost, startupBlocker } = useHostRuntimeBootstrapState();
+  const daemonStartIsRunning = useDaemonStartIsRunning();
+  const hasDaemonStartError = useDaemonStartLastError() !== null && !isLocalHostRegistered;
+  const [coordinator] = useState(createOpenProjectLaunchCoordinator);
+  const launchState = useSyncExternalStore(
+    coordinator.subscribe,
+    coordinator.getState,
+    coordinator.getState,
   );
+  const targetServerId = getOpenProjectTargetServerId(launchState);
+  const openProject = useOpenProject(targetServerId);
+  const isHostConnected = useHostRuntimeIsConnected(targetServerId ?? "");
+
+  // Wait for startup host sources and Retry blockers to clear. If local daemon startup
+  // failed while another host is online (no Retry screen), require explicit host choice
+  // so a local folder is never auto-sent to a remote host.
+  const hostChoiceMode = resolveOpenProjectHostChoiceMode({
+    isWaitingForHost,
+    daemonStartIsRunning,
+    hasDaemonStartError,
+    startupBlocker,
+  });
 
   useEffect(() => {
-    if (!hostRegistryLoaded || !pendingPath) {
-      return;
-    }
-    const nextPath = pendingPath;
-    setPendingPath(null);
-    openPathOnChosenHost(nextPath);
-  }, [hostRegistryLoaded, openPathOnChosenHost, pendingPath]);
-
-  useEffect(() => {
-    if (!request) {
-      return;
-    }
-    let cancelled = false;
-    void openProject(request.path).then((result) => {
-      if (cancelled) {
-        return null;
-      }
-
-      if (!result.ok) {
-        setRequest((current) => (current?.id === request.id ? null : current));
-        return null;
-      }
-
-      setRequest((current) => (current?.id === request.id ? null : current));
-      return null;
+    coordinator.sync({
+      hostChoiceMode,
+      hasHosts,
+      isHostConnected,
+      chooseHost,
+      openProject,
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [openProject, request]);
+  }, [
+    chooseHost,
+    coordinator,
+    hasHosts,
+    hostChoiceMode,
+    isHostConnected,
+    launchState,
+    openProject,
+  ]);
 
+  // Reading the pending path consumes it, so this effect must not re-run and discard the reply.
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
+    function queuePath(path: string) {
+      if (!disposed) {
+        coordinator.queuePath(path);
+      }
+    }
+
     void getDesktopHost()
       ?.getPendingOpenProject?.()
       ?.then((pending) => {
-        if (!disposed && pending) {
-          openPathOnChosenHost(pending);
+        if (pending) {
+          queuePath(pending);
         }
         return;
       })
       .catch(() => undefined);
 
-    // Listen for hot-start paths relayed via the second-instance event.
     void listenToDesktopEvent<OpenProjectEventPayload>("open-project", (payload) => {
-      if (disposed) {
-        return;
+      if (typeof payload?.path === "string") {
+        queuePath(payload.path);
       }
-      const nextPath = typeof payload?.path === "string" ? payload.path.trim() : "";
-      openPathOnChosenHost(nextPath);
     })
       .then((dispose) => {
         if (disposed) {
@@ -869,7 +847,7 @@ function OpenProjectListener() {
       disposed = true;
       unlisten?.();
     };
-  }, [openPathOnChosenHost]);
+  }, [coordinator]);
 
   return null;
 }
@@ -886,7 +864,6 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
     storeReady &&
     (pathname === "/open-project" ||
       pathname === "/new" ||
-      pathname === "/sessions" ||
       pathname === "/schedules" ||
       routeHasKnownHost);
 
@@ -898,46 +875,10 @@ function FaviconStatusSync() {
   return null;
 }
 
-const ROOT_STACK_SCREEN_OPTIONS = {
-  headerShown: false,
-  animation: "none" as const,
-};
-const ROOT_STACK_NESTED_NAVIGATOR_SCREENS = ["h/[serverId]"] as const;
-// Settings owns reactive typography leaves; its scroll and form state survive appearance edits.
-const ROOT_STACK_SCREEN_OWNED_APPEARANCE = ["settings/[section]"] as const;
-
 function RootStack() {
   const storeReady = useStoreReady();
   useNativeSplashLaunchCommit();
-  return (
-    <ThemedStack
-      screenOptions={ROOT_STACK_SCREEN_OPTIONS}
-      nestedNavigatorScreens={ROOT_STACK_NESTED_NAVIGATOR_SCREENS}
-      screenOwnedAppearance={ROOT_STACK_SCREEN_OWNED_APPEARANCE}
-    >
-      <Stack.Screen name="index" />
-      <Stack.Protected guard={storeReady}>
-        <Stack.Screen name="welcome" />
-        <Stack.Screen name="settings/index" />
-        <Stack.Screen name="settings/[section]" />
-        <Stack.Screen name="settings/hosts/index" />
-        <Stack.Screen name="new" />
-        <Stack.Screen name="open-project" />
-        <Stack.Screen name="sessions" />
-        <Stack.Screen name="schedules" />
-      </Stack.Protected>
-      <Stack.Screen name="h/[serverId]" />
-      <Stack.Screen name="settings/device-hosts/[serverId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/[hostSection]" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugins/[pluginId]/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugins/[pluginId]/[screenId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugin-directory/[owner]/[slug]" />
-      <Stack.Screen name="settings/hosts/[serverId]/projects/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/projects/[projectId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/providers/[providerId]" />
-    </ThemedStack>
-  );
+  return <AppRootStack storeReady={storeReady} />;
 }
 
 function WorkspaceRouteNavigationBridge() {
@@ -1020,6 +961,16 @@ function RootProviders({ children }: { children: ReactNode }) {
   );
 }
 
+/** Every glyph's stroke, heavier in touch layouts. Glyphs that set their own keep it. */
+function IconStrokeProvider({ children }: { children: ReactNode }) {
+  const isCompactLayout = useIsCompactFormFactor();
+  return (
+    <LucideProvider strokeWidth={iconStrokeWidthForLayout(isCompactLayout)}>
+      {children}
+    </LucideProvider>
+  );
+}
+
 function RootAppTree() {
   return (
     <GestureHandlerRootView
@@ -1028,7 +979,7 @@ function RootAppTree() {
       onTouchEnd={reportNativeUserActivity}
     >
       <View style={layoutStyles.surfaceFill}>
-        <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
+        <IconStrokeProvider>
           <AddHostProvider>
             <RootProviders>
               <RuntimeProviders>
@@ -1036,7 +987,7 @@ function RootAppTree() {
               </RuntimeProviders>
             </RootProviders>
           </AddHostProvider>
-        </LucideProvider>
+        </IconStrokeProvider>
       </View>
       <LaunchScreen />
     </GestureHandlerRootView>

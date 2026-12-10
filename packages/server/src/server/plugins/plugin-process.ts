@@ -657,7 +657,7 @@ export function createPluginWorker(options: {
       .catch((error) => console.error("Plugin API cleanup failed", error));
     hooks.close();
     agentTools.close();
-    subscriptions.releaseAll();
+    const releaseSubscriptions = subscriptions.releaseAll();
     for (const pending of pendingProviderConnections.values()) pending.tombstoned = true;
     for (const request of installationRequests.values())
       request.abort(new Error("Plugin is stopping"));
@@ -684,6 +684,7 @@ export function createPluginWorker(options: {
       console.error("Plugin cleanup failed", error);
     }
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await releaseSubscriptions;
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
     await sendAndWait({ type: "paseo_close" });
@@ -772,7 +773,14 @@ export function createPluginWorker(options: {
         return true;
       }
       void agentTools
-        .call(message.requestId, message.agent, message.name, message.input, paseo)
+        .call({
+          requestId: message.requestId,
+          agent: message.agent,
+          name: message.name,
+          input: message.input,
+          paseo,
+          notifications,
+        })
         .then((output) =>
           send({
             type: "result",

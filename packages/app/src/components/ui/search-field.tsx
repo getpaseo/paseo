@@ -1,18 +1,35 @@
-import { forwardRef, useCallback, useEffect, useMemo, useRef } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import {
+  Pressable,
   View,
   type NativeSyntheticEvent,
   type TextInputKeyPressEventData,
   type TextInputProps,
 } from "react-native";
 import Search from "lucide-react-native/icons/search";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { FormTextInput } from "@/components/ui/form-field";
+import {
+  FLOATING_CONTROL_CONTENT_SIZE,
+  FLOATING_CONTROL_SIZE,
+  floatingChrome,
+} from "@/components/ui/floating-control";
+import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { useIsCompactFormFactor } from "@/constants/layout";
 
 const ThemedSearch = withUnistyles(Search);
+const ThemedX = withUnistyles(X);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+// The X is cut out of the clear disc: drawn in the floating field's own fill.
+const floatingFillColorMapping = (theme: Theme) => ({ color: theme.colors.surface3 });
+
+/** The floating field's clear disc, and the X inside it at a 2pt line. */
+const FLOATING_CLEAR_DISC_SIZE = 20;
+const FLOATING_CLEAR_GLYPH_SIZE = ICON_SIZE.xs;
+const FLOATING_CLEAR_GLYPH_STROKE = 2;
 
 export interface SearchFieldProps {
   value: string;
@@ -27,11 +44,16 @@ export interface SearchFieldProps {
   size?: "sm" | "md";
   /**
    * `card` matches a compact `SettingsCard` row's height, corner radius, horizontal inset, and
-   * leading glyph rail so a docked sheet search aligns with the cards above it.
+   * leading glyph rail so a docked sheet search aligns with the cards above it. `floating` is a
+   * floating control: its height and chrome, with the glyph where a floating button's sits.
    */
-  variant?: "default" | "card";
+  variant?: "default" | "card" | "floating";
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
+  autoFocus?: boolean;
+  onSubmitEditing?: () => void;
+  /** After the text and the clear button, such as a loading indicator. */
+  trailing?: ReactNode;
   role?: TextInputProps["role"];
   "aria-activedescendant"?: string;
   "aria-controls"?: string;
@@ -56,6 +78,9 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       size = "md",
       variant = "default",
       clearOnEscape = false,
+      autoFocus,
+      onSubmitEditing,
+      trailing,
       role,
       "aria-activedescendant": ariaActiveDescendant,
       "aria-controls": ariaControls,
@@ -89,14 +114,43 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       if (value === "" && inputRef.current?.getText()) inputRef.current.replaceText("");
     }, [value]);
 
-    const card = variant === "card";
+    const isCompact = useIsCompactFormFactor();
     const leading = useMemo(() => {
+      if (variant === "floating") {
+        return (
+          <View style={styles.floatingLeadingSlot}>
+            <ThemedSearch
+              size={iconButtonChromeGlyphSize("floating", isCompact)}
+              uniProps={mutedColorMapping}
+            />
+          </View>
+        );
+      }
       const icon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
-      return card ? <View style={styles.leadingSlot}>{icon}</View> : icon;
-    }, [card]);
+      return variant === "card" ? <View style={styles.leadingSlot}>{icon}</View> : icon;
+    }, [isCompact, variant]);
+    const trailingContent = useMemo(() => {
+      if (variant !== "floating") return trailing;
+      return (
+        <>
+          {trailing}
+          <FloatingClearSlot
+            visible={value !== ""}
+            onClear={handleClear}
+            accessibilityLabel={clearAccessibilityLabel}
+            testID={clearTestID}
+          />
+        </>
+      );
+    }, [clearAccessibilityLabel, clearTestID, handleClear, trailing, value, variant]);
     const fieldStyle = useMemo(
-      () => [styles.field, fullWidth && styles.fieldFullWidth, card && styles.fieldCard],
-      [card, fullWidth],
+      () => [
+        styles.field,
+        fullWidth && styles.fieldFullWidth,
+        variant === "card" && styles.fieldCard,
+        variant === "floating" && styles.fieldFloating,
+      ],
+      [fullWidth, variant],
     );
 
     return (
@@ -111,13 +165,16 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
+        autoFocus={autoFocus}
+        onSubmitEditing={onSubmitEditing}
+        trailing={trailingContent}
         onKeyPress={clearOnEscape ? handleKeyPress : undefined}
         role={role}
         aria-activedescendant={ariaActiveDescendant}
         aria-controls={ariaControls}
         aria-expanded={ariaExpanded}
         leading={leading}
-        clearable
+        clearable={variant !== "floating"}
         clearAccessibilityLabel={clearAccessibilityLabel}
         clearTestID={clearTestID}
         frameStyle={fieldStyle}
@@ -125,6 +182,43 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
     );
   },
 );
+
+/**
+ * The floating field's clear button: a filled disc at the field's end, its centre as far from the
+ * end as the search glyph's is from the start. The slot keeps its room while the field is empty,
+ * so the text never reflows when the disc appears.
+ */
+function FloatingClearSlot({
+  visible,
+  onClear,
+  accessibilityLabel,
+  testID,
+}: {
+  visible: boolean;
+  onClear: () => void;
+  accessibilityLabel: string;
+  testID?: string;
+}) {
+  if (!visible) return <View style={styles.floatingTrailingSlot} />;
+  return (
+    <Pressable
+      onPress={onClear}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      testID={testID}
+      style={styles.floatingTrailingSlot}
+    >
+      <View style={styles.floatingClearDisc}>
+        <ThemedX
+          size={FLOATING_CLEAR_GLYPH_SIZE}
+          strokeWidth={FLOATING_CLEAR_GLYPH_STROKE}
+          absoluteStrokeWidth
+          uniProps={floatingFillColorMapping}
+        />
+      </View>
+    </Pressable>
+  );
+}
 
 const SEARCH_FIELD_MAX_WIDTH = 420;
 
@@ -141,6 +235,39 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: 0,
     paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
     borderRadius: theme.borderRadius.lg,
+  },
+  // Drawn after the focus state, so the chrome stays the floating chrome's while typing: no focus
+  // ring, and the hairline keeps its colour.
+  fieldFloating: {
+    ...floatingChrome(theme),
+    outlineWidth: 0,
+    // The text starts where it does beside a floating button's glyph.
+    gap: theme.spacing[1.5],
+    height: FLOATING_CONTROL_SIZE,
+    minHeight: FLOATING_CONTROL_SIZE,
+    paddingVertical: 0,
+    paddingHorizontal: 0,
+  },
+  floatingLeadingSlot: {
+    width: FLOATING_CONTROL_CONTENT_SIZE,
+    height: FLOATING_CONTROL_CONTENT_SIZE,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // Mirrors the leading slot, so the disc's centre sits half a control in from the field's end.
+  floatingTrailingSlot: {
+    width: FLOATING_CONTROL_CONTENT_SIZE,
+    height: FLOATING_CONTROL_CONTENT_SIZE,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  floatingClearDisc: {
+    width: FLOATING_CLEAR_DISC_SIZE,
+    height: FLOATING_CLEAR_DISC_SIZE,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.foregroundMuted,
+    alignItems: "center",
+    justifyContent: "center",
   },
   leadingSlot: {
     width: 16,

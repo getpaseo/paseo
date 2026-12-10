@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { fork } from "node:child_process";
+import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
@@ -15,7 +15,7 @@ import {
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
-import { PluginRuntime } from "./runtime.js";
+import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
@@ -127,6 +127,7 @@ function createTestRuntime(
   return new PluginRuntime(logger, version, {
     ...dependencies,
     sessionHost: dependencies.sessionHost ?? {
+      sendPluginNotification: () => ({ status: "delivered" }),
       async attachPluginSocket(_pluginId, socket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         socket.on("message", (data) => {
@@ -180,6 +181,7 @@ function createTrackedSessionHost() {
       });
     },
     host: {
+      sendPluginNotification: () => ({ status: "delivered" as const }),
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         active.add(socket);
@@ -1949,6 +1951,33 @@ export default function contribute(server: { registerProvider(provider: Provider
     await runtime.stopAll();
   });
 
+  it("forks the plugin subprocess with windowsHide enabled", async () => {
+    const directory = await createPlugin(
+      "windows-hide-probe",
+      `export default function contribute() { return () => undefined; }`,
+    );
+    const observedOptions: Array<ForkOptions | undefined> = [];
+    const runtime = createTestRuntime({
+      spawnChild: () =>
+        spawnPluginChild((modulePath, args, options) => {
+          observedOptions.push(options);
+          return fork(modulePath, args, options);
+        }),
+    });
+
+    try {
+      await runtime.startPlugin("windows-hide-probe", directory);
+      expect(observedOptions).toEqual([
+        expect.objectContaining({
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+          windowsHide: true,
+        }),
+      ]);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
   it("loads separate entries, exposes the client bundle, and invokes the server RPC", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);
@@ -2470,6 +2499,7 @@ export default function contribute(plugin: any) {
     const runtime = createTestRuntime({
       spawnChild: () => child,
       sessionHost: {
+        ...sessions.host,
         async attachPluginSocket(pluginId, socket) {
           const attachment = await sessions.host.attachPluginSocket(pluginId, socket);
           attachments += 1;
