@@ -57,9 +57,6 @@ export interface ShellIntent {
   readonly centerMinWidth: number;
   /** Active overlay drawer when a region is not docked. */
   readonly activeOverlay: ActiveShellOverlay;
-  /** True while a pushed screen retains the leading overlay behind it. */
-  readonly leadingSuspended: boolean;
-  readonly leadingSuspendedVisible: boolean;
   readonly floatingHeaderEligible: boolean;
   readonly hasTopLeftWindowControls: boolean;
   /** True when the leading sidebar's Usage row is shown above the footer icon line. */
@@ -85,7 +82,6 @@ export interface RegionGeometry {
 
 export interface LeadingRegionGeometry extends RegionGeometry {
   readonly resizable: boolean;
-  readonly suspended: boolean;
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;
   readonly footerInlineActions: readonly SidebarFooterAction[];

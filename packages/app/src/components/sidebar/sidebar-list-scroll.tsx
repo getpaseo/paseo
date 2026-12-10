@@ -131,7 +131,7 @@ export function SidebarListScroll({
       ) : (
         <ScrollView
           ref={scrollRef}
-          style={styles.viewport}
+          style={[styles.viewport, styles.webViewport]}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
           testID={testID}
@@ -168,6 +168,13 @@ const styles = StyleSheet.create((theme) => ({
   viewport: {
     flex: 1,
   },
+  // Web vertical ScrollViews default to touch-action: auto, which makes Chromium
+  // fire pointercancel on horizontal swipes instead of letting closeGesture run.
+  webViewport: isNative
+    ? {}
+    : {
+        touchAction: "pan-y",
+      },
   // Section headers and group blocks carry their own vertical space, so the list adds none.
   // Room for the sidebar toast comes from SidebarToastClearance at the end of the content.
   listContent: {

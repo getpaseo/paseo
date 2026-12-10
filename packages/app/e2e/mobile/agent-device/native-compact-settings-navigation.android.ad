@@ -30,7 +30,7 @@ wait "id=\"sidebar-close\"" 10000
 wait "id=\"sidebar-settings\"" 10000
 wait stable 1000 15000
 
-# Reopen Settings and return with Android system Back.
+# Reopen Settings and verify Android system Back opens the sidebar over Settings.
 press "id=\"sidebar-settings\""
 wait "id=\"settings-section-general\"" 10000
 wait stable 1000 15000
@@ -39,7 +39,8 @@ wait "id=\"sidebar-close\"" 10000
 wait "id=\"sidebar-settings\"" 10000
 wait stable 1000 15000
 
-# Close the sidebar back to the workspace so the flow can be replayed.
+# Swiping the sidebar away reveals Settings again.
 swipe 900 1200 100 1200
-wait "id=\"menu-button\"" 10000
+wait "id=\"settings-section-general\"" 10000
+wait stable 1000 15000
 close

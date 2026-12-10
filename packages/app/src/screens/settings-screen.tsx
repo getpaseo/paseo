@@ -1604,8 +1604,9 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   }, [guardNavigation, isCompactLayout, router, view]);
 
   const handleBackToWorkspace = useCallback(() => {
-    guardNavigation(() => returnFromSettings({ kind: "root" }));
-  }, [guardNavigation]);
+    const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
+    guardNavigation(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
+  }, [guardNavigation, isCompactLayout, sortedHosts.length]);
 
   // A plugin's page draws its own header; the compact back header names the plugin.
   const pluginPage = useMemo((): { serverId: string; subject: PluginPageSubject } | null => {
@@ -1764,9 +1765,12 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   // Mobile root: full-screen sidebar-as-list.
   if (isCompactLayout && view.kind === "root") {
     return (
-      <View style={styles.container} onLayout={onContentLayout}>
+      <View style={[styles.container, styles.compactRootTouchAction]} onLayout={onContentLayout}>
         <BackHeader title={t("settings.title")} onBack={handleBackToWorkspace} />
-        <ScrollView style={styles.scrollView} contentContainerStyle={insetBottomStyle}>
+        <ScrollView
+          style={[styles.scrollView, styles.compactRootTouchAction]}
+          contentContainerStyle={insetBottomStyle}
+        >
           <SettingsSidebar
             view={view}
             onSelectSection={handleSelectSection}
@@ -1836,6 +1840,13 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     backgroundColor: theme.colors.surface0,
   },
+  // Compact /settings root only scrolls vertically, so allow vertical browser
+  // panning while leaving horizontal edge swipes to MobileGestureWrapper on web.
+  compactRootTouchAction: isWeb
+    ? {
+        touchAction: "pan-y",
+      }
+    : {},
   scrollView: {
     flex: 1,
   },
