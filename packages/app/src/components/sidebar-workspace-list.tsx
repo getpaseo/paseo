@@ -13,6 +13,7 @@ import {
   Text,
   type GestureResponderEvent,
   type LayoutChangeEvent,
+  type PointerEvent,
   type PressableStateCallbackType,
   type StyleProp,
   type ViewStyle,
@@ -24,6 +25,7 @@ import {
   useState,
   useEffect,
   useRef,
+  useSyncExternalStore,
   type ReactNode,
   type MutableRefObject,
   type Ref,
@@ -108,6 +110,7 @@ import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarEntriesStore } from "@/components/sidebar/sidebar-model";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
@@ -155,6 +158,7 @@ import {
 } from "@/components/sidebar/workspace-trailing";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
@@ -253,6 +257,7 @@ interface SidebarWorkspaceListProps {
   hasProjectsBeforeFilter: boolean;
   /** Whether a project filter is actually being applied — the resolved list, not the stored one. */
   hasActiveProjectFilter: boolean;
+  entriesStore: SidebarEntriesStore;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   collapsedProjectKeys: ReadonlySet<string>;
   onToggleProjectCollapsed: (projectViewKey: string) => void;
@@ -918,10 +923,17 @@ function ProjectHeaderRow({
     onPress();
   }, [interaction.didLongPressRef, onPress]);
 
-  const handlePointerEnter = useCallback(() => {
-    if (!contextMenuOpen) setIsHovered(true);
-  }, [contextMenuOpen]);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const handlePointerEnter = useCallback(
+    (event: PointerEvent) => {
+      if (!isHoverPointer(event)) return;
+      if (!contextMenuOpen) setIsHovered(true);
+    },
+    [contextMenuOpen],
+  );
+  const handlePointerLeave = useCallback((event: PointerEvent) => {
+    if (!isHoverPointer(event)) return;
+    setIsHovered(false);
+  }, []);
   const handleContextMenuOpenChange = useCallback((open: boolean) => {
     setContextMenuOpen(open);
     if (open) setIsHovered(false);
@@ -1337,6 +1349,7 @@ function WorkspaceRowWithMenu({
     useWorkspaceReadState({
       serverId: workspace.serverId,
       workspaceId: workspace.workspaceId,
+      statusBucket: workspace.statusBucket,
     });
   const handleMarkAsRead = useCallback(() => {
     void clearAttention().catch((error) => {
@@ -1462,9 +1475,9 @@ function WorkspaceRowItem({
   );
 }
 
-function areWorkspaceRowItemPropsEqual(
-  previous: WorkspaceRowItemProps,
-  next: WorkspaceRowItemProps,
+function areRowItemSharedPropsEqual(
+  previous: Omit<WorkspaceRowItemProps, "workspaceEntry">,
+  next: Omit<WorkspaceRowItemProps, "workspaceEntry">,
 ): boolean {
   const previousSelected = isWorkspaceSelected({
     selection: previous.activeWorkspaceSelection,
@@ -1480,7 +1493,6 @@ function areWorkspaceRowItemPropsEqual(
   });
   return (
     previous.workspace === next.workspace &&
-    previous.workspaceEntry === next.workspaceEntry &&
     previous.hostBadge === next.hostBadge &&
     previous.leadingProjectName === next.leadingProjectName &&
     previous.leadingProjectIconDataUri === next.leadingProjectIconDataUri &&
@@ -1499,7 +1511,99 @@ function areWorkspaceRowItemPropsEqual(
   );
 }
 
+function areWorkspaceRowItemPropsEqual(
+  previous: WorkspaceRowItemProps,
+  next: WorkspaceRowItemProps,
+): boolean {
+  return (
+    previous.workspaceEntry === next.workspaceEntry && areRowItemSharedPropsEqual(previous, next)
+  );
+}
+
 const MemoWorkspaceRowItem = memo(WorkspaceRowItem, areWorkspaceRowItemPropsEqual);
+
+function useSidebarWorkspaceEntry(
+  workspaceKey: string,
+  entriesStore: SidebarEntriesStore,
+): SidebarWorkspaceEntry | null {
+  const subscribe = useCallback(
+    (listener: () => void) => entriesStore.subscribeKeys([workspaceKey], listener),
+    [entriesStore, workspaceKey],
+  );
+  const getSnapshot = useCallback(
+    () => entriesStore.getEntry(workspaceKey) ?? null,
+    [entriesStore, workspaceKey],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function useSidebarProjectEntries(
+  workspaces: readonly SidebarWorkspacePlacement[],
+  entriesStore: SidebarEntriesStore,
+): ReadonlyMap<string, SidebarWorkspaceEntry> {
+  const snapshotRef = useRef<{
+    workspaces: readonly SidebarWorkspacePlacement[];
+    entries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+    result: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  } | null>(null);
+
+  const keys = useMemo(() => workspaces.map((workspace) => workspace.workspaceKey), [workspaces]);
+  const subscribe = useCallback(
+    (listener: () => void) => entriesStore.subscribeKeys(keys, listener),
+    [entriesStore, keys],
+  );
+  const getSnapshot = useCallback(() => {
+    const current = entriesStore.getSnapshot();
+    const prev = snapshotRef.current;
+    if (
+      prev &&
+      prev.workspaces === workspaces &&
+      (prev.entries === current ||
+        workspaces.every(
+          (workspace) =>
+            prev.entries.get(workspace.workspaceKey) === current.get(workspace.workspaceKey),
+        ))
+    ) {
+      return prev.result;
+    }
+    const next = new Map<string, SidebarWorkspaceEntry>();
+    for (const workspace of workspaces) {
+      const entry = current.get(workspace.workspaceKey);
+      if (entry) {
+        next.set(workspace.workspaceKey, entry);
+      }
+    }
+    snapshotRef.current = { workspaces, entries: current, result: next };
+    return next;
+  }, [entriesStore, workspaces]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+type LabelledWorkspaceRowItemProps = Omit<WorkspaceRowItemProps, "workspaceEntry"> & {
+  entriesStore: SidebarEntriesStore;
+};
+
+function LabelledWorkspaceRowItem({
+  entriesStore,
+  workspace,
+  ...rest
+}: LabelledWorkspaceRowItemProps) {
+  const workspaceEntry = useSidebarWorkspaceEntry(workspace.workspaceKey, entriesStore);
+  return <WorkspaceRowItem workspace={workspace} workspaceEntry={workspaceEntry} {...rest} />;
+}
+
+function areLabelledWorkspaceRowItemPropsEqual(
+  previous: LabelledWorkspaceRowItemProps,
+  next: LabelledWorkspaceRowItemProps,
+): boolean {
+  return previous.entriesStore === next.entriesStore && areRowItemSharedPropsEqual(previous, next);
+}
+
+const MemoLabelledWorkspaceRowItem = memo(
+  LabelledWorkspaceRowItem,
+  areLabelledWorkspaceRowItemPropsEqual,
+);
 
 function WorkspaceRow({
   workspaceEntry,
@@ -1564,7 +1668,7 @@ function WorkspaceRow({
 
 function ProjectBlock({
   project,
-  workspaceEntriesByKey,
+  entriesStore,
   collapsed,
   displayName,
   iconDataUri,
@@ -1592,7 +1696,7 @@ function ProjectBlock({
   onToggleWorkspacePin,
 }: {
   project: SidebarProjectEntry;
-  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  entriesStore: SidebarEntriesStore;
   collapsed: boolean;
   displayName: string;
   iconDataUri: string | null;
@@ -1620,6 +1724,7 @@ function ProjectBlock({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
+  const workspaceEntriesByKey = useSidebarProjectEntries(project.workspaces, entriesStore);
   const groupReveal = useSidebarGroupReveal();
   const visibilityPolicy = useMemo(
     () => createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(workspaceEntriesByKey),
@@ -1897,7 +2002,7 @@ type ProjectBlockProps = Parameters<typeof ProjectBlock>[0];
 function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlockProps): boolean {
   return (
     previous.project === next.project &&
-    projectWorkspaceEntriesEqual(previous, next) &&
+    previous.entriesStore === next.entriesStore &&
     previous.collapsed === next.collapsed &&
     previous.displayName === next.displayName &&
     previous.iconDataUri === next.iconDataUri &&
@@ -1940,18 +2045,6 @@ function projectShortcutBadgesEqual(previous: ProjectBlockProps, next: ProjectBl
   );
 }
 
-function projectWorkspaceEntriesEqual(
-  previous: ProjectBlockProps,
-  next: ProjectBlockProps,
-): boolean {
-  if (previous.workspaceEntriesByKey === next.workspaceEntriesByKey) return true;
-  return next.project.workspaces.every(
-    ({ workspaceKey }) =>
-      previous.workspaceEntriesByKey.get(workspaceKey) ===
-      next.workspaceEntriesByKey.get(workspaceKey),
-  );
-}
-
 function areProjectBlockSelectionsEqual(
   previous: ProjectBlockProps,
   next: ProjectBlockProps,
@@ -1987,6 +2080,7 @@ export function SidebarWorkspaceList({
   projects,
   hasProjectsBeforeFilter,
   hasActiveProjectFilter,
+  entriesStore,
   workspaceEntriesByKey,
   collapsedProjectKeys,
   onToggleProjectCollapsed,
@@ -2086,7 +2180,7 @@ export function SidebarWorkspaceList({
       <ProjectModeList
         projects={projects}
         pinnedGroups={pinnedGroups}
-        workspaceEntriesByKey={workspaceEntriesByKey}
+        entriesStore={entriesStore}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         collapsedProjectKeys={collapsedProjectKeys}
         onToggleProjectCollapsed={onToggleProjectCollapsed}
@@ -2225,7 +2319,7 @@ function resolveWorkspacesSectionLayout({
 function ProjectModeList({
   projects,
   pinnedGroups,
-  workspaceEntriesByKey,
+  entriesStore,
   projectIconByProjectViewKey,
   collapsedProjectKeys,
   onToggleProjectCollapsed,
@@ -2247,6 +2341,7 @@ function ProjectModeList({
 }: Omit<
   SidebarWorkspaceListProps,
   | "workspaceGroups"
+  | "workspaceEntriesByKey"
   | "projectIconTargets"
   | "groupMode"
   | "hasProjectsBeforeFilter"
@@ -2334,7 +2429,7 @@ function ProjectModeList({
     expandedProjectKeys,
     selectionEnabled,
     activeWorkspaceSelection,
-    workspaceEntriesByKey,
+    entriesStore,
   });
   visibleOrderInputRef.current = {
     workspacesCollapsed,
@@ -2346,7 +2441,7 @@ function ProjectModeList({
     expandedProjectKeys,
     selectionEnabled,
     activeWorkspaceSelection,
-    workspaceEntriesByKey,
+    entriesStore,
   };
 
   useEffect(() => {
@@ -2363,7 +2458,7 @@ function ProjectModeList({
       }
       if (current.workspacesCollapsed) return keys;
       const policy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
-        current.workspaceEntriesByKey,
+        current.entriesStore.getSnapshot(),
       );
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
       for (const project of current.unpinnedProjects) {
@@ -2514,7 +2609,7 @@ function ProjectModeList({
         <MemoProjectBlock
           key={item.viewKey}
           project={item}
-          workspaceEntriesByKey={workspaceEntriesByKey}
+          entriesStore={entriesStore}
           collapsed={collapsedProjectKeys.has(item.viewKey)}
           displayName={item.projectName}
           iconDataUri={projectIconByProjectViewKey.get(item.viewKey) ?? null}
@@ -2563,7 +2658,7 @@ function ProjectModeList({
       selectionEnabled,
       shortcutIndexByWorkspaceKey,
       showShortcutBadges,
-      workspaceEntriesByKey,
+      entriesStore,
       creatingWorkspaceIds,
     ],
   );
@@ -2584,10 +2679,10 @@ function ProjectModeList({
         dragHandleProps?: DraggableListDragHandleProps;
       },
     ) => (
-      <MemoWorkspaceRowItem
+      <MemoLabelledWorkspaceRowItem
         key={workspace.workspaceKey}
         workspace={workspace}
-        workspaceEntry={workspaceEntriesByKey.get(workspace.workspaceKey) ?? null}
+        entriesStore={entriesStore}
         hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
         leadingProjectName={workspace.projectName}
         leadingProjectIconDataUri={
@@ -2618,7 +2713,7 @@ function ProjectModeList({
       supportsPinningByServerId,
       onToggleWorkspacePin,
       projectIconByProjectViewKey,
-      workspaceEntriesByKey,
+      entriesStore,
     ],
   );
 
