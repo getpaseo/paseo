@@ -122,7 +122,6 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 1,
     flexDirection: "row",
     gap: theme.spacing[1],
-    pointerEvents: "box-none",
   },
   button: {
     backgroundColor: theme.colors.surface2,
