@@ -46,6 +46,7 @@ import {
   type ProviderInput,
 } from "@getpaseo/plugin/server/provider";
 import type { PluginLogEntry } from "@getpaseo/protocol/messages";
+import { PluginCompileCache } from "./compile-cache.js";
 import { compileDirectoryPlugin } from "./compiler.js";
 import type { PluginRequirements } from "@getpaseo/protocol/messages";
 import type {
@@ -217,6 +218,8 @@ interface RemoteTunnelExposure {
 
 interface PluginRuntimeDependencies {
   settingsDirectory?: string;
+  compileCacheDirectory?: string;
+  compileDirectory?: typeof compileDirectoryPlugin;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
@@ -402,6 +405,8 @@ export class PluginRuntime {
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
   private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
   private readonly notifications: PluginNotificationDispatcher;
+  private readonly compileCache: PluginCompileCache | null;
+  private readonly compileDirectory: typeof compileDirectoryPlugin;
   /** What `agent.open.before` plugins attached to each live session. */
   readonly sessionAttachments: SessionAttachments;
 
@@ -411,6 +416,10 @@ export class PluginRuntime {
     private readonly dependencies: PluginRuntimeDependencies = {},
   ) {
     this.logger = logger.child({ module: "plugins" });
+    this.compileCache = dependencies.compileCacheDirectory
+      ? new PluginCompileCache(dependencies.compileCacheDirectory)
+      : null;
+    this.compileDirectory = dependencies.compileDirectory ?? compileDirectoryPlugin;
     this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
@@ -471,11 +480,19 @@ export class PluginRuntime {
     this.appendLog(pluginId, "stdout", "[paseo] Plugin ready");
   }
 
+  private async compileDirectoryPluginWithCache(directory: string, builtinId?: string) {
+    const cached = await this.compileCache?.read(directory, this.daemonVersion, builtinId);
+    if (cached) return cached;
+    const compiled = await this.compileDirectory(directory, this.daemonVersion, builtinId);
+    await this.compileCache?.write(directory, builtinId, compiled);
+    return compiled;
+  }
+
   async startBuiltinPlugin(input: { id: string; directory: string }): Promise<void> {
     if (this.plugins.has(input.id)) throw new Error(`Plugin is already running: ${input.id}`);
     this.appendLog(input.id, "stdout", "[paseo] Loading plugin");
     const directory = path.resolve(input.directory);
-    const bundles = await compileDirectoryPlugin(directory, this.daemonVersion, input.id);
+    const bundles = await this.compileDirectoryPluginWithCache(directory, input.id);
     const { manifest } = bundles;
     if (!bundles.serverBundle) throw new Error(`Built-in plugin ${input.id} needs a server entry`);
     const loaded = await this.launchPlugin({
@@ -1199,7 +1216,7 @@ export class PluginRuntime {
     canPublish: () => boolean,
   ): Promise<LoadedPlugin> {
     const directory = path.resolve(configuredPath);
-    const bundles = await compileDirectoryPlugin(directory, this.daemonVersion);
+    const bundles = await this.compileDirectoryPluginWithCache(directory);
     const { manifest } = bundles;
     if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
     const serverBundle = bundles.serverBundle;

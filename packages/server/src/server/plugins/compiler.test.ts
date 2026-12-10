@@ -1223,3 +1223,38 @@ it("forks the compiler worker with windowsHide enabled", async () => {
     }),
   ]);
 });
+
+it("runs concurrent compile jobs across bounded workers and stops idle workers", async () => {
+  const [first, second] = await Promise.all([createSplitPlugin(), createSplitPlugin()]);
+  const spawned: ReturnType<typeof fork>[] = [];
+  let activeWorkers = 0;
+  let maxConcurrentWorkers = 0;
+
+  const parallelCompiler = new PluginCompiler((modulePath, args, options) => {
+    const child = fork(modulePath, args, options);
+    spawned.push(child);
+    activeWorkers += 1;
+    maxConcurrentWorkers = Math.max(maxConcurrentWorkers, activeWorkers);
+    child.once("exit", () => {
+      activeWorkers -= 1;
+    });
+    return child;
+  }, 2);
+
+  try {
+    const [firstResult, secondResult] = await Promise.all([
+      parallelCompiler.run({ kind: "entries", entries: { client: first.client, server: null } }),
+      parallelCompiler.run({ kind: "entries", entries: { client: second.client, server: null } }),
+    ]);
+
+    expect(firstResult.clientBundle).toContain("Client contribution");
+    expect(secondResult.clientBundle).toContain("Client contribution");
+    expect(maxConcurrentWorkers).toBe(2);
+    expect(spawned).toHaveLength(2);
+    await expect.poll(() => activeWorkers, { timeout: 10_000 }).toBe(0);
+  } finally {
+    for (const child of spawned) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+  }
+}, 20_000);

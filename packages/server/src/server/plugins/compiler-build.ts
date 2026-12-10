@@ -127,7 +127,11 @@ function lexicalBoundaryError(
   }
 }
 
-function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory: string): Plugin {
+function createRuntimeBoundaryPlugin(
+  target: PluginBuildTarget,
+  pluginDirectory: string,
+  trackedFiles: Set<string>,
+): Plugin {
   const boundaryResolution = {};
   const linkedDependencyRoots = new Set<string>();
   return {
@@ -168,8 +172,10 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
       ): Promise<Set<string>> {
         const declaration = imports.resolve(specifier, file, kind);
         const dependencyFiles = new Set<string>();
-        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration)))
+        if (declaration && (typeOnly || /\.d\.[cm]?ts$/.test(declaration))) {
           dependencyFiles.add(declaration);
+          if (existsSync(declaration)) trackedFiles.add(declaration);
+        }
         if (typeOnly && !declaration) {
           throw new Error(`Could not resolve type dependency "${specifier}" imported by ${file}`);
         }
@@ -181,8 +187,15 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           });
           // esbuild owns missing-runtime errors: erased imports and guarded optional
           // requires are legal. Inspect every dependency that actually resolves.
-          if (!resolution.errors.length && !resolution.external && resolution.namespace === "file")
-            dependencyFiles.add(realpathSync.native(resolution.path));
+          if (
+            !resolution.errors.length &&
+            !resolution.external &&
+            resolution.namespace === "file"
+          ) {
+            const resolvedPath = realpathSync.native(resolution.path);
+            dependencyFiles.add(resolvedPath);
+            trackedFiles.add(resolvedPath);
+          }
         }
         return dependencyFiles;
       }
@@ -196,6 +209,7 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         const key = `${owner}:${file}`;
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
+        trackedFiles.add(file);
         for (const { specifier, kind, typeOnly } of imports.read(file)) {
           const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
           const error =
@@ -357,11 +371,15 @@ function checkSharedDependencies(inputs: Metafile["inputs"], pluginDirectory: st
   }
 }
 
-async function compileTarget(entryPath: string, target: PluginBuildTarget): Promise<string> {
+async function compileTarget(
+  entryPath: string,
+  target: PluginBuildTarget,
+): Promise<{ bundle: string; inputFiles: Set<string> }> {
   const { build } = loadEsbuild();
   // Use native canonical paths throughout: TypeScript expands Windows short names
   // when resolving type references, while the JS realpath implementation retains them.
   const pluginDirectory = realpathSync.native(path.dirname(entryPath));
+  const trackedFiles = new Set<string>();
   const result = await build({
     // Keep esbuild's resolver independent of the daemon's launch directory.
     absWorkingDir: pluginDirectory,
@@ -391,19 +409,23 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
             "zod",
           ]
         : SERVER_HOST_MODULES,
-    plugins: [createRuntimeBoundaryPlugin(target, pluginDirectory)],
+    plugins: [createRuntimeBoundaryPlugin(target, pluginDirectory, trackedFiles)],
     metafile: true,
     logLevel: "silent",
     treeShaking: true,
     write: false,
   });
   checkSharedDependencies(result.metafile.inputs, pluginDirectory);
+  for (const inputFile of Object.keys(result.metafile.inputs)) {
+    const resolved = path.resolve(pluginDirectory, inputFile);
+    if (existsSync(resolved)) trackedFiles.add(realpathSync.native(resolved));
+  }
   const output = result.outputFiles[0]?.text;
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
   const hermesSafe = fixHermesInteropLoopBinding(output);
   let prepared = hermesSafe;
   if (target === "client") prepared = await minifyClientBundle(hermesSafe);
-  return wrapCommonJsBundle(prepared);
+  return { bundle: wrapCommonJsBundle(prepared), inputFiles: trackedFiles };
 }
 
 export async function compilePlugin(entryPaths: {
@@ -412,6 +434,7 @@ export async function compilePlugin(entryPaths: {
 }): Promise<{
   clientBundle: string | null;
   serverBundle: string | null;
+  inputFiles: string[];
 }> {
   // Settle both targets before rethrowing so the compiler worker has no build
   // left in flight when it replies with an error and can stay warm for reuse.
@@ -421,7 +444,14 @@ export async function compilePlugin(entryPaths: {
   ]);
   if (clientResult.status === "rejected") throw clientResult.reason;
   if (serverResult.status === "rejected") throw serverResult.reason;
-  return { clientBundle: clientResult.value, serverBundle: serverResult.value };
+  const inputFiles = new Set<string>();
+  for (const file of clientResult.value?.inputFiles ?? []) inputFiles.add(file);
+  for (const file of serverResult.value?.inputFiles ?? []) inputFiles.add(file);
+  return {
+    clientBundle: clientResult.value?.bundle ?? null,
+    serverBundle: serverResult.value?.bundle ?? null,
+    inputFiles: [...inputFiles].sort(),
+  };
 }
 
 const CLIENT_ENTRY_FILENAMES = ["index.client.ts", "index.client.tsx"] as const;
@@ -435,7 +465,7 @@ async function findEntry(directory: string, filenames: readonly string[]): Promi
   return null;
 }
 
-async function resolveEntryPaths(directory: string): Promise<{
+export async function resolveEntryPaths(directory: string): Promise<{
   client: string | null;
   server: string | null;
 }> {
@@ -465,6 +495,7 @@ export async function compileDirectoryPlugin(
     throw new Error(`Built-in plugin ${builtinId} has manifest ID ${manifest.id}`);
   }
   assertPluginCompatibility({ ...manifest, version, runtime: "daemon" });
-  const bundles = await compilePlugin(await resolveEntryPaths(directory));
-  return { ...bundles, manifest };
+  const entryPaths = await resolveEntryPaths(directory);
+  const bundles = await compilePlugin(entryPaths);
+  return { ...bundles, manifest, entryPaths };
 }
