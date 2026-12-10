@@ -56,22 +56,30 @@ export class PluginCompileSkippedError extends Error {
 
 /** Stops a batch of compiles once the shared compiler has stalled. */
 export class CompileStallBreaker {
-  private consecutiveTimeouts = 0;
+  constructor(
+    private readonly timeouts = { consecutive: 0 },
+    private readonly skipsWhenStalled = true,
+  ) {}
 
-  get stalled(): boolean {
-    return this.consecutiveTimeouts >= MAX_CONSECUTIVE_COMPILE_TIMEOUTS;
+  // Required plugins must always be attempted; their outcomes still count for everyone else.
+  neverSkipping(): CompileStallBreaker {
+    return new CompileStallBreaker(this.timeouts, false);
+  }
+
+  get skipsCompiles(): boolean {
+    return this.skipsWhenStalled && this.timeouts.consecutive >= MAX_CONSECUTIVE_COMPILE_TIMEOUTS;
   }
 
   // Call inside the compile queue: compiles queued before the stall was known must see it.
   async guard<T>(compile: () => Promise<T>): Promise<T> {
-    if (this.stalled) throw new PluginCompileSkippedError();
+    if (this.skipsCompiles) throw new PluginCompileSkippedError();
     try {
       const result = await compile();
-      this.consecutiveTimeouts = 0;
+      this.timeouts.consecutive = 0;
       return result;
     } catch (error) {
-      this.consecutiveTimeouts =
-        error instanceof PluginCompileTimeoutError ? this.consecutiveTimeouts + 1 : 0;
+      this.timeouts.consecutive =
+        error instanceof PluginCompileTimeoutError ? this.timeouts.consecutive + 1 : 0;
       throw error;
     }
   }

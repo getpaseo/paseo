@@ -343,6 +343,7 @@ const READY = "[paseo] Plugin ready";
 async function createStartupFixture(input: {
   builtins?: readonly string[];
   plugins: readonly string[];
+  required?: readonly string[];
   stalledWorkers: number;
 }) {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-plugin-startup-stall-"));
@@ -373,7 +374,12 @@ async function createStartupFixture(input: {
     await Promise.all(
       input.plugins.map(async (id) => [
         id,
-        { source: "directory" as const, path: await fixture(root, id), enabled: true },
+        {
+          source: "directory" as const,
+          path: await fixture(root, id),
+          enabled: true,
+          required: input.required?.includes(id) ?? false,
+        },
       ]),
     ),
   );
@@ -457,6 +463,45 @@ test("built-ins that stall the compiler leave later built-ins and user plugins u
     "Plugin skipped after 2 consecutive plugin compilation timeouts",
     "Plugin skipped after 2 consecutive plugin compilation timeouts",
   ]);
+}, 30_000);
+
+test("a required plugin still compiles after the stalled compiler skipped other plugins", async () => {
+  const startup = await createStartupFixture({
+    plugins: ["alpha", "beta", "gamma", "delta"],
+    required: ["delta"],
+    stalledWorkers: 2,
+  });
+
+  await startup.service.start();
+
+  expect(startup.spawnedWorkers()).toBe(3);
+  expect(startup.messages("gamma")).toEqual([LOADING, SKIPPED]);
+  expect(startup.messages("delta")).toEqual([LOADING, READY]);
+  // The required plugin's successful compile shows the compiler recovered, so the queued retry runs.
+  expect(startup.messages("alpha")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, READY]);
+  expect(await startup.statuses()).toEqual({
+    alpha: "running",
+    beta: "failed",
+    delta: "running",
+    gamma: "failed",
+  });
+  await startup.service.stopAllPlugins();
+}, 30_000);
+
+test("a required plugin whose compile keeps timing out stops startup with the timeout", async () => {
+  const startup = await createStartupFixture({
+    plugins: ["alpha", "beta", "gamma"],
+    required: ["gamma"],
+    stalledWorkers: 10,
+  });
+
+  await expect(startup.service.start()).rejects.toThrow(
+    'Required plugin failed to start: gamma (Plugin compilation timed out after 2 seconds). Fix the plugin, or clear the required flag with "paseo plugin unrequire gamma --offline" or in config.json.',
+  );
+
+  expect(startup.spawnedWorkers()).toBe(4);
+  expect(startup.messages("gamma")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, TIMED_OUT]);
+  expect(startup.messages("alpha")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, SKIPPED]);
 }, 30_000);
 
 test("a one-off stall on a user plugin retries it and loads every user plugin", async () => {

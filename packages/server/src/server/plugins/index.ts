@@ -363,7 +363,10 @@ export class PluginService {
           .filter(([, source]) => source.enabled !== false)
           .map(async ([pluginId]) => {
             const publishTurn = earlierPublished;
-            const starting = this.startConfigured(pluginId, { publishTurn, breaker });
+            const starting = this.startConfigured(pluginId, {
+              publishTurn,
+              breaker: enabledRequired.includes(pluginId) ? breaker.neverSkipping() : breaker,
+            });
             earlierPublished = Promise.all([publishTurn, starting]);
             await starting;
             this.notify(pluginId);
@@ -823,7 +826,7 @@ export class PluginService {
     try {
       await start();
     } catch (error) {
-      if (!(error instanceof PluginCompileTimeoutError) || breaker.stalled) throw error;
+      if (!(error instanceof PluginCompileTimeoutError) || breaker.skipsCompiles) throw error;
       this.logger.warn(
         { err: error, pluginId },
         "Plugin compilation timed out; retrying once on a fresh compiler",
