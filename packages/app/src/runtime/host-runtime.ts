@@ -2936,11 +2936,14 @@ export class HostRuntimeStore {
     previous?.unsubscribe();
     void previous?.observation.release();
     this.hostObservations.delete(serverId);
-    const host = this.hosts.find((candidate) => candidate.serverId === serverId);
+    // A host reached through another daemon must not discover hosts of its own, or routes would
+    // chain and loop. A host reached directly may, even when it also has a saved Via connection.
+    const reachedThroughAnotherHost =
+      this.controllers.get(serverId)?.getSnapshot().activeConnection?.type === "routed";
     if (
       !client?.isConnected ||
       !client.getLastServerInfoMessage()?.features?.connectedHosts ||
-      host?.connections.some((connection) => connection.type === "routed")
+      reachedThroughAnotherHost
     )
       return;
     const observation = client.observeHosts();
