@@ -4014,7 +4014,6 @@ export class AgentManager {
       this.withLiveInteractiveSessionUnlocked(
         agentId,
         async (agent) => {
-          assertModeListed(agent, modeId);
           const notice = (await agent.session.setMode(modeId)) ?? null;
           await this.drainSessionEvents(agentId);
           const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
