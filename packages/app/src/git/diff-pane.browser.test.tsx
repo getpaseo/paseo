@@ -1,5 +1,4 @@
 import React, { act, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
@@ -154,7 +153,7 @@ function TestProviders({
   );
 }
 
-let root: Root | null = null;
+let root: ReturnType<typeof createRegistriesRoot> | null = null;
 let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
@@ -562,11 +561,10 @@ describe("inactive DiffDocument unmounting", () => {
 
   it("starts a review comment on touch tap without emitting a trailing click onto overlays", async () => {
     await page.viewport(390, 844);
-
-    container = document.createElement("div");
+    if (!container || !root) {
+      throw new Error("Expected beforeEach container and root");
+    }
     container.style.cssText = "position: fixed; inset: 0; display: flex; flex-direction: column;";
-    document.body.appendChild(container);
-    root = createRoot(container);
 
     const queryClient = seedWorkingDiffQueryClient([TALL_SAMPLE_FILE]);
     const touchLog = createTouchOverlayLog();
@@ -590,6 +588,12 @@ describe("inactive DiffDocument unmounting", () => {
     const pageX = (frame?.left ?? 0) + tapX * scale;
     const pageY = (frame?.top ?? 0) + tapY * scale;
 
+    let documentClicks = 0;
+    const onDocumentClick = () => {
+      documentClicks += 1;
+    };
+    document.addEventListener("click", onDocumentClick, { capture: true });
+
     const session = cdp();
     try {
       await session.send("Emulation.setTouchEmulationEnabled", {
@@ -610,10 +614,12 @@ describe("inactive DiffDocument unmounting", () => {
         .toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 120));
     } finally {
+      document.removeEventListener("click", onDocumentClick, { capture: true });
       await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     }
 
     expect(touchLog.startedKeys).toHaveLength(1);
+    expect(documentClicks).toBe(0);
     expect(touchLog.overlayClicks).toBe(0);
   });
 });
