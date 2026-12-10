@@ -57,9 +57,9 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
     super.restore();
   }
 
-  override disconnected(): void {
-    super.disconnected();
+  override disconnected(error?: Error): void {
     this.legacy = null;
+    super.disconnected(error);
   }
 
   observeRequest<T>(

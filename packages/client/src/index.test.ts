@@ -101,11 +101,12 @@ async function connectClient(
     providersSnapshotCwd: true,
     ownedSubscriptions: true,
   },
+  options: { reconnect?: boolean } = {},
 ): Promise<{ client: PaseoClient; ws: FakeWebSocket }> {
   const client = createPaseoClient({
     url: "ws://daemon.test",
     webSocketFactory: (url) => new FakeWebSocket(url),
-    reconnect: { enabled: false },
+    reconnect: { enabled: options.reconnect ?? false },
   });
 
   const connectPromise = client.connect();
@@ -2026,7 +2027,7 @@ test("agent handles follow only their own background work", async () => {
 });
 
 test("background work subscriptions list the current work again after a reconnect", async () => {
-  const { client, ws } = await connectClient(BACKGROUND_WORK_FEATURES);
+  const { client, ws } = await connectClient(BACKGROUND_WORK_FEATURES, { reconnect: true });
   const received: unknown[] = [];
 
   client.agents.ref("agent-a").backgroundWork.subscribe((items) => received.push(items));
@@ -2292,7 +2293,7 @@ test("agent handles list, withdraw, and promote queue items", async () => {
 });
 
 test("agent queue subscriptions sync with cursor, drop stale updates, and resync on reconnect", async () => {
-  const { client, ws } = await connectClient(AGENT_QUEUE_FEATURES);
+  const { client, ws } = await connectClient(AGENT_QUEUE_FEATURES, { reconnect: true });
   const received: unknown[] = [];
 
   const unsubscribe = client.agents.ref("agent-a").queue.subscribe((state) => received.push(state));

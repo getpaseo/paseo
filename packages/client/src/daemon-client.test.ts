@@ -558,6 +558,110 @@ test("timeline observation consumes broadcasts from a host without selective del
   expect(mock.sent).toEqual([]);
 });
 
+test("a terminal handshake timeout rejects timeline readiness queued before the transport opened", async () => {
+  vi.useFakeTimers();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "terminal-handshake-timeout",
+    reconnect: { enabled: false },
+    connectTimeoutMs: 10,
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = expect(client.connect()).rejects.toThrow("Connection timed out");
+  const observation = client.observeTimeline(["agent"]);
+  const observer = { snapshot: vi.fn(), update: vi.fn(), error: vi.fn() };
+  observation.subscribe(observer);
+  const ready = expect(observation.ready).rejects.toMatchObject({
+    code: "DAEMON_CONNECTION_LOST",
+    message: "Connection timed out",
+  });
+
+  await vi.advanceTimersByTimeAsync(10);
+  await connecting;
+  await ready;
+  expect(observer.error).toHaveBeenCalledExactlyOnceWith(expect.any(DaemonConnectionError));
+  expect(observer.snapshot).not.toHaveBeenCalled();
+  expect(mock.sent).toEqual([]);
+});
+
+test("a terminal disconnect rejects in-flight timeline readiness and a later subscription", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "terminal-timeline-bootstrap",
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+  const observation = client.observeTimeline(["agent"]);
+  const observer = { snapshot: vi.fn(), update: vi.fn(), error: vi.fn() };
+  observation.subscribe(observer);
+  await vi.waitFor(() => expect(mock.sent).toHaveLength(1));
+  expect(parseSentFrame(mock.sent[0])).toMatchObject({
+    type: "agent.timeline.set_subscription.request",
+    agentIds: ["agent"],
+  });
+
+  mock.triggerClose({ code: 1006, reason: "Route closed" });
+  await expect(observation.ready).rejects.toBeInstanceOf(DaemonConnectionError);
+  expect(observer.error).toHaveBeenCalledExactlyOnceWith(expect.any(DaemonConnectionError));
+  expect(observer.snapshot).not.toHaveBeenCalled();
+  const late = client.observeTimeline(["agent"]);
+  await expect(late.ready).rejects.toBe(observer.error.mock.calls[0]?.[0]);
+  expect(late.subscriptionId).toBeNull();
+  expect(mock.sent).toHaveLength(1);
+});
+
+test("a terminal disconnect notifies an acknowledged timeline observer and a fresh connection takes new subscriptions", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "terminal-timeline-established",
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+  const observation = client.observeTimeline(["agent"]);
+  const observer = { snapshot: vi.fn(), update: vi.fn(), error: vi.fn() };
+  observation.subscribe(observer);
+  const acknowledge = (subscriptionId: string) => {
+    const request = parseSentFrame(mock.sent.at(-1));
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.timeline.set_subscription.response",
+        payload: { requestId: request.requestId, subscriptionId, agentIds: ["agent"] },
+      }),
+    );
+  };
+  await vi.waitFor(() => expect(mock.sent).toHaveLength(1));
+  acknowledge("original");
+  await expect(observation.ready).resolves.toMatchObject({ subscriptionId: "original" });
+
+  mock.triggerClose({ code: 1006, reason: "Route closed" });
+  await Promise.resolve();
+  expect(observer.error).toHaveBeenCalledExactlyOnceWith(expect.any(DaemonConnectionError));
+  await expect(observation.ready).resolves.toMatchObject({ subscriptionId: "original" });
+  expect(observation.subscriptionId).toBeNull();
+
+  const connecting = client.connect();
+  const fresh = client.observeTimeline(["agent"]);
+  mock.triggerOpen();
+  await connecting;
+  await vi.waitFor(() => expect(mock.sent).toHaveLength(1));
+  acknowledge("fresh");
+  await expect(fresh.ready).resolves.toMatchObject({ subscriptionId: "fresh" });
+  expect(observer.snapshot).toHaveBeenCalledTimes(1);
+  expect(observer.update).not.toHaveBeenCalled();
+});
+
 test("normalizes legacy and dedicated agent attention notifications", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({
@@ -6876,7 +6980,7 @@ test("resubscribes checkout diff streams after reconnect", async () => {
     url: "ws://test",
     clientId: "clsk_unit_test",
     logger,
-    reconnect: { enabled: false },
+    reconnect: { enabled: true },
     transportFactory: () => mock.transport,
   });
   clients.push(client);
@@ -9219,7 +9323,7 @@ test("creation reconnect observation uses connection-owned subscriptions and rel
     url: "ws://test",
     clientId: "creation-reconnect",
     transportFactory: () => transport.transport,
-    reconnect: { enabled: false },
+    reconnect: { enabled: true },
   });
   clients.push(client);
   const features = { creationLifecycle: true, ownedSubscriptions: true };
