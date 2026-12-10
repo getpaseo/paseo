@@ -7986,11 +7986,6 @@ export const TerminalAttentionRequiredSchema = z.object({
 
 const KNOWN_PLUGIN_NOTIFICATION_OPEN_TYPES = new Set(["agent", "workspace", "screen"]);
 
-export type PluginNotificationOpenTarget =
-  | { type: "agent"; agentId: string }
-  | { type: "workspace"; workspaceId: string }
-  | { type: "screen"; screenId: string; params?: Record<string, string> };
-
 const KnownPluginNotificationOpenTargetSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("agent"),
@@ -8012,7 +8007,9 @@ export const PluginNotificationOpenTargetSchema = z.union([
   z.object({
     type: z.string().refine((value) => !KNOWN_PLUGIN_NOTIFICATION_OPEN_TYPES.has(value)),
   }),
-]) as unknown as z.ZodType<PluginNotificationOpenTarget>;
+]);
+
+export type PluginNotificationOpenTarget = z.infer<typeof PluginNotificationOpenTargetSchema>;
 
 export const PluginNotificationMessageSchema = z.object({
   type: z.literal("plugin.notification"),
