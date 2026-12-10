@@ -11,8 +11,10 @@ const vitestEntry = join(dirname(require.resolve("vitest/package.json")), "vites
 // so running all ~108 browser files in one process grows the single renderer past ~1.7 GiB and
 // drops the browser connection on CI runners. Running unit tests separately and splitting the
 // browser project across three shards keeps each Chromium instance bounded; on CI runners (4 CPUs,
-// 16 GiB RAM) the three single-browser shards run concurrently with isolated Vite cache dirs.
+// 16 GiB RAM) running two shards at a time with isolated Vite cache dirs gives each Chromium two
+// cores without starving rendering tests.
 const BROWSER_SHARDS = 3;
+const CI_BROWSER_CONCURRENCY = 2;
 
 function runVitestSync(vitestArgs) {
   const result = spawnSync(process.execPath, [vitestEntry, "run", ...vitestArgs], {
@@ -24,18 +26,35 @@ function runVitestSync(vitestArgs) {
   return result.status ?? 1;
 }
 
-function runVitestBuffered(vitestArgs, env) {
+function pipePrefixed(readable, writable, prefix) {
+  let remainder = "";
+  readable.on("data", (chunk) => {
+    const text = remainder + chunk.toString("utf8");
+    const lines = text.split("\n");
+    remainder = lines.pop() ?? "";
+    for (const line of lines) {
+      writable.write(`${prefix}${line}\n`);
+    }
+  });
+  readable.on("end", () => {
+    if (remainder.length > 0) {
+      writable.write(`${prefix}${remainder}\n`);
+      remainder = "";
+    }
+  });
+}
+
+function runVitestStreaming(vitestArgs, env, prefix) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [vitestEntry, "run", ...vitestArgs], {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const chunks = [];
-    child.stdout.on("data", (chunk) => chunks.push({ stream: process.stdout, chunk }));
-    child.stderr.on("data", (chunk) => chunks.push({ stream: process.stderr, chunk }));
+    pipePrefixed(child.stdout, process.stdout, prefix);
+    pipePrefixed(child.stderr, process.stderr, prefix);
     child.on("error", reject);
     child.on("close", (status) => {
-      resolve({ status: status ?? 1, chunks });
+      resolve(status ?? 1);
     });
   });
 }
@@ -64,25 +83,25 @@ async function runBrowserShards() {
 
   const cacheDirs = invocations.map(() => mkdtempSync(join(tmpdir(), "paseo-app-vitest-cache-")));
   try {
-    const results = await Promise.all(
-      invocations.map((vitestArgs, index) =>
-        runVitestBuffered(vitestArgs, {
-          ...process.env,
-          PASEO_VITEST_CACHE_DIR: cacheDirs[index],
-        }),
-      ),
+    const statuses = Array.from({ length: invocations.length }, () => 0);
+    let nextIndex = 0;
+    const workerCount = Math.min(CI_BROWSER_CONCURRENCY, invocations.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < invocations.length) {
+          const index = nextIndex++;
+          statuses[index] = await runVitestStreaming(
+            invocations[index],
+            {
+              ...process.env,
+              PASEO_VITEST_CACHE_DIR: cacheDirs[index],
+            },
+            `[browser ${index + 1}/${BROWSER_SHARDS}] `,
+          );
+        }
+      }),
     );
-    let exitCode = 0;
-    for (const [index, result] of results.entries()) {
-      process.stdout.write(`\n--- app browser shard ${index + 1}/${BROWSER_SHARDS} ---\n`);
-      for (const { stream, chunk } of result.chunks) {
-        stream.write(chunk);
-      }
-      if (result.status !== 0 && exitCode === 0) {
-        exitCode = result.status;
-      }
-    }
-    return exitCode;
+    return statuses.find((status) => status !== 0) ?? 0;
   } finally {
     for (const dir of cacheDirs) {
       rmSync(dir, { recursive: true, force: true });

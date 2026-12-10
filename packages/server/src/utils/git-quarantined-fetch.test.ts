@@ -149,15 +149,14 @@ async function createFixture(
     // Reuse a cached template repo on disk to avoid 8 git process spawns per default test.
     const templateRoot = await getDefaultFixtureTemplate(gitconfigContent);
     await cp(templateRoot, root, { recursive: true });
-    const templateRemote = join(templateRoot, "remote.git");
-    const templateRemotePosix = templateRemote.replaceAll("\\", "/");
     const remotePosix = remote.replaceAll("\\", "/");
     for (const repoDir of [work, clone]) {
       const cfgPath = join(repoDir, ".git", "config");
       const raw = await readFile(cfgPath, "utf8");
-      const updated = raw
-        .replaceAll(templateRemote, remote)
-        .replaceAll(templateRemotePosix, remotePosix);
+      const updated = raw.replace(/^(\s*url\s*=\s*).*$/m, `$1${remotePosix}`);
+      if (updated === raw) {
+        throw new Error(`Expected origin url entry in ${cfgPath}`);
+      }
       await writeFile(cfgPath, updated, "utf8");
     }
   } else {

@@ -422,8 +422,8 @@ test("one-shot logs preserve history order across pages and exit when a page tim
           json: false,
         },
       ];
-      const runLogs = (flags: string[], timeout = 30_000, extraNodeArgs: string[] = []) =>
-        promisify(execFile)(process.execPath, [...extraNodeArgs, ...prefix, ...flags], {
+      const runLogs = (flags: string[], timeout = 30_000) =>
+        promisify(execFile)(process.execPath, [...prefix, ...flags], {
           cwd: ctx.daemon.paseoHome,
           env: {
             ...Object.fromEntries(
@@ -489,17 +489,10 @@ test("one-shot logs preserve history order across pages and exit when a page tim
       assert.deepStrictEqual(observed[9], []);
       assert.deepStrictEqual(observed[10], []);
 
-      // Leave the connection open and withhold only the timeline reply. Compress only the 60s
-      // session RPC deadline timer inside this child process so the real client timeout path and
-      // clean CLI exit run without idling 60 wall-clock seconds.
-      const accelerateRpcTimeout =
-        "const orig = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 60000 ? 250 : ms, ...rest);";
+      // Leave the connection open and withhold only the timeline reply.
       requests.length = 0;
       dropTimelineRequests = true;
-      const timedOut = await runLogs(["--tail", "5"], 15_000, [
-        "--import",
-        `data:text/javascript,${encodeURIComponent(accelerateRpcTimeout)}`,
-      ]).then(
+      const timedOut = await runLogs(["--tail", "5"], 75_000).then(
         () => assert.fail("The CLI should exit with an error when the daemon does not reply"),
         (error: { code: number | null; signal: string | null; stdout: string; stderr: string }) =>
           error,

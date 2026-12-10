@@ -85,16 +85,12 @@ test("compact tab switcher renames an agent session, creates tabs, and returns t
       await expect.poll(() => fetchAgentTitle(session.client, session.agentId)).toBe(renamed);
       await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(1);
       await expect(page.getByText("Rename agent", { exact: true })).toBeHidden();
-
-      // Dismiss switcher sheet before exercising footer creation actions.
-      await page
-        .getByRole("button", { name: "Bottom sheet backdrop" })
-        .click({ position: { x: 10, y: 10 } });
-      await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(0);
     });
 
     await test.step("switcher footer creates terminal and draft tabs and returns to the renamed chat", async () => {
-      await createTabFromSwitcher(page, "New terminal");
+      // The tab switcher sheet stays open after rename; create the terminal tab directly from it.
+      await page.getByRole("button", { name: "New terminal", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: /Switch tabs/ })).toHaveText("2");
       await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
 
@@ -112,9 +108,7 @@ test("compact tab switcher renames an agent session, creates tabs, and returns t
 
       await openTabSwitcher(page);
       await expect(page.getByText(renamed, { exact: true })).toBeVisible();
-      await page
-        .getByRole("button", { name: "Bottom sheet backdrop" })
-        .click({ position: { x: 10, y: 10 } });
+      await page.keyboard.press("Escape");
       await expect(page.getByRole("button", { name: "Bottom sheet backdrop" })).toHaveCount(0);
     });
   } finally {

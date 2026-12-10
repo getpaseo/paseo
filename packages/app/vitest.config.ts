@@ -236,8 +236,7 @@ export default defineConfig({
      * keeps `process.send` intact so the app tests can boot before hitting the intentional failures.
      */
     pool: "forks",
-    // On 4-CPU CI runners, maxWorkers: 2 leaves half the runner idle across ~840 unit files.
-    maxWorkers: process.env.CI ? "100%" : 2,
+    maxWorkers: 2,
     server: {
       deps: {
         fallbackCJS: true,

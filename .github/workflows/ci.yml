@@ -576,10 +576,10 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           E2E_WORKERS: "2"
-          # File groups are weighted by observed reporter durations from main run 48531098854
-          # after test cleanups and consolidations, shrinking the plugin-heavy shard 5 weight so
-          # all eight shards converge within ~1.3 minutes of wall clock.
-          PWTEST_SHARD_WEIGHTS: "102:120:104:84:64:107:114:105"
+          # File groups are weighted against Playwright's exact filterForShard boundaries
+          # (including trailing workerHash buckets) using measured post-cut CI durations
+          # from run 48550744861 so all eight shards converge within ~0.7 minutes simulated spread.
+          PWTEST_SHARD_WEIGHTS: "102:144:116:134:122:117:171:93"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

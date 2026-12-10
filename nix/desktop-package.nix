@@ -51,7 +51,6 @@ buildNpmPackage {
       && builtins.match "/[^/]+\\.md" relPath == null
       # Test fixtures and build artifacts
       && !(lib.hasPrefix "/packages/app/e2e" relPath)
-      && !(lib.hasPrefix "/packages/desktop/e2e" relPath)
       && !(lib.hasPrefix "/packages/cli/tests" relPath)
       && !(lib.hasPrefix "/packages/server/e2e" relPath)
       && !(lib.hasSuffix ".test.ts" baseName)
