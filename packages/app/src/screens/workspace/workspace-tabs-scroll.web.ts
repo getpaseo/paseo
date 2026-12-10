@@ -5,7 +5,26 @@ import {
   resolveWorkspaceTabsWheelScroll,
 } from "./workspace-tabs-wheel-scroll-core";
 
-/** Scroll the overflowing strip on tab selection or a vertical mouse wheel. */
+interface AxisSpan {
+  start: number;
+  end: number;
+}
+
+/** How far the strip must scroll along one axis for the tab to sit inside it. */
+function resolveRevealDistance(strip: AxisSpan, tab: AxisSpan): number {
+  if (tab.start < strip.start) {
+    return tab.start - strip.start;
+  }
+  if (tab.end > strip.end) {
+    return tab.end - strip.end;
+  }
+  return 0;
+}
+
+/**
+ * Scroll the overflowing strip on tab selection or a vertical mouse wheel. A column of tabs
+ * overflows downwards, where the browser already scrolls it with the wheel.
+ */
 export function useWorkspaceTabsScroll(
   enabled: boolean,
   activeTabKey: string | null,
@@ -25,15 +44,20 @@ export function useWorkspaceTabsScroll(
       return;
     }
 
-    // Only move the strip, even when it sits inside another scroll container.
-    const left = strip.getBoundingClientRect().left + strip.clientLeft;
-    const right = left + strip.clientWidth;
+    // Only move the strip, even when it sits inside another scroll container. A row overflows
+    // sideways and a column downwards, so the other axis has nothing to reveal.
+    const stripBounds = strip.getBoundingClientRect();
+    const left = stripBounds.left + strip.clientLeft;
+    const top = stripBounds.top + strip.clientTop;
     const tabBounds = tab.getBoundingClientRect();
-    if (tabBounds.left < left) {
-      strip.scrollLeft += tabBounds.left - left;
-    } else if (tabBounds.right > right) {
-      strip.scrollLeft += tabBounds.right - right;
-    }
+    strip.scrollLeft += resolveRevealDistance(
+      { start: left, end: left + strip.clientWidth },
+      { start: tabBounds.left, end: tabBounds.right },
+    );
+    strip.scrollTop += resolveRevealDistance(
+      { start: top, end: top + strip.clientHeight },
+      { start: tabBounds.top, end: tabBounds.bottom },
+    );
   }, [enabled, activeTabKey]);
 
   useEffect(() => {

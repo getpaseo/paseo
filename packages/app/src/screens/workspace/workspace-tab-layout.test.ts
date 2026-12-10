@@ -6,6 +6,8 @@ import {
   workspaceTabSwitcherPopoverLayout,
   selectWorkspaceChrome,
   computeWorkspaceTabLayout,
+  isWorkspaceTabRailAwaitingLayout,
+  resolveWorkspaceTabRailWidth,
   retainWorkspaceTabMeasuredWidth,
 } from "@/screens/workspace/workspace-tab-layout";
 
@@ -242,6 +244,79 @@ describe("desktop pane chrome", () => {
     );
     expect(selectWorkspaceChrome({ width: 500, compact: "pane dropdown", full })).toBe(full);
     expect(selectWorkspaceChrome({ width: null, compact: "pane dropdown", full })).toBe(full);
+  });
+});
+
+describe("tab rail waiting on a layout pass", () => {
+  const measured = { signature: "agent|terminal" };
+
+  it("holds a row until the labels it shows have been measured", () => {
+    expect(
+      isWorkspaceTabRailAwaitingLayout({
+        inColumn: false,
+        tabCount: 2,
+        measuredTrack: null,
+        signature: "agent|terminal",
+      }),
+    ).toBe(true);
+    expect(
+      isWorkspaceTabRailAwaitingLayout({
+        inColumn: false,
+        tabCount: 2,
+        measuredTrack: { signature: "agent" },
+        signature: "agent|terminal",
+      }),
+    ).toBe(true);
+    expect(
+      isWorkspaceTabRailAwaitingLayout({
+        inColumn: false,
+        tabCount: 2,
+        measuredTrack: measured,
+        signature: "agent|terminal",
+      }),
+    ).toBe(false);
+  });
+
+  it("never holds a column, which draws its tabs without measuring them", () => {
+    expect(
+      isWorkspaceTabRailAwaitingLayout({
+        inColumn: true,
+        tabCount: 2,
+        measuredTrack: null,
+        signature: "agent|terminal",
+      }),
+    ).toBe(false);
+  });
+
+  it("never holds a rail with no tabs", () => {
+    expect(
+      isWorkspaceTabRailAwaitingLayout({
+        inColumn: false,
+        tabCount: 0,
+        measuredTrack: null,
+        signature: "",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("left tab rail width", () => {
+  it("draws the stored width in a pane with room for it", () => {
+    expect(resolveWorkspaceTabRailWidth({ requestedWidth: 260, paneWidth: 900 })).toBe(260);
+  });
+
+  it("holds a dragged width inside the rail's limits", () => {
+    expect(resolveWorkspaceTabRailWidth({ requestedWidth: 40, paneWidth: 1600 })).toBe(140);
+    expect(resolveWorkspaceTabRailWidth({ requestedWidth: 900, paneWidth: 1600 })).toBe(480);
+  });
+
+  it("leaves a narrow pane at least half its width for content", () => {
+    expect(resolveWorkspaceTabRailWidth({ requestedWidth: 400, paneWidth: 600 })).toBe(300);
+  });
+
+  it("gives up its own minimum before it takes more than half of a very narrow pane", () => {
+    expect(resolveWorkspaceTabRailWidth({ requestedWidth: 400, paneWidth: 200 })).toBe(100);
+    expect(resolveWorkspaceTabRailWidth({ requestedWidth: 220, paneWidth: 128 })).toBe(64);
   });
 });
 

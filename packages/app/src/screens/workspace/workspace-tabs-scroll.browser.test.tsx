@@ -67,6 +67,33 @@ async function attachStripToHook(
   return hook;
 }
 
+interface TabColumn {
+  column: HTMLDivElement;
+  tabs: HTMLDivElement[];
+}
+
+/** Ten 40px tabs stacked in a 100px column, so most of them start out of view. */
+function createTabColumn(): TabColumn {
+  const column = document.createElement("div");
+  column.style.width = "200px";
+  column.style.height = "100px";
+  column.style.overflowY = "scroll";
+  const tabs = Array.from({ length: 10 }, () => {
+    const tab = document.createElement("div");
+    tab.style.height = "40px";
+    column.append(tab);
+    return tab;
+  });
+  document.body.append(column);
+  return { column, tabs };
+}
+
+function selectTab(tabs: HTMLDivElement[], selectedIndex: number): void {
+  for (const [index, tab] of tabs.entries()) {
+    tab.setAttribute("aria-selected", String(index === selectedIndex));
+  }
+}
+
 function wheel(deltaY: number, options: Partial<WheelEventInit> = {}): WheelEvent {
   return new WheelEvent("wheel", { cancelable: true, deltaY, ...options });
 }
@@ -130,6 +157,45 @@ describe("useWorkspaceTabsScroll", () => {
     strip.dispatchEvent(wheel(120));
     expect(strip.scrollLeft).toBe(0);
     strip.remove();
+  });
+
+  it("reveals the selected tab of a column above or below what it shows", async () => {
+    const { column, tabs } = createTabColumn();
+    const hook = renderHook(({ activeTabKey }) => useWorkspaceTabsScroll(true, activeTabKey), {
+      initialProps: { activeTabKey: null as string | null },
+    });
+    (hook.result.current as { current: ScrollView | null }).current =
+      column as unknown as ScrollView;
+
+    selectTab(tabs, 8);
+    await act(async () => {
+      hook.rerender({ activeTabKey: "tab-8" });
+    });
+    // Tab 8 ends 360px down a column that shows 100px.
+    expect(column.scrollTop).toBe(260);
+
+    selectTab(tabs, 1);
+    await act(async () => {
+      hook.rerender({ activeTabKey: "tab-1" });
+    });
+    expect(column.scrollTop).toBe(40);
+    expect(column.scrollLeft).toBe(0);
+
+    hook.unmount();
+    column.remove();
+  });
+
+  it("leaves the wheel to the browser on a column, which scrolls along its own axis", async () => {
+    const { column } = createTabColumn();
+    const hook = await attachStripToHook(column);
+    const event = wheel(120);
+
+    column.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(column.scrollLeft).toBe(0);
+    hook.unmount();
+    column.remove();
   });
 
   it("normalizes line and page wheel deltas through the public hook", async () => {
