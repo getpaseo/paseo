@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import ChevronUp from "lucide-react-native/icons/chevron-up";
-import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Plus from "lucide-react-native/icons/plus";
@@ -27,16 +26,17 @@ import { orderHostsLocalFirst } from "@/types/host-connection";
 import { useOpenSidebarUsage } from "@/usage";
 import { SidebarFooterMenuTrigger } from "./sidebar-footer-menu-trigger";
 import { SidebarHelpMenuItems } from "./sidebar-help-menu";
+import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedFolderPlus = withUnistyles(FolderPlus);
-const ThemedCircleGauge = withUnistyles(CircleGauge);
+const ThemedUsageIcon = withUnistyles(builtinSidebarNavIcon("usage"));
 const ThemedServer = withUnistyles(Server);
 const ThemedCircleHelp = withUnistyles(CircleHelp);
 const ThemedSettings = withUnistyles(Settings);
 const ThemedPlus = withUnistyles(Plus);
 const addProjectLeading = <ThemedFolderPlus size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
-const usageLeading = <ThemedCircleGauge size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
+const usageLeading = <ThemedUsageIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const hostsLeading = <ThemedServer size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const helpLeading = <ThemedCircleHelp size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const settingsLeading = <ThemedSettings size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
@@ -52,6 +52,7 @@ export interface SidebarFooterOverflowMenuProps {
   onAddProject: () => void;
   onSettings: () => void;
   onAddHost: () => void;
+  onManageHosts: () => void;
   onOpenHostSettings: (serverId: string) => void;
 }
 
@@ -66,6 +67,7 @@ export function SidebarFooterOverflowMenu({
   onAddProject,
   onSettings,
   onAddHost,
+  onManageHosts,
   onOpenHostSettings,
 }: SidebarFooterOverflowMenuProps): ReactElement {
   const { t } = useTranslation();
@@ -89,14 +91,20 @@ export function SidebarFooterOverflowMenu({
       result.push({
         id: HOSTS_PAGE_ID,
         title: labels.hosts,
-        content: <HostsPage onAddHost={onAddHost} onOpenHostSettings={onOpenHostSettings} />,
+        content: (
+          <HostsPage
+            onAddHost={onAddHost}
+            onManageHosts={onManageHosts}
+            onOpenHostSettings={onOpenHostSettings}
+          />
+        ),
       });
     }
     if (actions.includes("help")) {
       result.push({ id: HELP_PAGE_ID, title: helpLabel, content: <SidebarHelpMenuItems /> });
     }
     return result;
-  }, [actions, helpLabel, labels.hosts, onAddHost, onOpenHostSettings]);
+  }, [actions, helpLabel, labels.hosts, onAddHost, onManageHosts, onOpenHostSettings]);
 
   function renderAction(action: SidebarFooterAction): ReactElement {
     switch (action) {
@@ -183,12 +191,17 @@ export function SidebarFooterOverflowMenu({
   );
 }
 
-/** The host picker's choices as a menu page: each host opens its settings, then Add host. */
+/**
+ * The host picker's choices as a menu page: each host opens its settings, then Add host and Manage
+ * hosts, which the picker shows as a cog.
+ */
 function HostsPage({
   onAddHost,
+  onManageHosts,
   onOpenHostSettings,
 }: {
   onAddHost: () => void;
+  onManageHosts: () => void;
   onOpenHostSettings: (serverId: string) => void;
 }): ReactElement {
   const { t } = useTranslation();
@@ -212,6 +225,13 @@ function HostsPage({
       {orderedHosts.length > 0 ? <DropdownMenuSeparator /> : null}
       <DropdownMenuItem testID="sidebar-host-add" leading={addHostLeading} onSelect={onAddHost}>
         {t("settings.addHost")}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        testID="sidebar-hosts-manage"
+        leading={settingsLeading}
+        onSelect={onManageHosts}
+      >
+        {t("settings.manageHosts")}
       </DropdownMenuItem>
     </>
   );

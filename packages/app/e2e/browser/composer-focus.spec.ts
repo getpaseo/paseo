@@ -314,10 +314,15 @@ test.describe("touch screen wide enough for the desktop layout", () => {
     });
     try {
       await openAgentRoute(page, agent);
-      await composerLocator(page).fill("Keep this draft through resize");
+      await composerLocator(page).fill("Keep this draft through remount");
       await expectComposerFocused(page);
-      await resizeComposerViewport(page, "portrait");
-      await expectComposerDraft(page, "Keep this draft through resize");
+      // Crossing 600px keeps WorkspaceCenterColumn mounted in place; navigate away and back via
+      // keyboard shortcut so the inline composer unmounts while focused and then remounts.
+      await page.keyboard.press("ControlOrMeta+Comma");
+      await expect(page).toHaveURL(/\/settings/, { timeout: 15_000 });
+      await page.goBack();
+      await expectComposerVisible(page);
+      await expectComposerDraft(page, "Keep this draft through remount");
       await expectComposerNotFocused(page);
       await composerLocator(page).tap();
       await expectComposerFocused(page);
@@ -405,19 +410,22 @@ const COMPACT_PANELS = [
   },
 ] as const;
 
-for (const panel of COMPACT_PANELS) {
-  test(`closing the compact ${panel.name} does not restore composer focus`, async ({ page }) => {
-    const agent = await seedMockAgentWorkspace({
-      repoPrefix: "composer-focus-panel-",
-      title: `Composer focus under ${panel.name}`,
-    });
-    const draft = "Line one\nLine two\nLine three";
-    try {
-      await resizeComposerViewport(page, "portrait");
-      await openAgentRoute(page, agent);
-      await expectComposerVisible(page);
+test("closing compact panels keeps the composer unfocused and preserves its draft", async ({
+  page,
+}) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "composer-focus-panel-",
+    title: "Composer focus under compact panels",
+  });
+  const draft = "Line one\nLine two\nLine three";
 
-      await test.step("an untouched editor stays untouched", async () => {
+  try {
+    await resizeComposerViewport(page, "portrait");
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves an untouched editor unfocused`, async () => {
         await expectComposerNotFocused(page);
         await panel.open(page);
         await panel.expectOpen(page);
@@ -425,8 +433,10 @@ for (const panel of COMPACT_PANELS) {
         await panel.expectClosed(page);
         await expectComposerNotFocused(page);
       });
+    }
 
-      await test.step("an inline editor blurred under the panel stays blurred", async () => {
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves a blurred inline editor unfocused`, async () => {
         await composerLocator(page).fill(draft);
         await composerLocator(page).click();
         await expectComposerFocused(page);
@@ -438,8 +448,10 @@ for (const panel of COMPACT_PANELS) {
         await expectComposerNotFocused(page);
         await expectComposerDraft(page, draft);
       });
+    }
 
-      await test.step("a fullscreen editor blurred under the panel stays blurred", async () => {
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves a blurred fullscreen editor unfocused`, async () => {
         await composerLocator(page).click();
         await enterComposerFullscreen(page);
         await expectComposerFullscreenControls(page);
@@ -455,8 +467,8 @@ for (const panel of COMPACT_PANELS) {
         await exitComposerFullscreen(page);
         await expectWorkspaceHeaderVisible(page);
       });
-    } finally {
-      await agent.cleanup();
     }
-  });
-}
+  } finally {
+    await agent.cleanup();
+  }
+});

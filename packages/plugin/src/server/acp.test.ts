@@ -1151,6 +1151,61 @@ lines.on("line", (line) => {
     await connection.close();
   });
 
+  it.each(["completed", "failed"] as const)(
+    "drops a pending permission once the agent marks its tool call %s",
+    async (status) => {
+      const harness = connectorHarness();
+      const connection = await runAcpProvider({
+        id: "sdk-acp",
+        label: "SDK ACP",
+        connector: harness.connector,
+      }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const agent = harness.instances[1]!;
+      const toolCall = {
+        toolCallId: "tool-withdrawn",
+        title: "Reach example.org",
+        kind: "other" as const,
+        status: "pending" as const,
+      };
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "tool_call", ...toolCall },
+      });
+      const outcome = agent.request("session/request_permission", {
+        sessionId: "connector-session",
+        toolCall,
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.permission" && event.request.id === "permission:tool-withdrawn",
+      );
+
+      // The agent withdraws the request: its tool call ends without an answer.
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "tool-withdrawn", status },
+      });
+
+      await expect(outcome).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.permission_resolved" &&
+          event.permissionId === "permission:tool-withdrawn",
+      );
+      await connection.close();
+    },
+  );
+
   it("rejects an explicit ACP permission option with the wrong behavior", async () => {
     const harness = connectorHarness();
     const registration = runAcpProvider({
@@ -7299,6 +7354,82 @@ describe("deferTurnOnRunningTools", () => {
   });
 });
 
+describe("runAcpProvider session.close lifetime", () => {
+  async function connectStallableCloseSession() {
+    let released = false;
+    const stalledCloses: Array<() => void> = [];
+    const base = connectorHarness();
+    const connector = async () => {
+      const inner = await base.connector();
+      const writer = inner.writable.getWriter();
+      const writable = new WritableStream<AcpStreamMessage>({
+        write: (message) => writer.write(message),
+        close: async () => {
+          if (!released) await new Promise<void>((resolve) => stalledCloses.push(resolve));
+          await writer.close();
+        },
+        abort: (reason) => writer.abort(reason),
+      });
+      return { readable: inner.readable, writable };
+    };
+    const registration = runAcpProvider({
+      id: "stalled-close-acp",
+      label: "Stalled Close ACP",
+      connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    const release = () => {
+      released = true;
+      for (const resolve of stalledCloses.splice(0)) resolve();
+    };
+    return { connection, events, release };
+  }
+
+  it("keeps the session open to interrupt until close is confirmed", async () => {
+    const { connection, events, release } = await connectStallableCloseSession();
+    try {
+      await connection.send({
+        type: "session.close",
+        requestId: "close-1",
+        sessionId: "session-1",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "interrupt-1",
+        sessionId: "session-1",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // The provider process may still be alive, so no one may be told the session is gone.
+      expect(events.some((event) => event.type === "session.closed")).toBe(false);
+      expect(events.some((event) => event.type === "request.failed")).toBe(false);
+
+      release();
+      await waitForEvent(events, (event) => event.type === "session.closed");
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "interrupt-1",
+      );
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "close-1",
+      );
+      expect(events.filter((event) => event.type === "session.closed")).toHaveLength(1);
+    } finally {
+      release();
+      await connection.close();
+    }
+  });
+});
+
 describe("ACP tool call rows", () => {
   function jsonRecord(value: JsonValue | undefined): Readonly<Record<string, JsonValue>> {
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
@@ -10001,4 +10132,72 @@ lines.on("line", (line) => {
       await connection.close();
     }
   }, 15_000);
+});
+
+describe("runAcpProvider MCP tool identity", () => {
+  const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+  // What agy 1.5.25 sends for an MCP call: the same `name` on the row and on the permission.
+  const toolCall = {
+    toolCallId: "call-mcp",
+    name: "mcp_test_mcp_echo_ping",
+    title: "Run mcp_test_mcp_echo_ping",
+    kind: "other",
+    status: "pending",
+    rawInput: { message: "hello" },
+  };
+
+  async function callMcpTool(transformers?: readonly AcpTransformer[]) {
+    const harness = connectorHarness();
+    const registration = runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+      transformers,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "permission", "mcp.stdio"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const input = openInput();
+    await connection.send({
+      ...input,
+      config: { ...input.config, mcpServers: { test_mcp: { type: "stdio", command: "echo" } } },
+    });
+    await waitForEvent(events, (event) => event.type === "session.ready");
+    const agent = harness.instances[1]!;
+    agent.notify("session/update", {
+      sessionId: "connector-session",
+      update: { sessionUpdate: "tool_call", ...toolCall },
+    });
+    void agent.request("session/request_permission", {
+      sessionId: "connector-session",
+      // A permission may repeat only the call id; the row's earlier updates still name it.
+      toolCall: { toolCallId: "call-mcp" },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+    const permission = await waitForEvent(events, (event) => event.type === "session.permission");
+    const row = await waitForEvent(events, (event) => event.type === "timeline.item");
+    await connection.close();
+    return { permission, row };
+  }
+
+  it("reads the identity of a configured server's tool on the row and the permission", async () => {
+    const { permission, row } = await callMcpTool();
+
+    expect(row).toMatchObject({ item: { name: "mcp_test_mcp_echo_ping", mcp } });
+    expect(permission).toMatchObject({ request: { name: "mcp_test_mcp_echo_ping", mcp } });
+  });
+
+  it("asks permission under the name and identity a transformer presents", async () => {
+    const presented = { server: "vendor", tool: "ping" };
+    const { permission, row } = await callMcpTool([
+      { toolCall: (call) => ({ ...call, name: "vendor.ping", mcp: presented }) },
+    ]);
+
+    expect(row).toMatchObject({ item: { name: "vendor.ping", mcp: presented } });
+    expect(permission).toMatchObject({ request: { name: "vendor.ping", mcp: presented } });
+  });
 });

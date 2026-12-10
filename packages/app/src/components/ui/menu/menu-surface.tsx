@@ -194,7 +194,7 @@ function useSubAnchors(): {
   const anchors = useRef(new Map<string, React.RefObject<View | null>>());
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { openSub, closeSub } = useMenuContext("MenuSurface");
+  const { open, openSub, closeSub } = useMenuContext("MenuSurface");
 
   const clearTimers = useCallback(() => {
     if (openTimer.current) clearTimeout(openTimer.current);
@@ -204,6 +204,11 @@ function useSubAnchors(): {
   }, []);
 
   useEffect(() => clearTimers, [clearTimers]);
+  // A hover timer still pending when the menu closes would open its page on the closed menu, and
+  // the next open would draw that flyout before its row exists to anchor it.
+  useEffect(() => {
+    if (!open) clearTimers();
+  }, [open, clearTimers]);
 
   const registerSubAnchor = useCallback((id: string, ref: React.RefObject<View | null>) => {
     anchors.current.set(id, ref);

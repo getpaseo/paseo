@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { chooseFromPhoneMore } from "./phone-sidebar";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
 import { waitForSettledPosition } from "./sheet-layout";
@@ -132,12 +133,105 @@ export function claudeAndCodexReports(): UsageReportEntry[] {
   ];
 }
 
+/**
+ * Four accounts with numbered fields beside their windows, shaped like the built-in sources report
+ * them: Claude's extra usage spend, Codex credits, OpenRouter spend, and Cursor's plan spend.
+ */
+export function usageReportsWithBalances(): UsageReportEntry[] {
+  const [claude, codex] = claudeAndCodexReports();
+  const fetchedAt = new Date().toISOString();
+  return [
+    withNumberedFields(claude!, {
+      balances: [
+        {
+          id: "extra_usage_monthly",
+          label: "Extra usage",
+          shortLabel: "extra",
+          used: 14,
+          remaining: 36,
+          limit: 50,
+          unit: "usd",
+        },
+      ],
+      details: [{ id: "extra_usage", label: "Extra usage", value: "Enabled" }],
+    }),
+    withNumberedFields(codex!, {
+      balances: [
+        { id: "credits", label: "Credits", shortLabel: "cr", remaining: 420, unit: "credits" },
+      ],
+    }),
+    {
+      id: "openrouter:key",
+      account: { label: "API key spend" },
+      fetchedAt,
+      sourceId: "openrouter",
+      sourceLabel: "OpenRouter",
+      report: {
+        status: "available",
+        windows: [],
+        balances: [
+          {
+            id: "spend_daily",
+            label: "Spent today (UTC)",
+            shortLabel: "today",
+            used: 1.25,
+            unit: "usd",
+          },
+          {
+            id: "spend_monthly",
+            label: "Spent this month (UTC)",
+            shortLabel: "mo",
+            used: 38,
+            unit: "usd",
+          },
+        ],
+      },
+    },
+    {
+      id: "cursor:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "cursor",
+      sourceLabel: "Cursor",
+      icon: sourceIcon("cursor-usage-source"),
+      report: {
+        status: "available",
+        windows: [
+          { id: "plan_usage", label: "Total", shortLabel: "mo", summary: true, usedPct: 47 },
+        ],
+        balances: [
+          {
+            id: "plan_usage",
+            label: "Plan usage",
+            shortLabel: "",
+            used: 23.5,
+            limit: 50,
+            unit: "usd",
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function withNumberedFields(
+  entry: UsageReportEntry,
+  fields: { balances: AvailableBalances; details?: AvailableDetails },
+): UsageReportEntry {
+  if (entry.report.status !== "available") return entry;
+  return { ...entry, report: { ...entry.report, ...fields } };
+}
+
+type AvailableReport = Extract<UsageReportEntry["report"], { status: "available" }>;
+type AvailableBalances = NonNullable<AvailableReport["balances"]>;
+type AvailableDetails = NonNullable<AvailableReport["details"]>;
+
 /** The first visible match: the shell keeps a compact copy of the sidebar mounted. */
 function visible(page: Page, testID: string): Locator {
   return page.locator(`[data-testid="${testID}"]:visible`).first();
 }
 
-/** The sidebar footer's Usage item: each summary window with data. */
+/** The sidebar footer's Usage item: its placeholder, its summary, or the plain Usage row. */
 export function usageItem(page: Page): Locator {
   return visible(page, "sidebar-usage");
 }
@@ -237,22 +331,57 @@ export async function recordUsageCardPositionsAfterRelease(
     });
 }
 
-/** Each pinned window as it reads: its percent and short label, "31% 5h". */
-export async function expectPinnedUsage(page: Page, windows: string[]): Promise<void> {
-  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-window");
-  await expect(pinned).toHaveText(windows);
+/** Each pinned value as it reads: a percent or amount and its short label, "31% 5h". */
+export async function expectPinnedUsage(
+  page: Page,
+  values: ReadonlyArray<string | RegExp>,
+): Promise<void> {
+  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-value");
+  await expect(pinned).toHaveText(values);
 }
 
-/** Without a summary window with data the footer has no Usage item, only the Usage icon. */
+/** Drags the docked sidebar's edge to a page x; the sidebar stops at its own minimum and maximum. */
+export async function resizeSidebarTo(page: Page, x: number): Promise<void> {
+  const handle = page.getByTestId("left-sidebar-resize-handle");
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
+}
+
+function pinnedValue(page: Page, text: string): Locator {
+  const item = usageItem(page);
+  // The item also holds hidden copies of its values that it measures, without the test id.
+  return item.getByTestId("sidebar-usage-pinned-value").and(item.getByText(text, { exact: true }));
+}
+
+/** One pinned value, by its text, can be seen. */
+export async function expectPinnedValueShown(page: Page, text: string): Promise<void> {
+  await expect(pinnedValue(page, text)).toBeInViewport();
+}
+
+/** One pinned value, by its text, is cut off past the summary's last line. */
+export async function expectPinnedValueCutOff(page: Page, text: string): Promise<void> {
+  await expect(pinnedValue(page, text)).not.toBeInViewport();
+}
+
+/** Every pinned value can be seen: none is cut off at the end of the Usage item. */
+export async function expectEveryPinnedValueShown(page: Page): Promise<void> {
+  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-value");
+  for (const value of await pinned.all()) await expect(value).toBeInViewport();
+}
+
+/** With the Usage item off in the sidebar, the footer has no Usage item, only the Usage icon. */
 export async function expectNoUsageItem(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toHaveCount(0);
   await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible();
 }
 
-/** A window row, which is itself the pin toggle: "Claude", "Session". */
-export function pinRow(scope: Locator, source: string, window: string): Locator {
+/** A window or balance row, which is itself the pin toggle: "Claude", "Session". */
+export function pinRow(scope: Locator, source: string, row: string): Locator {
   // The row's label goes on with its percent and reset: "Pin Claude Session, 31% · resets in 2h".
-  return scope.getByRole("checkbox", { name: new RegExp(`^Pin ${source} ${window}, `) });
+  return scope.getByRole("checkbox", { name: new RegExp(`^Pin ${source} ${row}, `) });
 }
 
 /**
@@ -276,17 +405,65 @@ export async function togglePin(scope: Locator, source: string, window: string) 
 }
 
 /**
- * The footer's Usage icon, which is there whether or not the Usage item is on. On a phone the
- * sidebar drawer has to be open.
+ * The footer's Usage icon, there while the Usage item is off. On a phone the sidebar drawer has to
+ * be open.
  */
 export async function openUsageFromIcon(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Usage", exact: true }).click({ timeout: 30_000 });
+  const icon = visible(page, "sidebar-usage-icon");
+  await expect(icon).toHaveAccessibleName("Usage");
+  await icon.click({ timeout: 30_000 });
   await expect(usageModal(page)).toBeVisible();
 }
 
-/** The footer's Usage item, its summary of pinned windows. */
+/** With the Usage item off, a phone offers Usage as a row of the More sheet. */
+export async function openUsageFromPhoneMore(page: Page): Promise<void> {
+  await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toHaveCount(0);
+  await chooseFromPhoneMore(page, "Usage");
+  await expect(usageModal(page)).toBeVisible();
+}
+
+/**
+ * The footer's Usage item, in whichever state it is: loading, the summary, or the Usage row. On a
+ * phone the sidebar drawer has to be open.
+ */
 export async function openUsageFromItem(page: Page): Promise<void> {
-  await usageItem(page).click();
+  await usageItem(page).click({ timeout: 30_000 });
+  await expect(usageModal(page)).toBeVisible();
+}
+
+/**
+ * Taps the Usage item on the first frame a tap at its center would reach it, as a quick thumb does
+ * while the compact sidebar slides open. Playwright's own click could land later.
+ */
+export async function tapUsageItemOnceReachable(page: Page): Promise<void> {
+  const center = await page.waitForFunction(
+    () => {
+      const items = [...document.querySelectorAll('[data-testid="sidebar-usage"]')];
+      for (const item of items) {
+        const box = item.getBoundingClientRect();
+        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const hit = document.elementFromPoint(point.x, point.y);
+        if (hit && item.contains(hit)) return point;
+      }
+      return null;
+    },
+    undefined,
+    { polling: "raf" },
+  );
+  const point = await center.jsonValue();
+  if (point === null) throw new Error("The Usage item never became reachable.");
+  await page.mouse.click(point.x, point.y);
+}
+
+/** Puts a pointer down on the Usage item and keeps it there, as a tap still in progress. */
+export async function pressUsageItem(page: Page): Promise<void> {
+  await usageItem(page).hover();
+  await page.mouse.down();
+}
+
+/** Lifts the pointer from a press on the Usage item, however the item changed meanwhile. */
+export async function liftPressOpensUsage(page: Page): Promise<void> {
+  await page.mouse.up();
   await expect(usageModal(page)).toBeVisible();
 }
 
@@ -423,4 +600,132 @@ export async function expectCompactSidebarOpen(page: Page): Promise<void> {
     "aria-expanded",
     "true",
   );
+}
+
+type SeededUsagePin =
+  | { sourceId: string; windowId: string }
+  | { sourceId: string; balanceId: string };
+
+/** Starts the device with these values pinned to the sidebar summary, as Usage would save them. */
+export async function seedUsagePins(page: Page, pins: SeededUsagePin[]): Promise<void> {
+  await page.addInitScript((seededPins) => {
+    const key = "@paseo:app-settings";
+    const settings = JSON.parse(localStorage.getItem(key) ?? "{}");
+    if (settings.usage) return;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...settings,
+        usage: { displayAs: "used", pins: seededPins, serverId: null },
+      }),
+    );
+  }, pins);
+}
+
+/** Where the footer's top edge and the Usage item were painted in one frame. */
+export interface UsageItemFrame {
+  time: number;
+  footerTop: number;
+  itemTop: number | null;
+  itemHeight: number | null;
+  /** The item's accessible name, which says whether it is loading. */
+  itemName: string | null;
+  busy: boolean;
+}
+
+declare global {
+  interface Window {
+    __usageItemFrames?: UsageItemFrame[];
+  }
+}
+
+/** From the first frame on, records where the sidebar footer and its Usage item paint. */
+export async function recordUsageItemFramesFromLoad(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const frames: UsageItemFrame[] = [];
+    window.__usageItemFrames = frames;
+    const shown = (testID: string) =>
+      Array.from(document.querySelectorAll(`[data-testid="${testID}"]`)).find(
+        (node) => node.getClientRects().length > 0,
+      );
+    const tick = (time: number) => {
+      const footer = shown("sidebar-footer");
+      if (footer) {
+        const item = shown("sidebar-usage");
+        const itemRect = item?.getBoundingClientRect();
+        frames.push({
+          time: Math.round(time),
+          footerTop: Math.round(footer.getBoundingClientRect().top),
+          itemTop: itemRect ? Math.round(itemRect.top) : null,
+          itemHeight: itemRect ? Math.round(itemRect.height) : null,
+          itemName: item?.getAttribute("aria-label") ?? null,
+          busy: item?.getAttribute("aria-busy") === "true",
+        });
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+export async function readUsageItemFrames(page: Page): Promise<UsageItemFrame[]> {
+  return page.evaluate(() => window.__usageItemFrames ?? []);
+}
+
+function usageItemState(frame: UsageItemFrame): "missing" | "loading" | "entry" | "summary" {
+  if (frame.itemName === null) return "missing";
+  if (frame.busy) return "loading";
+  return frame.itemName === "Usage" ? "entry" : "summary";
+}
+
+/**
+ * From the footer's first painted frame until now, the Usage item was always there and never
+ * moved: the footer's top edge, the item's top and its height held in every frame. It showed its
+ * placeholder and then went straight to what it settled on, the summary or the plain Usage row.
+ */
+export async function expectUsageItemHeldItsPlace(
+  page: Page,
+  settledOn: "summary" | "entry",
+): Promise<void> {
+  // The DOM can settle before the recorder's next frame: wait for a frame of the settled state.
+  await expect
+    .poll(async () => (await readUsageItemFrames(page)).map(usageItemState).at(-1))
+    .toBe(settledOn);
+  const frames = await readUsageItemFrames(page);
+  const [first] = frames;
+  const moved = frames.filter(
+    (frame) =>
+      frame.footerTop !== first!.footerTop ||
+      frame.itemTop !== first!.itemTop ||
+      frame.itemHeight !== first!.itemHeight,
+  );
+  expect(moved, JSON.stringify(frames.slice(0, 40))).toEqual([]);
+  const states = frames
+    .map(usageItemState)
+    .filter((state, index, all) => index === 0 || state !== all[index - 1]);
+  expect(states).toEqual(["loading", settledOn]);
+}
+
+/** The Usage item is on screen as a busy placeholder named Usage, before any report arrives. */
+export async function expectUsageItemLoading(page: Page): Promise<void> {
+  const item = usageItem(page);
+  await expect(item).toBeVisible();
+  await expect(item).toHaveAccessibleName("Usage");
+  await expect(item).toHaveAttribute("aria-busy", "true");
+  await expect(item.getByText("Loading usage...", { exact: true })).toBeVisible();
+}
+
+/** With no pinned value to show, the Usage item is a plain Usage row. */
+export async function expectUsageEntryRow(page: Page): Promise<void> {
+  const item = usageItem(page);
+  await expect(item).toHaveAccessibleName("Usage");
+  await expect(item).toHaveText("Usage");
+  await expect(item).not.toHaveAttribute("aria-busy", "true");
+}
+
+/** The plain Usage row opens Usage. */
+export async function openUsageFromEntryRow(page: Page): Promise<void> {
+  await expectUsageEntryRow(page);
+  await usageItem(page).click();
+  await expect(usageModal(page)).toBeVisible();
 }

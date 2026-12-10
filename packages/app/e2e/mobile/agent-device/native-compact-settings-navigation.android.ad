@@ -1,0 +1,45 @@
+context platform=android timeout=120000 retries=0
+env APP_ID=sh.paseo.debug
+
+# Start on a phone in a workspace with the sidebar closed.
+open "${APP_ID}"
+wait "id=\"menu-button\"" 45000
+wait stable 1000 15000
+press "id=\"menu-button\""
+wait "id=\"sidebar-settings\"" 10000
+wait "id=\"sidebar-close\"" 10000
+wait stable 1000 15000
+
+# Open Settings from the sidebar; the sidebar slides away and Settings root appears.
+press "id=\"sidebar-settings\""
+wait "id=\"settings-section-general\"" 10000
+wait "id=\"header-back-button\"" 10000
+wait stable 1000 15000
+
+# Drill into Appearance and back to the Settings root.
+press "id=\"settings-section-appearance\""
+wait "text" "Appearance" 10000
+wait "id=\"header-back-button\"" 10000
+press "id=\"header-back-button\""
+wait "id=\"settings-section-general\"" 10000
+wait stable 1000 15000
+
+# Header back on the Settings root returns to the open sidebar.
+press "id=\"header-back-button\""
+wait "id=\"sidebar-close\"" 10000
+wait "id=\"sidebar-settings\"" 10000
+wait stable 1000 15000
+
+# Reopen Settings and return with Android system Back.
+press "id=\"sidebar-settings\""
+wait "id=\"settings-section-general\"" 10000
+wait stable 1000 15000
+back
+wait "id=\"sidebar-close\"" 10000
+wait "id=\"sidebar-settings\"" 10000
+wait stable 1000 15000
+
+# Close the sidebar back to the workspace so the flow can be replayed.
+swipe 900 1200 100 1200
+wait "id=\"menu-button\"" 10000
+close

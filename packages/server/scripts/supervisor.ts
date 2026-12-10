@@ -58,6 +58,8 @@ interface SupervisorOptions {
     args: string[];
     env?: NodeJS.ProcessEnv;
   } | null;
+  spawn?: typeof spawn;
+  fork?: typeof fork;
   onWorkerReady?: (message: { listen: string; serverId: string }) => Promise<void> | void;
   onWorkerExit?: () => Promise<void> | void;
   restartOnCrash?: boolean;
@@ -192,6 +194,8 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   const workerEnv = options.workerEnv ?? process.env;
   const workerExecArgv = options.workerExecArgv ?? ["--import", "tsx"];
   const resolveWorkerSpawnSpec = options.resolveWorkerSpawnSpec;
+  const spawnProcess = options.spawn ?? spawn;
+  const forkProcess = options.fork ?? fork;
 
   let child: ChildProcess | null = null;
   let restarting = false;
@@ -321,17 +325,19 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     const detached = process.platform !== "win32";
     writeLifecycleLog("Spawning worker", { workerEntry });
     if (spawnSpec) {
-      child = spawn(spawnSpec.command, spawnSpec.args, {
+      child = spawnProcess(spawnSpec.command, spawnSpec.args, {
         detached,
-        stdio: ["inherit", "pipe", "pipe", "ipc"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: spawnSpec.env ?? workerEnv,
+        windowsHide: true,
       });
     } else {
-      child = fork(workerEntry, workerArgs, {
+      child = forkProcess(workerEntry, workerArgs, {
         detached,
-        stdio: ["inherit", "pipe", "pipe", "ipc"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: workerEnv,
         execArgv: workerExecArgv,
+        windowsHide: true,
       });
     }
 

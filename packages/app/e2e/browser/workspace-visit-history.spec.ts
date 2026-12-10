@@ -8,14 +8,16 @@ import {
   seedAgentProfiles,
 } from "../support/helpers/agent-profiles";
 import {
-  archiveAgentFromSessions,
-  clickSessionRow,
+  archiveAgentFromDaemon,
   createMockIdleAgent,
   fetchAgentArchivedAt,
   openWorkspaceWithAgents,
-  openSessions,
   type ArchiveTabAgent,
 } from "../support/helpers/archive-tab";
+import {
+  openArchivedAgentFromMenu,
+  openArchivedAgentsMenu,
+} from "../support/helpers/archived-agents";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { clickNewTerminal } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -212,9 +214,9 @@ test("replays tabs, workspaces and plugin screens in both directions", async ({ 
       await switchWorkspaceViaSidebar(workspace(first.workspaceId));
       await expectSelected(alpha);
 
-      await openSessions(page);
-      await archiveAgentFromSessions(page, { agentId: gamma.id, title: gamma.title });
+      await archiveAgentFromDaemon(second.client, gamma.id);
       await expect.poll(() => fetchAgentArchivedAt(second.client, gamma.id)).not.toBeNull();
+      await openGeneralSettings(page);
       await page.keyboard.press("Alt+[");
       await expectSelected(alpha);
       await page.keyboard.press("Alt+[");
@@ -223,9 +225,14 @@ test("replays tabs, workspaces and plugin screens in both directions", async ({ 
       await expectSelected(alpha);
     });
 
-    await test.step("restore an archived chat explicitly reopened from History", async () => {
-      await openSessions(page);
-      await clickSessionRow(page, gamma.title);
+    await test.step("restore a chat explicitly reopened from the archived agents menu", async () => {
+      await switchWorkspaceViaSidebar({
+        page,
+        serverId: getServerId(),
+        workspaceId: second.workspaceId,
+      });
+      await openArchivedAgentsMenu(page);
+      await openArchivedAgentFromMenu(page, gamma.title);
       await expectSelected(gamma);
       await expect(page.getByText("This agent is archived", { exact: true })).toBeVisible();
       await selectTab(survivor);

@@ -79,7 +79,7 @@ export class OpenCodeV2Session implements AgentSession {
   readonly provider = "opencode";
   readonly capabilities = V2_CAPABILITIES;
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
-  private readonly timeline = new V2Timeline();
+  private readonly timeline: V2Timeline;
   private readonly abort = new AbortController();
   private readonly permissions: SessionPermissions;
   private readonly turns: SessionTurns;
@@ -130,6 +130,7 @@ export class OpenCodeV2Session implements AgentSession {
     this.harnessEnvironment =
       options.harnessEnvironment ?? options.environment ?? createProviderEnv();
     this.mcp = options.mcp;
+    this.timeline = new V2Timeline(true, this.mcp);
     this.unbind = options.unbind;
     this.acquire = options.acquire;
     this.moved = options.moved;
@@ -150,6 +151,7 @@ export class OpenCodeV2Session implements AgentSession {
       info.id,
       config,
       (event) => this.emit(event),
+      this.mcp,
     );
     this.children = new SessionChildren({
       client: () => this.client,
@@ -380,7 +382,7 @@ export class OpenCodeV2Session implements AgentSession {
   }
   async *streamHistory() {
     await this.reconnectIfExited();
-    const history = new V2Timeline(false);
+    const history = new V2Timeline(false, this.mcp);
     const events: AgentStreamEvent[] = [];
     const [info, list] = await Promise.all([
       // Session totals are extra; history replays without them.
@@ -513,7 +515,7 @@ export class OpenCodeV2Session implements AgentSession {
     const previous = this.config.providerOptions;
     this.config.providerOptions = { ...previous, auto_accept: value };
     try {
-      if (value && !this.config.toolPolicy)
+      if (value)
         for (const request of this.permissions.list())
           if (request.kind !== "question")
             await this.respondToPermission(request.id, { behavior: "allow" });

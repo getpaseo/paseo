@@ -11,6 +11,7 @@ import {
 } from "../agent/agent-messages/index.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import { readLocalCredential } from "../local-credential.js";
 import type { PersistenceHandle } from "@getpaseo/protocol/messages";
 
 function tmpCwd(): string {
@@ -154,6 +155,11 @@ test.each([false, true])(
       await mcp.connect(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+          {
+            requestInit: {
+              headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
+            },
+          },
         ),
       );
       const result = await mcp.callTool({
@@ -459,6 +465,11 @@ test.each([false, true])(
       await mcp.connect(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+          {
+            requestInit: {
+              headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
+            },
+          },
         ),
       );
       const sent = await mcp.callTool({
@@ -504,6 +515,11 @@ test("Stop holds the queue and its finish notice across a restart until the next
     await mcp.connect(
       new StreamableHTTPClientTransport(
         new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+        {
+          requestInit: {
+            headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
+          },
+        },
       ),
     );
     await mcp.callTool({

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { useThemeOptions } from "./theme-options";
 
@@ -48,6 +49,7 @@ function ThemeTile({
   /** "system" follows the OS, so its preview shows both halves. */
   previewTheme: Theme | "system";
 }) {
+  const isCompact = useIsCompactFormFactor();
   const accessibilityState = useMemo(() => ({ checked: selected }), [selected]);
   const tileStyle = useCallback(
     ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
@@ -58,7 +60,7 @@ function ThemeTile({
     [selected],
   );
   return (
-    <View style={styles.cell}>
+    <View style={isCompact ? styles.cellCompact : styles.cellWide}>
       <PressHighlight
         style={tileStyle}
         onPress={onPress}
@@ -134,8 +136,12 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: "wrap",
     margin: -theme.spacing[3] / 2,
   },
-  cell: {
-    width: { xs: "50%", md: "25%" },
+  cellCompact: {
+    width: "50%",
+    padding: theme.spacing[3] / 2,
+  },
+  cellWide: {
+    width: "25%",
     padding: theme.spacing[3] / 2,
   },
   tile: {

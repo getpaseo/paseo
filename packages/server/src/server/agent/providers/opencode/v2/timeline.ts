@@ -6,7 +6,12 @@ import {
 import type { SessionMessageAssistantTool } from "@opencode/client";
 import { STRUCTURED_OUTPUT_TOOL } from "./structured-output.js";
 import type { SessionMessageInfo } from "@opencode/client";
-import type { AgentStreamEvent, AgentTimelineItem } from "../../../agent-sdk-types.js";
+import type {
+  AgentStreamEvent,
+  AgentTimelineItem,
+  McpToolIdentity,
+} from "../../../agent-sdk-types.js";
+import type { SessionMcp } from "./session-mcp.js";
 
 function textPartKey(messageID: string, part: "text" | "reasoning", ordinal: number): string {
   return `${messageID}:${part}:${ordinal}`;
@@ -34,7 +39,10 @@ export class V2Timeline {
     this.streams.set(textPartKey(part.assistantMessageID, part.type, part.ordinal), "");
   }
 
-  constructor(private readonly includeClientMessageId = true) {}
+  constructor(
+    private readonly includeClientMessageId = true,
+    private readonly mcp?: Pick<SessionMcp, "identify">,
+  ) {}
 
   delta(event: TextPartDelta): AgentStreamEvent | null {
     const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
@@ -246,7 +254,7 @@ export class V2Timeline {
     if (serialized === this.content.get(key)) return;
     this.content.set(key, serialized);
     const { output, images } = splitToolContent(part.state);
-    const item = toolFromV2(part, output);
+    const item = toolFromV2(part, output, this.mcp?.identify(part.name));
     if (item) push(item);
     // Images follow their tool call as markdown, as Claude and Codex emit them,
     // so base64 never reaches the tool output.
@@ -316,10 +324,12 @@ function splitToolContent(state: SessionMessageAssistantTool["state"]): {
 function toolFromV2(
   tool: SessionMessageAssistantTool,
   output: string | undefined,
+  mcp: McpToolIdentity | undefined,
 ): AgentTimelineItem | null {
   const state = tool.state;
   return mapOpencodeToolCall({
     toolName: tool.name,
+    mcp,
     callId: tool.id,
     input: state.input,
     status: state.status === "error" ? "failed" : state.status,

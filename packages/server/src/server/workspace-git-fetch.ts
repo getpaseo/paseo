@@ -1,6 +1,7 @@
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessEnvRecord } from "./paseo-env.js";
+import { runQuarantinedGitFetch } from "../utils/git-quarantined-fetch.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
 
 const HEADLESS_DBUS_SESSION_BUS_ADDRESS = "unix:path=/dev/null";
@@ -140,12 +141,16 @@ export async function fetchWorkspaceGitRemote(
     error = caught;
   }
   try {
-    await run(["fetch", "origin", "--prune"], {
+    await runQuarantinedGitFetch({
       cwd,
+      remote: "origin",
+      prune: true,
       // Terminal prompting and graphical credential prompting have separate controls.
       // Keep cached credentials available, but never start a login or D-Bus autolaunch from a passive fetch.
       envOverlay: await buildBackgroundFetchEnvOverlay(envOptions),
       timeout: 120_000,
+      reflogMessage: "fetch origin --prune (paseo background fetch)",
+      run,
     });
   } catch (caught) {
     error ??= caught;

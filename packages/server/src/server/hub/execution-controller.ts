@@ -7,10 +7,7 @@ import type {
   HubExecutionControlRequest,
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
-import {
-  ProviderOptionsValidationError,
-  ToolPolicyUnsupportedError,
-} from "../agent/provider-options.js";
+import { ProviderOptionsValidationError } from "../agent/provider-options.js";
 
 import type { HubExecutionAgents, OwnedAgentEvent } from "./daemon-executions.js";
 import { foldFeatureValues } from "../agent/option-controls.js";
@@ -235,13 +232,6 @@ function toHubCreateError(error: unknown): HubExecutionAgentCreateError {
       code: error.code,
       provider: error.provider,
       issues: error.issues,
-      message: error.message,
-    };
-  }
-  if (error instanceof ToolPolicyUnsupportedError) {
-    return {
-      code: error.code,
-      provider: error.provider,
       message: error.message,
     };
   }
