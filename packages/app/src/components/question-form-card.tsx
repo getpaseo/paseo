@@ -276,7 +276,7 @@ function QuestionNav({
     >
       {questions.map((question, qIndex) => (
         <QuestionNavButton
-          key={question.header}
+          key={question.question}
           index={qIndex}
           total={questions.length}
           header={question.header}
