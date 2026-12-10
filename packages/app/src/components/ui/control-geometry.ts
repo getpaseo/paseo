@@ -81,8 +81,8 @@ export const HEADER_CONTROL_HEIGHT = bySizing({
 
 /**
  * Square icon-only buttons. Touch-sized, every icon button is one touch target; pointer-sized,
- * header buttons are larger than toolbar buttons. A floating button is one pitch of a floating
- * capsule wide, and as tall as the chrome it sits in, such as the phone sidebar's capsule.
+ * header buttons are larger than toolbar buttons. A floating button is one floating capsule pitch
+ * square (`40×40`), centred inside the capsule's `46px` interior with a `3px` concentric inset.
  */
 export const ICON_BUTTON_SIZES = {
   large: { touch: TOUCH_TARGET, pointer: POINTER_HEADER_CONTROL_HEIGHT },

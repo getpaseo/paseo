@@ -14,6 +14,7 @@ import {
 import { FloatingButton, FloatingCapsule } from "@/components/ui/floating-action-button";
 import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import {
+  iconButtonChromeHitSlop,
   useIconButtonChromeGlyphSize,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
@@ -60,6 +61,7 @@ export function PhoneFloatingControls({
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const openSearch = useCallback(() => setCommandCenterOpen(true), [setCommandCenterOpen]);
   const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
+  const capsuleHitSlop = iconButtonChromeHitSlop("floating");
   const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   return (
     <FloatingBar
@@ -92,6 +94,7 @@ export function PhoneFloatingControls({
             place={more}
             actions={actions}
             triggerStyle={capsuleButtonStyle}
+            triggerHitSlop={capsuleHitSlop}
             glyphSize={glyphSize}
           />
         </FloatingCapsule>

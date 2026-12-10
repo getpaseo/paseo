@@ -11,7 +11,8 @@ export const FLOATING_CHROME_BORDER_WIDTH = BORDER_WIDTH[1];
 
 /**
  * The box inside the hairline. A floating field's leading glyph slot fills it, so its glyph centre
- * sits half a control in from the chrome's edge. A capsule's buttons are its height.
+ * sits half a control in from the chrome's edge. A capsule centres `40×40` circular buttons inside
+ * this `46px` box with a uniform `3px` concentric inset.
  */
 export const FLOATING_CONTROL_CONTENT_SIZE =
   FLOATING_CONTROL_SIZE - 2 * FLOATING_CHROME_BORDER_WIDTH;
@@ -28,6 +29,15 @@ export const FLOATING_CAPSULE_PITCH = 40;
  */
 export const FLOATING_CAPSULE_END_INSET =
   (FLOATING_CONTROL_CONTENT_SIZE - FLOATING_CAPSULE_PITCH) / 2;
+
+/**
+ * Expands a capsule button's vertical touch hit area to the capsule's full `46px` interior
+ * without distorting its `40×40` circular highlight.
+ */
+export const FLOATING_CAPSULE_BUTTON_HIT_SLOP = {
+  top: FLOATING_CAPSULE_END_INSET,
+  bottom: FLOATING_CAPSULE_END_INSET,
+} as const;
 
 /** The side rail floating controls sit on. */
 export const FLOATING_RAIL = SPACING[4];
