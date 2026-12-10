@@ -516,7 +516,7 @@ describe("getProjectIcon", () => {
     });
 
     it("returns null when projectDir itself is inside daemon state", async () => {
-      expect(await findProjectIcon(paseoHome, 3, { daemonState })).toBeNull();
+      expect(await findProjectIcon(paseoHome, { daemonState })).toBeNull();
       expect(await getProjectIcon(paseoHome, { daemonState })).toBeNull();
     });
 
@@ -528,7 +528,7 @@ describe("getProjectIcon", () => {
       symlinkSync(join(paseoHome, "daemon-keypair.json"), join(tempDir, "favicon.ico"));
       symlinkSync(join(paseoHome, "local-credential"), join(tempDir, "icon.png"));
 
-      expect(await findProjectIcon(tempDir, 3, { daemonState })).toBeNull();
+      expect(await findProjectIcon(tempDir, { daemonState })).toBeNull();
       expect(await getProjectIcon(tempDir, { daemonState })).toBeNull();
     });
 
@@ -537,7 +537,7 @@ describe("getProjectIcon", () => {
       symlinkSync(join(paseoHome, "local-credential"), join(tempDir, "favicon.svg"));
       symlinkSync(join(externalAssets, "shared.png"), join(tempDir, "favicon.png"));
 
-      expect(await findProjectIcon(tempDir, 3, { daemonState })).toBe(join(tempDir, "favicon.png"));
+      expect(await findProjectIcon(tempDir, { daemonState })).toBe(join(tempDir, "favicon.png"));
       expect(await getProjectIcon(tempDir, { daemonState })).toEqual({
         data: squarePng.toString("base64"),
         mimeType: "image/png",

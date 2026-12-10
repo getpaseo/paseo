@@ -1108,7 +1108,6 @@ export class Session {
     this.ownsAgentQueue = !options.agentQueue;
     this.agentQueue = this.resolveAgentQueue(options);
     this.creationService = options.creationService;
-    this.projectIcons = new ProjectIconReader(paseoHome, { worktreesRoot });
     this.worktreesRoot = worktreesRoot;
     this.daemonState = new DaemonStateGuard({
       paseoHome,
@@ -1117,6 +1116,7 @@ export class Session {
         this.authorization.allowsPermission("daemon.manage") &&
         this.authorization.allowsPermission("access.manage"),
     });
+    this.projectIcons = new ProjectIconReader(paseoHome, { daemonState: this.daemonState });
     this.pluginRuntime = pluginRuntime;
     this.orchestrationSkills = orchestrationSkills;
     this.sessionLogger = logger.child({

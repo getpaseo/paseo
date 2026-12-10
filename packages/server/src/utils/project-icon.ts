@@ -73,6 +73,10 @@ export interface ProjectIconSearchOptions {
   daemonState?: DaemonStateGuard;
 }
 
+export interface FindProjectIconOptions extends ProjectIconSearchOptions {
+  maxDepth?: number;
+}
+
 function isBlockedByDaemonState(candidatePath: string, daemonState?: DaemonStateGuard): boolean {
   if (!daemonState) return false;
   return daemonState.reachesDaemonState({ cwd: resolve(candidatePath) });
@@ -284,99 +288,103 @@ function matchesPattern(filename: string, pattern: string): boolean {
 }
 
 async function isExistingFile(fullPath: string, daemonState?: DaemonStateGuard): Promise<boolean> {
-  if (isBlockedByDaemonState(fullPath, daemonState)) return false;
   try {
     const stats = await stat(fullPath);
-    return stats.isFile();
+    if (!stats.isFile()) return false;
   } catch {
     return false;
   }
+  return !isBlockedByDaemonState(fullPath, daemonState);
 }
 
 async function isExistingDirectory(
   fullPath: string,
   daemonState?: DaemonStateGuard,
 ): Promise<boolean> {
-  if (isBlockedByDaemonState(fullPath, daemonState)) return false;
   try {
     const stats = await stat(fullPath);
-    return stats.isDirectory();
+    if (!stats.isDirectory()) return false;
   } catch {
     return false;
   }
+  return !isBlockedByDaemonState(fullPath, daemonState);
 }
 
-async function findIconInDir(
-  dir: string,
-  patterns: string[],
-  daemonState?: DaemonStateGuard,
-): Promise<string | null> {
-  if (isBlockedByDaemonState(dir, daemonState)) return null;
+async function findIconInDir(input: {
+  dir: string;
+  patterns: string[];
+  daemonState?: DaemonStateGuard;
+}): Promise<string | null> {
   let entries: string[];
   try {
-    entries = await readdir(dir);
+    entries = await readdir(input.dir);
   } catch {
     return null;
   }
 
   // Collect candidate paths in priority order (pattern, then entry)
   const candidatePaths: string[] = [];
-  for (const pattern of patterns) {
+  for (const pattern of input.patterns) {
     for (const entry of entries) {
       if (matchesPattern(entry, pattern)) {
-        candidatePaths.push(join(dir, entry));
+        candidatePaths.push(join(input.dir, entry));
       }
     }
   }
 
   const existsResults = await Promise.all(
-    candidatePaths.map((p) => isExistingFile(p, daemonState)),
+    candidatePaths.map((p) => isExistingFile(p, input.daemonState)),
   );
   const foundIndex = existsResults.findIndex((exists) => exists);
   return foundIndex === -1 ? null : (candidatePaths[foundIndex] ?? null);
 }
 
-async function searchPriorityDirs(
-  basePath: string,
-  ignoredDirsSet: Set<string>,
-  remainingDepth: number,
-  daemonState?: DaemonStateGuard,
-): Promise<string | null> {
-  const priorityPaths = PRIORITY_DIRS.map((priorityDir) => join(basePath, priorityDir));
+async function searchPriorityDirs(input: {
+  basePath: string;
+  ignoredDirsSet: Set<string>;
+  remainingDepth: number;
+  daemonState?: DaemonStateGuard;
+}): Promise<string | null> {
+  const priorityPaths = PRIORITY_DIRS.map((priorityDir) => join(input.basePath, priorityDir));
   const existenceResults = await Promise.all(
-    priorityPaths.map((priorityPath) => isExistingDirectory(priorityPath, daemonState)),
+    priorityPaths.map((priorityPath) => isExistingDirectory(priorityPath, input.daemonState)),
   );
   const searchResults = await Promise.all(
     priorityPaths.map((priorityPath, index) =>
       existenceResults[index]
-        ? searchDirRecursively(
-            priorityPath,
-            ICON_PATTERNS,
-            ignoredDirsSet,
-            remainingDepth,
-            0,
-            daemonState,
-          )
+        ? searchDirRecursively({
+            dir: priorityPath,
+            patterns: ICON_PATTERNS,
+            ignoredDirs: input.ignoredDirsSet,
+            maxDepth: input.remainingDepth,
+            currentDepth: 0,
+            daemonState: input.daemonState,
+          })
         : Promise.resolve(null),
     ),
   );
   return searchResults.find((result): result is string => result !== null) ?? null;
 }
 
-async function searchDirRecursively(
-  dir: string,
-  patterns: string[],
-  ignoredDirs: Set<string>,
-  maxDepth: number,
-  currentDepth: number = 0,
-  daemonState?: DaemonStateGuard,
-): Promise<string | null> {
-  if (currentDepth > maxDepth) {
+async function searchDirRecursively(input: {
+  dir: string;
+  patterns: string[];
+  ignoredDirs: Set<string>;
+  maxDepth: number;
+  currentDepth?: number;
+  daemonState?: DaemonStateGuard;
+}): Promise<string | null> {
+  const currentDepth = input.currentDepth ?? 0;
+  if (currentDepth > input.maxDepth) {
     return null;
   }
 
   // First check this directory for icons
-  const found = await findIconInDir(dir, patterns, daemonState);
+  const found = await findIconInDir({
+    dir: input.dir,
+    patterns: input.patterns,
+    daemonState: input.daemonState,
+  });
   if (found) {
     return found;
   }
@@ -384,28 +392,28 @@ async function searchDirRecursively(
   // Then recurse into subdirectories
   let entries: string[];
   try {
-    entries = await readdir(dir);
+    entries = await readdir(input.dir);
   } catch {
     return null;
   }
 
   const candidatePaths = entries
-    .filter((entry) => !ignoredDirs.has(entry))
-    .map((entry) => join(dir, entry));
+    .filter((entry) => !input.ignoredDirs.has(entry))
+    .map((entry) => join(input.dir, entry));
   const isDirResults = await Promise.all(
-    candidatePaths.map((fullPath) => isExistingDirectory(fullPath, daemonState)),
+    candidatePaths.map((fullPath) => isExistingDirectory(fullPath, input.daemonState)),
   );
   const recursionResults = await Promise.all(
     candidatePaths.map((fullPath, index) =>
       isDirResults[index]
-        ? searchDirRecursively(
-            fullPath,
-            patterns,
-            ignoredDirs,
-            maxDepth,
-            currentDepth + 1,
-            daemonState,
-          )
+        ? searchDirRecursively({
+            dir: fullPath,
+            patterns: input.patterns,
+            ignoredDirs: input.ignoredDirs,
+            maxDepth: input.maxDepth,
+            currentDepth: currentDepth + 1,
+            daemonState: input.daemonState,
+          })
         : Promise.resolve(null),
     ),
   );
@@ -417,15 +425,14 @@ async function searchDirRecursively(
  * Searches priority directories first, then falls back to scanning the root.
  *
  * @param projectDir - The root directory of the project to search
- * @param maxDepth - Maximum depth to search (default: 3)
- * @param options - Optional search configuration including daemon-state guarding
+ * @param options - Optional search configuration including maxDepth and daemonState guard
  * @returns The absolute path to the found icon, or null if not found
  */
 export async function findProjectIcon(
   projectDir: string,
-  maxDepth: number = 3,
-  options?: ProjectIconSearchOptions,
+  options?: FindProjectIconOptions,
 ): Promise<string | null> {
+  const maxDepth = options?.maxDepth ?? 3;
   const daemonState = options?.daemonState;
   if (isBlockedByDaemonState(projectDir, daemonState)) {
     return null;
@@ -434,12 +441,12 @@ export async function findProjectIcon(
   const ignoredDirsSet = new Set(IGNORED_DIRS);
 
   // First search priority directories
-  const priorityResult = await searchPriorityDirs(
-    projectDir,
+  const priorityResult = await searchPriorityDirs({
+    basePath: projectDir,
     ignoredDirsSet,
-    maxDepth - 1,
+    remainingDepth: maxDepth - 1,
     daemonState,
-  );
+  });
   if (priorityResult) {
     return priorityResult;
   }
@@ -470,14 +477,18 @@ export async function findProjectIcon(
       const packageResults = await Promise.all(
         packagePaths.map(async (packagePath, idx): Promise<string | null> => {
           if (!isDirResults[idx]) return null;
-          const packagePriorityResult = await searchPriorityDirs(
-            packagePath,
+          const packagePriorityResult = await searchPriorityDirs({
+            basePath: packagePath,
             ignoredDirsSet,
-            maxDepth - 1,
+            remainingDepth: maxDepth - 1,
             daemonState,
-          );
+          });
           if (packagePriorityResult) return packagePriorityResult;
-          return await findIconInDir(packagePath, ICON_PATTERNS, daemonState);
+          return await findIconInDir({
+            dir: packagePath,
+            patterns: ICON_PATTERNS,
+            daemonState,
+          });
         }),
       );
       return packageResults.find((result): result is string => result !== null) ?? null;
@@ -489,7 +500,7 @@ export async function findProjectIcon(
   }
 
   // Then search root and any other non-priority directories
-  const found = await findDirRecursively(projectDir, 2, 0, daemonState);
+  const found = await findDirRecursively({ dir: projectDir, daemonState });
   if (found) {
     return found;
   }
@@ -497,12 +508,14 @@ export async function findProjectIcon(
   return null;
 }
 
-async function findDirRecursively(
-  dir: string,
-  maxDepth: number = 2,
-  currentDepth: number = 0,
-  daemonState?: DaemonStateGuard,
-): Promise<string | null> {
+async function findDirRecursively(input: {
+  dir: string;
+  maxDepth?: number;
+  currentDepth?: number;
+  daemonState?: DaemonStateGuard;
+}): Promise<string | null> {
+  const maxDepth = input.maxDepth ?? 2;
+  const currentDepth = input.currentDepth ?? 0;
   const ignoredDirsSet = new Set(IGNORED_DIRS);
   const priorityDirsSet = new Set(PRIORITY_DIRS);
 
@@ -511,7 +524,11 @@ async function findDirRecursively(
   }
 
   // Check root for icons
-  const found = await findIconInDir(dir, ICON_PATTERNS, daemonState);
+  const found = await findIconInDir({
+    dir: input.dir,
+    patterns: ICON_PATTERNS,
+    daemonState: input.daemonState,
+  });
   if (found) {
     return found;
   }
@@ -523,21 +540,26 @@ async function findDirRecursively(
 
   let entries: string[];
   try {
-    entries = await readdir(dir);
+    entries = await readdir(input.dir);
   } catch {
     return null;
   }
 
   const candidatePaths = entries
     .filter((entry) => !ignoredDirsSet.has(entry) && !priorityDirsSet.has(entry))
-    .map((entry) => join(dir, entry));
+    .map((entry) => join(input.dir, entry));
   const isDirResults = await Promise.all(
-    candidatePaths.map((fullPath) => isExistingDirectory(fullPath, daemonState)),
+    candidatePaths.map((fullPath) => isExistingDirectory(fullPath, input.daemonState)),
   );
   const recursionResults = await Promise.all(
     candidatePaths.map((fullPath, index) =>
       isDirResults[index]
-        ? findDirRecursively(fullPath, maxDepth, currentDepth + 1, daemonState)
+        ? findDirRecursively({
+            dir: fullPath,
+            maxDepth,
+            currentDepth: currentDepth + 1,
+            daemonState: input.daemonState,
+          })
         : Promise.resolve(null),
     ),
   );
@@ -556,7 +578,7 @@ export async function getProjectIcon(
   projectDir: string,
   options?: ProjectIconSearchOptions,
 ): Promise<ProjectIcon | null> {
-  const iconPath = await findProjectIcon(projectDir, 3, options);
+  const iconPath = await findProjectIcon(projectDir, options);
   if (!iconPath || isBlockedByDaemonState(iconPath, options?.daemonState)) {
     return null;
   }

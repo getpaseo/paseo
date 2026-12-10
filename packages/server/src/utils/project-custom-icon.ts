@@ -74,14 +74,9 @@ export class ProjectIconReader {
 
   constructor(
     private readonly paseoHome: string,
-    options?: { worktreesRoot?: string; daemonState?: DaemonStateGuard },
+    options?: { daemonState?: DaemonStateGuard },
   ) {
-    this.daemonState =
-      options?.daemonState ??
-      new DaemonStateGuard({
-        paseoHome,
-        worktreesRoot: options?.worktreesRoot,
-      });
+    this.daemonState = options?.daemonState ?? new DaemonStateGuard({ paseoHome });
   }
 
   async snapshot(project: PersistedProjectRecord): Promise<ProjectIconSnapshot> {
