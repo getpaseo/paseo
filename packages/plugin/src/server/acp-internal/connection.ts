@@ -90,6 +90,7 @@ const ADAPTER_CAPABILITIES = [
 ] as const;
 
 const WARM_PROBE_IDLE_MS = 5_000;
+const MAX_STARTUP_STDERR_CHARS = 4_096;
 
 function readPluginPackageVersion(): string {
   try {
@@ -657,6 +658,71 @@ function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
   return { historyLane, liveReady, releaseLive };
 }
 
+function observeStartup(child: ChildProcessWithoutNullStreams, id: string, signal?: AbortSignal) {
+  let stderr = "";
+  const capture = (chunk: Buffer) => {
+    if (stderr.length < MAX_STARTUP_STDERR_CHARS) {
+      stderr += chunk.toString("utf8").slice(0, MAX_STARTUP_STDERR_CHARS - stderr.length);
+    }
+  };
+  child.stderr.on("data", capture);
+  let failure: Error | undefined;
+  let reject!: (error: Error) => void;
+  const failed = new Promise<never>((_, rejectFailure) => {
+    reject = rejectFailure;
+  });
+  const onClose = (code: number | null, termination: NodeJS.Signals | null) => {
+    const reason = termination ? `signal ${termination}` : `exit code ${code}`;
+    const detail = stderr.trim();
+    failure = new Error(
+      `ACP provider ${id} exited before initialization (${reason})` + (detail ? `: ${detail}` : ""),
+    );
+    reject(failure);
+  };
+  child.once("error", reject);
+  const settled = failed.catch(() => undefined);
+  child.once("close", onClose);
+  return {
+    failed,
+    async failure(error: unknown) {
+      // stdout can end before close delivers the exit status and final stderr.
+      if (
+        child.pid &&
+        !signal?.aborted &&
+        (child.stdout.readableEnded ||
+          child.stdout.destroyed ||
+          child.exitCode !== null ||
+          child.signalCode !== null)
+      ) {
+        await settlesWithin(settled, 500);
+        return failure ?? error;
+      }
+      return error;
+    },
+    dispose() {
+      child.off("error", reject);
+      child.off("close", onClose);
+      child.stderr.off("data", capture);
+      child.stderr.resume();
+      stderr = "";
+    },
+  };
+}
+
+async function awaitInitialization<T>(
+  initialize: Promise<T>,
+  startup: ReturnType<typeof observeStartup> | undefined,
+): Promise<T> {
+  if (!startup) return initialize;
+  try {
+    return await Promise.race([initialize, startup.failed]);
+  } catch (error) {
+    throw await startup.failure(error);
+  } finally {
+    startup.dispose();
+  }
+}
+
 class AcpRuntime {
   readonly connection: ClientSideConnection;
   agentCapabilities: AgentCapabilities = {};
@@ -732,7 +798,7 @@ class AcpRuntime {
   static async start(options: StartRuntimeOptions): Promise<AcpRuntime> {
     options.signal?.throwIfAborted();
     let child: ChildProcessWithoutNullStreams | null = null;
-    let spawnFailure: Promise<never> | null = null;
+    let startup: ReturnType<typeof observeStartup> | undefined;
     let stream: Stream;
     let effectiveLaunch: ProviderLaunch | undefined;
     let closeConnector: (options?: {
@@ -766,8 +832,7 @@ class AcpRuntime {
         env: effectiveEnv,
         stdio: "pipe",
       });
-      spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));
-      child.stderr.on("data", () => undefined);
+      startup = observeStartup(child, options.options.id, options.signal);
       const output = Writable.toWeb(child.stdin) as unknown as NodeWritableStream;
       const rawInput = Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>;
       const input = observePartialWireReads(rawInput, () => onPartialWireRead?.());
@@ -804,9 +869,7 @@ class AcpRuntime {
         options.options.acpOptions?.startupTimeoutMs ?? 10_000,
         `ACP provider ${options.options.id} did not initialize`,
       );
-      const initialized = spawnFailure
-        ? await Promise.race([initialize, spawnFailure])
-        : await initialize;
+      const initialized = await awaitInitialization(initialize, startup);
       options.signal?.throwIfAborted();
       runtime.agentCapabilities = initialized.agentCapabilities ?? {};
       runtime.loadReplayEndsAtResponse =
