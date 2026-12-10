@@ -380,6 +380,18 @@ describe("collectPluginThemes", () => {
     expect(withoutHostZ[0]?.serverId).toBe("host-a");
     expect(withoutHostZ[0]?.theme.colors.surface0).toBe("#1e1e2e");
   });
+
+  it("prefers an explicit preferredHost synchronously over an earlier peer host", () => {
+    const options = collectPluginThemes(
+      [installed("host-a", [MOCHA]), installed("host-z", [MOCHA_FORK])],
+      SUPPORTED,
+      { id: "catppuccin/theme/mocha", serverId: "host-z" },
+    );
+
+    expect(options).toHaveLength(1);
+    expect(options[0]?.serverId).toBe("host-z");
+    expect(options[0]?.theme.colors.surface0).toBe("#11111b");
+  });
 });
 
 const MOCHA_ID = "catppuccin/theme/mocha";
@@ -387,36 +399,51 @@ const STORED_MOCHA = { id: MOCHA_ID, serverId: "host-a", contribution: MOCHA };
 
 describe("resolveContributedTheme", () => {
   // Plugin themes arrive with a host's plugin catalog, seconds after start on a slow connection.
-  it("keeps the stored theme while no host has loaded its plugins", () => {
+  it("keeps the stored theme while its host catalog is loading", () => {
     expect(
       resolveContributedTheme({
         pluginThemeId: MOCHA_ID,
         options: [],
         stored: STORED_MOCHA,
-        loadedHosts: new Set(),
+        storedHostReady: false,
+        storedHostRemoved: false,
       }),
     ).toEqual({ selected: null, snapshot: STORED_MOCHA });
   });
 
   // A disconnected host's plugins are removed until it reconnects and sends its catalog again.
-  it("keeps the stored theme while its host reconnects and another host is loaded", () => {
+  it("keeps the stored theme while its host reconnects even when another host is loaded", () => {
     expect(
       resolveContributedTheme({
         pluginThemeId: MOCHA_ID,
         options: [],
         stored: STORED_MOCHA,
-        loadedHosts: new Set(["host-b"]),
+        storedHostReady: false,
+        storedHostRemoved: false,
       }),
     ).toEqual({ selected: null, snapshot: STORED_MOCHA });
   });
 
-  it("drops the stored theme once its host has loaded its plugins without it", () => {
+  it("drops the stored theme once its host catalog reaches ready without it", () => {
     expect(
       resolveContributedTheme({
         pluginThemeId: MOCHA_ID,
         options: [],
         stored: STORED_MOCHA,
-        loadedHosts: new Set(["host-a"]),
+        storedHostReady: true,
+        storedHostRemoved: false,
+      }),
+    ).toEqual({ selected: null, snapshot: null });
+  });
+
+  it("drops the stored theme once the hydrated host list no longer includes its host", () => {
+    expect(
+      resolveContributedTheme({
+        pluginThemeId: MOCHA_ID,
+        options: [],
+        stored: STORED_MOCHA,
+        storedHostReady: false,
+        storedHostRemoved: true,
       }),
     ).toEqual({ selected: null, snapshot: null });
   });
@@ -427,7 +454,8 @@ describe("resolveContributedTheme", () => {
         pluginThemeId: "catppuccin/theme/latte",
         options: [],
         stored: STORED_MOCHA,
-        loadedHosts: new Set(),
+        storedHostReady: false,
+        storedHostRemoved: false,
       }),
     ).toEqual({ selected: null, snapshot: null });
   });
@@ -440,7 +468,8 @@ describe("resolveContributedTheme", () => {
       pluginThemeId: MOCHA_ID,
       options,
       stored,
-      loadedHosts: new Set(["host-a"]),
+      storedHostReady: true,
+      storedHostRemoved: false,
     });
 
     expect(resolved.selected).toBe(options[0]);
@@ -454,7 +483,8 @@ describe("resolveContributedTheme", () => {
       pluginThemeId: MOCHA_ID,
       options,
       stored: STORED_MOCHA,
-      loadedHosts: new Set(["host-a"]),
+      storedHostReady: true,
+      storedHostRemoved: false,
     });
 
     expect(resolved.selected).toBe(options[0]);
@@ -475,25 +505,27 @@ describe("resolveContributedTheme", () => {
         pluginThemeId: MOCHA_ID,
         options,
         stored: STORED_MOCHA,
-        loadedHosts: new Set(["host-z"]),
+        storedHostReady: false,
+        storedHostRemoved: false,
       }),
     ).toEqual({ selected: null, snapshot: STORED_MOCHA });
   });
 
-  // The picked host lives in module state and is gone after a restart; the snapshot brings it back.
+  // Synchronous host preference ensures the snapshot's host wins even if both hosts loaded before effects run.
   it("resolves to the stored snapshot's host once both hosts have loaded", () => {
-    rememberPluginThemeHost(STORED_MOCHA);
-    const options = collectPluginThemes(
-      [installed("host-a", [MOCHA]), installed("host-z", [MOCHA_FORK])],
-      SUPPORTED,
-    );
     const stored = structuredClone(STORED_MOCHA);
+    const options = collectPluginThemes(
+      [installed("host-z", [MOCHA_FORK]), installed("host-a", [MOCHA])],
+      SUPPORTED,
+      stored,
+    );
 
     const resolved = resolveContributedTheme({
       pluginThemeId: MOCHA_ID,
       options,
       stored,
-      loadedHosts: new Set(["host-a", "host-z"]),
+      storedHostReady: true,
+      storedHostRemoved: false,
     });
 
     expect(resolved.selected?.serverId).toBe("host-a");

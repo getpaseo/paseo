@@ -28,14 +28,21 @@ interface PluginThemeTarget {
   plugin: InstalledPlugin;
 }
 
-function selectTarget(id: string, targets: PluginThemeTarget[]): PluginThemeTarget {
-  const preferredHost = getPreferredPluginContributionHost(id);
-  return targets.find((target) => target.serverId === preferredHost) ?? targets[0];
+function selectTarget(
+  id: string,
+  targets: PluginThemeTarget[],
+  preferredHost?: Pick<PluginThemeSnapshot, "id" | "serverId"> | null,
+): PluginThemeTarget {
+  const preferredServerId =
+    (preferredHost?.id === id ? preferredHost.serverId : null) ??
+    getPreferredPluginContributionHost(id);
+  return targets.find((target) => target.serverId === preferredServerId) ?? targets[0];
 }
 
 export function collectPluginThemes(
   plugins: InstalledPlugin[],
   supportedHosts: ReadonlySet<string>,
+  preferredHost?: Pick<PluginThemeSnapshot, "id" | "serverId"> | null,
 ): PluginThemeOption[] {
   const targetsById = new Map<string, PluginThemeTarget[]>();
   for (const plugin of plugins) {
@@ -50,7 +57,7 @@ export function collectPluginThemes(
   }
 
   return [...targetsById].map(([id, targets]) => {
-    const target = selectTarget(id, targets);
+    const target = selectTarget(id, targets, preferredHost);
     const { contribution, plugin } = target;
     return pluginThemeOption({
       id,
@@ -86,20 +93,22 @@ interface ContributedThemeSelection {
 /**
  * Plugin themes only exist once a host's plugin catalog has loaded, which takes seconds on a slow
  * connection and starts over after every reconnect. Until then the stored snapshot stands in for
- * the selected theme. It is dropped only when the host that contributed it has loaded its catalog
- * without the theme, so an offline or reconnecting host keeps it. Another host contributing the
+ * the selected theme. It is dropped when the host that contributed it reaches `"ready"` without
+ * the theme (including hosts where plugins are disabled), or once the host registry has hydrated
+ * without that host, so an offline or reconnecting host keeps it. Another host contributing the
  * same id first does not replace it either: that host's palette can differ.
  */
 export function resolveContributedTheme(input: {
   pluginThemeId: string | null;
   options: readonly PluginThemeOption[];
   stored: PluginThemeSnapshot | null;
-  loadedHosts: ReadonlySet<string>;
+  storedHostReady: boolean;
+  storedHostRemoved: boolean;
 }): ContributedThemeSelection {
-  const { pluginThemeId, options, stored, loadedHosts } = input;
+  const { pluginThemeId, options, stored, storedHostReady, storedHostRemoved } = input;
   const selected = options.find((option) => option.id === pluginThemeId) ?? null;
   const storedHostPending =
-    stored !== null && stored.id === pluginThemeId && !loadedHosts.has(stored.serverId);
+    stored !== null && stored.id === pluginThemeId && !storedHostReady && !storedHostRemoved;
   if (selected && storedHostPending && selected.serverId !== stored.serverId) {
     return { selected: null, snapshot: stored };
   }
@@ -142,7 +151,9 @@ function supportedThemeHosts(support: ReadonlyMap<string, boolean>): Set<string>
   return serverIds;
 }
 
-export function usePluginThemeCatalog(): PluginThemeOption[] {
+export function usePluginThemeCatalog(
+  preferredHost?: Pick<PluginThemeSnapshot, "id" | "serverId"> | null,
+): PluginThemeOption[] {
   const plugins = useInstalledPlugins();
   const serverIds = useMemo(
     () => [...new Set(plugins.map((plugin) => plugin.serverId))],
@@ -150,8 +161,15 @@ export function usePluginThemeCatalog(): PluginThemeOption[] {
   );
   // COMPAT(pluginThemes): added in v0.5.0, remove gate after 2027-08-20.
   const support = useHostFeatureMap(serverIds, "pluginThemes");
+  const preferredId = preferredHost?.id ?? null;
+  const preferredServerId = preferredHost?.serverId ?? null;
   return useMemo(
-    () => collectPluginThemes(plugins, supportedThemeHosts(support)),
-    [plugins, support],
+    () =>
+      collectPluginThemes(
+        plugins,
+        supportedThemeHosts(support),
+        preferredId && preferredServerId ? { id: preferredId, serverId: preferredServerId } : null,
+      ),
+    [plugins, preferredId, preferredServerId, support],
   );
 }

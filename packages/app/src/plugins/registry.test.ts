@@ -94,20 +94,16 @@ describe("PluginRegistry", () => {
     expect(snapshots).toEqual([["example"]]);
   });
 
-  // The app keeps painting a stored plugin theme until the host that contributed it has loaded
-  // its catalog, so a host with no plugins still counts as loaded, and a removed one no longer does.
-  it("reports a host as loaded from its first catalog until it is removed", () => {
-    expect([...registry.getLoadedHosts()]).toEqual([]);
+  // The app keeps painting a stored plugin theme until the host's catalog reaches "ready", and
+  // resets status when the host is removed.
+  it("tracks host catalog status through ready and host removal", () => {
+    expect(registry.getCatalogStatus("host-a")).toBe("loading");
 
-    pluginRegistry.installCatalog("host-a", []);
-    const loaded = registry.getLoadedHosts();
-    pluginRegistry.installCatalog("host-a", [{ id: "example", clientBundle: bundle("one") }]);
+    registry.setCatalogStatus("host-a", "ready");
+    expect(registry.getCatalogStatus("host-a")).toBe("ready");
 
-    expect([...registry.getLoadedHosts()]).toEqual(["host-a"]);
-    expect(registry.getLoadedHosts()).toBe(loaded);
-
-    pluginRegistry.removeHost("host-a");
-    expect([...registry.getLoadedHosts()]).toEqual([]);
+    registry.removeHost("host-a");
+    expect(registry.getCatalogStatus("host-a")).toBe("loading");
   });
 
   it("reports timeline contribution changes", () => {

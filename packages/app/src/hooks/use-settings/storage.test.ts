@@ -847,6 +847,30 @@ describe("saveAppSettings", () => {
     expect(loaded.pluginThemeSnapshot).toEqual(snapshot);
   });
 
+  it("clears pluginThemeSnapshot when switching to a built-in theme", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+
+    await saveAppSettings({
+      queryClient,
+      updates: {
+        theme: "plugin",
+        pluginThemeId: MOCHA_SNAPSHOT.id,
+        pluginThemeSnapshot: MOCHA_SNAPSHOT,
+      },
+      deps,
+    });
+    await saveAppSettings({
+      queryClient,
+      updates: { theme: "dark" },
+      deps,
+    });
+
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.theme).toBe("dark");
+    expect(loaded.pluginThemeSnapshot).toBeNull();
+  });
+
   it("drops a stored plugin palette that no longer parses and keeps the selection", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({

@@ -14,7 +14,7 @@ import {
   useAppSettings,
   type AppSettings,
 } from "@/hooks/use-settings";
-import { useLoadedPluginHosts } from "@/plugins/registry";
+import { usePluginCatalogStatus } from "@/plugins/registry";
 import {
   pluginThemeOption,
   rememberPluginThemeHost,
@@ -23,6 +23,7 @@ import {
   usePluginThemeCatalog,
   type PluginThemeOption,
 } from "@/plugins/themes";
+import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { PLUGIN_THEME_NAMES, PLUGIN_THEME_PREFERENCE, THEME_TO_UNISTYLES } from "@/styles/theme";
 import { applyAppearance } from "./apply";
 import { AppearanceSystemBars } from "./system-bars";
@@ -63,9 +64,16 @@ function applyTheme({ preference, contributedTheme }: ApplyThemeInput): void {
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { settings, updateSettings, isLoading } = useAppSettings();
   const [hasAppliedAppearance, setHasAppliedAppearance] = useState(false);
-  const options = usePluginThemeCatalog();
-  const loadedHosts = useLoadedPluginHosts();
   const usesPluginTheme = settings.theme === PLUGIN_THEME_PREFERENCE;
+  const storedSnapshot = usesPluginTheme ? settings.pluginThemeSnapshot : null;
+  const options = usePluginThemeCatalog(storedSnapshot);
+  const storedCatalogStatus = usePluginCatalogStatus(storedSnapshot?.serverId ?? null);
+  const hostRegistryLoaded = useHostRegistryLoaded();
+  const hosts = useHosts();
+  const storedHostRemoved =
+    hostRegistryLoaded &&
+    storedSnapshot !== null &&
+    !hosts.some((host) => host.serverId === storedSnapshot.serverId);
   const { selected: live, snapshot } = useMemo(
     () =>
       usesPluginTheme
@@ -73,10 +81,18 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
             pluginThemeId: settings.pluginThemeId,
             options,
             stored: settings.pluginThemeSnapshot,
-            loadedHosts,
+            storedHostReady: storedCatalogStatus === "ready",
+            storedHostRemoved,
           })
-        : { selected: null, snapshot: settings.pluginThemeSnapshot },
-    [loadedHosts, options, settings.pluginThemeId, settings.pluginThemeSnapshot, usesPluginTheme],
+        : { selected: null, snapshot: null },
+    [
+      options,
+      settings.pluginThemeId,
+      settings.pluginThemeSnapshot,
+      storedCatalogStatus,
+      storedHostRemoved,
+      usesPluginTheme,
+    ],
   );
   // Until a host contributes the theme, the stored snapshot paints the app and names the picker.
   const selected = useMemo(() => {
@@ -84,9 +100,6 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     return usesPluginTheme && snapshot ? pluginThemeOption(snapshot) : null;
   }, [live, snapshot, usesPluginTheme]);
 
-  // The picked host is module state, lost on restart. Restore it from the snapshot before any
-  // plugin catalog loads (screens mount after the first apply), so a theme that several hosts
-  // contribute resolves to the same host and palette as last time.
   useEffect(() => {
     if (snapshot) rememberPluginThemeHost(snapshot);
   }, [snapshot]);
