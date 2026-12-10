@@ -533,6 +533,22 @@ test("read-only import shows the saved Muse transcript without claiming the term
   });
 });
 
+test("read-only import leaves a turn the terminal is still generating out of the snapshot", async () => {
+  const h = await harness("resume-without-cursor", { MUSE_TEST_ACTIVE_TURN: "1" });
+  const opened = await h.open(
+    { version: 1, data: { sessionId: "terminal-session" } },
+    { readOnly: true, mode: "allowAll" },
+  );
+  expect(opened, JSON.stringify(opened)).toMatchObject({ type: "session.ready" });
+  const texts = h.events
+    .filter((e) => e.type === "timeline.item")
+    .map((e) => e.item.text)
+    .filter(Boolean);
+  expect(texts).toContain("RESUME_MARKER_OK");
+  expect(texts).not.toContain("ACTIVE_TURN_PROMPT");
+  expect(texts).not.toContain("ACTIVE_TURN_PARTIAL");
+});
+
 for (const cursor of [undefined, "v:old:7"]) {
   test(`resume ${cursor ? "with a legacy persistence cursor" : "without a persistence cursor"} replays inline history`, async () => {
     const h = await harness("resume-without-cursor");

@@ -92,21 +92,44 @@ function receiveFrame(line) {
     setTimeout(() => emitFixtureMessage(response.msg, recorded, frame), 50);
   } else for (const row of messages) emitFixtureMessage(row.msg, recorded, frame);
 }
-function controlResponse(frame) {
-  if (frame.method === "session/read" && frame.params.excludeItems === false) {
-    const result = responseFor(readFixture("resume-without-cursor"), "session/resume");
-    result.session.sessionId = frame.params.sessionId;
-    result.history = {
-      mode: "snapshot",
-      items: null,
-      snapshot: { state: { items: result.history.items } },
-    };
-    result.pendingRequests = [
-      { kind: "approval", approvalId: "terminal-approval", viewCursor: result.viewCursor },
-    ];
-    respond(frame, result);
-    return true;
+function sessionReadResponse(frame) {
+  if (frame.method !== "session/read" || frame.params.excludeItems !== false) return false;
+  const result = responseFor(readFixture("resume-without-cursor"), "session/resume");
+  result.session.sessionId = frame.params.sessionId;
+  const items = [...result.history.items];
+  if (process.env.MUSE_TEST_ACTIVE_TURN) {
+    items.push(
+      {
+        itemId: "active-user",
+        kind: "userMessage",
+        revision: 1,
+        status: "completed",
+        text: "ACTIVE_TURN_PROMPT",
+        turnId: "active-turn",
+      },
+      {
+        itemId: "active-agent",
+        kind: "agentMessage",
+        revision: 1,
+        status: "inProgress",
+        text: "ACTIVE_TURN_PARTIAL",
+        turnId: "active-turn",
+      },
+    );
   }
+  result.history = {
+    mode: "snapshot",
+    items: null,
+    snapshot: { state: { items } },
+  };
+  result.pendingRequests = [
+    { kind: "approval", approvalId: "terminal-approval", viewCursor: result.viewCursor },
+  ];
+  respond(frame, result);
+  return true;
+}
+function controlResponse(frame) {
+  if (sessionReadResponse(frame)) return true;
   if (frame.method === "session/resume" && process.env.MUSE_TEST_HISTORY) {
     const result = responseFor(readFixture("resume-without-cursor"), "session/resume");
     result.session.sessionId = frame.params.sessionId;

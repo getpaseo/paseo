@@ -604,6 +604,7 @@ interface CodexThreadHistoryProjection {
   timeline: PersistedTimelineEntry[];
   subAgentRoutes: PersistedSubAgentRoute[];
   status: CodexHistoryStatus | null;
+  latestTurnRunning: boolean;
 }
 
 function mergeCodexConfiguredDefaults(
@@ -2373,11 +2374,13 @@ async function loadCodexThreadHistoryTimeline(params: {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
   let status: CodexHistoryStatus | null = null;
+  let latestTurnRunning = false;
   try {
     const history = await readCodexThreadHistory(params.client, params.threadId, {
       readLatestTurn: params.readLatestTurn,
     });
     status = history.status;
+    latestTurnRunning = history.latestTurnRunning;
     await projectCodexThreadHistory(
       { cwd: params.cwd, rows: history.rows },
       {
@@ -2398,7 +2401,7 @@ async function loadCodexThreadHistoryTimeline(params: {
         : [];
     },
   );
-  return { timeline, subAgentRoutes, status };
+  return { timeline, subAgentRoutes, status, latestTurnRunning };
 }
 
 async function projectCodexThreadHistory(
@@ -4589,11 +4592,29 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!client || !threadId) {
       return { timeline: [], providerSubagentEvents: [] };
     }
-    const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
+    const {
+      timeline: fullTimeline,
+      subAgentRoutes: allRoutes,
+      latestTurnRunning,
+    } = await loadCodexThreadHistoryTimeline({
       client,
       threadId,
       cwd: this.config.cwd ?? null,
+      readLatestTurn: this.initialResumePurpose === "history",
     });
+    // A history reader must not seed a turn the owner is still generating. The
+    // timeline sync only appends whole new turns, so a partial tail would stay
+    // partial forever. Leaving it out lets the finished turn append whole when
+    // this session is claimed.
+    let timeline = fullTimeline;
+    let subAgentRoutes = allRoutes;
+    if (this.initialResumePurpose === "history" && latestTurnRunning) {
+      const lastPrompt = fullTimeline.findLastIndex((entry) => entry.item.type === "user_message");
+      if (lastPrompt >= 0) {
+        timeline = fullTimeline.slice(0, lastPrompt);
+        subAgentRoutes = allRoutes.filter((route) => timeline.includes(route.entry));
+      }
+    }
     this.subAgentCallsByCallId.clear();
     this.subAgentCallIdByChildThreadId.clear();
     this.pendingSubAgentNotificationsByThreadId.clear();
@@ -5373,7 +5394,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       sessionId: this.savedCurrentThreadId(),
       model: this.config.model ?? null,
       thinkingOptionId: normalizeCodexThinkingOptionId(this.config.thinkingOptionId) ?? null,
-      modeId: this.currentMode ?? null,
+      modeId:
+        this.initialResumePurpose === "history" && !this.hasWorkflowModeOverride
+          ? null
+          : (this.currentMode ?? null),
       extra: this.resolvedCollaborationMode
         ? { collaborationMode: this.resolvedCollaborationMode.name }
         : undefined,
@@ -5390,6 +5414,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async getCurrentMode(): Promise<string | null> {
+    // A history reader with no selected mode only holds the synthetic default.
+    // Reporting it would persist it as a user selection for the writer.
+    if (this.initialResumePurpose === "history" && !this.hasWorkflowModeOverride) return null;
     return this.currentMode ?? null;
   }
 

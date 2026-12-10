@@ -129,6 +129,7 @@ export const sessionSchema = z.object({
     sessionId: z.string(),
     modelId: z.string().nullable(),
     providerId: z.string().nullable(),
+    activeTurnId: z.string().nullable().optional(),
     approvalMode: z.object({ mode: approvalModeSchema }).optional(),
   }),
   viewCursor: z.string(),
@@ -136,7 +137,14 @@ export const sessionSchema = z.object({
     .object({
       mode: z.string(),
       items: z.array(itemSchema).nullable().default([]),
-      snapshot: z.object({ state: z.object({ items: z.array(itemSchema) }) }).nullish(),
+      snapshot: z
+        .object({
+          state: z.object({
+            items: z.array(itemSchema),
+            activeTurn: z.object({ turnId: z.string() }).nullable().optional(),
+          }),
+        })
+        .nullish(),
     })
     .optional(),
   pendingRequests: z

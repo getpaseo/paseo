@@ -256,14 +256,53 @@ export class Session {
       items = history.items;
     }
     if (items) {
-      for (const item of items) await this.fold(item);
+      // A read-only import must not seed a turn the owner is still generating.
+      // The timeline sync only appends whole new turns, so a partial tail would
+      // stay partial forever. Leaving it out lets the finished turn append
+      // whole when this session is claimed.
+      const activeTurnId = this.activeTurnId(response, items);
+      const stop = activeTurnId
+        ? items.findIndex((item) => item.turnId === activeTurnId)
+        : items.length;
+      for (const item of items.slice(0, stop < 0 ? items.length : stop)) await this.fold(item);
     } else if (imported) {
-      await this.readSavedItems(response.session.sessionId, response.viewCursor);
+      await this.readSavedItems(
+        response.session.sessionId,
+        response.viewCursor,
+        this.activeTurnId(response),
+      );
     }
   }
 
+  private activeTurnId(
+    response: z.infer<typeof sessionSchema>,
+    items?: readonly WireItem[],
+  ): string | undefined {
+    if (!this.readOnly) return undefined;
+    const declared =
+      response.history?.snapshot?.state.activeTurn?.turnId ?? response.session.activeTurnId;
+    if (declared) return declared;
+    if (!items) return undefined;
+    const lastTurnId = items.findLast((item) => item.turnId)?.turnId;
+    if (!lastTurnId) return undefined;
+    const inFlight = items.some(
+      (item) =>
+        item.turnId === lastTurnId &&
+        item.status === "inProgress" &&
+        !item.childSessionId &&
+        item.kind !== "subagent" &&
+        item.kind !== "workflow",
+    );
+    return inFlight ? lastTurnId : undefined;
+  }
+
   // Approval and turn events on this page belong to the terminal. Project only transcript items.
-  private async readSavedItems(sessionId: string, head: string): Promise<void> {
+  private async readSavedItems(
+    sessionId: string,
+    head: string,
+    activeTurnId?: string,
+  ): Promise<void> {
+    const skippedItemIds = new Set<string>();
     let cursor: string | undefined;
     do {
       const page = await this.host.request(
@@ -276,12 +315,20 @@ export class Session {
         switch (event.method) {
           case "item/started":
           case "item/updated":
-          case "item/completed":
-            await this.fold(itemNotificationSchema.parse(event.params).item);
+          case "item/completed": {
+            const { item } = itemNotificationSchema.parse(event.params);
+            if (activeTurnId && item.turnId === activeTurnId) {
+              skippedItemIds.add(item.itemId);
+              break;
+            }
+            await this.fold(item);
             break;
-          case "item/delta":
-            this.live().timeline.delta(deltaSchema.parse(event.params));
+          }
+          case "item/delta": {
+            const delta = deltaSchema.parse(event.params);
+            if (!skippedItemIds.has(delta.itemId)) this.live().timeline.delta(delta);
             break;
+          }
         }
         if (event.params.viewCursor === head) return;
       }

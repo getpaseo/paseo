@@ -23,6 +23,9 @@ export interface CodexHistoryRow {
 interface CodexThreadHistoryRead {
   rows: Iterable<CodexHistoryRow> | AsyncIterable<CodexHistoryRow>;
   status: CodexHistoryStatus | null;
+  /** The newest turn is still generating. A second app-server cannot see this
+   * in the thread status, so it comes from the turn's own persisted status. */
+  latestTurnRunning: boolean;
 }
 
 /** A history reply over the line cap; the rows before it were already read. */
@@ -139,10 +142,14 @@ export async function readCodexThreadHistory(
   const metadata = await readThreadMetadata(client, threadId);
   if (metadata.historyMode === "paginated") {
     const active = readHistoryStatus(metadata.status);
+    const latest =
+      active === null && options?.readLatestTurn
+        ? await readLatestTurn(client, threadId)
+        : { status: null, running: false };
     return {
       rows: readPaginatedHistory(client, threadId),
-      status:
-        active ?? (options?.readLatestTurn ? await readLatestTurnStatus(client, threadId) : null),
+      status: active ?? latest.status,
+      latestTurnRunning: active === "running" || latest.running,
     };
   }
   const response = await requestHistory(
@@ -158,13 +165,18 @@ export async function readCodexThreadHistory(
   return {
     rows: readLegacyRows(thread.turns),
     status: readHistoryStatus(thread.status, thread.turns.at(-1)?.status),
+    latestTurnRunning: isInProgressTurnStatus(thread.turns.at(-1)?.status),
   };
 }
 
-async function readLatestTurnStatus(
+function isInProgressTurnStatus(status: unknown): boolean {
+  return status === "inProgress" || status === "in_progress";
+}
+
+async function readLatestTurn(
   client: CodexThreadHistoryClient,
   threadId: string,
-): Promise<CodexHistoryStatus | null> {
+): Promise<{ status: CodexHistoryStatus | null; running: boolean }> {
   try {
     const response = await client.request("thread/turns/list", {
       threadId,
@@ -173,11 +185,14 @@ async function readLatestTurnStatus(
       itemsView: "notLoaded",
     });
     const page = CodexLatestTurnPageSchema.parse(response);
-    return readHistoryStatus(undefined, page.data[0]?.status);
+    return {
+      status: readHistoryStatus(undefined, page.data[0]?.status),
+      running: isInProgressTurnStatus(page.data[0]?.status),
+    };
   } catch {
     // Older Codex builds and stores can reject this optional probe. The
     // recorded parent outcome and the child's timeline still load normally.
-    return null;
+    return { status: null, running: false };
   }
 }
 

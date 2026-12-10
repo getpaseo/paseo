@@ -5062,7 +5062,9 @@ export class AgentManager {
       if (!this.requireSessionAgent(agentId).pendingImportHandoff) return;
       if ((await this.registry?.get(agentId))?.archivedAt)
         throw new Error(`Agent is archived: ${agentId}`);
-      await this.reloadSession(agentId, undefined, { claimImport: true });
+      await this.trackAgentRegistrationOperation(
+        this.reloadSession(agentId, undefined, { claimImport: true }),
+      );
     });
   }
 
@@ -7478,7 +7480,9 @@ export class AgentManager {
    */
   private applyObservedMode(agent: ActiveManagedAgent, modeId: string | null): void {
     agent.currentModeId = modeId;
-    if (modeId != null) {
+    // A read-only import reader has no mode of its own. Storing what it reports
+    // would turn a placeholder into the writer's selected mode on handoff.
+    if (modeId != null && !agent.pendingImportHandoff) {
       agent.config.modeId = modeId;
     }
   }

@@ -2116,7 +2116,11 @@ describe("Codex app-server provider", () => {
         }),
       });
       const provider = createProviderWithFakeAppServer(appServer);
-      const config = createConfig({ model: undefined, thinkingOptionId: undefined });
+      const config = createConfig({
+        modeId: undefined,
+        model: undefined,
+        thinkingOptionId: undefined,
+      });
       const imported = await provider.importSession(
         { providerHandleId: "native-thread", cwd: config.cwd! },
         { config, storedConfig: config },
@@ -2124,6 +2128,10 @@ describe("Codex app-server provider", () => {
 
       expect(appServer.requests().map((request) => request.method)).toContain("thread/read");
       expect(appServer.requests().map((request) => request.method)).not.toContain("thread/resume");
+      // The history reader has no mode of its own. Reporting the synthetic default would
+      // persist it as a user selection and make the writer override the native sandbox.
+      await expect(imported.session.getCurrentMode()).resolves.toBeNull();
+      await expect(imported.session.getRuntimeInfo()).resolves.toMatchObject({ modeId: null });
       await imported.session.close();
       const handoff = createFakeCodexAppServer({
         "config/read": () => ({
@@ -2141,7 +2149,12 @@ describe("Codex app-server provider", () => {
       );
       try {
         await writer.startTurn("first follow-up after import");
-        await expect(handoff.waitForTurnStart()).resolves.toMatchObject({
+        const turnStart = await handoff.waitForTurnStart();
+        // No mode was ever selected, so the first writer turn must not impose a
+        // sandbox or approval policy over the thread's native ones.
+        expect(turnStart).not.toHaveProperty("sandboxPolicy");
+        expect(turnStart).not.toHaveProperty("approvalPolicy");
+        await expect(Promise.resolve(turnStart)).resolves.toMatchObject({
           threadId: "native-thread",
           model: configuredModel ?? "gpt-5.4",
           effort: "low",
@@ -2157,6 +2170,56 @@ describe("Codex app-server provider", () => {
       }
     },
   );
+
+  test("read-only import leaves a turn the terminal is still generating out of the history", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/read": (params) => {
+        const { includeTurns } = params as { includeTurns?: boolean };
+        if (!includeTurns) return { thread: { id: "native-thread" } };
+        return {
+          thread: {
+            id: "native-thread",
+            turns: [
+              {
+                id: "turn-1",
+                status: "completed",
+                items: [codexUserItem("user-1", "First prompt"), codexAgentItem("Done reply.")],
+              },
+              {
+                id: "turn-2",
+                status: "inProgress",
+                items: [
+                  codexUserItem("user-2", "Still working prompt"),
+                  codexAgentItem("Partial reply"),
+                ],
+              },
+            ],
+          },
+        };
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const config = createConfig({
+      modeId: undefined,
+      model: undefined,
+      thinkingOptionId: undefined,
+    });
+    const imported = await provider.importSession(
+      { providerHandleId: "native-thread", cwd: config.cwd! },
+      { config, storedConfig: config },
+    );
+    try {
+      const texts = imported.timeline.map((entry) =>
+        "text" in entry.item ? entry.item.text : undefined,
+      );
+      expect(texts).toContain("Done reply.");
+      expect(texts).not.toContain("Still working prompt");
+      expect(texts).not.toContain("Partial reply");
+      appServer.assertNoErrors();
+    } finally {
+      await imported.session.close();
+    }
+  });
 
   test("provider persistence leaves options owned by the stored agent config", async () => {
     const appServer = createFakeCodexAppServer();
