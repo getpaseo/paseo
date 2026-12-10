@@ -308,7 +308,7 @@ export function FloatingPlusLauncher({
           <Animated.View pointerEvents="none" style={[rnStyles.scrim, scrimAnimatedStyle]}>
             <View style={styles.scrimFill} />
           </Animated.View>
-          <View pointerEvents="none" style={pillStackAnchorStyle}>
+          <View pointerEvents="none" style={pillStackAnchorStyle} testID="floating-pill-stack">
             {combos.map((combo, index) => {
               const progress = pillProgressValues[index];
               if (!progress) return null;
@@ -410,7 +410,7 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
 
   return (
     <Animated.View pointerEvents="none" style={[rnStyles.pillMotion, motionStyle]}>
-      <View style={[styles.pillSurface, pillMaxWidthStyle]}>
+      <View style={[styles.pillSurface, pillMaxWidthStyle]} testID={`floating-pill-${combo.key}`}>
         <Animated.View
           pointerEvents="none"
           style={[rnStyles.pillActiveOverlay, activeOverlayStyle]}

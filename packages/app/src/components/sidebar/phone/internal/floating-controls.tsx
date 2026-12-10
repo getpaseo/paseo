@@ -65,12 +65,11 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   const capsuleHitSlop = iconButtonChromeHitSlop("floating");
   const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   return (
-    <>
+    <View style={styles.overlay} pointerEvents="box-none" testID="sidebar-floating-controls">
       <FloatingBar
         bottomInset={bottomSafeArea}
         contentHeight={FLOATING_CONTROL_SIZE}
         backdrop="surfaceSidebar"
-        testID="sidebar-floating-controls"
       >
         <FloatingBarRow>
           <FloatingCapsule>
@@ -109,10 +108,17 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
         onTapNewWorkspace={openNewWorkspace}
         onBeforeNavigate={actions.closeSidebar}
       />
-    </>
+    </View>
   );
 });
 
 const styles = StyleSheet.create({
+  overlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
   spacer: { flex: 1 },
 });
