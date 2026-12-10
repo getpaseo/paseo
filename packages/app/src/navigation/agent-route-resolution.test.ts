@@ -21,6 +21,49 @@ describe("resolveAgentRoute", () => {
     ).toEqual({ kind: "resolved", workspaceId: "workspace-1" });
   });
 
+  it.each(["connecting", "offline", "online"] as const)(
+    "opens a locally cached workspace before network workspace hydration finishes (%s)",
+    (connectionStatus) => {
+      expect(
+        resolveAgentRoute({
+          ...VALID_ROUTE,
+          cachedWorkspaceId: "workspace-1",
+          cachedWorkspaceExists: true,
+          hasHydratedWorkspaces: false,
+          connectionStatus,
+          lookup: { kind: "idle" },
+        }),
+      ).toEqual({ kind: "resolved", workspaceId: "workspace-1" });
+    },
+  );
+
+  it("still waits for layout hydration even when the workspace is cached locally", () => {
+    expect(
+      resolveAgentRoute({
+        ...VALID_ROUTE,
+        cachedWorkspaceId: "workspace-1",
+        cachedWorkspaceExists: true,
+        hasHydratedWorkspaces: false,
+        hasHydratedLayout: false,
+        connectionStatus: "online",
+        lookup: { kind: "idle" },
+      }),
+    ).toEqual({ kind: "fetchingAgent" });
+  });
+
+  it("waits when the cached agent points to a workspace not yet in local cache", () => {
+    expect(
+      resolveAgentRoute({
+        ...VALID_ROUTE,
+        cachedWorkspaceId: "workspace-1",
+        cachedWorkspaceExists: false,
+        hasHydratedWorkspaces: false,
+        connectionStatus: "connecting",
+        lookup: { kind: "idle" },
+      }),
+    ).toEqual({ kind: "waitingForHost", connectionStatus: "connecting" });
+  });
+
   it.each(["idle", "connecting", "offline", "error"] as const)(
     "waits for a %s target host instead of abandoning the agent",
     (connectionStatus) => {

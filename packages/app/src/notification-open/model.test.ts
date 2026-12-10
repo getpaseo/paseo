@@ -76,7 +76,10 @@ describe("notification open", () => {
     expect(parseNotificationOpenTarget(data)).toEqual(expected);
   });
 
-  function setup(whenReadyToNavigate = () => Promise.resolve()) {
+  function setup(
+    whenReadyToNavigate = () => Promise.resolve(),
+    prepareTarget?: Parameters<typeof createNotificationOpenRouter>[0]["prepareTarget"],
+  ) {
     const source = new FakeSource(launch);
     const agents: unknown[] = [];
     const routes: string[] = [];
@@ -92,6 +95,7 @@ describe("notification open", () => {
       openRoute: (route) => {
         routes.push(route);
       },
+      prepareTarget,
       whenReadyToNavigate,
     });
     return { source, agents, routes, terminals, router };
@@ -165,6 +169,86 @@ describe("notification open", () => {
     expect(terminals).toEqual([
       { kind: "terminal", serverId: "host", workspaceId: "ws", terminalId: "term" },
     ]);
+    stop();
+  });
+
+  it("prepares the target before readiness settles and waits for preparation before dispatch", async () => {
+    let ready = () => {};
+    let finishPrepare = () => {};
+    const prepared: unknown[] = [];
+    const readiness = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const preparation = new Promise<void>((resolve) => {
+      finishPrepare = resolve;
+    });
+    const { source, agents, router } = setup(
+      () => readiness,
+      (target) => {
+        prepared.push(target);
+        return preparation;
+      },
+    );
+    const stop = router.start();
+    await flush();
+    expect(prepared).toEqual([{ kind: "agent", serverId: "host", agentId: "agent" }]);
+    expect(agents).toEqual([]);
+
+    ready();
+    await flush();
+    expect(agents).toEqual([]);
+    expect(source.acknowledged).toEqual([]);
+
+    finishPrepare();
+    await flush();
+    expect(agents).toEqual([{ serverId: "host", agentId: "agent" }]);
+    expect(source.acknowledged).toEqual(["one"]);
+    stop();
+  });
+
+  it("still dispatches and acknowledges when target preparation fails", async () => {
+    const { source, agents, router } = setup(
+      () => Promise.resolve(),
+      async () => {
+        throw new Error("cache unavailable");
+      },
+    );
+    const stop = router.start();
+    await flush();
+    expect(agents).toEqual([{ serverId: "host", agentId: "agent" }]);
+    expect(source.acknowledged).toEqual(["one"]);
+    stop();
+  });
+
+  it("prepares overlapping taps in parallel while dispatching them in delivery order", async () => {
+    let finishFirstPrepare = () => {};
+    const prepared: string[] = [];
+    const firstPreparation = new Promise<void>((resolve) => {
+      finishFirstPrepare = resolve;
+    });
+    const { source, agents, router } = setup(
+      () => Promise.resolve(),
+      (target) => {
+        if (target.kind !== "agent") return;
+        prepared.push(target.agentId);
+        return target.agentId === "agent" ? firstPreparation : Promise.resolve();
+      },
+    );
+    const stop = router.start();
+    await flush();
+    source.tap({ id: "two", data: { serverId: "host", agentId: "second" } });
+    await flush();
+    expect(prepared).toEqual(["agent", "second"]);
+    expect(agents).toEqual([]);
+    expect(source.acknowledged).toEqual([]);
+
+    finishFirstPrepare();
+    await flush();
+    expect(agents).toEqual([
+      { serverId: "host", agentId: "agent" },
+      { serverId: "host", agentId: "second" },
+    ]);
+    expect(source.acknowledged).toEqual(["one", "two"]);
     stop();
   });
 });

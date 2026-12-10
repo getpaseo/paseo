@@ -6,7 +6,7 @@ import { useFetchQuery } from "@/data/query";
 import { resolveAgentRoute, type AgentRouteLookup } from "@/navigation/agent-route-resolution";
 import { AgentRouteResolutionView } from "@/navigation/agent-route-resolution-view";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
-import { useHasHydratedWorkspaces } from "@/stores/session-store-hooks";
+import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { useWorkspaceLayoutStoreHydrated } from "@/stores/workspace-layout-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -44,12 +44,19 @@ function HostAgentReadyRouteContent() {
     }
     return state.sessions[serverId]?.agents?.get(agentId)?.workspaceId ?? null;
   });
+  const cachedWorkspaceExists = useWorkspaceExists(serverId, agentWorkspaceId);
   useEffect(() => {
-    if (!serverId || !agentId || agentWorkspaceId) return;
+    if (!serverId || !agentId || (agentWorkspaceId && cachedWorkspaceExists)) return;
     void getHostRuntimeStore()
       .prepareAgentRoute(serverId, agentId)
       .catch(() => undefined);
-  }, [agentId, agentWorkspaceId, serverId]);
+  }, [agentId, agentWorkspaceId, cachedWorkspaceExists, serverId]);
+  useEffect(() => {
+    if (!serverId || !agentId) return;
+    void getHostRuntimeStore()
+      .prepareAgentTimeline(serverId, agentId)
+      .catch(() => undefined);
+  }, [agentId, serverId]);
   const shouldLookupAgent = canLookupAgentRoute({
     serverId,
     agentId,
@@ -102,6 +109,7 @@ function HostAgentReadyRouteContent() {
     serverId,
     agentId,
     cachedWorkspaceId: agentWorkspaceId,
+    cachedWorkspaceExists,
     connectionStatus,
     lookup,
   });

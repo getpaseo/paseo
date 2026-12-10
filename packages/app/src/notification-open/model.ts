@@ -92,31 +92,48 @@ interface NotificationOpenRouterDeps {
   openPlugin?: (
     target: Extract<NotificationOpenTarget, { kind: "plugin" }>,
   ) => void | Promise<void>;
+  prepareTarget?: (target: NotificationOpenTarget) => void | Promise<void>;
   whenReadyToNavigate: () => Promise<void>;
 }
 
 export function createNotificationOpenRouter(deps: NotificationOpenRouterDeps) {
   const handledIds = new Set<string>();
   let launchTaken = false;
-  async function receive(tap: NotificationTap) {
-    if (handledIds.has(tap.id)) return;
+  let dispatchQueue: Promise<void> = Promise.resolve();
+  function receive(tap: NotificationTap): Promise<void> {
+    if (handledIds.has(tap.id)) return Promise.resolve();
     handledIds.add(tap.id);
-    await deps.whenReadyToNavigate();
     const target = parseNotificationOpenTarget(tap.data);
-    if (target?.kind === "agent") {
-      deps.openAgent({ serverId: target.serverId, agentId: target.agentId });
-    } else if (target?.kind === "terminal") {
-      deps.openTerminal(target);
-    } else if (target?.kind === "plugin") {
-      if (deps.openPlugin) {
-        await deps.openPlugin(target);
-      } else {
+    const preparation =
+      target && deps.prepareTarget
+        ? Promise.resolve()
+            .then(() => deps.prepareTarget?.(target))
+            .catch(() => undefined)
+        : undefined;
+    const previous = dispatchQueue;
+    const next = (async () => {
+      await previous;
+      await deps.whenReadyToNavigate();
+      if (preparation) {
+        await preparation;
+      }
+      if (target?.kind === "agent") {
+        deps.openAgent({ serverId: target.serverId, agentId: target.agentId });
+      } else if (target?.kind === "terminal") {
+        deps.openTerminal(target);
+      } else if (target?.kind === "plugin") {
+        if (deps.openPlugin) {
+          await deps.openPlugin(target);
+        } else {
+          deps.openRoute(buildHostRootRoute(target.serverId));
+        }
+      } else if (target?.kind === "host") {
         deps.openRoute(buildHostRootRoute(target.serverId));
       }
-    } else if (target?.kind === "host") {
-      deps.openRoute(buildHostRootRoute(target.serverId));
-    }
-    deps.source.acknowledge(tap);
+      deps.source.acknowledge(tap);
+    })();
+    dispatchQueue = next.catch(() => undefined);
+    return next;
   }
   return {
     start() {

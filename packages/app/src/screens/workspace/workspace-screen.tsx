@@ -1184,7 +1184,6 @@ function WorkspaceScreenContent({
   const pendingOpenTarget = usePendingWorkspaceOpen({
     onOpened: revealWorkspaceTab,
     workspaceKey: persistenceKey,
-    hasHydratedWorkspaces,
     workspaceExists: workspaceDescriptor !== null,
   });
   const archive = useArchivedWorkspace(

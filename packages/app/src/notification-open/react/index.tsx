@@ -9,11 +9,46 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import { createNotificationOpenRouter } from "../model";
+import { createNotificationOpenRouter, type NotificationOpenTarget } from "../model";
 import { createNotificationOpenSource } from "../source";
 
 let ready = false;
 const waiters = new Set<() => void>();
+let hostRegistryReady = false;
+const hostRegistryWaiters = new Set<() => void>();
+
+function whenHostRegistryReady(): Promise<void> {
+  return hostRegistryReady
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => {
+        hostRegistryWaiters.add(resolve);
+      });
+}
+
+async function prepareNotificationTarget(target: NotificationOpenTarget): Promise<void> {
+  await whenHostRegistryReady();
+  const store = getHostRuntimeStore();
+  store.ensureConnected(target.serverId, { verify: true });
+  if (target.kind === "agent") {
+    void store.prepareAgentTimeline(target.serverId, target.agentId).catch(() => undefined);
+    await store.prepareAgentRoute(target.serverId, target.agentId).catch(() => undefined);
+    return;
+  }
+  if (target.kind === "terminal") {
+    await store.prepareWorkspaceRoute(target.serverId, target.workspaceId).catch(() => undefined);
+    return;
+  }
+  if (target.kind === "plugin") {
+    if (target.open?.type === "agent") {
+      void store.prepareAgentTimeline(target.serverId, target.open.agentId).catch(() => undefined);
+      await store.prepareAgentRoute(target.serverId, target.open.agentId).catch(() => undefined);
+    } else if (target.open?.type === "workspace") {
+      await store
+        .prepareWorkspaceRoute(target.serverId, target.open.workspaceId)
+        .catch(() => undefined);
+    }
+  }
+}
 
 function navigateFromNotification(route: string): void {
   if (!route.startsWith("/settings")) {
@@ -48,6 +83,7 @@ const notificationRouter = createNotificationOpenRouter({
       focusHost: (targetServerId) => useSidebarViewStore.getState().focusHost(targetServerId),
     }),
   openRoute: (route) => router.navigate(route as Href),
+  prepareTarget: prepareNotificationTarget,
   whenReadyToNavigate: () =>
     ready
       ? Promise.resolve()
@@ -70,6 +106,17 @@ export function NotificationOpenRouter({ startupBlocked }: { startupBlocked: boo
     !startupBlocked &&
     !atStartupIndex,
   );
+  const isHostRegistryReady = registryStatus === "ready";
+  useEffect(() => {
+    hostRegistryReady = isHostRegistryReady;
+    if (hostRegistryReady) {
+      for (const resolve of hostRegistryWaiters) resolve();
+      hostRegistryWaiters.clear();
+    }
+    return () => {
+      hostRegistryReady = false;
+    };
+  }, [isHostRegistryReady]);
   useEffect(() => {
     ready = canNavigate;
     if (ready) {

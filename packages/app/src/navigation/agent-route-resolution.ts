@@ -22,6 +22,7 @@ export function resolveAgentRoute(input: {
   serverId: string;
   agentId: string;
   cachedWorkspaceId: string | null | undefined;
+  cachedWorkspaceExists?: boolean;
   connectionStatus: HostRuntimeConnectionStatus;
   lookup: AgentRouteLookup;
   hasHydratedWorkspaces: boolean;
@@ -31,13 +32,17 @@ export function resolveAgentRoute(input: {
     return { kind: "invalid" };
   }
 
-  const hydrationPending = !input.hasHydratedWorkspaces || !input.hasHydratedLayout;
-  if (hydrationPending && input.connectionStatus === "online") return { kind: "fetchingAgent" };
-
   const cachedWorkspaceId = normalizeWorkspaceOpaqueId(input.cachedWorkspaceId);
-  if (cachedWorkspaceId && !hydrationPending) {
+  if (
+    cachedWorkspaceId &&
+    input.hasHydratedLayout &&
+    (input.hasHydratedWorkspaces || input.cachedWorkspaceExists)
+  ) {
     return { kind: "resolved", workspaceId: cachedWorkspaceId };
   }
+
+  const hydrationPending = !input.hasHydratedWorkspaces || !input.hasHydratedLayout;
+  if (hydrationPending && input.connectionStatus === "online") return { kind: "fetchingAgent" };
 
   if (input.connectionStatus !== "online") {
     return { kind: "waitingForHost", connectionStatus: input.connectionStatus };
