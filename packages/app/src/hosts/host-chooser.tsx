@@ -1,9 +1,10 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useAddHost } from "@/hosts/add-host";
+import { useOpenAddHost } from "@/hosts/add-host";
 import { Modal } from "@/components/ui/modal";
-import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { SearchField } from "@/components/ui/search-field";
+import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { create } from "zustand";
 import { StyleSheet } from "react-native-unistyles";
@@ -23,7 +24,9 @@ type HostChoiceHandler = (serverId: string) => void | Promise<void>;
 export interface ChooseHostInput {
   title?: string;
   filter?: HostFilter;
+  requireExplicitChoice?: boolean;
   onChooseHost: HostChoiceHandler;
+  onDismiss?: () => void;
   onNoHosts?: () => void;
 }
 
@@ -32,6 +35,7 @@ interface HostChoiceRequest {
   title: string;
   serverIds: string[];
   onChooseHost: HostChoiceHandler;
+  onDismiss?: () => void;
 }
 
 interface HostChooserState {
@@ -60,7 +64,7 @@ function matchesHostQuery(host: HostProfile, query: string): boolean {
 }
 
 export function useHostChooser() {
-  const addHost = useAddHost();
+  const openAddHost = useOpenAddHost();
   const hosts = useHosts();
   const localServerId = useLocalDaemonServerId();
   const open = useHostChooserStore((state) => state.open);
@@ -72,11 +76,15 @@ export function useHostChooser() {
       );
 
       if (availableHosts.length === 0) {
-        (input.onNoHosts ?? addHost)();
+        if (input.onNoHosts) {
+          input.onNoHosts();
+        } else {
+          openAddHost({ onDismiss: input.onDismiss });
+        }
         return false;
       }
 
-      if (availableHosts.length === 1) {
+      if (availableHosts.length === 1 && !input.requireExplicitChoice) {
         void input.onChooseHost(availableHosts[0].serverId);
         return true;
       }
@@ -85,18 +93,21 @@ export function useHostChooser() {
         title: input.title ?? "Choose host",
         serverIds: availableHosts.map((host) => host.serverId),
         onChooseHost: input.onChooseHost,
+        onDismiss: input.onDismiss,
       });
       return true;
     },
-    [hosts, localServerId, open, addHost],
+    [hosts, localServerId, open, openAddHost],
   );
 }
 
 function HostChooserRow({
+  rowId,
   host,
   active,
   onChooseHost,
 }: {
+  rowId: string;
   host: HostProfile;
   active: boolean;
   onChooseHost: (serverId: string) => void;
@@ -118,9 +129,17 @@ function HostChooserRow({
   );
 
   return (
-    <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+    <View
+      role={isWeb ? "none" : undefined}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+    >
       <Pressable
-        accessibilityRole="button"
+        nativeID={rowId}
+        tabIndex={isWeb ? -1 : undefined}
+        role={isWeb ? "option" : undefined}
+        accessibilityRole={isWeb ? undefined : "button"}
+        aria-selected={active}
         onPress={handlePress}
         style={rowStyle}
         testID={`host-chooser-row-${host.serverId}`}
@@ -155,9 +174,11 @@ export function HostChooserModal() {
   const request = useHostChooserStore((state) => state.request);
   const close = useHostChooserStore((state) => state.close);
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const resultsScrollRef = useRef<ScrollView>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const modalLayer = useGlobalOverlayLayer("modal", request != null);
+  const rowIdPrefix = useId();
 
   const requestHosts = useMemo(() => {
     if (!request) return [];
@@ -189,6 +210,12 @@ export function HostChooserModal() {
     setActiveIndex(0);
   }, []);
 
+  const dismiss = useCallback(() => {
+    const currentRequest = request;
+    close();
+    currentRequest?.onDismiss?.();
+  }, [close, request]);
+
   const chooseHost = useCallback(
     (serverId: string) => {
       const currentRequest = request;
@@ -212,7 +239,7 @@ export function HostChooserModal() {
 
       if (event.key === "Escape") {
         event.preventDefault();
-        close();
+        dismiss();
         return true;
       }
 
@@ -238,23 +265,49 @@ export function HostChooserModal() {
       setActiveIndex(next);
       return true;
     },
-    [activeOptionIndex, chooseHost, close, options],
+    [activeOptionIndex, chooseHost, dismiss, options],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     keys: ["Escape", "Enter", "ArrowUp", "ArrowDown"],
     active: request != null,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
   });
 
+  const listboxId = `${rowIdPrefix}-listbox`;
+  const activeRowId = options.length > 0 ? `${rowIdPrefix}-row-${activeOptionIndex}` : undefined;
+  useEffect(() => {
+    if (!request) return;
+    scrollActiveOptionIntoView(resultsScrollRef, activeRowId);
+  }, [activeRowId, request]);
+
   if (!request) return null;
 
+  const optionRows = options.map((host, index) => (
+    <HostChooserRow
+      key={host.serverId}
+      rowId={`${rowIdPrefix}-row-${index}`}
+      host={host}
+      active={index === activeOptionIndex}
+      onChooseHost={chooseHost}
+    />
+  ));
+
+  let renderedOptionRows: React.ReactNode = optionRows;
+  if (isWeb) {
+    renderedOptionRows = createElement(
+      "div",
+      { id: listboxId, role: "listbox", "aria-label": request.title },
+      optionRows,
+    );
+  }
+
   const modal = (
-    <Modal visible transparent animationType="fade" onRequestClose={close} testID="host-chooser">
+    <Modal visible transparent animationType="fade" onRequestClose={dismiss} testID="host-chooser">
       <OverlayLayerProvider layer={modalLayer}>
         <View style={styles.overlay}>
-          <Pressable style={styles.backdrop} onPress={close} />
-          <View ref={setOverlayScope} style={styles.panel}>
+          <Pressable style={styles.backdrop} onPress={dismiss} />
+          <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.panel}>
             <View style={styles.header}>
               <Text style={styles.title}>{request.title}</Text>
               <View style={styles.searchRow}>
@@ -265,11 +318,16 @@ export function HostChooserModal() {
                   placeholder="Search hosts..."
                   clearAccessibilityLabel="Clear search"
                   fullWidth
+                  role={isWeb ? "combobox" : undefined}
+                  aria-expanded={isWeb ? true : undefined}
+                  aria-controls={isWeb ? listboxId : undefined}
+                  aria-activedescendant={isWeb ? activeRowId : undefined}
                   testID="host-chooser-search"
                 />
               </View>
             </View>
             <ScrollView
+              ref={resultsScrollRef}
               style={styles.results}
               contentContainerStyle={styles.resultsContent}
               keyboardShouldPersistTaps="always"
@@ -278,14 +336,7 @@ export function HostChooserModal() {
               {options.length === 0 ? (
                 <Text style={styles.emptyText}>No matching hosts</Text>
               ) : null}
-              {options.map((host, index) => (
-                <HostChooserRow
-                  key={host.serverId}
-                  host={host}
-                  active={index === activeOptionIndex}
-                  onChooseHost={chooseHost}
-                />
-              ))}
+              {renderedOptionRows}
             </ScrollView>
           </View>
         </View>

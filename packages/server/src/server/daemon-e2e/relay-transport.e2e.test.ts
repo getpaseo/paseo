@@ -27,6 +27,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 
 import { generateLocalPairingOffer } from "../pairing-offer.js";
+import { readLocalCredential } from "../local-credential.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { FILE_EXPLORER_STREAM_CHUNK_BYTES } from "../file-explorer/service.js";
 import {
@@ -114,6 +115,9 @@ async function openUpdatedRelayClient(args: {
   channel: SecureChannel;
   serverInfo: { features?: Record<string, unknown> };
   messages: unknown[];
+  wireOutbound: Array<{ isBinary: boolean; byteLength: number }>;
+  wireInbound: Array<{ isBinary: boolean; text: string | null }>;
+  retryHello: () => void;
   waitFor: (predicate: (message: unknown) => boolean) => Promise<unknown>;
   close: () => void;
 }> {
@@ -125,8 +129,18 @@ async function openUpdatedRelayClient(args: {
       role: "client",
     }),
   );
+  const wireOutbound: Array<{ isBinary: boolean; byteLength: number }> = [];
+  const wireInbound: Array<{ isBinary: boolean; text: string | null }> = [];
+  let helloText: string | undefined;
   const transport: Transport = {
-    send: (data) => ws.send(data),
+    send: (data) => {
+      if (typeof data === "string") helloText ??= data;
+      wireOutbound.push({
+        isBinary: typeof data !== "string",
+        byteLength: typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength,
+      });
+      ws.send(data);
+    },
     close: (code?: number, reason?: string) => ws.close(code, reason),
     onmessage: null,
     onclose: null,
@@ -134,10 +148,10 @@ async function openUpdatedRelayClient(args: {
   };
   ws.on("message", (data, isBinary) => {
     const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
+    const text = isBinary ? null : buffer.toString("utf8");
+    wireInbound.push({ isBinary, text });
     transport.onmessage?.({
-      data: isBinary
-        ? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
-        : buffer.toString("utf8"),
+      data: text ?? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       isBinary,
     });
   });
@@ -202,6 +216,12 @@ async function openUpdatedRelayClient(args: {
     channel,
     serverInfo: serverInfoMessage.message.payload,
     messages,
+    wireOutbound,
+    wireInbound,
+    retryHello: () => {
+      if (helloText === undefined) throw new Error("Missing relay handshake hello");
+      transport.send(helloText);
+    },
     waitFor,
     close: () => ws.close(),
   };
@@ -558,13 +578,17 @@ async function waitForCapturedLog(
         relayEndpoint: daemon.config.relayEndpoint,
       });
       const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
-      const connectOverRelay = (password?: string): Promise<void> => {
+      const connectOverRelay = (options?: {
+        password?: string;
+        localCredential?: () => string | undefined;
+      }): Promise<void> => {
         const connection = new URL(`relay://127.0.0.1:${relayPort}/${serverId}`);
         connection.searchParams.set("key", daemonPublicKeyB64);
-        if (password) connection.searchParams.set("password", password);
+        if (options?.password) connection.searchParams.set("password", options.password);
         const client = createHostClient(connection.toString(), {
           clientId: crypto.randomUUID(),
           reconnect: { enabled: false },
+          ...(options?.localCredential ? { localCredential: options.localCredential } : {}),
         });
         clients.push(client);
         return client.connect();
@@ -576,9 +600,22 @@ async function waitForCapturedLog(
         (error: unknown) => error,
       );
       expect(getDaemonAuthFailureReason(rejection)).toBe("password_required");
-      await expect(connectOverRelay("wrong-password")).rejects.toThrow("Incorrect password");
+      await expect(connectOverRelay({ password: "wrong-password" })).rejects.toThrow(
+        "Incorrect password",
+      );
 
-      await connectOverRelay("relay-password");
+      // A daemon's local-credential secret is never accepted over the relay transport.
+      const localToken = readLocalCredential(daemon.paseoHome);
+      expect(localToken).toBeTruthy();
+      const localCredRejection = await connectOverRelay({
+        localCredential: () => localToken ?? undefined,
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(getDaemonAuthFailureReason(localCredRejection)).toBe("incorrect_password");
+
+      await connectOverRelay({ password: "relay-password" });
       expect((await createPaseoApi(clients.at(-1)!).workspaces.list()).entries).toEqual([]);
     } finally {
       try {
@@ -987,11 +1024,31 @@ async function waitForCapturedLog(
         expect(client.channel.securityMode()).toBe("protected");
         expect(client.serverInfo.features?.relayProtectedSecurity).toBe(true);
 
-        await client.channel.send(JSON.stringify({ type: "ping" }));
+        const pingPayload = JSON.stringify({ type: "ping" });
+        const inboundBeforeRetry = client.wireInbound.length;
+        client.retryHello();
+        const outboundBeforePing = client.wireOutbound.length;
+        await client.channel.send(pingPayload);
         const pong = await client.waitFor(
           (message) => (message as { type?: string }).type === "pong",
         );
         expect(pong).toEqual({ type: "pong" });
+        // Handshake frames (e2ee_hello / e2ee_ready) are text; every protected
+        // application JSON frame (hello, server_info, ping, pong) crosses as binary.
+        expect(client.wireOutbound[0]?.isBinary).toBe(false);
+        const readyText = client.wireInbound[0]?.text;
+        if (readyText == null) throw new Error("Missing text relay handshake ready");
+        expect(JSON.parse(readyText)).toMatchObject({ type: "e2ee_ready" });
+        expect(client.wireInbound.slice(inboundBeforeRetry)).toContainEqual({
+          isBinary: false,
+          text: readyText,
+        });
+        const pingWire = client.wireOutbound[outboundBeforePing];
+        expect(pingWire?.isBinary).toBe(true);
+        expect(pingWire?.byteLength).toBe(client.channel.outboundWireByteLength(pingPayload));
+        const applicationFrames = client.wireInbound.filter((frame) => frame.text !== readyText);
+        expect(applicationFrames.length).toBeGreaterThanOrEqual(2);
+        expect(applicationFrames.every((frame) => frame.isBinary)).toBe(true);
         await waitForCapturedLog(
           lines,
           (line) => line.includes('"securityMode":"protected"'),

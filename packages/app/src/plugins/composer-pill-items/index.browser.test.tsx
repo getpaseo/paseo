@@ -8,6 +8,7 @@ import React, {
   type ReactNode,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -18,6 +19,7 @@ import { page } from "vitest/browser";
 import {
   useWorkspace,
   type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
   type PluginPopoverProps,
 } from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
@@ -58,7 +60,13 @@ function mount(node: ReactNode, toast: ToastApi): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(<ToastApiProvider api={toast}>{node}</ToastApiProvider>));
+  act(() =>
+    root.render(
+      <CoreRegistriesProvider>
+        <ToastApiProvider api={toast}>{node}</ToastApiProvider>
+      </CoreRegistriesProvider>,
+    ),
+  );
   mounted.push({ root, container });
   return container;
 }
@@ -98,10 +106,13 @@ function makePlugin(
     composerPillItems,
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
+    chatFooterItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
@@ -380,6 +391,40 @@ describe("PluginComposerPillItems & ComposerPill", () => {
       "/h/host-a/plugin/inbox-plugin/surface/details",
     );
     await expect.poll(() => document.querySelector('[data-testid="popover-title"]')).toBeNull();
+  });
+
+  it("hands the pill's workspaceId and agentId to its popover without a wrapper component", async () => {
+    vi.spyOn(connectedPluginHosts, "getSnapshot").mockReturnValue(["host-a"]);
+
+    function ScopedBody({ workspaceId, agentId }: PluginComposerPillPopoverProps) {
+      return <Text testID="scoped-popover">{`${workspaceId}:${agentId}`}</Text>;
+    }
+
+    const plugin = makePlugin([
+      {
+        id: "scoped",
+        title: "Scoped",
+        Component({ openPopover }: PluginComposerPillItemProps) {
+          const handleOpen = useCallback(() => openPopover(ScopedBody), [openPopover]);
+          return <ComposerPill icon="Inbox" label="Scoped" onPress={handleOpen} />;
+        },
+      },
+    ]);
+    setInstalledPlugins([plugin]);
+    const { toast } = makeToast();
+
+    const container = mount(
+      <PluginComposerPillItems serverId="host-a" workspaceId="ws-1" agentId="agent-1" />,
+      toast,
+    );
+    const pill = container.querySelector(
+      '[data-testid="plugin-composer-pill-inbox-plugin-scoped"]',
+    ) as HTMLElement;
+    act(() => pill.click());
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="scoped-popover"]')?.textContent)
+      .toBe("ws-1:agent-1");
   });
 
   it("ignores presses when disabled and reports synchronous throws in toast", () => {

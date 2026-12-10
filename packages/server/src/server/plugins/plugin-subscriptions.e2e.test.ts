@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import pino from "pino";
 import { WebSocket } from "ws";
 import {
   DaemonClient,
@@ -64,15 +65,53 @@ const nestedOutput = defineRpc({
   input: z.object({}),
   output: z.object({ data: z.instanceof(Uint8Array) }),
 });
+const delayed = defineRpc({
+  name: "delayed",
+  input: z.number(),
+  output: z.number(),
+});
 const reverse = defineRpc({
   name: "reverse",
   input: z.instanceof(Uint8Array),
   output: z.instanceof(Uint8Array),
 });
+const managed = defineSubscription({
+  name: "managed",
+  input: z.object({
+    mode: z.enum([
+      "sync",
+      "async",
+      "abort-mid-setup",
+      "reload-during-setup",
+      "sync-throw",
+      "async-reject",
+    ]),
+  }),
+  event: z.object({ step: z.string() }),
+});
+const resolveManagedSetup = defineRpc({
+  name: "resolve-managed-setup",
+  input: z.object({}),
+  output: z.object({ count: z.number() }),
+});
+const emitManaged = defineRpc({
+  name: "emit-managed",
+  input: z.object({ step: z.string() }),
+  output: z.null(),
+});
+const managedStats = defineRpc({
+  name: "managed-stats",
+  input: z.object({}),
+  output: z.object({ active: z.number(), cleanups: z.array(z.string()) }),
+});
 
 export default function contribute(server: PluginServerContext) {
   let starts = 0;
   let active = 0;
+  let managedActive = 0;
+  const cleanups: string[] = [];
+  const pendingSetups: Array<() => void> = [];
+  const emitters = new Set<(step: string) => Promise<void>>();
   server.handle(ticks, ({ count, bytes }, { push, signal }) => {
     starts += 1;
     active += 1;
@@ -97,7 +136,80 @@ export default function contribute(server: PluginServerContext) {
   server.handle(watchers, () => ({ starts, active }));
   server.handle(thumbnail, ({ size }) => Buffer.alloc(size, 7));
   server.handle(nestedOutput, () => ({ data: new Uint8Array(1) }));
-  server.handle(reverse, (bytes) => Uint8Array.from(bytes).reverse());
+  server.handle(delayed, async (delay) => {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    return delay;
+  });
+  server.handle(reverse, async (bytes) => {
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    return Uint8Array.from(bytes).reverse();
+  });
+  server.handle(managed, ({ mode }, { push, signal }) => {
+    if (mode === "sync") {
+      managedActive += 1;
+      const emit = (step: string) => push({ step });
+      emitters.add(emit);
+      void push({ step: "sync-started" });
+      return () => {
+        emitters.delete(emit);
+        managedActive -= 1;
+        cleanups.push("sync");
+      };
+    }
+    if (mode === "sync-throw") {
+      managedActive += 1;
+      return () => {
+        managedActive -= 1;
+        cleanups.push("sync-throw");
+        throw new Error("sync cleanup boom");
+      };
+    }
+    if (mode === "async-reject") {
+      managedActive += 1;
+      return async () => {
+        managedActive -= 1;
+        cleanups.push("async-reject");
+        await Promise.resolve();
+        throw new Error("async cleanup boom");
+      };
+    }
+    if (mode === "reload-during-setup") {
+      return (async () => {
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return async () => {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          console.log("late reload cleanup finished");
+        };
+      })();
+    }
+    return (async () => {
+      await new Promise<void>((resolve) => {
+        pendingSetups.push(resolve);
+      });
+      managedActive += 1;
+      const emit = (step: string) => push({ step });
+      emitters.add(emit);
+      void push({ step: mode + "-ready" });
+      return () => {
+        emitters.delete(emit);
+        managedActive -= 1;
+        cleanups.push(mode);
+      };
+    })();
+  });
+  server.handle(resolveManagedSetup, () => {
+    const count = pendingSetups.length;
+    for (const resolve of pendingSetups.splice(0)) resolve();
+    return { count };
+  });
+  server.handle(emitManaged, async ({ step }) => {
+    await Promise.all([...emitters].map((emit) => emit(step)));
+    return null;
+  });
+  server.handle(managedStats, () => ({ active: managedActive, cleanups: [...cleanups] }));
   return () => undefined;
 }
 `;
@@ -131,9 +243,9 @@ async function writePlugin(id: string, serverEntry: string): Promise<string> {
   return pluginDirectory;
 }
 
-async function startHarness(): Promise<Harness> {
+async function startHarness(logger?: pino.Logger): Promise<Harness> {
   const pluginDirectory = await writePlugin(PLUGIN_ID, SERVER_ENTRY);
-  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false, logger });
   const sockets: WebSocket[] = [];
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -309,6 +421,45 @@ test("reloading the plugin closes its subscriptions with an error", async () => 
   }
 }, 60_000);
 
+test("slow plugin RPC warnings name the plugin and method for JSON and binary calls", async () => {
+  const warnings: unknown[] = [];
+  const logger = pino(
+    { level: "warn" },
+    {
+      write(line: string) {
+        const entry = JSON.parse(line);
+        if (entry.msg === "ws_slow_request" && entry.requestType === "plugin.rpc.invoke.request") {
+          warnings.push(entry);
+        }
+      },
+    },
+  );
+  const harness = await startHarness(logger);
+  try {
+    expect(await harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 750)).toBe(750);
+    expect(
+      await harness.client.invokePluginRpc(PLUGIN_ID, "reverse", Uint8Array.of(1, 2, 3)),
+    ).toEqual(Uint8Array.of(3, 2, 1));
+    expect(warnings).toEqual([
+      expect.objectContaining({ pluginId: PLUGIN_ID, method: "delayed" }),
+      expect.objectContaining({ pluginId: PLUGIN_ID, method: "reverse" }),
+    ]);
+  } finally {
+    await harness.close();
+  }
+}, 60_000);
+
+test("plugin RPC timeout errors name the plugin and method", async () => {
+  const harness = await startHarness();
+  try {
+    await expect(harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 35_000)).rejects.toThrow(
+      "Plugin RPC timed out: subscriptions.delayed",
+    );
+  } finally {
+    await harness.close();
+  }
+}, 60_000);
+
 test("RPC bytes ride as binary frames in both directions and nested bytes fail validation", async () => {
   const harness = await startHarness();
   const { client } = harness;
@@ -426,3 +577,122 @@ test("plain RPC applies a top-level output default on the client", async () => {
     await harness.close();
   }
 }, 30_000);
+
+test("sync and async subscription cleanup returns keep subscriptions open until release", async () => {
+  const harness = await startHarness();
+  const { client } = harness;
+  try {
+    const syncSub = client.observePluginRpc(PLUGIN_ID, "managed", { mode: "sync" });
+    const syncEvents = collect(syncSub);
+    await syncSub.ready;
+    await expect
+      .poll(() => syncEvents)
+      .toEqual([{ type: "event", event: { step: "sync-started" } }]);
+
+    await client.invokePluginRpc(PLUGIN_ID, "emit-managed", { step: "sync-live" });
+    await expect
+      .poll(() => syncEvents)
+      .toEqual([
+        { type: "event", event: { step: "sync-started" } },
+        { type: "event", event: { step: "sync-live" } },
+      ]);
+    await expect(client.invokePluginRpc(PLUGIN_ID, "managed-stats", {})).resolves.toEqual({
+      active: 1,
+      cleanups: [],
+    });
+
+    await syncSub.release();
+    await expect
+      .poll(() => client.invokePluginRpc(PLUGIN_ID, "managed-stats", {}))
+      .toEqual({ active: 0, cleanups: ["sync"] });
+
+    const asyncSub = client.observePluginRpc(PLUGIN_ID, "managed", { mode: "async" });
+    const asyncEvents = collect(asyncSub);
+    await asyncSub.ready;
+    await expect(client.invokePluginRpc(PLUGIN_ID, "resolve-managed-setup", {})).resolves.toEqual({
+      count: 1,
+    });
+    await expect
+      .poll(() => asyncEvents)
+      .toEqual([{ type: "event", event: { step: "async-ready" } }]);
+
+    await client.invokePluginRpc(PLUGIN_ID, "emit-managed", { step: "async-live" });
+    await expect
+      .poll(() => asyncEvents)
+      .toEqual([
+        { type: "event", event: { step: "async-ready" } },
+        { type: "event", event: { step: "async-live" } },
+      ]);
+    await expect(client.invokePluginRpc(PLUGIN_ID, "managed-stats", {})).resolves.toEqual({
+      active: 1,
+      cleanups: ["sync"],
+    });
+
+    await asyncSub.release();
+    await expect
+      .poll(() => client.invokePluginRpc(PLUGIN_ID, "managed-stats", {}))
+      .toEqual({ active: 0, cleanups: ["sync", "async"] });
+  } finally {
+    await harness.close();
+  }
+}, 60_000);
+
+test("aborting mid-async-setup invokes returned cleanup immediately and cleanup errors do not crash plugin", async () => {
+  const harness = await startHarness();
+  const { client } = harness;
+  try {
+    const abortedSub = client.observePluginRpc(PLUGIN_ID, "managed", {
+      mode: "abort-mid-setup",
+    });
+    const abortedEvents = collect(abortedSub);
+    await abortedSub.ready;
+    await abortedSub.release();
+    await expect(client.invokePluginRpc(PLUGIN_ID, "managed-stats", {})).resolves.toEqual({
+      active: 0,
+      cleanups: [],
+    });
+
+    await expect(client.invokePluginRpc(PLUGIN_ID, "resolve-managed-setup", {})).resolves.toEqual({
+      count: 1,
+    });
+    await expect
+      .poll(() => client.invokePluginRpc(PLUGIN_ID, "managed-stats", {}))
+      .toEqual({ active: 0, cleanups: ["abort-mid-setup"] });
+    expect(abortedEvents).toEqual([]);
+
+    const syncThrowSub = client.observePluginRpc(PLUGIN_ID, "managed", { mode: "sync-throw" });
+    await syncThrowSub.ready;
+    await syncThrowSub.release();
+
+    const asyncRejectSub = client.observePluginRpc(PLUGIN_ID, "managed", { mode: "async-reject" });
+    await asyncRejectSub.ready;
+    await asyncRejectSub.release();
+
+    await expect
+      .poll(() => client.invokePluginRpc(PLUGIN_ID, "managed-stats", {}))
+      .toEqual({
+        active: 0,
+        cleanups: ["abort-mid-setup", "sync-throw", "async-reject"],
+      });
+    await expect
+      .poll(async () => JSON.stringify(await client.getPluginLogs(PLUGIN_ID)))
+      .toContain("sync cleanup boom");
+    await expect
+      .poll(async () => JSON.stringify(await client.getPluginLogs(PLUGIN_ID)))
+      .toContain("async cleanup boom");
+    // Plugin process remains responsive after cleanup failures.
+    await expect(watcherCount(client)).resolves.toEqual({ starts: 0, active: 0 });
+
+    const reloadDuringSetup = client.observePluginRpc(PLUGIN_ID, "managed", {
+      mode: "reload-during-setup",
+    });
+    await reloadDuringSetup.ready;
+    await client.reloadPlugin(PLUGIN_ID);
+    expect(JSON.stringify(await client.getPluginLogs(PLUGIN_ID))).toContain(
+      "late reload cleanup finished",
+    );
+    await reloadDuringSetup.release();
+  } finally {
+    await harness.close();
+  }
+}, 60_000);

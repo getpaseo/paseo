@@ -10,13 +10,23 @@ describe("OpenCode v2 permission rules", () => {
         provider: "opencode",
         cwd: "/tmp/project",
         providerOptions: { permission: { bash: { pwd: "allow" }, task: "ask" } },
-        toolPolicy: { preapproved: [{ server: "paseo.host", tool: "read/info" }] },
+        toolPolicy: { preapproved: [{ kind: "mcp", server: "paseo.host", tool: "read/info" }] },
       }),
     ).toEqual([
-      { action: "paseo_host_read_info", resource: "*", effect: "allow" },
       { action: "shell", resource: "pwd", effect: "allow" },
       { action: "subagent", resource: "*", effect: "ask" },
+      { action: "paseo_host_read_info", resource: "*", effect: "allow" },
     ]);
+  });
+
+  test("denies the question tool when unmatched requests are denied", () => {
+    expect(
+      permissionRules({
+        provider: "opencode",
+        cwd: "/tmp/project",
+        toolPolicy: { preapproved: [], unmatched: "deny" },
+      }),
+    ).toEqual([{ action: "question", resource: "*", effect: "deny" }]);
   });
 });
 

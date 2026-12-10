@@ -1,18 +1,177 @@
 import { compare, hash, hashSync } from "bcryptjs";
-import { timingSafeEqual } from "node:crypto";
+import { isIPv4 } from "node:net";
 import type { RequestHandler } from "express";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { matchesLocalCredential } from "./local-credential.js";
 
+export type RequestPeerLocality = "loopback" | "local_ipc" | "external";
+
+export function isLoopbackIp(address: string): boolean {
+  const normalized = address.trim().toLowerCase();
+  if (normalized === "::1" || normalized === "0:0:0:0:0:0:0:1") {
+    return true;
+  }
+  const ipv4 = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
+  return isIPv4(ipv4) && ipv4.startsWith("127.");
+}
+
+function normalizeForwardedHostToken(raw: string): string | null {
+  let token = raw.trim();
+  if (!token) return null;
+  if (token.startsWith('"') && token.endsWith('"') && token.length >= 2) {
+    token = token.slice(1, -1).trim();
+  }
+  if (token.startsWith("[")) {
+    const end = token.indexOf("]");
+    return end === -1 ? null : token.slice(1, end);
+  }
+  const colonCount = token.split(":").length - 1;
+  if (colonCount === 1) {
+    const [host, port] = token.split(":");
+    if (host && port && /^\d+$/.test(port)) {
+      return host;
+    }
+  }
+  return token;
+}
+
+function toHeaderValues(header: unknown): unknown[] {
+  if (Array.isArray(header)) return header;
+  if (typeof header === "string") return [header];
+  return [];
+}
+
+function hasExternalXForwardedFor(header: unknown): boolean {
+  for (const value of toHeaderValues(header)) {
+    if (typeof value !== "string") return true;
+    for (const part of value.split(",")) {
+      const host = normalizeForwardedHostToken(part);
+      if (!host || !isLoopbackIp(host)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasExternalForwardedHeader(header: unknown): boolean {
+  for (const value of toHeaderValues(header)) {
+    if (typeof value !== "string") return true;
+    for (const element of value.split(",")) {
+      for (const param of element.split(";")) {
+        const trimmed = param.trim();
+        if (!trimmed.toLowerCase().startsWith("for=")) continue;
+        const host = normalizeForwardedHostToken(trimmed.slice(4));
+        if (!host || !isLoopbackIp(host)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function hasExternalForwardedClient(record: {
+  ip?: unknown;
+  headers?: Record<string, unknown>;
+}): boolean {
+  if (typeof record.ip === "string" && !isLoopbackIp(record.ip)) {
+    return true;
+  }
+  const headers = record.headers;
+  if (!headers) return false;
+  return (
+    hasExternalXForwardedFor(headers["x-forwarded-for"]) ||
+    hasExternalForwardedHeader(headers.forwarded)
+  );
+}
+
+function resolveServerInstance(input: {
+  socket: { server?: unknown };
+  fallbackServer?: object;
+}): object | undefined {
+  const { socket, fallbackServer } = input;
+  if (socket.server && typeof socket.server === "object" && "address" in socket.server) {
+    return socket.server;
+  }
+  if (fallbackServer && "address" in fallbackServer) {
+    return fallbackServer;
+  }
+  return undefined;
+}
+
+function resolveServerIsTcp(input: {
+  socket: { server?: unknown };
+  fallbackServer?: object;
+}): boolean {
+  const server = resolveServerInstance(input);
+  if (!server || typeof (server as { address?: unknown }).address !== "function") {
+    return false;
+  }
+  const address = (server as { address: () => unknown }).address();
+  return typeof address === "object" && address !== null;
+}
+
+export function classifyRequestPeer(input: {
+  request: unknown;
+  fallbackServer?: object;
+}): RequestPeerLocality {
+  const { request, fallbackServer } = input;
+  if (!request || typeof request !== "object") {
+    return "external";
+  }
+  const record = request as {
+    ip?: unknown;
+    headers?: Record<string, unknown>;
+    socket?: {
+      remoteAddress?: unknown;
+      localPort?: unknown;
+      destroyed?: unknown;
+      server?: unknown;
+    };
+  };
+  const socket = record.socket;
+  if (!socket || socket.destroyed === true) {
+    return "external";
+  }
+
+  let basePeer: "loopback" | "local_ipc";
+  if (typeof socket.remoteAddress === "string") {
+    if (!isLoopbackIp(socket.remoteAddress)) {
+      return "external";
+    }
+    basePeer = "loopback";
+  } else if (
+    socket.remoteAddress !== undefined ||
+    typeof socket.localPort === "number" ||
+    resolveServerIsTcp({ socket, fallbackServer })
+  ) {
+    return "external";
+  } else {
+    basePeer = "local_ipc";
+  }
+
+  return hasExternalForwardedClient(record) ? "external" : basePeer;
+}
+
+export function isLocalSocketRequest(request: unknown): boolean {
+  return classifyRequestPeer({ request }) !== "external";
+}
+
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
 export const DAEMON_PASSWORD_MAX_UTF8_BYTES = 72;
+
+export interface DaemonPasswordVerification {
+  ok: boolean;
+  throttled: boolean;
+}
 
 export interface DaemonAuthConfig {
   password?: string;
   managedByEnv?: boolean;
   passwordStore?: DaemonPasswordStore;
   getPasswordHash?: () => string | undefined;
-  verifyPassword?: (token: string) => Promise<{ ok: boolean; throttled: boolean }>;
+  verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
   localCredential?: () => string | null;
 }
 
@@ -53,7 +212,7 @@ export function resolveDaemonPasswordHash(auth: DaemonAuthConfig | undefined): s
 export async function verifyDaemonPasswordToken(
   auth: DaemonAuthConfig | undefined,
   token: string | null,
-): Promise<{ ok: boolean; throttled: boolean }> {
+): Promise<DaemonPasswordVerification> {
   const password = resolveDaemonPasswordHash(auth);
   if (!password) {
     return { ok: true, throttled: false };
@@ -119,7 +278,10 @@ export function createRequireBearerMiddleware(
     void (async () => {
       try {
         const token = extractHttpBearerToken(req.header("authorization"));
-        const localCredential = req.path === "/api/status" ? auth?.localCredential?.() : null;
+        const localCredential =
+          req.path === "/api/status" && isLocalSocketRequest(req)
+            ? auth?.localCredential?.()
+            : null;
         const isLocal =
           localCredential !== null &&
           localCredential !== undefined &&
@@ -163,38 +325,75 @@ export function shouldBypassBearerAuth(method: string, path: string): boolean {
   return isBearerFreeRoute(path);
 }
 
-/**
- * Authorizes a request to the Agent MCP endpoint (/mcp/agents), which is exempt
- * from the global daemon-password middleware. Accepts either the per-daemon-run
- * capability token the daemon injects into its own agents' configs and MCP
- * client, or a valid daemon-password bearer (so existing password-authenticated
- * callers keep working). When no daemon password is configured the endpoint is
- * open, matching the global middleware's behavior.
- */
-export async function isAgentMcpRequestAuthorized(input: {
-  password: string | undefined;
-  verifyPassword?: (token: string) => Promise<{ ok: boolean; throttled: boolean }>;
-  capabilityToken: string | null;
+export type AgentMcpCaller =
+  | { kind: "agent"; agentId: string }
+  | { kind: "owner"; callerAgentId: string | undefined }
+  | { kind: "forbidden"; reason: string }
+  | { kind: "throttled" }
+  | { kind: "unauthorized" };
+
+export interface ResolveAgentMcpCallerInput {
   authorizationHeader: string | undefined;
-}): Promise<boolean> {
-  if (!input.password) {
-    return true;
-  }
+  queryCallerAgentId: string | undefined;
+  resolveAgentToken: (token: string) => string | null;
+  localCredential: string | null;
+  allowLocalCredential: boolean;
+  passwordHash: string | undefined;
+  verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
+}
+
+/**
+ * Resolves the authenticated caller for `/mcp/agents`, which is exempt from the
+ * global daemon-password middleware and enforces its own auth boundary. Fails
+ * closed even when no daemon password is configured so callers cannot drop
+ * credentials to become an unrestricted owner.
+ *
+ * Resolution order:
+ * 1. Per-agent capability token -> agent caller strictly bound to its agentId
+ *    (rejects mismatched `?callerAgentId=` with `forbidden`).
+ * 2. Daemon `localCredential` (`$PASEO_HOME/local-credential`) on local
+ *    transports only -> owner caller.
+ * 3. Configured daemon password -> owner caller (or `throttled` under rate limit).
+ * 4. Anything else -> `unauthorized`.
+ */
+export async function resolveAgentMcpCaller(
+  input: ResolveAgentMcpCallerInput,
+): Promise<AgentMcpCaller> {
   const token = extractHttpBearerToken(input.authorizationHeader);
-  if (input.capabilityToken !== null && token !== null) {
-    // Constant-time compare; length-guard first because timingSafeEqual throws
-    // on differing buffer lengths.
-    const provided = Buffer.from(token);
-    const expected = Buffer.from(input.capabilityToken);
-    if (provided.length === expected.length && timingSafeEqual(provided, expected)) {
-      return true;
+  if (token === null) {
+    return { kind: "unauthorized" };
+  }
+
+  const boundAgentId = input.resolveAgentToken(token);
+  if (boundAgentId !== null) {
+    if (input.queryCallerAgentId !== undefined && input.queryCallerAgentId !== boundAgentId) {
+      return {
+        kind: "forbidden",
+        reason: "callerAgentId does not match token",
+      };
+    }
+    return { kind: "agent", agentId: boundAgentId };
+  }
+
+  if (
+    input.allowLocalCredential &&
+    input.localCredential !== null &&
+    matchesLocalCredential(input.localCredential, token)
+  ) {
+    return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
+  }
+
+  if (input.passwordHash) {
+    const verification = input.verifyPassword
+      ? await input.verifyPassword(token)
+      : { ok: await compare(token, input.passwordHash), throttled: false };
+    if (verification.ok) {
+      return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
+    }
+    if (verification.throttled) {
+      return { kind: "throttled" };
     }
   }
-  if (token === null) {
-    return false;
-  }
-  if (input.verifyPassword) {
-    return (await input.verifyPassword(token)).ok;
-  }
-  return isBearerTokenValidAsync({ password: input.password, token });
+
+  return { kind: "unauthorized" };
 }

@@ -8,7 +8,9 @@ import {
 } from "react";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
-import { Globe, SquarePen, SquareTerminal } from "lucide-react-native";
+import Globe from "lucide-react-native/icons/globe";
+import SquarePen from "lucide-react-native/icons/square-pen";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import invariant from "tiny-invariant";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
@@ -59,7 +61,7 @@ export interface WorkspaceTabLaunchItem {
 }
 
 export interface WorkspaceTabLaunchGroup {
-  id: "tabs" | "plugin-panels" | "terminal-profiles";
+  id: "tabs" | "terminal-profiles";
   label: string | null;
   items: readonly WorkspaceTabLaunchItem[];
   accessory?: { id: string; label: string; run: () => void };
@@ -131,7 +133,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "agent",
         label: t("workspace.tabs.fallback.agent"),
         Icon: SquarePen,
-        shortcutActionId: "workspace-tab-target-agent",
+        shortcutActionId: "paseo/workspace.tab.target.agent",
         disabled: false,
         panelKind: "draft",
         launch: launchSelection(BUILT_IN_SELECTIONS.agent),
@@ -140,7 +142,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "terminal",
         label: t("workspace.tabs.fallback.terminal"),
         Icon: SquareTerminal,
-        shortcutActionId: "workspace-terminal-new",
+        shortcutActionId: "paseo/workspace.terminal.new",
         disabled: launcher.terminalDisabled,
         panelKind: "terminal",
         launch: launchSelection(BUILT_IN_SELECTIONS.terminal),
@@ -158,7 +160,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "diff",
         label: diffPresentation.label(t),
         Icon: diffPresentation.icon,
-        shortcutActionId: "workspace-tab-target-changes",
+        shortcutActionId: "paseo/workspace.tab.target.changes",
         disabled: false,
         panelKind: "working_diff",
         // Compact Changes shows each file's diff inline, so a separate Diff panel is redundant.
@@ -169,7 +171,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "files",
         label: filesPresentation.label(t),
         Icon: filesPresentation.icon,
-        shortcutActionId: "workspace-tab-target-files",
+        shortcutActionId: "paseo/workspace.tab.target.files",
         disabled: false,
         panelKind: "files",
         launch: launchSelection(BUILT_IN_SELECTIONS.files),
@@ -178,7 +180,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "browser",
         label: t("workspace.tabs.fallback.browser"),
         Icon: Globe,
-        shortcutActionId: "workspace-tab-target-browser",
+        shortcutActionId: "paseo/workspace.tab.target.browser",
         disabled: false,
         panelKind: "browser",
         hidden: !launcher.showBrowser,
@@ -207,10 +209,9 @@ export function useWorkspaceTabLaunchCatalog(input: {
     });
 
     const profiles = resolveTerminalProfiles(config?.terminalProfiles);
-    const groups: WorkspaceTabLaunchGroup[] = [{ id: "tabs", label: null, items: tabItems }];
-    if (pluginItems.length > 0) {
-      groups.push({ id: "plugin-panels", label: null, items: pluginItems });
-    }
+    const groups: WorkspaceTabLaunchGroup[] = [
+      { id: "tabs", label: null, items: [...tabItems, ...pluginItems] },
+    ];
     if (profiles.length > 0) {
       groups.push({
         id: "terminal-profiles",

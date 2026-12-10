@@ -9,7 +9,6 @@ on:
     paths:
       - "packages/desktop/**"
       - "plugins/**"
-      - "nix/**"
       - ".github/workflows/desktop-packages.yml"
   workflow_dispatch:
 
@@ -44,12 +43,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb xauth rpm
 
       - name: Build Linux desktop artifacts
-        # Smoke package contents and installation without spending minutes on xz compression.
+        # Smoke package contents and installation without spending minutes on release compression.
         run: |
-          printf '{"extends":"%s/packages/desktop/electron-builder.yml","deb":{"compression":"gz"},"rpm":{"fpm":["--rpm-compression=gzip"]}}' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/desktop-smoke-builder.json"
+          printf '{"extends":"%s/packages/desktop/electron-builder.yml","compression":"store","deb":{"compression":"zst"},"rpm":{"compression":"gzip","fpm":["--rpm-rpmbuild-define=_build_id_links none","--rpm-compression=none"]}}' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/desktop-smoke-builder.json"
           npm run build:desktop -- --publish never --linux --x64 --config "$RUNNER_TEMP/desktop-smoke-builder.json"
         env:
           EP_GH_IGNORE_TIME: true
+          PASEO_PRECOMPRESS_BROTLI_QUALITY: "1"
           PASEO_DESKTOP_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/desktop-smoke
 
       - name: Smoke installed artifacts with restricted user namespaces
@@ -68,7 +68,7 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare --user --map-root-user --net true
-          node packages/desktop/e2e/linux-artifact-smoke.js packages/desktop/release enabled
+          node packages/desktop/e2e/linux-artifact-smoke.js packages/desktop/release enabled --portable-only
         env:
           PASEO_DESKTOP_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/desktop-smoke/userns
 

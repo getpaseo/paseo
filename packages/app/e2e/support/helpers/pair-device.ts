@@ -10,6 +10,7 @@ import {
 } from "./settings";
 import { expectAppRoute } from "./route-assertions";
 import { wsRoutePatternForPort } from "./daemon-port";
+import { decodeWsTextFrame } from "./ws-frames";
 import { goToSetupStep, showSetupAgainFromSettings } from "./onboarding";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
@@ -471,15 +472,15 @@ export function observeDaemonStatusPolling(page: Page, port: number) {
   page.on("websocket", (socket) => {
     if (!socket.url().includes(`:${port}`)) return;
     socket.on("framesent", ({ payload }) => {
-      const message = typeof payload === "string" ? payload : payload.toString();
-      if (message.includes('"type":"daemon.get_status.request"')) {
+      const message = decodeWsTextFrame(payload);
+      if (message?.includes('"type":"daemon.get_status.request"')) {
         waitingForRequest?.();
         waitingForRequest = null;
       }
     });
     socket.on("framereceived", ({ payload }) => {
-      const message = typeof payload === "string" ? payload : payload.toString();
-      if (message.includes('"type":"daemon.get_status.response"')) {
+      const message = decodeWsTextFrame(payload);
+      if (message?.includes('"type":"daemon.get_status.response"')) {
         lastResponseAt = Date.now();
         waitingForResponse?.();
         waitingForResponse = null;
@@ -597,17 +598,6 @@ export async function retryRelayAndExpectFailure(
   await expect(modal.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
 }
 
-export async function openPairDeviceFromHome(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
-    if (!nonce) throw new Error("Expected e2e seed nonce");
-    localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
-  });
-  await page.goto("/open-project");
-  await page.getByTestId("open-project-pair-device").click();
-  await expect(page.getByTestId("open-project-pair-device-modal")).toBeVisible();
-}
-
 export async function expectRelayUpdateRequired(page: Page): Promise<void> {
   const modal = page.getByTestId("devices-relay-pairing");
   await expect(
@@ -623,8 +613,8 @@ export function observePairingOfferRequests(page: Page, daemon: OutdatedDaemon):
   page.on("websocket", (socket) => {
     if (!socket.url().includes(`:${port}`)) return;
     socket.on("framesent", ({ payload }) => {
-      const message = typeof payload === "string" ? payload : payload.toString();
-      if (message.includes('"type":"daemon.get_pairing_offer.request"')) requestCount += 1;
+      const message = decodeWsTextFrame(payload);
+      if (message?.includes('"type":"daemon.get_pairing_offer.request"')) requestCount += 1;
     });
   });
   return () => expect(requestCount).toBe(0);

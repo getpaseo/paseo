@@ -9,10 +9,13 @@ import {
   type ViewStyle,
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { Code, Workflow, X } from "lucide-react-native";
+import Code from "lucide-react-native/icons/code";
+import Workflow from "lucide-react-native/icons/workflow";
+import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import type { Theme } from "@/styles/theme";
 import type { MarkdownFenceRendererProps } from "./types";
 import type { MermaidRenderRequest } from "./render-model";
@@ -177,10 +180,20 @@ function MermaidDiagramViewer({
     [rendered],
   );
 
+  const { safeArea } = useViewportSnapshot();
+  const webViewStyle = useMemo(
+    () => [viewerStyles.webView, { marginTop: safeArea.top, marginBottom: safeArea.bottom }],
+    [safeArea.bottom, safeArea.top],
+  );
+  const actionsStyle = useMemo(
+    () => [viewerStyles.actions, { top: safeArea.top + 12 }],
+    [safeArea.top],
+  );
+
   return (
     <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
       <View style={viewerStyles.backdrop}>
-        <View style={viewerStyles.webView}>
+        <View style={webViewStyle}>
           <MermaidWebView
             request={request}
             interactive
@@ -202,7 +215,7 @@ function MermaidDiagramViewer({
             </ScrollView>
           ) : null}
         </View>
-        <View style={viewerStyles.actions}>
+        <View style={actionsStyle}>
           <Pressable
             onPress={toggleSource}
             style={viewerStyles.actionButton}
@@ -238,12 +251,10 @@ const ThemedSourceIcon = withUnistyles(Code);
 const ThemedDiagramIcon = withUnistyles(Workflow);
 const closeIconColor = (theme: Theme) => ({ color: theme.colors.foreground });
 
-const viewerStyles = StyleSheet.create((theme, runtime) => ({
+const viewerStyles = StyleSheet.create((theme) => ({
   backdrop: { flex: 1, backgroundColor: theme.colors.surface0 },
   webView: {
     flex: 1,
-    marginTop: runtime.insets.top,
-    marginBottom: runtime.insets.bottom,
   },
   runtime: { flex: 1 },
   sourceOverlay: {
@@ -258,7 +269,6 @@ const viewerStyles = StyleSheet.create((theme, runtime) => ({
   },
   actions: {
     position: "absolute",
-    top: runtime.insets.top + theme.spacing[3],
     right: theme.spacing[4],
     flexDirection: "row",
     gap: theme.spacing[2],

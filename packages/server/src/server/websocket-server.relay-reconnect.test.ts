@@ -255,7 +255,8 @@ function createServer(options?: {
   speechReadiness?: SpeechReadinessSnapshot | null;
   logger?: ReturnType<typeof createLogger>;
   startPaused?: boolean;
-  auth?: { password: string; localCredential: () => string | null };
+  httpServer?: HTTPServer;
+  auth?: { password?: string; localCredential: () => string | null };
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   const daemonConfigStore = {
@@ -264,12 +265,14 @@ function createServer(options?: {
   };
   const logger = options?.logger ?? createLogger();
   return new VoiceAssistantWebSocketServer(
-    createStub<HTTPServer>({}),
+    options?.httpServer ?? createStub<HTTPServer>({}),
     createStub<pino.Logger>(logger),
     "srv_test",
     createStub<AgentManager>({
       subscribe: vi.fn(() => () => {}),
       onStop: () => () => {},
+      setQueuedFollowUpHook: vi.fn(),
+      releasePendingTurnClaim: vi.fn(),
       setAgentAttentionCallback: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({
@@ -420,16 +423,18 @@ function createHelloMessage(
   };
 }
 
-function createDirectRequest() {
+function createDirectRequest(
+  remoteAddress: string | null = "127.0.0.1",
+  extraHeaders?: Record<string, string>,
+) {
   return {
     headers: {
       host: "localhost:6767",
       origin: "http://localhost:6767",
       "user-agent": "vitest",
+      ...extraHeaders,
     },
-    socket: {
-      remoteAddress: "127.0.0.1",
-    },
+    socket: remoteAddress !== null ? { remoteAddress } : {},
     url: "/ws",
   };
 }
@@ -585,6 +590,138 @@ describe("relay external socket reconnect behavior", () => {
       );
     } finally {
       await server.close();
+    }
+  });
+
+  test("rejects localCredential on relay and non-loopback direct transports while admitting loopback and local IPC", async () => {
+    const protectedServer = createServer({
+      auth: {
+        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
+        localCredential: () => "local-token",
+      },
+    });
+    const passwordlessServer = createServer({
+      auth: {
+        localCredential: () => "local-token",
+      },
+    });
+    const tcpProtectedServer = createServer({
+      httpServer: createStub<HTTPServer>({
+        address: () => ({ address: "127.0.0.1", family: "IPv4", port: 6767 }),
+      }),
+      auth: {
+        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
+        localCredential: () => "local-token",
+      },
+    });
+    try {
+      const helloWithLocalCredential = (clientId: string) =>
+        JSON.stringify({
+          ...createHelloMessage(clientId),
+          auth: { kind: "localCredential", token: "local-token" },
+        });
+
+      // Relay transport is rejected on both password-protected and passwordless daemons.
+      for (const [label, server] of [
+        ["protected", protectedServer],
+        ["passwordless", passwordlessServer],
+      ] as const) {
+        const relaySocket = new MockSocket();
+        await server.attachExternalSocket(relaySocket, { transport: "relay" });
+        relaySocket.emit("message", helloWithLocalCredential(`relay-${label}`));
+        await vi.waitFor(() => expect(relaySocket.readyState).toBe(3));
+        expect(sentServerInfoEnvelopes(relaySocket)).toHaveLength(0);
+        expect(relaySocket.sent).toContain(
+          JSON.stringify({
+            type: "hello.rejected",
+            reason: "incorrect_password",
+            accepts: label === "protected" ? ["password"] : [],
+          }),
+        );
+      }
+
+      // Non-loopback direct TCP peers are rejected on both password-protected and passwordless daemons.
+      for (const [label, server] of [
+        ["protected", protectedServer],
+        ["passwordless", passwordlessServer],
+      ] as const) {
+        const remoteTcpSocket = new MockSocket();
+        await asInternals<WebSocketServerInternals>(server).attachSocket(
+          remoteTcpSocket,
+          createDirectRequest("192.168.1.50"),
+        );
+        remoteTcpSocket.emit("message", helloWithLocalCredential(`remote-tcp-${label}`));
+        await vi.waitFor(() => expect(remoteTcpSocket.readyState).toBe(3));
+        expect(sentServerInfoEnvelopes(remoteTcpSocket)).toHaveLength(0);
+        expect(remoteTcpSocket.sent).toContain(
+          JSON.stringify({
+            type: "hello.rejected",
+            reason: "incorrect_password",
+            accepts: label === "protected" ? ["password"] : [],
+          }),
+        );
+      }
+
+      // A TCP listener with an unavailable remoteAddress must not be classified as local IPC.
+      const unavailablePeerSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(tcpProtectedServer).attachSocket(
+        unavailablePeerSocket,
+        createDirectRequest(null),
+      );
+      unavailablePeerSocket.emit("message", helloWithLocalCredential("tcp-missing-peer"));
+      await vi.waitFor(() => expect(unavailablePeerSocket.readyState).toBe(3));
+      expect(sentServerInfoEnvelopes(unavailablePeerSocket)).toHaveLength(0);
+
+      // Same-machine reverse-proxied requests forwarding remote clients are rejected.
+      for (const [label, server] of [
+        ["protected", protectedServer],
+        ["passwordless", passwordlessServer],
+      ] as const) {
+        for (const [headerName, headerValue] of [
+          ["x-forwarded-for", "203.0.113.9"],
+          ["forwarded", "for=203.0.113.9;proto=https"],
+        ] as const) {
+          const proxiedSocket = new MockSocket();
+          await asInternals<WebSocketServerInternals>(server).attachSocket(
+            proxiedSocket,
+            createDirectRequest("127.0.0.1", { [headerName]: headerValue }),
+          );
+          proxiedSocket.emit("message", helloWithLocalCredential(`proxied-${label}-${headerName}`));
+          await vi.waitFor(() => expect(proxiedSocket.readyState).toBe(3));
+          expect(sentServerInfoEnvelopes(proxiedSocket)).toHaveLength(0);
+          expect(proxiedSocket.sent).toContain(
+            JSON.stringify({
+              type: "hello.rejected",
+              reason: "incorrect_password",
+              accepts: label === "protected" ? ["password"] : [],
+            }),
+          );
+        }
+      }
+
+      // Loopback IPv4, IPv6, IPv4-mapped IPv6, and local IPC (Unix socket / named pipe) succeed.
+      for (const [label, remoteAddress] of [
+        ["ipv4-loopback", "127.0.0.1"],
+        ["ipv6-loopback", "::1"],
+        ["ipv4-mapped-loopback", "::ffff:127.0.0.1"],
+        ["local-ipc", null],
+      ] as const) {
+        const localSocket = new MockSocket();
+        await asInternals<WebSocketServerInternals>(protectedServer).attachSocket(
+          localSocket,
+          createDirectRequest(remoteAddress),
+        );
+        localSocket.emit("message", helloWithLocalCredential(`local-${label}`));
+        await vi.waitFor(() => expect(sentServerInfoEnvelopes(localSocket)).toHaveLength(1));
+        const info = parseServerInfoStatusPayload(
+          sentServerInfoEnvelopes(localSocket)[0]?.message?.payload,
+        );
+        expect(info?.localCredentialAuth).toBe(true);
+      }
+    } finally {
+      await protectedServer.close();
+      await passwordlessServer.close();
+      await tcpProtectedServer.close();
     }
   });
   beforeEach(() => {

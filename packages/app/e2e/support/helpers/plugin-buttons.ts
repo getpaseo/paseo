@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Locator, TestInfo } from "@playwright/test";
 import { test, expect, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
+import { parseWsJsonFrame } from "./ws-frames";
 import { scrollAgentChatToBottom, waitForScrollableChat } from "./agent-bottom-anchor";
 import { expectTurnCopyButton } from "./agent-stream";
 import { submitMessage } from "./composer";
@@ -272,8 +273,9 @@ async function screenshotAttached(subject: Locator): Promise<Buffer | null> {
   }
 }
 
-/** Attaches the screen once per colour scheme, for review alongside the run. */
+/** Attaches the screen once per colour scheme when explicitly requested for visual QA. */
 async function captureSchemes(page: Page, info: TestInfo, name: string, subject: Locator) {
+  if (process.env.E2E_CAPTURE_QA_SCREENSHOTS !== "1") return;
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     await expectStill(subject);
@@ -360,9 +362,13 @@ export async function withButtonShowcase(
   const released = new Set<string>();
   page.on("websocket", (socket) =>
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload !== "string") return;
-      const frame = JSON.parse(payload);
-      if (frame.message?.type === "subscription.release.response")
+      const frame = parseWsJsonFrame<{
+        message?: { type?: unknown; payload?: { subscriptionId?: string } };
+      }>(payload);
+      if (
+        frame?.message?.type === "subscription.release.response" &&
+        typeof frame.message.payload?.subscriptionId === "string"
+      )
         released.add(frame.message.payload.subscriptionId);
     }),
   );
@@ -420,6 +426,10 @@ export async function withButtonShowcase(
         }),
       openWideMenusAndPopovers: () =>
         test.step("wide buttons have placement-owned labels and chevrons", async () => {
+          // A plugin names its icon as a Lucide string; the host loads the icon catalog on first draw.
+          await expect(
+            page.getByRole("button", { name: "Deploy application", exact: true }).locator("svg"),
+          ).toHaveCount(1);
           await expect(
             page
               .getByRole("button", { name: "Header checks", exact: true })

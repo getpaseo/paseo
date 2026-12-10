@@ -7,6 +7,11 @@ import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import {
+  createWsFrameAssembler,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
+import {
   archiveWorkspaceFromDaemon,
   connectNewWorkspaceDaemonClient,
   createWorktreeViaDaemon,
@@ -126,12 +131,8 @@ interface SessionEnvelope {
   };
 }
 
-function parseSessionEnvelope(message: string): SessionEnvelope | null {
-  try {
-    return JSON.parse(message) as SessionEnvelope;
-  } catch {
-    return null;
-  }
+function parseSessionEnvelope(message: string | Buffer): SessionEnvelope | null {
+  return parseWsJsonFrame<SessionEnvelope>(message);
 }
 
 function removeGitStatusFromDescriptors(value: unknown, workspaceId: string): number {
@@ -169,24 +170,25 @@ async function relayDaemon(
   let archiveRequests = 0;
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     browser.onMessage((message) => {
-      if (typeof message === "string") {
-        const request = parseSessionEnvelope(message)?.message;
-        if (
-          request?.type === "archive_workspace_request" &&
-          request.workspaceId === input.workspaceId
-        ) {
-          archiveRequests += 1;
-        }
+      const request = parseSessionEnvelope(message)?.message;
+      if (
+        request?.type === "archive_workspace_request" &&
+        request.workspaceId === input.workspaceId
+      ) {
+        archiveRequests += 1;
       }
       server.send(message);
     });
-    server.onMessage((message) => {
-      if (typeof message !== "string") {
-        browser.send(message);
+    server.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      if (assembled.text === null) {
+        sendWsFrames(browser, assembled.frames);
         return;
       }
-      const envelope = parseSessionEnvelope(message);
+      const envelope = parseSessionEnvelope(assembled.text);
       const response = envelope?.message;
       if (
         input.failCheckoutStatusFor &&
@@ -211,8 +213,8 @@ async function relayDaemon(
         browser.send(JSON.stringify(envelope));
         return;
       }
-      if (!envelope || !message.includes(input.workspaceId)) {
-        browser.send(message);
+      if (!envelope || !assembled.text.includes(input.workspaceId)) {
+        sendWsFrames(browser, assembled.frames);
         return;
       }
       descriptorRewrites += removeGitStatusFromDescriptors(envelope, input.workspaceId);
@@ -239,7 +241,7 @@ async function holdCheckoutStatusRequest(
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => {
-      const request = typeof message === "string" ? parseSessionEnvelope(message)?.message : null;
+      const request = parseSessionEnvelope(message)?.message;
       if (
         request?.type === "archive_workspace_request" &&
         request.workspaceId === worktree.workspaceId

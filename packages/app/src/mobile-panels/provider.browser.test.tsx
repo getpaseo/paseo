@@ -52,6 +52,11 @@ it("renders a panel subscriber only when that panel settles or stops being settl
     await expect.poll(() => explorerStates).toEqual([false, true]);
     await showPanel("agent");
     await expect.poll(() => explorerStates).toEqual([false, true, false]);
+
+    await act(async () => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    expect(host.textContent).toBe("Agent covered");
   } finally {
     await act(async () => root.unmount());
     host.remove();

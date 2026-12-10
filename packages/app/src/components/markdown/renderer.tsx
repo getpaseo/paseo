@@ -16,8 +16,9 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import { density, resolveDensity } from "@/styles/density";
+import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 import { MarkdownBlockStack } from "./block-stack";
 import { LinkMenu, useLinkMenuLongPress, type LinkMenuSubject } from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
@@ -30,6 +31,7 @@ import {
 } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
+import { useMarkdownOccurrenceContext } from "./occurrence-context";
 
 import { MermaidFence, splitMermaidFences } from "./fence/mermaid";
 
@@ -40,22 +42,59 @@ const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
 const MD4C_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
 const JOINED_SOFT_BREAKS_MD4C_FLAGS = { ...MD4C_FLAGS, hardSoftBreaks: false };
 
-// Reading the breakpoint here makes Unistyles restyle the text when the layout crosses it.
 const markdownStyle =
-  (compact: boolean, muted = false) =>
-  (theme: Theme, rt: { breakpoint?: string }) =>
+  ({ compact, muted, blockGap }: { compact: boolean; muted: boolean; blockGap: number }) =>
+  (theme: Theme) =>
     createMarkdownStyles(theme, {
       compact,
       muted,
-      blockGap: resolveDensity(rt, density.blockGap),
+      blockGap,
     });
-const regularStyle = markdownStyle(false);
-const compactStyle = markdownStyle(true);
-const compactMutedStyle = markdownStyle(true, true);
+const regularCompactLayoutStyle = markdownStyle({
+  compact: false,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.compact,
+});
+const regularWideLayoutStyle = markdownStyle({
+  compact: false,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.wide,
+});
+const compactCompactLayoutStyle = markdownStyle({
+  compact: true,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.compact,
+});
+const compactWideLayoutStyle = markdownStyle({
+  compact: true,
+  muted: false,
+  blockGap: MARKDOWN_BLOCK_GAP.wide,
+});
+const compactMutedCompactLayoutStyle = markdownStyle({
+  compact: true,
+  muted: true,
+  blockGap: MARKDOWN_BLOCK_GAP.compact,
+});
+const compactMutedWideLayoutStyle = markdownStyle({
+  compact: true,
+  muted: true,
+  blockGap: MARKDOWN_BLOCK_GAP.wide,
+});
 
-function pickMarkdownStyle(compact: boolean, muted: boolean) {
-  if (!compact) return regularStyle;
-  return muted ? compactMutedStyle : compactStyle;
+function pickMarkdownStyle({
+  compact,
+  muted,
+  isCompactLayout,
+}: {
+  compact: boolean;
+  muted: boolean;
+  isCompactLayout: boolean;
+}) {
+  if (!compact) return isCompactLayout ? regularCompactLayoutStyle : regularWideLayoutStyle;
+  if (muted) {
+    return isCompactLayout ? compactMutedCompactLayoutStyle : compactMutedWideLayoutStyle;
+  }
+  return isCompactLayout ? compactCompactLayoutStyle : compactWideLayoutStyle;
 }
 
 export interface MarkdownRendererProps extends MarkdownImageContext {
@@ -76,6 +115,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
+  occurrenceKey?: string;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -83,7 +124,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   const [split] = useState(createStreamingMarkdownSplitter);
   const [stabilizeTail] = useState(() => createStreamingMarkdownStabilizer().stabilize);
   // Head and tail are one message: an image keeps its acquisition when its block moves into the head.
-  const imageOccurrence = useId();
+  const ownOccurrence = useId();
+  const occurrenceContext = useMarkdownOccurrenceContext();
+  const imageOccurrence = props.occurrenceKey ?? occurrenceContext.occurrenceKey ?? ownOccurrence;
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
   // Without a head, the whole message is the first part.
@@ -183,6 +226,7 @@ const MarkdownPart = memo(function MarkdownPart({
   forgeShorthand = true,
   softBreaks = "break",
   commandHints = null,
+  occurrenceKey: _occurrenceKey,
   imageOccurrence,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
@@ -257,6 +301,7 @@ const MarkdownPart = memo(function MarkdownPart({
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
   });
   const closeImage = useStableEvent(() => setImage(null));
+  const isCompactLayout = useIsCompactFormFactor();
   const segments = useMemo(
     () =>
       isWeb ? [{ kind: "markdown", id: "0", source: markdown }] : splitMermaidFences(markdown),
@@ -273,7 +318,7 @@ const MarkdownPart = memo(function MarkdownPart({
               <MarkdownText
                 key={`${segment.kind}:${segment.id}`}
                 markdown={segment.source}
-                uniProps={pickMarkdownStyle(compact, muted)}
+                uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
                 flavor="github"
                 selectable={selectable}
                 md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
