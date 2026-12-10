@@ -33,6 +33,7 @@ import { createChatOutlineHoverIntent } from "./hover-intent";
 import {
   computeOutlineListScrollTop,
   isLongChatOutline,
+  isTouchOutlinePress,
   promptTickMagnification,
   resolveActiveChatOutlineTick,
   resolveChatOutlineTickRange,
@@ -57,34 +58,6 @@ const PREVIEW_WIDTH = 260;
 const PREVIEW_HEIGHT = 48;
 const PREVIEW_GAP = CHAT_OUTLINE_POPOVER_GAP;
 const LIST_CLOSE_GRACE_MS = 160;
-
-function isTouchRecord(record: unknown): boolean {
-  if (typeof record !== "object" || record === null) return false;
-  if (Reflect.get(record, "pointerType") === "touch") return true;
-  const type = Reflect.get(record, "type");
-  if (typeof type === "string" && type.startsWith("touch")) return true;
-  const sourceCapabilities = Reflect.get(record, "sourceCapabilities");
-  return (
-    typeof sourceCapabilities === "object" &&
-    sourceCapabilities !== null &&
-    Reflect.get(sourceCapabilities, "firesTouchEvents") === true
-  );
-}
-
-function isTouchPressEvent(event: unknown): boolean {
-  if (typeof event !== "object" || event === null) return false;
-  return isTouchRecord(event) || isTouchRecord(Reflect.get(event, "nativeEvent"));
-}
-
-function isPointerClickEvent(event: unknown): boolean {
-  if (typeof event !== "object" || event === null) return false;
-  const nativeEvent = Reflect.get(event, "nativeEvent");
-  const detail =
-    typeof nativeEvent === "object" && nativeEvent !== null
-      ? Reflect.get(nativeEvent, "detail")
-      : Reflect.get(event, "detail");
-  return typeof detail === "number" && detail > 0;
-}
 
 export const ChatOutlineRail = memo(function ChatOutlineRail({
   prompts,
@@ -301,9 +274,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   const handlePressRangeTick = useCallback(
     (tickIndex: number, event?: GestureResponderEvent) => {
-      const isTouchPress =
-        isTouchPressEvent(event) || (!hasFinePointer() && isPointerClickEvent(event));
-      if (isTouchPress) {
+      if (isTouchOutlinePress(event, hasFinePointer())) {
         hoverIntent.dispose();
         clearCloseTimer();
         setIsListOpen(true);

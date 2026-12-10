@@ -6,6 +6,7 @@ import {
   computeOutlineListVirtualSlice,
   createActivePromptPublisher,
   isLongChatOutline,
+  isTouchOutlinePress,
   OUTLINE_MAGNIFY_RADIUS,
   promptTickMagnification,
   resolveActiveChatOutlineTick,
@@ -184,6 +185,18 @@ describe("outline list centering, clamping, and windowing", () => {
     expect(resolveWheelScrollDeltaY({ deltaY: 42, deltaMode: 0 })).toBe(42);
     expect(resolveWheelScrollDeltaY({ deltaY: 3, deltaMode: 1 })).toBe(3 * 28);
     expect(resolveWheelScrollDeltaY({ deltaY: 1, deltaMode: 2, viewportHeight: 224 })).toBe(224);
+  });
+
+  it("treats touch taps as list-openers while letting mouse, trackpad, and keyboard jump", () => {
+    expect(isTouchOutlinePress({ nativeEvent: { pointerType: "touch", detail: 1 } }, true)).toBe(
+      true,
+    );
+    expect(isTouchOutlinePress({ nativeEvent: { pointerType: "mouse", detail: 1 } }, false)).toBe(
+      false,
+    );
+    expect(isTouchOutlinePress({ nativeEvent: { pointerType: "", detail: 1 } }, false)).toBe(true);
+    expect(isTouchOutlinePress({ nativeEvent: { pointerType: "", detail: 0 } }, false)).toBe(false);
+    expect(isTouchOutlinePress({ nativeEvent: { pointerType: "", detail: 1 } }, true)).toBe(false);
   });
 
   it("positions the popover 4px past the rail and clamps 8px inside the chat viewport", () => {

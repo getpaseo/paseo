@@ -337,6 +337,12 @@ describe("ChatOutlineRail", () => {
     (tick5Button as HTMLElement).focus();
     await userEvent.keyboard("{Enter}");
     expect(onJumpToPrompt).toHaveBeenCalledWith(prompts[33]!.seq);
+
+    tick5Button.dispatchEvent(
+      new PointerEvent("click", { bubbles: true, pointerType: "mouse", detail: 1 }),
+    );
+    expect(onJumpToPrompt).toHaveBeenCalledTimes(2);
+    await expect.element(list).not.toBeInTheDocument();
   });
 
   it("normalizes line-mode and page-mode wheel events over the rail", async () => {

@@ -24,6 +24,52 @@ export function shouldAcceptPromptIndexEpoch(timelineEpoch: string, indexEpoch: 
   return timelineEpoch === indexEpoch;
 }
 
+function readEventPointerType(event: unknown): string {
+  if (typeof event !== "object" || event === null) return "";
+  const direct = Reflect.get(event, "pointerType");
+  if (typeof direct === "string" && direct.length > 0) return direct;
+  const nativeEvent = Reflect.get(event, "nativeEvent");
+  if (typeof nativeEvent === "object" && nativeEvent !== null) {
+    const nativeType = Reflect.get(nativeEvent, "pointerType");
+    if (typeof nativeType === "string" && nativeType.length > 0) return nativeType;
+  }
+  return "";
+}
+
+function isTouchRecord(record: unknown): boolean {
+  if (typeof record !== "object" || record === null) return false;
+  if (Reflect.get(record, "pointerType") === "touch") return true;
+  const type = Reflect.get(record, "type");
+  if (typeof type === "string" && type.startsWith("touch")) return true;
+  const sourceCapabilities = Reflect.get(record, "sourceCapabilities");
+  return (
+    typeof sourceCapabilities === "object" &&
+    sourceCapabilities !== null &&
+    Reflect.get(sourceCapabilities, "firesTouchEvents") === true
+  );
+}
+
+function isPointerClickEvent(event: unknown): boolean {
+  if (typeof event !== "object" || event === null) return false;
+  const nativeEvent = Reflect.get(event, "nativeEvent");
+  const detail =
+    typeof nativeEvent === "object" && nativeEvent !== null
+      ? Reflect.get(nativeEvent, "detail")
+      : Reflect.get(event, "detail");
+  return typeof detail === "number" && detail > 0;
+}
+
+/**
+ * Identifies touch taps on a capped tick so touch opens the outline list while mouse,
+ * trackpad (`pointerType: "mouse"` even when `!finePointer`), and keyboard activations jump.
+ */
+export function isTouchOutlinePress(event: unknown, finePointer: boolean): boolean {
+  if (typeof event !== "object" || event === null) return false;
+  if (isTouchRecord(event) || isTouchRecord(Reflect.get(event, "nativeEvent"))) return true;
+  const pointerType = readEventPointerType(event);
+  return pointerType === "" && !finePointer && isPointerClickEvent(event);
+}
+
 export function isLongChatOutline(promptCount: number): boolean {
   return promptCount > CHAT_OUTLINE_MAX_TICKS;
 }
