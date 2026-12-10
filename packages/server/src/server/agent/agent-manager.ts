@@ -935,6 +935,12 @@ interface AgentMetadataPatch {
   metadata?: Record<string, JsonValue | null>;
 }
 
+type SessionEventQueueItem =
+  | { kind: "event"; event: AgentStreamEvent }
+  | { kind: "barrier"; wait: Promise<unknown> };
+
+const MAX_PROVIDER_SUBAGENT_TIMELINE_BATCH = 256;
+
 const SYSTEM_ERROR_PREFIX = "[System Error]";
 const HISTORY_SAVE_ERROR_PREFIX = "Conversation history could not be saved";
 
@@ -1305,6 +1311,7 @@ export class AgentManager {
   private awaitedAgents?: AwaitedAgents;
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
+  private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
@@ -2607,9 +2614,11 @@ export class AgentManager {
         publishWhenReady: true,
       });
       this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
-      for (const event of imported.providerSubagentEvents ?? []) {
-        const update = await this.providerSubagents.apply(agent.id, event.provider, event.event);
-        if (update) this.publishProviderSubagent(update);
+      for (const update of await this.providerSubagents.applyBatch(
+        agent.id,
+        imported.providerSubagentEvents ?? [],
+      )) {
+        this.publishProviderSubagent(update);
       }
       return agent;
     } finally {
@@ -5349,17 +5358,7 @@ export class AgentManager {
       });
     this.trackBackgroundTask(promptReady);
     // Hold staged and live session events behind the canonical prompt + turn_started boundary.
-    const previousTail = this.sessionEventTails.get(agent.id) ?? Promise.resolve();
-    const barrier = previousTail
-      .catch(() => undefined)
-      .then(() => promptReady.catch(() => undefined));
-    this.sessionEventTails.set(agent.id, barrier);
-    this.trackBackgroundTask(barrier);
-    void barrier.finally(() => {
-      if (this.sessionEventTails.get(agent.id) === barrier) {
-        this.sessionEventTails.delete(agent.id);
-      }
-    });
+    this.enqueueSessionQueueItem(agent.id, { kind: "barrier", wait: promptReady });
     return promptReady;
   }
 
@@ -7204,44 +7203,120 @@ export class AgentManager {
       pendingRun.stagedEvents.push(event);
       return;
     }
-    const previous = this.sessionEventTails.get(agentId) ?? Promise.resolve();
-    const next = previous
-      .catch(() => undefined)
-      .then(async () => {
-        const current = this.agents.get(agentId);
-        if (!current) {
-          return;
-        }
-        if (current.session == null) {
-          return;
-        }
-        this.logger.trace(
-          {
-            agentId,
-            provider: event.provider,
-            sessionId: current.persistence?.sessionId ?? undefined,
-            turnId: getAgentStreamEventTurnId(event),
-            event,
-          },
-          "agent.manager.dequeue",
-        );
-        await this.dispatchSessionEvent(current, event);
-        return;
-      })
-      .catch((err) => {
-        this.logger.error(
-          { err, agentId, eventType: event.type },
-          "Failed to process session event",
-        );
-      });
+    this.enqueueSessionQueueItem(agentId, { kind: "event", event });
+  }
 
-    this.sessionEventTails.set(agentId, next);
-    this.trackBackgroundTask(next);
-    void next.finally(() => {
-      if (this.sessionEventTails.get(agentId) === next) {
-        this.sessionEventTails.delete(agentId);
+  private enqueueSessionQueueItem(agentId: string, item: SessionEventQueueItem): void {
+    let queue = this.sessionEventQueues.get(agentId);
+    if (!queue) {
+      queue = [];
+      this.sessionEventQueues.set(agentId, queue);
+    }
+    queue.push(item);
+    if (this.sessionEventTails.has(agentId)) {
+      return;
+    }
+    const pump = Promise.resolve().then(() => this.pumpSessionEventQueue(agentId));
+    this.sessionEventTails.set(agentId, pump);
+    this.trackBackgroundTask(pump);
+  }
+
+  private takeProviderSubagentTimelineBatch(
+    queue: SessionEventQueueItem[],
+    provider: AgentProvider,
+    subagentId: string,
+    first: { item: AgentTimelineItem; timestamp?: string },
+  ): Array<{ item: AgentTimelineItem; timestamp?: string }> {
+    const batch = [first];
+    while (batch.length < MAX_PROVIDER_SUBAGENT_TIMELINE_BATCH && queue.length > 0) {
+      const next = queue[0];
+      if (
+        next.kind !== "event" ||
+        next.event.type !== "provider_subagent" ||
+        next.event.provider !== provider ||
+        next.event.event.type !== "timeline" ||
+        next.event.event.id !== subagentId
+      ) {
+        break;
       }
-    });
+      queue.shift();
+      batch.push({ item: next.event.event.item, timestamp: next.event.event.timestamp });
+    }
+    return batch;
+  }
+
+  private async dispatchQueuedEvent(
+    agentId: string,
+    current: ActiveManagedAgent,
+    event: AgentStreamEvent,
+    queue: SessionEventQueueItem[],
+  ): Promise<void> {
+    if (event.type === "provider_subagent" && event.event.type === "timeline") {
+      const batch = this.takeProviderSubagentTimelineBatch(queue, event.provider, event.event.id, {
+        item: event.event.item,
+        timestamp: event.event.timestamp,
+      });
+      const updates = await this.providerSubagents.applyTimelineBatch(
+        current.id,
+        event.provider,
+        event.event.id,
+        batch,
+      );
+      for (const update of updates) {
+        this.publishProviderSubagent(update);
+      }
+      return;
+    }
+    this.logger.trace(
+      {
+        agentId,
+        provider: event.provider,
+        sessionId: current.persistence?.sessionId ?? undefined,
+        turnId: getAgentStreamEventTurnId(event),
+        event,
+      },
+      "agent.manager.dequeue",
+    );
+    await this.dispatchSessionEvent(current, event);
+  }
+
+  private async pumpSessionEventQueue(agentId: string): Promise<void> {
+    try {
+      while (true) {
+        const queue = this.sessionEventQueues.get(agentId);
+        if (!queue || queue.length === 0) {
+          this.sessionEventQueues.delete(agentId);
+          return;
+        }
+        const head = queue.shift()!;
+        if (head.kind === "barrier") {
+          await head.wait.catch(() => undefined);
+          continue;
+        }
+        const current = this.agents.get(agentId);
+        if (!current || current.session == null) {
+          continue;
+        }
+        try {
+          await this.dispatchQueuedEvent(agentId, current, head.event, queue);
+        } catch (err) {
+          this.logger.error(
+            { err, agentId, eventType: head.event.type },
+            "Failed to process session event",
+          );
+        }
+      }
+    } finally {
+      const remaining = this.sessionEventQueues.get(agentId);
+      if (!remaining || remaining.length === 0) {
+        this.sessionEventQueues.delete(agentId);
+        this.sessionEventTails.delete(agentId);
+      } else {
+        const nextPump = Promise.resolve().then(() => this.pumpSessionEventQueue(agentId));
+        this.sessionEventTails.set(agentId, nextPump);
+        this.trackBackgroundTask(nextPump);
+      }
+    }
   }
 
   /**
