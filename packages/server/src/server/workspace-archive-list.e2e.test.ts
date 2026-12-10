@@ -238,3 +238,38 @@ test("lists archived projectless workspaces only for capable clients", async () 
     await projectlessClient.close();
   }
 });
+
+test("hidden projectless archives do not consume legacy client pagination limits or inflate hasMore", async () => {
+  const projectBacked = await createWorkspace("Project-backed archive");
+  await archive(projectBacked.id);
+
+  const projectlessClient = new DaemonClient({
+    url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+  });
+  await projectlessClient.connect();
+  try {
+    for (const title of ["Newer projectless 1", "Newer projectless 2"]) {
+      const created = await projectlessClient.createWorkspace({
+        source: { kind: "managed_directory" },
+        title,
+      });
+      await archive(created.workspace!.id);
+    }
+
+    const capable = await projectlessClient.listArchivedWorkspaces({ limit: 2 });
+    expect(capable.workspaces.map((workspace) => workspace.name)).toEqual([
+      "Newer projectless 2",
+      "Newer projectless 1",
+    ]);
+    expect(capable.hasMore).toBe(true);
+
+    const legacy = await ctx.client.listArchivedWorkspaces({ limit: 2 });
+    expect(legacy.workspaces.map((workspace) => workspace.name)).toEqual([
+      "Project-backed archive",
+    ]);
+    expect(legacy.hasMore).toBe(false);
+  } finally {
+    await projectlessClient.close();
+  }
+});

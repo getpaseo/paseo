@@ -1,4 +1,5 @@
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
+import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import type { OutputSchema } from "../../output/index.js";
 
 export interface WorkspaceRow {
@@ -32,20 +33,12 @@ export const workspaceWithBackgroundSchema: OutputSchema<WorkspaceRow> = {
   ],
 };
 
-function resolveWorkspaceRowIsolation(
-  workspace: WorkspaceDescriptorPayload,
-): WorkspaceRow["isolation"] {
-  if (workspace.workspaceKind === "worktree") return "worktree";
-  if (workspace.projectId === null && workspace.workspaceKind === "directory") return "managed";
-  return "local";
-}
-
 export function toWorkspaceRow(workspace: WorkspaceDescriptorPayload): WorkspaceRow {
   return {
     workspaceId: workspace.id,
     project: workspace.projectDisplayName ?? "No project",
     name: workspace.name,
-    isolation: resolveWorkspaceRowIsolation(workspace),
+    isolation: resolveWorkspaceIsolation(workspace),
     status: workspace.status,
     cwd: workspace.workspaceDirectory,
     background: workspace.background === true,

@@ -5,6 +5,7 @@ import {
   textFieldsMatchClass,
   type MatchClass,
 } from "@getpaseo/protocol/search/text-match";
+import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import { z } from "zod";
 import type {
   AgentSnapshotPayload,
@@ -76,14 +77,6 @@ export type WorkspaceDiscoveryItem = z.infer<typeof WorkspaceDiscoveryItemSchema
 export type WorkspaceInspectPayload = z.infer<typeof WorkspaceInspectPayloadSchema>;
 export type AgentDiscoveryItem = z.infer<typeof AgentDiscoveryItemSchema>;
 
-function resolveWorkspaceMcpIsolation(
-  workspace: Pick<WorkspaceDescriptorPayload, "workspaceKind" | "projectId">,
-): "local" | "worktree" | "managed" {
-  if (workspace.workspaceKind === "worktree") return "worktree";
-  if (workspace.projectId === null && workspace.workspaceKind === "directory") return "managed";
-  return "local";
-}
-
 export function toWorkspaceMcpListItem(
   workspace: WorkspaceDescriptorPayload,
 ): WorkspaceDiscoveryItem {
@@ -96,7 +89,7 @@ export function toWorkspaceMcpListItem(
     name: workspace.name,
     ...(branch ? { branch } : {}),
     cwd: workspace.workspaceDirectory ?? workspace.projectRootPath ?? "",
-    isolation: resolveWorkspaceMcpIsolation(workspace),
+    isolation: resolveWorkspaceIsolation(workspace),
     updatedAt: workspace.updatedAt ?? workspace.activityAt ?? workspace.createdAt ?? "",
     ...(workspace.background ? { background: true as const } : {}),
     ...(hasMetadata ? { hasMetadata: true as const } : {}),
@@ -113,7 +106,7 @@ export function toWorkspaceMcpInspectPayload(
     name: workspace.name,
     title: workspace.title ?? null,
     cwd: workspace.workspaceDirectory ?? workspace.projectRootPath ?? "",
-    isolation: resolveWorkspaceMcpIsolation(workspace),
+    isolation: resolveWorkspaceIsolation(workspace),
     kind: workspace.workspaceKind === "checkout" ? "local_checkout" : workspace.workspaceKind,
     branch: workspace.gitRuntime?.currentBranch ?? workspace.branch ?? null,
     baseBranch: workspace.baseBranch ?? null,

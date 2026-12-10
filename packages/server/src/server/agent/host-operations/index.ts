@@ -3,6 +3,7 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { AgentActiveTurnBehavior, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
@@ -643,20 +644,12 @@ function buildRemoteWorkspaceSource(args: Record<string, unknown>) {
   };
 }
 
-function resolveRemoteWorkspaceIsolation(
-  workspace: FetchWorkspacesEntry,
-): "local" | "worktree" | "managed" {
-  if (workspace.workspaceKind === "worktree") return "worktree";
-  if (workspace.projectId === null && workspace.workspaceKind === "directory") return "managed";
-  return "local";
-}
-
 function workspaceSummary(workspace: FetchWorkspacesEntry) {
   return {
     workspaceId: workspace.id,
     projectId: workspace.projectId,
     cwd: workspace.workspaceDirectory,
-    isolation: resolveRemoteWorkspaceIsolation(workspace),
+    isolation: resolveWorkspaceIsolation(workspace),
     kind: workspace.workspaceKind === "checkout" ? "local_checkout" : workspace.workspaceKind,
     title: workspace.title,
     background: workspace.background,

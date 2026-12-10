@@ -20,7 +20,9 @@ export interface WorkspaceArchiveListDependencies {
 export type WorkspaceArchiveListQuery = Pick<
   WorkspaceArchiveListRequest,
   "limit" | "query" | "workspaceId" | "includeBackground"
->;
+> & {
+  includeProjectless?: boolean;
+};
 
 type ArchivedRecord = PersistedWorkspaceRecord & { archivedAt: string };
 
@@ -112,11 +114,14 @@ export async function listArchivedWorkspaces({
       resolveProjectDisplayName(project),
     ]),
   );
+  const includeProjectless = request.includeProjectless ?? true;
   const candidates = (await dependencies.listWorkspaces())
     .filter(isArchived)
     .filter(
       (workspace) =>
-        (workspace.projectId === null || projectNames.has(workspace.projectId)) &&
+        (workspace.projectId === null
+          ? includeProjectless
+          : projectNames.has(workspace.projectId)) &&
         (request.includeBackground || !workspace.background) &&
         (!request.workspaceId || workspace.workspaceId === request.workspaceId),
     )

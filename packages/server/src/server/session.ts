@@ -4914,7 +4914,10 @@ export class Session {
         listProjects: () => this.projectRegistry.list(),
         agentStorage: this.agentStorage,
       },
-      request,
+      request: {
+        ...request,
+        includeProjectless: this.supports(CLIENT_CAPS.projectlessWorkspaces),
+      },
     });
     this.emit({
       type: "workspace.archive.list.response",

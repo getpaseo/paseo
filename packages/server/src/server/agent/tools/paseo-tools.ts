@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import { ensureValidJson } from "../../json-utils.js";
 import { CompactUsageReportSchema, projectCompactUsageReport } from "./usage-projection.js";
 import type { TargetUsageReport } from "../../plugins/usage-sources/index.js";
@@ -270,20 +271,16 @@ const WorkspaceAutomationSummarySchema = z.object({
   metadata: z.record(z.string(), z.unknown()),
 });
 
-function resolveWorkspaceAutomationIsolation(
-  workspace: PersistedWorkspaceRecord,
-): "local" | "worktree" | "managed" {
-  if (workspace.isPaseoOwnedDirectory) return "managed";
-  if (workspace.kind === "worktree") return "worktree";
-  return "local";
-}
-
 function toWorkspaceAutomationSummary(workspace: PersistedWorkspaceRecord) {
   return {
     workspaceId: workspace.workspaceId,
     projectId: workspace.projectId,
     cwd: workspace.cwd,
-    isolation: resolveWorkspaceAutomationIsolation(workspace),
+    isolation: resolveWorkspaceIsolation({
+      workspaceKind: workspace.kind,
+      projectId: workspace.projectId,
+      isPaseoOwnedDirectory: workspace.isPaseoOwnedDirectory,
+    }),
     kind: workspace.kind,
     title: workspace.title,
     background: workspace.background,
