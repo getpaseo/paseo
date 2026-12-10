@@ -360,35 +360,71 @@ function FadingToastSlot({
     setRenderedToast(toast);
   }
 
-  const opacity = useSharedValue(0);
-  const exitTokenRef = useRef(0);
-
-  const clearRendered = useCallback((token: number) => {
-    if (exitTokenRef.current !== token) return;
+  const clearRendered = useCallback(() => {
     setRenderedToast(null);
   }, []);
 
-  const isVisible = toast !== null;
-  const isRendered = renderedToast !== null;
+  if (!renderedToast) return null;
+
+  return (
+    <FadingToastSurface
+      toast={renderedToast}
+      visible={toast !== null}
+      style={style}
+      boundaryStyle={boundaryStyle}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onExited={clearRendered}
+    />
+  );
+}
+
+/**
+ * Always renders `<Animated.View>` on every render so Reanimated's `useAnimatedStyle` attaches its
+ * view descriptor in the same commit it mounts (mounting `Animated.View` conditionally after
+ * `useAnimatedStyle` leaves web opacity stuck on its initial frame).
+ */
+function FadingToastSurface({
+  toast,
+  visible,
+  style,
+  boundaryStyle,
+  onPointerEnter,
+  onPointerLeave,
+  onExited,
+}: {
+  toast: ToastState;
+  visible: boolean;
+  style: StyleProp<ViewStyle>;
+  boundaryStyle?: StyleProp<ViewStyle>;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+  onExited: () => void;
+}) {
+  const opacity = useSharedValue(0);
+  const exitTokenRef = useRef(0);
+
+  const finishExit = useCallback(
+    (token: number) => {
+      if (exitTokenRef.current !== token) return;
+      onExited();
+    },
+    [onExited],
+  );
 
   useLayoutEffect(() => {
-    if (isVisible) {
+    if (visible) {
       exitTokenRef.current += 1;
       opacity.value = withTiming(1, TOAST_FADE_CONFIG);
-      return;
-    }
-
-    if (!isRendered) {
-      opacity.value = 0;
       return;
     }
 
     const token = exitTokenRef.current + 1;
     exitTokenRef.current = token;
     opacity.value = withTiming(0, TOAST_FADE_CONFIG, (finished) => {
-      if (finished) scheduleOnRN(clearRendered, token);
+      if (finished) scheduleOnRN(finishExit, token);
     });
-  }, [clearRendered, isRendered, isVisible, opacity]);
+  }, [finishExit, opacity, visible]);
 
   useEffect(
     () => () => {
@@ -398,21 +434,17 @@ function FadingToastSlot({
     [opacity],
   );
 
-  const fadeStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-  }));
+  const fadeStyle = useAnimatedStyle(() => ({ opacity: opacity.value }), [opacity]);
 
-  if (!renderedToast) return null;
-
-  const isExiting = !isVisible;
+  const isExiting = !visible;
   const surface = (
     <View
       style={animatedStyles.surface}
-      testID={renderedToast.testID ?? "app-toast"}
+      testID={toast.testID ?? "app-toast"}
       accessibilityRole="alert"
     >
       <ToastCard
-        toast={renderedToast}
+        toast={toast}
         onPointerEnter={isExiting ? noopDismiss : onPointerEnter}
         onPointerLeave={isExiting ? noopDismiss : onPointerLeave}
       />
