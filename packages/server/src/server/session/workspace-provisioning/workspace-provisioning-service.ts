@@ -240,14 +240,24 @@ export function createWorkspaceProvisioningService(deps: {
     const projectRoot = resolve(mainRoot, selectedPath);
     if (!(await deps.isDirectory(join(mainRoot, ".git")))) return null;
     if (!(await deps.isDirectory(projectRoot))) return null;
-    const ownProject = (await projectRegistry.list()).some(
-      (project) => !project.archivedAt && areEquivalentPaths(project.rootPath, rootPath),
-    );
-    if (ownProject) return null;
+    // A project already registered for the worktree wins, under its stored spelling.
+    const own = await findActiveProjectAt(rootPath);
+    if (own) return { rootPath: own.rootPath, checkout };
     const mainCheckout = await workspaceGitService.getCheckout(projectRoot);
     if (!mainCheckout.isGit || !mainCheckout.worktreeRoot) return null;
     if (!areEquivalentPaths(mainCheckout.worktreeRoot, mainRoot)) return null;
-    return { rootPath: projectRoot, checkout: mainCheckout };
+    // Git reports resolved long paths; the parent may be stored through a symlink
+    // or a Windows 8.3 name.
+    const parent = await findActiveProjectAt(projectRoot);
+    return { rootPath: parent?.rootPath ?? projectRoot, checkout: mainCheckout };
+  }
+
+  async function findActiveProjectAt(rootPath: string): Promise<PersistedProjectRecord | null> {
+    const active = (await projectRegistry.list()).filter((project) => !project.archivedAt);
+    const exact = active.find((project) => areEquivalentPaths(project.rootPath, rootPath));
+    if (exact) return exact;
+    const isSameDirectory = createRealpathAwarePathMatcher(rootPath);
+    return active.find((project) => isSameDirectory(project.rootPath)) ?? null;
   }
 
   async function findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord> {

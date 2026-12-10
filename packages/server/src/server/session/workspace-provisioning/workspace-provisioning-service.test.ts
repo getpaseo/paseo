@@ -1620,7 +1620,7 @@ describe("linked Git worktree project grouping", () => {
   }
 
   function createRepository(name: string, ...initArgs: string[]): string {
-    const repo = path.join(realpathSync(tmpDir), name);
+    const repo = path.join(realpathSync.native(tmpDir), name);
     mkdirSync(path.join(repo, "packages", "app"), { recursive: true });
     git(repo, "init", "-b", "main", ...initArgs);
     git(repo, "config", "user.email", "test@getpaseo.local");
@@ -1693,6 +1693,40 @@ describe("linked Git worktree project grouping", () => {
     expect(await projectRegistry.list()).toHaveLength(1);
   });
 
+  test("a main project stored under another spelling of its path is reused", async () => {
+    const repo = createRepository("repo");
+    const worktree = addWorktree(repo, "repo-feature-wt");
+    const alias = path.join(path.dirname(repo), "repo-alias");
+    // A junction needs no privilege on Windows; POSIX ignores the type.
+    symlinkSync(repo, alias, "junction");
+    const service = createRealCheckoutProvisioning();
+    const parent = await service.findOrCreateProjectForDirectory(alias);
+
+    const added = await service.findOrCreateProjectForDirectory(worktree);
+
+    expect(added.projectId).toBe(parent.projectId);
+    expect(await projectRegistry.list()).toHaveLength(1);
+  });
+
+  test("a project stored under another spelling of the worktree is kept", async () => {
+    const repo = createRepository("repo");
+    const worktree = addWorktree(repo, "repo-feature-wt");
+    const alias = path.join(path.dirname(repo), "worktree-alias");
+    symlinkSync(worktree, alias, "junction");
+    const own = await projectRegistry.getOrCreateActiveByRoot({
+      rootPath: alias,
+      kind: "git",
+      displayName: "worktree-alias",
+      timestamp: new Date().toISOString(),
+    });
+    const service = createRealCheckoutProvisioning();
+
+    const workspace = await service.createWorkspaceForDirectory(worktree);
+
+    expect(workspace.projectId).toBe(own.projectId);
+    expect(await projectRegistry.list()).toHaveLength(1);
+  });
+
   test("a subdirectory of a linked worktree joins the same subdirectory project", async () => {
     const repo = createRepository("repo");
     const worktree = addWorktree(repo, "repo-feature-wt");
@@ -1736,7 +1770,7 @@ describe("linked Git worktree project grouping", () => {
   });
 
   test("a repository with a separate Git directory keeps its own project", async () => {
-    const gitDir = path.join(realpathSync(tmpDir), "separate.git");
+    const gitDir = path.join(realpathSync.native(tmpDir), "separate.git");
     const repo = createRepository("standalone", `--separate-git-dir=${gitDir}`);
     const service = createRealCheckoutProvisioning();
 
@@ -1747,7 +1781,7 @@ describe("linked Git worktree project grouping", () => {
 
   test("a worktree of a bare repository keeps its own project", async () => {
     const source = createRepository("source");
-    const bare = path.join(realpathSync(tmpDir), "bare.git");
+    const bare = path.join(realpathSync.native(tmpDir), "bare.git");
     git(path.dirname(source), "clone", "--bare", source, bare);
     const first = addWorktree(bare, "bare-first-wt");
     const second = addWorktree(bare, "bare-second-wt");

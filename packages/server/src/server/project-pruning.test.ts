@@ -156,9 +156,13 @@ describe("pruneDeadProjects", () => {
     await addProject("home", home);
     await addProject("tilde", "~");
     await addProject("relative", "some/relative/path");
-    await addProject("volume", "/Volumes/paseo-test-unmounted/repo");
+    const volume =
+      process.platform === "win32"
+        ? "\\\\paseo-test-offline\\share\\repo"
+        : "/Volumes/paseo-test-unmounted/repo";
+    await addProject("volume", volume);
 
-    const result = await prune({ homeDirectory: home });
+    const result = await prune({ homeDirectory: home, statPath: failingStat(volume, "ENOENT") });
 
     expect(result.removed).toEqual([]);
     expect(result.skipped.map(({ projectId, reason }) => [projectId, reason]).sort()).toEqual([

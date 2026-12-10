@@ -172,6 +172,8 @@ function protectedRootReason(
 }
 
 function isOnMount(resolvedPath: string): boolean {
+  // A Windows network share (`\\server\share`, not a `\\?\C:` long path) can be offline.
+  if (process.platform === "win32" && /^\\\\(?!\?\\[a-z]:)/i.test(resolvedPath)) return true;
   // macOS and Windows match path names regardless of case.
   const fold = (value: string) => (process.platform === "linux" ? value : value.toLowerCase());
   const target = fold(resolvedPath);
