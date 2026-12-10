@@ -661,21 +661,21 @@ describe("a child that ends its turn with work pending", () => {
     expect(state.service.hasPendingForCaller("parent")).toBe(false);
   });
 
-  test("reports each later turn that ends while work is still pending", async () => {
+  test("later turns that end while work is still pending send nothing until the child settles", async () => {
     const state = await scenario();
     await following(state, ["queued messages"]);
     expect(state.delivery.prompts[0]).toContain("It still has queued messages.");
+    // An orchestrator woken by its own workers ends many turns before it settles.
     state.observation.waits[1]!.result.resolve(outcome("idle", "child", "Still waiting"));
-    await until(() => state.delivery.prompts.length === 2);
-    expect(state.delivery.prompts[1]).toContain("Still waiting");
-    expect(state.delivery.prompts[1]).toContain(STILL_WORKING);
-    state.delivery.acknowledgments[1]!.resolve("steered");
     await until(() => state.observation.waits.length === 3);
+    state.observation.waits[2]!.result.resolve(outcome("idle", "child", "Still waiting again"));
+    await until(() => state.observation.waits.length === 4);
+    expect(state.delivery.prompts).toHaveLength(1);
     state.observation.work.set("child", []);
-    state.observation.waits[2]!.result.resolve(outcome("idle", "child", "FINAL"));
-    await until(() => state.delivery.prompts.length === 3);
-    expect(state.delivery.prompts[2]).toContain("FINAL");
-    expect(state.delivery.prompts[2]).not.toContain(STILL_WORKING);
+    state.observation.waits[3]!.result.resolve(outcome("idle", "child", "FINAL"));
+    await until(() => state.delivery.prompts.length === 2);
+    expect(state.delivery.prompts[1]).toContain("FINAL");
+    expect(state.delivery.prompts[1]).not.toContain(STILL_WORKING);
   });
 
   test("sends the final finish when its work drains while it is idle, without another turn", async () => {
@@ -729,6 +729,23 @@ describe("a child that ends its turn with work pending", () => {
     });
     await until(() => restarted.delivery.prompts.length === 1);
     expect(restarted.delivery.prompts[0]).toContain("finished.");
+    expect(restarted.delivery.prompts[0]).toContain("FINAL");
+    expect(restarted.delivery.prompts[0]).not.toContain(STILL_WORKING);
+  });
+
+  test("restart while following stays silent on a turn end that leaves work pending", async () => {
+    const first = await scenario();
+    await following(first);
+    await first.service.close();
+    const restarted = await scenario(first.home);
+    await until(() => restarted.observation.waits.length === 1);
+    restarted.observation.work.set("child", ["background work"]);
+    restarted.observation.waits[0]!.result.resolve(outcome("idle", "child", "Still building"));
+    await until(() => restarted.observation.waits.length === 2);
+    expect(restarted.delivery.prompts).toEqual([]);
+    restarted.observation.work.set("child", []);
+    restarted.observation.waits[1]!.result.resolve(outcome("idle", "child", "FINAL"));
+    await until(() => restarted.delivery.prompts.length === 1);
     expect(restarted.delivery.prompts[0]).toContain("FINAL");
     expect(restarted.delivery.prompts[0]).not.toContain(STILL_WORKING);
   });
@@ -1791,13 +1808,20 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       expect(daemon.notificationsReceived(b.session)).toBe(1);
       expect(await daemon.store.list()).toHaveLength(2);
 
-      // Once background work settles on both sides, both receive final notices and clear.
+      // A's background work settles, but A still waits on B, so B hears nothing yet.
       a.session.pendingWakeup = false;
       a.session.startAutonomousTurn("A bg done");
-      await until(() => daemon.notificationsReceived(b.session) === 2);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(daemon.notificationsReceived(b.session)).toBe(1);
 
+      // Once background work settles on both sides, both receive final notices and clear.
       b.session.pendingWakeup = false;
       b.session.startAutonomousTurn("B bg done");
+      await until(
+        () =>
+          daemon.notificationsReceived(a.session) === 2 &&
+          daemon.notificationsReceived(b.session) === 2,
+      );
       await expect.poll(async () => (await daemon.store.list()).length, { timeout: 3000 }).toBe(0);
     } finally {
       await daemon.close();

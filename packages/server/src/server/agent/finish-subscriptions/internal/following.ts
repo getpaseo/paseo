@@ -43,11 +43,12 @@ interface Options {
 
 /**
  * Separates "the turn ended" from "the child has stopped". A watch waits for its prompt's turn.
- * Each turn end reports `finished` at once. When work that will start the child's next turn is
- * still pending, the notice names that work and the watch follows the child: later turn ends
- * report again, and the child settling with nothing pending, even without another turn, sends the
- * final `finished` and ends the watch. When the follow limit passes first, the caller gets a final
- * `finished` with the child's last reply.
+ * That turn end reports `finished` at once. When work that will start the child's next turn is
+ * still pending, the notice names that work and the watch follows the child silently: later turn
+ * ends that leave work pending say nothing, and the child settling with nothing pending, even
+ * without another turn, sends the final `finished` and ends the watch. Errors and permission
+ * requests still report as they happen. When the follow limit passes first, the caller gets a
+ * final `finished` with the child's last reply.
  */
 export function createFollowing(options: Options) {
   let since = options.records
@@ -125,12 +126,12 @@ export function createFollowing(options: Options) {
       const pendingWork = options.pendingWork();
       if (!pendingWork.length)
         return reported ? { done: true } : { notice: { reason, result: outcome }, done: true };
-      const wasFollowing = Boolean(since);
-      if (!since) await follow();
-      // Work that changed, a turn that already reported via send_agent_prompt, or a
-      // notification-only turn while already following needs no interim notice.
-      if (outcome.workChanged || reported || (wasFollowing && outcome.notificationOnly))
-        return KEEP_WATCHING;
+      // Only the turn end that starts following tells the caller the work is pending; the notice
+      // promises the next word comes when the child settles, errors, or needs permission.
+      if (since) return KEEP_WATCHING;
+      await follow();
+      // A turn that already reported via send_agent_prompt needs no notice.
+      if (reported) return KEEP_WATCHING;
       return { notice: { reason, result: outcome, pendingWork }, done: false };
     },
   };
