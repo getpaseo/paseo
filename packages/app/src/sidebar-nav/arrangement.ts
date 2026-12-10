@@ -95,7 +95,7 @@ const ARRANGEMENTS = {
     header: {
       title: "settings.appearance.sidebar.header.title",
       info: "settings.appearance.sidebar.header.description",
-      holdings: [everyItem("header")],
+      holdings: [pluginItems("header")],
     },
     footer: {
       title: "settings.appearance.sidebar.footer.title",

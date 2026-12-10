@@ -202,7 +202,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 12,
     backgroundColor: theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 1,

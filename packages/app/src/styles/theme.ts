@@ -3,6 +3,7 @@ import { isWeb } from "@/constants/platform";
 import { paintHexOver } from "@/utils/color";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
 import {
+  deriveBorder,
   deriveBorderFocus,
   derivePageSurfaceStates,
   deriveSurfaceStates,
@@ -241,7 +242,7 @@ export interface LightThemeConfig {
   foreground: string;
   foregroundMuted: string;
   foregroundExtraMuted: string;
-  border: string;
+  border?: string;
   borderAccent: string;
   accent: string;
   accentBright: string;
@@ -301,7 +302,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
-    border: tint.border,
+    border: tint.border ?? deriveBorder(tint.surface0, tint.foreground, "light"),
     borderAccent: tint.borderAccent,
     borderFocus: deriveBorderFocus(
       tint.borderAccent,
@@ -355,7 +356,6 @@ const lightSemanticColors = buildLightSemanticColors({
   foreground: "#1a1a1e",
   foregroundMuted: "#71717a",
   foregroundExtraMuted: "#a1a1aa",
-  border: "#e4e4e7",
   borderAccent: "#ececf1",
   accent: "#20744A",
   accentBright: "#239956",
@@ -386,7 +386,7 @@ export interface DarkThemeConfig {
   foregroundSidebarSelected?: string;
   foregroundMuted: string;
   foregroundExtraMuted: string;
-  border: string;
+  border?: string;
   borderAccent: string;
   accent: string;
   accentBright: string;
@@ -447,7 +447,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
-    border: tint.border,
+    border: tint.border ?? deriveBorder(tint.surface0, foreground, "dark"),
     borderAccent: tint.borderAccent,
     borderFocus: deriveBorderFocus(
       tint.borderAccent,
@@ -506,7 +506,6 @@ const paseoDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#141716",
   foregroundMuted: "#A1A5A4",
   foregroundExtraMuted: "#717574",
-  border: "#252B2A",
   borderAccent: "#2F3534",
   accent: "#20744A",
   accentBright: "#7ccba0",
@@ -525,7 +524,6 @@ const zincDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#131316",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  border: "#27272a",
   borderAccent: "#303036",
   accent: "#e4e4e7",
   accentBright: "#fafafa",
@@ -545,7 +543,6 @@ const midnightDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#121420",
   foregroundMuted: "#9a9db0",
   foregroundExtraMuted: "#6b6e82",
-  border: "#242636",
   borderAccent: "#2e3040",
   accent: "#3b6fcf",
   accentBright: "#7eaaeb",
@@ -564,7 +561,6 @@ const claudeDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#1a1918",
   foregroundMuted: "#ada9a5",
   foregroundExtraMuted: "#78746f",
-  border: "#2c2a27",
   borderAccent: "#36332f",
   accent: "#d97757",
   accentBright: "#e89a7f",
@@ -583,7 +579,6 @@ const ghosttyDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#21252d",
   foregroundMuted: "#c8ccd8",
   foregroundExtraMuted: "#a0a4b2",
-  border: "#353a47",
   borderAccent: "#3f4454",
   accent: "#3570e0", // dark enough to carry white text on filled buttons
   accentBright: "#b4d0fc",
@@ -782,7 +777,6 @@ const pureBlackDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#000000",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  border: "#1c1c1c",
   borderAccent: "#242424",
   accent: "#20744A",
   accentBright: "#7ccba0",

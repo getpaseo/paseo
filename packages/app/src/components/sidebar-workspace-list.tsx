@@ -99,7 +99,6 @@ import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visua
 import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { useToast } from "@/contexts/toast-context";
 import {
-  SidebarListExtentProvider,
   SidebarListScroll,
   useSidebarListBottomInsets,
   useSidebarGroupReveal,
@@ -2114,22 +2113,20 @@ export function SidebarWorkspaceList({
   // from its More sheet instead, and its toasts end above the controls floating over the list.
   return (
     <View style={styles.container} onLayout={handleLayout}>
-      <SidebarListExtentProvider>
-        <View style={styles.listArea}>{content}</View>
-        {isCompact ? (
-          <View style={toastAreaStyle} pointerEvents="box-none">
-            <SidebarToastStage />
-          </View>
-        ) : (
-          <SidebarArchivedGroup
-            space={space}
-            hostBadgeByServerId={hostBadgeByServerId}
-            onNavigate={onWorkspacePress}
-          >
-            <SidebarToastStage />
-          </SidebarArchivedGroup>
-        )}
-      </SidebarListExtentProvider>
+      <View style={styles.listArea}>{content}</View>
+      {isCompact ? (
+        <View style={toastAreaStyle} pointerEvents="box-none">
+          <SidebarToastStage />
+        </View>
+      ) : (
+        <SidebarArchivedGroup
+          space={space}
+          hostBadgeByServerId={hostBadgeByServerId}
+          onNavigate={onWorkspacePress}
+        >
+          <SidebarToastStage />
+        </SidebarArchivedGroup>
+      )}
     </View>
   );
 }

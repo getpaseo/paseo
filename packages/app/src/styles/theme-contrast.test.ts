@@ -388,4 +388,23 @@ describe("built-in themes", () => {
       );
     },
   );
+
+  it.each(themes.filter(({ name }) => !name.startsWith("plugin ")))(
+    "$name derives a quiet translucent hairline border across sidebar, page, and surface1",
+    ({ theme }) => {
+      expect(theme.colors.border).toMatch(/^rgba\(/);
+      for (const surface of ["surfaceSidebar", "surface0", "surface1"] as const) {
+        const painted = paintedOver(theme.colors[surface], theme.colors.border);
+        const ratio = contrastRatio(theme.colors[surface], painted);
+        expect(ratio).toBeGreaterThanOrEqual(1.075);
+        expect(ratio).toBeLessThanOrEqual(1.135);
+      }
+    },
+  );
+
+  it("paints Pure Black hairlines to #0f0f0f (~1.10:1)", () => {
+    const pureBlack = darkPureBlackTheme.colors;
+    expect(paintedOver(pureBlack.surfaceSidebar, pureBlack.border)).toBe("#0f0f0f");
+    expect(paintedOver(pureBlack.surface0, pureBlack.border)).toBe("#0f0f0f");
+  });
 });
