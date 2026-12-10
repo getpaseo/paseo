@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 
 import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 import {
+  CLAUDE_DISABLED_THINKING_OPTION_ID,
   getClaudeCustomModelThinkingOptions,
   getClaudeManifestModels,
   normalizeClaudeManifestModelId,
@@ -26,14 +27,20 @@ export function getClaudeModels(claudeCodeVersion?: string): AgentModelDefinitio
 export function resolveConfiguredClaudeModel(model: AgentModelDefinition): AgentModelDefinition {
   if (model.thinkingOptions !== undefined) return model;
 
-  const manifestModelId = normalizeClaudeManifestModelId(model.id);
+  const exactManifestModelId = normalizeClaudeManifestModelId(model.id);
+  // Gateway/proxy-prefixed IDs (e.g. "gateway/claude-opus-5-5") match the way ultracode does.
+  const manifestModelId = exactManifestModelId ?? normalizeClaudeManifestRuntimeModelId(model.id);
   const manifestModel = manifestModelId
     ? getClaudeModels().find((candidate) => candidate.id === manifestModelId)
     : undefined;
   if (manifestModel) {
-    return manifestModel.thinkingOptions
-      ? { ...model, thinkingOptions: manifestModel.thinkingOptions }
-      : model;
+    // Disabled thinking is resolved from exact manifest IDs only, so prefixed IDs can't offer "off".
+    const thinkingOptions = exactManifestModelId
+      ? manifestModel.thinkingOptions
+      : manifestModel.thinkingOptions?.filter(
+          (option) => option.id !== CLAUDE_DISABLED_THINKING_OPTION_ID,
+        );
+    return thinkingOptions ? { ...model, thinkingOptions } : model;
   }
   return { ...model, thinkingOptions: getClaudeCustomModelThinkingOptions() };
 }
