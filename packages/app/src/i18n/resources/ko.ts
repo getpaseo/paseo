@@ -1387,7 +1387,6 @@ export const ko: TranslationResources = {
     },
     filterEmpty: {
       title: "일치하는 워크스페이스가 없습니다",
-      description: "워크스페이스를 보려면 사이드바 필터를 변경하거나 지우세요.",
       clear: "필터 지우기",
     },
     archived: {
@@ -1465,7 +1464,6 @@ export const ko: TranslationResources = {
       },
       empty: {
         title: "아직 프로젝트가 없습니다",
-        description: "시작하려면 프로젝트를 추가하세요",
         addProjectDescription: "폴더 또는 저장소 열기",
         importSessionDescription: "이전 에이전트 세션 계속하기",
       },

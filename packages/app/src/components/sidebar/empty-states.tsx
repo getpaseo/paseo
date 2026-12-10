@@ -57,9 +57,7 @@ function SidebarEmptyActionRow({
               <DensityIcon icon={icon} size="md" color={lit ? "foreground" : "foregroundMuted"} />
             </View>
             <View style={styles.copy}>
-              <Text style={[styles.title, lit && styles.titleLit]} numberOfLines={1}>
-                {title}
-              </Text>
+              <Text style={[styles.title, lit && styles.titleLit]}>{title}</Text>
               <Text style={styles.description} numberOfLines={1}>
                 {description}
               </Text>

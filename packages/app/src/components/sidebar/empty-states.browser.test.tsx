@@ -7,7 +7,7 @@ import {
   SidebarSectionHeader,
 } from "@/components/sidebar/sidebar-section-header";
 import { i18n as testI18n } from "@/i18n/i18next";
-import { DEFAULT_SIDEBAR_WIDTH } from "@/stores/panel-store";
+import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { SidebarFilterEmptyState, SidebarProjectEmptyState } from "./empty-states";
 
@@ -142,10 +142,16 @@ function expectRowsAlignedAndUnclipped(
   }
 }
 
+const ALL_LOCALES = ["en", "de", "ru", "fr", "ja", "es", "pt-BR", "ar", "ko", "zh-CN"] as const;
+const SUPPORTED_WIDTHS = [
+  MIN_SIDEBAR_WIDTH,
+  NARROW_DESKTOP_SIDEBAR_WIDTH,
+  DEFAULT_SIDEBAR_WIDTH,
+] as const;
+
 describe("SidebarProjectEmptyState", () => {
-  const cases = ["en", "de", "ru", "fr", "ja", "es", "pt-BR", "ar", "ko", "zh-CN"].flatMap(
-    (language) =>
-      [NARROW_DESKTOP_SIDEBAR_WIDTH, DEFAULT_SIDEBAR_WIDTH].map((width) => ({ language, width })),
+  const cases = ALL_LOCALES.flatMap((language) =>
+    SUPPORTED_WIDTHS.map((width) => ({ language, width })),
   );
 
   it.each(cases)(
@@ -201,8 +207,8 @@ describe("SidebarProjectEmptyState", () => {
 });
 
 describe("SidebarFilterEmptyState", () => {
-  const cases = ["en", "de"].flatMap((language) =>
-    [NARROW_DESKTOP_SIDEBAR_WIDTH, DEFAULT_SIDEBAR_WIDTH].map((width) => ({ language, width })),
+  const cases = ALL_LOCALES.flatMap((language) =>
+    SUPPORTED_WIDTHS.map((width) => ({ language, width })),
   );
 
   it.each(cases)(
