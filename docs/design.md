@@ -96,7 +96,13 @@ A list that is itself the page content — sidebar items in `sidebar-workspace-l
 
 Pane chrome — the workspace pane header, the file-explorer header, the diff pane header — uses a single bottom border to separate the header from the content (`packages/app/src/components/git-diff-pane.tsx:2328-2331`). One border, no shadow.
 
-`borderAccent` is reserved for the outline button, hovered control borders, and resting frames like the composer. Cards and containers use `border`. Bordered inputs (like `MenuTextField` and the composer) step to `borderFocus` on focus; filled `surface2` form controls (`FormTextInput`, `SearchField`, `SelectField`) reserve a 1px transparent border at rest and step to `borderAccent` on hover and `borderFocus` with the `accent` focus ring on focus so state changes never shift geometry. Single-thing borders are wrong; a single bordered element is either a card with one row (use the card) or it does not need a border.
+Built-in themes derive a three-rung translucent border ladder in `packages/app/src/styles/derive-colors.ts` (`deriveBorderLadder`) from `(surface0, foreground, scheme)`:
+
+- `border` (`1.09:1` dark / `1.12:1` light) — flat seams, dividers, cards, inline banners, resting frames like the composer, and internal popover or modal dividers.
+- `borderAccent` (`1.16:1` dark / `1.20:1` light) — interactive control edges (outline buttons, pills, dropdown triggers, checkboxes, split buttons, hovered inputs, menu separators over hovered rows) and floating overlays (`Combobox`, `MenuOverlay`, `HoverCard`, `Tooltip`, `PaneFind`, desktop modals).
+- `borderFocus` (`1.36:1` dark / `1.44:1` light) — focused inputs and the focused composer.
+
+Filled `surface2` form controls (`FormTextInput`, `SearchField`, `SelectField`) reserve a 1px transparent border at rest and step to `borderAccent` on hover and `borderFocus` with the `accent` focus ring on focus so state changes never shift geometry. Do not borrow surface fills (`surface2`, `surface4`) or text tokens (`foregroundMuted`) for borders. Single-thing borders are wrong; a single bordered element is either a card with one row (use the card) or it does not need a border.
 
 ---
 
