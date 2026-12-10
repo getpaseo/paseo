@@ -36,7 +36,6 @@ export interface ServerChannel {
 
 export interface MutableServerChannel extends ServerChannel {
   setClient(client: DaemonClient | null): void;
-  bindChannel(channel: ServerChannel): void;
   dispose(): void;
 }
 
@@ -100,79 +99,35 @@ export function createHostServerChannel(
   };
 }
 
-/**
- * Per-host channel slot owned by `PluginRegistry` until `removeHost(serverId)`.
- * Supports both live `ServerChannel` binding (from `catalog-sync`) and direct client swaps.
- */
+/** In-memory `ServerChannel` for callers supplying a swappable `DaemonClient` directly. */
 export function createMutableServerChannel(
   serverId: string,
   initialClient: DaemonClient | null = null,
 ): MutableServerChannel {
   const listeners = new Set<() => void>();
-  let boundChannel: ServerChannel | null = null;
-  let releaseBound: (() => void) | null = null;
-  let directClient: DaemonClient | null = initialClient;
+  let currentClient: DaemonClient | null = initialClient;
   let disposed = false;
-
-  const emit = () => {
-    if (disposed) return;
-    for (const listener of Array.from(listeners)) listener();
-  };
-
-  const attachBoundListener = () => {
-    if (releaseBound || !boundChannel || listeners.size === 0 || disposed) return;
-    releaseBound = boundChannel.subscribe(emit);
-  };
-
-  const detachBoundListener = () => {
-    releaseBound?.();
-    releaseBound = null;
-  };
 
   return {
     serverId,
-    getClient() {
-      if (disposed) return null;
-      return boundChannel ? boundChannel.getClient() : directClient;
-    },
-    isOnline() {
-      if (disposed) return false;
-      return boundChannel ? boundChannel.isOnline() : directClient !== null;
-    },
+    getClient: () => (disposed ? null : currentClient),
+    isOnline: () => !disposed && currentClient !== null,
     subscribe(listener) {
       if (disposed) return () => {};
       listeners.add(listener);
-      attachBoundListener();
       return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) detachBoundListener();
       };
     },
     setClient(client) {
-      if (disposed) return;
-      const previousClient = boundChannel ? boundChannel.getClient() : directClient;
-      if (boundChannel) {
-        detachBoundListener();
-        boundChannel = null;
-      }
-      directClient = client;
-      if (client !== previousClient) emit();
-    },
-    bindChannel(channel) {
-      if (disposed || boundChannel === channel) return;
-      const previousClient = boundChannel ? boundChannel.getClient() : directClient;
-      detachBoundListener();
-      boundChannel = channel;
-      directClient = null;
-      attachBoundListener();
-      if (channel.getClient() !== previousClient) emit();
+      if (disposed || client === currentClient) return;
+      currentClient = client;
+      for (const listener of Array.from(listeners)) listener();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      detachBoundListener();
-      boundChannel = null;
-      directClient = null;
+      currentClient = null;
       listeners.clear();
     },
   };
@@ -397,124 +352,75 @@ function linkSignals(
   };
 }
 
+/**
+ * Re-attaching timeline subscription layered directly on `observeOnServerChannel` so
+ * replacing `C1` with `C2` emits `agent.timeline.subscription_restored` before updates.
+ */
 function subscribeAgentTimelineOnServerChannel(
   channel: Pick<ServerChannel, "getClient" | "subscribe">,
   agentId: string,
   handler: AgentTimelineHandler,
   signal: AbortSignal,
 ): TimelineSubscription {
-  let disposed = false;
-  let activeClient: DaemonClient | null = null;
-  let activeSub: TimelineSubscription | null = null;
-  let releaseChannel: (() => void) | null = null;
-  let teardown: Promise<void> | null = null;
-
-  let readySettled = false;
-  let resolveReadyFn!: () => void;
-  let rejectReadyFn!: (error: unknown) => void;
-  const ready = new Promise<void>((resolve, reject) => {
-    resolveReadyFn = resolve;
-    rejectReadyFn = reject;
-  });
-  void ready.catch(() => {});
-
-  const resolveReady = () => {
-    if (readySettled) return;
-    readySettled = true;
-    resolveReadyFn();
+  const observation = observeOnServerChannel(
+    channel,
+    (client, attachmentSignal) => client.observeTimeline([agentId], { signal: attachmentSignal }),
+    { signal },
+  );
+  let established = false;
+  let released = false;
+  const notify = (message: Parameters<AgentTimelineHandler>[0]) => {
+    if (released) return;
+    handler(message);
   };
-
-  const rejectReady = (error: unknown) => {
-    if (readySettled) return;
-    readySettled = true;
-    rejectReadyFn(error);
+  const release = () => {
+    released = true;
+    return observation.release();
   };
-
-  const detachActive = () => {
-    const prev = activeSub;
-    activeClient = null;
-    activeSub = null;
-    void prev?.release().catch(() => undefined);
-  };
-
-  const reconcile = () => {
-    if (disposed) return;
-    const nextClient = channel.getClient();
-    if (nextClient === activeClient) return;
-    detachActive();
-    if (!nextClient) return;
-
-    activeClient = nextClient;
-    let sub: TimelineSubscription;
-    try {
-      sub = nextClient.subscribeAgentTimeline(agentId, (message) => {
-        if (disposed || activeSub !== sub) return;
-        handler(message);
-      });
-    } catch (error) {
-      activeClient = null;
-      rejectReady(error);
-      return;
-    }
-    activeSub = sub;
-    void sub.ready.then(
-      () => {
-        if (!disposed && activeSub === sub) resolveReady();
-        return undefined;
-      },
-      (reason) => {
-        if (!disposed && activeSub === sub && !isReleaseError(reason)) rejectReady(reason);
-        return undefined;
-      },
-    );
-  };
-
-  const onAbort = () => {
-    void release().catch(() => {});
-  };
-
-  const release = (): Promise<void> => {
-    if (teardown) return teardown;
-    disposed = true;
-    signal.removeEventListener("abort", onAbort);
-    releaseChannel?.();
-    releaseChannel = null;
-    const prev = activeSub;
-    activeClient = null;
-    activeSub = null;
-    if (!readySettled) {
-      if (prev) {
-        void prev.ready.then(
-          () => resolveReady(),
-          () => rejectReady(new Error("Subscription released")),
-        );
-      } else {
-        rejectReady(new Error("Subscription released"));
-      }
-    }
-    teardown = prev ? prev.release() : Promise.resolve();
-    return teardown;
-  };
-
-  if (signal.aborted) {
-    void release();
-  } else {
-    signal.addEventListener("abort", onAbort, { once: true });
-    releaseChannel = channel.subscribe(reconcile);
-    reconcile();
-  }
-
   const stop = () => {
-    void release().catch(() => {});
+    void subscription.release().catch(() => {});
   };
-
-  return Object.assign(stop, {
-    ready,
-    get subscriptionId() {
-      return activeSub?.subscriptionId ?? null;
-    },
+  const fail = (reason: unknown) => {
+    notify({
+      type: "agent.timeline.error",
+      payload: { agentId, error: reason instanceof Error ? reason.message : String(reason) },
+    });
+    stop();
+  };
+  if (!signal.aborted) {
+    observation.subscribe({
+      snapshot: ({ subscriptionId }) => {
+        if (!established) {
+          established = true;
+          return;
+        }
+        notify({
+          type: "agent.timeline.subscription_restored",
+          payload: { agentId, subscriptionId },
+        });
+      },
+      update: (message) => {
+        if (
+          message.type === "agent_stream" ||
+          message.type === "agent.timeline.replacement" ||
+          message.type === "agent.timeline.rewind"
+        ) {
+          notify(message);
+        }
+      },
+      error: fail,
+    });
+  }
+  const subscription: TimelineSubscription = Object.assign(stop, {
+    ready: observation.ready.then(() => undefined),
     release,
+    subscriptionId: null,
   });
+  Object.defineProperty(subscription, "subscriptionId", {
+    get: () => observation.subscriptionId,
+  });
+  void subscription.ready.catch(fail);
+  return subscription;
 }
 
 const LOADING_QUEUE_SNAPSHOT: AgentQueueSnapshot = {

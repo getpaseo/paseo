@@ -354,3 +354,24 @@ it("keeps ready pending across C1 -> C2 before ack and still surfaces real daemo
   await expect(refused.ready).rejects.toThrow("unknown method");
   expect(refusedClosed).toEqual([{ error: new Error("unknown method") }]);
 });
+
+it("does not throw synchronously when subscribing after the installation lifetime has aborted", async () => {
+  const c1 = createClientMock();
+  const channel = createMutableServerChannel("host-a", c1.client);
+  const lifetime = new AbortController();
+  const subscribe = createPluginSubscribe({
+    channel,
+    pluginId: "diffs",
+    lifetime: lifetime.signal,
+  });
+  lifetime.abort();
+
+  const closed: PluginSubscriptionClosed[] = [];
+  const handle = subscribePluginRpc(changes, subscribe, { ref: "main" }, () => {}, {
+    onClosed: (result) => closed.push(result),
+  });
+
+  await expect(handle.ready).rejects.toThrow("Subscription released");
+  expect(c1.subscriptions).toHaveLength(0);
+  expect(closed).toEqual([]);
+});

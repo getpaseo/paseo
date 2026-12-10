@@ -29,8 +29,9 @@ export class PluginRegistry {
   private readonly disposed = new WeakSet<InstalledPlugin>();
   private readonly evaluationErrors = new Map<string, string>();
   private readonly catalogStatuses = new Map<string, PluginCatalogStatus>();
-  /** Server-anchored transport slot per host; outlives DaemonClient disconnects and swaps. */
-  private readonly channels = new Map<string, MutableServerChannel>();
+  /** Server-anchored transport per host; outlives DaemonClient disconnects and swaps. */
+  private readonly channels = new Map<string, ServerChannel>();
+  private readonly directChannels = new Map<string, MutableServerChannel>();
 
   constructor(
     private readonly dependencies: {
@@ -82,13 +83,28 @@ export class PluginRegistry {
     for (const listener of this.listeners) listener();
   }
 
-  private hostChannel(serverId: string): MutableServerChannel {
-    let channel = this.channels.get(serverId);
-    if (!channel) {
-      channel = createMutableServerChannel(serverId);
-      this.channels.set(serverId, channel);
+  private resolveHostChannel(
+    serverId: string,
+    options: { client?: DaemonClient; channel?: ServerChannel },
+  ): ServerChannel {
+    if (options.channel) {
+      const existingDirect = this.directChannels.get(serverId);
+      if (existingDirect) {
+        existingDirect.dispose();
+        this.directChannels.delete(serverId);
+      }
+      this.channels.set(serverId, options.channel);
+      return options.channel;
     }
-    return channel;
+    let direct = this.directChannels.get(serverId);
+    if (!direct) {
+      direct = createMutableServerChannel(serverId, options.client ?? null);
+      this.directChannels.set(serverId, direct);
+      this.channels.set(serverId, direct);
+    } else if (options.client !== undefined) {
+      direct.setClient(options.client);
+    }
+    return direct;
   }
 
   installCatalog(
@@ -103,12 +119,7 @@ export class PluginRegistry {
   ): boolean {
     const previous = this.byHost.get(serverId) ?? [];
     const previousErrors = this.hostEvaluationErrors(serverId);
-    const channel = this.hostChannel(serverId);
-    if (options.channel) {
-      channel.bindChannel(options.channel);
-    } else if (options.client !== undefined) {
-      channel.setClient(options.client);
-    }
+    const channel = this.resolveHostChannel(serverId, options);
     const previousTimelineBundles = previous
       .filter((plugin) => plugin.timelineTransformers.length > 0)
       .map((plugin) => `${plugin.id}\0${plugin.clientBundle}`);
@@ -181,7 +192,8 @@ export class PluginRegistry {
     const hadCatalog = this.catalogStatuses.delete(serverId);
     const installed = this.byHost.get(serverId);
     if (!installed) {
-      this.channels.get(serverId)?.dispose();
+      this.directChannels.get(serverId)?.dispose();
+      this.directChannels.delete(serverId);
       this.channels.delete(serverId);
       if (hadCatalog) {
         for (const listener of this.listeners) listener();
@@ -193,7 +205,8 @@ export class PluginRegistry {
       if (key.startsWith(`${serverId}/`)) this.evaluationErrors.delete(key);
     }
     this.byHost.delete(serverId);
-    this.channels.get(serverId)?.dispose();
+    this.directChannels.get(serverId)?.dispose();
+    this.directChannels.delete(serverId);
     this.channels.delete(serverId);
     this.publish();
   }

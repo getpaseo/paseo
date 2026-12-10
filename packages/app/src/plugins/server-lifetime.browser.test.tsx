@@ -1,4 +1,5 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, createRef, useCallback, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Pressable, Text, View } from "react-native";
@@ -23,6 +24,7 @@ import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layo
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 import { pluginButtonStore } from "./buttons";
 import { PluginHeaderButtons } from "./buttons/view";
+import { usePluginAttachmentPicker } from "./attachments/picker";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 import { createHostServerChannel } from "./server-channel";
@@ -417,5 +419,122 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
         buttonHandle.remove();
       });
     }
+  });
+
+  it("refetches a failed offline attachment picker search automatically when the host reconnects", async () => {
+    const c1 = createFakeClient("c1");
+    const c2 = createFakeClient("c2");
+    Object.assign(c2, {
+      invokePluginRpc: async () => ({
+        items: [
+          {
+            id: "iss-1",
+            identifier: "ENG-1",
+            title: "Reconnect works",
+            url: "https://example.test/ENG-1",
+            text: "Issue ENG-1",
+            resourceType: "issue",
+          },
+        ],
+      }),
+    });
+    setHostRuntimeState(SERVER_ID, { client: c1, connectionStatus: "online" });
+    const channel = createHostServerChannel(getHostRuntimeStore(), SERVER_ID);
+    pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "approved");
+    pluginRegistry.installCatalog(
+      SERVER_ID,
+      [
+        {
+          id: PLUGIN_ID,
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function(require) {
+            const { defineRpc } = require("@getpaseo/plugin");
+            const { z } = require("zod");
+            const search = defineRpc({
+              name: "issues.search",
+              input: z.object({ query: z.string() }),
+              output: z.object({
+                items: z.array(
+                  z.object({
+                    id: z.string(),
+                    identifier: z.string(),
+                    title: z.string(),
+                    url: z.string(),
+                    text: z.string(),
+                    resourceType: z.string(),
+                  }),
+                ),
+              }),
+            });
+            return { default: function(plugin) {
+              plugin.addAttachmentSource({
+                id: "issues",
+                title: "Issues",
+                icon: "Blocks",
+                search,
+                pickerTitle: "Attach issue",
+                searchPlaceholder: "Search issues",
+              });
+              return function() {};
+            }};
+          })`,
+        },
+      ],
+      { client: c1, channel, audio: { play: async () => 0 } },
+    );
+
+    const anchorRef = createRef<View | null>();
+    function PickerHost() {
+      const { menuItems, picker } = usePluginAttachmentPicker({
+        serverId: SERVER_ID,
+        attachments: [],
+        onChangeAttachments: noop,
+        anchorRef,
+      });
+      const openFirst = useCallback(() => {
+        menuItems[0]?.onSelect();
+      }, [menuItems]);
+      return (
+        <View ref={anchorRef}>
+          <Pressable testID="open-picker" onPress={openFirst}>
+            <Text>Open</Text>
+          </Pressable>
+          {picker}
+        </View>
+      );
+    }
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const appQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    act(() => {
+      setHostRuntimeState(SERVER_ID, { client: null, connectionStatus: "offline" });
+      root?.render(
+        <CoreRegistriesProvider>
+          <QueryClientProvider client={appQueryClient}>
+            <PickerHost />
+          </QueryClientProvider>
+        </CoreRegistriesProvider>,
+      );
+    });
+    act(() => {
+      queryEl(container!, "open-picker").click();
+    });
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain(`Paseo host is disconnected: ${SERVER_ID}`);
+    });
+
+    act(() => {
+      setHostRuntimeState(SERVER_ID, { client: c2, connectionStatus: "online" });
+    });
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("ENG-1 Reconnect works");
+    });
   });
 });

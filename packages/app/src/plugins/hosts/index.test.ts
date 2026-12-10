@@ -49,9 +49,41 @@ function connection(id: string) {
   });
   let openObservations = 0;
   const observers = new Set<(message: unknown) => void>();
+  let openTimelines = 0;
+  const timelineObservers = new Set<(message: unknown) => void>();
   Object.assign(client, {
     async getDaemonConfig() {
       return { requestId: `cfg-${id}`, config: { pluginsEnabled: true } };
+    },
+    observeTimeline(agentIds: string[]) {
+      openTimelines += 1;
+      const snapshot = {
+        requestId: `tl-req-${id}`,
+        subscriptionId: `tl-sub-${id}-${openTimelines}`,
+        agentIds,
+      };
+      const local = new Set<(message: unknown) => void>();
+      let released = false;
+      return {
+        subscriptionId: snapshot.subscriptionId,
+        ready: Promise.resolve(snapshot),
+        subscribe(observer: { snapshot: (s: unknown) => void; update: (m: unknown) => void }) {
+          local.add(observer.update);
+          timelineObservers.add(observer.update);
+          observer.snapshot(snapshot);
+          return () => {
+            local.delete(observer.update);
+            timelineObservers.delete(observer.update);
+          };
+        },
+        async release() {
+          if (released) return;
+          released = true;
+          openTimelines -= 1;
+          for (const fn of local) timelineObservers.delete(fn);
+          local.clear();
+        },
+      };
     },
     observeEvents() {
       openObservations += 1;
@@ -84,6 +116,10 @@ function connection(id: string) {
     activeObservations: () => openObservations,
     emitEvent: (message: unknown) => {
       for (const fn of observers) fn(message);
+    },
+    activeTimelines: () => openTimelines,
+    emitTimeline: (message: unknown) => {
+      for (const fn of timelineObservers) fn(message);
     },
   });
 }
@@ -197,4 +233,47 @@ it("reacquires a fresh API after explicit disposal without affecting a later bor
   expect(h.runtime.getPaseoClient("b")).toBe(second);
   h.lifetime.abort();
   expect(() => second.agents.subscribe(ignoreUpdate)).toThrow("disposed");
+});
+
+it("emits subscription_restored on timeline subscriptions before delivering updates from a replacement client", async () => {
+  const h = registry();
+  const c1 = connection("b-1");
+  const c2 = connection("b-2");
+  h.snapshots.set("b", { connectionStatus: "online", client: c1 });
+  h.publish();
+
+  const api = h.runtime.getPaseoClient("b");
+  const events: Array<{ type: string; subscriptionId?: string }> = [];
+  const sub = api.agents.ref("agent-1").timeline.subscribe((event) => {
+    events.push({
+      type: event.event.type,
+      ...("subscriptionId" in event ? { subscriptionId: event.subscriptionId } : {}),
+    });
+  });
+  await sub.ready;
+  expect(c1.activeTimelines()).toBe(1);
+  // First snapshot on C1 establishes the subscription without firing subscription_restored.
+  expect(events).toEqual([]);
+
+  // Failover C1 -> null -> C2 emits subscription_restored before C2's live updates.
+  h.snapshots.set("b", { connectionStatus: "offline", client: null });
+  h.publish();
+  await expect.poll(() => c1.activeTimelines()).toBe(0);
+  expect(events).toEqual([]);
+
+  h.snapshots.set("b", { connectionStatus: "online", client: c2 });
+  h.publish();
+  expect(c2.activeTimelines()).toBe(1);
+  c2.emitTimeline({
+    type: "agent.timeline.replacement",
+    payload: { agentId: "agent-1", epoch: "epoch-2" },
+  });
+  expect(events).toEqual([
+    { type: "subscription_restored", subscriptionId: "tl-sub-b-2-1" },
+    { type: "replacement" },
+  ]);
+
+  await sub.release();
+  expect(c2.activeTimelines()).toBe(0);
+  h.lifetime.abort();
 });

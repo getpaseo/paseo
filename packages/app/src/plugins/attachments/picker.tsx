@@ -1,4 +1,12 @@
-import { useCallback, useMemo, useState, type ReactElement, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
@@ -9,6 +17,7 @@ import type { UserComposerAttachment } from "@/attachments/types";
 import type { AttachmentMenuItem } from "@/composer/input/input";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { useFetchQuery } from "@/data/query";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { PluginIconView } from "../icons";
 import { useInstalledPlugins } from "../registry";
@@ -80,6 +89,7 @@ export function usePluginAttachmentPicker(
   const [query, setQuery] = useState("");
   const active = sources.find((candidate) => candidate.key === activeKey) ?? null;
   const trimmedQuery = query.trim();
+  const connected = useHostRuntimeIsConnected(input.serverId);
   const search = useFetchQuery(
     {
       queryKey: [
@@ -100,9 +110,18 @@ export function usePluginAttachmentPicker(
       enabled: active !== null,
       dataShape: "list",
       staleTimeMs: SEARCH_STALE_TIME_MS,
+      retry: false,
     },
     active?.plugin.queryClient,
   );
+  const wasConnectedRef = useRef(connected);
+  useEffect(() => {
+    const wasConnected = wasConnectedRef.current;
+    wasConnectedRef.current = connected;
+    if (!wasConnected && connected && active !== null && search.error) {
+      void search.refetch();
+    }
+  }, [active, connected, search]);
   const items = search.error
     ? EMPTY_ATTACHMENT_ITEMS
     : (search.data?.items ?? EMPTY_ATTACHMENT_ITEMS);

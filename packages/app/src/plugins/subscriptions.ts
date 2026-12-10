@@ -50,22 +50,24 @@ export function createPluginSubscribe(input: PluginSubscribeSource): PluginSubsc
       { signal: controller.signal },
     );
 
-    subscription.subscribe({
-      snapshot: () => undefined,
-      update: (message) => {
-        if (message.type === "plugin.rpc.event") observer.event(message.payload.event);
-        else if (message.type === "plugin.rpc.closed") {
+    if (!controller.signal.aborted) {
+      subscription.subscribe({
+        snapshot: () => undefined,
+        update: (message) => {
+          if (message.type === "plugin.rpc.event") observer.event(message.payload.event);
+          else if (message.type === "plugin.rpc.closed") {
+            controller.abort();
+            const error = message.payload.error;
+            observer.closed(error === undefined ? undefined : new Error(error));
+          }
+        },
+        binary: (payload) => observer.event(payload),
+        error: (error) => {
           controller.abort();
-          const error = message.payload.error;
-          observer.closed(error === undefined ? undefined : new Error(error));
-        }
-      },
-      binary: (payload) => observer.event(payload),
-      error: (error) => {
-        controller.abort();
-        observer.closed(error instanceof Error ? error : new Error(String(error)));
-      },
-    });
+          observer.closed(error instanceof Error ? error : new Error(String(error)));
+        },
+      });
+    }
 
     const release = () => {
       controller.abort();
