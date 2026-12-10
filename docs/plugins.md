@@ -202,7 +202,8 @@ calling `installPluginSource`; see the public source reference for CLI and app p
 Only the daemon reads plugin files and acquires sources.
 
 `ManagedPluginSources` owns acquisition and offline source description. Config stores the active
-directory; sources.json stores managed kind and the Git acquisition remote. The remote is needed
+directory; `sources.json` stores managed kind, the Git acquisition remote, and any pinned Git
+branch/tag tracking ref. The remote is needed
 because authenticated clones may have a rewritten placeholder origin. Fixed owned directory layout
 provides the selected subdirectory, npm package name and cleanup root. Git HEAD and the installed
 npm package.json checked against package-lock.json provide the current revision. Keep the complete

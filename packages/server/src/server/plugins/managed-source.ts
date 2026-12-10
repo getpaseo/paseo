@@ -44,7 +44,11 @@ const ManagedPluginRecordSchema = z.union([
     remote: z.string().min(1),
     registry: PluginRegistryIdentitySchema.optional(),
     // Named ref the install tracks for updates; absent when it tracks the remote default branch.
-    ref: z.string().min(1).optional(),
+    ref: z
+      .string()
+      .min(1)
+      .refine((value) => !value.startsWith("-"), "Plugin Git ref cannot start with '-'")
+      .optional(),
   }),
   z.object({ kind: z.literal("npm"), registry: PluginRegistryIdentitySchema.optional() }),
 ]);
@@ -344,6 +348,8 @@ export class ManagedPluginSources {
       return { ...candidate, record: { ...candidate.record, registry: identity.registry } };
     }
     if (identity.kind === "git" && record?.kind === "git" && proposal.target.kind === "git") {
+      if (proposal.target.ref?.startsWith("-"))
+        throw new Error("Plugin Git ref cannot start with '-'");
       // Acquire the exact reviewed commit rather than re-resolving a mutable branch/tag name,
       // then carry forward only the reviewed tracking ref on the persisted record.
       const candidate = await this.prepareInstall(
@@ -419,8 +425,16 @@ export class ManagedPluginSources {
   }
 
   commit(pluginId: string, record: ManagedPluginRecord): void {
-    this.records[pluginId] = ManagedPluginRecordSchema.parse(record);
-    this.writeRecords();
+    const parsed = ManagedPluginRecordSchema.parse(record);
+    const previous = this.records[pluginId];
+    this.records[pluginId] = parsed;
+    try {
+      this.writeRecords();
+    } catch (error) {
+      if (previous === undefined) delete this.records[pluginId];
+      else this.records[pluginId] = previous;
+      throw error;
+    }
   }
   async discard(candidate: ManagedPluginCandidate): Promise<void> {
     await rm(candidate.versionRoot, { recursive: true, force: true });
@@ -624,11 +638,15 @@ async function resolveRequestedRef(
     return { commit: await revParse(checkoutRoot, "refs/remotes/origin/HEAD^{commit}") };
   }
   if (requestedRef.startsWith("-")) throw new Error("Plugin Git ref cannot start with '-'");
-  const namedCandidates = [
-    `refs/remotes/origin/${requestedRef}`,
-    `refs/tags/${requestedRef}`,
-    ...(requestedRef.startsWith("refs/") ? [requestedRef] : []),
-  ];
+  const namedCandidates = requestedRef.startsWith("refs/heads/")
+    ? [`refs/remotes/origin/${requestedRef.slice("refs/heads/".length)}`, requestedRef]
+    : [
+        `refs/remotes/origin/${requestedRef}`,
+        `refs/tags/${requestedRef}`,
+        ...(requestedRef.startsWith("refs/") && !requestedRef.startsWith("refs/remotes/")
+          ? [requestedRef]
+          : []),
+      ];
   for (const ref of namedCandidates) {
     if (await refExists(checkoutRoot, ref)) {
       return {
@@ -653,7 +671,9 @@ async function resolveRemoteTarget(
           `refs/heads/${ref}`,
           `refs/tags/${ref}^{}`,
           `refs/tags/${ref}`,
-          ...(ref.startsWith("refs/") ? [ref] : []),
+          ...(ref.startsWith("refs/") && !ref.startsWith("refs/remotes/")
+            ? [`${ref}^{}`, ref]
+            : []),
         ]
       : ["HEAD"];
     const { stdout } = await runGitCommand(["ls-remote", "--symref", "--", cloneRemote, ...names], {

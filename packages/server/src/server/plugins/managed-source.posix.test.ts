@@ -558,6 +558,60 @@ describe("managed Git plugin sources", () => {
       remote,
       ref: "deadbeef",
     });
+
+    // Full annotated tag ref (refs/tags/...) peels cleanly and reports current instead of false update.
+    await runGitCommand(
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.test",
+        "tag",
+        "-a",
+        "v-annotated",
+        "-m",
+        "annotated tag",
+        reviewed,
+      ],
+      { cwd: repository },
+    );
+    const fullTagCandidate = await restarted.place(
+      "full-tag",
+      await restarted.prepareInstall({ source: remote, ref: "refs/tags/v-annotated" }),
+    );
+    restarted.commit("full-tag", fullTagCandidate.record);
+    expect(await restarted.preview("full-tag", fullTagCandidate.directory)).toMatchObject({
+      outcome: "current",
+      target: { commit: reviewed, ref: "refs/tags/v-annotated" },
+    });
+
+    // Full non-default branch ref (refs/heads/...) installs and previews cleanly.
+    const fullBranchCandidate = await restarted.place(
+      "full-branch",
+      await restarted.prepareInstall({ source: remote, ref: "refs/heads/release/same" }),
+    );
+    restarted.commit("full-branch", fullBranchCandidate.record);
+    expect(await restarted.preview("full-branch", fullBranchCandidate.directory)).toMatchObject({
+      outcome: "current",
+      target: { commit: reviewed, ref: "refs/heads/release/same" },
+    });
+
+    // Leading-dash refs in update proposals are rejected before persisting.
+    await expect(
+      restarted.prepareUpdate(
+        {
+          ...sameCommitSwitch.proposal!,
+          id: "full-branch",
+          expected: {
+            identity: { kind: "git", remote, pluginPath: "." },
+            installationRoot: path.dirname(fullBranchCandidate.directory),
+            revision: reviewed,
+          },
+          target: { kind: "git", commit: reviewed, ref: "--upload-pack=bad" },
+        },
+        fullBranchCandidate.directory,
+      ),
+    ).rejects.toThrow("Plugin Git ref cannot start with '-'");
   }, 30_000);
   it(
     "uses retained acquisition remote when credential rewriting changes origin, preserving nested identity",

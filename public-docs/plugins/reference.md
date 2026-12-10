@@ -4254,8 +4254,10 @@ paseo plugin install npm:@acme/plugins@^1.2.0:plugins/review
 ```
 
 `--ref` applies only to Git and accepts a branch, tag, or commit for this installation. Without it,
-Paseo installs the remote's default HEAD. Installation selectors do not constrain later updates. The legacy
-`--path relative/plugin/path` option is equivalent to a subdirectory suffix, including for npm.
+Paseo installs the remote's default HEAD. Naming a branch or tag pins future ordinary update checks
+to that ref; commit hashes and default-branch installs continue tracking the remote's default HEAD.
+The legacy `--path relative/plugin/path` option is equivalent to a subdirectory suffix, including
+for npm.
 
 ### npm installation and publishing
 
