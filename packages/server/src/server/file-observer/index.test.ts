@@ -312,9 +312,9 @@ test("deleting a watched root cannot wedge idempotent unsubscription", async () 
   await expect(subscription.unsubscribe()).resolves.toBeUndefined();
 });
 
-test.runIf(process.platform === "win32")(
-  "deleting a watched root fails the observation without reporting paths outside the root",
-  async () => {
+test.runIf(process.platform === "win32").each(["exact", "changes"] as const)(
+  "deleting a watched root fails the observation without reporting paths outside the root (precision: %s)",
+  async (precision) => {
     const parent = await createRoot();
     const root = join(parent, "root");
     await mkdir(root);
@@ -322,10 +322,14 @@ test.runIf(process.platform === "win32")(
     await writeFile(join(parent, "sibling.txt"), "sibling");
     const events: FileChange[] = [];
     const failure = Promise.withResolvers<Error>();
-    const subscription = await subscribeToFileChanges(root, (error, batch) => {
-      if (error) failure.resolve(error);
-      events.push(...batch);
-    });
+    const subscription = await subscribeToFileChanges(
+      root,
+      (error, batch) => {
+        if (error) failure.resolve(error);
+        events.push(...batch);
+      },
+      { precision },
+    );
 
     await rm(root, { recursive: true, force: true });
     const error = await failure.promise;
