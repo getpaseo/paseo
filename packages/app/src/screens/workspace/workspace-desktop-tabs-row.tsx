@@ -1176,10 +1176,13 @@ function useWorkspaceTabTrackSnapshot(input: {
   const [retainedTrackSnapshot, setRetainedTrackSnapshot] =
     useState<WorkspaceTabTrackSnapshot | null>(null);
 
+  const hasMeasuredTabsContainer = tabsContainerWidth > 0;
   const measuredLabelWidths = useMemo(
     () =>
-      tabsContainerWidth > 0 ? completeWorkspaceTabLabelWidths(tabLabels, labelMeasurements) : null,
-    [labelMeasurements, tabLabels, tabsContainerWidth],
+      hasMeasuredTabsContainer
+        ? completeWorkspaceTabLabelWidths(tabLabels, labelMeasurements)
+        : null,
+    [hasMeasuredTabsContainer, labelMeasurements, tabLabels],
   );
   const synchronousTrackSnapshot = useMemo<WorkspaceTabTrackSnapshot | null>(() => {
     if (!measuredLabelWidths) {
