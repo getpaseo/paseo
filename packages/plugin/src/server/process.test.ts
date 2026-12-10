@@ -278,7 +278,11 @@ test.runIf(process.platform === "win32")(
     await copyFile(process.execPath, exeInA);
     await copyFile(process.execPath, exeInB);
 
-    const env = { ...process.env, PATH: `${dirB};${dirA}`, Path: `${dirB};${dirA}` };
+    const inherited = Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path");
+    const env = {
+      ...Object.fromEntries(inherited),
+      PATH: `${dirB};${dirA}`,
+    };
     const first = await execCommand("paseo-recover", [script, "ok"], { env, shell: false });
     expect(JSON.parse(first.stdout)).toEqual(["ok"]);
 
@@ -324,7 +328,8 @@ test.runIf(process.platform === "win32")(
     await writeFile(path.join(cwdDir, "git.exe"), "not-a-valid-pe");
     await writeFile(path.join(cwdDir, "git.com"), "not-a-valid-com");
 
-    const emptyPathEnv = { ...process.env, PATH: "", Path: "" };
+    const inherited = Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path");
+    const emptyPathEnv = { ...Object.fromEntries(inherited), PATH: "" };
     await expect(
       execCommand("git", ["--version"], { cwd: cwdDir, env: emptyPathEnv, shell: false }),
     ).rejects.toMatchObject({ code: "ENOENT" });
