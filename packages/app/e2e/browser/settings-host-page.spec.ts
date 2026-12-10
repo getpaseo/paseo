@@ -228,10 +228,7 @@ test.describe("Settings host page", () => {
 
       const instructions = page.getByTestId("host-instructions-section");
       await instructions.getByTestId("host-instruction-source").click();
-      await page
-        .getByRole("dialog")
-        .getByRole("button", { name: "Minibox", exact: true })
-        .press("Enter");
+      await page.getByRole("option", { name: "Minibox", exact: true }).click();
       await expect(instructions.getByText(`Minibox → ${TEST_HOST_LABEL}`)).toBeVisible();
       await expect(
         instructions.getByText(/The daemon on Minibox does not support host instructions/),
