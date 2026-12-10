@@ -5,7 +5,14 @@ import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { Alert, Pressable, ScrollView, View, type PressableStateCallbackType } from "react-native";
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  View,
+  type PressableStateCallbackType,
+  type ViewStyle,
+} from "react-native";
 import { useNavigation, useRouter } from "expo-router";
 import { useFocusEffect, usePreventRemove } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -1765,10 +1772,10 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   // Mobile root: full-screen sidebar-as-list.
   if (isCompactLayout && view.kind === "root") {
     return (
-      <View style={[styles.container, styles.compactRootTouchAction]} onLayout={onContentLayout}>
+      <View style={[styles.container, COMPACT_ROOT_TOUCH_STYLE]} onLayout={onContentLayout}>
         <BackHeader title={t("settings.title")} onBack={handleBackToWorkspace} />
         <ScrollView
-          style={[styles.scrollView, styles.compactRootTouchAction]}
+          style={[styles.scrollView, COMPACT_ROOT_TOUCH_STYLE]}
           contentContainerStyle={insetBottomStyle}
         >
           <SettingsSidebar
@@ -1840,13 +1847,6 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     backgroundColor: theme.colors.surface0,
   },
-  // Compact /settings root only scrolls vertically, so allow vertical browser
-  // panning while leaving horizontal edge swipes to MobileGestureWrapper on web.
-  compactRootTouchAction: isWeb
-    ? {
-        touchAction: "pan-y",
-      }
-    : {},
   scrollView: {
     flex: 1,
   },
@@ -1908,6 +1908,11 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const FLEX_1_STYLE = { flex: 1 } as const;
+// Compact /settings root only scrolls vertically, so allow vertical browser
+// panning while leaving horizontal edge swipes to MobileGestureWrapper on web.
+const COMPACT_ROOT_TOUCH_STYLE = isWeb
+  ? ({ touchAction: "pan-y" } as unknown as ViewStyle)
+  : undefined;
 
 const desktopStyles = StyleSheet.create({
   row: {
