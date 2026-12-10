@@ -23,13 +23,17 @@ async function documentAt(base: string, path: string): Promise<unknown> {
   if (!response.ok) throw new Error(`Plugin registry returned ${response.status}`);
   return response.json();
 }
+const WebsiteRegistryIndexSchema = PluginRegistryIndexSchema.extend({
+  categories: PluginRegistryIndexSchema.shape.categories.default([]),
+});
+
 function registryIndexCache(base: string, context: WebsiteCacheContext) {
   return {
     context,
     key: `plugins:index:v1:${base}`,
-    isValue: (value: unknown): value is ReturnType<typeof PluginRegistryIndexSchema.parse> =>
-      PluginRegistryIndexSchema.safeParse(value).success,
-    fetchFresh: async () => PluginRegistryIndexSchema.parse(await documentAt(base, "index.json")),
+    isValue: (value: unknown): value is ReturnType<typeof WebsiteRegistryIndexSchema.parse> =>
+      WebsiteRegistryIndexSchema.safeParse(value).success,
+    fetchFresh: async () => WebsiteRegistryIndexSchema.parse(await documentAt(base, "index.json")),
   };
 }
 export function loadRegistryIndex(base: string, context: WebsiteCacheContext) {

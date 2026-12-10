@@ -76,6 +76,14 @@ describe("dynamic plugin categories", () => {
     expect(resolveCategories(DYNAMIC_CATEGORIES)).toEqual(DYNAMIC_CATEGORIES);
     expect(resolveCategories(undefined)).toEqual(FALLBACK_CATEGORIES);
     expect(resolveCategories([])).toEqual(FALLBACK_CATEGORIES);
+    expect(
+      resolveCategories([
+        { slug: "tools&helpers", label: "Unsafe &" },
+        { slug: "foo/bar", label: "Unsafe /" },
+        { slug: "workflows", label: "Workflows" },
+      ]),
+    ).toEqual([{ slug: "workflows", label: "Workflows" }]);
+    expect(resolveCategories([{ slug: "bad&slug", label: "Bad" }])).toEqual(FALLBACK_CATEGORIES);
 
     expect(getCategory("workflows", DYNAMIC_CATEGORIES)).toBe("workflows");
     expect(getCategory("unknown", DYNAMIC_CATEGORIES)).toBeNull();

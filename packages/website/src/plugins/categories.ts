@@ -24,14 +24,17 @@ export const FALLBACK_CATEGORIES: readonly PluginCategory[] = FALLBACK_CATEGORY_
   (slug) => ({ slug, label: slug }),
 );
 
+const VALID_CATEGORY_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 /**
- * Categories from the registry index in display order, falling back to the built-in slug list
- * when `index.categories` is absent or empty.
+ * Categories from the registry index in display order, dropping non-URL-safe slugs and falling
+ * back to the built-in slug list when `index.categories` is absent, empty, or has no valid slugs.
  */
 export function resolveCategories(
   categories: readonly PluginCategory[] | undefined,
 ): PluginCategory[] {
-  return categories && categories.length > 0 ? [...categories] : [...FALLBACK_CATEGORIES];
+  const valid = (categories ?? []).filter((category) => VALID_CATEGORY_SLUG.test(category.slug));
+  return valid.length > 0 ? valid : [...FALLBACK_CATEGORIES];
 }
 
 export function isKnownCategorySlug(slug: string): slug is KnownCategorySlug {
