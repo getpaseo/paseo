@@ -576,10 +576,9 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           E2E_WORKERS: "2"
-          # File groups are weighted against Playwright's exact filterForShard boundaries
-          # (including trailing workerHash buckets) using measured post-cut CI durations
-          # from run 48550744861 so all eight shards converge within ~0.7 minutes simulated spread.
-          PWTEST_SHARD_WEIGHTS: "102:144:116:134:122:117:171:93"
+          # File groups are weighted and verified directly against `playwright test --list --shard=1..8`
+          # using measured post-cut CI durations from run 48556900041 (~0.8m verified 2-worker spread).
+          PWTEST_SHARD_WEIGHTS: "112:106:136:146:98:126:145:127"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
