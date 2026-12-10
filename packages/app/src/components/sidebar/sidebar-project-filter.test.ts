@@ -1,4 +1,7 @@
 import { describe, expect, test } from "vitest";
+import type { ProjectSummary } from "@/utils/projects";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { revealSidebarProject } from "./project-reveal";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
 
@@ -84,4 +87,45 @@ describe("filterWorkspacesByProjects", () => {
   test("keeps nothing for a project with no workspaces", () => {
     expect(filtered(["gamma"])).toEqual([]);
   });
+});
+
+test("a jump only extends an allowlist that is active after selecting the project's host", () => {
+  function project(viewKey: string, serverId: string): ProjectSummary {
+    return {
+      viewKey,
+      projectName: viewKey,
+      hostCount: 1,
+      onlineHostCount: 1,
+      totalWorkspaceCount: 0,
+      hosts: [
+        {
+          serverId,
+          projectId: viewKey,
+          projectName: viewKey,
+          projectCustomName: null,
+          serverName: serverId,
+          isOnline: true,
+          repoRoot: "/" + viewKey,
+          workspaceCount: 0,
+          workspaces: [],
+        },
+      ],
+    };
+  }
+  const a = project("a", "host-a");
+  const b = project("b", "host-b");
+  const c = project("c", "host-b");
+  const catalog = [a, b, c];
+  const previous = useSidebarViewStore.getState();
+  try {
+    useSidebarViewStore.setState({ hostFilters: ["host-b"], projectFilters: ["a"] });
+    revealSidebarProject(b, catalog);
+    expect(useSidebarViewStore.getState().projectFilters).toEqual(["a"]);
+    useSidebarViewStore.setState({ hostFilters: ["host-a"], projectFilters: ["c"] });
+    revealSidebarProject(b, catalog);
+    expect(useSidebarViewStore.getState().hostFilters).toContain("host-b");
+    expect(useSidebarViewStore.getState().projectFilters).toEqual(["c", "b"]);
+  } finally {
+    useSidebarViewStore.setState(previous);
+  }
 });

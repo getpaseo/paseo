@@ -116,6 +116,7 @@ export function DraggableList<T>({
   waitFor,
   onDragBegin: onDragBeginProp,
   nestable = false,
+  retainedIndex,
 }: DraggableListProps<T>) {
   const { theme } = useUnistyles();
   const [isDragging, setIsDragging] = useState(false);
@@ -215,6 +216,7 @@ export function DraggableList<T>({
       // NestableScrollContainer is a VirtualizedList, so it renders only the rows near that
       // container's viewport, and a hidden sidebar does not render rows nobody can see.
       initialNumToRender={scrollEnabled || nestable ? undefined : data.length}
+      paseoRetainedIndex={retainedIndex}
       windowSize={nestable ? NESTED_WINDOW_SIZE : undefined}
       extraData={extraData}
       simultaneousHandlers={simultaneousHandlers}

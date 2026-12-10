@@ -71,7 +71,9 @@ test("Switch model and Search files sub-lists keep top-level search clean and qu
       await expect(panel.getByRole("button", { name: /^Switch model/ })).toBeVisible();
 
       await searchInput.fill("spec");
-      await expect(panel.getByRole("button", { name: /lean-spec/ })).toBeVisible({
+      await expect(
+        panel.getByTestId(`command-center-workspace-${getServerId()}:${leanSpec.workspaceId}`),
+      ).toBeVisible({
         timeout: 15_000,
       });
       await expect(panel.locator('[data-testid^="command-center-model-"]')).toHaveCount(0);
