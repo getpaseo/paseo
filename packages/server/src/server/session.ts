@@ -9699,7 +9699,14 @@ export class Session {
     }
 
     const agent = await this.getAgentPayloadById(resolved.agentId);
-    if (!agent) {
+    const workspace = agent?.workspaceId
+      ? (this.workspaceRegistry.peekSync?.(agent.workspaceId) ??
+        (await this.workspaceRegistry.get(agent.workspaceId)))
+      : null;
+    if (
+      !agent ||
+      (workspace?.projectId === null && !this.supports(CLIENT_CAPS.projectlessWorkspaces))
+    ) {
       this.emit({
         type: "fetch_agent_response",
         payload: { requestId, agent: null, project: null, error: null },

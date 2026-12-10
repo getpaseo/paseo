@@ -12321,6 +12321,7 @@ function setupProjectlessSessionHarness() {
     ownedRepo,
     projects,
     ownedWorkspace,
+    workspaces,
     createdAgents,
     emittedBySource,
     generateWorkspaceName,
@@ -12628,6 +12629,52 @@ test("legacy clients do not receive open_project descriptors, subscribed agent e
     ).toEqual({
       requestId: "req-single-leg",
       agent: null,
+      project: null,
+      error: null,
+    });
+  } finally {
+    await session.cleanup();
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("legacy clients still receive fetch_agent_response when an agent's project was removed", async () => {
+  const { tempHome, ownedRepo, projects, workspaces, emittedBySource, session, legacySource } =
+    setupProjectlessSessionHarness();
+
+  try {
+    const danglingWorkspace = createPersistedWorkspaceRecord({
+      workspaceId: "wks_removedproj0001",
+      projectId: "prj_deleted",
+      cwd: ownedRepo,
+      kind: "directory",
+      displayName: "Removed project workspace",
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+      archivedAt: "2026-07-01T01:00:00.000Z",
+    });
+    workspaces.set(danglingWorkspace.workspaceId, danglingWorkspace);
+    projects.delete("prj_deleted");
+    const danglingAgent = makeManagedAgent({
+      id: "ag-dangling-1",
+      cwd: ownedRepo,
+      workspaceId: danglingWorkspace.workspaceId,
+      lifecycle: "idle",
+      updatedAt: "2026-07-01T00:01:00.000Z",
+    });
+    session.agentManager.getAgent = (agentId: string) =>
+      agentId === danglingAgent.id ? danglingAgent : null;
+
+    await session.handleMessage(
+      { type: "fetch_agent_request", requestId: "req-dangling", agentId: danglingAgent.id },
+      legacySource,
+    );
+
+    expect(
+      findByType(emittedBySource.get(legacySource) ?? [], "fetch_agent_response")?.payload,
+    ).toMatchObject({
+      requestId: "req-dangling",
+      agent: { id: danglingAgent.id, workspaceId: danglingWorkspace.workspaceId },
       project: null,
       error: null,
     });
