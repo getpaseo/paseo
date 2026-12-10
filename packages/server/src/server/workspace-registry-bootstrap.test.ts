@@ -686,4 +686,57 @@ describe("bootstrapWorkspaceRegistries", () => {
     expect(await projectRegistry.list()).toEqual([]);
     expect(await workspaceRegistry.listAll()).toEqual([]);
   });
+
+  test("recovers a missing projects.json entry for project-owned workspaces whose active agents already have workspaceId", async () => {
+    await workspaceRegistry.initialize();
+    await workspaceRegistry.upsert({
+      workspaceId: "ws-owned",
+      projectId: NON_GIT_PROJECT,
+      cwd: NON_GIT_PROJECT,
+      kind: "directory",
+      displayName: "non-git-project",
+      title: "Recovered workspace title",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+      archivedAt: null,
+    });
+
+    await agentStorage.initialize();
+    await agentStorage.upsert({
+      id: "agent-owned",
+      provider: "codex",
+      cwd: NON_GIT_PROJECT,
+      workspaceId: "ws-owned",
+      createdAt: "2026-03-02T00:00:00.000Z",
+      updatedAt: "2026-03-02T00:00:00.000Z",
+      lastActivityAt: "2026-03-02T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: null,
+      labels: {},
+      lastStatus: "idle",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: null,
+    });
+
+    await bootstrapWorkspaceRegistries({
+      paseoHome,
+      agentStorage,
+      projectRegistry,
+      workspaceRegistry,
+      workspaceGitService,
+      logger,
+    });
+
+    const projects = await projectRegistry.list();
+    expect(projects).toHaveLength(1);
+    expect(projects[0]?.projectId).toBe(NON_GIT_PROJECT);
+    expect(await workspaceRegistry.get("ws-owned")).toMatchObject({
+      workspaceId: "ws-owned",
+      projectId: NON_GIT_PROJECT,
+      title: "Recovered workspace title",
+    });
+  });
 });

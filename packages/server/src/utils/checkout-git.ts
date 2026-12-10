@@ -49,10 +49,14 @@ import {
   ForgeCommandError,
 } from "../services/forge-cli-command.js";
 import type { CheckoutReadSession } from "./checkout-read-session.js";
-import { areEquivalentPaths, isRealpathInsideRoot, normalizePathForComparison } from "./path.js";
+import {
+  areEquivalentPaths,
+  isRealpathInsideRootAsync,
+  normalizePathForComparison,
+} from "./path.js";
 import {
   withManagedGitDiscoveryCeiling,
-  resolveManagedWorkspaceScope,
+  resolveManagedWorkspaceScopeAsync,
 } from "./managed-workspace.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
@@ -1328,7 +1332,7 @@ async function getPaseoWorktreeForCwd(
   cwd: string,
   options: PaseoWorktreeLookupOptions = {},
 ): Promise<PaseoWorktreeForCwd> {
-  if (resolveManagedWorkspaceScope(cwd, options.context?.paseoHome)) {
+  if (await resolveManagedWorkspaceScopeAsync(cwd, options.context?.paseoHome)) {
     return { isPaseoOwnedWorktree: false };
   }
   // Fast-path reject: non-worktree paths do not need expensive ownership checks.
@@ -2094,8 +2098,8 @@ async function inspectCheckoutContext(
   if (!root) {
     return null;
   }
-  const managedScope = resolveManagedWorkspaceScope(cwd, context?.paseoHome);
-  if (managedScope && !isRealpathInsideRoot(managedScope.managedRoot, root)) {
+  const managedScope = await resolveManagedWorkspaceScopeAsync(cwd, context?.paseoHome);
+  if (managedScope && !(await isRealpathInsideRootAsync(managedScope.managedRoot, root))) {
     return null;
   }
 

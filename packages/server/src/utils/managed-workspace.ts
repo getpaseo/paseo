@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
-import { getRealpathAwareRelativePath } from "./path.js";
+import { getRealpathAwareRelativePath, getRealpathAwareRelativePathAsync } from "./path.js";
 import type { RunGitCommand } from "./run-git-command.js";
 
 const realpathNative = promisify(realpathCb.native);
@@ -33,6 +33,21 @@ export function resolveManagedWorkspaceDirectory(paseoHome: string, workspaceId:
   return join(resolveManagedWorkspacesRoot(paseoHome), workspaceId);
 }
 
+function toManagedWorkspaceScope(
+  workspacesRoot: string,
+  relative: string | null,
+): ManagedWorkspaceScope | null {
+  if (!relative) return null;
+  const segments = relative.split(/[\\/]/u).filter((segment) => segment.length > 0);
+  const firstSegment = segments[0];
+  if (!firstSegment) return null;
+  return {
+    workspacesRoot,
+    managedRoot: join(workspacesRoot, firstSegment),
+    isExactManagedRoot: segments.length === 1,
+  };
+}
+
 /**
  * Identifies paths inside `<paseoHome>/workspaces/<workspaceId>` and returns the
  * workspace's isolated root plus its parent `workspaces/` directory.
@@ -43,16 +58,26 @@ export function resolveManagedWorkspaceScope(
 ): ManagedWorkspaceScope | null {
   if (!paseoHome) return null;
   const workspacesRoot = resolveManagedWorkspacesRoot(paseoHome);
-  const relative = getRealpathAwareRelativePath(workspacesRoot, resolve(cwd));
-  if (!relative) return null;
-  const segments = relative.split(/[\\/]/u).filter((segment) => segment.length > 0);
-  const firstSegment = segments[0];
-  if (!firstSegment) return null;
-  return {
+  return toManagedWorkspaceScope(
     workspacesRoot,
-    managedRoot: join(workspacesRoot, firstSegment),
-    isExactManagedRoot: segments.length === 1,
-  };
+    getRealpathAwareRelativePath(workspacesRoot, resolve(cwd)),
+  );
+}
+
+/**
+ * Async variant of {@link resolveManagedWorkspaceScope} using `fs.promises` so
+ * high-frequency git refresh paths perform zero synchronous filesystem IO.
+ */
+export async function resolveManagedWorkspaceScopeAsync(
+  cwd: string,
+  paseoHome: string | undefined,
+): Promise<ManagedWorkspaceScope | null> {
+  if (!paseoHome) return null;
+  const workspacesRoot = resolveManagedWorkspacesRoot(paseoHome);
+  return toManagedWorkspaceScope(
+    workspacesRoot,
+    await getRealpathAwareRelativePathAsync(workspacesRoot, resolve(cwd)),
+  );
 }
 
 async function resolveCeilingDirectories(workspacesRoot: string): Promise<string[]> {
@@ -91,7 +116,7 @@ export function withManagedGitDiscoveryCeiling(
 ): RunGitCommand {
   if (!paseoHome) return baseRunGit;
   return async (args, options) => {
-    const scope = resolveManagedWorkspaceScope(options.cwd, paseoHome);
+    const scope = await resolveManagedWorkspaceScopeAsync(options.cwd, paseoHome);
     if (!scope) {
       return baseRunGit(args, options);
     }

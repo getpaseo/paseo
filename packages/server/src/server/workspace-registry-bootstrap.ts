@@ -104,20 +104,17 @@ export async function bootstrapWorkspaceRegistries(options: {
   // do the same before materializing its first workspace record.
   const activeRecords = records.filter((record) => {
     if (record.archivedAt) return false;
-    if (record.workspaceId && existingWorkspacesById.has(record.workspaceId)) {
-      return false;
-    }
     const normalizedCwd = path.resolve(record.cwd);
     if (resolveManagedWorkspaceScope(normalizedCwd, options.paseoHome)) {
       return false;
     }
     const existingWorkspaceId = existingWorkspaceIdsByCwd.get(normalizedCwd);
-    const existingWorkspace = existingWorkspaceId
-      ? existingWorkspacesById.get(existingWorkspaceId)
-      : undefined;
+    const workspaceForRecord =
+      (record.workspaceId ? existingWorkspacesById.get(record.workspaceId) : undefined) ??
+      (existingWorkspaceId ? existingWorkspacesById.get(existingWorkspaceId) : undefined);
     if (
-      existingWorkspace &&
-      (existingWorkspace.projectId === null || existingWorkspace.isPaseoOwnedDirectory)
+      workspaceForRecord &&
+      (workspaceForRecord.projectId === null || workspaceForRecord.isPaseoOwnedDirectory)
     ) {
       return false;
     }
@@ -202,18 +199,8 @@ export async function bootstrapWorkspaceRegistries(options: {
           createdAt: null,
           updatedAt: null,
         };
-        return [
-          options.workspaceRegistry.upsert(
-            createPersistedWorkspaceRecord({
-              workspaceId,
-              projectId: membership.projectId,
-              cwd: workspaceCwd,
-              kind: membership.workspaceKind,
-              displayName: membership.workspaceDisplayName,
-              createdAt,
-              updatedAt,
-            }),
-          ),
+        const existingWorkspace = existingWorkspacesById.get(workspaceId);
+        const ops = [
           options.projectRegistry.upsert(
             createPersistedProjectRecord({
               projectId: membership.projectId,
@@ -226,6 +213,22 @@ export async function bootstrapWorkspaceRegistries(options: {
             }),
           ),
         ];
+        if (!existingWorkspace || existingWorkspace.projectId !== membership.projectId) {
+          ops.unshift(
+            options.workspaceRegistry.upsert(
+              createPersistedWorkspaceRecord({
+                workspaceId,
+                projectId: membership.projectId,
+                cwd: workspaceCwd,
+                kind: membership.workspaceKind,
+                displayName: membership.workspaceDisplayName,
+                createdAt,
+                updatedAt,
+              }),
+            ),
+          );
+        }
+        return ops;
       },
     ),
   );
