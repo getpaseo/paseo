@@ -251,10 +251,12 @@ describe("settings row adaptive layout", () => {
         assertNoOverlapOrOverflow(id);
         expect(isWrapped(id)).toBe(true);
         const metrics = rowMetrics(id);
+        const inputFrameRect = metrics.controlEl!.firstElementChild!.getBoundingClientRect();
         expect(metrics.leadRect.width).toBeGreaterThanOrEqual(metrics.innerWidth - 2);
         expect(metrics.controlRect!.width).toBeGreaterThanOrEqual(metrics.innerWidth - 2);
-        expect(Math.abs(metrics.controlRect!.left - metrics.innerLeft)).toBeLessThanOrEqual(1);
-        expect(Math.abs(metrics.controlRect!.right - metrics.innerRight)).toBeLessThanOrEqual(1);
+        expect(inputFrameRect.width).toBeGreaterThanOrEqual(metrics.innerWidth - 2);
+        expect(Math.abs(inputFrameRect.left - metrics.innerLeft)).toBeLessThanOrEqual(1);
+        expect(Math.abs(inputFrameRect.right - metrics.innerRight)).toBeLessThanOrEqual(1);
       }
     }
 
@@ -290,9 +292,11 @@ describe("settings row adaptive layout", () => {
         assertNoOverlapOrOverflow(id);
         expect(isWrapped(id)).toBe(false);
         const metrics = rowMetrics(id);
+        const inputFrameRect = metrics.controlEl!.firstElementChild!.getBoundingClientRect();
         expect(metrics.leadRect.width).toBeGreaterThanOrEqual(120);
         expect(metrics.controlRect!.width).toBeGreaterThanOrEqual(238);
         expect(metrics.controlRect!.width).toBeLessThanOrEqual(245);
+        expect(Math.abs(inputFrameRect.width - metrics.controlRect!.width)).toBeLessThanOrEqual(1);
       }
     }
   });

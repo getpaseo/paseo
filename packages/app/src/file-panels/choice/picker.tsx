@@ -5,7 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { CheckboxRow } from "@/components/ui/checkbox";
-import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { PluginIconView } from "@/plugins/icons";
 import { settingsStyles } from "@/styles/settings";
@@ -152,12 +152,8 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
   },
   optionRow: {
-    flexDirection: "row",
-    alignItems: "center",
+    ...createCardRowGeometry(theme),
     justifyContent: "flex-start",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
     gap: theme.spacing[3],
   },
   optionLabel: {

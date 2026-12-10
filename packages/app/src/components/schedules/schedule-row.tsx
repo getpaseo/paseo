@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useProviderIcon } from "@/components/provider-icons";
-import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
@@ -411,12 +411,7 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
   },
   row: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
+    ...createCardRowGeometry(theme),
     gap: theme.spacing[3],
   },
   title: {

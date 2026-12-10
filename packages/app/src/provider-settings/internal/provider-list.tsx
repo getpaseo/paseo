@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
 import { AddProviderSheet } from "./add-provider-sheet";
 import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
@@ -177,14 +177,7 @@ function ProviderRowsSkeleton() {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  skeletonRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
-  },
+  skeletonRow: createCardRowGeometry(theme),
   skeletonContent: {
     flex: 1,
     flexDirection: "row",

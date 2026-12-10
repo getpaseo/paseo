@@ -3,8 +3,8 @@ import type { StyleProp, TextStyle, ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   CONTROL_HEIGHTS,
+  createCardRowGeometry,
   mapLayout,
-  SWITCH_HEIGHT,
   TOUCH_TARGET,
   type ControlSize,
 } from "@/components/ui/control-geometry";
@@ -84,15 +84,7 @@ export function useSettingsRowLayout(): SettingsRowLayout {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  baseRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    // As tall as a row holding a switch, so rows with and without one line up.
-    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
-  },
+  baseRow: createCardRowGeometry(theme),
   rowTitle: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,

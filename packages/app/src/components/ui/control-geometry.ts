@@ -273,6 +273,22 @@ export const SWITCH_HEIGHT = bySizing({
 });
 
 /**
+ * Standard card-row rail geometry (padding + switch-matched minHeight) shared by settings rows
+ * and non-settings card list/skeleton rows so their rails and heights stay in lockstep.
+ */
+export function createCardRowGeometry(theme: Theme) {
+  return {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    justifyContent: "space-between" as const,
+    paddingVertical: theme.spacing[4],
+    paddingHorizontal: theme.spacing[4],
+    // As tall as a row holding a switch, so rows with and without one line up.
+    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
+  };
+}
+
+/**
  * A switch follows the same two sizes as every other control. Its thumb travel feeds an
  * animation, so the size is resolved to plain numbers here instead of a stylesheet breakpoint.
  */

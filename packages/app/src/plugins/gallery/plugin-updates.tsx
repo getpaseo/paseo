@@ -15,7 +15,7 @@ import {
   type PluginRevision,
 } from "@getpaseo/protocol/plugin-registry";
 import { SettingsCard } from "@/components/settings";
-import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { ExternalLink } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -149,12 +149,7 @@ export function PluginUpdatesTab({
 const styles = StyleSheet.create((theme) => ({
   container: { gap: theme.spacing[4] },
   row: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
+    ...createCardRowGeometry(theme),
     gap: theme.spacing[3],
   },
   pressed: { backgroundColor: theme.colors.surface2 },

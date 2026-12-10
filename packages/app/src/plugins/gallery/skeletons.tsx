@@ -1,7 +1,7 @@
 import { View, type Animated } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsCard } from "@/components/settings";
-import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 
 const ROWS = [0, 1, 2, 3];
@@ -93,12 +93,7 @@ const styles = StyleSheet.create((theme) => {
   const shape = { backgroundColor: theme.colors.surface2, borderRadius: theme.borderRadius.sm };
   return {
     row: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      paddingVertical: theme.spacing[4],
-      paddingHorizontal: theme.spacing[4],
-      minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
+      ...createCardRowGeometry(theme),
       gap: theme.spacing[3],
     },
     header: {

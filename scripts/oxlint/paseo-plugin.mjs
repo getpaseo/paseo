@@ -26,6 +26,8 @@ export const NO_RAW_TEXT_INPUT_MESSAGE =
 
 const SETTINGS_STYLES_SOURCE_RE = /(?:^|\/)styles\/settings(?:\.ts)?$/;
 const RAW_SETTINGS_ROW_PROPS = new Set(["row", "rowContent", "rowTitle", "rowHint"]);
+const SETTINGS_SCREEN_RE = /\/packages\/app\/src\/screens\/(?:settings\/|settings-screen\.tsx$)/;
+const CONTROL_GEOMETRY_SOURCE_RE = /(?:^|\/)components\/ui\/control-geometry(?:\.ts)?$/;
 
 export const NO_RAW_SETTINGS_ROW_MESSAGE =
   "Raw settings row styles bypass adaptive wrapping and alignment rails. Use SettingsRow, " +
@@ -214,11 +216,54 @@ function isSettingsStylesBinding(node, sourceCode, seen = new Set()) {
   );
 }
 
+function isHandRolledSettingsRowStyle(node) {
+  let hasRowDirection = false;
+  let hasSpaceBetween = false;
+  for (const property of node.properties) {
+    if (property.type !== "Property" || property.computed) continue;
+    const key = propertyName(property.key);
+    if (
+      key === "flexDirection" &&
+      property.value.type === "Literal" &&
+      property.value.value === "row"
+    ) {
+      hasRowDirection = true;
+    } else if (
+      key === "justifyContent" &&
+      property.value.type === "Literal" &&
+      property.value.value === "space-between"
+    ) {
+      hasSpaceBetween = true;
+    }
+  }
+  return hasRowDirection && hasSpaceBetween;
+}
+
 const noRawSettingsRow = {
   create(context) {
     const filename = context.filename.replaceAll("\\", "/");
     const isSettingsStylesFile = filename.endsWith("/packages/app/src/styles/settings.ts");
+    const isSettingsScreen =
+      SETTINGS_SCREEN_RE.test(filename) && !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(filename);
     return {
+      ImportDeclaration(node) {
+        if (
+          !isSettingsScreen ||
+          node.importKind === "type" ||
+          !CONTROL_GEOMETRY_SOURCE_RE.test(node.source.value)
+        ) {
+          return;
+        }
+        for (const specifier of node.specifiers) {
+          if (
+            specifier.type === "ImportSpecifier" &&
+            specifier.importKind !== "type" &&
+            propertyName(specifier.imported) === "createCardRowGeometry"
+          ) {
+            context.report({ node: specifier, message: NO_RAW_SETTINGS_ROW_MESSAGE });
+          }
+        }
+      },
       MemberExpression(node) {
         if (node.computed && node.property.type !== "Literal") return;
         const name = propertyName(node.property);
@@ -241,6 +286,11 @@ const noRawSettingsRow = {
           ) {
             context.report({ node: property, message: NO_RAW_SETTINGS_ROW_MESSAGE });
           }
+        }
+      },
+      ObjectExpression(node) {
+        if (isSettingsScreen && isHandRolledSettingsRowStyle(node)) {
+          context.report({ node, message: NO_RAW_SETTINGS_ROW_MESSAGE });
         }
       },
       Property(node) {
