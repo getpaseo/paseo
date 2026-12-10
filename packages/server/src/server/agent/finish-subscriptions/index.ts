@@ -95,6 +95,13 @@ export interface FinishSubscriptions {
     input: Omit<FinishSubscription, "id">,
     pendingDispatch?: boolean,
   ): Promise<FinishRegistration>;
+  /**
+   * The caller sent the child a prompt without asking to hear how it ends. Once that prompt is
+   * accepted, the pair's earlier subscriptions end without a notice; a rejected prompt keeps them.
+   */
+  unsubscribe(
+    pair: Pick<FinishSubscription, "callerAgentId" | "childAgentId" | "serverId">,
+  ): FinishRegistration;
   /** The message was withdrawn before delivery, so there is no completion to report. */
   withdraw(messageId: string): Promise<void>;
   close(): Promise<void>;
@@ -600,6 +607,29 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         if (remaining) registering.set(input.callerAgentId, remaining);
         else registering.delete(input.callerAgentId);
       });
+    },
+    unsubscribe(pair) {
+      const target = key({ ...pair, serverId: normalizeServerId(pair.serverId) });
+      // Only watches already reporting now. An earlier prompt still queued keeps its report, and a
+      // later prompt's subscription is not this prompt's to end.
+      const predecessors = [...(watches.get(target) ?? [])].filter((watch) => !watch.pending);
+      return {
+        accept() {
+          const group = watches.get(target);
+          const ended = predecessors.filter((watch) => group?.has(watch));
+          if (closed || !group || !ended.length) return;
+          for (const watch of ended) {
+            stop(watch, group);
+            recheckCallerOf(watch);
+          }
+          void serialize(async () => {
+            for (const watch of ended) await remove(watch);
+          }).catch((error) =>
+            deps.logger.error({ err: error }, "Failed to remove unsubscribed finish subscriptions"),
+          );
+        },
+        reject: async () => {},
+      };
     },
     withdraw: (messageId) =>
       serialize(async () => {
