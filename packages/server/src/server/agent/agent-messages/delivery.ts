@@ -172,6 +172,8 @@ type ErrorContext = Pick<DispatchRequest, "recipientId" | "messageIds">;
 interface Dependencies {
   /** Holds every admitted message until the provider takes it. */
   store: AgentMessageQueueStore;
+  /** Give each queued human prompt its own turn during automatic delivery. */
+  separateQueuedHumanPrompts?: boolean;
   /** Where uploaded image attachments are read from at dispatch. */
   paseoHome?: string;
   /** What startup recovery may do with a recipient's saved messages. Absent: active. */
@@ -406,8 +408,17 @@ function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
   };
 }
 
-function modeGroups(messages: readonly Admitted[]): Admitted[][] {
-  return dispatchGroups({ entries: messages, boundaryOf: boundaryOfAdmitted });
+function nextDispatchGroup(
+  messages: readonly Admitted[],
+  separateQueuedHumanPrompts = false,
+): Admitted[] {
+  const [group = []] = dispatchGroups({ entries: messages, boundaryOf: boundaryOfAdmitted });
+  if (!separateQueuedHumanPrompts) return group;
+
+  // A human prompt is a boundary on both sides: release only what precedes it, or the
+  // prompt itself when it is first.
+  const firstHuman = group.findIndex(isHumanQueued);
+  return firstHuman < 0 ? group : group.slice(0, Math.max(1, firstHuman));
 }
 
 function toUploadedImageAttachments(
@@ -928,7 +939,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         : segment.filter((message) => !isHumanQueued(message));
     const [head] = released;
     if (!head) return false;
-    const now = head.providerSwitch ? [head] : (modeGroups(released)[0] ?? []);
+    const now = nextDispatchGroup(
+      released,
+      !sweepsHumanQueued && dependencies.separateQueuedHumanPrompts,
+    );
     // A non-steering provider keeps agent/finish steer messages queued until turn end rather
     // than interrupting it. Human promotions ("Send now") and interrupts still replace it.
     if (running && behavior === "steer" && !replaceActiveTurn && !canSteer(recipientId)) {
@@ -974,12 +988,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const running = (): boolean => waiting() && isRunning(recipientId);
     if (running())
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
-    // Later mode groups stay queued for the turn ends that follow.
+    // Later groups stay queued for the turn ends that follow.
     if (waiting() && !isRunning(recipientId))
-      await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
-        idleOnly: true,
-        onDispatched,
-      });
+      await deliver(
+        recipientId,
+        nextDispatchGroup(ahead.filter(isQueued), dependencies.separateQueuedHumanPrompts),
+        stopped,
+        { idleOnly: true, onDispatched },
+      );
   }
 
   /**

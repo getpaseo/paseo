@@ -1090,6 +1090,7 @@ function createRecipient(
     canSteer?: boolean;
     outOfBand?: (prompt: AgentPromptInput) => boolean;
     store?: AgentMessageQueueStore;
+    separateQueuedHumanPrompts?: boolean;
   } = {},
 ) {
   const clock = createClock();
@@ -1105,6 +1106,7 @@ function createRecipient(
   const outOfBand = options.outOfBand;
   const delivery = createAgentMessageDelivery({
     store: options.store ?? createMemoryAgentMessageQueueStore(),
+    separateQueuedHumanPrompts: options.separateQueuedHumanPrompts,
     schedule: clock.schedule,
     isRunning: () => running,
     canSteer: () => options.canSteer ?? true,
@@ -2252,6 +2254,65 @@ test("multiple queued non-agent and agent messages preserve FIFO order and user 
     { id: "user-2", source: null, text: "Second user decision" },
   ]);
   await delivery.close();
+});
+
+test("opted-in human prompts wait for separate turns while adjacent agent messages can batch", async () => {
+  const recipient = createRecipient({ separateQueuedHumanPrompts: true });
+  const queue = (messageId: string) =>
+    recipient.delivery.enqueue({ recipientId: "recipient", messageId, text: messageId });
+  const listIds = async () =>
+    (await recipient.delivery.list("recipient")).items.map(({ id }) => id);
+
+  try {
+    await queue("first");
+    await queue("second");
+    recipient.send("queue", "helper-1");
+    recipient.send("queue", "helper-2");
+    await queue("third");
+    await recipient.settle();
+    expect(recipient.sent).toEqual([]);
+    expect(await listIds()).toEqual(["first", "second", "helper-1", "helper-2", "third"]);
+
+    await recipient.endTurn();
+    expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first"]]);
+    expect(await listIds()).toEqual(["second", "helper-1", "helper-2", "third"]);
+
+    await recipient.endTurn();
+    expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first"], ["second"]]);
+    expect(await listIds()).toEqual(["helper-1", "helper-2", "third"]);
+
+    await recipient.endTurn();
+    expect(recipient.sent.map(({ ids }) => ids)).toEqual([
+      ["first"],
+      ["second"],
+      ["helper-1", "helper-2"],
+    ]);
+    expect(await listIds()).toEqual(["third"]);
+
+    await recipient.endTurn();
+    expect(recipient.sent.at(-1)?.ids).toEqual(["third"]);
+    expect(await listIds()).toEqual([]);
+  } finally {
+    await recipient.delivery.close();
+  }
+});
+
+test("Send now still releases its compatible prefix with separate queued human prompts enabled", async () => {
+  const recipient = createRecipient({ separateQueuedHumanPrompts: true });
+  try {
+    for (const messageId of ["first", "second", "third"]) {
+      await recipient.delivery.enqueue({ recipientId: "recipient", messageId, text: messageId });
+    }
+    const result = await recipient.delivery.promote("recipient", "second", "steer");
+    if (result.status !== "promoted") throw new Error("expected promoted");
+    await expect(result.dispatched).resolves.toEqual(["first", "second"]);
+    expect(recipient.sent.map(({ ids }) => ids)).toEqual([["first", "second"]]);
+    expect((await recipient.delivery.list("recipient")).items.map(({ id }) => id)).toEqual([
+      "third",
+    ]);
+  } finally {
+    await recipient.delivery.close();
+  }
 });
 
 test("a person's direct send does not sweep queued non-agent messages while agent follow-ups stay isolated", async () => {

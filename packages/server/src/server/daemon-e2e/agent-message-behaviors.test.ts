@@ -222,6 +222,7 @@ async function createModeBoundaryRecipient(input: {
   title: string;
   initialPrompt: string;
   heldPrompts: readonly string[];
+  separateQueuedHumanPrompts?: boolean;
 }) {
   const artifacts = path.resolve(".artifacts");
   await mkdir(artifacts, { recursive: true });
@@ -236,6 +237,7 @@ async function createModeBoundaryRecipient(input: {
     gates.set(prompt, { promise, release });
   }
   const daemon = await createTestPaseoDaemon({
+    separateQueuedHumanPrompts: input.separateQueuedHumanPrompts,
     agentClients: createTestAgentClients({
       onStartTurn: (prompt, config) => {
         executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
@@ -292,6 +294,39 @@ async function createModeBoundaryRecipient(input: {
     throw error;
   }
 }
+
+test("separate queued human prompts leave each later prompt in the queue until its turn", async () => {
+  const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
+    initialModeId: "default",
+    title: "Queue Worker",
+    initialPrompt: "Initial work",
+    heldPrompts: ["First follow-up", "Second follow-up"],
+    separateQueuedHumanPrompts: true,
+  });
+
+  try {
+    for (const prompt of ["First follow-up", "Second follow-up"]) {
+      const receipt = await client.sendAgentMessage(agent.id, prompt, {
+        activeTurnBehavior: "queue",
+      });
+      expect(receipt.deliveryStatus).toBe("queued");
+    }
+    const queued = async () =>
+      (await client.listAgentQueue(agent.id)).items.map(({ text }) => text);
+    expect(await queued()).toEqual(["First follow-up", "Second follow-up"]);
+
+    releaseTurn("Initial work");
+    expect(await waitForTurn(1)).toMatchObject({ prompt: "First follow-up" });
+    await expect.poll(queued).toEqual(["Second follow-up"]);
+
+    releaseTurn("First follow-up");
+    expect(await waitForTurn(2)).toMatchObject({ prompt: "Second follow-up" });
+    await expect.poll(queued).toEqual([]);
+    releaseTurn("Second follow-up");
+  } finally {
+    await close();
+  }
+});
 
 test("a direct broader-mode send while a plan-mode message is queued runs as two separate turns in their respective modes", async () => {
   const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
