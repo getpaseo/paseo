@@ -1,9 +1,28 @@
-import { useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { isNative, isWeb } from "@/constants/platform";
 import { useIsLeadingResizeActive, useTrailingRegionLayout } from "./provider";
 import type { RegionGeometry } from "./types";
+
+const CenterSlotActiveContext = createContext(false);
+
+export function resolveCenterSlotPinnedWidth(input: {
+  alreadyPinned: boolean;
+  nativePlatform: boolean;
+  isLeadingResizing: boolean;
+  containerWidth: number;
+}): number | null {
+  if (
+    input.alreadyPinned ||
+    !input.nativePlatform ||
+    input.isLeadingResizing ||
+    input.containerWidth <= 0
+  ) {
+    return null;
+  }
+  return input.containerWidth;
+}
 
 export interface RegionSlotProps {
   geometry: RegionGeometry & { readonly suspended?: boolean };
@@ -60,27 +79,37 @@ export interface CenterSlotProps {
 }
 
 /**
- * Shell-owned host for the center navigator column (center + trailing row).
+ * Shell-owned width pin rendered inside each leaf `react-native-screens` `<Screen>` via
+ * `ThemedStack`'s `screenLayout`.
  *
- * On native, `react-native-screens` caches a Screen's Yoga width until its post-commit native
- * `onLayout` runs, briefly crushing or clipping the active screen (Workspace, Settings, Schedules,
- * Projects, Open Project) when the leading sidebar docks or yields. Pinning the settled row width
- * from `ShellLayout` while idle lets Yoga commit the exact allocation on Frame 1, while releasing
- * to `flex: 1` during an active leading-sidebar drag so the navigator tracks the live spacer.
+ * On native, `RNSScreenComponentDescriptor::adopt()` sizes each `<Screen>` shadow node from native
+ * `stateData.frameSize` rather than its parent View, so a width wrapper outside the navigator is a
+ * no-op on Frame 1 when the leading sidebar docks or yields. Pinning `trailing.containerWidth`
+ * inside the leaf `<Screen>` boundary lets Yoga commit the exact allocation on Frame 1 across
+ * Workspace, Settings, Schedules, Projects, and Open Project, while releasing to `flex: 1` during
+ * an active leading-sidebar drag. `CenterSlotActiveContext` ensures any nested `ThemedStack` inside
+ * an already-pinned screen never over-pins a narrower sub-pane.
  */
 export function CenterSlot({ children, testID }: CenterSlotProps) {
+  const alreadyPinned = useContext(CenterSlotActiveContext);
   const trailing = useTrailingRegionLayout();
   const isLeadingResizing = useIsLeadingResizeActive();
-  const pinnedWidth =
-    isNative && !isLeadingResizing && trailing.containerWidth > 0 ? trailing.containerWidth : null;
+  const pinnedWidth = resolveCenterSlotPinnedWidth({
+    alreadyPinned,
+    nativePlatform: isNative,
+    isLeadingResizing,
+    containerWidth: trailing.containerWidth,
+  });
   const slotStyle = useMemo(
     () => (pinnedWidth !== null ? [styles.center, { width: pinnedWidth }] : styles.center),
     [pinnedWidth],
   );
   return (
-    <View collapsable={false} testID={testID} style={slotStyle}>
-      {children}
-    </View>
+    <CenterSlotActiveContext.Provider value={true}>
+      <View collapsable={false} testID={testID} style={slotStyle}>
+        {children}
+      </View>
+    </CenterSlotActiveContext.Provider>
   );
 }
 

@@ -31,7 +31,7 @@ import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
 import { ShellLayoutFreezeBoundary, ShellLayoutProvider, useShellLayout } from "./provider";
-import { RegionSlot } from "./region-slot";
+import { CenterSlot, RegionSlot } from "./region-slot";
 import type { ShellIntent } from "./types";
 import { ZERO_SAFE_AREA_INSETS } from "./viewport-model";
 import { ViewportProvider } from "./viewport-provider";
@@ -797,18 +797,22 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         ),
         [onWorkspaceBRender],
       );
+      const deck = useMemo(
+        () => (
+          <>
+            <ShellLayoutFreezeBoundary frozen={activeId !== "a"}>{paneA}</ShellLayoutFreezeBoundary>
+            <ShellLayoutFreezeBoundary frozen={activeId !== "b"}>{paneB}</ShellLayoutFreezeBoundary>
+          </>
+        ),
+        [activeId, paneA, paneB],
+      );
       return (
         <GestureHandlerRootView>
           <SafeAreaInsetsContext.Provider value={ZERO_SAFE_AREA_INSETS}>
             <ViewportProvider>
               <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
                 <MobilePanelsProvider>
-                  <ShellLayoutFreezeBoundary frozen={activeId !== "a"}>
-                    {paneA}
-                  </ShellLayoutFreezeBoundary>
-                  <ShellLayoutFreezeBoundary frozen={activeId !== "b"}>
-                    {paneB}
-                  </ShellLayoutFreezeBoundary>
+                  <CenterSlot>{deck}</CenterSlot>
                 </MobilePanelsProvider>
               </ShellLayoutProvider>
             </ViewportProvider>

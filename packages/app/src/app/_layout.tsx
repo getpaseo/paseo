@@ -12,7 +12,7 @@ import {
   ShellLayoutProvider,
   useShellLayout,
 } from "@/shell-layout/provider";
-import { CenterSlot, RegionSlot } from "@/shell-layout/region-slot";
+import { RegionSlot } from "@/shell-layout/region-slot";
 import type { ShellIntent } from "@/shell-layout/types";
 import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
@@ -529,7 +529,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       />
       <WorkspaceExplorerOpenGesture enabled={chromeEnabled && isCompactLayout}>
         <WindowChromeRegion corners={contentCorners}>
-          <CenterSlot testID="center-region-slot">{children}</CenterSlot>
+          <View style={flexStyle}>{children}</View>
         </WindowChromeRegion>
       </WorkspaceExplorerOpenGesture>
     </WindowLayoutSurface>
