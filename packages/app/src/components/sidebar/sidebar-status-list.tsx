@@ -387,7 +387,9 @@ export function SidebarStatusWorkspaceList({
       {workspacesCollapsed ? (
         workspacesPeekBody
       ) : (
-        <SidebarSectionBody first={groups[0]?.leading ? "groupHeader" : "row"}>
+        <SidebarSectionBody
+          first={sidebarFilterEmpty || !groups[0]?.leading ? "row" : "groupHeader"}
+        >
           {groupList}
         </SidebarSectionBody>
       )}

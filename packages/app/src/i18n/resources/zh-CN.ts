@@ -1372,7 +1372,6 @@ export const zhCN: TranslationResources = {
     },
     filterEmpty: {
       title: "没有匹配的工作区",
-      description: "更改或清除侧边栏筛选以查看工作区。",
       clear: "清除筛选",
     },
     archived: {
@@ -1448,7 +1447,8 @@ export const zhCN: TranslationResources = {
       },
       empty: {
         title: "还没有 projects",
-        description: "添加 project 以开始",
+        addProjectDescription: "打开文件夹或仓库",
+        importSessionDescription: "继续过去的智能体会话",
       },
     },
     workspace: {
