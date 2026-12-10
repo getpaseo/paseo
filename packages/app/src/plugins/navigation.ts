@@ -15,17 +15,12 @@ import { parsePluginOpenScreenInput } from "./surface-contribution";
 import type { InstalledPlugin } from "./types";
 import type { PluginNavigation } from "./actions";
 
-function dismissMobileSidebarDrawer(): void {
-  usePanelStore.getState().showMobileAgent();
-}
-
 function pushPluginScreenRoute(input: {
   serverId: string;
   pluginId: string;
   screenId: string;
   params?: PluginScreenParams;
   navigate?: (route: string) => void;
-  dismissMobileSidebar?: () => void;
   rememberHost?: (contributionId: string, serverId: string) => void;
 }): void {
   const {
@@ -34,11 +29,10 @@ function pushPluginScreenRoute(input: {
     screenId,
     params,
     navigate = router.push,
-    dismissMobileSidebar = dismissMobileSidebarDrawer,
     rememberHost = rememberPluginContributionHost,
   } = input;
   rememberHost(pluginScreensHostKey(pluginId), serverId);
-  dismissMobileSidebar();
+  usePanelStore.getState().showMobileAgent();
   navigate(buildPluginSurfaceRoute(serverId, pluginId, { kind: "surface", id: screenId }, params));
 }
 
@@ -47,10 +41,9 @@ export function openPluginScreen(input: {
   screen: PluginOpenScreenInput;
   beforeNavigate?: () => void;
   navigate?: (route: string) => void;
-  dismissMobileSidebar?: () => void;
   rememberHost?: (contributionId: string, serverId: string) => void;
 }): void {
-  const { plugin, screen, beforeNavigate, navigate, dismissMobileSidebar, rememberHost } = input;
+  const { plugin, screen, beforeNavigate, navigate, rememberHost } = input;
   const { screenId, params } = parsePluginOpenScreenInput(plugin, screen);
   beforeNavigate?.();
   pushPluginScreenRoute({
@@ -59,7 +52,6 @@ export function openPluginScreen(input: {
     screenId,
     params,
     navigate,
-    dismissMobileSidebar,
     rememberHost,
   });
 }
@@ -85,13 +77,11 @@ export function createPluginNavigation(
   },
   deps?: {
     navigate?: (route: PluginNavigationRoute) => void;
-    dismissMobileSidebar?: () => void;
     rememberHost?: (contributionId: string, serverId: string) => void;
   },
 ): PluginNavigation {
   const { serverId, workspaceId } = input;
   const navigate = deps?.navigate ?? router.push;
-  const dismissMobileSidebar = deps?.dismissMobileSidebar ?? dismissMobileSidebarDrawer;
   const rememberHost = deps?.rememberHost;
   function placement(location: PluginPanelLocation) {
     if (location !== "explorer") return undefined;
@@ -103,7 +93,7 @@ export function createPluginNavigation(
   }
   return {
     openSettings(pluginId, screenId) {
-      dismissMobileSidebar();
+      usePanelStore.getState().showMobileAgent();
       navigate(buildPluginSettingsRoute(serverId, pluginId, screenId));
     },
     openSurface(pluginId, surfaceId, params) {
@@ -113,7 +103,6 @@ export function createPluginNavigation(
         screenId: surfaceId,
         params,
         navigate,
-        dismissMobileSidebar,
         rememberHost,
       });
     },
