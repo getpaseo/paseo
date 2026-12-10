@@ -19,6 +19,7 @@ import { AddHostProvider } from "@/hosts/add-host";
 import { i18n } from "@/i18n/i18next";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
+import { renderThemedStackScreenLayout } from "@/navigation/themed-stack";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
@@ -616,6 +617,17 @@ function CenterColumnWithDraft({ floating }: { floating: boolean }) {
   );
 }
 
+const THEMED_STACK_ROW_STYLE = {
+  flexDirection: "row" as const,
+  width: "100%" as const,
+  height: 600,
+};
+const THEMED_STACK_HOST_STYLE = { flex: 1, minWidth: 0, minHeight: 0 };
+const THEMED_STACK_SUBPANE_STYLE = { width: 240, minHeight: 0 };
+const THEMED_STACK_FILL_STYLE = { flex: 1, width: "100%" as const };
+const THEMED_STACK_NESTED_SCREENS = ["h/[serverId]"] as const;
+const THEMED_STACK_OWNED_APPEARANCE = ["workspace/[workspaceId]/index"] as const;
+
 describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and viewport snap", () => {
   it("keeps real LeftSidebar mounted in RegionSlot without unmounting across 480 <-> 800 <-> 1280px", async () => {
     const initialPanelState = usePanelStore.getState();
@@ -846,5 +858,137 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     });
     expect(container.querySelector('[data-testid="ws-b-compact"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="ws-b-full"]')).toBeNull();
+  });
+
+  it("sizes leaf screens through ThemedStack screenLayout without unmounting or over-pinning sub-panes across resizes", async () => {
+    function ThemedStackScreenLayoutBody({ route }: { route: "schedules" | "workspace" }) {
+      const layout = useShellLayout();
+      const leadingStyle = useMemo(
+        () => ({ width: layout.leading.placement === "dock" ? layout.leading.width : 0 }),
+        [layout.leading.placement, layout.leading.width],
+      );
+      const screenContent = useMemo(() => {
+        if (route === "schedules") {
+          return renderThemedStackScreenLayout({
+            routeName: "schedules",
+            nestedNavigatorScreens: THEMED_STACK_NESTED_SCREENS,
+            content: (
+              <View testID="themed-screen-root" style={THEMED_STACK_FILL_STYLE}>
+                <EditingTextInput testID="themed-screen-draft" initialValue="schedules draft" />
+              </View>
+            ),
+          });
+        }
+        return renderThemedStackScreenLayout({
+          routeName: "h/[serverId]",
+          nestedNavigatorScreens: THEMED_STACK_NESTED_SCREENS,
+          content: renderThemedStackScreenLayout({
+            routeName: "workspace/[workspaceId]/index",
+            screenOwnedAppearance: THEMED_STACK_OWNED_APPEARANCE,
+            content: (
+              <View testID="themed-screen-root" style={THEMED_STACK_FILL_STYLE}>
+                <EditingTextInput testID="themed-screen-draft" initialValue="workspace draft" />
+                <View style={THEMED_STACK_SUBPANE_STYLE}>
+                  <CenterSlot testID="nested-subpane-slot">
+                    <View testID="nested-subpane-body" style={THEMED_STACK_FILL_STYLE} />
+                  </CenterSlot>
+                </View>
+              </View>
+            ),
+          }),
+        });
+      }, [route]);
+
+      return (
+        <View style={THEMED_STACK_ROW_STYLE}>
+          <RegionSlot geometry={layout.leading} testID="themed-leading-slot">
+            <View style={leadingStyle} />
+          </RegionSlot>
+          <View style={THEMED_STACK_HOST_STYLE}>{screenContent}</View>
+        </View>
+      );
+    }
+
+    function ThemedStackScreenLayoutHarness({
+      route,
+      trailingOpen,
+    }: {
+      route: "schedules" | "workspace";
+      trailingOpen: boolean;
+    }) {
+      const intent = useMemo(
+        () =>
+          makeIntent({
+            leadingWantedDocked: true,
+            leadingPreferredWidth: 320,
+            trailingWantedOpen: trailingOpen,
+            trailingPreferredWidth: 320,
+          }),
+        [trailingOpen],
+      );
+      return (
+        <SafeAreaInsetsContext.Provider value={ZERO_SAFE_AREA_INSETS}>
+          <ViewportProvider>
+            <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+              <ThemedStackScreenLayoutBody route={route} />
+            </ShellLayoutProvider>
+          </ViewportProvider>
+        </SafeAreaInsetsContext.Provider>
+      );
+    }
+
+    await setBrowserViewport(1280, 800);
+    await act(async () => {
+      root.render(<ThemedStackScreenLayoutHarness route="workspace" trailingOpen={false} />);
+    });
+
+    const initialInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="themed-screen-draft"]',
+    );
+    const screenRoot = container.querySelector<HTMLElement>('[data-testid="themed-screen-root"]');
+    const subpaneBody = container.querySelector<HTMLElement>('[data-testid="nested-subpane-body"]');
+    expect(initialInput).not.toBeNull();
+    expect(Math.round(screenRoot!.getBoundingClientRect().width)).toBe(960);
+    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+
+    // 800px with leading docked -> screen settles to 480px; sub-pane stays 240px; DOM node preserved.
+    await setBrowserViewport(800, 1280);
+    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(480);
+    expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
+    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+
+    // 800px with Explorer open -> leading yields to overlay, screen expands to 800px without remount.
+    await act(async () => {
+      root.render(<ThemedStackScreenLayoutHarness route="workspace" trailingOpen={true} />);
+    });
+    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(800);
+    expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
+    expect(Math.round(subpaneBody!.getBoundingClientRect().width)).toBe(240);
+
+    // Fold across 600px to 480px compact and unfold back to 1280px -> exact settled widths, same DOM node.
+    await setBrowserViewport(480, 800);
+    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(480);
+    expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
+
+    await setBrowserViewport(1280, 800);
+    await expect.poll(() => Math.round(screenRoot!.getBoundingClientRect().width)).toBe(960);
+    expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(initialInput);
+
+    // Non-workspace leaf screen (schedules) also tracks settled widths without unmounting across resizes.
+    await act(async () => {
+      root.render(<ThemedStackScreenLayoutHarness route="schedules" trailingOpen={false} />);
+    });
+    const schedulesInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="themed-screen-draft"]',
+    );
+    const schedulesRoot = container.querySelector<HTMLElement>(
+      '[data-testid="themed-screen-root"]',
+    );
+    expect(schedulesInput?.value).toBe("schedules draft");
+    expect(Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(960);
+
+    await setBrowserViewport(480, 800);
+    await expect.poll(() => Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(480);
+    expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(schedulesInput);
   });
 });
