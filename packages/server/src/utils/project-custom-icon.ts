@@ -71,6 +71,7 @@ export interface ProjectIconSnapshot {
 export class ProjectIconReader {
   private readonly snapshots = new Map<string, ProjectIconSnapshot>();
   private readonly daemonState: DaemonStateGuard;
+  private generation = 0;
 
   constructor(
     private readonly paseoHome: string,
@@ -79,14 +80,24 @@ export class ProjectIconReader {
     this.daemonState = options?.daemonState ?? new DaemonStateGuard({ paseoHome });
   }
 
+  clear(): void {
+    this.generation += 1;
+    this.snapshots.clear();
+  }
+
   async snapshot(project: PersistedProjectRecord): Promise<ProjectIconSnapshot> {
-    const snapshot = await readProjectIconSnapshot({
-      paseoHome: this.paseoHome,
-      project,
-      daemonState: this.daemonState,
-    });
-    this.snapshots.set(project.projectId, snapshot);
-    return snapshot;
+    for (;;) {
+      const generation = this.generation;
+      const snapshot = await readProjectIconSnapshot({
+        paseoHome: this.paseoHome,
+        project,
+        daemonState: this.daemonState,
+      });
+      if (this.generation === generation) {
+        this.snapshots.set(project.projectId, snapshot);
+        return snapshot;
+      }
+    }
   }
 
   async read(project: PersistedProjectRecord): Promise<ProjectIcon | null> {

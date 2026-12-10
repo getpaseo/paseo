@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { ProjectIconSource } from "@getpaseo/protocol/messages";
+import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import {
   createPersistedProjectRecord,
   type PersistedProjectRecord,
@@ -223,5 +224,38 @@ describe("project custom icon", () => {
       icon: null,
       revision: "automatic:none:v1",
     });
+  });
+
+  it("drops cached snapshots on clear() when daemon-state access is revoked", async () => {
+    const paseoHome = await tempDir("paseo-home-clear-");
+    const rootPath = await tempDir("paseo-project-clear-");
+    const daemonDir = join(paseoHome, "non-secret-dir");
+    await mkdir(daemonDir, { recursive: true });
+    await writeFile(join(daemonDir, "favicon.png"), PNG_1X1);
+    await symlink(join(daemonDir, "favicon.png"), join(rootPath, "favicon.png"));
+
+    let canAccessDaemonState = true;
+    const reader = new ProjectIconReader(paseoHome, {
+      daemonState: new DaemonStateGuard({
+        paseoHome,
+        canAccessDaemonState: () => canAccessDaemonState,
+      }),
+    });
+    const record = createPersistedProjectRecord({
+      projectId: "project-clear",
+      rootPath,
+      kind: "git",
+      displayName: "repo",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+
+    await expect(reader.snapshot(record)).resolves.toMatchObject({ icon: PNG_1X1_ICON });
+    await expect(reader.read(record)).resolves.toEqual(PNG_1X1_ICON);
+
+    canAccessDaemonState = false;
+    reader.clear();
+
+    await expect(reader.read(record)).resolves.toBeNull();
   });
 });
