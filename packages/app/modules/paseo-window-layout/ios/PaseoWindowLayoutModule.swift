@@ -31,8 +31,7 @@ final class WindowLayoutView: ExpoView {
         (view: WindowLayoutView, _) in
         view.refreshSystemRegions()
         view.setNeedsUpdateConstraints()
-        view.publish()
-        view.scheduleUpdate()
+        view.setNeedsLayout()
       }
     }
     #endif
@@ -43,17 +42,18 @@ final class WindowLayoutView: ExpoView {
     previousPayload = nil
     bottomBarGuide = nil
     topBarGuide = nil
+    barGuide = nil
+    barEdge = "none"
+    guard window != nil else { return }
     refreshSystemRegions()
     setNeedsUpdateConstraints()
-    publish()
-    scheduleUpdate()
+    setNeedsLayout()
   }
 
   override func safeAreaInsetsDidChange() {
     super.safeAreaInsetsDidChange()
     setNeedsUpdateConstraints()
-    publish()
-    scheduleUpdate()
+    setNeedsLayout()
   }
 
   override func layoutSubviews() {

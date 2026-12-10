@@ -13,6 +13,7 @@ import {
   MIN_SIDEBAR_WIDTH,
   migratePanelState,
   PanelPersistedStateSchema,
+  reconcileOverlayTarget,
   selectIsAgentListOpen,
   selectIsCompactFileExplorerOpen,
   setMobilePanelTarget,
@@ -83,8 +84,11 @@ export interface PanelState {
   openAgentListForLayout: (input: PanelLayoutInput) => void;
   closeAgentListForLayout: (input: PanelLayoutInput) => void;
   toggleAgentListForLayout: (input: PanelLayoutInput) => void;
-  dropLeadingOverlay: () => void;
-  dropCompactTrailingOverlay: () => void;
+  reconcileOverlayTarget: (input: {
+    allowLeading: boolean;
+    allowTrailing: boolean;
+    invalidateLeadingGesture: boolean;
+  }) => void;
 
   // File explorer settings actions
   setExpandedPathsForWorkspace: (workspaceKey: string, paths: ExpandedPathsUpdate) => void;
@@ -138,13 +142,9 @@ export const usePanelStore = create<PanelState>()(
       fileTreeVisible: true,
 
       toggleFocusMode: () =>
-        set((state) => {
-          const nextFocusMode = !state.desktop.focusModeEnabled;
-          return {
-            desktop: { ...state.desktop, focusModeEnabled: nextFocusMode },
-            ...(nextFocusMode ? { mobilePanel: dropOverlayAgentList(state.mobilePanel) } : {}),
-          };
-        }),
+        set((state) => ({
+          desktop: { ...state.desktop, focusModeEnabled: !state.desktop.focusModeEnabled },
+        })),
 
       exitFocusMode: () =>
         set((state) =>
@@ -218,23 +218,11 @@ export const usePanelStore = create<PanelState>()(
             : dockAgentListPatch(state);
         }),
 
-      dropLeadingOverlay: () =>
-        set((state) => ({
-          mobilePanel: dropOverlayAgentList(state.mobilePanel),
-        })),
-
-      dropCompactTrailingOverlay: () =>
-        set((state) =>
-          state.mobilePanel.target === "file-explorer"
-            ? {
-                mobilePanel: {
-                  target: "agent",
-                  revision: state.mobilePanel.revision + 1,
-                  immediate: true,
-                },
-              }
-            : state,
-        ),
+      reconcileOverlayTarget: (input) =>
+        set((state) => {
+          const next = reconcileOverlayTarget(state.mobilePanel, input);
+          return next === state.mobilePanel ? state : { mobilePanel: next };
+        }),
 
       setExpandedPathsForWorkspace: (workspaceKey, paths) =>
         set((state) => {

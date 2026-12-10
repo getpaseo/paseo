@@ -9,7 +9,6 @@ function makeViewport(overrides: Partial<ViewportSnapshot> = {}): ViewportSnapsh
     width: 1280,
     height: 800,
     safeArea,
-    windowSafeArea: overrides.windowSafeArea ?? safeArea,
     topBand: null,
     divisions: [],
     verticalBarEdge: "none",
@@ -458,7 +457,6 @@ describe("solveShellLayout", () => {
         width: 420,
         height: 800,
         safeArea: { top: 44, right: 12, bottom: 34, left: 12 },
-        windowSafeArea: { top: 44, right: 12, bottom: 34, left: 12 },
       }),
       makeIntent({
         chromeEnabled: false,
@@ -487,6 +485,7 @@ describe("solveShellLayout", () => {
     expect(layout.leading.placement).toBe("dock");
     expect(layout.trailing.placement).toBe("dock");
     expect(layout.trailing.width).toBe(480);
+    expect(layout.trailing.minWidth).toBe(480);
     // Center is 880 - 480 = 400 < 500 -> compact header immediately on Frame 1!
     expect(layout.center.width).toBe(400);
     expect(layout.center.chrome.headerVariant).toBe("compact");

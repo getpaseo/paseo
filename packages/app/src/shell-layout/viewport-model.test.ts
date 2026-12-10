@@ -53,7 +53,6 @@ describe("buildViewportSnapshotFromNative", () => {
       width: 412,
       height: 915,
       safeArea: fallbackInsets,
-      windowSafeArea: fallbackInsets,
       topBand: null,
       divisions: [],
       verticalBarEdge: "none",
@@ -99,7 +98,6 @@ describe("buildViewportSnapshotFromNative", () => {
       height: 951,
       // Top resolved to topBar.y (26) and bottom to bottomClearance (24)
       safeArea: { top: 26, right: 0, bottom: 24, left: 0 },
-      windowSafeArea: { top: 26, right: 0, bottom: 24, left: 0 },
       topBand: { top: 26, trailingObstruction: { width: 144, height: 56 } },
       divisions: [{ x: 324, y: 0, width: 21, height: 951 }],
       verticalBarEdge: "none",
@@ -183,7 +181,6 @@ describe("buildViewportSnapshotFromWeb", () => {
     });
 
     expect(snapshot.safeArea).toEqual({ top: 0, right: 0, bottom: 12, left: 0 });
-    expect(snapshot.windowSafeArea).toEqual({ top: 0, right: 0, bottom: 12, left: 0 });
   });
 });
 

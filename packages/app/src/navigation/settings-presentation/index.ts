@@ -1,12 +1,7 @@
 import { useIsCompactFormFactor } from "@/constants/layout";
-<<<<<<< HEAD
 import { useSettledMobilePanel } from "@/mobile-panels/settled-panel";
 import { usePanelStore } from "@/stores/panel-store";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-=======
-import { usePanelStore } from "@/stores/panel-store";
-import { useCallback, useLayoutEffect, useRef } from "react";
->>>>>>> b8e2f5b789 (fix(app): address Phase 2 shell layout review findings)
 import { ScrollView, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { usePathname, useRootNavigationState } from "expo-router";
 import { useIsFocused, useNavigation, type ParamListBase } from "expo-router/react-navigation";
@@ -92,7 +87,11 @@ export function useSettingsSidebarSuspension(): { suspended: boolean; visible: b
   const hasSidebarVisit = useStore(selection.store, (state) => state.sidebarReturn !== null);
   const pathname = usePathname();
   const compact = useIsCompactFormFactor();
-  if (compact && hasSidebarVisit && (pathname === "/settings" || pathname.startsWith("/settings/"))) {
+  if (
+    compact &&
+    hasSidebarVisit &&
+    (pathname === "/settings" || pathname.startsWith("/settings/"))
+  ) {
     return { suspended: true, visible: true };
   }
   return { suspended: false, visible: false };

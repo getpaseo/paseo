@@ -1,6 +1,6 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, type ReactNode } from "react";
+import React, { act, Profiler, useMemo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text, View } from "react-native";
@@ -26,12 +26,12 @@ import {
   WorkspaceTabMeasurementScope,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import { ShellLayoutProvider, useShellLayout } from "./provider";
+import { ShellLayoutFreezeBoundary, ShellLayoutProvider, useShellLayout } from "./provider";
 import { RegionSlot } from "./region-slot";
 import type { ShellIntent } from "./types";
+import { ZERO_SAFE_AREA_INSETS } from "./viewport-model";
 import { ViewportProvider } from "./viewport-provider";
 
 vi.stubGlobal("React", React);
@@ -348,7 +348,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(observedInsets.every((inset) => inset === 108)).toBe(true);
   });
 
-  it("updates SidebarFooter, AdaptiveWorkspaceChrome, layoutMode, and overlay targets across 600px resizes", async () => {
+  it("updates SidebarFooter, AdaptiveWorkspaceChrome, and overlay targets across 600px resizes", async () => {
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -359,7 +359,6 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sync-header-compact"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).not.toBeNull();
-    expect(useWorkspaceLayoutStore.getState().layoutMode).toBe("split-panes");
 
     // Showing the Usage sidebar row removes the duplicate footer icon while keeping the full header.
     await act(async () => {
@@ -368,22 +367,24 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).toBeNull();
     expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
 
-    // Crossing below 600px switches AdaptiveWorkspaceChrome to compact and updates layoutMode synchronously.
+    // Crossing below 600px switches AdaptiveWorkspaceChrome to compact synchronously.
     await setBrowserViewport(480, 800);
-    await expect.poll(() => useWorkspaceLayoutStore.getState().layoutMode).toBe("compact");
-    expect(container.querySelector('[data-testid="sync-header-compact"]')).not.toBeNull();
+    await expect
+      .poll(() => container.querySelector('[data-testid="sync-header-compact"]'))
+      .not.toBeNull();
     expect(container.querySelector('[data-testid="sync-header-full"]')).toBeNull();
 
-    // Widening back above 600px drops stale compact file-explorer overlay and restores split-panes.
+    // Widening back above 600px drops stale compact file-explorer overlay via single reconcile owner.
     act(() => {
       usePanelStore.getState().showMobileFileExplorer();
     });
     expect(usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
 
     await setBrowserViewport(1280, 800);
-    await expect.poll(() => useWorkspaceLayoutStore.getState().layoutMode).toBe("split-panes");
-    expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
-    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    await expect
+      .poll(() => container.querySelector('[data-testid="sync-header-full"]'))
+      .not.toBeNull();
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
     expect(usePanelStore.getState().mobilePanel.immediate).toBe(true);
 
     // Portrait with agent-list overlay open -> landscape with docked sidebar drops agent-list
@@ -727,5 +728,87 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     } finally {
       usePanelStore.setState(initialPanelState, true);
     }
+  });
+
+  it("does not rerender retained offscreen workspaces inside ShellLayoutFreezeBoundary on shell resize", async () => {
+    await setBrowserViewport(1280, 800);
+    let focusedCommits = 0;
+    let retainedCommits = 0;
+    const onWorkspaceARender = () => {
+      focusedCommits += 1;
+    };
+    const onWorkspaceBRender = () => {
+      retainedCommits += 1;
+    };
+    const compactHeaderA = <View testID="ws-a-compact" />;
+    const compactHeaderB = <View testID="ws-b-compact" />;
+
+    function WorkspaceDeckFreezeHarness({ activeId }: { activeId: "a" | "b" }) {
+      const intent = useMemo(() => makeIntent({ leadingWantedDocked: true }), []);
+      const paneA = useMemo(
+        () => (
+          <View>
+            <Profiler id="workspace-a" onRender={onWorkspaceARender}>
+              <AdaptiveWorkspaceChrome compactHeader={compactHeaderA}>
+                <View testID="ws-a-full" />
+              </AdaptiveWorkspaceChrome>
+            </Profiler>
+          </View>
+        ),
+        [],
+      );
+      const paneB = useMemo(
+        () => (
+          <View>
+            <Profiler id="workspace-b" onRender={onWorkspaceBRender}>
+              <AdaptiveWorkspaceChrome compactHeader={compactHeaderB}>
+                <View testID="ws-b-full" />
+              </AdaptiveWorkspaceChrome>
+            </Profiler>
+          </View>
+        ),
+        [],
+      );
+      return (
+        <SafeAreaInsetsContext.Provider value={ZERO_SAFE_AREA_INSETS}>
+          <ViewportProvider>
+            <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+              <ShellLayoutFreezeBoundary frozen={activeId !== "a"}>
+                {paneA}
+              </ShellLayoutFreezeBoundary>
+              <ShellLayoutFreezeBoundary frozen={activeId !== "b"}>
+                {paneB}
+              </ShellLayoutFreezeBoundary>
+            </ShellLayoutProvider>
+          </ViewportProvider>
+        </SafeAreaInsetsContext.Provider>
+      );
+    }
+
+    await act(async () => {
+      root.render(<WorkspaceDeckFreezeHarness activeId="a" />);
+    });
+    expect(container.querySelector('[data-testid="ws-a-full"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="ws-b-full"]')).not.toBeNull();
+
+    const focusedBeforeResize = focusedCommits;
+    const retainedBeforeResize = retainedCommits;
+
+    // Resize repeatedly across 600px while workspace B is retained offscreen.
+    await setBrowserViewport(800, 1280);
+    await setBrowserViewport(480, 800);
+    await expect.poll(() => container.querySelector('[data-testid="ws-a-compact"]')).not.toBeNull();
+
+    expect(focusedCommits).toBeGreaterThan(focusedBeforeResize);
+    // Retained offscreen workspace skipped every shell-resize rerender.
+    expect(retainedCommits).toBe(retainedBeforeResize);
+    expect(container.querySelector('[data-testid="ws-b-full"]')).not.toBeNull();
+
+    // Switching focus to workspace B unfreezes it immediately to the settled 480px compact header.
+    await act(async () => {
+      root.render(<WorkspaceDeckFreezeHarness activeId="b" />);
+    });
+    expect(container.querySelector('[data-testid="ws-b-compact"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="ws-b-full"]')).toBeNull();
   });
 });

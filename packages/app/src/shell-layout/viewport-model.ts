@@ -15,6 +15,12 @@ import type {
 /** Below 600pt sidebars overlay the workspace; at or above 600pt they can dock. */
 export const COMPACT_VIEWPORT_MAX_WIDTH = 600;
 
+/** Minimum center column width preserved when clamping a docked leading sidebar. */
+export const MIN_DESKTOP_CENTER_WIDTH = 400;
+
+/** Minimum viewport width at which desktop inline sidebar workspace renaming is enabled. */
+export const INLINE_WORKSPACE_RENAME_MIN_WIDTH = 992;
+
 export const ZERO_SAFE_AREA_INSETS: Readonly<EdgeInsets> = Object.freeze({
   top: 0,
   right: 0,
@@ -52,7 +58,6 @@ export function buildViewportSnapshotFromNative(input: {
         width: fallbackWindow.width,
         height: fallbackWindow.height,
         safeArea: fallbackInsets,
-        windowSafeArea: fallbackInsets,
         topBand: null,
         divisions: EMPTY_RECTS,
         verticalBarEdge: "none",
@@ -77,7 +82,6 @@ export function buildViewportSnapshotFromNative(input: {
       width: nativeEvent.bounds.width,
       height: nativeEvent.bounds.height,
       safeArea: resolvedInsets,
-      windowSafeArea: resolvedInsets,
       topBand,
       divisions: nativeEvent.divisions,
       verticalBarEdge: nativeEvent.verticalBarEdge,
@@ -130,7 +134,6 @@ export function buildViewportSnapshotFromWeb(input: {
     width: input.width,
     height: input.height,
     safeArea,
-    windowSafeArea: safeArea,
     topBand: null,
     divisions: EMPTY_RECTS,
     verticalBarEdge: "none",
@@ -212,7 +215,6 @@ export function areViewportSnapshotsEqual(a: ViewportSnapshot, b: ViewportSnapsh
     a.fontScale === b.fontScale &&
     a.verticalBarEdge === b.verticalBarEdge &&
     areInsetsEqual(a.safeArea, b.safeArea) &&
-    areInsetsEqual(a.windowSafeArea, b.windowSafeArea) &&
     areTopBandsEqual(a.topBand, b.topBand) &&
     areRectsEqual(a.verticalBar, b.verticalBar) &&
     areRectArraysEqual(a.divisions, b.divisions) &&

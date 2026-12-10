@@ -1,7 +1,8 @@
 import { useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
+import { useIsLeadingResizeActive, useTrailingRegionLayout } from "./provider";
 import type { RegionGeometry } from "./types";
 
 export interface RegionSlotProps {
@@ -53,6 +54,36 @@ export function RegionSlot({ geometry, children, testID }: RegionSlotProps) {
   );
 }
 
+export interface CenterSlotProps {
+  children: ReactNode;
+  testID?: string;
+}
+
+/**
+ * Shell-owned host for the center navigator column (center + trailing row).
+ *
+ * On native, `react-native-screens` caches a Screen's Yoga width until its post-commit native
+ * `onLayout` runs, briefly crushing or clipping the active screen (Workspace, Settings, Schedules,
+ * Projects, Open Project) when the leading sidebar docks or yields. Pinning the settled row width
+ * from `ShellLayout` while idle lets Yoga commit the exact allocation on Frame 1, while releasing
+ * to `flex: 1` during an active leading-sidebar drag so the navigator tracks the live spacer.
+ */
+export function CenterSlot({ children, testID }: CenterSlotProps) {
+  const trailing = useTrailingRegionLayout();
+  const isLeadingResizing = useIsLeadingResizeActive();
+  const pinnedWidth =
+    isNative && !isLeadingResizing && trailing.containerWidth > 0 ? trailing.containerWidth : null;
+  const slotStyle = useMemo(
+    () => (pinnedWidth !== null ? [styles.center, { width: pinnedWidth }] : styles.center),
+    [pinnedWidth],
+  );
+  return (
+    <View collapsable={false} testID={testID} style={slotStyle}>
+      {children}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   dock: {
     position: "relative",
@@ -70,5 +101,10 @@ const styles = StyleSheet.create({
   },
   hidden: {
     display: "none",
+  },
+  center: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
   },
 });

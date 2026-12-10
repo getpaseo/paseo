@@ -5,9 +5,13 @@ export {
 } from "./layout-mode";
 export {
   mobilePanelTargetToShellOverlay,
+  reconcileOverlayIntent,
+  ShellLayoutFreezeBoundary,
   ShellLayoutProvider,
+  shellOverlayToMobilePanelTarget,
   useCenterChromeLayout,
   useCenterRegionLayout,
+  useEffectiveOverlay,
   useIsLeadingResizeActive,
   useLeadingPresentation,
   useLeadingRegionLayout,
@@ -17,10 +21,9 @@ export {
   useTrailingRegionLayout,
   type ShellLayoutProviderProps,
 } from "./provider";
-export { RegionSlot, type RegionSlotProps } from "./region-slot";
+export { CenterSlot, RegionSlot, type CenterSlotProps, type RegionSlotProps } from "./region-slot";
 export { ResizableDockFrame, type ResizableDockFrameProps } from "./resizable-dock-frame";
 export { solveShellLayout } from "./solver";
-export { syncShellStoresForViewportWidth } from "./store-sync";
 export type {
   ActiveShellOverlay,
   CenterChromeGeometry,
@@ -43,8 +46,14 @@ export type {
 } from "./types";
 export {
   CompactViewportContext,
+  readCurrentViewportSnapshot,
   useIsCompactViewport,
   useViewportSnapshot,
   ViewportContext,
 } from "./viewport-context";
-export { COMPACT_VIEWPORT_MAX_WIDTH, isCompactViewportWidth } from "./viewport-model";
+export {
+  COMPACT_VIEWPORT_MAX_WIDTH,
+  INLINE_WORKSPACE_RENAME_MIN_WIDTH,
+  isCompactViewportWidth,
+  MIN_DESKTOP_CENTER_WIDTH,
+} from "./viewport-model";

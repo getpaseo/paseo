@@ -92,6 +92,34 @@ export function dropOverlayAgentList(selection: MobilePanelSelection): MobilePan
   };
 }
 
+/**
+ * Reconciles transient overlay targets against the solved shell placements in one atomic update.
+ * Drops any overlay target whose region no longer presents as an overlay (or suspended behind
+ * compact Settings), and bumps revision with `immediate: true` when leading loses overlay
+ * eligibility so in-flight opening gestures are invalidated immediately.
+ */
+export function reconcileOverlayTarget(
+  selection: MobilePanelSelection,
+  input: {
+    allowLeading: boolean;
+    allowTrailing: boolean;
+    invalidateLeadingGesture: boolean;
+  },
+): MobilePanelSelection {
+  const dropLeading = !input.allowLeading && selection.target === "agent-list";
+  const dropTrailing = !input.allowTrailing && selection.target === "file-explorer";
+  const nextTarget: MobilePanelView = dropLeading || dropTrailing ? "agent" : selection.target;
+  const mustInvalidate = input.invalidateLeadingGesture && !input.allowLeading;
+  if (nextTarget === selection.target && !mustInvalidate) {
+    return selection;
+  }
+  return {
+    target: nextTarget,
+    revision: selection.revision + 1,
+    immediate: true,
+  };
+}
+
 const ExplorerTabSchema = z.enum(["changes", "files", "pr"]);
 const DesktopSidebarStorageSchema = z.strictObject({
   agentListOpen: z.boolean().optional(),

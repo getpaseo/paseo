@@ -1,13 +1,12 @@
 import {
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   type ComponentType,
   type ReactNode,
 } from "react";
 import {
-  Dimensions,
   StyleSheet,
   useWindowDimensions,
   View,
@@ -16,9 +15,12 @@ import {
 } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { TopBandContext, WindowInsetsContext, WindowLayoutContext } from "@/window-layout/context";
-import { syncShellStoresForViewportWidth } from "./store-sync";
 import type { NativeWindowGeometryEvent } from "./types";
-import { CompactViewportContext, ViewportContext } from "./viewport-context";
+import {
+  CompactViewportContext,
+  publishCurrentViewportSnapshot,
+  ViewportContext,
+} from "./viewport-context";
 import {
   areNativeGeometryEventsEqual,
   buildViewportSnapshotFromNative,
@@ -34,13 +36,6 @@ function FallbackNativeViewportProvider({ children }: { children: ReactNode }) {
   const { width, height, fontScale } = useWindowDimensions();
   const { top, right, bottom, left } = useSafeAreaInsets();
 
-  useEffect(() => {
-    syncShellStoresForViewportWidth(Dimensions.get("window").width);
-    const subscription = Dimensions.addEventListener("change", ({ window }) => {
-      syncShellStoresForViewportWidth(window.width);
-    });
-    return () => subscription.remove();
-  }, []);
   const { snapshot } = useMemo(
     () =>
       buildViewportSnapshotFromNative({
@@ -51,6 +46,13 @@ function FallbackNativeViewportProvider({ children }: { children: ReactNode }) {
     [width, height, fontScale, top, right, bottom, left],
   );
 
+  useLayoutEffect(() => {
+    publishCurrentViewportSnapshot(snapshot);
+    return () => {
+      publishCurrentViewportSnapshot(null);
+    };
+  }, [snapshot]);
+
   const isCompact = isCompactViewportWidth(snapshot.width);
 
   return (
@@ -58,7 +60,7 @@ function FallbackNativeViewportProvider({ children }: { children: ReactNode }) {
       <CompactViewportContext.Provider value={isCompact}>
         <TopBandContext.Provider value={null}>
           <WindowLayoutContext.Provider value={null}>
-            <WindowInsetsContext.Provider value={snapshot.windowSafeArea}>
+            <WindowInsetsContext.Provider value={snapshot.safeArea}>
               {children}
             </WindowInsetsContext.Provider>
           </WindowLayoutContext.Provider>
@@ -78,9 +80,6 @@ function AtomicNativeViewportProvider({
   const [nativeEvent, setNativeEvent] = useState<NativeWindowGeometryEvent | null>(null);
   const onGeometryChange = useCallback((event: NativeSyntheticEvent<NativeWindowGeometryEvent>) => {
     const next = event.nativeEvent;
-    if (next.bounds.width > 0 && next.bounds.height > 0) {
-      syncShellStoresForViewportWidth(next.bounds.width);
-    }
     setNativeEvent((current) => (areNativeGeometryEventsEqual(current, next) ? current : next));
   }, []);
 
@@ -134,6 +133,13 @@ function AtomicNativeViewportProvider({
     ],
   );
 
+  useLayoutEffect(() => {
+    publishCurrentViewportSnapshot(resolved.snapshot);
+    return () => {
+      publishCurrentViewportSnapshot(null);
+    };
+  }, [resolved.snapshot]);
+
   const isCompact = isCompactViewportWidth(resolved.snapshot.width);
 
   return (
@@ -147,7 +153,7 @@ function AtomicNativeViewportProvider({
         <CompactViewportContext.Provider value={isCompact}>
           <WindowLayoutContext.Provider value={resolved.windowLayout}>
             <TopBandContext.Provider value={resolved.snapshot.topBand}>
-              <WindowInsetsContext.Provider value={resolved.snapshot.windowSafeArea}>
+              <WindowInsetsContext.Provider value={resolved.snapshot.safeArea}>
                 <SafeAreaInsetsContext.Provider value={resolved.snapshot.safeArea}>
                   {children}
                 </SafeAreaInsetsContext.Provider>

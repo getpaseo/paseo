@@ -12,8 +12,6 @@ export interface ViewportSnapshot {
   readonly width: number;
   readonly height: number;
   readonly safeArea: Readonly<EdgeInsets>;
-  /** Safe area before any inner surface consumes edges; used by full-bleed overlays. */
-  readonly windowSafeArea: Readonly<EdgeInsets>;
   readonly topBand: TopBand | null;
   readonly divisions: readonly WindowLayoutRect[];
   readonly verticalBarEdge: "none" | "leading" | "trailing";
@@ -109,6 +107,8 @@ export interface CenterRegionGeometry extends RegionGeometry {
 
 export interface TrailingRegionGeometry extends RegionGeometry {
   readonly resizable: boolean;
+  /** Minimum width enforced for the active trailing panel (used by resize clamping). */
+  readonly minWidth: number;
   /** Total content row width shared by center and docked trailing (used for resize clamping). */
   readonly containerWidth: number;
   /** Exact width available to the trailing pane's tab rail after top-right chrome obstruction. */

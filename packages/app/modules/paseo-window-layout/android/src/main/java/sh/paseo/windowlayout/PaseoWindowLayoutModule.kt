@@ -70,9 +70,8 @@ class WindowLayoutView(
   override fun onConfigurationChanged(newConfig: Configuration?) {
     super.onConfigurationChanged(newConfig)
     // Do not publish mid-rotation before the layout pass and insets settle; ask Android to
-    // run insets + layout so publish() collects bounds and insets from the same settled pass.
+    // re-apply insets so publish() collects settled bounds, insets, and fontScale together.
     ViewCompat.requestApplyInsets(this)
-    requestLayout()
   }
 
   private fun startWindowInfoCollection() {

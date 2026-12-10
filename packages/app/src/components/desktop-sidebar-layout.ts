@@ -1,6 +1,7 @@
+import { MIN_DESKTOP_CENTER_WIDTH } from "@/shell-layout/viewport-model";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 
-export const MIN_DESKTOP_CENTER_WIDTH = 400;
+export { MIN_DESKTOP_CENTER_WIDTH };
 
 /**
  * The overlay sidebar starts at the window's left edge, over the workspace's safe-area padding, so

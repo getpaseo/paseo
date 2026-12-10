@@ -180,17 +180,14 @@ function MermaidDiagramViewer({
     [rendered],
   );
 
-  const { windowSafeArea } = useViewportSnapshot();
+  const { safeArea } = useViewportSnapshot();
   const webViewStyle = useMemo(
-    () => [
-      viewerStyles.webView,
-      { marginTop: windowSafeArea.top, marginBottom: windowSafeArea.bottom },
-    ],
-    [windowSafeArea.bottom, windowSafeArea.top],
+    () => [viewerStyles.webView, { marginTop: safeArea.top, marginBottom: safeArea.bottom }],
+    [safeArea.bottom, safeArea.top],
   );
   const actionsStyle = useMemo(
-    () => [viewerStyles.actions, { top: windowSafeArea.top + 12 }],
-    [windowSafeArea.top],
+    () => [viewerStyles.actions, { top: safeArea.top + 12 }],
+    [safeArea.top],
   );
 
   return (

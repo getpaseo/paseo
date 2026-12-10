@@ -52,6 +52,12 @@ const ThemedBlur = withUnistyles(BlurView);
 
 There is no escape hatch. If none of (1)–(3) fit, the problem is upstream — fix it there or file an issue. The hook is not on the table.
 
+## Native Stylesheets Are Theme-Only
+
+Do not use Unistyles breakpoint objects (`{ xs: ..., md: ... }`) or runtime geometry (`rt.screen`, `rt.insets`, `UnistylesRuntime.breakpoint`) in native `StyleSheet.create` definitions or render logic. Unistyles propagates breakpoint and inset updates on a separate native clock from `ViewportProvider` (`packages/app/src/shell-layout/`), producing multi-frame jumps during rotation and fold/unfold.
+
+Read responsive layout and safe areas from `useShellLayout()`, `useIsCompactFormFactor()`, `useViewportSnapshot()`, or `readCurrentViewportSnapshot()` (for non-hook reads). `packages/app/src/styles/unistyles-native-breakpoints.test.ts` fails CI if any native stylesheet registers breakpoint or runtime-geometry dependencies.
+
 ## How Updates Propagate
 
 For standard React Native components, the [Unistyles Babel plugin](https://www.unistyl.es/v3/other/babel-plugin) rewrites imports such as `View`, `Text`, `Pressable`, and `ScrollView` to Unistyles-aware component factories. On native, those factories borrow the component ref and register the `style` prop with the ShadowRegistry. The upstream ["Why my view doesn't update?"](https://www.unistyl.es/v3/guides/why-my-view-doesnt-update) guide describes this as the ShadowTree update path that avoids unnecessary React re-renders.

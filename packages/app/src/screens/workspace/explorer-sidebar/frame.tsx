@@ -8,7 +8,6 @@ import {
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { RetainedPanelActivity } from "@/components/retained-panel";
-import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
 import { useTrailingRegionLayout } from "@/shell-layout/provider";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -18,28 +17,19 @@ import type { ExplorerFrameProps } from "./frame-props";
 function ExplorerFrameBase({
   children,
   surfaceColor,
-  presentation,
-  isOpen,
   isWorkspaceActive,
   persistenceKey,
-  minWidth,
 }: ExplorerFrameProps) {
   const trailing = useTrailingRegionLayout();
   const containerWidth = trailing.containerWidth;
-  const overlay = presentation === "overlay";
+  const overlay = trailing.placement === "overlay";
+  const dockOpen = trailing.placement === "dock";
   const settledOpen = useIsMobilePanelActive("file-explorer");
-  const active = isWorkspaceActive && (overlay ? settledOpen : isOpen);
-  const resizeEnabled = isWorkspaceActive && !overlay && isOpen;
+  const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
+  const resizeEnabled = isWorkspaceActive && dockOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
-  const storedWidth = useWorkspaceLayoutStore(
-    (state) => state.explorerSidebarWidthByWorkspace[persistenceKey],
-  );
   const resize = useWorkspaceLayoutStore((state) => state.resizeExplorerSidebar);
-  const resolvedWidth = resolveExplorerSidebarWidth({
-    requestedWidth: storedWidth,
-    containerWidth,
-    minWidth,
-  });
+  const resolvedWidth = trailing.width;
   const onResize = useCallback(
     (width: number) => {
       if (width === resolvedWidth) return;
@@ -49,7 +39,7 @@ function ExplorerFrameBase({
   );
   const geometry = useExplorerGeometry({
     width: resolvedWidth,
-    minWidth,
+    minWidth: trailing.minWidth,
     containerWidth,
     insets: trailing.insets,
     overlay,
@@ -62,8 +52,8 @@ function ExplorerFrameBase({
         <MobilePanelOverlay
           panel="file-explorer"
           closeGesture={gesture}
-          presentation={presentation}
-          dockVisible={isOpen}
+          presentation={overlay ? "overlay" : "dock"}
+          dockVisible={dockOpen}
           panelStyle={[{ backgroundColor: surfaceColor }, geometry.panelStyle]}
         >
           <ResizableDockFrame

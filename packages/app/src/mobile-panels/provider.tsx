@@ -1,7 +1,9 @@
-import { useLeadingRegionLayout } from "@/shell-layout/provider";
-import type { RegionPlacement } from "@/shell-layout/types";
+import {
+  shellOverlayToMobilePanelTarget,
+  useEffectiveOverlay,
+  useLeadingRegionLayout,
+} from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
-import { isCompactViewportWidth } from "@/shell-layout/viewport-model";
 import { subscribeMobilePanelSelection } from "./selection";
 
 import {
@@ -80,33 +82,15 @@ interface FinishGestureInput {
 
 const MobilePanelsContext = createContext<MobilePanelsRuntime | null>(null);
 
-function resolveEffectiveMobilePanelTarget(input: {
-  currentTarget: MobilePanelView;
-  leadingPlacement: RegionPlacement;
-  leadingSuspended: boolean;
-  isCompact: boolean;
-}): MobilePanelView {
-  if (
-    input.currentTarget === "agent-list" &&
-    (input.leadingPlacement === "overlay" || input.leadingSuspended)
-  ) {
-    return "agent-list";
-  }
-  if (input.currentTarget === "file-explorer" && input.isCompact) {
-    return "file-explorer";
-  }
-  return "agent";
-}
-
 export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leading = useLeadingRegionLayout();
+  const effectiveOverlay = useEffectiveOverlay();
   const viewport = useViewportSnapshot();
   const windowWidth = viewport.width;
-  const isCompact = isCompactViewportWidth(viewport.width);
   const leftPanelWidth = leading.width;
   const leadingDisallowsOverlay = !leading.suspended && leading.placement !== "overlay";
   const prevViewportRef = useRef(viewport);
-  const initialSelection = useRef(usePanelStore.getState().mobilePanel).current;
+  const [initialSelection] = useState(() => usePanelStore.getState().mobilePanel);
   const position = useSharedValue(getMobilePanelAnchor(initialSelection.target));
   const motionState = useSharedValue(createMobilePanelMotionState(initialSelection));
   const openGesturesBlocked = useSharedValue(false);
@@ -219,21 +203,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       return;
     }
     const selection = usePanelStore.getState().mobilePanel;
-    const settledTarget = resolveEffectiveMobilePanelTarget({
-      currentTarget: selection.target,
-      leadingPlacement: leading.placement,
-      leadingSuspended: leading.suspended,
-      isCompact,
-    });
-    if (
-      !viewportChanged &&
-      settledTarget === selection.target &&
-      settledPanel.getState().target === settledTarget
-    ) {
-      // Leading disallowed overlay while already closed — still snap any in-flight drag back to 0.
-      scheduleOnUI(snapToTargetOnUI, settledTarget, selection.revision);
-      return;
-    }
+    const settledTarget = shellOverlayToMobilePanelTarget(effectiveOverlay);
     scheduleOnUI(snapToTargetOnUI, settledTarget, selection.revision);
     if (
       settledPanel.getState().target !== settledTarget ||
@@ -241,15 +211,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     ) {
       settledPanel.setState({ target: settledTarget, revision: selection.revision });
     }
-  }, [
-    isCompact,
-    leading.placement,
-    leading.suspended,
-    leadingDisallowsOverlay,
-    settledPanel,
-    snapToTargetOnUI,
-    viewport,
-  ]);
+  }, [effectiveOverlay, leadingDisallowsOverlay, settledPanel, snapToTargetOnUI, viewport]);
 
   useLayoutEffect(() => {
     return subscribeMobilePanelSelection((selection) => {
@@ -381,7 +343,7 @@ export { useIsMobilePanelActive, useSettledMobilePanel };
 
 export function useBlockMobilePanelOpenGestures(blocked: boolean): void {
   const { setOpenGestureBlocked } = useMobilePanelsRuntime();
-  const owner = useRef(Symbol("mobile-panel-open-gesture-blocker")).current;
+  const [owner] = useState(() => Symbol("mobile-panel-open-gesture-blocker"));
 
   useLayoutEffect(() => {
     setOpenGestureBlocked(owner, blocked);

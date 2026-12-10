@@ -54,7 +54,7 @@ it("sizes dock allocation synchronously on Frame 1 from ShellLayout without onLa
     return (
       <View style={WORKSPACE_STYLE}>
         <View role="main" style={FILL} />
-        <ExplorerFrame presentation="dock" isWorkspaceActive isOpen persistenceKey="workspace">
+        <ExplorerFrame isWorkspaceActive persistenceKey="workspace">
           <View role="complementary" style={FILL} />
         </ExplorerFrame>
       </View>
@@ -116,12 +116,7 @@ it("eliminates #9465 narrow-then-wide jump when opening Explorer on an 800px por
           <MobilePanelsProvider>
             <View style={WORKSPACE_STYLE}>
               <View role="main" style={FILL} />
-              <ExplorerFrame
-                presentation="dock"
-                isWorkspaceActive
-                isOpen={open}
-                persistenceKey="portrait-ws"
-              >
+              <ExplorerFrame isWorkspaceActive persistenceKey="portrait-ws">
                 <View role="complementary" style={FILL} />
               </ExplorerFrame>
             </View>
@@ -158,28 +153,34 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
   document.body.appendChild(host);
   const root = createRoot(host);
 
+  function ExplorerWithStoreIntent({ minWidth }: { minWidth?: number }) {
+    const storedWidth = useWorkspaceLayoutStore(
+      (state) => state.explorerSidebarWidthByWorkspace["srv:ws"],
+    );
+    return (
+      <ShellLayoutProvider
+        intent={makeIntent({
+          trailingPreferredWidth: storedWidth ?? 320,
+          trailingMinWidth: minWidth ?? 240,
+        })}
+        reconcileOverlayStore={false}
+      >
+        <MobilePanelsProvider>
+          <View style={WORKSPACE_STYLE}>
+            <View role="main" style={FILL} />
+            <ExplorerFrame isWorkspaceActive persistenceKey="srv:ws">
+              <View role="complementary" style={FILL} />
+            </ExplorerFrame>
+          </View>
+        </MobilePanelsProvider>
+      </ShellLayoutProvider>
+    );
+  }
+
   function renderFrame(minWidth?: number) {
     return (
       <ViewportProvider>
-        <ShellLayoutProvider
-          intent={makeIntent({ trailingMinWidth: minWidth ?? 240 })}
-          reconcileOverlayStore={false}
-        >
-          <MobilePanelsProvider>
-            <View style={WORKSPACE_STYLE}>
-              <View role="main" style={FILL} />
-              <ExplorerFrame
-                presentation="dock"
-                isWorkspaceActive
-                isOpen
-                persistenceKey="srv:ws"
-                minWidth={minWidth}
-              >
-                <View role="complementary" style={FILL} />
-              </ExplorerFrame>
-            </View>
-          </MobilePanelsProvider>
-        </ShellLayoutProvider>
+        <ExplorerWithStoreIntent minWidth={minWidth} />
       </ViewportProvider>
     );
   }

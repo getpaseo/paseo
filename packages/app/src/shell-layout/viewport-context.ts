@@ -17,9 +17,30 @@ export const ViewportContext = createContext<ViewportSnapshot | null>(null);
  */
 export const CompactViewportContext = createContext<boolean | null>(null);
 
+/**
+ * Separate frozen context lane used inside `ShellLayoutFreezeBoundary`.
+ * React 19 lazy context propagation walks past shadowed inner providers of the same Context
+ * object when an outer provider changes; reading a distinct Context inside the freeze boundary
+ * keeps retained offscreen subtrees completely isolated from outer viewport/shell updates.
+ */
+export const FreezeBoundaryActiveContext = createContext<boolean>(false);
+export const FrozenViewportContext = createContext<ViewportSnapshot | null>(null);
+export const FrozenCompactViewportContext = createContext<boolean | null>(null);
+
 let cachedFallbackSnapshot: ViewportSnapshot | null = null;
+let publishedViewportSnapshot: ViewportSnapshot | null = null;
 const fallbackListeners = new Set<() => void>();
 let dimensionsSubscription: { remove: () => void } | null = null;
+
+/** Publishes the active provider's latest atomic snapshot for imperative non-hook readers. */
+export function publishCurrentViewportSnapshot(snapshot: ViewportSnapshot | null): void {
+  publishedViewportSnapshot = snapshot;
+}
+
+/** Reads the latest viewport snapshot synchronously without subscribing a component to updates. */
+export function readCurrentViewportSnapshot(): ViewportSnapshot {
+  return publishedViewportSnapshot ?? readFallbackViewportSnapshot();
+}
 
 export function readFallbackViewportSnapshot(): ViewportSnapshot {
   const { width, height, fontScale } = Dimensions.get("window");
@@ -69,7 +90,8 @@ function noopSubscribe(): () => void {
  * extra listeners on the app hot path.
  */
 export function useViewportSnapshot(): ViewportSnapshot {
-  const snapshot = useContext(ViewportContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const snapshot = useContext(insideFreezeBoundary ? FrozenViewportContext : ViewportContext);
   return useSyncExternalStore(
     snapshot !== null ? noopSubscribe : subscribeFallbackViewport,
     snapshot !== null ? () => snapshot : readFallbackViewportSnapshot,
@@ -83,7 +105,10 @@ export function useViewportSnapshot(): ViewportSnapshot {
  * unrelated viewport properties change.
  */
 export function useIsCompactViewport(): boolean {
-  const isCompact = useContext(CompactViewportContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const isCompact = useContext(
+    insideFreezeBoundary ? FrozenCompactViewportContext : CompactViewportContext,
+  );
   return useSyncExternalStore(
     isCompact !== null ? noopSubscribe : subscribeFallbackViewport,
     isCompact !== null ? () => isCompact : getFallbackIsCompact,

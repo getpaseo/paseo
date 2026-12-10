@@ -17,7 +17,6 @@ import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { ExplorerSidebarDock } from "@/screens/workspace/explorer-sidebar";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { ExplorerFrame } from "./explorer-sidebar/frame";
-import { useExplorerActivePanelMinWidth } from "./explorer-sidebar/active-panel-min-width";
 import { WorkspaceTabDragScope } from "@/components/workspace-tab-drag-scope";
 import {
   WorkspaceComposerEditingSessionsProvider,
@@ -43,17 +42,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { MenuHeader } from "@/components/headers/menu-header";
-import {
-  useCenterChromeLayout,
-  useIsLeadingResizeActive,
-  useTrailingRegionLayout,
-} from "@/shell-layout/provider";
+import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
+import { useCenterChromeLayout } from "@/shell-layout/provider";
 import { supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import {
@@ -1065,16 +1060,6 @@ function isFocusedWorkspaceRoute(input: {
   return input.isRouteFocused && input.serverId !== "" && input.workspaceId !== "";
 }
 
-function resolveNativeSettledRowWidth(input: {
-  isLeadingResizing: boolean;
-  containerWidth: number;
-}): number | null {
-  if (!isNative || input.isLeadingResizing || input.containerWidth <= 0) {
-    return null;
-  }
-  return input.containerWidth;
-}
-
 function resolveCenterColumnChromeState(input: {
   isMobile: boolean;
   rendersDesktopSplitContent: boolean;
@@ -1103,15 +1088,12 @@ function WorkspaceScreenContent({
   isRouteFocused,
 }: WorkspaceScreenContentProps) {
   const { t } = useTranslation();
-  const _insets = useSafeAreaInsets();
   const centerChrome = useCenterChromeLayout();
-  const trailingLayout = useTrailingRegionLayout();
-  const isLeadingResizing = useIsLeadingResizeActive();
   const workspaceActionsInBar = centerChrome.actionsPlacement === "vertical-bar";
   const toast = useToast();
   const isMobile = useIsCompactFormFactor();
   const canRenderDesktopPaneSplits = supportsDesktopPaneSplits();
-  const layoutMode = useWorkspaceLayoutStore((state) => state.layoutMode);
+  const layoutMode = resolveWorkspaceLayoutMode({ canDockSidebars: !isMobile });
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const desktopFocusModeEnabled = isFocusModeEnabled && !isMobile;
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
@@ -2897,22 +2879,7 @@ function WorkspaceScreenContent({
     [focusedPaneId, handleReorderTabsInPane],
   );
 
-  // On native, react-native-screens caches the Screen's Yoga width until its post-commit native
-  // onLayout runs, which briefly crushes or clips the workspace row when the leading sidebar docks
-  // or yields. Pinning the settled workspace row width from ShellLayout (while idle) lets Yoga
-  // commit the exact center + trailing allocation on Frame 1.
-  const nativeSettledRowWidth = resolveNativeSettledRowWidth({
-    isLeadingResizing,
-    containerWidth: trailingLayout.containerWidth,
-  });
-  const containerStyle = useMemo(
-    () => [
-      styles.container,
-      styles.containerWorkspaceBackground,
-      nativeSettledRowWidth !== null ? { width: nativeSettledRowWidth } : null,
-    ],
-    [nativeSettledRowWidth],
-  );
+  const containerStyle = useMemo(() => [styles.container, styles.containerWorkspaceBackground], []);
 
   const workspaceScreenGate = renderWorkspaceRouteGate({
     serverId: normalizedServerId,
@@ -3424,12 +3391,6 @@ function WorkspaceScreenContent({
         : null,
     [workspaceLayout, explorerSidebarPaneId],
   );
-  const explorerMinWidth = useExplorerActivePanelMinWidth({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
-    pane: explorerPane,
-    tabs: uiTabs,
-  });
 
   const sharedExplorer = useMemo(() => {
     if (!explorerPane || !persistenceKey) return null;
@@ -3462,27 +3423,19 @@ function WorkspaceScreenContent({
       />
     );
     return (
-      <ExplorerFrame
-        presentation={isMobile ? "overlay" : "dock"}
-        isWorkspaceActive={isRouteFocused}
-        persistenceKey={persistenceKey}
-        isOpen={isExplorerSidebarShowing && !desktopFocusModeEnabled}
-        minWidth={explorerMinWidth}
-      >
+      <ExplorerFrame isWorkspaceActive={isRouteFocused} persistenceKey={persistenceKey}>
         {dock}
       </ExplorerFrame>
     );
   }, [
     explorerPane,
     persistenceKey,
-    isMobile,
     uiTabs,
     normalizedServerId,
     normalizedWorkspaceId,
     isRouteFocused,
     isPaneRouteFocused,
     effectivePaneFocusSuspended,
-    isExplorerSidebarShowing,
     closingTabIds,
     hoveredCloseTabKey,
     selectTabInPane,
@@ -3500,8 +3453,6 @@ function WorkspaceScreenContent({
     handleReorderTabsInPane,
     buildDesktopPaneContentModel,
     explorerControls.dockAction,
-    desktopFocusModeEnabled,
-    explorerMinWidth,
   ]);
 
   const { revealDirectory } = useFileExplorerActions({

@@ -50,7 +50,6 @@ describe("settings navigation sidebar handoff", () => {
 
   it("slides the sidebar back in before leaving Settings root and completes once covered", () => {
     const panels = usePanelStore.getState();
-    panels.applyPanelLayout({ isCompact: true, leftSidebar: "suspended" });
     panels.showMobileAgentList();
     const openRev = usePanelStore.getState().mobilePanel.revision;
     settingsPresentation.syncSettledPanel({ target: "agent-list", revision: openRev });
@@ -86,7 +85,6 @@ describe("settings navigation sidebar handoff", () => {
 
   it("completes immediately when returning before the sidebar open slide begins", () => {
     const panels = usePanelStore.getState();
-    panels.applyPanelLayout({ isCompact: true, leftSidebar: "suspended" });
     panels.showMobileAgentList();
     const openRev = usePanelStore.getState().mobilePanel.revision;
     settingsPresentation.syncSettledPanel({ target: "agent-list", revision: openRev });

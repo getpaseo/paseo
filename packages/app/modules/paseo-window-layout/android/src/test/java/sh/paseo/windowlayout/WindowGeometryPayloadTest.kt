@@ -52,20 +52,29 @@ class WindowGeometryPayloadTest {
   }
 
   @Test
-  fun filtersZeroWidthCreasesAndNormalizesNonZeroWindowOrigin() {
+  fun filtersZeroWidthCreasesAndPreservesWindowRelativeFoldsInNonZeroOriginWindow() {
+    // Split-screen / freeform window at screen origin (100, 50) with size 1800x1600 px.
+    // FoldingFeature.bounds from androidx.window are already window-relative (0..1800, 0..1600).
     val payload = buildWindowGeometryPayload(
       windowBoundsPx = RectPx(100, 50, 1900, 1650),
       insetsPx = InsetsPx(top = 48, right = 16, bottom = 32, left = 16),
       separatingFoldBoundsPx = listOf(
-        RectPx(1000, 50, 1000, 1650),
-        RectPx(980, 50, 1020, 1650),
+        RectPx(900, 0, 900, 1600),
+        RectPx(880, 0, 920, 1600),
+        RectPx(0, 0, 20, 1600),
       ),
       density = 2.0f,
       fontScale = 0.0f,
     )!!
 
     assertEquals(RectDp(0.0, 0.0, 900.0, 800.0), payload.bounds)
-    assertEquals(listOf(RectDp(440.0, 0.0, 20.0, 800.0)), payload.divisions)
+    assertEquals(
+      listOf(
+        RectDp(440.0, 0.0, 20.0, 800.0),
+        RectDp(0.0, 0.0, 10.0, 800.0),
+      ),
+      payload.divisions,
+    )
     assertEquals(1.0, payload.fontScale, 0.0001)
   }
 

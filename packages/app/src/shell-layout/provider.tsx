@@ -4,10 +4,16 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import type { EdgeInsets } from "react-native-safe-area-context";
+import {
+  SafeAreaInsetsContext,
+  useSafeAreaInsets,
+  type EdgeInsets,
+} from "react-native-safe-area-context";
+import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import { isWeb } from "@/constants/platform";
 import {
   DEFAULT_SIDEBAR_WIDTH,
@@ -29,18 +35,36 @@ import type {
   ViewportSnapshot,
 } from "./types";
 import {
+  FreezeBoundaryActiveContext,
+  FrozenCompactViewportContext,
+  FrozenViewportContext,
   readFallbackViewportSnapshot,
   subscribeFallbackViewport,
+  useIsCompactViewport,
   useViewportSnapshot,
 } from "./viewport-context";
 
 const ShellLayoutContext = createContext<ShellLayout | null>(null);
 const LeadingRegionContext = createContext<LeadingRegionGeometry | null>(null);
 const LeadingPresentationContext = createContext<LeftSidebarPresentation | null>(null);
+const EffectiveOverlayContext = createContext<ActiveShellOverlay | null>(null);
 const CenterRegionContext = createContext<CenterRegionGeometry | null>(null);
 const CenterChromeContext = createContext<CenterChromeGeometry | null>(null);
 const TrailingRegionContext = createContext<TrailingRegionGeometry | null>(null);
 const ShellChromeCornersContext = createContext<ShellChromeCornersLayout | null>(null);
+
+// Distinct frozen context lane for `ShellLayoutFreezeBoundary` so React 19 lazy context
+// propagation from outer live providers never wakes retained offscreen workspaces.
+const FrozenShellLayoutContext = createContext<ShellLayout | null>(null);
+const FrozenLeadingRegionContext = createContext<LeadingRegionGeometry | null>(null);
+const FrozenLeadingPresentationContext = createContext<LeftSidebarPresentation | null>(null);
+const FrozenEffectiveOverlayContext = createContext<ActiveShellOverlay | null>(null);
+const FrozenCenterRegionContext = createContext<CenterRegionGeometry | null>(null);
+const FrozenCenterChromeContext = createContext<CenterChromeGeometry | null>(null);
+const FrozenTrailingRegionContext = createContext<TrailingRegionGeometry | null>(null);
+const FrozenShellChromeCornersContext = createContext<ShellChromeCornersLayout | null>(null);
+
+const EMPTY_FOOTER_ACTIONS: readonly SidebarFooterAction[] = Object.freeze([]);
 
 interface LeadingResizeStore {
   subscribe: (listener: () => void) => () => void;
@@ -97,97 +121,184 @@ export function mobilePanelTargetToShellOverlay(target: MobilePanelView): Active
   return "none";
 }
 
-function areInsetsEqual(a: Readonly<EdgeInsets>, b: Readonly<EdgeInsets>): boolean {
-  return a.top === b.top && a.right === b.right && a.bottom === b.bottom && a.left === b.left;
+export function shellOverlayToMobilePanelTarget(overlay: ActiveShellOverlay): MobilePanelView {
+  if (overlay === "leading") return "agent-list";
+  if (overlay === "trailing") return "file-explorer";
+  return "agent";
 }
 
-function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
+/**
+ * Single write site that reconciles stale transient overlay intent in `usePanelStore` against
+ * the solved `ShellLayout` placements. A suspended compact sidebar behind Settings retains its
+ * `agent-list` target so Back from Settings returns to the open sidebar.
+ */
+export function reconcileOverlayIntent(input: {
+  layout: Pick<ShellLayout, "leading" | "trailing">;
+  leadingPreviouslyRetainedOverlay: boolean;
+}): void {
+  const allowLeading =
+    input.layout.leading.placement === "overlay" || input.layout.leading.suspended;
+  const allowTrailing = input.layout.trailing.placement === "overlay";
+  usePanelStore.getState().reconcileOverlayTarget({
+    allowLeading,
+    allowTrailing,
+    invalidateLeadingGesture: input.leadingPreviouslyRetainedOverlay && !allowLeading,
+  });
 }
 
-function areLeadingRegionsEqual(a: LeadingRegionGeometry, b: LeadingRegionGeometry): boolean {
-  return (
-    a.placement === b.placement &&
-    a.visible === b.visible &&
-    a.interactive === b.interactive &&
-    a.width === b.width &&
-    a.height === b.height &&
-    a.resizable === b.resizable &&
-    a.suspended === b.suspended &&
-    a.footerRowWidth === b.footerRowWidth &&
-    areInsetsEqual(a.insets, b.insets) &&
-    areStringArraysEqual(a.footerInlineActions, b.footerInlineActions) &&
-    areStringArraysEqual(a.footerOverflowActions, b.footerOverflowActions)
+function useMemoizedInsets(insets: Readonly<EdgeInsets>): Readonly<EdgeInsets> {
+  const { top, right, bottom, left } = insets;
+  return useMemo(() => ({ top, right, bottom, left }), [top, right, bottom, left]);
+}
+
+function useMemoizedFooterActions(
+  actions: readonly SidebarFooterAction[],
+): readonly SidebarFooterAction[] {
+  const key = actions.join(",");
+  return useMemo(
+    () => (key ? (key.split(",") as SidebarFooterAction[]) : EMPTY_FOOTER_ACTIONS),
+    [key],
   );
 }
 
-function areCenterChromeEqual(a: CenterChromeGeometry, b: CenterChromeGeometry): boolean {
-  return (
-    a.width === b.width &&
-    a.headerVariant === b.headerVariant &&
-    a.headerHeight === b.headerHeight &&
-    a.showsTabRail === b.showsTabRail &&
-    a.tabRailWidth === b.tabRailWidth &&
-    a.floatingHeader === b.floatingHeader &&
-    a.actionsPlacement === b.actionsPlacement
+function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionGeometry {
+  const insets = useMemoizedInsets(solved.insets);
+  const footerInlineActions = useMemoizedFooterActions(solved.footerInlineActions);
+  const footerOverflowActions = useMemoizedFooterActions(solved.footerOverflowActions);
+  const { placement, visible, interactive, width, height, resizable, suspended, footerRowWidth } =
+    solved;
+  return useMemo<LeadingRegionGeometry>(
+    () => ({
+      placement,
+      visible,
+      interactive,
+      width,
+      height,
+      insets,
+      resizable,
+      suspended,
+      footerRowWidth,
+      footerInlineActions,
+      footerOverflowActions,
+    }),
+    [
+      placement,
+      visible,
+      interactive,
+      width,
+      height,
+      insets,
+      resizable,
+      suspended,
+      footerRowWidth,
+      footerInlineActions,
+      footerOverflowActions,
+    ],
   );
 }
 
-function areCenterRegionsEqual(a: CenterRegionGeometry, b: CenterRegionGeometry): boolean {
-  return (
-    a.placement === b.placement &&
-    a.visible === b.visible &&
-    a.interactive === b.interactive &&
-    a.width === b.width &&
-    a.height === b.height &&
-    areInsetsEqual(a.insets, b.insets) &&
-    areCenterChromeEqual(a.chrome, b.chrome)
+function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeometry {
+  const {
+    width,
+    headerVariant,
+    headerHeight,
+    showsTabRail,
+    tabRailWidth,
+    floatingHeader,
+    actionsPlacement,
+  } = solved;
+  return useMemo<CenterChromeGeometry>(
+    () => ({
+      width,
+      headerVariant,
+      headerHeight,
+      showsTabRail,
+      tabRailWidth,
+      floatingHeader,
+      actionsPlacement,
+    }),
+    [
+      width,
+      headerVariant,
+      headerHeight,
+      showsTabRail,
+      tabRailWidth,
+      floatingHeader,
+      actionsPlacement,
+    ],
   );
 }
 
-function areTrailingRegionsEqual(a: TrailingRegionGeometry, b: TrailingRegionGeometry): boolean {
-  return (
-    a.placement === b.placement &&
-    a.visible === b.visible &&
-    a.interactive === b.interactive &&
-    a.width === b.width &&
-    a.height === b.height &&
-    a.resizable === b.resizable &&
-    a.containerWidth === b.containerWidth &&
-    a.tabRailWidth === b.tabRailWidth &&
-    areInsetsEqual(a.insets, b.insets)
+function useMemoizedCenterRegion(
+  solved: CenterRegionGeometry,
+  chrome: CenterChromeGeometry,
+): CenterRegionGeometry {
+  const insets = useMemoizedInsets(solved.insets);
+  const { placement, visible, interactive, width, height } = solved;
+  return useMemo<CenterRegionGeometry>(
+    () => ({ placement, visible, interactive, width, height, insets, chrome }),
+    [placement, visible, interactive, width, height, insets, chrome],
   );
 }
 
-function areChromeCornersEqual(a: ShellChromeCornersLayout, b: ShellChromeCornersLayout): boolean {
-  return (
-    a.leading === b.leading &&
-    a.center === b.center &&
-    a.trailing === b.trailing &&
-    a.sidebarToggleOwner === b.sidebarToggleOwner
+function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegionGeometry {
+  const insets = useMemoizedInsets(solved.insets);
+  const {
+    placement,
+    visible,
+    interactive,
+    width,
+    height,
+    resizable,
+    minWidth,
+    containerWidth,
+    tabRailWidth,
+  } = solved;
+  return useMemo<TrailingRegionGeometry>(
+    () => ({
+      placement,
+      visible,
+      interactive,
+      width,
+      height,
+      insets,
+      resizable,
+      minWidth,
+      containerWidth,
+      tabRailWidth,
+    }),
+    [
+      placement,
+      visible,
+      interactive,
+      width,
+      height,
+      insets,
+      resizable,
+      minWidth,
+      containerWidth,
+      tabRailWidth,
+    ],
   );
 }
 
-function areDivisionsEqual(
-  a: DesktopDivisionLayout | null,
-  b: DesktopDivisionLayout | null,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.sidebarWidth === b.sidebarWidth && a.gap === b.gap && a.contentWidth === b.contentWidth;
+function useMemoizedChromeCorners(solved: ShellChromeCornersLayout): ShellChromeCornersLayout {
+  const { leading, center, trailing, sidebarToggleOwner } = solved;
+  return useMemo<ShellChromeCornersLayout>(
+    () => ({ leading, center, trailing, sidebarToggleOwner }),
+    [leading, center, trailing, sidebarToggleOwner],
+  );
 }
 
-function useStableValue<T>(next: T, isEqual: (a: T, b: T) => boolean): T {
-  const ref = useRef<T>(next);
-  if (!isEqual(ref.current, next)) {
-    ref.current = next;
-  }
-  return ref.current;
+function useMemoizedDivision(solved: DesktopDivisionLayout | null): DesktopDivisionLayout | null {
+  const hasDivision = solved !== null;
+  const sidebarWidth = solved?.sidebarWidth ?? 0;
+  const gap = solved?.gap ?? 0;
+  const contentWidth = solved?.contentWidth ?? 0;
+  return useMemo<DesktopDivisionLayout | null>(
+    () => (hasDivision ? { sidebarWidth, gap, contentWidth } : null),
+    [hasDivision, sidebarWidth, gap, contentWidth],
+  );
 }
 
 export interface ShellLayoutProviderProps {
@@ -214,25 +325,23 @@ export function ShellLayoutProvider({
   const viewport = useViewportSnapshot();
   const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
 
-  const leading = useStableValue(solved.leading, areLeadingRegionsEqual);
+  const leading = useMemoizedLeadingRegion(solved.leading);
   const leadingPresentation: LeftSidebarPresentation = leading.suspended
     ? "suspended"
     : leading.placement;
-  const centerChrome = useStableValue(solved.center.chrome, areCenterChromeEqual);
-  const center = useStableValue(
-    useMemo(() => ({ ...solved.center, chrome: centerChrome }), [solved.center, centerChrome]),
-    areCenterRegionsEqual,
-  );
-  const trailing = useStableValue(solved.trailing, areTrailingRegionsEqual);
-  const chromeCorners = useStableValue(solved.chromeCorners, areChromeCornersEqual);
-  const division = useStableValue(solved.division, areDivisionsEqual);
+  const centerChrome = useMemoizedCenterChrome(solved.center.chrome);
+  const center = useMemoizedCenterRegion(solved.center, centerChrome);
+  const trailing = useMemoizedTrailingRegion(solved.trailing);
+  const chromeCorners = useMemoizedChromeCorners(solved.chromeCorners);
+  const division = useMemoizedDivision(solved.division);
+  const effectiveOverlay = solved.effectiveOverlay;
 
   const layout = useMemo<ShellLayout>(
     () => ({
       viewport: solved.viewport,
       canDockSidebars: solved.canDockSidebars,
       division,
-      effectiveOverlay: solved.effectiveOverlay,
+      effectiveOverlay,
       leading,
       center,
       trailing,
@@ -242,7 +351,7 @@ export function ShellLayoutProvider({
       solved.viewport,
       solved.canDockSidebars,
       division,
-      solved.effectiveOverlay,
+      effectiveOverlay,
       leading,
       center,
       trailing,
@@ -252,44 +361,35 @@ export function ShellLayoutProvider({
 
   // Reconcile transient overlay intent post-paint only when a region loses overlay eligibility
   // (never during render or layout-effect commit, preventing synchronous double renders).
-  // A suspended compact sidebar behind Settings retains its `agent-list` target for Back return.
   const leadingRetainsOverlay = leading.placement === "overlay" || leading.suspended;
   const prevLeadingRetainedOverlayRef = useRef(leadingRetainsOverlay);
   useEffect(() => {
-    if (!reconcileOverlayStore) return;
-    const wasRetained = prevLeadingRetainedOverlayRef.current;
+    const leadingPreviouslyRetainedOverlay = prevLeadingRetainedOverlayRef.current;
     prevLeadingRetainedOverlayRef.current = leadingRetainsOverlay;
-    if (wasRetained && !leadingRetainsOverlay) {
-      usePanelStore.getState().dropLeadingOverlay();
-    } else if (
-      !leadingRetainsOverlay &&
-      usePanelStore.getState().mobilePanel.target === "agent-list"
-    ) {
-      usePanelStore.getState().dropLeadingOverlay();
-    }
-    if (layout.canDockSidebars && usePanelStore.getState().mobilePanel.target === "file-explorer") {
-      usePanelStore.getState().dropCompactTrailingOverlay();
-    }
-  }, [leadingRetainsOverlay, layout.canDockSidebars, reconcileOverlayStore]);
+    if (!reconcileOverlayStore) return;
+    reconcileOverlayIntent({
+      layout: { leading, trailing },
+      leadingPreviouslyRetainedOverlay,
+    });
+  }, [leading, leadingRetainsOverlay, reconcileOverlayStore, trailing]);
 
-  const leadingResizeStoreRef = useRef<LeadingResizeStore | null>(null);
-  if (leadingResizeStoreRef.current === null) {
-    leadingResizeStoreRef.current = createLeadingResizeStore();
-  }
+  const [leadingResizeStore] = useState(createLeadingResizeStore);
 
   return (
-    <LeadingResizeStoreContext.Provider value={leadingResizeStoreRef.current}>
+    <LeadingResizeStoreContext.Provider value={leadingResizeStore}>
       <ShellLayoutContext.Provider value={layout}>
         <LeadingRegionContext.Provider value={leading}>
           <LeadingPresentationContext.Provider value={leadingPresentation}>
-            <ShellCenterAndTrailingProviders
-              center={center}
-              centerChrome={centerChrome}
-              trailing={trailing}
-              chromeCorners={chromeCorners}
-            >
-              {children}
-            </ShellCenterAndTrailingProviders>
+            <EffectiveOverlayContext.Provider value={effectiveOverlay}>
+              <ShellCenterAndTrailingProviders
+                center={center}
+                centerChrome={centerChrome}
+                trailing={trailing}
+                chromeCorners={chromeCorners}
+              >
+                {children}
+              </ShellCenterAndTrailingProviders>
+            </EffectiveOverlayContext.Provider>
           </LeadingPresentationContext.Provider>
         </LeadingRegionContext.Provider>
       </ShellLayoutContext.Provider>
@@ -323,6 +423,174 @@ function ShellCenterAndTrailingProviders({
   );
 }
 
+interface FrozenShellSnapshot {
+  viewport: ViewportSnapshot;
+  isCompact: boolean;
+  safeArea: EdgeInsets;
+  layout: ShellLayout;
+  leading: LeadingRegionGeometry;
+  leadingPresentation: LeftSidebarPresentation;
+  effectiveOverlay: ActiveShellOverlay;
+  center: CenterRegionGeometry;
+  centerChrome: CenterChromeGeometry;
+  trailing: TrailingRegionGeometry;
+  chromeCorners: ShellChromeCornersLayout;
+}
+
+/**
+ * Latches every viewport, safe-area, and shell-layout context value while `frozen` is true so
+ * retained offscreen screens (such as background workspaces in the workspace deck) skip all
+ * shell-resize rerenders while staying mounted, then receive the live settled geometry on Frame 1
+ * when refocused. Pass a memoized `children` element so React bails out of the frozen subtree.
+ */
+export function ShellLayoutFreezeBoundary({
+  frozen,
+  children,
+}: {
+  frozen: boolean;
+  children: ReactNode;
+}) {
+  const viewport = useViewportSnapshot();
+  const isCompact = useIsCompactViewport();
+  const safeArea = useSafeAreaInsets();
+  const layout = useShellLayout();
+  const leading = useLeadingRegionLayout();
+  const leadingPresentation = useLeadingPresentation();
+  const effectiveOverlay = useEffectiveOverlay();
+  const center = useCenterRegionLayout();
+  const centerChrome = useCenterChromeLayout();
+  const trailing = useTrailingRegionLayout();
+  const chromeCorners = useShellChromeCorners();
+
+  const [frozenSnapshot, setFrozenSnapshot] = useState<FrozenShellSnapshot | null>(() =>
+    frozen
+      ? {
+          viewport,
+          isCompact,
+          safeArea,
+          layout,
+          leading,
+          leadingPresentation,
+          effectiveOverlay,
+          center,
+          centerChrome,
+          trailing,
+          chromeCorners,
+        }
+      : null,
+  );
+
+  if (frozen && frozenSnapshot === null) {
+    setFrozenSnapshot({
+      viewport,
+      isCompact,
+      safeArea,
+      layout,
+      leading,
+      leadingPresentation,
+      effectiveOverlay,
+      center,
+      centerChrome,
+      trailing,
+      chromeCorners,
+    });
+  } else if (!frozen && frozenSnapshot !== null) {
+    setFrozenSnapshot(null);
+  }
+
+  const active = frozen && frozenSnapshot !== null ? frozenSnapshot : null;
+
+  return (
+    <FreezeBoundaryActiveContext.Provider value={true}>
+      <FrozenViewportContext.Provider value={active ? active.viewport : viewport}>
+        <FrozenCompactViewportContext.Provider value={active ? active.isCompact : isCompact}>
+          <SafeAreaInsetsContext.Provider value={active ? active.safeArea : safeArea}>
+            <FrozenShellLeadingProviders
+              layout={active ? active.layout : layout}
+              leading={active ? active.leading : leading}
+              leadingPresentation={active ? active.leadingPresentation : leadingPresentation}
+              effectiveOverlay={active ? active.effectiveOverlay : effectiveOverlay}
+              center={active ? active.center : center}
+              centerChrome={active ? active.centerChrome : centerChrome}
+              trailing={active ? active.trailing : trailing}
+              chromeCorners={active ? active.chromeCorners : chromeCorners}
+            >
+              {children}
+            </FrozenShellLeadingProviders>
+          </SafeAreaInsetsContext.Provider>
+        </FrozenCompactViewportContext.Provider>
+      </FrozenViewportContext.Provider>
+    </FreezeBoundaryActiveContext.Provider>
+  );
+}
+
+function FrozenShellLeadingProviders({
+  layout,
+  leading,
+  leadingPresentation,
+  effectiveOverlay,
+  center,
+  centerChrome,
+  trailing,
+  chromeCorners,
+  children,
+}: {
+  layout: ShellLayout;
+  leading: LeadingRegionGeometry;
+  leadingPresentation: LeftSidebarPresentation;
+  effectiveOverlay: ActiveShellOverlay;
+  center: CenterRegionGeometry;
+  centerChrome: CenterChromeGeometry;
+  trailing: TrailingRegionGeometry;
+  chromeCorners: ShellChromeCornersLayout;
+  children: ReactNode;
+}) {
+  return (
+    <FrozenShellLayoutContext.Provider value={layout}>
+      <FrozenLeadingRegionContext.Provider value={leading}>
+        <FrozenLeadingPresentationContext.Provider value={leadingPresentation}>
+          <FrozenEffectiveOverlayContext.Provider value={effectiveOverlay}>
+            <FrozenShellCenterAndTrailingProviders
+              center={center}
+              centerChrome={centerChrome}
+              trailing={trailing}
+              chromeCorners={chromeCorners}
+            >
+              {children}
+            </FrozenShellCenterAndTrailingProviders>
+          </FrozenEffectiveOverlayContext.Provider>
+        </FrozenLeadingPresentationContext.Provider>
+      </FrozenLeadingRegionContext.Provider>
+    </FrozenShellLayoutContext.Provider>
+  );
+}
+
+function FrozenShellCenterAndTrailingProviders({
+  center,
+  centerChrome,
+  trailing,
+  chromeCorners,
+  children,
+}: {
+  center: CenterRegionGeometry;
+  centerChrome: CenterChromeGeometry;
+  trailing: TrailingRegionGeometry;
+  chromeCorners: ShellChromeCornersLayout;
+  children: ReactNode;
+}) {
+  return (
+    <FrozenCenterRegionContext.Provider value={center}>
+      <FrozenCenterChromeContext.Provider value={centerChrome}>
+        <FrozenTrailingRegionContext.Provider value={trailing}>
+          <FrozenShellChromeCornersContext.Provider value={chromeCorners}>
+            {children}
+          </FrozenShellChromeCornersContext.Provider>
+        </FrozenTrailingRegionContext.Provider>
+      </FrozenCenterChromeContext.Provider>
+    </FrozenCenterRegionContext.Provider>
+  );
+}
+
 let cachedFallbackViewport: ViewportSnapshot | null = null;
 let cachedFallbackShellLayout: ShellLayout | null = null;
 
@@ -345,9 +613,14 @@ function readFallbackLeadingPresentation(): LeftSidebarPresentation {
   return leading.suspended ? "suspended" : leading.placement;
 }
 
+function readFallbackEffectiveOverlay(): ActiveShellOverlay {
+  return readFallbackShellLayout().effectiveOverlay;
+}
+
 /** Reads the full synchronous `ShellLayout`, falling back cleanly outside `ShellLayoutProvider`. */
 export function useShellLayout(): ShellLayout {
-  const layout = useContext(ShellLayoutContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const layout = useContext(insideFreezeBoundary ? FrozenShellLayoutContext : ShellLayoutContext);
   return useSyncExternalStore(
     layout !== null ? noopSubscribe : subscribeFallbackViewport,
     layout !== null ? () => layout : readFallbackShellLayout,
@@ -361,7 +634,10 @@ export function useShellLayout(): ShellLayout {
  * unrelated window size or panel width changes.
  */
 export function useLeadingPresentation(): LeftSidebarPresentation {
-  const presentation = useContext(LeadingPresentationContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const presentation = useContext(
+    insideFreezeBoundary ? FrozenLeadingPresentationContext : LeadingPresentationContext,
+  );
   return useSyncExternalStore(
     presentation !== null ? noopSubscribe : subscribeFallbackViewport,
     presentation !== null ? () => presentation : readFallbackLeadingPresentation,
@@ -369,9 +645,25 @@ export function useLeadingPresentation(): LeftSidebarPresentation {
   );
 }
 
+/** Subscribes strictly to the solved effective overlay target (`"none" | "leading" | "trailing"`). */
+export function useEffectiveOverlay(): ActiveShellOverlay {
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const overlay = useContext(
+    insideFreezeBoundary ? FrozenEffectiveOverlayContext : EffectiveOverlayContext,
+  );
+  return useSyncExternalStore(
+    overlay !== null ? noopSubscribe : subscribeFallbackViewport,
+    overlay !== null ? () => overlay : readFallbackEffectiveOverlay,
+    overlay !== null ? () => overlay : readFallbackEffectiveOverlay,
+  );
+}
+
 /** Subscribes strictly to leading region geometry (width, placement, insets, footer actions). */
 export function useLeadingRegionLayout(): LeadingRegionGeometry {
-  const leading = useContext(LeadingRegionContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const leading = useContext(
+    insideFreezeBoundary ? FrozenLeadingRegionContext : LeadingRegionContext,
+  );
   return useSyncExternalStore(
     leading !== null ? noopSubscribe : subscribeFallbackViewport,
     leading !== null ? () => leading : () => readFallbackShellLayout().leading,
@@ -381,7 +673,8 @@ export function useLeadingRegionLayout(): LeadingRegionGeometry {
 
 /** Subscribes strictly to center region geometry (width, height, insets, chrome). */
 export function useCenterRegionLayout(): CenterRegionGeometry {
-  const center = useContext(CenterRegionContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const center = useContext(insideFreezeBoundary ? FrozenCenterRegionContext : CenterRegionContext);
   return useSyncExternalStore(
     center !== null ? noopSubscribe : subscribeFallbackViewport,
     center !== null ? () => center : () => readFallbackShellLayout().center,
@@ -391,7 +684,8 @@ export function useCenterRegionLayout(): CenterRegionGeometry {
 
 /** Subscribes strictly to center chrome geometry (headerVariant, headerHeight, tabRailWidth). */
 export function useCenterChromeLayout(): CenterChromeGeometry {
-  const chrome = useContext(CenterChromeContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const chrome = useContext(insideFreezeBoundary ? FrozenCenterChromeContext : CenterChromeContext);
   return useSyncExternalStore(
     chrome !== null ? noopSubscribe : subscribeFallbackViewport,
     chrome !== null ? () => chrome : () => readFallbackShellLayout().center.chrome,
@@ -401,7 +695,10 @@ export function useCenterChromeLayout(): CenterChromeGeometry {
 
 /** Subscribes strictly to trailing region geometry (placement, width, containerWidth, tabRailWidth). */
 export function useTrailingRegionLayout(): TrailingRegionGeometry {
-  const trailing = useContext(TrailingRegionContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const trailing = useContext(
+    insideFreezeBoundary ? FrozenTrailingRegionContext : TrailingRegionContext,
+  );
   return useSyncExternalStore(
     trailing !== null ? noopSubscribe : subscribeFallbackViewport,
     trailing !== null ? () => trailing : () => readFallbackShellLayout().trailing,
@@ -411,7 +708,10 @@ export function useTrailingRegionLayout(): TrailingRegionGeometry {
 
 /** Subscribes strictly to chrome corner ownership and sidebar toggle ownership. */
 export function useShellChromeCorners(): ShellChromeCornersLayout {
-  const chromeCorners = useContext(ShellChromeCornersContext);
+  const insideFreezeBoundary = useContext(FreezeBoundaryActiveContext);
+  const chromeCorners = useContext(
+    insideFreezeBoundary ? FrozenShellChromeCornersContext : ShellChromeCornersContext,
+  );
   return useSyncExternalStore(
     chromeCorners !== null ? noopSubscribe : subscribeFallbackViewport,
     chromeCorners !== null ? () => chromeCorners : () => readFallbackShellLayout().chromeCorners,

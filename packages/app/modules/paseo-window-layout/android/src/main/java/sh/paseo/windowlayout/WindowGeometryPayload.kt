@@ -87,18 +87,21 @@ fun buildWindowGeometryPayload(
     bottom = insetsPx.bottom.coerceAtLeast(0) / scale,
     left = insetsPx.left.coerceAtLeast(0) / scale,
   )
+  // androidx.window DisplayFeature.bounds are already in activity window-relative coordinates
+  // (origin at 0,0 within the window), even for split-screen/freeform windows with non-zero
+  // screen origin.
   val divisions = separatingFoldBoundsPx.mapNotNull { fold ->
     val fitsWindow =
-      fold.left >= windowBoundsPx.left &&
-        fold.top >= windowBoundsPx.top &&
-        fold.right <= windowBoundsPx.right &&
-        fold.bottom <= windowBoundsPx.bottom
+      fold.left >= 0 &&
+        fold.top >= 0 &&
+        fold.right <= windowBoundsPx.width &&
+        fold.bottom <= windowBoundsPx.height
     if (fold.width <= 0 || fold.height <= 0 || !fitsWindow) {
       null
     } else {
       RectDp(
-        x = (fold.left - windowBoundsPx.left) / scale,
-        y = (fold.top - windowBoundsPx.top) / scale,
+        x = fold.left / scale,
+        y = fold.top / scale,
         width = fold.width / scale,
         height = fold.height / scale,
       )

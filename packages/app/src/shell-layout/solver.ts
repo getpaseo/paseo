@@ -1,5 +1,4 @@
 import type { EdgeInsets } from "react-native-safe-area-context";
-import { MIN_DESKTOP_CENTER_WIDTH } from "@/components/desktop-sidebar-layout";
 import {
   MIN_EXPLORER_SIDEBAR_WIDTH,
   MIN_WORKSPACE_BODY_WIDTH,
@@ -40,7 +39,11 @@ import type {
   ShellSidebarToggleOwner,
   ViewportSnapshot,
 } from "./types";
-import { isCompactViewportWidth, ZERO_SAFE_AREA_INSETS } from "./viewport-model";
+import {
+  isCompactViewportWidth,
+  MIN_DESKTOP_CENTER_WIDTH,
+  ZERO_SAFE_AREA_INSETS,
+} from "./viewport-model";
 
 const FOOTER_ROW_PADDING = SPACING[2];
 
@@ -195,7 +198,7 @@ function resolveLeadingInsets(input: {
     };
   }
   return {
-    top: input.viewport.windowSafeArea.top,
+    top: input.viewport.safeArea.top,
     right: input.canDockSidebars ? 0 : input.viewport.safeArea.right,
     bottom: input.viewport.safeArea.bottom,
     left: input.viewport.safeArea.left,
@@ -218,7 +221,7 @@ function resolveTrailingInsets(input: {
     };
   }
   return {
-    top: input.viewport.windowSafeArea.top,
+    top: input.viewport.safeArea.top,
     right: input.surfaceConsumesHorizontalInsets ? 0 : input.viewport.safeArea.right,
     bottom: input.viewport.safeArea.bottom,
     left: input.surfaceConsumesHorizontalInsets ? 0 : input.viewport.safeArea.left,
@@ -590,6 +593,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
       height: trailingPlacement === "dock" ? regionHeight : viewport.height,
       insets: trailingInsets,
       resizable: trailingPlacement === "dock",
+      minWidth: effectiveTrailingMinWidth,
       containerWidth: workspaceRowWidth,
       tabRailWidth: trailingTabRailWidth,
     },
