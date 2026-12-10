@@ -6,7 +6,11 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, describe, expect, test } from "vitest";
 import { DaemonRpcError } from "@getpaseo/client";
-import { PermissionCeilingError, type DaemonPermission } from "../authorization/index.js";
+import {
+  OWNER_PERMISSIONS,
+  PermissionCeilingError,
+  type DaemonPermission,
+} from "../authorization/index.js";
 import { getHostName } from "../host-name.js";
 import { HubRelationshipController } from "./relationship-controller.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
@@ -1320,7 +1324,18 @@ describe("Hub relationship", () => {
     ]);
   });
 
-  test("queued Hub permission update re-checks live caller permissions when dequeued", async () => {
+  test.each([
+    {
+      name: "queued Hub permission update re-checks live caller permissions when dequeued",
+      secondUpdate: { grant: ["hub.execute"], revoke: [] as string[] },
+      updatedCallerPermissions: ["access.manage", "workspace.read"] as DaemonPermission[],
+    },
+    {
+      name: "queued Hub permission revoke rejects if the caller loses access.manage before execution",
+      secondUpdate: { grant: [] as string[], revoke: ["workspace.read"] },
+      updatedCallerPermissions: ["workspace.read"] as DaemonPermission[],
+    },
+  ])("$name", async ({ secondUpdate, updatedCallerPermissions }) => {
     const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-hub-queued-ceiling-"));
     let resolveFirstUpdate!: () => void;
     const firstUpdateGate = new Promise<void>((resolve) => {
@@ -1379,18 +1394,17 @@ describe("Hub relationship", () => {
       const first = controller.updatePermissions({
         grant: ["workspace.read"],
         revoke: [],
-        callerPermissions: () => callerPermissions,
+        callerPermissions: () => OWNER_PERMISSIONS,
       });
       await firstUpdateStarted;
 
       const second = controller.updatePermissions({
-        grant: ["hub.execute"],
-        revoke: [],
+        ...secondUpdate,
         callerPermissions: () => callerPermissions,
       });
 
-      // Revoke the caller's own `hub.execute` permission while `second` is waiting in the queue.
-      callerPermissions = ["access.manage", "workspace.read"];
+      // Narrow the caller's permissions while `second` is waiting in the queue.
+      callerPermissions = updatedCallerPermissions;
       resolveFirstUpdate();
 
       await expect(first).resolves.toMatchObject({ permissions: ["workspace.read"] });

@@ -7,6 +7,7 @@ import { daemonKeyFingerprint, isDaemonKeyFingerprint } from "../daemon-keypair.
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
 import type { WebSocketLike } from "../websocket-server.js";
 import {
+  PermissionCeilingError,
   assertPermissionsWithinCeiling,
   isDaemonPermission,
   parseDaemonPermissions,
@@ -342,7 +343,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
   }): Promise<HubRelationshipStatus> {
     const grant = parseDaemonPermissions(input.grant);
     const revoke = parseDaemonPermissions(input.revoke);
-    assertPermissionsWithinCeiling(grant, parseDaemonPermissions(input.callerPermissions()));
+    this.assertCallerUpdateAuthority(grant, parseDaemonPermissions(input.callerPermissions()));
     const submitted = this.record;
     if (!submitted || submitted.state !== "active") {
       throw new Error("This daemon is not connected to a Hub");
@@ -354,7 +355,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
     };
     return this.enqueuePermissionUpdate(async () => {
       const record = this.requireMatchingActiveRelationship(expectedRelationship);
-      assertPermissionsWithinCeiling(grant, parseDaemonPermissions(input.callerPermissions()));
+      this.assertCallerUpdateAuthority(grant, parseDaemonPermissions(input.callerPermissions()));
       const existingPermissions = record.relationship.permissions;
       const permissions = parseDaemonPermissions([
         ...existingPermissions.filter((permission) => !revoke.includes(permission)),
@@ -367,7 +368,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
         permissions,
       });
       const currentCallerPermissions = parseDaemonPermissions(input.callerPermissions());
-      assertPermissionsWithinCeiling(grant, currentCallerPermissions);
+      this.assertCallerUpdateAuthority(grant, currentCallerPermissions);
       const returnedPermissions = parseDaemonPermissions(result.permissions);
       const allowedCeiling = parseDaemonPermissions([
         ...currentCallerPermissions,
@@ -386,6 +387,19 @@ export class HubRelationshipController implements HubRelationshipManagement {
       this.options.updateAttachedPermissions(hubPrincipalId(this.record), permissions);
       return this.status();
     });
+  }
+
+  private assertCallerUpdateAuthority(
+    grant: readonly DaemonPermission[],
+    callerPermissions: readonly DaemonPermission[],
+  ): void {
+    if (!callerPermissions.includes("access.manage")) {
+      throw new PermissionCeilingError(
+        ["access.manage"],
+        "Caller lacks permission to manage Hub access: access.manage",
+      );
+    }
+    assertPermissionsWithinCeiling(grant, callerPermissions);
   }
 
   private requireMatchingActiveRelationship(expected: {
