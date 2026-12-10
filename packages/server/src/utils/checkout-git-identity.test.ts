@@ -179,15 +179,18 @@ describe("getCheckoutIdentity", () => {
     writeFileSync(join(firstWorkspace, "note.txt"), "standalone\n");
     git(firstWorkspace, "add", ".");
     git(firstWorkspace, "commit", "-m", "init");
-    const realFirst = await realpath(firstWorkspace);
-    expect(await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+    const firstIdentity = await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome });
+    expect(firstIdentity).toMatchObject({
       isGit: true,
-      repoRoot: realFirst,
       mainRepoRoot: null,
       currentBranch: "standalone",
       remoteUrl: null,
       isPaseoOwnedWorktree: false,
     });
+    if (!firstIdentity.isGit) {
+      throw new Error("Expected firstWorkspace to be detected as a git repo");
+    }
+    expect(realpathSync.native(firstIdentity.repoRoot)).toBe(realpathSync.native(firstWorkspace));
     expect(await getCheckoutIdentity(secondWorkspace, { paseoHome: nestedHome })).toEqual({
       isGit: false,
     });

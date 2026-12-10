@@ -2366,13 +2366,16 @@ describe("WorkspaceReconciliationService", () => {
 
       execFileSync("git", ["init", "-b", "topic"], { cwd: siblingDir, stdio: "pipe" });
       await reconciliation.runOnce();
-      expect(workspaces.get("wks_5555555555555555")).toMatchObject({
+      const updatedSibling = workspaces.get("wks_5555555555555555");
+      expect(updatedSibling).toMatchObject({
         projectId: null,
         kind: "local_checkout",
-        worktreeRoot: siblingDir,
         isPaseoOwnedWorktree: false,
         isPaseoOwnedDirectory: true,
       });
+      expect(realpathSync.native(updatedSibling!.worktreeRoot!)).toBe(
+        realpathSync.native(siblingDir),
+      );
       expect(workspaces.get("wks_4444444444444444")?.archivedAt).toEqual(expect.any(String));
       expect(projects.size).toBe(0);
     } finally {
