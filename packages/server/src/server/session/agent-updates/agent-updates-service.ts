@@ -14,6 +14,7 @@ import {
   type BackgroundVisibility,
 } from "../../agent/directory.js";
 import { resolveEffectiveThinkingOptionId, toAgentPayload } from "../../agent/agent-projections.js";
+import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
 
 type AgentUpdatePayload = Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"];
 type AgentUpdatesFilter = NonNullable<
@@ -86,9 +87,10 @@ export interface AgentUpdatesServiceDeps {
   buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload;
   isProviderVisibleToClient(provider: string): boolean;
   buildProjectPlacementForWorkspaceId(workspaceId: string): Promise<ProjectPlacementPayload | null>;
-  resolveWorkspacePlacement?(
-    workspaceId: string,
-  ): Promise<{ project: ProjectPlacementPayload | null } | null>;
+  resolveWorkspacePlacement?(workspaceId: string): Promise<{
+    project: ProjectPlacementPayload | null;
+    workspace?: PersistedWorkspaceRecord | null;
+  } | null>;
   emitWorkspaceUpdateForWorkspaceId(workspaceId: string): Promise<void>;
   sequenceAgentUpdate<T extends AgentUpdatePayload>(
     payload: T,
@@ -152,6 +154,7 @@ function matchesAgentDiscoveryFilter(
   agent: AgentSnapshotPayload,
   project: ProjectPlacementPayload | null,
   filter: AgentUpdatesFilter,
+  workspace?: PersistedWorkspaceRecord | null,
 ): boolean {
   if (filter.workspaceId?.trim() && agent.workspaceId !== filter.workspaceId.trim()) {
     return false;
@@ -159,7 +162,10 @@ function matchesAgentDiscoveryFilter(
   if (filter.cwd?.trim() && !matchesAgentCwd(filter.cwd, agent.cwd)) {
     return false;
   }
-  if (filter.query?.trim() && !agentQueryMatchClass(filter.query, agent, project)) {
+  if (
+    filter.query?.trim() &&
+    !agentQueryMatchClass(filter.query, agent, project, workspace ?? undefined)
+  ) {
     return false;
   }
   if (filter.excludeSubagents && isDelegatedAgent(agent)) {
@@ -192,11 +198,12 @@ function matchesArchiveState(agent: AgentSnapshotPayload, filter?: AgentUpdatesF
 export function matchesAgentUpdatesFilter(input: {
   agent: AgentSnapshotPayload;
   project: ProjectPlacementPayload | null;
+  workspace?: PersistedWorkspaceRecord | null;
   filter?: AgentUpdatesFilter;
 }): boolean {
-  const { agent, project, filter } = input;
+  const { agent, project, workspace, filter } = input;
 
-  if (filter && !matchesAgentDiscoveryFilter(agent, project, filter)) {
+  if (filter && !matchesAgentDiscoveryFilter(agent, project, filter, workspace)) {
     return false;
   }
 
@@ -337,9 +344,10 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return subscriptions.size > 0;
   }
 
-  async function resolvePlacement(
-    workspaceId: string | undefined,
-  ): Promise<{ project: ProjectPlacementPayload | null } | null> {
+  async function resolvePlacement(workspaceId: string | undefined): Promise<{
+    project: ProjectPlacementPayload | null;
+    workspace?: PersistedWorkspaceRecord | null;
+  } | null> {
     if (!workspaceId) return null;
     if (deps.resolveWorkspacePlacement) {
       return deps.resolveWorkspacePlacement(workspaceId);
@@ -370,6 +378,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
           matchesAgentUpdatesFilter({
             agent: payload,
             project: resolved.project,
+            workspace: resolved.workspace,
             filter: sub.filter,
           }),
       )
@@ -387,6 +396,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
         matchesAgentUpdatesFilter({
           agent: payload,
           project: resolved.project,
+          workspace: resolved.workspace,
           filter: sub.filter,
         });
       bufferOrEmit(

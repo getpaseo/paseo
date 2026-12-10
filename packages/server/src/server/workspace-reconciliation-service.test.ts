@@ -2379,4 +2379,45 @@ describe("WorkspaceReconciliationService", () => {
       gitService.dispose();
     }
   });
+
+  test("archives missing nested unowned workspaces beneath a managed root", async () => {
+    const tempRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-nested-unowned-")));
+    tempDirs.push(tempRoot);
+    const nestedHome = path.join(tempRoot, "paseo-home-nested");
+    const managedRoot = path.join(nestedHome, "workspaces", "wks_6666666666666666");
+    const nestedDir = path.join(managedRoot, "sub");
+    mkdirSync(nestedDir, { recursive: true });
+
+    const { projectRegistry, workspaceRegistry, workspaces } = createTestRegistries();
+    const record = createPersistedWorkspaceRecord({
+      workspaceId: "wks_6666666666666666_sub",
+      projectId: null,
+      cwd: nestedDir,
+      kind: "directory",
+      displayName: "sub",
+      isPaseoOwnedDirectory: false,
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+      archivedAt: null,
+    });
+    workspaces.set(record.workspaceId, record);
+
+    const reconciliation = new WorkspaceReconciliationService({
+      paseoHome: nestedHome,
+      projectRegistry,
+      workspaceRegistry,
+      logger: createTestLogger(),
+    });
+
+    rmSync(nestedDir, { recursive: true, force: true });
+    const result = await reconciliation.runOnce();
+
+    expect(result.changesApplied).toContainEqual({
+      kind: "workspace_archived",
+      workspaceId: record.workspaceId,
+      directory: nestedDir,
+      reason: "directory_missing",
+    });
+    expect(workspaces.get(record.workspaceId)?.archivedAt).toEqual(expect.any(String));
+  });
 });

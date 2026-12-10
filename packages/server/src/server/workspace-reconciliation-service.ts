@@ -14,6 +14,7 @@ import type {
 } from "./workspace-registry.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { areEquivalentPaths, createPathContainmentMatcher } from "../utils/path.js";
+import { resolveManagedWorkspaceScope } from "../utils/managed-workspace.js";
 import {
   deriveProjectKind,
   reconcileWorkspacePlacement,
@@ -99,6 +100,7 @@ export interface ReconciliationResult {
 
 export interface WorkspaceReconciliationServiceOptions {
   serverId?: string;
+  paseoHome?: string;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
   logger: pino.Logger;
@@ -152,6 +154,7 @@ export class WorkspaceReconciliationService {
   private readonly directoryInspection: (targetPath: string) => Promise<DirectoryState>;
   private readonly inspectionTimeoutMs: number;
   private readonly serverId: string | undefined;
+  private readonly paseoHome: string | undefined;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly logger: pino.Logger;
@@ -182,6 +185,7 @@ export class WorkspaceReconciliationService {
       (async (targetPath) => ((await stat(targetPath)).isDirectory() ? "directory" : "missing"));
     this.inspectionTimeoutMs = options.inspectionTimeoutMs ?? DEFAULT_INSPECTION_TIMEOUT_MS;
     this.serverId = options.serverId;
+    this.paseoHome = options.paseoHome;
     this.projectRegistry = options.projectRegistry;
     this.workspaceRegistry = options.workspaceRegistry;
     this.logger = options.logger.child({ module: "workspace-reconciliation" });
@@ -375,15 +379,21 @@ export class WorkspaceReconciliationService {
     });
 
     const missingUnownedWorkspaces = workspaceDirectoryStates
-      .filter(
-        ({ workspace, state }) =>
-          state === "missing" && workspace.projectId === null && workspace.isPaseoOwnedDirectory,
-      )
+      .filter(({ workspace, state }) => {
+        if (state !== "missing" || workspace.projectId !== null) return false;
+        if (workspace.isPaseoOwnedDirectory) return true;
+        return Boolean(resolveManagedWorkspaceScope(workspace.cwd, this.paseoHome));
+      })
       .map(({ workspace }) => workspace);
     await mapBounded(missingUnownedWorkspaces, async (workspace) => {
-      // Check $PASEO_HOME (grandparent of $PASEO_HOME/workspaces/<id>), so deleting
-      // the workspaces/ root still archives records while an unmounted home stays protected.
-      if ((await this.inspectDirectory(dirname(dirname(workspace.cwd)))) !== "directory") return;
+      // Check $PASEO_HOME (grandparent of $PASEO_HOME/workspaces/<id>, or parent of
+      // workspacesRoot for nested managed subdirectories) so deleting the workspaces/
+      // root or nested directory archives records while an unmounted home stays protected.
+      const managedScope = resolveManagedWorkspaceScope(workspace.cwd, this.paseoHome);
+      const anchorDirectory = managedScope
+        ? dirname(managedScope.workspacesRoot)
+        : dirname(dirname(workspace.cwd));
+      if ((await this.inspectDirectory(anchorDirectory)) !== "directory") return;
       const current = await this.workspaceRegistry.get(workspace.workspaceId);
       if (
         !current ||

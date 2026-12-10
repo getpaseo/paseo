@@ -1164,6 +1164,7 @@ export class Session {
     this.gitMutation = createGitMutationService({
       workspaceGitService: this.workspaceGitService,
       logger: this.sessionLogger,
+      paseoHome: this.paseoHome,
     });
     this.workspaceAutoName = workspaceAutoName;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
@@ -1225,7 +1226,11 @@ export class Session {
         emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
         handleWorkspaceGitBranchSnapshot: (cwd, branchName) =>
           this.workspaceGitObserver.handleBranchSnapshot(cwd, branchName),
-        renameCurrentBranch: (cwd, branch) => this.renameCurrentBranch(cwd, branch),
+        renameCurrentBranch: (cwd, branch) =>
+          this.renameCurrentBranch(cwd, branch, {
+            paseoHome: this.paseoHome,
+            worktreesRoot: this.worktreesRoot,
+          }),
       },
       gitMutation: this.gitMutation,
       workspaceGitService: this.workspaceGitService,

@@ -42,6 +42,7 @@ import type {
   SearchResult,
 } from "../../../services/forge-service.js";
 import {
+  NotGitRepoError,
   commitChanges,
   createPullRequest,
   discardChanges,
@@ -53,6 +54,10 @@ import {
   pushCurrentBranch,
   listCheckoutCommits,
 } from "../../../utils/checkout-git.js";
+import {
+  resolveManagedWorkspaceScopeAsync,
+  withManagedGitDiscoveryCeiling,
+} from "../../../utils/managed-workspace.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
 import { expandTilde } from "../../../utils/path.js";
 import { listGitWorktrees } from "../../../utils/worktree.js";
@@ -159,6 +164,7 @@ export class CheckoutSession {
   private readonly worktreesRoot: string | undefined;
   private readonly logger: pino.Logger;
   private readonly statusUpdateFingerprints = new Map<string, string>();
+  private readonly runGitWithCeiling: typeof runGitCommand;
 
   constructor(options: CheckoutSessionOptions) {
     this.host = options.host;
@@ -170,6 +176,21 @@ export class CheckoutSession {
     this.paseoHome = options.paseoHome;
     this.worktreesRoot = options.worktreesRoot;
     this.logger = options.logger;
+    this.runGitWithCeiling = withManagedGitDiscoveryCeiling(runGitCommand, options.paseoHome);
+  }
+
+  private get checkoutContext() {
+    return { paseoHome: this.paseoHome, worktreesRoot: this.worktreesRoot };
+  }
+
+  private async ensureCheckoutGitRepository(cwd: string): Promise<void> {
+    if (!(await resolveManagedWorkspaceScopeAsync(cwd, this.paseoHome))) {
+      return;
+    }
+    const snapshot = await this.workspaceGitService.getSnapshot(cwd);
+    if (!snapshot.git.isGit) {
+      throw new NotGitRepoError(cwd);
+    }
   }
 
   private async resolveForgeService(
@@ -296,7 +317,18 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      const worktrees = await listGitWorktrees({ cwd: expandTilde(cwd) });
+      const resolvedCwd = expandTilde(cwd);
+      if (await resolveManagedWorkspaceScopeAsync(resolvedCwd, this.paseoHome)) {
+        const snapshot = await this.workspaceGitService.getSnapshot(resolvedCwd);
+        if (!snapshot.git.isGit) {
+          this.host.emit({
+            type: "checkout.worktrees.list.response",
+            payload: { cwd, worktrees: [], error: null, requestId },
+          });
+          return;
+        }
+      }
+      const worktrees = await listGitWorktrees({ cwd: resolvedCwd });
       this.host.emit({
         type: "checkout.worktrees.list.response",
         payload: { cwd, worktrees, error: null, requestId },
@@ -590,6 +622,7 @@ export class CheckoutSession {
     const { cwd, branch, requestId } = msg;
 
     try {
+      await this.ensureCheckoutGitRepository(cwd);
       const checkoutResult = await this.gitMutation.checkoutExistingBranch(cwd, branch);
       await this.scheduleDiffRefresh(cwd);
 
@@ -641,6 +674,7 @@ export class CheckoutSession {
     }
 
     try {
+      await this.ensureCheckoutGitRepository(cwd);
       const result = await this.host.renameCurrentBranch(cwd, branch);
       await this.gitMutation.notifyGitMutation(cwd, "rename-branch", { invalidateForge: true });
       await this.scheduleDiffRefresh(cwd);
@@ -683,7 +717,8 @@ export class CheckoutSession {
   ): Promise<void> {
     const { cwd, paths, requestId } = msg;
     try {
-      await discardChanges(cwd, paths);
+      await this.ensureCheckoutGitRepository(cwd);
+      await discardChanges(cwd, paths, this.checkoutContext);
       await this.gitMutation.notifyGitMutation(cwd, "discard-changes");
       await this.scheduleDiffRefresh(cwd);
       this.host.emit({
@@ -703,11 +738,12 @@ export class CheckoutSession {
   ): Promise<void> {
     const { cwd, requestId } = msg;
     try {
+      await this.ensureCheckoutGitRepository(cwd);
       const branchLabel = msg.branch?.trim() ?? "";
       const message = branchLabel
         ? `${CheckoutSession.PASEO_STASH_PREFIX} ${branchLabel}`
         : `${CheckoutSession.PASEO_STASH_PREFIX} unnamed`;
-      await runGitCommand(["stash", "push", "--include-untracked", "-m", message], {
+      await this.runGitWithCeiling(["stash", "push", "--include-untracked", "-m", message], {
         cwd,
         timeout: 120_000,
       });
@@ -730,7 +766,8 @@ export class CheckoutSession {
   ): Promise<void> {
     const { cwd, stashIndex, requestId } = msg;
     try {
-      await runGitCommand(["stash", "pop", `stash@{${stashIndex}}`], {
+      await this.ensureCheckoutGitRepository(cwd);
+      await this.runGitWithCeiling(["stash", "pop", `stash@{${stashIndex}}`], {
         cwd,
         timeout: 120_000,
       });
@@ -774,6 +811,7 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
+      await this.ensureCheckoutGitRepository(cwd);
       let message = msg.message?.trim() ?? "";
       if (!message) {
         message = await this.gitMetadataGenerator.generateCommitMessage(cwd);
@@ -782,10 +820,14 @@ export class CheckoutSession {
         throw new Error("Commit message is required");
       }
 
-      await commitChanges(cwd, {
-        message,
-        addAll: msg.addAll ?? true,
-      });
+      await commitChanges(
+        cwd,
+        {
+          message,
+          addAll: msg.addAll ?? true,
+        },
+        this.checkoutContext,
+      );
       await this.gitMutation.notifyGitMutation(cwd, "commit-changes");
       await this.scheduleDiffRefresh(cwd);
 
@@ -878,6 +920,7 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
+      await this.ensureCheckoutGitRepository(cwd);
       if (msg.requireCleanTarget ?? true) {
         const snapshot = await this.workspaceGitService.getSnapshot(cwd);
         if (snapshot.git.isDirty) {
@@ -924,7 +967,8 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      await pullCurrentBranch(cwd);
+      await this.ensureCheckoutGitRepository(cwd);
+      await pullCurrentBranch(cwd, undefined, this.checkoutContext);
       await this.gitMutation.notifyGitMutation(cwd, "pull", { invalidateForge: true });
       await this.scheduleDiffRefresh(cwd);
 
@@ -956,6 +1000,7 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
+      await this.ensureCheckoutGitRepository(cwd);
       await pushCurrentBranch(cwd, undefined, {
         paseoHome: this.paseoHome,
         worktreesRoot: this.worktreesRoot,

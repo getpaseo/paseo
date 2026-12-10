@@ -1,6 +1,6 @@
 import { SessionDelivery } from "../owned-subscriptions/index.js";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -10,7 +10,12 @@ import {
   CheckoutSession,
   type CheckoutSessionHost,
 } from "./checkout-session.js";
-import type { GitMutationService } from "../git-mutation/git-mutation-service.js";
+import {
+  createGitMutationService,
+  type GitMutationService,
+} from "../git-mutation/git-mutation-service.js";
+import { WorkspaceGitServiceImpl } from "../../workspace-git-service.js";
+import { renameCurrentBranch } from "../../../utils/checkout-git.js";
 import { createGitHubService } from "../../../services/github-service.js";
 import { ForgeCliMissingError } from "../../../services/forge-cli-command.js";
 import type { ForgeService } from "../../../services/forge-service.js";
@@ -1808,6 +1813,93 @@ it("creates a PR from a restored exact base using the host metadata and a forge 
       git(restored.worktreePath, "rev-parse", "HEAD"),
     );
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("blocks branch switch, rename, commit, and stash mutations on non-git managed directories inside an enclosing git repo", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-checkout-managed-escape-")));
+  const logger = pino({ level: "silent" });
+  const paseoHome = join(root, ".dev", "paseo-home");
+  const managedDir = join(paseoHome, "workspaces", "wks_1111111111111111");
+  mkdirSync(managedDir, { recursive: true });
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  git(root, "init", "-b", "main");
+  git(root, "config", "user.email", "test@example.com");
+  git(root, "config", "user.name", "Paseo Test");
+  writeFileSync(join(root, "README.md"), "base\n");
+  git(root, "add", "-A");
+  git(root, "commit", "-m", "init");
+  git(root, "branch", "feature");
+  writeFileSync(join(managedDir, "notes.txt"), "untracked inside managed\n");
+
+  const workspaceGitService = new WorkspaceGitServiceImpl({ logger, paseoHome });
+  const emitted: SessionOutboundMessage[] = [];
+  try {
+    const gitMutation = createGitMutationService({
+      workspaceGitService,
+      logger,
+    });
+    const checkout = new CheckoutSession({
+      host: {
+        emit: (msg) => emitted.push(msg),
+        emitWorkspaceUpdateForCwd: async () => {},
+        handleWorkspaceGitBranchSnapshot: () => {},
+        renameCurrentBranch: (cwd, branch) => renameCurrentBranch(cwd, branch, { paseoHome }),
+      },
+      gitMutation,
+      workspaceGitService,
+      github: createGitHubService(),
+      checkoutDiffManager: createFakeDiffSubscriber({ cwd: "", files: [], error: null }).subscriber,
+      gitMetadataGenerator: {
+        generateCommitMessage: async () => "",
+        generatePullRequestText: async () => ({ title: "", body: "" }),
+      },
+      paseoHome,
+      worktreesRoot: undefined,
+      logger,
+    });
+
+    await checkout.handleCheckoutSwitchBranchRequest({
+      type: "checkout_switch_branch_request",
+      cwd: managedDir,
+      branch: "feature",
+      requestId: "sw-managed",
+    });
+    await checkout.handleCheckoutRenameBranchRequest({
+      type: "checkout.rename_branch.request",
+      cwd: managedDir,
+      branch: "renamed-outer",
+      requestId: "rn-managed",
+    });
+    await checkout.handleCheckoutCommitRequest({
+      type: "checkout_commit_request",
+      cwd: managedDir,
+      message: "Should not commit to outer repo",
+      requestId: "cm-managed",
+    });
+    await checkout.handleStashSaveRequest({
+      type: "stash_save_request",
+      cwd: managedDir,
+      requestId: "st-managed",
+    });
+
+    expect(git(root, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    expect(git(root, "log", "-n", "1", "--format=%s")).toBe("init");
+    expect(git(root, "stash", "list")).toBe("");
+    expect(
+      emitted.map((m) =>
+        m.type === "checkout_switch_branch_response" ||
+        m.type === "checkout.rename_branch.response" ||
+        m.type === "checkout_commit_response" ||
+        m.type === "stash_save_response"
+          ? m.payload.success
+          : null,
+      ),
+    ).toEqual([false, false, false, false]);
+  } finally {
+    workspaceGitService.dispose();
     rmSync(root, { recursive: true, force: true });
   }
 });
