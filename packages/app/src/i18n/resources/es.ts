@@ -3182,6 +3182,7 @@ export const es: TranslationResources = {
           midnight: "Medianoche",
           claude: "claudio",
           ghostty: "fantasmal",
+          nikus: "Nikus",
           pureBlack: "Negro puro",
           auto: "Sistema",
         },

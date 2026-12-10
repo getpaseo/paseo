@@ -31,6 +31,7 @@ describe("resolveThemeCatalog", () => {
       "midnight",
       "claude",
       "ghostty",
+      "nikus",
       "pureBlack",
       "catppuccin/theme/mocha",
     ]);

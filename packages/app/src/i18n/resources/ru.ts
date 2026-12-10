@@ -3171,6 +3171,7 @@ export const ru: TranslationResources = {
           midnight: "Полночь",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Абсолютно чёрная",
           auto: "Системная",
         },
