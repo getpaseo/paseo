@@ -1,3 +1,6 @@
+import HardDrive from "lucide-react-native/icons/hard-drive";
+import { PluginSettingsContent } from "@/plugins/settings";
+import { useInstalledPlugin } from "@/plugins/registry";
 import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
@@ -224,6 +227,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "tools", labelKey: "settings.hostSections.tools", icon: Sparkles },
   { id: "projects", labelKey: "settings.projects", icon: FolderOpen },
   { id: "workspaces", labelKey: "settings.hostSections.workspaces", icon: FolderGit2 },
+  { id: "storage", labelKey: "settings.hostSections.storage", icon: HardDrive },
   { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
   {
     id: "usage",
@@ -247,6 +251,15 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       return <HostToolsPage serverId={view.serverId} />;
     case "projects":
       return <ProjectsScreen serverId={view.serverId} />;
+    case "storage":
+      return (
+        <PluginSettingsContent
+          key={view.serverId}
+          serverId={view.serverId}
+          pluginId="workspace-storage"
+          screenId="storage"
+        />
+      );
     case "workspaces":
       return <HostWorkspacesPage serverId={view.serverId} />;
     case "voice":
@@ -1152,6 +1165,7 @@ function SettingsSidebar({
     () => [sidebarStyles.label, isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide],
     [isCompact],
   );
+  const storage = useInstalledPlugin(activeHostServerId ?? "", "workspace-storage");
   const sidebarScroll = useSettingsSidebarScroll(isDesktop);
   const outerContainerStyle = useMemo(
     () => [isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer],
@@ -1197,7 +1211,7 @@ function SettingsSidebar({
             enableBuiltInDaemonOption={enableBuiltInDaemonOption}
             layout={layout}
           />
-          {HOST_SECTION_ITEMS.map((item) => (
+          {HOST_SECTION_ITEMS.filter((item) => item.id !== "storage" || storage).map((item) => (
             <SidebarHostSectionButton
               key={item.id}
               itemId={item.id}

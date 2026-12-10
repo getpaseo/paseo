@@ -2880,6 +2880,7 @@ export const en = {
       sendFailedTitle: "Unable to send test notification",
     },
     hostSections: {
+      storage: "Storage",
       projects: "Projects",
       connections: "Connections",
       agents: "Agents",
