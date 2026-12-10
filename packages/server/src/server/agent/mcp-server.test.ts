@@ -74,6 +74,8 @@ import {
   createPaseoWorktreeWorkflow,
   type CreatePaseoWorktreeWorkflowFn,
 } from "../worktree-session.js";
+import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import { createTestRegistries } from "../test-fixtures/reconciliation-registries.js";
 import { WorkspaceGitServiceImpl } from "../workspace-git-service.js";
 import { WorkspaceAutoName } from "../workspace-auto-name.js";
 import { createGitMutationService } from "../session/git-mutation/git-mutation-service.js";
@@ -88,7 +90,6 @@ import { MutableDaemonConfigSchema, type AgentProfile } from "@getpaseo/protocol
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import type { BrowserToolsBroker, BrowserToolsExecuteInput } from "../browser-tools/broker.js";
 import type { BrowserToolsResponsePayload } from "../browser-tools/errors.js";
-import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 
 const REPO_CWD = resolvePath("/tmp/repo");
 const TARGET_CWD = resolvePath("/tmp/target");
@@ -3433,6 +3434,74 @@ describe("create_agent MCP tool", () => {
       kind: "directory",
       metadata: { notes: "kept" },
     });
+  });
+
+  it("does not fabricate a PersistedProjectRecord when create_workspace isolation local runs inside a projectless managed directory", async () => {
+    const tempHome = realpathSync(await mkdtemp(join(tmpdir(), "mcp-projectless-local-")));
+    try {
+      const { agentManager, agentStorage } = createTestDeps();
+      const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
+      const provisioning = createWorkspaceProvisioningService({
+        paseoHome: tempHome,
+        unarchiveWorkspaceAgents: async () => {},
+        workspaceRegistry,
+        projectRegistry,
+        workspaceGitService: {
+          getCheckout: async (cwd) => ({
+            cwd,
+            isGit: false,
+            currentBranch: null,
+            remoteUrl: null,
+            worktreeRoot: null,
+            isPaseoOwnedWorktree: false,
+            mainRepoRoot: null,
+          }),
+          getSnapshot: vi.fn(),
+        } as unknown as Pick<WorkspaceGitService, "getCheckout" | "getSnapshot">,
+        isDirectory: async () => true,
+        logger,
+      });
+      const managed = await provisioning.createWorkspaceForManagedDirectory({
+        title: "Projectless caller",
+      });
+      const baseGetAgent = agentManager.getAgent.bind(agentManager);
+      vi.spyOn(agentManager, "getAgent").mockImplementation((id) =>
+        id === "agent-caller"
+          ? ({
+              id: "agent-caller",
+              cwd: managed.cwd,
+              workspaceId: managed.workspaceId,
+            } as ManagedAgent)
+          : baseGetAgent(id),
+      );
+
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        workspaceRegistry,
+        projectRegistry,
+        callerAgentId: "agent-caller",
+        createDirectoryWorkspace: (cwd, title, projectId, context) =>
+          provisioning.createWorkspaceForDirectory(cwd, title, projectId, context),
+        logger,
+      });
+
+      const created = await invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "local",
+        title: "Sibling inside managed dir",
+      });
+      expect(created.structuredContent).toMatchObject({
+        projectId: null,
+        cwd: managed.cwd,
+        isolation: "managed",
+        kind: "directory",
+      });
+      expect(projects.size).toBe(0);
+      expect(await projectRegistry.list()).toEqual([]);
+    } finally {
+      await rm(tempHome, { recursive: true, force: true });
+    }
   });
 
   it("accepts custom provider IDs in create_agent input validation", async () => {

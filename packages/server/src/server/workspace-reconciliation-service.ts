@@ -381,7 +381,9 @@ export class WorkspaceReconciliationService {
       )
       .map(({ workspace }) => workspace);
     await mapBounded(missingUnownedWorkspaces, async (workspace) => {
-      if ((await this.inspectDirectory(dirname(workspace.cwd))) !== "directory") return;
+      // Check $PASEO_HOME (grandparent of $PASEO_HOME/workspaces/<id>), so deleting
+      // the workspaces/ root still archives records while an unmounted home stays protected.
+      if ((await this.inspectDirectory(dirname(dirname(workspace.cwd)))) !== "directory") return;
       const current = await this.workspaceRegistry.get(workspace.workspaceId);
       if (
         !current ||

@@ -3,9 +3,14 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
 import { mkdir, rm } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
+import {
+  resolveManagedWorkspaceDirectory,
+  resolveManagedWorkspaceScope,
+  validateManagedWorkspaceId,
+} from "../../../utils/managed-workspace.js";
 import {
   generateWorkspaceId,
   initialWorkspacePlacement,
@@ -64,9 +69,7 @@ export interface CreateManagedDirectoryWorkspaceInput {
   callerWorkspaceId?: string;
 }
 
-export function resolveManagedWorkspaceDirectory(paseoHome: string, workspaceId: string): string {
-  return join(resolve(paseoHome), "workspaces", workspaceId);
-}
+export { resolveManagedWorkspaceDirectory };
 
 export interface CreateWorktreeWorkspaceInput {
   sourceCwd: string;
@@ -238,6 +241,9 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord> {
     const rootPath = resolve(cwd);
+    if (resolveManagedWorkspaceScope(rootPath, deps.paseoHome)) {
+      throw new Error("Cannot add a Paseo-managed workspace directory as a project");
+    }
     const checkout = await workspaceGitService.getCheckout(rootPath);
     const timestamp = new Date().toISOString();
     return projectRegistry.getOrCreateActiveByRoot({
@@ -279,6 +285,89 @@ export function createWorkspaceProvisioningService(deps: {
     };
   }
 
+  async function resolveDirectoryWorkspaceDefaults(input: {
+    normalizedCwd: string;
+    checkout: ProjectCheckoutLitePayload;
+    isManagedProjectless: boolean;
+  }): Promise<{
+    placementCheckout: ProjectCheckoutLitePayload;
+    baseBranch: string | null;
+    worktreeManagerPluginId: string | null;
+    inheritedUntrustedSource: UntrustedWorkspaceSource | undefined;
+  }> {
+    if (input.isManagedProjectless) {
+      return {
+        placementCheckout: {
+          ...input.checkout,
+          isPaseoOwnedWorktree: false,
+          mainRepoRoot: null,
+        },
+        baseBranch: null,
+        worktreeManagerPluginId: null,
+        inheritedUntrustedSource: undefined,
+      };
+    }
+    const checkoutRoot = input.checkout.worktreeRoot ?? input.normalizedCwd;
+    const baseMetadata =
+      input.checkout.isGit && input.checkout.isPaseoOwnedWorktree
+        ? await readPaseoWorktreeMetadata(checkoutRoot)
+        : null;
+    const { untrustedSource } = await resolveCheckoutUntrustedSource(
+      checkoutRoot,
+      baseMetadata?.untrustedSource,
+    );
+    return {
+      placementCheckout: input.checkout,
+      baseBranch: baseMetadata?.baseRef ?? baseMetadata?.baseRefName ?? null,
+      worktreeManagerPluginId: baseMetadata?.worktreeManagerPluginId ?? null,
+      inheritedUntrustedSource: untrustedSource,
+    };
+  }
+
+  async function buildDirectoryWorkspaceRecord(input: {
+    normalizedCwd: string;
+    checkout: ProjectCheckoutLitePayload;
+    project: PersistedProjectRecord | null;
+    managedScope: ReturnType<typeof resolveManagedWorkspaceScope>;
+    title?: string | null;
+    context?: CreateDirectoryWorkspaceContext;
+  }): Promise<PersistedWorkspaceRecord> {
+    const { normalizedCwd, checkout, project, managedScope, title, context } = input;
+    const isManagedProjectless = project === null && managedScope !== null;
+    const isExactManagedRoot = isManagedProjectless && managedScope.isExactManagedRoot;
+    const defaults = await resolveDirectoryWorkspaceDefaults({
+      normalizedCwd,
+      checkout,
+      isManagedProjectless,
+    });
+    const placement = initialWorkspacePlacement({
+      source: "checkout",
+      cwd: normalizedCwd,
+      checkout: defaults.placementCheckout,
+    });
+    const timestamp = new Date().toISOString();
+    return createPersistedWorkspaceRecord({
+      workspaceId: context?.workspaceId ?? generateWorkspaceId(),
+      projectId: project?.projectId ?? null,
+      ...placement,
+      displayName:
+        isExactManagedRoot && !defaults.placementCheckout.isGit
+          ? "New workspace"
+          : placement.displayName,
+      isPaseoOwnedDirectory: isExactManagedRoot,
+      baseBranch: defaults.baseBranch,
+      worktreeManagerPluginId: defaults.worktreeManagerPluginId,
+      title: title?.trim() || null,
+      metadata: context?.metadata,
+      ...(defaults.inheritedUntrustedSource
+        ? { untrustedSource: defaults.inheritedUntrustedSource }
+        : {}),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      ...(await resolveCreationMetadata(context)),
+    });
+  }
+
   async function createWorkspaceForDirectory(
     cwd: string,
     title?: string | null,
@@ -286,14 +375,17 @@ export function createWorkspaceProvisioningService(deps: {
     context?: CreateDirectoryWorkspaceContext,
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
+    const managedScope = resolveManagedWorkspaceScope(normalizedCwd, deps.paseoHome);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
-    let project: PersistedProjectRecord;
+    let project: PersistedProjectRecord | null = null;
     if (projectId) {
       project = await refreshProjectKind(
         await requireActiveProject(projectId),
         normalizedCwd,
         checkout,
       );
+    } else if (managedScope) {
+      project = null;
     } else if (
       context?.inheritWorktreeProject &&
       checkout.isPaseoOwnedWorktree &&
@@ -307,29 +399,15 @@ export function createWorkspaceProvisioningService(deps: {
       // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
       project = await findOrCreateProjectForDirectory(normalizedCwd);
     }
+    const isManagedProjectless = project === null && managedScope !== null;
     const create = async () => {
-      const baseMetadata =
-        checkout.isGit && checkout.isPaseoOwnedWorktree
-          ? await readPaseoWorktreeMetadata(checkout.worktreeRoot ?? normalizedCwd)
-          : null;
-      const checkoutRoot = checkout.worktreeRoot ?? normalizedCwd;
-      const { untrustedSource: inheritedUntrustedSource } = await resolveCheckoutUntrustedSource(
-        checkoutRoot,
-        baseMetadata?.untrustedSource,
-      );
-      const timestamp = new Date().toISOString();
-      const workspace = createPersistedWorkspaceRecord({
-        workspaceId: context?.workspaceId ?? generateWorkspaceId(),
-        projectId: project.projectId,
-        ...initialWorkspacePlacement({ source: "checkout", cwd: normalizedCwd, checkout }),
-        baseBranch: baseMetadata?.baseRef ?? baseMetadata?.baseRefName ?? null,
-        worktreeManagerPluginId: baseMetadata?.worktreeManagerPluginId ?? null,
-        title: title?.trim() || null,
-        metadata: context?.metadata,
-        ...(inheritedUntrustedSource ? { untrustedSource: inheritedUntrustedSource } : {}),
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        ...(await resolveCreationMetadata(context)),
+      const workspace = await buildDirectoryWorkspaceRecord({
+        normalizedCwd,
+        checkout,
+        project,
+        managedScope,
+        title,
+        context,
       });
       await workspaceRegistry.upsert(workspace, {
         expectsInitialAgent: context?.expectsInitialAgent,
@@ -337,7 +415,10 @@ export function createWorkspaceProvisioningService(deps: {
       emitWorkspaceCreated(workspace);
       return workspace;
     };
-    return deps.withCheckoutLock && checkout.isGit && checkout.isPaseoOwnedWorktree
+    return !isManagedProjectless &&
+      deps.withCheckoutLock &&
+      checkout.isGit &&
+      checkout.isPaseoOwnedWorktree
       ? deps.withCheckoutLock(checkout.worktreeRoot ?? normalizedCwd, create)
       : create();
   }
@@ -348,7 +429,7 @@ export function createWorkspaceProvisioningService(deps: {
     if (!deps.paseoHome) {
       throw new Error("Managed workspace directory root is not configured");
     }
-    const workspaceId = input?.workspaceId ?? generateWorkspaceId();
+    const workspaceId = validateManagedWorkspaceId(input?.workspaceId ?? generateWorkspaceId());
     const cwd = resolveManagedWorkspaceDirectory(deps.paseoHome, workspaceId);
     const alreadyExists = await deps.isDirectory(cwd).catch(() => false);
     await mkdir(cwd, { recursive: true });

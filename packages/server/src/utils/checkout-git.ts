@@ -49,7 +49,11 @@ import {
   ForgeCommandError,
 } from "../services/forge-cli-command.js";
 import type { CheckoutReadSession } from "./checkout-read-session.js";
-import { areEquivalentPaths, normalizePathForComparison } from "./path.js";
+import { areEquivalentPaths, isRealpathInsideRoot, normalizePathForComparison } from "./path.js";
+import {
+  withManagedGitDiscoveryCeiling,
+  resolveManagedWorkspaceScope,
+} from "./managed-workspace.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
@@ -1005,7 +1009,10 @@ function isNotGitRepositoryError(error: unknown): boolean {
 }
 
 function getRunGitCommand(context?: CheckoutContext): RunGitCommand {
-  return context?.runGitCommand ?? runGitCommand;
+  const baseRunGit = context?.runGitCommand ?? runGitCommand;
+  return context?.paseoHome
+    ? withManagedGitDiscoveryCeiling(baseRunGit, context.paseoHome)
+    : baseRunGit;
 }
 
 async function requireGitRepo(cwd: string, context?: CheckoutContext): Promise<void> {
@@ -1321,6 +1328,9 @@ async function getPaseoWorktreeForCwd(
   cwd: string,
   options: PaseoWorktreeLookupOptions = {},
 ): Promise<PaseoWorktreeForCwd> {
+  if (resolveManagedWorkspaceScope(cwd, options.context?.paseoHome)) {
+    return { isPaseoOwnedWorktree: false };
+  }
   // Fast-path reject: non-worktree paths do not need expensive ownership checks.
   if (!/[\\/]worktrees[\\/]/.test(cwd) && (await findPaseoWorktreeRootForCwd(cwd)) === null) {
     return { isPaseoOwnedWorktree: false };
@@ -2082,6 +2092,10 @@ async function inspectCheckoutContext(
 ): Promise<CheckoutInspectionContext | null> {
   const root = await getWorktreeRoot(cwd, context);
   if (!root) {
+    return null;
+  }
+  const managedScope = resolveManagedWorkspaceScope(cwd, context?.paseoHome);
+  if (managedScope && !isRealpathInsideRoot(managedScope.managedRoot, root)) {
     return null;
   }
 

@@ -170,6 +170,7 @@ export interface WorkspaceRegistry {
   listAll(): Promise<PersistedWorkspaceRecord[]>;
   listActive(): Promise<PersistedWorkspaceRecord[]>;
   get(workspaceId: string): Promise<PersistedWorkspaceRecord | null>;
+  peekSync?(workspaceId: string): PersistedWorkspaceRecord | null;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
@@ -288,6 +289,10 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   async get(id: string): Promise<TRecord | null> {
     await this.load();
     return this.cache.get(id) ?? null;
+  }
+
+  peekSync(id: string): TRecord | null {
+    return this.loaded ? (this.cache.get(id) ?? null) : null;
   }
 
   async upsert(record: TRecord): Promise<void> {
@@ -505,7 +510,7 @@ function mapsEqualPartition<TKey, TValue>(
     if (!include(value)) continue;
     leftCount += 1;
     const rightValue = right.get(key);
-    if (rightValue !== value || !include(value)) return false;
+    if (rightValue !== value) return false;
   }
   let rightCount = 0;
   for (const value of right.values()) {

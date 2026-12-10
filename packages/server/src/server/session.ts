@@ -133,6 +133,7 @@ import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-regist
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { workspaceStatusForClient } from "./workspace-waiting-status-compat.js";
 import { workspaceProjectlessForClient } from "./workspace-projectless-compat.js";
+import { resolveManagedWorkspaceScope } from "../utils/managed-workspace.js";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
@@ -957,6 +958,7 @@ export class Session {
   private unsubscribeUsageReports: (() => void) | null = null;
   private unsubscribeWorkspaceMutations: (() => void) | null = null;
   private unsubscribeBeforeWorkspacePublish: (() => void) | null = null;
+  private readonly workspaceProjectlessCache = new Map<string, boolean>();
   private registryMutationQueue: Promise<void> = Promise.resolve();
   private projectUpdateQueue: Promise<void> = Promise.resolve();
   private isCleanedUp = false;
@@ -1587,6 +1589,9 @@ export class Session {
     );
 
     this.sessionLogger.trace({}, "agent.session.lifecycle.created");
+    if (!this.workspaceRegistry.peekSync) {
+      void this.seedWorkspaceProjectlessCache();
+    }
   }
 
   updateAppVersion(appVersion: string | null): void {
@@ -2204,8 +2209,22 @@ export class Session {
         mutation.kind === "remove" ||
         mutation.workspace?.archivedAt
       ) {
+        if (mutation.kind === "remove") {
+          this.workspaceProjectlessCache.delete(mutation.workspaceId);
+        } else if (mutation.workspace) {
+          this.workspaceProjectlessCache.set(
+            mutation.workspaceId,
+            mutation.workspace.projectId === null,
+          );
+        }
         this.workspaceGitObserver.removeForWorkspaceId(mutation.workspaceId);
       } else {
+        if (mutation.workspace) {
+          this.workspaceProjectlessCache.set(
+            mutation.workspaceId,
+            mutation.workspace.projectId === null,
+          );
+        }
         await this.syncWorkspaceMutationObserver(mutation);
       }
       if (this.isCleanedUp) {
@@ -2373,12 +2392,53 @@ export class Session {
       };
     }
 
+    const parentAgentId =
+      update.type === "upsert" ? update.subagent.parentAgentId : update.parentAgentId;
+    const projectlessState = this.resolveAgentWorkspaceProjectlessState(parentAgentId);
+    if (projectlessState === "unknown" && this.hasAnyLegacyProjectlessSource()) {
+      void this.emitProviderSubagentAfterLookup(parentAgentId, update, message);
+      return;
+    }
+    this.deliverProviderSubagentUpdate(update, message, projectlessState === true);
+  }
+
+  private async emitProviderSubagentAfterLookup(
+    parentAgentId: string,
+    update: ProviderSubagentManagerEvent,
+    message: SessionOutboundMessage,
+  ): Promise<void> {
+    const projectless = await this.resolveAgentWorkspaceProjectless(parentAgentId);
+    if (!this.isCleanedUp) {
+      this.deliverProviderSubagentUpdate(update, message, projectless);
+    }
+  }
+
+  private shouldDeliverProviderSubagentToSource(
+    update: ProviderSubagentManagerEvent,
+    isProjectlessAgent: boolean,
+    source?: object,
+  ): boolean {
+    const allowsProjectless = source
+      ? this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)
+      : this.supports(CLIENT_CAPS.projectlessWorkspaces);
+    if (isProjectlessAgent && !allowsProjectless) return false;
+    return update.type !== "timeline" || this.supportsSubagentTimelineItem(update.row.item, source);
+  }
+
+  private deliverProviderSubagentUpdate(
+    update: ProviderSubagentManagerEvent,
+    message: SessionOutboundMessage,
+    isProjectlessAgent: boolean,
+  ): void {
     const delivered = new Set<object>();
     for (const subscription of this.eventSubscriptions.values()) {
       if (!subscription.events.has("agent.provider_subagents.update")) continue;
       if (
-        update.type === "timeline" &&
-        !this.supportsSubagentTimelineItem(update.row.item, subscription.owner.source)
+        !this.shouldDeliverProviderSubagentToSource(
+          update,
+          isProjectlessAgent,
+          subscription.owner.source,
+        )
       )
         continue;
       subscription.owner.emit(message);
@@ -2387,7 +2447,7 @@ export class Session {
     if (this.clientSources.size === 0 || !this.onMessageToSource) {
       if (
         this.supports(CLIENT_CAPS.providerSubagents) &&
-        (update.type !== "timeline" || this.supportsSubagentTimelineItem(update.row.item))
+        this.shouldDeliverProviderSubagentToSource(update, isProjectlessAgent)
       ) {
         this.emit(message);
       }
@@ -2397,10 +2457,9 @@ export class Session {
       if (
         delivered.has(source) ||
         this.delivery.isModern(source) ||
-        !capabilities.has(CLIENT_CAPS.providerSubagents)
+        !capabilities.has(CLIENT_CAPS.providerSubagents) ||
+        !this.shouldDeliverProviderSubagentToSource(update, isProjectlessAgent, source)
       )
-        continue;
-      if (update.type === "timeline" && !this.supportsSubagentTimelineItem(update.row.item, source))
         continue;
       this.onMessageToSource(source, message);
     }
@@ -2863,6 +2922,19 @@ export class Session {
 
   public allowsPermission(permission: DaemonPermission): boolean {
     return this.authorization.allowsPermission(permission);
+  }
+
+  public async supportsAgentWorkspaceForSource(
+    workspaceId: string | undefined,
+    source: object,
+  ): Promise<boolean> {
+    if (!workspaceId || this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)) {
+      return true;
+    }
+    const workspace =
+      this.workspaceRegistry.peekSync?.(workspaceId) ??
+      (await this.workspaceRegistry.get(workspaceId));
+    return workspace?.projectId !== null;
   }
 
   public subscribesToAgent(agent: ManagedAgent, source: object): Promise<boolean> {
@@ -8488,6 +8560,7 @@ export class Session {
       expectsInitialAgent: Boolean(request.firstAgentContext),
       ...backgroundIntent,
     });
+    this.workspaceProjectlessCache.set(workspace.workspaceId, workspace.projectId === null);
     await this.syncWorkspaceGitObserverForWorkspace(workspace);
     const descriptor = await this.describeWorkspaceRecord(workspace);
     await this.emitCreatedWorkspaceUpdate(
@@ -8626,6 +8699,21 @@ export class Session {
   ): Promise<void> {
     const requestedCwd = request.cwd;
     const cwd = expandTilde(requestedCwd);
+
+    if (
+      !this.supports(CLIENT_CAPS.projectlessWorkspaces) &&
+      resolveManagedWorkspaceScope(cwd, this.paseoHome)
+    ) {
+      this.emit({
+        type: "open_project_response",
+        payload: {
+          requestId: request.requestId,
+          workspace: null,
+          error: "Opening a projectless workspace requires a newer client",
+        },
+      });
+      return;
+    }
 
     try {
       const opened = await this.withCheckoutForDirectory(cwd, async () => {
@@ -10906,38 +10994,157 @@ export class Session {
     if (shouldNotify) notified.add(subscription.owner.source);
   }
 
-  private emitSubscribedEvent(message: SessionOutboundMessage, onlySource?: object): boolean {
+  private async seedWorkspaceProjectlessCache(): Promise<void> {
+    try {
+      const all = await this.workspaceRegistry.listAll();
+      for (const workspace of all) {
+        if (!this.workspaceProjectlessCache.has(workspace.workspaceId)) {
+          this.workspaceProjectlessCache.set(workspace.workspaceId, workspace.projectId === null);
+        }
+      }
+    } catch {
+      // Best-effort cache warm; async fallback resolves any missed workspaces.
+    }
+  }
+
+  private hasAnyLegacyProjectlessSource(): boolean {
+    if (this.clientSources.size === 0) {
+      return !this.supports(CLIENT_CAPS.projectlessWorkspaces);
+    }
+    for (const source of this.clientSources.keys()) {
+      if (!this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveAgentWorkspaceProjectlessState(agentId: string): boolean | "unknown" {
+    const agent = this.agentManager.getAgent(agentId);
+    const workspaceId = agent?.workspaceId;
+    if (!workspaceId) return "unknown";
+    const peeked = this.workspaceRegistry.peekSync?.(workspaceId);
+    if (peeked !== undefined) {
+      return peeked !== null && peeked.projectId === null;
+    }
+    const cached = this.workspaceProjectlessCache.get(workspaceId);
+    return cached !== undefined ? cached : "unknown";
+  }
+
+  private async resolveAgentWorkspaceProjectless(agentId: string): Promise<boolean> {
+    const workspaceId =
+      this.agentManager.getAgent(agentId)?.workspaceId ??
+      (await this.agentStorage.get(agentId).catch(() => null))?.workspaceId;
+    if (!workspaceId) return false;
+    const workspace =
+      this.workspaceRegistry.peekSync?.(workspaceId) ??
+      (await this.workspaceRegistry.get(workspaceId).catch(() => null));
+    const isProjectless = workspace !== null && workspace.projectId === null;
+    this.workspaceProjectlessCache.set(workspaceId, isProjectless);
+    return isProjectless;
+  }
+
+  private async emitSubscribedEventAfterLookup(
+    agentId: string,
+    message: SessionOutboundMessage,
+    onlySource?: object,
+  ): Promise<void> {
+    const projectless = await this.resolveAgentWorkspaceProjectless(agentId);
+    if (!this.isCleanedUp) {
+      this.emitSubscribedEvent(message, onlySource, projectless);
+    }
+  }
+
+  private shouldDeliverSubscribedEventToSource(
+    event: SessionEventSubscription,
+    source: object,
+    isProjectlessAgent: boolean,
+  ): boolean {
+    if (isProjectlessAgent && !this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)) {
+      return false;
+    }
+    return (
+      event !== "workspace_setup_progress" ||
+      !this.supportsForSource(CLIENT_CAPS.workspaceSetupObservation, source)
+    );
+  }
+
+  private deliverSubscribedEventToLegacySources(
+    event: SessionEventSubscription,
+    message: SessionOutboundMessage,
+    deliveredCount: number,
+    delivered: ReadonlySet<object>,
+    isProjectlessAgent: boolean,
+    onlySource?: object,
+  ): void {
+    // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
+    if (this.onMessageToSource && this.clientSources.size > 0) {
+      for (const source of this.clientSources.keys()) {
+        if (
+          (onlySource && source !== onlySource) ||
+          delivered.has(source) ||
+          this.delivery.isModern(source) ||
+          !this.shouldDeliverSubscribedEventToSource(event, source, isProjectlessAgent) ||
+          !this.wantsEvent(event, source)
+        )
+          continue;
+        this.onMessageToSource(source, this.messageForClient(message, source));
+      }
+      return;
+    }
+    if (
+      deliveredCount === 0 &&
+      !(isProjectlessAgent && !this.supports(CLIENT_CAPS.projectlessWorkspaces)) &&
+      this.wantsEvent(event)
+    ) {
+      this.onMessage(message);
+    }
+  }
+
+  private emitSubscribedEvent(
+    message: SessionOutboundMessage,
+    onlySource?: object,
+    resolvedAgentProjectless?: boolean,
+  ): boolean {
     const event = sessionEventCategory(message);
     if (!event) return false;
     if (!this.authorization.allowsOutbound(message)) return true;
+
+    let isProjectlessAgent = resolvedAgentProjectless ?? false;
+    const agentId = resolvedAgentProjectless === undefined ? subscribedAgentId(message) : null;
+    if (agentId) {
+      const state = this.resolveAgentWorkspaceProjectlessState(agentId);
+      if (state === "unknown" && this.hasAnyLegacyProjectlessSource()) {
+        void this.emitSubscribedEventAfterLookup(agentId, message, onlySource);
+        return true;
+      }
+      isProjectlessAgent = state === true;
+    }
+
     const delivered = new Set<object>();
     const notified = new Set<object>();
     for (const subscription of this.eventSubscriptions.values()) {
       if (
         !subscription.events.has(event) ||
-        (event === "workspace_setup_progress" &&
-          this.supportsForSource(
-            CLIENT_CAPS.workspaceSetupObservation,
-            subscription.owner.source,
-          )) ||
-        (onlySource && subscription.owner.source !== onlySource)
+        (onlySource && subscription.owner.source !== onlySource) ||
+        !this.shouldDeliverSubscribedEventToSource(
+          event,
+          subscription.owner.source,
+          isProjectlessAgent,
+        )
       )
         continue;
       this.emitEventToOwner(subscription, message, notified);
       delivered.add(subscription.owner.source);
     }
-    // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
-    if (this.onMessageToSource && this.clientSources.size > 0) {
-      for (const source of this.clientSources.keys()) {
-        if (
-          (!onlySource || source === onlySource) &&
-          !delivered.has(source) &&
-          !this.delivery.isModern(source) &&
-          this.wantsEvent(event, source)
-        )
-          this.onMessageToSource(source, this.messageForClient(message, source));
-      }
-    } else if (delivered.size === 0 && this.wantsEvent(event)) this.onMessage(message);
+    this.deliverSubscribedEventToLegacySources(
+      event,
+      message,
+      delivered.size,
+      delivered,
+      isProjectlessAgent,
+      onlySource,
+    );
     return true;
   }
 
@@ -11056,7 +11263,7 @@ export class Session {
 
   private emitForSource(msg: SessionOutboundMessage, source?: object): void {
     if (source && this.onMessageToSource) {
-      msg = this.delivery.authorizeReply(msg, source);
+      msg = this.messageForClient(this.delivery.authorizeReply(msg, source), source);
       this.onMessageToSource(source, msg);
       return;
     }
@@ -11170,6 +11377,22 @@ function statusEventCategory(
       return "status.plugin_settings_changed";
     case "usage_report_changed":
       return "status.usage_report_changed";
+    default:
+      return null;
+  }
+}
+
+function subscribedAgentId(message: SessionOutboundMessage): string | null {
+  switch (message.type) {
+    case "agent_attention_required":
+    case "agent_permission_request":
+    case "agent_permission_resolved":
+    case "agent.background_work.update":
+      return message.payload.agentId;
+    case "agent.provider_subagents.update":
+      return message.payload.kind === "upsert"
+        ? message.payload.subagent.parentAgentId
+        : message.payload.parentAgentId;
     default:
       return null;
   }

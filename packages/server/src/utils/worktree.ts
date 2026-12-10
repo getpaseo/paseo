@@ -38,6 +38,7 @@ import {
 } from "./worktree-metadata.js";
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
+import { resolveManagedWorkspaceScope } from "./managed-workspace.js";
 import { getCurrentBranch } from "./checkout-git.js";
 import {
   isSyntheticPrRemote,
@@ -1093,6 +1094,12 @@ export async function isPaseoOwnedWorktreeCwd(
   options?: PaseoWorktreeOwnershipOptions,
 ): Promise<PaseoWorktreeOwnership> {
   const resolvedCwd = await normalizePathForOwnership(cwd);
+  if (
+    resolveManagedWorkspaceScope(resolvedCwd, options?.paseoHome) ||
+    resolveManagedWorkspaceScope(cwd, options?.paseoHome)
+  ) {
+    return { allowed: false };
+  }
 
   // repoRoot is best-effort: git may be unreachable from the worktree (e.g. a
   // previous archive attempt removed the admin dir before the working tree

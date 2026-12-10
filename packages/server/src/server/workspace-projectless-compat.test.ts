@@ -241,5 +241,152 @@ describe("workspaceProjectlessForClient", () => {
         seq: 9,
       },
     });
+
+    expect(
+      workspaceProjectlessForClient(
+        {
+          type: "open_project_response",
+          payload: {
+            requestId: "req-open",
+            workspace: unowned,
+            error: null,
+          },
+        },
+        false,
+      ),
+    ).toEqual({
+      type: "open_project_response",
+      payload: {
+        requestId: "req-open",
+        workspace: null,
+        error: "Projectless workspaces require a newer client",
+      },
+    });
+
+    const creationSnapshot = {
+      kind: "workspace" as const,
+      idempotencyKey: "idem-1",
+      revision: 2,
+      phase: "completed" as const,
+      workspaceId: unowned.id,
+      agentId: AGENT_SNAPSHOT.id,
+      workspace: unowned,
+      agent: AGENT_SNAPSHOT,
+      error: null,
+    };
+
+    expect(
+      workspaceProjectlessForClient(
+        {
+          type: "workspace.create.response",
+          payload: {
+            requestId: "req-wc",
+            workspace: unowned,
+            agent: AGENT_SNAPSHOT,
+            creation: creationSnapshot,
+            setupTerminalId: null,
+            error: null,
+          },
+        },
+        false,
+      ),
+    ).toEqual({
+      type: "workspace.create.response",
+      payload: {
+        requestId: "req-wc",
+        workspace: null,
+        creation: {
+          kind: "workspace",
+          idempotencyKey: "idem-1",
+          revision: 2,
+          phase: "completed",
+          workspaceId: unowned.id,
+          agentId: AGENT_SNAPSHOT.id,
+          error: null,
+        },
+        setupTerminalId: null,
+        error: "Projectless workspaces require a newer client",
+      },
+    });
+
+    expect(
+      workspaceProjectlessForClient(
+        {
+          type: "workspace.create.update",
+          payload: {
+            ...creationSnapshot,
+            subscriptionId: "sub-c",
+          },
+        },
+        false,
+      ),
+    ).toEqual({
+      type: "workspace.create.update",
+      payload: {
+        kind: "workspace",
+        idempotencyKey: "idem-1",
+        revision: 2,
+        phase: "completed",
+        workspaceId: unowned.id,
+        agentId: AGENT_SNAPSHOT.id,
+        error: null,
+        subscriptionId: "sub-c",
+      },
+    });
+
+    expect(
+      workspaceProjectlessForClient(
+        {
+          type: "agent.create.update",
+          payload: {
+            ...creationSnapshot,
+            kind: "agent",
+            subscriptionId: "sub-ca",
+          },
+        },
+        false,
+      ),
+    ).toEqual({
+      type: "agent.create.update",
+      payload: {
+        kind: "agent",
+        idempotencyKey: "idem-1",
+        revision: 2,
+        phase: "completed",
+        workspaceId: unowned.id,
+        agentId: AGENT_SNAPSHOT.id,
+        error: null,
+        subscriptionId: "sub-ca",
+      },
+    });
+
+    expect(
+      workspaceProjectlessForClient(
+        {
+          type: "creation.subscribe.response",
+          payload: {
+            requestId: "req-sub",
+            snapshot: creationSnapshot,
+            error: null,
+          },
+        },
+        false,
+      ),
+    ).toEqual({
+      type: "creation.subscribe.response",
+      payload: {
+        requestId: "req-sub",
+        snapshot: {
+          kind: "workspace",
+          idempotencyKey: "idem-1",
+          revision: 2,
+          phase: "completed",
+          workspaceId: unowned.id,
+          agentId: AGENT_SNAPSHOT.id,
+          error: null,
+        },
+        error: null,
+      },
+    });
   });
 });

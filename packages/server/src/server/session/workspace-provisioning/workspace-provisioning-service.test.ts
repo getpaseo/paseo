@@ -1681,4 +1681,68 @@ describe("checkout approval state on open and unarchive", () => {
     });
     expect(await projectRegistry.list()).toEqual([]);
   });
+
+  test("createWorkspaceForManagedDirectory rejects invalid workspaceId formats", async () => {
+    const managedProvisioning = createWorkspaceProvisioningService({
+      paseoHome: tmpDir,
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+    });
+
+    await expect(
+      managedProvisioning.createWorkspaceForManagedDirectory({ workspaceId: "../../escape" }),
+    ).rejects.toThrow("Invalid managed workspace id");
+    await expect(
+      managedProvisioning.createWorkspaceForManagedDirectory({ workspaceId: "ws-not-hex" }),
+    ).rejects.toThrow("Invalid managed workspace id");
+  });
+
+  test("createWorkspaceForDirectory and createWorkspaceBesideDirectory keep managed directories projectless without creating a project", async () => {
+    const managedProvisioning = createWorkspaceProvisioningService({
+      paseoHome: tmpDir,
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+    });
+    const managed = await managedProvisioning.createWorkspaceForManagedDirectory({
+      title: "Primary standalone",
+    });
+
+    const direct = await managedProvisioning.createWorkspaceForDirectory(
+      managed.cwd,
+      "Adopted local",
+    );
+    expect(direct).toMatchObject({
+      projectId: null,
+      cwd: managed.cwd,
+      kind: "directory",
+      isPaseoOwnedDirectory: true,
+      title: "Adopted local",
+    });
+    expect(await projectRegistry.list()).toEqual([]);
+
+    const imported = await managedProvisioning.runInImportWorkspace(
+      { cwd: managed.cwd, newWorkspace: true },
+      async (workspace) => workspace,
+    );
+    expect(imported.createdWorkspace).toMatchObject({
+      projectId: null,
+      cwd: managed.cwd,
+      kind: "directory",
+      isPaseoOwnedDirectory: true,
+    });
+    expect(await projectRegistry.list()).toEqual([]);
+
+    await expect(managedProvisioning.findOrCreateProjectForDirectory(managed.cwd)).rejects.toThrow(
+      "Cannot add a Paseo-managed workspace directory as a project",
+    );
+    expect(await projectRegistry.list()).toEqual([]);
+  });
 });

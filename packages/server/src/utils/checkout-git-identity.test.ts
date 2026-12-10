@@ -152,4 +152,44 @@ describe("getCheckoutIdentity", () => {
       verbs.filter((verb) => ["status", "ls-files", "rev-list", "diff"].includes(verb)),
     ).toEqual([]);
   });
+
+  it("ignores enclosing repos and Paseo worktrees for managed workspace directories, while detecting git init inside them", async () => {
+    const outerWorktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "outer",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "outer" },
+      paseoHome,
+    });
+    const nestedHome = join(outerWorktree.worktreePath, ".dev", "paseo-home");
+    const firstWorkspace = join(nestedHome, "workspaces", "wks_1111111111111111");
+    const secondWorkspace = join(nestedHome, "workspaces", "wks_2222222222222222");
+    mkdirSync(firstWorkspace, { recursive: true });
+    mkdirSync(secondWorkspace, { recursive: true });
+
+    expect(await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+    expect(await getCheckoutStatus(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+
+    git(firstWorkspace, "init", "-b", "standalone");
+    git(firstWorkspace, "config", "user.email", "test@test.com");
+    git(firstWorkspace, "config", "user.name", "Test");
+    writeFileSync(join(firstWorkspace, "note.txt"), "standalone\n");
+    git(firstWorkspace, "add", ".");
+    git(firstWorkspace, "commit", "-m", "init");
+    const realFirst = await realpath(firstWorkspace);
+    expect(await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: true,
+      repoRoot: realFirst,
+      mainRepoRoot: null,
+      currentBranch: "standalone",
+      remoteUrl: null,
+      isPaseoOwnedWorktree: false,
+    });
+    expect(await getCheckoutIdentity(secondWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+  });
 });

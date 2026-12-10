@@ -12410,6 +12410,149 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
     expect(
       findByType(emittedBySource.get(legacySource) ?? [], "fetch_agents_response")?.payload.entries,
     ).toEqual([]);
+
+    // P2-1: open_project_request on a managed directory withholds projectless descriptor from legacy clients.
+    emittedBySource.set(legacySource, []);
+    await session.handleMessage(
+      {
+        type: "open_project_request",
+        requestId: "req-open-managed-legacy",
+        cwd: expectedDir,
+      },
+      legacySource,
+    );
+    const legacyOpenProject = findByType(
+      emittedBySource.get(legacySource) ?? [],
+      "open_project_response",
+    );
+    expect(legacyOpenProject?.payload.workspace).toBeNull();
+    expect(legacyOpenProject?.payload.error).toContain("newer client");
+    expect(projects.size).toBe(1);
+
+    // P2-2: legacy/Phase-1 clients must not receive subscribed agent events for hidden projectless agents.
+    const ownedAgent = makeManagedAgent({
+      id: "ag-owned-1",
+      cwd: ownedRepo,
+      workspaceId: ownedWorkspace.workspaceId,
+      lifecycle: "idle",
+      updatedAt: "2026-07-01T00:01:00.000Z",
+    });
+    const managedAgent = makeManagedAgent({
+      id: "ag-managed-1",
+      cwd: expectedDir,
+      workspaceId: createdWorkspace.id,
+      lifecycle: "idle",
+      updatedAt: "2026-07-01T00:01:00.000Z",
+    });
+    session.agentManager.getAgent = (agentId: string) => {
+      if (agentId === managedAgent.id) return managedAgent;
+      if (agentId === ownedAgent.id) return ownedAgent;
+      return null;
+    };
+
+    const subscribedEvents = [
+      "agent_attention_required",
+      "agent_permission_request",
+      "agent_permission_resolved",
+      "agent.background_work.update",
+    ] as const;
+    await session.handleMessage(
+      {
+        type: "session.events.set_subscription.request",
+        requestId: "req-events-cap",
+        events: [...subscribedEvents],
+        notifications: true,
+      },
+      capableSource,
+    );
+    await session.handleMessage(
+      {
+        type: "session.events.set_subscription.request",
+        requestId: "req-events-leg",
+        events: [...subscribedEvents],
+        notifications: true,
+      },
+      legacySource,
+    );
+
+    emittedBySource.set(capableSource, []);
+    emittedBySource.set(legacySource, []);
+
+    for (const targetAgentId of [managedAgent.id, ownedAgent.id]) {
+      session.emitServerMessage({
+        type: "agent_attention_required",
+        payload: {
+          agentId: targetAgentId,
+          reason: "finished",
+          timestamp: "2026-07-01T00:02:00.000Z",
+          shouldNotify: true,
+        },
+      });
+      session.emitServerMessage({
+        type: "agent_permission_request",
+        payload: {
+          agentId: targetAgentId,
+          request: {
+            requestId: `perm-${targetAgentId}`,
+            provider: "codex",
+            kind: "shell",
+            title: "Run command",
+            options: [],
+          },
+        },
+      });
+      session.emitServerMessage({
+        type: "agent_permission_resolved",
+        payload: {
+          agentId: targetAgentId,
+          requestId: `perm-${targetAgentId}`,
+          resolution: { outcome: "approved", optionId: "allow" },
+        },
+      });
+      session.emitServerMessage({
+        type: "agent.background_work.update",
+        payload: {
+          agentId: targetAgentId,
+          items: [],
+        },
+      });
+    }
+
+    const capableAgentIds = (emittedBySource.get(capableSource) ?? [])
+      .filter(
+        (m) =>
+          m.type === "agent_attention_required" ||
+          m.type === "agent_permission_request" ||
+          m.type === "agent_permission_resolved" ||
+          m.type === "agent.background_work.update",
+      )
+      .map((m) => `${m.type}:${m.payload.agentId}`);
+    expect(capableAgentIds).toEqual([
+      "agent_attention_required:ag-managed-1",
+      "agent_permission_request:ag-managed-1",
+      "agent_permission_resolved:ag-managed-1",
+      "agent.background_work.update:ag-managed-1",
+      "agent_attention_required:ag-owned-1",
+      "agent_permission_request:ag-owned-1",
+      "agent_permission_resolved:ag-owned-1",
+      "agent.background_work.update:ag-owned-1",
+    ]);
+
+    const legacyAgentEvents = (emittedBySource.get(legacySource) ?? [])
+      .filter(
+        (m) =>
+          m.type === "agent_attention_required" ||
+          m.type === "agent_permission_request" ||
+          m.type === "agent_permission_resolved" ||
+          m.type === "agent.background_work.update",
+      )
+      .map((m) => `${m.type}:${m.payload.agentId}`);
+    expect(legacyAgentEvents).toEqual([
+      "agent_attention_required:ag-owned-1",
+      "agent_permission_request:ag-owned-1",
+      "agent_permission_resolved:ag-owned-1",
+      "agent.background_work.update:ag-owned-1",
+    ]);
   } finally {
     await session.cleanup();
     rmSync(tempHome, { recursive: true, force: true });

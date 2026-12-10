@@ -22,6 +22,10 @@ import {
   WorkspaceReconciliationService,
 } from "./workspace-reconciliation-service.js";
 import { deriveProjectKey } from "./project-key.js";
+import { createWorktree } from "../utils/worktree.js";
+import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
+import { archiveByScope } from "./workspace-archive-service.js";
+import type { ForgeService } from "../services/forge-service.js";
 
 let probeDirectory: string;
 let probePath: string;
@@ -2205,5 +2209,174 @@ describe("WorkspaceReconciliationService", () => {
       },
     ]);
     expect(workspaces.get("wks_2222222222222222")?.archivedAt).toEqual(expect.any(String));
+  });
+
+  test("runOnce archives missing unowned workspaces when the workspaces directory itself was removed while PASEO_HOME still exists", async () => {
+    const paseoHome = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-no-workspaces-")));
+    tempDirs.push(paseoHome);
+    const missingDir = path.join(paseoHome, "workspaces", "wks_3333333333333333");
+    const { workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    workspaces.set(
+      "wks_3333333333333333",
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_3333333333333333",
+        projectId: null,
+        cwd: missingDir,
+        kind: "directory",
+        isPaseoOwnedDirectory: true,
+        displayName: "Missing root",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger: createTestLogger(),
+    });
+
+    const result = await service.runOnce();
+
+    expect(result.changesApplied).toEqual([
+      {
+        kind: "workspace_archived",
+        workspaceId: "wks_3333333333333333",
+        directory: missingDir,
+        reason: "directory_missing",
+      },
+    ]);
+    expect(workspaces.get("wks_3333333333333333")?.archivedAt).toEqual(expect.any(String));
+  });
+
+  test("reconciling managed directories inside an enclosing Paseo worktree does not adopt it or delete it on archive, while detecting local git init", async () => {
+    const tempRoot = realpathSync(
+      mkdtempSync(path.join(tmpdir(), "reconcile-enclosing-worktree-")),
+    );
+    tempDirs.push(tempRoot);
+    const outerRepo = path.join(tempRoot, "outer-repo");
+    const outerHome = path.join(tempRoot, "outer-paseo-home");
+    mkdirSync(outerRepo, { recursive: true });
+    mkdirSync(outerHome, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: outerRepo, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "test@test.com"], {
+      cwd: outerRepo,
+      stdio: "pipe",
+    });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: outerRepo, stdio: "pipe" });
+    writeFileSync(path.join(outerRepo, "README.md"), "outer\n");
+    execFileSync("git", ["add", "."], { cwd: outerRepo, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "init"], {
+      cwd: outerRepo,
+      stdio: "pipe",
+    });
+
+    const enclosingWorktree = await createWorktree({
+      cwd: outerRepo,
+      worktreeSlug: "enclosing",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "enclosing" },
+      paseoHome: outerHome,
+    });
+    const nestedHome = path.join(enclosingWorktree.worktreePath, ".dev", "paseo-home");
+    const firstDir = path.join(nestedHome, "workspaces", "wks_4444444444444444");
+    const siblingDir = path.join(nestedHome, "workspaces", "wks_5555555555555555");
+    mkdirSync(firstDir, { recursive: true });
+    mkdirSync(siblingDir, { recursive: true });
+
+    const { projects, workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    for (const [workspaceId, cwd] of [
+      ["wks_4444444444444444", firstDir],
+      ["wks_5555555555555555", siblingDir],
+    ] as const) {
+      workspaces.set(
+        workspaceId,
+        createPersistedWorkspaceRecord({
+          workspaceId,
+          projectId: null,
+          cwd,
+          kind: "directory",
+          isPaseoOwnedDirectory: true,
+          displayName: "Standalone",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+
+    const gitService = new WorkspaceGitServiceImpl({
+      paseoHome: nestedHome,
+      logger: createTestLogger(),
+      deps: { github: {} as unknown as ForgeService },
+    });
+    const reconciliation = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      workspaceGitService: gitService,
+      logger: createTestLogger(),
+    });
+
+    try {
+      const initial = await reconciliation.runOnce();
+      expect(initial.changesApplied).toEqual([]);
+      expect(workspaces.get("wks_4444444444444444")).toMatchObject({
+        kind: "directory",
+        worktreeRoot: null,
+        isPaseoOwnedWorktree: false,
+        isPaseoOwnedDirectory: true,
+      });
+
+      const archiveResult = await archiveByScope(
+        {
+          paseoHome: nestedHome,
+          github: { invalidate: () => {} } as unknown as ForgeService,
+          workspaceGitService: {
+            getSnapshot: gitService.getSnapshot.bind(gitService),
+            invalidateWorktrees: () => {},
+          },
+          agentManager: {
+            listAgents: () => [],
+            getAgent: () => undefined,
+            archiveAgent: async () => false,
+            archiveSnapshot: () => undefined,
+          },
+          agentStorage: { listByWorkspace: async () => [] },
+          findWorkspaceIdForCwd: async () => null,
+          getWorkspace: async (id) => workspaces.get(id) ?? null,
+          listActiveWorkspaces: async () =>
+            Array.from(workspaces.values()).filter((workspace) => !workspace.archivedAt),
+          archiveWorkspaceRecord: async (workspaceId, archivedAt) => {
+            await workspaceRegistry.archive(workspaceId, archivedAt);
+          },
+          emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+          markWorkspaceArchiving: () => {},
+          clearWorkspaceArchiving: () => {},
+          killTerminalsForWorkspace: async () => {},
+          assertWorkspaceAutomationAllowed: async () => {},
+          isCheckoutUntrusted: async () => false,
+          lifecycle: null,
+        },
+        {
+          scope: { kind: "workspace", workspaceId: "wks_4444444444444444" },
+          requestId: "archive-first",
+        },
+      );
+      expect(archiveResult.removedDirectory).toBe(false);
+      expect(await workspaceRegistry.get("wks_4444444444444444")).toMatchObject({
+        archivedAt: expect.any(String),
+      });
+
+      execFileSync("git", ["init", "-b", "topic"], { cwd: siblingDir, stdio: "pipe" });
+      await reconciliation.runOnce();
+      expect(workspaces.get("wks_5555555555555555")).toMatchObject({
+        projectId: null,
+        kind: "local_checkout",
+        worktreeRoot: siblingDir,
+        isPaseoOwnedWorktree: false,
+        isPaseoOwnedDirectory: true,
+      });
+      expect(workspaces.get("wks_4444444444444444")?.archivedAt).toEqual(expect.any(String));
+      expect(projects.size).toBe(0);
+    } finally {
+      gitService.dispose();
+    }
   });
 });
