@@ -156,6 +156,7 @@ import {
   extractHttpBearerToken,
   extractWsBearerProtocol,
   extractWsBearerToken,
+  isLoopbackIp,
   type DaemonAuthConfig,
 } from "./auth.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
@@ -722,6 +723,7 @@ function initPushNotifications(
 
 export class VoiceAssistantWebSocketServer {
   private readonly logger: pino.Logger;
+  private readonly httpServer: HTTPServer;
   private readonly wss: WebSocketServer;
   private readonly hostLinks = new Map<WebSocketLike, DaemonLinkEndpoint>();
   private readonly networkTunnel = new NetworkTunnelService();
@@ -884,6 +886,7 @@ export class VoiceAssistantWebSocketServer {
     agentMessageQueueStore?: AgentMessageQueueStore,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
+    this.httpServer = server;
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
@@ -1821,7 +1824,7 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    const requestMetadata = extractSocketRequestMetadata(request);
+    const requestMetadata = extractSocketRequestMetadata(request, this.httpServer);
     const identity = createWebSocketConnectionIdentity(requestMetadata, metadata);
     if (requestMetadata.localEndpoint)
       this.socketLocalEndpoints.set(ws, requestMetadata.localEndpoint);
@@ -2321,6 +2324,13 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
+  private isLocalAdmissionTransport(identity: WebSocketConnectionIdentity): boolean {
+    return (
+      identity.transport === "direct" &&
+      (identity.peer === "loopback" || identity.peer === "local_ipc")
+    );
+  }
+
   private async admitPendingHello(
     ws: WebSocketLike,
     message: WSHelloMessage,
@@ -2329,10 +2339,12 @@ export class VoiceAssistantWebSocketServer {
     if (pending.admission) return true;
     try {
       const versionBefore = this.passwordStore.getVersion();
+      const passwordHash = this.passwordStore.getPasswordHash();
       const resolved = await resolveSessionAdmission({
         credential: message.auth,
-        passwordHash: this.passwordStore.getPasswordHash(),
+        passwordHash,
         localCredential: this.credentialSource?.localCredential?.() ?? null,
+        allowLocalCredential: this.isLocalAdmissionTransport(pending.identity),
         verifyPassword: (candidate) => this.passwordStore.verify(candidate),
       });
       if (this.pendingConnections.get(ws) !== pending) return false;
@@ -2343,7 +2355,7 @@ export class VoiceAssistantWebSocketServer {
         } else {
           await this.rejectHello(ws, message, {
             reason: resolved.rejection,
-            accepts: ["password"],
+            accepts: passwordHash ? ["password"] : [],
           });
         }
         return false;
@@ -4025,6 +4037,10 @@ export class VoiceAssistantWebSocketServer {
 }
 
 interface SocketRequestMetadata {
+  hasSocket: boolean;
+  socketDestroyed: boolean;
+  localPort?: number;
+  serverIsTcp: boolean;
   localEndpoint?: string;
   host?: string;
   origin?: string;
@@ -4117,20 +4133,86 @@ function resolveConnectionPeer(
   metadata: ExternalSocketMetadata | undefined,
 ): WebSocketConnectionIdentity["peer"] {
   if (metadata !== undefined) return "external";
-  if (!requestMetadata.remoteAddress) return "local_ipc";
-  return isLoopbackAddress(requestMetadata.remoteAddress) ? "loopback" : "external";
+  if (!requestMetadata.hasSocket || requestMetadata.socketDestroyed) return "external";
+  if (requestMetadata.remoteAddress) {
+    return isLoopbackIp(requestMetadata.remoteAddress) ? "loopback" : "external";
+  }
+  if (requestMetadata.localPort !== undefined || requestMetadata.serverIsTcp) {
+    return "external";
+  }
+  return "local_ipc";
 }
 
-function isLoopbackAddress(address: string): boolean {
-  const normalized = address.toLowerCase();
-  if (normalized === "::1" || normalized === "0:0:0:0:0:0:0:1") return true;
-  const ipv4 = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
-  return ipv4.startsWith("127.");
+function resolveServerInstance(request: unknown, httpServer?: HTTPServer): object | undefined {
+  const socketServer =
+    request && typeof request === "object"
+      ? (request as { socket?: { server?: unknown } }).socket?.server
+      : undefined;
+  if (socketServer && typeof socketServer === "object" && "address" in socketServer) {
+    return socketServer;
+  }
+  if (httpServer && "address" in httpServer) {
+    return httpServer;
+  }
+  return undefined;
 }
 
-function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
+function resolveServerIsTcp(request: unknown, httpServer?: HTTPServer): boolean {
+  const server = resolveServerInstance(request, httpServer);
+  if (!server || typeof (server as { address?: unknown }).address !== "function") {
+    return false;
+  }
+  const serverAddress = (server as { address: () => unknown }).address();
+  return typeof serverAddress === "object" && serverAddress !== null;
+}
+
+function extractSocketMetadata(
+  socket:
+    | {
+        remoteAddress?: unknown;
+        localAddress?: unknown;
+        localPort?: unknown;
+        destroyed?: unknown;
+      }
+    | undefined,
+  request: unknown,
+  httpServer?: HTTPServer,
+): Pick<
+  SocketRequestMetadata,
+  "hasSocket" | "socketDestroyed" | "serverIsTcp" | "localPort" | "localEndpoint" | "remoteAddress"
+> {
+  if (!socket) {
+    return { hasSocket: false, socketDestroyed: false, serverIsTcp: false };
+  }
+  const remoteAddress = typeof socket.remoteAddress === "string" ? socket.remoteAddress : undefined;
+  const localPort = typeof socket.localPort === "number" ? socket.localPort : undefined;
+  const localEndpoint =
+    typeof socket.localAddress === "string" && localPort !== undefined
+      ? `${socket.localAddress}:${localPort}`
+      : undefined;
+  return {
+    hasSocket: true,
+    socketDestroyed: socket.destroyed === true,
+    serverIsTcp:
+      remoteAddress === undefined &&
+      localPort === undefined &&
+      resolveServerIsTcp(request, httpServer),
+    ...(localPort !== undefined ? { localPort } : {}),
+    ...(localEndpoint ? { localEndpoint } : {}),
+    ...(remoteAddress ? { remoteAddress } : {}),
+  };
+}
+
+function extractSocketRequestMetadata(
+  request: unknown,
+  httpServer?: HTTPServer,
+): SocketRequestMetadata {
   if (!request || typeof request !== "object") {
-    return {};
+    return {
+      hasSocket: false,
+      socketDestroyed: false,
+      serverIsTcp: false,
+    };
   }
 
   const record = request as {
@@ -4139,11 +4221,11 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
       origin?: unknown;
       "user-agent"?: unknown;
     };
-    url?: unknown;
     socket?: {
       remoteAddress?: unknown;
       localAddress?: unknown;
       localPort?: unknown;
+      destroyed?: unknown;
     };
   };
 
@@ -4151,18 +4233,12 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
   const origin = typeof record.headers?.origin === "string" ? record.headers.origin : undefined;
   const userAgent =
     typeof record.headers?.["user-agent"] === "string" ? record.headers["user-agent"] : undefined;
-  const remoteAddress =
-    typeof record.socket?.remoteAddress === "string" ? record.socket.remoteAddress : undefined;
 
   return {
-    ...(typeof record.socket?.localAddress === "string" &&
-    typeof record.socket.localPort === "number"
-      ? { localEndpoint: `${record.socket.localAddress}:${record.socket.localPort}` }
-      : {}),
+    ...extractSocketMetadata(record.socket, request, httpServer),
     ...(host ? { host } : {}),
     ...(origin ? { origin } : {}),
     ...(userAgent ? { userAgent } : {}),
-    ...(remoteAddress ? { remoteAddress } : {}),
   };
 }
 

@@ -1,7 +1,51 @@
 import { compare, hash, hashSync } from "bcryptjs";
+import { isIPv4 } from "node:net";
 import type { RequestHandler } from "express";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { matchesLocalCredential } from "./local-credential.js";
+
+export function isLoopbackIp(address: string): boolean {
+  const normalized = address.trim().toLowerCase();
+  if (normalized === "::1" || normalized === "0:0:0:0:0:0:0:1") {
+    return true;
+  }
+  const ipv4 = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
+  return isIPv4(ipv4) && ipv4.startsWith("127.");
+}
+
+export function isLocalSocketRequest(request: unknown): boolean {
+  if (!request || typeof request !== "object") {
+    return false;
+  }
+  const record = request as {
+    ip?: unknown;
+    socket?: {
+      remoteAddress?: unknown;
+      localPort?: unknown;
+      destroyed?: unknown;
+      server?: { address?: () => unknown };
+    };
+  };
+  const socket = record.socket;
+  if (!socket || socket.destroyed === true) {
+    return false;
+  }
+  if (typeof record.ip === "string" && !isLoopbackIp(record.ip)) {
+    return false;
+  }
+  if (typeof socket.remoteAddress === "string") {
+    return isLoopbackIp(socket.remoteAddress);
+  }
+  if (socket.remoteAddress !== undefined || typeof socket.localPort === "number") {
+    return false;
+  }
+  const serverAddress =
+    typeof socket.server?.address === "function" ? socket.server.address() : undefined;
+  if (typeof serverAddress === "object" && serverAddress !== null) {
+    return false;
+  }
+  return true;
+}
 
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
 export const DAEMON_PASSWORD_MAX_UTF8_BYTES = 72;
@@ -123,7 +167,10 @@ export function createRequireBearerMiddleware(
     void (async () => {
       try {
         const token = extractHttpBearerToken(req.header("authorization"));
-        const localCredential = req.path === "/api/status" ? auth?.localCredential?.() : null;
+        const localCredential =
+          req.path === "/api/status" && isLocalSocketRequest(req)
+            ? auth?.localCredential?.()
+            : null;
         const isLocal =
           localCredential !== null &&
           localCredential !== undefined &&
@@ -179,6 +226,7 @@ export interface ResolveAgentMcpCallerInput {
   queryCallerAgentId: string | undefined;
   resolveAgentToken: (token: string) => string | null;
   localCredential: string | null;
+  allowLocalCredential: boolean;
   passwordHash: string | undefined;
   verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
 }
@@ -192,7 +240,8 @@ export interface ResolveAgentMcpCallerInput {
  * Resolution order:
  * 1. Per-agent capability token -> agent caller strictly bound to its agentId
  *    (rejects mismatched `?callerAgentId=` with `forbidden`).
- * 2. Daemon `localCredential` (`$PASEO_HOME/local-credential`) -> owner caller.
+ * 2. Daemon `localCredential` (`$PASEO_HOME/local-credential`) on local
+ *    transports only -> owner caller.
  * 3. Configured daemon password -> owner caller (or `throttled` under rate limit).
  * 4. Anything else -> `unauthorized`.
  */
@@ -215,7 +264,11 @@ export async function resolveAgentMcpCaller(
     return { kind: "agent", agentId: boundAgentId };
   }
 
-  if (input.localCredential !== null && matchesLocalCredential(input.localCredential, token)) {
+  if (
+    input.allowLocalCredential &&
+    input.localCredential !== null &&
+    matchesLocalCredential(input.localCredential, token)
+  ) {
     return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
   }
 
