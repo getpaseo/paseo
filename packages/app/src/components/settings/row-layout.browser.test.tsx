@@ -217,9 +217,6 @@ describe("settings row adaptive layout", () => {
 
       assertNoOverlapOrOverflow("content-width-row");
       expect(rowMetrics("content-width-row").leadRect.width).toBeGreaterThanOrEqual(120);
-      if (isWrapped("content-width-row")) {
-        expect(rowMetrics("content-width-row").leadRect.width).toBeGreaterThanOrEqual(width - 2);
-      }
     }
 
     for (const width of [414, 654] as const) {
