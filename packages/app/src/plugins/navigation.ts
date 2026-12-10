@@ -28,12 +28,22 @@ function pushPluginScreenRoute(input: {
     pluginId,
     screenId,
     params,
-    navigate = router.push,
+    navigate,
     rememberHost = rememberPluginContributionHost,
   } = input;
   rememberHost(pluginScreensHostKey(pluginId), serverId);
   usePanelStore.getState().showMobileAgent();
-  navigate(buildPluginSurfaceRoute(serverId, pluginId, { kind: "surface", id: screenId }, params));
+  const route = buildPluginSurfaceRoute(
+    serverId,
+    pluginId,
+    { kind: "surface", id: screenId },
+    params,
+  );
+  if (navigate) {
+    navigate(route);
+  } else {
+    router.push(route);
+  }
 }
 
 export function openPluginScreen(input: {
@@ -81,7 +91,7 @@ export function createPluginNavigation(
   },
 ): PluginNavigation {
   const { serverId, workspaceId } = input;
-  const navigate = deps?.navigate ?? router.push;
+  const navigate = deps?.navigate;
   const rememberHost = deps?.rememberHost;
   function placement(location: PluginPanelLocation) {
     if (location !== "explorer") return undefined;
@@ -94,7 +104,12 @@ export function createPluginNavigation(
   return {
     openSettings(pluginId, screenId) {
       usePanelStore.getState().showMobileAgent();
-      navigate(buildPluginSettingsRoute(serverId, pluginId, screenId));
+      const route = buildPluginSettingsRoute(serverId, pluginId, screenId);
+      if (navigate) {
+        navigate(route);
+      } else {
+        router.push(route);
+      }
     },
     openSurface(pluginId, surfaceId, params) {
       pushPluginScreenRoute({
