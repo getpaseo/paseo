@@ -1825,12 +1825,12 @@ export class VoiceAssistantWebSocketServer {
     }
 
     const requestMetadata = extractSocketRequestMetadata(request);
-    const identity = createWebSocketConnectionIdentity(
+    const identity = createWebSocketConnectionIdentity({
       request,
       requestMetadata,
       metadata,
-      this.httpServer,
-    );
+      httpServer: this.httpServer,
+    });
     if (requestMetadata.localEndpoint)
       this.socketLocalEndpoints.set(ws, requestMetadata.localEndpoint);
     this.socketIdentities.set(ws, identity);
@@ -4049,16 +4049,20 @@ interface SocketRequestMetadata {
   remoteAddress?: string;
 }
 
-function createWebSocketConnectionIdentity(
-  request: unknown,
-  requestMetadata: SocketRequestMetadata,
-  metadata: ExternalSocketMetadata | undefined,
-  httpServer: HTTPServer,
-): WebSocketConnectionIdentity {
+function createWebSocketConnectionIdentity(input: {
+  request: unknown;
+  requestMetadata: SocketRequestMetadata;
+  metadata: ExternalSocketMetadata | undefined;
+  httpServer: HTTPServer;
+}): WebSocketConnectionIdentity {
+  const { request, requestMetadata, metadata, httpServer } = input;
   return {
     connectionId: `conn_${randomUUID().replaceAll("-", "")}`,
     transport: metadata?.transport ?? "direct",
-    peer: metadata !== undefined ? "external" : classifyRequestPeer(request, httpServer),
+    peer:
+      metadata !== undefined
+        ? "external"
+        : classifyRequestPeer({ request, fallbackServer: httpServer }),
     browserOrigin: requestMetadata.origin !== undefined,
     ...(requestMetadata.host ? { host: requestMetadata.host } : {}),
     ...(requestMetadata.origin ? { origin: requestMetadata.origin } : {}),

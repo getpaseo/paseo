@@ -195,37 +195,47 @@ describe("daemon bearer validator", () => {
   });
 
   test("classifyRequestPeer handles loopback, local IPC, non-loopback, and forwarded headers uniformly", () => {
-    expect(classifyRequestPeer({ socket: { remoteAddress: "127.0.0.1" } })).toBe("loopback");
-    expect(classifyRequestPeer({ socket: { remoteAddress: "::1" } })).toBe("loopback");
-    expect(classifyRequestPeer({ socket: {} })).toBe("local_ipc");
+    expect(classifyRequestPeer({ request: { socket: { remoteAddress: "127.0.0.1" } } })).toBe(
+      "loopback",
+    );
+    expect(classifyRequestPeer({ request: { socket: { remoteAddress: "::1" } } })).toBe("loopback");
+    expect(classifyRequestPeer({ request: { socket: {} } })).toBe("local_ipc");
 
     // Loopback reverse proxy forwarding an external client is classified as external.
     expect(
       classifyRequestPeer({
-        headers: { "x-forwarded-for": "203.0.113.9, 127.0.0.1" },
-        socket: { remoteAddress: "127.0.0.1" },
+        request: {
+          headers: { "x-forwarded-for": "203.0.113.9, 127.0.0.1" },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
       }),
     ).toBe("external");
     expect(
       classifyRequestPeer({
-        headers: { forwarded: 'for="[2001:db8::1]:4711";proto=https' },
-        socket: { remoteAddress: "127.0.0.1" },
+        request: {
+          headers: { forwarded: 'for="[2001:db8::1]:4711";proto=https' },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
       }),
     ).toBe("external");
 
     // A non-loopback TCP peer cannot spoof locality via forwarded headers.
     expect(
       classifyRequestPeer({
-        headers: { "x-forwarded-for": "127.0.0.1" },
-        socket: { remoteAddress: "192.168.1.50" },
+        request: {
+          headers: { "x-forwarded-for": "127.0.0.1" },
+          socket: { remoteAddress: "192.168.1.50" },
+        },
       }),
     ).toBe("external");
 
     // Loopback-only forwarded hops preserve loopback classification.
     expect(
       classifyRequestPeer({
-        headers: { "x-forwarded-for": "127.0.0.1", forwarded: 'for="[::1]:8443"' },
-        socket: { remoteAddress: "127.0.0.1" },
+        request: {
+          headers: { "x-forwarded-for": "127.0.0.1", forwarded: 'for="[::1]:8443"' },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
       }),
     ).toBe("loopback");
   });

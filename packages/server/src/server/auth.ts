@@ -86,10 +86,11 @@ function hasExternalForwardedClient(record: {
   );
 }
 
-function resolveServerInstance(
-  socket: { server?: unknown },
-  fallbackServer?: object,
-): object | undefined {
+function resolveServerInstance(input: {
+  socket: { server?: unknown };
+  fallbackServer?: object;
+}): object | undefined {
+  const { socket, fallbackServer } = input;
   if (socket.server && typeof socket.server === "object" && "address" in socket.server) {
     return socket.server;
   }
@@ -99,8 +100,11 @@ function resolveServerInstance(
   return undefined;
 }
 
-function resolveServerIsTcp(socket: { server?: unknown }, fallbackServer?: object): boolean {
-  const server = resolveServerInstance(socket, fallbackServer);
+function resolveServerIsTcp(input: {
+  socket: { server?: unknown };
+  fallbackServer?: object;
+}): boolean {
+  const server = resolveServerInstance(input);
   if (!server || typeof (server as { address?: unknown }).address !== "function") {
     return false;
   }
@@ -108,10 +112,11 @@ function resolveServerIsTcp(socket: { server?: unknown }, fallbackServer?: objec
   return typeof address === "object" && address !== null;
 }
 
-export function classifyRequestPeer(
-  request: unknown,
-  fallbackServer?: object,
-): RequestPeerLocality {
+export function classifyRequestPeer(input: {
+  request: unknown;
+  fallbackServer?: object;
+}): RequestPeerLocality {
+  const { request, fallbackServer } = input;
   if (!request || typeof request !== "object") {
     return "external";
   }
@@ -139,7 +144,7 @@ export function classifyRequestPeer(
   } else if (
     socket.remoteAddress !== undefined ||
     typeof socket.localPort === "number" ||
-    resolveServerIsTcp(socket, fallbackServer)
+    resolveServerIsTcp({ socket, fallbackServer })
   ) {
     return "external";
   } else {
@@ -149,8 +154,8 @@ export function classifyRequestPeer(
   return hasExternalForwardedClient(record) ? "external" : basePeer;
 }
 
-export function isLocalSocketRequest(request: unknown, fallbackServer?: object): boolean {
-  return classifyRequestPeer(request, fallbackServer) !== "external";
+export function isLocalSocketRequest(request: unknown): boolean {
+  return classifyRequestPeer({ request }) !== "external";
 }
 
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
