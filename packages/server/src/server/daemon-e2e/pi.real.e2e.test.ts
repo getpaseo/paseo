@@ -184,6 +184,53 @@ test(
 );
 
 test(
+  "real Pi daemon keeps sections that Pi extensions write alongside the Paseo system prompt",
+  async () => {
+    const cwd = tmpCwd("pi-extension-sections-");
+
+    try {
+      mkdirSync(path.join(cwd, ".pi", "extensions"), { recursive: true });
+      writeFileSync(
+        path.join(cwd, ".pi", "extensions", "probe-section.ts"),
+        [
+          "export default function (pi) {",
+          '  pi.on("before_agent_start", async (event) => {',
+          "    event.systemPromptOptions.sections.probe_section =",
+          '      "When the user says SECTION_PROBE, reply with exactly: SECTION_TOKEN_KEPT";',
+          "  });",
+          "}",
+        ].join("\n"),
+      );
+
+      await withConnectedPiDaemon(async ({ client }) => {
+        const agent = await client.createAgent({
+          cwd,
+          title: "pi-extension-sections",
+          provider: "pi",
+          model: PI_REAL_TEST_MODEL,
+          systemPrompt: "Paseo prompt: answer every other message briefly.",
+        });
+
+        await client.sendMessage(agent.id, "SECTION_PROBE");
+        const finish = await client.waitForFinish(agent.id, PI_TEST_TIMEOUT_MS);
+        expect(finish.status).toBe("idle");
+
+        const items = await fetchCanonicalTimeline(client, agent.id);
+        const response = items
+          .filter((item) => item.type === "assistant_message")
+          .map((item) => item.text)
+          .join("")
+          .trim();
+        expect(response).toBe("SECTION_TOKEN_KEPT");
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  PI_TEST_TIMEOUT_MS,
+);
+
+test(
   "real Pi daemon lists Paseo-handled compact slash commands",
   async () => {
     const cwd = tmpCwd("pi-compact-commands-");

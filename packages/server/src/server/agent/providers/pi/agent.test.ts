@@ -182,7 +182,27 @@ async function readRegisteredMcpServers(extensionPath: string): Promise<Record<s
   return servers;
 }
 
-async function applyPaseoExtensionSystemPrompt(
+// Pi 1.2+ passes the structured prompt inputs and diffs `sections` after the handlers run, so an
+// extension that edits `sections` composes with the sections later extensions write. Returning
+// `systemPrompt` instead makes Pi replace the whole prompt for the run and drop those sections.
+async function runPaseoExtensionBeforeAgentStart(
+  extensionPath: string,
+  systemPrompt: string,
+): Promise<{ forcedSystemPrompt: string | undefined; sections: Record<string, string> }> {
+  const listeners = await loadPaseoExtensionListeners(extensionPath);
+  const sections: Record<string, string> = { cwd: "<cwd>\n/workspace\n</cwd>" };
+  const result = await listeners.get("before_agent_start")?.({
+    systemPrompt,
+    systemPromptOptions: { sections },
+  });
+  return {
+    forcedSystemPrompt: (result as { systemPrompt?: string } | undefined)?.systemPrompt,
+    sections,
+  };
+}
+
+// Pi releases before `systemPromptOptions` only accept the whole prompt back.
+async function applyPaseoExtensionSystemPromptToLegacyPi(
   extensionPath: string,
   systemPrompt: string,
 ): Promise<string | undefined> {
@@ -2603,7 +2623,19 @@ describe("PiRpcAgentSession", () => {
     ]);
 
     await expect(
-      applyPaseoExtensionSystemPrompt(actualLaunch.extensionPaths[0]!, "Pi project prompt"),
+      runPaseoExtensionBeforeAgentStart(actualLaunch.extensionPaths[0]!, "Pi project prompt"),
+    ).resolves.toEqual({
+      forcedSystemPrompt: undefined,
+      sections: {
+        cwd: "<cwd>\n/workspace\n</cwd>",
+        paseo_system_prompt: "Agent prompt\n\nDaemon prompt\n\nPlugin one\n\nPlugin two",
+      },
+    });
+    await expect(
+      applyPaseoExtensionSystemPromptToLegacyPi(
+        actualLaunch.extensionPaths[0]!,
+        "Pi project prompt",
+      ),
     ).resolves.toBe(
       "Pi project prompt\n\nAgent prompt\n\nDaemon prompt\n\nPlugin one\n\nPlugin two",
     );
@@ -2654,10 +2686,13 @@ describe("PiRpcAgentSession", () => {
       actualLaunch.extensionPaths[0],
     ]);
     await expect(
-      applyPaseoExtensionSystemPrompt(actualLaunch.extensionPaths[0]!, "Pi project prompt"),
-    ).resolves.toBe(
-      "Pi project prompt\n\nAgent prompt\n\nDaemon prompt\n\nPlugin one\n\nPlugin two",
-    );
+      runPaseoExtensionBeforeAgentStart(actualLaunch.extensionPaths[0]!, "Pi project prompt"),
+    ).resolves.toMatchObject({
+      forcedSystemPrompt: undefined,
+      sections: {
+        paseo_system_prompt: "Agent prompt\n\nDaemon prompt\n\nPlugin one\n\nPlugin two",
+      },
+    });
   });
 
   test("updates model and thinking through Pi runtime commands", async () => {
