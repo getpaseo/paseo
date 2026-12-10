@@ -15,6 +15,7 @@ import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   iconButtonChromeGlyphSize,
+  iconButtonChromeHitSlop,
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
   smallIconButtonChromeFrameSize,
@@ -95,6 +96,7 @@ export function ToolbarButton({
   kind = "action",
   onPress,
   disabled,
+  hitSlop,
   testID,
   ...props
 }: ToolbarButtonProps) {
@@ -106,6 +108,7 @@ export function ToolbarButton({
     round,
     style,
   });
+  const resolvedHitSlop = hitSlop ?? iconButtonChromeHitSlop(size);
   const accessibilityState = useMemo(
     () => ({ disabled: Boolean(disabled), selected }),
     [disabled, selected],
@@ -126,6 +129,7 @@ export function ToolbarButton({
           <DropdownMenuTrigger
             {...props}
             disabled={disabled}
+            hitSlop={resolvedHitSlop}
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
@@ -145,6 +149,7 @@ export function ToolbarButton({
       <TooltipTrigger
         {...props}
         disabled={disabled}
+        hitSlop={resolvedHitSlop}
         testID={testID}
         accessibilityRole="button"
         accessibilityLabel={label}

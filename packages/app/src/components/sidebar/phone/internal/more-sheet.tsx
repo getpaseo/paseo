@@ -6,12 +6,15 @@ import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Server from "lucide-react-native/icons/server";
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { View, type StyleProp, type ViewStyle } from "react-native";
+import { View, type Insets, type StyleProp, type ViewStyle } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
 import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { DensityIcon } from "@/components/ui/density-icon";
-import type { IconButtonChromeState } from "@/components/ui/icon-button-chrome";
+import {
+  iconButtonChromeHitSlop,
+  type IconButtonChromeState,
+} from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import {
   DropdownMenu,
@@ -70,11 +73,13 @@ export function PhoneMoreSheet({
   place,
   actions,
   triggerStyle,
+  triggerHitSlop = iconButtonChromeHitSlop("floating"),
   glyphSize,
 }: {
   place: SidebarPlace<PluginSidebarNavItem>;
   actions: PhoneMoreActions;
   triggerStyle: (state: IconButtonChromeState) => StyleProp<ViewStyle>;
+  triggerHitSlop?: Insets;
   glyphSize: number;
 }): ReactElement {
   const { t } = useTranslation();
@@ -115,6 +120,7 @@ export function PhoneMoreSheet({
       <DropdownMenuTrigger
         ref={triggerRef}
         style={triggerStyle}
+        hitSlop={triggerHitSlop}
         accessibilityRole="button"
         accessibilityLabel={t("sidebar.actions.more")}
         testID="sidebar-more"
