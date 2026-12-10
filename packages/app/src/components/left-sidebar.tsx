@@ -45,6 +45,7 @@ import {
   trailingRailMargin,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
+import { SidebarListTopScrimProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarSelectionHost } from "@/sidebar-selection";
 import {
@@ -386,51 +387,67 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     ],
   );
 
+  const hasDesktopNavRows = useVisibleSidebarNavItems().length > 0;
+  let desktopTopScrimHeight = 0;
+  if (!isCompactLayout) {
+    desktopTopScrimHeight = hasDesktopNavRows ? SPACING[2] : SPACING[4];
+  }
+
   const renderSidebarContent = useCallback(
-    (phoneListTop: ReactNode) => (
-      <>
-        {!isCompactLayout ? (
-          <DesktopSidebarNavRows
-            closeGestureRef={closeGestureRef}
-            onBeforeNavigate={closeSidebar}
-          />
-        ) : null}
+    (phoneListTop: ReactNode) => {
+      let listLeading = phoneListTop;
+      if (!isCompactLayout) {
+        listLeading = hasDesktopNavRows ? undefined : desktopListTopGapNode;
+      }
+      return (
+        <>
+          {!isCompactLayout ? (
+            <DesktopSidebarNavRows
+              closeGestureRef={closeGestureRef}
+              onBeforeNavigate={closeSidebar}
+            />
+          ) : null}
 
-        <SidebarWorkspaceBody
-          active={active}
-          closeSidebar={closeSidebar}
-          leading={phoneListTop}
-          onAddProject={handleOpenProject}
-          onImportSession={openImportSession}
-          parentGestureRef={closeGestureRef}
-        />
+          <SidebarListTopScrimProvider height={desktopTopScrimHeight}>
+            <SidebarWorkspaceBody
+              active={active}
+              closeSidebar={closeSidebar}
+              leading={listLeading}
+              onAddProject={handleOpenProject}
+              onImportSession={openImportSession}
+              parentGestureRef={closeGestureRef}
+            />
+          </SidebarListTopScrimProvider>
 
-        {!isCompactLayout ? <SidebarCalloutSlot /> : null}
+          {!isCompactLayout ? <SidebarCalloutSlot /> : null}
 
-        {!isCompactLayout ? (
-          <SidebarFooter
-            handleOpenProject={handleOpenProject}
-            handleSchedules={handleSchedules}
-            handleSettings={handleSettings}
-            labels={labels}
-            handleAddHost={handleAddHost}
-            handleManageHosts={handleManageHosts}
-            handleOpenHostSettings={handleOpenHostSettings}
-            onBeforeNavigate={closeSidebar}
-          />
-        ) : null}
-      </>
-    ),
+          {!isCompactLayout ? (
+            <SidebarFooter
+              handleOpenProject={handleOpenProject}
+              handleSchedules={handleSchedules}
+              handleSettings={handleSettings}
+              labels={labels}
+              handleAddHost={handleAddHost}
+              handleManageHosts={handleManageHosts}
+              handleOpenHostSettings={handleOpenHostSettings}
+              onBeforeNavigate={closeSidebar}
+            />
+          ) : null}
+        </>
+      );
+    },
     [
       active,
       closeGestureRef,
       closeSidebar,
+      desktopTopScrimHeight,
       handleAddHost,
       handleManageHosts,
       handleOpenHostSettings,
       handleOpenProject,
       handleSchedules,
       handleSettings,
+      hasDesktopNavRows,
       isCompactLayout,
       labels,
       openImportSession,
@@ -644,7 +661,6 @@ function DesktopSidebarTopChrome({
   newWorkspaceLabel: string;
 }) {
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
-  const hasNavRows = useVisibleSidebarNavItems().length > 0;
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const searchKeys = useShortcutKeys(builtinSidebarNavShortcutAction("search"));
   const newWorkspaceKeys = useShortcutKeys(builtinSidebarNavShortcutAction("new-workspace"));
@@ -655,7 +671,7 @@ function DesktopSidebarTopChrome({
   const showSidebarToggle = !hasTopLeftWindowControls && (isDocked || active);
 
   return (
-    <View style={[styles.sidebarDragArea, !hasNavRows && styles.sidebarDragAreaGap]}>
+    <View style={styles.sidebarDragArea}>
       <TitlebarDragSurface style={styles.desktopChromeRow}>
         {showSidebarToggle ? (
           <WindowSidebarMenuToggle style={styles.topBarLeadingToggle} tooltipSide="bottom" />
@@ -1006,6 +1022,12 @@ function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScrollProps) 
   );
 }
 
+function DesktopListTopGap() {
+  return <View style={styles.desktopListTopGap} aria-hidden />;
+}
+
+const desktopListTopGapNode = <DesktopListTopGap />;
+
 const styles = StyleSheet.create((theme) => ({
   // The rows start flush: the chrome row or top band above them gives the inset.
   sidebarHeaderGroup: {
@@ -1029,8 +1051,10 @@ const styles = StyleSheet.create((theme) => ({
   sidebarDragArea: {
     position: "relative",
   },
-  sidebarDragAreaGap: {
-    marginBottom: leadingLineGap(HEADER_INNER_HEIGHT, iconSizeFor("md")),
+  // Placed inside the scroll content rather than on the top chrome so scrolled rows pass
+  // smoothly behind the top EdgeFade instead of clipping below a dead margin gap.
+  desktopListTopGap: {
+    height: leadingLineGap(HEADER_INNER_HEIGHT, iconSizeFor("md")),
   },
   desktopChromeRow: {
     position: "relative",

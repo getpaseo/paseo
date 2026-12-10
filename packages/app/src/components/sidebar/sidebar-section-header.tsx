@@ -151,7 +151,7 @@ export function SidebarSectionHeader({
         {title}
       </Text>
       {chevronAfterTitle ? (
-        <View aria-hidden testID={`${testID}-chevron`}>
+        <View style={styles.chevronAfterTitle} aria-hidden testID={`${testID}-chevron`}>
           {/* Passive chrome behind the muted title: the bar's fold state, never its subject. */}
           <DensityIcon
             icon={collapsed ? ChevronRight : ChevronDown}
@@ -227,6 +227,10 @@ const styles = StyleSheet.create((theme) => {
       ...title,
       flexShrink: 1,
       color: theme.colors.foreground,
+    },
+    // Optical: nudge the 12pt chevron down 1pt so its ink midline aligns with the title's x-height.
+    chevronAfterTitle: {
+      transform: [{ translateY: 1 }],
     },
     actions: {
       flexDirection: "row",
