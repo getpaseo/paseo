@@ -1927,6 +1927,12 @@ function pluginIdRequest<const Type extends string>(type: Type) {
 export const PluginReloadRequestSchema = pluginIdRequest("plugin.reload.request");
 export const PluginEnableRequestSchema = pluginIdRequest("plugin.enable.request");
 export const PluginDisableRequestSchema = pluginIdRequest("plugin.disable.request");
+export const PluginSetRequiredRequestSchema = z.object({
+  type: z.literal("plugin.set_required.request"),
+  requestId: z.string(),
+  pluginId: PluginIdSchema,
+  required: z.boolean(),
+});
 export const PluginRemoveRequestSchema = pluginIdRequest("plugin.remove.request");
 
 export const PluginRpcInvokeRequestSchema = z.object({
@@ -4010,6 +4016,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   PluginReloadRequestSchema,
   PluginEnableRequestSchema,
   PluginDisableRequestSchema,
+  PluginSetRequiredRequestSchema,
   PluginRemoveRequestSchema,
   PluginRpcInvokeRequestSchema,
   PluginRpcSubscribeRequestSchema,
@@ -4446,6 +4453,8 @@ export const ServerInfoStatusPayloadSchema = z
         plugins: z.boolean().optional(),
         // COMPAT(pluginManagement): added in v0.4.0, remove gate after 2027-08-14.
         pluginManagement: z.boolean().optional(),
+        // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09 once daemon floor supports required plugins.
+        pluginRequired: z.boolean().optional(),
         // COMPAT(pluginLogs): added in v0.4.0, remove gate after 2027-08-16.
         pluginLogs: z.boolean().optional(),
         // COMPAT(pluginGitManagement): added in v0.7.0, remove gate after 2027-08-26.
@@ -8170,6 +8179,8 @@ export const PluginListItemSchema = z.object({
   description: z.string().optional(),
   path: z.string(),
   enabled: z.boolean(),
+  // COMPAT(pluginRequired): added in v0.20.4, older daemons omit this field; remove compat note after 2027-06-09.
+  required: z.boolean().optional(),
   status: PluginStatusSchema,
   source: z.enum(["directory", "git"]).optional(),
   npm: PluginNpmInstallationSchema.optional(),
@@ -8300,6 +8311,7 @@ function pluginActionResponse<const Type extends string>(type: Type) {
 export const PluginReloadResponseSchema = pluginActionResponse("plugin.reload.response");
 export const PluginEnableResponseSchema = pluginActionResponse("plugin.enable.response");
 export const PluginDisableResponseSchema = pluginActionResponse("plugin.disable.response");
+export const PluginSetRequiredResponseSchema = pluginActionResponse("plugin.set_required.response");
 export const PluginRemoveResponseSchema = z.object({
   type: z.literal("plugin.remove.response"),
   payload: z.object({ requestId: z.string() }),
@@ -8410,6 +8422,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PluginReloadResponseSchema,
   PluginEnableResponseSchema,
   PluginDisableResponseSchema,
+  PluginSetRequiredResponseSchema,
   PluginRemoveResponseSchema,
   PluginRpcInvokeResponseSchema,
   PluginRpcSubscribeResponseSchema,

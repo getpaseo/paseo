@@ -3555,6 +3555,9 @@ paseo plugin reload my-plugin
 paseo plugin logs my-plugin
 paseo plugin disable my-plugin
 paseo plugin enable my-plugin
+paseo plugin require my-plugin
+paseo plugin unrequire my-plugin
+paseo plugin unrequire my-plugin --offline
 paseo plugin remove my-plugin
 ```
 
@@ -3606,6 +3609,16 @@ Git 和 npm 来源，它会删除托管文件。安装时的 `--id` 就是运行
 daemon 级别的 **启用插件** 开关位于 **设置 → 插件** 下。只有当这个开关和插件自身的启用状态都打开时，已配置的插件才会运行，否则它会保持 `disabled`。
 
 这个开关是 `config.json` 中根级的 `pluginsEnabled` 字段。修改后请运行 `paseo reload --json`。启用会启动所有自身 `enabled` 值不为 `false` 的已配置插件；停用会拆除所有插件。不需要重启 daemon。手动编辑的插件来源条目不会被重新加载；这些请使用插件生命周期命令。
+
+## 必需插件 {#required-plugins}
+
+如果 daemon 不能在缺少某个插件的情况下运行（例如提供启动包装沙盒的插件），可以将该已安装且正在运行的插件设为必需插件。在 **设置 → 插件** 中打开该插件的三点菜单并切换 **必需**，运行 `paseo plugin require <id>`，或在 `config.json` 的 `plugins` 条目中加入 `"required": true`。
+
+- **启动**：如果 `pluginsEnabled` 不为 `true`，或者任何已启用的必需插件编译、加载或初始化失败，daemon 会拒绝启动。定时任务会等待插件启动完成后再派发。
+- **运行时**：如果正在运行的必需插件意外退出，daemon 会关闭已打开的 Agent 和终端，并以非零退出码停止，且不会自动重启。
+- **重新加载与更新**：重新加载必需插件前，Paseo 会先编译并校验磁盘上的源码，再停止正在运行的进程。如果旧进程停止后新进程仍无法启动，daemon 会停止运行以保持 fail-closed。
+- **主动更改**：停用或移除必需插件会清除其 `required` 标记并正常停止插件，不会停止 daemon。当存在已启用的必需插件时，关闭 `pluginsEnabled` 会被拒绝。
+- **离线恢复**：如果必需插件导致 daemon 无法启动，请先修复该插件，或者运行 `paseo plugin unrequire <id> --offline`（或在 `config.json` 中移除 `"required": true`），然后再启动 daemon。
 
 ## 加载失败 {#load-failures}
 

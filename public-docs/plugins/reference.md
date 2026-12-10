@@ -4250,6 +4250,9 @@ paseo plugin reload my-plugin
 paseo plugin logs my-plugin
 paseo plugin disable my-plugin
 paseo plugin enable my-plugin
+paseo plugin require my-plugin
+paseo plugin unrequire my-plugin
+paseo plugin unrequire my-plugin --offline
 paseo plugin remove my-plugin
 ```
 
@@ -4309,6 +4312,28 @@ Settings; see [Plugin sources](#plugin-sources) for install syntax.
 The daemon-wide **Enable plugins** switch lives under **Settings → Plugins**. A configured plugin remains `disabled` until that switch and the plugin's own enabled state are both on.
 
 The switch is the root `pluginsEnabled` field in `config.json`. After changing it, run `paseo reload --json`. Enabling starts every configured plugin whose own `enabled` value is not `false`; disabling tears down all plugins. No daemon restart is required. Manual edits to plugin source entries are not reloaded; use the plugin lifecycle commands for those.
+
+## Required plugins
+
+Mark an installed, running plugin as required when the daemon must not run without it, such as a
+launch-wrap sandbox plugin. Open the plugin's three-dot menu under **Settings → Plugins** and
+toggle **Required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
+`plugins` in `config.json`.
+
+- **Startup**: The daemon refuses to start if `pluginsEnabled` is not `true` or if any enabled
+  required plugin fails to compile, load, or initialize. Schedules wait for plugins to start before
+  dispatching.
+- **Runtime**: If a running required plugin exits unexpectedly, the daemon closes open agents and
+  terminals and stops with a non-zero exit code without restarting.
+- **Reload and updates**: Reloading a required plugin compiles and validates the source on disk
+  before stopping the running process. If the new process still fails to start after the old one
+  stops, the daemon stops to fail closed.
+- **Intentional changes**: Disabling or removing a required plugin clears its `required` flag and
+  stops the plugin cleanly without stopping the daemon. Turning off `pluginsEnabled` is rejected
+  while any enabled plugin is required.
+- **Offline recovery**: If a required plugin prevents the daemon from starting, fix the plugin or
+  run `paseo plugin unrequire <id> --offline` (or remove `"required": true` from `config.json`)
+  before starting the daemon again.
 
 ## Load failures
 
