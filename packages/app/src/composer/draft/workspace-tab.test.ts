@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 
-import { shouldAllowEmptyDraftText, validateDraftSubmission } from "./workspace-tab-core";
+import {
+  draftInitialPromptFields,
+  shouldAllowEmptyDraftText,
+  validateDraftSubmission,
+} from "./workspace-tab-core";
 
 const baseComposerState = {
   providerDefinitions: [{ id: "codewhale" }],
@@ -81,5 +85,18 @@ describe("workspace draft empty text readiness", () => {
         attachments: [],
       }),
     ).toBe(false);
+  });
+});
+
+describe("draftInitialPromptFields", () => {
+  test("marks the text a person typed in the draft tab as human input", () => {
+    expect(draftInitialPromptFields("hello")).toEqual({
+      initialPrompt: "hello",
+      origin: "human",
+    });
+  });
+
+  test("leaves an empty prompt unmarked", () => {
+    expect(draftInitialPromptFields("")).toEqual({ initialPrompt: "" });
   });
 });

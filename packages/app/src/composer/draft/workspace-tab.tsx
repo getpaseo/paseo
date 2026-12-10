@@ -25,6 +25,7 @@ import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submi
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { shouldAutoFocusWorkspaceDraftComposer } from "@/screens/workspace/workspace-draft-pane-focus";
 import {
+  draftInitialPromptFields,
   resolveDraftWorkingDirectory,
   shouldAllowEmptyDraftText,
   validateDraftSubmission,
@@ -195,7 +196,7 @@ async function submitDraftCreateRequest(input: {
   const request = {
     config,
     workspaceId,
-    initialPrompt: text,
+    ...draftInitialPromptFields(text),
     clientMessageId: attempt.clientMessageId,
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
