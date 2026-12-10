@@ -8109,6 +8109,21 @@ test("shutdown before interactive registration reconciles the native archive on 
       (await new AgentStorage(fixture.storagePath, logger).get(fixture.agentId))
         ?.pendingNativeRestore,
     ).toBeUndefined();
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager: nextManager,
+        agentStorage: nextStorage,
+        agentId: fixture.agentId,
+        prompt: "Peer follow-up",
+        logger,
+        unarchive: false,
+        rejectIfArchived: true,
+      }),
+    ).rejects.toMatchObject({
+      name: "AbortError",
+      message: `Agent ${fixture.agentId} is archived`,
+    });
+    expect(nextManager.getAgent(fixture.agentId)).toBeNull();
   } finally {
     fixture.release();
     await Promise.allSettled([send]);

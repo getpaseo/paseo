@@ -268,7 +268,12 @@ export function createChangeRequestWatches(deps: Dependencies) {
       };
       try {
         if (checkReceipts && deps.receipts) {
-          await deps.receipts().accept({ agentId: recipientId, messageId, request, admit });
+          await deps.receipts().accept({
+            agentId: recipientId,
+            messageId,
+            resolveRequest: () => request,
+            admit,
+          });
         } else {
           await admit();
         }

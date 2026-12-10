@@ -12,6 +12,7 @@ import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo
 import { readLocalCredential } from "../local-credential.js";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 import {
   decodeNetworkTunnelFrame,
   encodeNetworkTunnelFrame,
@@ -2760,10 +2761,35 @@ test("a pre-write host budget rejection leaves sibling routes connected", async 
   ]);
 }, 30000);
 
-test.each([false, true])(
-  "remote prompt to a closed agent (archived=%s) reports its new turn instead of stale closure",
+async function connectedPromptFixture(a: TestPaseoDaemon, b: TestPaseoDaemon) {
+  const origin = await api(a);
+  const destination = await api(b);
+  await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+  const remoteId = (await online(origin.paseo)).hosts[0]!.serverId!;
+  const workspace = await origin.paseo.workspaces.create({
+    source: { kind: "directory", path: a.staticDir },
+  });
+  const remoteWorkspace = await destination.paseo.workspaces.create({
+    source: { kind: "directory", path: b.staticDir },
+  });
+  const parent = await workspace.agents.create({
+    config: { provider: "claude/claude-test", modeId: "full-access" },
+    title: "Closed target caller",
+  });
+  const child = await remoteWorkspace.agents.create({
+    config: { provider: "claude/claude-test", modeId: "full-access" },
+    title: "Closed target",
+  });
+  const mcp = new Client({ name: "closed-target-caller", version: "1" });
+  cleanup.push(() => mcp.close());
+  await mcp.connect(mcpTransport(a, parent.id));
+  return { origin, destination, remoteId, child, mcp };
+}
+
+test(
+  "remote peer prompt to a closed agent reports its new turn instead of stale closure",
   { timeout: 30000 },
-  async (archived) => {
+  async () => {
     const parentPrompts: string[] = [];
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
@@ -2779,30 +2805,12 @@ test.each([false, true])(
       }),
     });
     cleanup.push(async () => finish.resolve());
-    const origin = await api(a);
-    const destination = await api(b);
-    await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
-    const remoteId = (await online(origin.paseo)).hosts[0]!.serverId!;
-    const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.staticDir },
+    const { destination, remoteId, child, mcp } = await connectedPromptFixture(a, b);
+    await b.daemon.agentManager.closeAgent(child.id);
+    expect((await destination.client.fetchAgent(child.id))?.agent).toMatchObject({
+      status: "closed",
+      archivedAt: null,
     });
-    const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.staticDir },
-    });
-    const parent = await workspace.agents.create({
-      config: { provider: "claude/claude-test", modeId: "full-access" },
-      title: "Closed target caller",
-    });
-    const child = await remoteWorkspace.agents.create({
-      config: { provider: "claude/claude-test", modeId: "full-access" },
-      title: "Closed target",
-    });
-    if (archived) await child.archive();
-    else await b.daemon.agentManager.closeAgent(child.id);
-    expect((await destination.client.fetchAgent(child.id))?.agent.status).toBe("closed");
-    const mcp = new Client({ name: "closed-target-caller", version: "1" });
-    await mcp.connect(mcpTransport(a, parent.id));
-    cleanup.push(() => mcp.close());
     const result = await mcp.callTool({
       name: "send_agent_prompt",
       arguments: { serverId: remoteId, agentId: child.id, prompt: "Finish the new task" },
@@ -2824,6 +2832,77 @@ test.each([false, true])(
         JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
       )
       .toEqual([]);
+  },
+);
+
+test(
+  "a remote peer cannot prompt an archived agent, but a routed user prompt restores it",
+  { timeout: 30000 },
+  async () => {
+    const parentPrompts: string[] = [];
+    const childPrompts: string[] = [];
+    const a = await daemon({
+      agentClients: createTestAgentClients({
+        onStartTurn: (prompt) => parentPrompts.push(String(prompt)),
+      }),
+    });
+    const b = await daemon({
+      agentClients: createTestAgentClients({
+        onStartTurn: (prompt) => childPrompts.push(String(prompt)),
+      }),
+    });
+    const { origin, destination, remoteId, child, mcp } = await connectedPromptFixture(a, b);
+    const { archivedAt } = await child.archive();
+    expect(archivedAt).toEqual(expect.any(String));
+    expect((await destination.client.fetchAgent(child.id))?.agent).toMatchObject({
+      archivedAt,
+      status: "closed",
+    });
+
+    const subscriptionsPath = join(a.paseoHome, "finish-subscriptions.json");
+    const result = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: { serverId: remoteId, agentId: child.id, prompt: "Peer task" },
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: expect.stringContaining(`Agent ${child.id} is archived`),
+    });
+    expect((await destination.client.fetchAgent(child.id))?.agent).toMatchObject({
+      archivedAt,
+      status: "closed",
+    });
+    expect(childPrompts).toEqual([]);
+    expect(parentPrompts).toEqual([]);
+    expect(JSON.parse(await readFile(subscriptionsPath, "utf8"))).toEqual([]);
+
+    // The queue RPC excludes archived recipients. Read the destination's saved inbox directly.
+    const inbox = new DatabaseSync(join(b.paseoHome, "paseo.db"), { readOnly: true });
+    try {
+      const queued = inbox.prepare(
+        "SELECT 1 FROM agent_message_queue_items WHERE recipient_id = ? LIMIT 1",
+      );
+      expect(queued.get(child.id)).toBeUndefined();
+    } finally {
+      inbox.close();
+    }
+
+    const remote = await origin.paseo.hosts.client(remoteId);
+    cleanup.push(() => remote.dispose());
+    const userPrompt = "Respond with exactly: user task complete";
+    const completed = await remote.agents.ref(child.id).run(userPrompt, { timeoutMs: 10000 });
+    expect(completed).toMatchObject({
+      status: "idle",
+      final: { id: child.id, archivedAt: null, status: "idle" },
+      lastMessage: "user task complete",
+    });
+    expect(childPrompts).toEqual([userPrompt]);
+    expect((await destination.client.fetchAgent(child.id))?.agent).toMatchObject({
+      archivedAt: null,
+      status: "idle",
+    });
+    expect(parentPrompts).toEqual([]);
+    expect(JSON.parse(await readFile(subscriptionsPath, "utf8"))).toEqual([]);
   },
 );
 

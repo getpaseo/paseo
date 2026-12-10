@@ -17,9 +17,11 @@ export function createTestAgentMessages(params: {
   agentStorage: AgentStorage;
   logger: Logger;
   schedule?: (delayMs: number, callback: () => void) => () => void;
+  onDelivered?: Parameters<typeof createAgentMessageDelivery>[0]["onDelivered"];
 }) {
   return createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
+    onDelivered: params.onDelivered,
     tryRunOutOfBand: (request, onAccepted) =>
       params.agentManager.tryRunOutOfBand(
         request.recipientId,
@@ -55,6 +57,7 @@ export function createTestAgentMessages(params: {
         ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         sessionMode: request.sessionMode,
         unarchive: request.unarchive,
+        rejectIfArchived: true,
         activeTurnBehavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
         admit: request.admit,
