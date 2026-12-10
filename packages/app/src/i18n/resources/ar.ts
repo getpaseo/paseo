@@ -1463,6 +1463,8 @@ export const ar: TranslationResources = {
       empty: {
         title: "لا توجد مشاريع حتى الآن",
         description: "أضف مشروعًا للبدء",
+        addProjectDescription: "افتح مجلدًا أو مستودعًا",
+        importSessionDescription: "تابع جلسة وكيل سابقة",
       },
     },
     workspace: {

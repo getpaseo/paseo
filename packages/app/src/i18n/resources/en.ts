@@ -1470,6 +1470,8 @@ export const en = {
       empty: {
         title: "No projects yet",
         description: "Add a project to get started",
+        addProjectDescription: "Open a folder or repo",
+        importSessionDescription: "Continue a past agent session",
       },
     },
     workspace: {

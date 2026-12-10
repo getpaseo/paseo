@@ -2198,6 +2198,30 @@ function SidebarGroupedModeList({
   );
 }
 
+function resolveWorkspacesSectionLayout({
+  projectCount,
+  unpinnedProjectCount,
+  hasActiveHostFilter,
+  hasActiveProjectFilter,
+  sidebarFilterEmpty,
+}: {
+  projectCount: number;
+  unpinnedProjectCount: number;
+  hasActiveHostFilter: boolean;
+  hasActiveProjectFilter: boolean;
+  sidebarFilterEmpty: boolean;
+}): { showHeader: boolean; firstItem: "row" | "groupHeader" } {
+  return {
+    showHeader:
+      projectCount === 0 ||
+      unpinnedProjectCount > 0 ||
+      hasActiveHostFilter ||
+      hasActiveProjectFilter ||
+      sidebarFilterEmpty,
+    firstItem: sidebarFilterEmpty || projectCount === 0 ? "row" : "groupHeader",
+  };
+}
+
 function ProjectModeList({
   projects,
   pinnedGroups,
@@ -2634,12 +2658,20 @@ function ProjectModeList({
       />
     );
 
-  // The header carries the display menu, which is the only way back out of a filter, so it
-  // stays for as long as a filter is what emptied the list. It is absent only when the sidebar is
-  // genuinely empty, where a section heading would sit over nothing. Every filter that can empty
-  // this branch needs a term here: a project filter pinned to a project whose chats are all
-  // pinned leaves `unpinnedProjects` empty, and without its term the header would go with it,
-  // taking the only route back to the filter page.
+  // The header carries the display menu, which is the only way back out of a filter, and it
+  // grounds the zero-project action rows right where projects will appear. It is absent only when
+  // projects exist and every project has been hoisted into Pinned with no active filters. Every
+  // filter that can empty this branch needs a term here: a project filter pinned to a project
+  // whose chats are all pinned leaves `unpinnedProjects` empty, and without its term the header
+  // would go with it, taking the only route back to the filter page.
+  const { showHeader: showWorkspacesHeader, firstItem: workspacesFirstItem } =
+    resolveWorkspacesSectionLayout({
+      projectCount: projects.length,
+      unpinnedProjectCount: unpinnedProjects.length,
+      hasActiveHostFilter,
+      hasActiveProjectFilter,
+      sidebarFilterEmpty,
+    });
   const workspacesBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
   const workspacesPeekBody = workspacesPeek ? (
     <SidebarSectionBody first="row" last="row">
@@ -2649,13 +2681,8 @@ function ProjectModeList({
   const workspacesSectionBody = workspacesCollapsed ? (
     workspacesPeekBody
   ) : (
-    <SidebarSectionBody first="groupHeader">{workspacesBody}</SidebarSectionBody>
+    <SidebarSectionBody first={workspacesFirstItem}>{workspacesBody}</SidebarSectionBody>
   );
-  const showWorkspacesHeader =
-    unpinnedProjects.length > 0 ||
-    hasActiveHostFilter ||
-    hasActiveProjectFilter ||
-    sidebarFilterEmpty;
   const content = (
     <>
       {pinnedChats.length > 0 ? (

@@ -1479,6 +1479,8 @@ export const ru: TranslationResources = {
       empty: {
         title: "Пока нет проектов",
         description: "Добавьте проект, чтобы начать работу",
+        addProjectDescription: "Открыть папку или репозиторий",
+        importSessionDescription: "Продолжить прошлую сессию агента",
       },
     },
     workspace: {

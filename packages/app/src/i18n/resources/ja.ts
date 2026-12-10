@@ -1473,6 +1473,8 @@ export const ja: TranslationResources = {
       empty: {
         title: "プロジェクトがまだありません",
         description: "始めるにはプロジェクトを追加してください",
+        addProjectDescription: "フォルダまたはリポジトリを開く",
+        importSessionDescription: "過去のエージェントセッションを続行",
       },
     },
     workspace: {

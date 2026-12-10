@@ -1485,6 +1485,8 @@ export const ptBR: TranslationResources = {
       empty: {
         title: "Nenhum projeto ainda",
         description: "Adicione um projeto para começar",
+        addProjectDescription: "Abrir uma pasta ou repositório",
+        importSessionDescription: "Continuar uma sessão anterior do agente",
       },
     },
     workspace: {

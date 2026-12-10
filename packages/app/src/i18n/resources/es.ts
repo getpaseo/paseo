@@ -1495,6 +1495,8 @@ export const es: TranslationResources = {
       empty: {
         title: "Aún no hay proyectos",
         description: "Añade un proyecto para empezar",
+        addProjectDescription: "Abre una carpeta o repositorio",
+        importSessionDescription: "Continúa una sesión de agente anterior",
       },
     },
     workspace: {

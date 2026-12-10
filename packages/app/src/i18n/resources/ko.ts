@@ -1466,6 +1466,8 @@ export const ko: TranslationResources = {
       empty: {
         title: "아직 프로젝트가 없습니다",
         description: "시작하려면 프로젝트를 추가하세요",
+        addProjectDescription: "폴더 또는 저장소 열기",
+        importSessionDescription: "이전 에이전트 세션 계속하기",
       },
     },
     workspace: {

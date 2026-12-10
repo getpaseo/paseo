@@ -1489,6 +1489,8 @@ export const fr: TranslationResources = {
       empty: {
         title: "Aucun projet pour l’instant",
         description: "Ajoutez un projet pour commencer",
+        addProjectDescription: "Ouvrir un dossier ou dépôt",
+        importSessionDescription: "Reprendre une session d’agent passée",
       },
     },
     workspace: {

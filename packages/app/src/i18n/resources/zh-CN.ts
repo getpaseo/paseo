@@ -1449,6 +1449,8 @@ export const zhCN: TranslationResources = {
       empty: {
         title: "还没有 projects",
         description: "添加 project 以开始",
+        addProjectDescription: "打开文件夹或仓库",
+        importSessionDescription: "继续过去的智能体会话",
       },
     },
     workspace: {
