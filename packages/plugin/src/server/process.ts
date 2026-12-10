@@ -5,6 +5,7 @@ import {
   type ChildProcessWithoutNullStreams,
   type SpawnOptions,
 } from "node:child_process";
+import { statSync } from "node:fs";
 import os from "node:os";
 import { extname } from "node:path";
 import { PassThrough } from "node:stream";
@@ -152,9 +153,12 @@ function findCachedWindowsCommand(command: string, env: NodeJS.ProcessEnv): stri
   const cacheKey = `${command}\0${cacheEnv.path}\0${cacheEnv.pathext}`;
   const cached = windowsCommandCache.get(cacheKey);
   if (cached !== undefined) {
+    if (statSync(cached, { throwIfNoEntry: false })?.isFile()) {
+      windowsCommandCache.delete(cacheKey);
+      windowsCommandCache.set(cacheKey, cached);
+      return cached;
+    }
     windowsCommandCache.delete(cacheKey);
-    windowsCommandCache.set(cacheKey, cached);
-    return cached;
   }
   const found = findWindowsCommand(command, env);
   if (found !== undefined) {

@@ -148,8 +148,8 @@ function buildExternalProcessEnv(
   return sanitized as ExternalProcessEnv;
 }
 
-export function createPaseoInternalEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return buildInternalProcessEnv(baseEnv);
+export function createPaseoInternalEnv(baseEnv: ProcessEnvRecord): NodeJS.ProcessEnv {
+  return buildInternalProcessEnv(baseEnv) as NodeJS.ProcessEnv;
 }
 
 export function createExternalProcessEnv(

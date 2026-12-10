@@ -215,35 +215,46 @@ test("Windows bare commands resolve on PATH regardless of shell and reject unfou
   }
 });
 
-test("Windows command resolution cache returns cached path and respects PATH and PATHEXT changes", async () => {
+test("Windows command resolution cache returns cached path, evicts deleted files, and respects PATH and PATHEXT changes", async () => {
   const dirA = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-a-"));
   const dirB = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-b-"));
   roots.push(dirA, dirB);
 
-  const cachedExe = path.join(dirA, "cached-tool.EXE");
+  const exeInA = path.join(dirA, "cached-tool.EXE");
   const cmdInA = path.join(dirA, "cached-tool.CMD");
   const exeInB = path.join(dirB, "cached-tool.EXE");
-  await writeFile(cachedExe, "");
-  await writeFile(cmdInA, "");
   await writeFile(exeInB, "");
 
-  const envA = { ComSpec: windowsEnv.ComSpec, Path: dirA, PathExt: ".EXE;.CMD" };
-  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envA)).toEqual({
-    command: cachedExe,
+  const envAB = { ComSpec: windowsEnv.ComSpec, Path: `${dirA};${dirB}`, PathExt: ".EXE;.CMD" };
+  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envAB)).toEqual({
+    command: exeInB,
     args: [],
     shell: false,
   });
 
-  // Delete the executable from disk to verify the cache serves the first PATH entry.
-  await rm(cachedExe);
-  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envA)).toEqual({
-    command: cachedExe,
+  // Adding a binary to an earlier PATH directory still returns the cached path while it exists.
+  await writeFile(exeInA, "");
+  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envAB)).toEqual({
+    command: exeInB,
     args: [],
     shell: false,
   });
 
-  // Changing PATHEXT bypasses/invalidates the cache entry for the old PATHEXT.
-  const envACmdFirst = { ComSpec: windowsEnv.ComSpec, Path: dirA, PathExt: ".CMD;.EXE" };
+  // Deleting the cached executable invalidates the entry and falls back to rescanning PATH.
+  await rm(exeInB);
+  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envAB)).toEqual({
+    command: exeInA,
+    args: [],
+    shell: false,
+  });
+
+  // Changing PATHEXT uses a distinct cache entry for the new extension order.
+  await writeFile(cmdInA, "");
+  const envACmdFirst = {
+    ComSpec: windowsEnv.ComSpec,
+    Path: `${dirA};${dirB}`,
+    PathExt: ".CMD;.EXE",
+  };
   expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envACmdFirst)).toEqual({
     command: windowsEnv.ComSpec,
     args: ["/d", "/s", "/c", `"${cmdInA}"`],
@@ -252,8 +263,9 @@ test("Windows command resolution cache returns cached path and respects PATH and
   });
 
   // Changing PATH resolves against the new PATH.
-  const envB = { ComSpec: windowsEnv.ComSpec, PATH: dirB, PATHEXT: ".EXE" };
-  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envB)).toEqual({
+  await writeFile(exeInB, "");
+  const envBOnly = { ComSpec: windowsEnv.ComSpec, PATH: dirB, PATHEXT: ".EXE" };
+  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envBOnly)).toEqual({
     command: exeInB,
     args: [],
     shell: false,
