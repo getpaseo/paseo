@@ -203,16 +203,16 @@ const LAUNCH_CONTROL_HOOK_FIELDS = new Set([
   "tools",
 ]);
 
-function warnUnknownKeys(
+function checkUnknownKeys(
   label: string,
   value: unknown,
   allowedKeys: ReadonlySet<string>,
-  rejectLaunchControl = false,
+  options: { rejectLaunchControl?: boolean } = {},
 ): void {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
   const unknown = Object.keys(value).filter((key) => !allowedKeys.has(key));
   if (unknown.length === 0) return;
-  if (rejectLaunchControl) {
+  if (options.rejectLaunchControl) {
     const unsupportedControl = unknown.filter((key) => LAUNCH_CONTROL_HOOK_FIELDS.has(key));
     if (unsupportedControl.length > 0) {
       throw new Error(`${label} does not support ${unsupportedControl.join(", ")}`);
@@ -226,13 +226,15 @@ function warnUnknownBeforeResultKeys(name: keyof PluginWireBeforeRequests, value
   if (name === "worktree.create.before") {
     const kind = Reflect.get(value, "kind");
     if (typeof kind === "string" && Object.hasOwn(WORKTREE_RESULT_KEYS_BY_KIND, kind)) {
-      warnUnknownKeys(`${name} (${kind})`, value, WORKTREE_RESULT_KEYS_BY_KIND[kind], true);
+      checkUnknownKeys(`${name} (${kind})`, value, WORKTREE_RESULT_KEYS_BY_KIND[kind], {
+        rejectLaunchControl: true,
+      });
     }
     return;
   }
-  warnUnknownKeys(name, value, BEFORE_RESULT_KEYS[name], true);
+  checkUnknownKeys(name, value, BEFORE_RESULT_KEYS[name], { rejectLaunchControl: true });
   if (name === "agent.open.before") {
-    warnUnknownKeys(
+    checkUnknownKeys(
       "agent.open.before capabilities",
       Reflect.get(value, "capabilities"),
       CAPABILITY_RESULT_KEYS,
