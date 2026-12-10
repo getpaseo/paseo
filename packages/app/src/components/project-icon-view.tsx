@@ -31,7 +31,7 @@ export function normalizeProjectIconInitial(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
   const first = Array.from(trimmed)[0] ?? "";
-  return first.toUpperCase();
+  return Array.from(first.toUpperCase())[0] ?? "";
 }
 
 /** Extracts the single uppercase fallback initial for a project display name. */

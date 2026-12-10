@@ -29,6 +29,7 @@ import {
   floatingChrome,
 } from "@/components/ui/floating-control";
 import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { isWeb } from "@/constants/platform";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { HostBadge } from "@/hosts/host-badge";
 import { useMobilePanelGestureRefs } from "@/mobile-panels/provider";
@@ -156,6 +157,29 @@ export function FloatingPlusLauncher({
     },
     [onTapNewWorkspace],
   );
+
+  const webActivationProps = useMemo((): {
+    tabIndex?: 0 | -1;
+    onKeyDown?: (event: { key?: string; preventDefault?: () => void }) => void;
+    onClick?: (event: { detail?: number }) => void;
+  } => {
+    if (!isWeb) return {};
+    return {
+      tabIndex: 0,
+      onKeyDown: (event) => {
+        if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+          event.preventDefault?.();
+          onTapNewWorkspace();
+        }
+      },
+      // Assistive / programmatic clicks have detail === 0 and bypass pointer gesture handlers.
+      onClick: (event) => {
+        if (event.detail === 0) {
+          onTapNewWorkspace();
+        }
+      },
+    };
+  }, [onTapNewWorkspace]);
 
   const gesture = useMemo(() => {
     const pan = Gesture.Pan()
@@ -338,6 +362,7 @@ export function FloatingPlusLauncher({
             accessibilityLabel={accessibilityLabel}
             accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
             onAccessibilityAction={handleAccessibilityAction}
+            {...webActivationProps}
             style={styles.plusButton}
             testID="sidebar-global-new-workspace"
           >

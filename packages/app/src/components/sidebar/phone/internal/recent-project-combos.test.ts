@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { shouldShowSidebarHostLabels } from "@/hooks/sidebar-workspaces-view-model";
 import type { WorkspaceStructureProject } from "@/projects/workspace-structure";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { hitTestFloatingPill } from "./floating-pill-geometry";
 import {
+  createRecentProjectWorkspacesSelector,
   selectRecentProjectCombos,
   type RecentProjectHostSummary,
   type RecentProjectWorkspaceRecord,
@@ -425,5 +427,53 @@ describe("hitTestFloatingPill", () => {
   it("keeps selection active when thumb drifts left onto the pill label", () => {
     expect(hitTestFloatingPill({ x: -120, y: -96, pillCount: 3, maxPillWidth })).toBe(1);
     expect(hitTestFloatingPill({ x: -280, y: -96, pillCount: 3, maxPillWidth })).toBe(1);
+  });
+});
+
+describe("createRecentProjectWorkspacesSelector", () => {
+  it("returns the cached array reference when workspace maps have not changed", () => {
+    const selector = createRecentProjectWorkspacesSelector(["srv-dev"]);
+    const wsMap = new Map<string, WorkspaceDescriptor>([
+      [
+        "ws-1",
+        {
+          id: "ws-1",
+          projectId: "p-1",
+          projectDisplayName: "paseo",
+          projectRootPath: "/dev/paseo",
+          workspaceDirectory: "/dev/paseo",
+          projectKind: "git",
+          workspaceKind: "checkout",
+          name: "ws-1",
+          status: "done",
+          statusEnteredAt: new Date(1000),
+          createdAt: new Date(1000),
+          lastUserMessageAt: new Date(2000),
+          archivingAt: null,
+          diffStat: null,
+          scripts: [],
+        },
+      ],
+    ]);
+
+    const first = selector({ sessions: { "srv-dev": { workspaces: wsMap } } });
+    // Unrelated session update (same workspaces Map reference) returns the exact same array.
+    const second = selector({ sessions: { "srv-dev": { workspaces: wsMap } } });
+    expect(second).toBe(first);
+    expect(first).toEqual([
+      {
+        serverId: "srv-dev",
+        workspaceId: "ws-1",
+        projectId: "p-1",
+        activityAtMs: 2000,
+        background: undefined,
+        archivingAt: null,
+      },
+    ]);
+
+    // Replacing the workspaces Map triggers recomputation.
+    const nextMap = new Map(wsMap);
+    const third = selector({ sessions: { "srv-dev": { workspaces: nextMap } } });
+    expect(third).not.toBe(first);
   });
 });

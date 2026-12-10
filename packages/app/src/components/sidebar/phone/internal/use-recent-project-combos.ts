@@ -1,7 +1,8 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
-import type { HostBadgeModel } from "@/hosts/appearance";
+import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { shouldShowSidebarHostLabels } from "@/hooks/use-sidebar-workspaces-list";
+import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { createProjectIconTarget, type ProjectIconTarget } from "@/projects/icon-target";
 import { useProjectIcons } from "@/projects/icons";
@@ -13,9 +14,9 @@ import { useWorkspaceStructure } from "@/stores/session-store-hooks";
 import { workspaceEqualityFns } from "@/stores/session-store-hooks/selectors";
 import { workspaceMruStore } from "@/workspace-switcher/mru";
 import {
+  createRecentProjectWorkspacesSelector,
   selectRecentProjectCombos,
   type RecentProjectCombo,
-  type RecentProjectWorkspaceRecord,
 } from "./recent-project-combos";
 
 export interface RecentProjectComboViewModel extends RecentProjectCombo {
@@ -35,6 +36,7 @@ export function useRecentProjectCombos(): readonly RecentProjectComboViewModel[]
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const { projects } = useWorkspaceStructure(serverIds);
+  const rowItems = useSidebarRowItems();
   const supportsWorkspaceMultiplicityByServerId = useHostFeatureMap(
     serverIds,
     "workspaceMultiplicity",
@@ -42,44 +44,7 @@ export function useRecentProjectCombos(): readonly RecentProjectComboViewModel[]
   const mru = useSyncExternalStore(subscribeMru, getMruOrder, getMruOrder);
 
   const selectWorkspaces = useMemo(
-    () =>
-      (state: {
-        sessions: Record<
-          string,
-          | {
-              workspaces: Map<
-                string,
-                {
-                  id: string;
-                  projectId: string;
-                  lastUserMessageAt: Date | null;
-                  createdAt: Date | null;
-                  background?: boolean;
-                  archivingAt: string | null;
-                }
-              >;
-            }
-          | undefined
-        >;
-      }): RecentProjectWorkspaceRecord[] => {
-        const records: RecentProjectWorkspaceRecord[] = [];
-        for (const serverId of serverIds) {
-          const workspaces = state.sessions[serverId]?.workspaces;
-          if (!workspaces) continue;
-          for (const workspace of workspaces.values()) {
-            const activityDate = workspace.lastUserMessageAt ?? workspace.createdAt;
-            records.push({
-              serverId,
-              workspaceId: workspace.id,
-              projectId: workspace.projectId,
-              activityAtMs: activityDate?.getTime() ?? 0,
-              background: workspace.background,
-              archivingAt: workspace.archivingAt,
-            });
-          }
-        }
-        return records;
-      },
+    () => createRecentProjectWorkspacesSelector(serverIds),
     [serverIds],
   );
 
@@ -101,7 +66,10 @@ export function useRecentProjectCombos(): readonly RecentProjectComboViewModel[]
     [hosts, mru, projects, supportsWorkspaceMultiplicityByServerId, workspaces],
   );
 
-  const showHostBadges = useMemo(() => shouldShowSidebarHostLabels(projects), [projects]);
+  const showHostBadges = useMemo(
+    () => rowItems.host && shouldShowSidebarHostLabels(projects),
+    [projects, rowItems.host],
+  );
   const hostBadgeByServerId = useHostBadges({ enabled: showHostBadges });
 
   const iconTargets = useMemo<ProjectIconTarget[]>(() => {

@@ -188,6 +188,13 @@ describe("FloatingPlusLauncher", () => {
     await waitFor(() => {
       expect(onTapNewWorkspace).toHaveBeenCalledTimes(1);
     });
+
+    // Keyboard activation (Enter and Space) and assistive synthetic clicks also work on web.
+    expect(plusButton!.getAttribute("tabindex")).toBe("0");
+    fireEvent.keyDown(plusButton!, { key: "Enter" });
+    fireEvent.keyDown(plusButton!, { key: " " });
+    fireEvent.click(plusButton!, { detail: 0 });
+    expect(onTapNewWorkspace).toHaveBeenCalledTimes(4);
   });
 
   it("pre-mounts up to 3 alphabetically sorted pills with single-letter icons and multi-host badges even when all 3 live on one host", () => {

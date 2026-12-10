@@ -19,6 +19,11 @@ describe("normalizeProjectIconInitial", () => {
   it("takes a full Unicode code point rather than splitting surrogate pairs", () => {
     expect(normalizeProjectIconInitial("🚀rocket")).toBe("🚀");
   });
+
+  it("caps uppercase expansions (such as ß -> SS and ﬃ -> FFI) to a single character", () => {
+    expect(normalizeProjectIconInitial("ßeta")).toBe("S");
+    expect(normalizeProjectIconInitial("ﬃle")).toBe("F");
+  });
 });
 
 describe("projectIconInitial", () => {

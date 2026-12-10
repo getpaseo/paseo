@@ -1,6 +1,8 @@
 import { canCreateWorkspaceForHostProject } from "@/projects/host-projects";
 import type { WorkspaceStructureProject } from "@/projects/workspace-structure";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
+import type { SessionsSnapshot } from "@/stores/session-store-hooks/selectors";
 import { compareNames, compareText } from "@/utils/collation";
 
 export const MAX_RECENT_PROJECT_COMBOS = 3;
@@ -189,4 +191,47 @@ export function selectRecentProjectCombos(input: {
   }
 
   return selected.sort(compareCombosAlphabetically);
+}
+
+/**
+ * Memoizes workspace activity projection by each host's `workspaces` Map reference so unrelated
+ * session-store updates (e.g. streaming agent messages) return in O(hosts) without rescanning.
+ */
+export function createRecentProjectWorkspacesSelector(
+  serverIds: readonly string[],
+): (state: SessionsSnapshot) => RecentProjectWorkspaceRecord[] {
+  let previousMaps: Array<Map<string, WorkspaceDescriptor> | undefined> | null = null;
+  let previousRecords: RecentProjectWorkspaceRecord[] = [];
+
+  return (state: SessionsSnapshot): RecentProjectWorkspaceRecord[] => {
+    const currentMaps = serverIds.map((serverId) => state.sessions[serverId]?.workspaces);
+    if (
+      previousMaps !== null &&
+      currentMaps.every((workspaces, index) => workspaces === previousMaps?.[index])
+    ) {
+      return previousRecords;
+    }
+
+    const records: RecentProjectWorkspaceRecord[] = [];
+    for (let index = 0; index < serverIds.length; index += 1) {
+      const serverId = serverIds[index];
+      const workspaces = currentMaps[index];
+      if (!serverId || !workspaces) continue;
+      for (const workspace of workspaces.values()) {
+        const activityDate = workspace.lastUserMessageAt ?? workspace.createdAt;
+        records.push({
+          serverId,
+          workspaceId: workspace.id,
+          projectId: workspace.projectId,
+          activityAtMs: activityDate?.getTime() ?? 0,
+          background: workspace.background,
+          archivingAt: workspace.archivingAt,
+        });
+      }
+    }
+
+    previousMaps = currentMaps;
+    previousRecords = records;
+    return records;
+  };
 }
