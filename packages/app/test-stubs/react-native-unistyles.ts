@@ -1,6 +1,6 @@
 import { createElement, type ElementType } from "react";
 import { lightHighlightColors } from "@getpaseo/highlight";
-import { lightTheme } from "../src/styles/theme";
+import { lightTheme, REGISTERED_THEMES } from "../src/styles/theme";
 
 const pinnedTheme = {
   colorScheme: "light",
@@ -183,7 +183,28 @@ export const useUnistyles = () => ({
   breakpoint: undefined,
 });
 
+const runtimeThemes: Record<string, typeof testTheme> = {
+  ...(REGISTERED_THEMES as unknown as Record<string, typeof testTheme>),
+};
+let activeThemeName = "light";
+
 export const UnistylesRuntime = {
-  setTheme: () => undefined,
-  themeName: "light",
+  get themeName() {
+    return activeThemeName;
+  },
+  set themeName(name: string) {
+    activeThemeName = name;
+  },
+  hasAdaptiveThemes: false,
+  setTheme: (name: string) => {
+    activeThemeName = name;
+  },
+  setAdaptiveThemes: (enabled: boolean) => {
+    UnistylesRuntime.hasAdaptiveThemes = enabled;
+  },
+  updateTheme: (name: string, updater: (current: typeof testTheme) => typeof testTheme) => {
+    const current = runtimeThemes[name] ?? testTheme;
+    runtimeThemes[name] = updater(current);
+  },
+  getTheme: (name: string = activeThemeName) => runtimeThemes[name] ?? testTheme,
 };

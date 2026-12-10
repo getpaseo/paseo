@@ -94,6 +94,18 @@ describe("PluginRegistry", () => {
     expect(snapshots).toEqual([["example"]]);
   });
 
+  // The app keeps painting a stored plugin theme until the host's catalog reaches "ready", and
+  // resets status when the host is removed.
+  it("tracks host catalog status through ready and host removal", () => {
+    expect(registry.getCatalogStatus("host-a")).toBe("loading");
+
+    registry.setCatalogStatus("host-a", "ready");
+    expect(registry.getCatalogStatus("host-a")).toBe("ready");
+
+    registry.removeHost("host-a");
+    expect(registry.getCatalogStatus("host-a")).toBe("loading");
+  });
+
   it("reports timeline contribution changes", () => {
     const first = timelineBundle("one");
     expect(pluginRegistry.installCatalog("host-a", [{ id: "reports", clientBundle: first }])).toBe(
