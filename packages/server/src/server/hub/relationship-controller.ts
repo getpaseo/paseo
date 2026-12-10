@@ -624,10 +624,11 @@ export class HubRelationshipController implements HubRelationshipManagement {
   private load(): HubRelationshipRecord | null {
     if (!existsSync(this.filePath)) return null;
     let record: HubRelationshipRecord;
+    let shouldPersistMigrated = false;
     try {
       const raw = JSON.parse(readFileSync(this.filePath, "utf8"));
       record = RecordSchema.parse(raw);
-      if (isLegacyRecord(raw) || hasLegacyPendingIdentity(raw)) this.persist(record);
+      shouldPersistMigrated = isLegacyRecord(raw) || hasLegacyPendingIdentity(raw);
     } catch (error) {
       const quarantinePath = path.join(
         path.dirname(this.filePath),
@@ -640,6 +641,16 @@ export class HubRelationshipController implements HubRelationshipManagement {
         "Quarantined invalid Hub relationship authority",
       );
       return null;
+    }
+    if (shouldPersistMigrated) {
+      try {
+        this.persist(record);
+      } catch (error) {
+        this.options.logger.warn(
+          { err: error, daemonId: record.relationship.daemonId },
+          "Failed to persist migrated Hub relationship authority",
+        );
+      }
     }
     ensurePrivateFile(this.filePath);
     return record;
@@ -672,6 +683,7 @@ function hasLegacyPendingIdentity(value: unknown): boolean {
   );
 }
 
+// COMPAT(hubPendingIdentityFingerprint): added after v0.20.3, remove after 2027-06-10 once legacy pending records have aged out.
 function migrateLegacyPendingIdentity(value: Record<string, unknown>): Record<string, unknown> {
   if (!hasLegacyPendingIdentity(value)) return value;
   const identity = Reflect.get(value, "identity") as Record<string, unknown>;

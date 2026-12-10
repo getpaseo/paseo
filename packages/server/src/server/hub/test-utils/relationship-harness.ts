@@ -1372,6 +1372,10 @@ export class HubRelationshipHarness {
     return JSON.stringify({ status, logs: this.logs });
   }
 
+  homePath(): string {
+    return this.paseoHome;
+  }
+
   daemonPublicKeyB64(): string {
     const file = path.join(this.paseoHome, "daemon-keypair.json");
     const parsed = JSON.parse(readFileSync(file, "utf8")) as { publicKeyB64: string };
