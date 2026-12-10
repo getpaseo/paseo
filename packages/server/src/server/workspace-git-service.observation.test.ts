@@ -474,6 +474,45 @@ describe("WorkspaceGitService metadata watch scoping", () => {
     );
   });
 
+  test("packed-refs rewrite deleting or updating a tag refreshes dependent worktrees", async () => {
+    let forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/tags/v1.0\u0000999",
+    ].join("\n");
+    const { watcher, service, getCheckoutSnapshotFacts, runGitFetch } = setupTwoWorktreeRepo({
+      initialRefs: new Map<string, string>([
+        ["refs/heads/feat-a", "111"],
+        ["refs/heads/feat-b", "222"],
+        ["refs/remotes/origin/main", "333"],
+        ["refs/tags/v1.0", "999"],
+      ]),
+      currentForEachRefOutput: () => `${forEachRefStdout}\n`,
+    });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    getCheckoutSnapshotFacts.mockClear();
+
+    // Delete packed tag v1.0.
+    forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+    ].join("\n");
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    repoWatcher?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts).sort()).toEqual([WORKTREE_A, WORKTREE_B].sort());
+  });
+
   test("mixed metadata batch keeps sibling worktrees on narrow refs scope", async () => {
     const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
       setupTwoWorktreeRepo();

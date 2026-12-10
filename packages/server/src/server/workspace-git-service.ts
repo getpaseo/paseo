@@ -5124,17 +5124,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
     let requiresRepoWideRefresh = false;
     for (const ref of changedRefs) {
-      if (ref.startsWith("refs/remotes/")) {
-        const remoteRef = ref.slice("refs/remotes/".length);
-        if (target.knownRemoteRefs?.has(remoteRef)) {
-          this.routeRemoteBranchRef(target, remoteRef, refreshes, { narrow: true });
+      const effect = classifyGitMetadataPath("common", ref);
+      if (effect.kind === "ref" && effect.namespace === "remote") {
+        if (target.knownRemoteRefs?.has(effect.ref)) {
+          this.routeRemoteBranchRef(target, effect.ref, refreshes, { narrow: true });
         } else {
           requiresRepoWideRefresh = true;
           break;
         }
-      } else if (ref.startsWith("refs/heads/")) {
-        const branch = ref.slice("refs/heads/".length);
-        this.routeLocalBranchRef(target, branch, refreshes);
+      } else if (effect.kind === "ref" && effect.namespace === "local") {
+        this.routeLocalBranchRef(target, effect.ref, refreshes);
+      } else if (effect.kind === "all") {
+        requiresRepoWideRefresh = true;
+        break;
       }
     }
 

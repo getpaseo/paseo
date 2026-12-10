@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   PaseoConfigRawSchema,
@@ -55,7 +55,12 @@ function setCachedCommittedSetup(
 async function resolveGitDirsFromAncestors(
   startDir: string,
 ): Promise<{ gitDir: string; commonDir: string } | null> {
-  let current = resolve(startDir);
+  let current: string;
+  try {
+    current = await realpath(startDir);
+  } catch {
+    current = resolve(startDir);
+  }
   while (true) {
     const dotGitPath = join(current, ".git");
     try {

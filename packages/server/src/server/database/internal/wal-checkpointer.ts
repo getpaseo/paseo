@@ -115,7 +115,9 @@ export interface WalCheckpointerInput {
  * Copies committed WAL pages into the database file from a worker thread. A checkpoint syncs the
  * file to disk, which takes up to a hundred milliseconds; on the daemon thread it would stall the
  * event loop on whichever write crossed SQLite's auto-checkpoint threshold. A passive checkpoint
- * takes no lock a writer needs, so it runs alongside the daemon's writes.
+ * takes no lock a writer needs, so it runs alongside the daemon's writes. While degraded and
+ * retrying with backoff, `DaemonDatabase`'s `OFF_THREAD_AUTOCHECKPOINT_BACKSTOP_PAGES` (10,000)
+ * bounds WAL growth without handing checkpoints permanently back to the daemon thread.
  */
 export class WalCheckpointer {
   private readonly state = new Int32Array(new SharedArrayBuffer(8));

@@ -204,4 +204,33 @@ describe("worktree setup commit status", () => {
       }),
     ).toBe(true);
   });
+
+  test("resolves uncommitted setup changes when repoRoot is a symlink to a subdirectory inside a repo", async () => {
+    const repo = makeGitRepo();
+    mkdirSync(join(repo, "apps/web"), { recursive: true });
+    writeFileSync(
+      join(repo, "apps/web/paseo.json"),
+      JSON.stringify({ worktree: { setup: "npm run build" } }),
+    );
+    execFileSync("git", ["add", "apps/web/paseo.json"], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "nested config"], { cwd: repo });
+
+    const shortcutParent = mkdtempSync(join(tmpdir(), "paseo-wt-setup-shortcut-"));
+    tempDirs.push(shortcutParent);
+    const shortcutPath = join(shortcutParent, "web-shortcut");
+    symlinkSync(join(repo, "apps/web"), shortcutPath, "junction");
+
+    expect(
+      await hasUncommittedWorktreeSetupChanges({
+        repoRoot: shortcutPath,
+        currentConfig: { worktree: { setup: "npm run build" } },
+      }),
+    ).toBe(false);
+    expect(
+      await hasUncommittedWorktreeSetupChanges({
+        repoRoot: shortcutPath,
+        currentConfig: { worktree: { setup: "npm run test" } },
+      }),
+    ).toBe(true);
+  });
 });
