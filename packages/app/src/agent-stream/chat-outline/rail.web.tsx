@@ -75,7 +75,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   const listScrollRef = useRef<HTMLDivElement>(null);
   const closeTimerRef = useRef<number | null>(null);
   const pointerDownRef = useRef(false);
-  const lastPointerTypeRef = useRef<string>("mouse");
+  const activePressPointerTypeRef = useRef<string | null>(null);
   const isLongRef = useRef(isLong);
   const isListOpenRef = useRef(isListOpen);
   isLongRef.current = isLong;
@@ -176,17 +176,18 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   }, [clearCloseTimer, isListOpen, isLong, measuredListHeight]);
 
   const handlePointerDownRail = useCallback((event: RNPointerEvent) => {
-    lastPointerTypeRef.current = event.nativeEvent.pointerType || "mouse";
+    const pointerType = event.nativeEvent.pointerType || "mouse";
     pointerDownRef.current = true;
+    activePressPointerTypeRef.current = pointerType;
     window.requestAnimationFrame(() => {
       pointerDownRef.current = false;
+      activePressPointerTypeRef.current = null;
     });
   }, []);
 
   const handlePointerEnterRail = useCallback(
     (event: RNPointerEvent) => {
       const pointerType = event.nativeEvent.pointerType || "mouse";
-      lastPointerTypeRef.current = pointerType;
       if (pointerType === "touch") return;
       if (isLong) {
         clearCloseTimer();
@@ -221,7 +222,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   const handlePointerEnterTick = useCallback(
     (index: number, pointerType?: string) => {
-      if (pointerType === "touch" || lastPointerTypeRef.current === "touch") return;
+      if (pointerType === "touch") return;
       if (isLong && isListOpenRef.current) {
         clearCloseTimer();
         setIsFollowing(true);
@@ -269,7 +270,9 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   const handlePressRangeTick = useCallback(
     (tickIndex: number) => {
-      if (lastPointerTypeRef.current === "touch") {
+      const isTouchPress = activePressPointerTypeRef.current === "touch";
+      activePressPointerTypeRef.current = null;
+      if (isTouchPress) {
         hoverIntent.dispose();
         clearCloseTimer();
         setIsListOpen(true);

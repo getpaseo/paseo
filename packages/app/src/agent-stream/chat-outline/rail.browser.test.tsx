@@ -325,6 +325,11 @@ describe("ChatOutlineRail", () => {
         new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", isPrimary: true }),
       );
     await expect.element(list).not.toBeInTheDocument();
+
+    // Subsequent keyboard activation still jumps directly instead of staying in touch mode.
+    (tick5Button as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onJumpToPrompt).toHaveBeenCalledWith(prompts[33]!.seq);
   });
 
   it("normalizes line-mode and page-mode wheel events over the rail", async () => {
