@@ -3738,13 +3738,14 @@ export function HostAgents({ theme }: Pick<PluginSurfaceProps, "theme">): ReactE
 ```
 
 `useHosts(): readonly PluginHostSummary[]` includes offline hosts and updates when hosts,
-labels, or statuses change.
+labels, statuses, or appearances change.
 
-| Summary field | Type or values                                               | Meaning                                                      |
-| ------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `serverId`    | `string`                                                     | ID to pass to `getPaseoClient`.                              |
-| `label`       | `string`                                                     | Host's display name.                                         |
-| `status`      | `"idle"`, `"connecting"`, `"online"`, `"offline"`, `"error"` | Current app connection status. SDK calls require `"online"`. |
+| Summary field | Type or values                                               | Meaning                                                        |
+| ------------- | ------------------------------------------------------------ | -------------------------------------------------------------- |
+| `serverId`    | `string`                                                     | ID to pass to `getPaseoClient`.                                |
+| `label`       | `string`                                                     | Host's display name.                                           |
+| `status`      | `"idle"`, `"connecting"`, `"online"`, `"offline"`, `"error"` | Current app connection status. SDK calls require `"online"`.   |
+| `appearance`  | `{ color, icon, badgeDisplay }`, optional                    | The host's badge as Paseo draws it, with Auto values resolved. |
 
 `getPaseoClient(serverId: string): PaseoApi` borrows the host's authenticated app connection.
 Call it in client entry code or callbacks; it opens no socket and does not require the plugin

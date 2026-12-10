@@ -1,11 +1,60 @@
 import { describe, expect, it } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { createPluginHosts, type PluginHostsSource } from "./index";
+import type { HostAppearance } from "@/hosts/appearance";
+import type { LocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
+import {
+  createPluginHosts,
+  type PluginHostAppearanceContext,
+  type PluginHostsSource,
+} from "./index";
 
-function registry() {
-  const hosts = [
-    { serverId: "a", label: "Alpha", password: "secret" },
-    { serverId: "b", label: "Beta", password: "secret" },
+function appearanceContext() {
+  const machineKinds = new Map<string, string | null>();
+  let local: LocalDaemonServerIdState = { status: "resolved", serverId: null };
+  const listeners = new Set<() => void>();
+  const context: PluginHostAppearanceContext = {
+    getDetectedMachineKind: (serverId) => machineKinds.get(serverId) ?? null,
+    getLocalServerId: () => local,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  return {
+    context,
+    listeners,
+    setMachineKind(serverId: string, kind: string | null) {
+      machineKinds.set(serverId, kind);
+      for (const listener of listeners) listener();
+    },
+    setLocal(next: LocalDaemonServerIdState) {
+      local = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+function registry(context?: PluginHostAppearanceContext) {
+  const hosts: Array<{
+    serverId: string;
+    label: string;
+    password: string;
+    appearance: HostAppearance;
+  }> = [
+    {
+      serverId: "a",
+      label: "Alpha",
+      password: "secret",
+      appearance: { color: "none", badgeDisplay: null },
+    },
+    {
+      serverId: "b",
+      label: "Beta",
+      password: "secret",
+      appearance: { color: "none", badgeDisplay: null },
+    },
   ];
   const snapshots = new Map<string, NonNullable<ReturnType<PluginHostsSource["getSnapshot"]>>>();
   const listeners = new Set<() => void>();
@@ -26,7 +75,7 @@ function registry() {
     },
   };
   const lifetime = new AbortController();
-  const runtime = createPluginHosts(source, lifetime.signal);
+  const runtime = createPluginHosts(source, lifetime.signal, context);
   return {
     hosts,
     snapshots,
@@ -127,9 +176,10 @@ function connection(id: string) {
 describe("plugin host access", () => {
   it("publishes credential-free configured hosts and only changes snapshots when summaries change", () => {
     const h = registry();
+    const untouched = { color: "none", icon: "server", badgeDisplay: "name" };
     expect(h.runtime.getSnapshot()).toEqual([
-      { serverId: "a", label: "Alpha", status: "offline" },
-      { serverId: "b", label: "Beta", status: "offline" },
+      { serverId: "a", label: "Alpha", status: "offline", appearance: untouched },
+      { serverId: "b", label: "Beta", status: "offline", appearance: untouched },
     ]);
     const before = h.runtime.getSnapshot();
     h.publish();
@@ -145,6 +195,93 @@ describe("plugin host access", () => {
     expect(h.runtime.getSnapshot()[1].label).toBe("Renamed");
     h.lifetime.abort();
     expect(h.listeners.size).toBe(0);
+  });
+
+  it("passes a host's chosen colour, icon and badge display through", () => {
+    const h = registry();
+    h.hosts[0].appearance = { color: "violet", icon: "laptop", badgeDisplay: "icon" };
+    h.hosts[1].appearance = { color: "teal", icon: "cloud", badgeDisplay: "hidden" };
+    h.publish();
+    expect(h.runtime.getSnapshot().map((host) => host.appearance)).toEqual([
+      { color: "violet", icon: "laptop", badgeDisplay: "icon" },
+      { color: "teal", icon: "cloud", badgeDisplay: "hidden" },
+    ]);
+    h.lifetime.abort();
+  });
+
+  it("resolves an Auto icon from the host's detected machine kind", () => {
+    const a = appearanceContext();
+    const h = registry(a.context);
+    h.hosts[1].appearance = { color: "none", icon: "workstation", badgeDisplay: null };
+    h.publish();
+    let updates = 0;
+    h.runtime.subscribe(() => updates++);
+
+    a.setMachineKind("a", "mini");
+    a.setMachineKind("b", "laptop");
+    expect(updates).toBe(1);
+    expect(h.runtime.getSnapshot().map((host) => host.appearance?.icon)).toEqual([
+      "mini",
+      // A chosen icon wins over the detected kind.
+      "workstation",
+    ]);
+
+    a.setMachineKind("a", "toaster");
+    expect(h.runtime.getSnapshot()[0].appearance?.icon).toBe("server");
+    h.lifetime.abort();
+    expect(a.listeners.size).toBe(0);
+  });
+
+  it("resolves an untouched badge as hidden for the local host and named for remote hosts", () => {
+    const a = appearanceContext();
+    a.setLocal({ status: "loading" });
+    const h = registry(a.context);
+    // Like the sidebar, an untouched badge stays hidden until the local daemon is known.
+    expect(h.runtime.getSnapshot().map((host) => host.appearance?.badgeDisplay)).toEqual([
+      "hidden",
+      "hidden",
+    ]);
+
+    let updates = 0;
+    h.runtime.subscribe(() => updates++);
+    a.setLocal({ status: "resolved", serverId: "a" });
+    expect(updates).toBe(1);
+    expect(h.runtime.getSnapshot().map((host) => host.appearance?.badgeDisplay)).toEqual([
+      "hidden",
+      "name",
+    ]);
+
+    // A chosen badge display ignores whether the host is local, even while that is unknown.
+    h.hosts[0].appearance = { color: "none", badgeDisplay: "icon" };
+    a.setLocal({ status: "error" });
+    expect(h.runtime.getSnapshot().map((host) => host.appearance?.badgeDisplay)).toEqual([
+      "icon",
+      "hidden",
+    ]);
+    h.lifetime.abort();
+  });
+
+  it("notifies subscribers when a host's appearance is edited, and only then", () => {
+    const h = registry();
+    let updates = 0;
+    h.runtime.subscribe(() => updates++);
+    const before = h.runtime.getSnapshot();
+
+    // Settings replaces the host record; an unchanged list keeps the snapshot.
+    h.hosts[0] = { ...h.hosts[0], appearance: { ...h.hosts[0].appearance } };
+    h.publish();
+    expect(updates).toBe(0);
+    expect(h.runtime.getSnapshot()).toBe(before);
+
+    h.hosts[0] = { ...h.hosts[0], appearance: { color: "amber", badgeDisplay: null } };
+    h.publish();
+    expect(updates).toBe(1);
+    expect(h.runtime.getSnapshot()[0].appearance).toEqual({
+      color: "amber",
+      icon: "server",
+      badgeDisplay: "name",
+    });
+    h.lifetime.abort();
   });
 
   it("rejects unknown and disconnected targets without falling through to another host", () => {
