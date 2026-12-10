@@ -5,7 +5,9 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { HostInstructionWorkspaceOverrides } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { saveHostInstructionPolicy } from "./save-host-instruction-policy";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { useSettingsRowLayout } from "@/components/settings/row-density";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { useFetchQuery } from "@/data/query";
@@ -16,16 +18,13 @@ import {
   useHostRuntimeIsConnected,
   useHosts,
 } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
 import type { HostProfile } from "@/types/host-connection";
 
-const styles = StyleSheet.create({
-  footer: { justifyContent: "flex-end" },
-});
-const footerRow = [settingsStyles.row, styles.footer];
+const styles = StyleSheet.create((theme) => ({
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
+}));
 const emptyWorkspaces: Workspace[] = [];
 const emptyOverrides: HostInstructionWorkspaceOverrides = [];
-const borderedRow = [settingsStyles.row, settingsStyles.rowBorder];
 
 type Directory = Awaited<ReturnType<DaemonClient["manageHostInstructions"]>>;
 interface Workspace {
@@ -43,11 +42,11 @@ export function HostInstructionsSection({ host }: { host: HostProfile }) {
       {client && connected && supported ? (
         <HostInstructionsForm key={host.serverId} host={host} client={client} />
       ) : (
-        <Text style={settingsStyles.rowHint}>
-          {t(
+        <SettingsRow
+          hint={t(
             connected ? "settings.host.instructions.update" : "settings.host.instructions.offline",
           )}
-        </Text>
+        />
       )}
     </SettingsSection>
   );
@@ -216,34 +215,13 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
       if (!current && currentIssue) {
         throw new SourceHostNotReady(currentIssue);
       }
-      const canRecover =
-        source?.isConnected &&
-        source.getLastServerInfoMessage()?.features?.hostInstructionRegistrationRecovery &&
-        client.getLastServerInfoMessage()?.features?.hostInstructionRegistrationRecovery;
-      const installed =
-        current && canRecover
-          ? await source.manageHostInstructions({
-              action: "has_registration",
-              destinationId: host.serverId,
-              id: current.id,
-            })
-          : undefined;
-      const { registration } = await client.manageHostInstructions({
-        action: "set_policy",
-        sourceId,
-        policy,
-        workspaceOverrides,
-        recoverRegistration: installed?.hasRegistration === false,
+      await saveHostInstructionPolicy({
+        source: source?.isConnected ? source : null,
+        destination: client,
+        destinationId: host.serverId,
+        command: { action: "set_policy", sourceId, policy, workspaceOverrides },
+        existingPolicy: Boolean(current),
       });
-      if (registration) {
-        if (!source) throw new SourceHostNotReady("settings.host.instructions.sourceOffline");
-        await source.manageHostInstructions({
-          action: "register",
-          destinationId: host.serverId,
-          offer: registration.offer,
-          token: registration.token,
-        });
-      }
     });
   }, [canSave, client, host.serverId, mutate, policy, sourceId, workspaceOverrides]);
 
@@ -260,14 +238,8 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
   const selectedSource = sources.find((entry) => entry.id === sourceId);
 
   return (
-    <View style={settingsStyles.card} testID="host-instructions-section">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowHint}>{t("settings.host.instructions.help")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("settings.host.instructions.trust")}</Text>
-          <InstructionFormError errorKey={errorKey} issue={issue} source={selectedSource} />
-        </View>
-      </View>
+    <SettingsCard testID="host-instructions-section">
+      <InstructionPolicyHelp errorKey={errorKey} issue={issue} source={selectedSource} />
       <InstructionSourceField
         destinationLabel={host.label}
         sources={sources}
@@ -276,21 +248,20 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
         issue={issue}
         onChange={selectSource}
       />
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <SelectField
-            triggerTestID="host-instruction-policy"
-            label={t("settings.host.instructions.policy")}
-            placeholder={t("settings.host.instructions.ask")}
-            emptyText={t("settings.host.instructions.ask")}
-            value={policy}
-            selectedDisplay={selectedPolicy}
-            options={policies}
-            disabled={!canEditPolicy}
-            onChange={setDraftPolicy}
-          />
-        </View>
-      </View>
+      <SettingsRow label={t("settings.host.instructions.policy")} controlLayout="fill">
+        <SelectField
+          field={false}
+          triggerTestID="host-instruction-policy"
+          label={t("settings.host.instructions.policy")}
+          placeholder={t("settings.host.instructions.ask")}
+          emptyText={t("settings.host.instructions.ask")}
+          value={policy}
+          selectedDisplay={selectedPolicy}
+          options={policies}
+          disabled={!canEditPolicy}
+          onChange={setDraftPolicy}
+        />
+      </SettingsRow>
       {sourceId ? (
         <WorkspaceOverrideFields
           key={sourceId}
@@ -300,11 +271,11 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
           onChange={setDraftOverrides}
         />
       ) : null}
-      <View style={footerRow}>
+      <SettingsRow>
         <Button disabled={!canSave || !selectedSource} onPress={save}>
           {t("settings.host.instructions.save")}
         </Button>
-      </View>
+      </SettingsRow>
       {directory?.hostPolicies?.map((grant) => (
         <InstructionGrantRow
           key={grant.id}
@@ -334,7 +305,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
           onCommand={runCommand}
         />
       ))}
-    </View>
+    </SettingsCard>
   );
 }
 
@@ -342,6 +313,26 @@ interface InstructionSourceOption {
   id: string;
   value: string;
   label: string;
+}
+
+function InstructionPolicyHelp({
+  errorKey,
+  issue,
+  source,
+}: {
+  errorKey: InstructionErrorKey | null;
+  issue: SourceIssue | null;
+  source: InstructionSourceOption | undefined;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow
+      hint={[t("settings.host.instructions.help"), t("settings.host.instructions.trust")].join(
+        "\n",
+      )}
+      error={errorKey && errorKey !== issue ? t(errorKey, { host: source?.label }) : undefined}
+    />
+  );
 }
 
 function InstructionSourceField({
@@ -360,47 +351,40 @@ function InstructionSourceField({
   onChange: (id: string) => void;
 }) {
   const { t } = useTranslation();
+  const layout = useSettingsRowLayout();
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <SelectField
-          triggerTestID="host-instruction-source"
-          label={t("settings.host.instructions.source")}
-          placeholder={t("settings.host.instructions.source")}
-          emptyText={t("settings.host.instructions.noSources")}
-          value={selectedSource?.id ?? null}
-          selectedDisplay={selectedSource ?? null}
-          options={sources}
-          disabled={disabled}
-          onChange={onChange}
-        />
-        {selectedSource ? (
-          <Text style={settingsStyles.rowHint}>
-            {selectedSource.label} → {destinationLabel}
-          </Text>
-        ) : null}
-        {issue && selectedSource ? (
-          <Text accessibilityLiveRegion="polite" style={settingsStyles.rowHint}>
-            {t(issue, { host: selectedSource.label })}
-          </Text>
-        ) : null}
-      </View>
-    </View>
+    <SettingsRow
+      label={t("settings.host.instructions.source")}
+      controlLayout="fill"
+      hint={
+        selectedSource && (
+          <>
+            <Text style={layout.hint}>
+              {selectedSource.label} → {destinationLabel}
+            </Text>
+            {issue && (
+              <Text accessibilityLiveRegion="polite" style={layout.hint}>
+                {t(issue, { host: selectedSource.label })}
+              </Text>
+            )}
+          </>
+        )
+      }
+    >
+      <SelectField
+        field={false}
+        triggerTestID="host-instruction-source"
+        label={t("settings.host.instructions.source")}
+        placeholder={t("settings.host.instructions.source")}
+        emptyText={t("settings.host.instructions.noSources")}
+        value={selectedSource?.id ?? null}
+        selectedDisplay={selectedSource ?? null}
+        options={sources}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </SettingsRow>
   );
-}
-
-function InstructionFormError({
-  errorKey,
-  issue,
-  source,
-}: {
-  errorKey: ReturnType<typeof instructionErrorKey>;
-  issue: SourceIssue | null;
-  source: InstructionSourceOption | undefined;
-}) {
-  const { t } = useTranslation();
-  if (!errorKey || errorKey === issue) return null;
-  return <Text style={settingsStyles.rowError}>{t(errorKey, { host: source?.label })}</Text>;
 }
 
 function WorkspaceOverrideFields({
@@ -445,51 +429,42 @@ function WorkspaceOverrideFields({
 
   return (
     <>
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <SelectField
-            triggerTestID="host-instruction-workspace"
-            label={t("settings.host.instructions.workspace")}
-            placeholder={t("settings.host.instructions.chooseWorkspace")}
-            emptyText={t("settings.host.instructions.noWorkspaces")}
-            value={workspaceId ?? null}
-            selectedDisplay={selectedWorkspace}
-            options={workspaceOptions}
-            searchable
-            disabled={busy}
-            onChange={setWorkspaceId}
-          />
-        </View>
-      </View>
+      <SettingsRow label={t("settings.host.instructions.workspace")} controlLayout="fill">
+        <SelectField
+          field={false}
+          triggerTestID="host-instruction-workspace"
+          label={t("settings.host.instructions.workspace")}
+          placeholder={t("settings.host.instructions.chooseWorkspace")}
+          emptyText={t("settings.host.instructions.noWorkspaces")}
+          value={workspaceId ?? null}
+          selectedDisplay={selectedWorkspace}
+          options={workspaceOptions}
+          searchable
+          disabled={busy}
+          onChange={setWorkspaceId}
+        />
+      </SettingsRow>
       {workspaceId ? (
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <SelectField
-              label={t("settings.host.instructions.workspacePolicy")}
-              placeholder={t("settings.host.instructions.inherit")}
-              emptyText={t("settings.host.instructions.inherit")}
-              value={workspacePolicy}
-              selectedDisplay={selectedWorkspacePolicy}
-              options={workspacePolicies}
-              disabled={busy}
-              onChange={setWorkspacePolicy}
-            />
-          </View>
-        </View>
+        <SettingsRow label={t("settings.host.instructions.workspacePolicy")} controlLayout="fill">
+          <SelectField
+            field={false}
+            label={t("settings.host.instructions.workspacePolicy")}
+            placeholder={t("settings.host.instructions.inherit")}
+            emptyText={t("settings.host.instructions.inherit")}
+            value={workspacePolicy}
+            selectedDisplay={selectedWorkspacePolicy}
+            options={workspacePolicies}
+            disabled={busy}
+            onChange={setWorkspacePolicy}
+          />
+        </SettingsRow>
       ) : null}
-      {workspaceOverrides.length > 0 ? (
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            {workspaceOverrides.map((rule) => (
-              <Text key={rule.workspaceId} style={settingsStyles.rowHint}>
-                {workspaceOptions.find((entry) => entry.id === rule.workspaceId)?.label ??
-                  rule.workspaceId}{" "}
-                · {t(`settings.host.instructions.${rule.policy}`)}
-              </Text>
-            ))}
-          </View>
-        </View>
-      ) : null}
+      {workspaceOverrides.map((rule) => (
+        <SettingsRow
+          key={rule.workspaceId}
+          hint={`${workspaceOptions.find((entry) => entry.id === rule.workspaceId)?.label ?? rule.workspaceId} · ${t(`settings.host.instructions.${rule.policy}`)}`}
+        />
+      ))}
     </>
   );
 }
@@ -515,17 +490,14 @@ function InstructionGrantRow({
     [grant.id, onCommand],
   );
   return (
-    <View style={borderedRow}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{title}</Text>
-        <Text style={settingsStyles.rowHint}>
-          {conversation} · {t(`settings.host.instructions.${grant.policy}`)}
-        </Text>
-      </View>
+    <SettingsRow
+      label={title}
+      hint={`${conversation} · ${t(`settings.host.instructions.${grant.policy}`)}`}
+    >
       <Button variant="destructive" disabled={busy} onPress={revoke}>
         {t("settings.host.instructions.revoke")}
       </Button>
-    </View>
+    </SettingsRow>
   );
 }
 function InstructionRequestRow({
@@ -549,24 +521,30 @@ function InstructionRequestRow({
     () => onCommand({ action: "decide", id, sourceId, approve: false }),
     [id, onCommand, sourceId],
   );
+  const layout = useSettingsRowLayout();
   return (
-    <View style={borderedRow}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.host.instructions.pending")}</Text>
-        <Text style={settingsStyles.rowHint}>{title}</Text>
-        <Text selectable style={settingsStyles.rowHint}>
-          {request.agentTitle ? `${request.agentTitle} · ${request.agentId}` : request.agentId}
-        </Text>
-        <Text selectable style={settingsStyles.rowTitle}>
-          {request.prompt}
-        </Text>
+    <SettingsRow
+      label={t("settings.host.instructions.pending")}
+      hint={
+        <>
+          <Text style={layout.hint}>{title}</Text>
+          <Text selectable style={layout.hint}>
+            {request.agentTitle ? `${request.agentTitle} · ${request.agentId}` : request.agentId}
+          </Text>
+          <Text selectable style={layout.title}>
+            {request.prompt}
+          </Text>
+        </>
+      }
+    >
+      <View style={styles.actions}>
+        <Button variant="secondary" disabled={busy} onPress={deny}>
+          {t("settings.host.instructions.deny")}
+        </Button>
+        <Button disabled={busy} onPress={approve}>
+          {t("settings.host.instructions.approve")}
+        </Button>
       </View>
-      <Button variant="secondary" disabled={busy} onPress={deny}>
-        {t("settings.host.instructions.deny")}
-      </Button>
-      <Button disabled={busy} onPress={approve}>
-        {t("settings.host.instructions.approve")}
-      </Button>
-    </View>
+    </SettingsRow>
   );
 }

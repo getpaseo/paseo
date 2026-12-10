@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 
@@ -7,8 +7,12 @@ const state = process.env.WEBSITE_E2E_PERSIST_PATH;
 if (!state) throw new Error("WEBSITE_E2E_PERSIST_PATH is required");
 // Keep these local test records fresh for a full test run, even after the normal cache TTL.
 const fixtureTimestamp = Date.now() + 24 * 60 * 60 * 1000;
+const contributors = JSON.parse(
+  readFileSync(new URL("./contributors.fixture.json", import.meta.url), "utf8"),
+);
 const entries = [
   { key: "github-stars:v1", value: "12.3k" },
+  { key: "github-contributors:v1", value: contributors },
   {
     key: "github-release:v2",
     value: {

@@ -6,6 +6,10 @@ import { describe, expect, test, vi } from "vitest";
 
 import { VoiceSession, type VoiceSessionHost } from "./voice-session.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
+import type { AgentPermissionRequest, AgentSessionConfig } from "../../agent/agent-sdk-types.js";
+import { answerFromToolPolicy } from "../../agent/tool-policy.js";
+import { buildVoiceModeToolPolicy } from "../../voice-config.js";
+import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type {
   SpeechToTextProvider,
@@ -414,5 +418,57 @@ describe("VoiceSession streaming transcription", () => {
     await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
 
     expect(order).toEqual(["unregister-speak", "unregister-ctx", `reload:${VOICE_AGENT_ID}`]);
+  });
+
+  const ownPolicy: ToolPolicy = {
+    // The caller's own speak approval has to survive voice mode.
+    preapproved: [
+      { kind: "mcp", server: "paseo", tool: "speak" },
+      { kind: "tool", name: "Read" },
+    ],
+    unmatched: "deny",
+  };
+
+  test.each([
+    ["its own policy", ownPolicy],
+    ["a policy left over from an unfinished voice session", buildVoiceModeToolPolicy(ownPolicy)],
+  ])("preapproves speak during voice mode and restores an agent with %s", async (_, stored) => {
+    const reloads: Array<Partial<AgentSessionConfig> | undefined> = [];
+    const { voiceSession, host } = createVoiceSession();
+    host.loadAgent = async (agentId) =>
+      ({ id: agentId, config: { toolPolicy: stored } }) as unknown as ManagedAgent;
+    host.reloadAgentSession = async (agentId, overrides) => {
+      reloads.push(overrides);
+      return { id: agentId } as unknown as ManagedAgent;
+    };
+    const request = (input: Partial<AgentPermissionRequest>): AgentPermissionRequest => ({
+      id: "permission",
+      provider: "claude",
+      kind: "tool",
+      name: "speak",
+      ...input,
+    });
+
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-on");
+    const voicePolicy = reloads[0]?.toolPolicy;
+
+    const speakRequests = [
+      request({ name: "mcp__paseo__speak", mcp: { server: "paseo", tool: "speak" } }),
+      request({ name: "speak" }),
+      request({ name: "paseo_speak" }),
+    ];
+    for (const speak of speakRequests) {
+      expect(answerFromToolPolicy(voicePolicy, speak)).toEqual({ behavior: "allow" });
+    }
+    expect(
+      answerFromToolPolicy(
+        voicePolicy,
+        request({ name: "mcp__other__speak", mcp: { server: "other", tool: "speak" } }),
+      ),
+    ).toMatchObject({ behavior: "deny" });
+
+    await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
+
+    expect(reloads[1]?.toolPolicy).toEqual(ownPolicy);
   });
 });

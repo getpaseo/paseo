@@ -150,7 +150,7 @@ const POINTER_TO_SEND = { x: -190, y: -170 };
 const POINTER_TO_RECIPIENT = { x: -6, y: 73 };
 
 const FLOATING = "pointer-events-none absolute inset-x-0 bottom-[16px] flex justify-center";
-const FLOATING_SHADOW = "shadow-[0_8px_24px_rgba(0,0,0,0.4)]";
+const FLOATING_SHADOW = "shadow-[0_8px_24px_var(--color-popover-shadow)]";
 
 /**
  * What floats over the bottom of the diff: Send feedback while a comment waits, the list of

@@ -2842,9 +2842,9 @@ describe("OpenCode adapter startTurn error handling", () => {
           permission?: Array<{ permission: string; pattern: string; action: string }>;
         };
         expect(created.permission).toEqual([
-          { permission: "hub_finish_execution", pattern: "*", action: "allow" },
           { permission: "bash", pattern: "*", action: "ask" },
           { permission: "question", pattern: "*", action: "deny" },
+          { permission: "hub_finish_execution", pattern: "*", action: "allow" },
         ]);
         expect(created.permission).not.toContainEqual(
           expect.objectContaining({ permission: "bash", action: "allow" }),
@@ -7274,9 +7274,9 @@ describe("OpenCode session permission rules", () => {
   // drops an unknown `permission` field on prompt_async, so rules sent with a prompt never
   // reach the server.
   const expectedRules = [
-    { permission: "hub_finish_execution", pattern: "*", action: "allow" },
     { permission: "bash", pattern: "*", action: "ask" },
     { permission: "external_directory", pattern: "*", action: "allow" },
+    { permission: "hub_finish_execution", pattern: "*", action: "allow" },
   ];
 
   test("creates the session with the agent's permission rules", async () => {
@@ -7323,6 +7323,73 @@ describe("OpenCode session permission rules", () => {
             permission: expectedRules,
           }),
         );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // OpenCode appends PATCH /session/{id} permission rules to the session's list, so resending
+  // rules the session already ends with only grows it.
+  test("does not resend rules a resumed session already ends with", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCode = new TestOpenCodeClient();
+    openCode.sessionGetResponse = {
+      data: { id: "ses_resumed_again", directory: cwd, title: null, permission: expectedRules },
+    };
+    runtime.enqueueClient(openCode);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    try {
+      const session = await client.resumeSession(
+        { provider: "opencode", sessionId: "ses_resumed_again", metadata: { cwd } },
+        permissionConfig(cwd),
+      );
+      try {
+        expect(openCode.calls.sessionUpdate).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("resends the rules when later rules follow them on the session", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCode = new TestOpenCodeClient();
+    // OpenCode applies the last matching rule, so the agent's rules must end the list again.
+    openCode.sessionGetResponse = {
+      data: {
+        id: "ses_resumed_changed",
+        directory: cwd,
+        title: null,
+        permission: [...expectedRules, { permission: "bash", pattern: "*", action: "allow" }],
+      },
+    };
+    runtime.enqueueClient(openCode);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    try {
+      const session = await client.resumeSession(
+        { provider: "opencode", sessionId: "ses_resumed_changed", metadata: { cwd } },
+        permissionConfig(cwd),
+      );
+      try {
+        expect(openCode.calls.sessionUpdate).toEqual([
+          expect.objectContaining({
+            sessionID: "ses_resumed_changed",
+            permission: expectedRules,
+          }),
+        ]);
       } finally {
         await session.close();
       }

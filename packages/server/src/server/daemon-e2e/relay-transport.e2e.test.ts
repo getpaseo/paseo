@@ -38,7 +38,9 @@ import {
 } from "../agent/agent-messages/index.js";
 import { HostInstructionInbox } from "../host-instructions/inbox.js";
 import * as privateFiles from "../private-files.js";
+import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
+import { readLocalCredential } from "../local-credential.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { FILE_EXPLORER_STREAM_CHUNK_BYTES } from "../file-explorer/service.js";
 import {
@@ -61,6 +63,14 @@ import { WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 
 const nodeMajor = Number((process.versions.node ?? "0").split(".")[0] ?? "0");
 const shouldRunRelayE2e = process.env.FORCE_RELAY_E2E === "1" || nodeMajor < 25;
+
+function instructionMcpTransport(host: { port: number; paseoHome: string }) {
+  const token = readLocalCredential(host.paseoHome);
+  if (!token) throw new Error("Expected isolated daemon credential");
+  return new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${host.port}/mcp/agents`), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  });
+}
 
 async function checkInstructionTargetPagination({
   mcp,
@@ -172,6 +182,9 @@ async function openUpdatedRelayClient(args: {
   channel: SecureChannel;
   serverInfo: { features?: Record<string, unknown> };
   messages: unknown[];
+  wireOutbound: Array<{ isBinary: boolean; byteLength: number }>;
+  wireInbound: Array<{ isBinary: boolean; text: string | null }>;
+  retryHello: () => void;
   waitFor: (predicate: (message: unknown) => boolean) => Promise<unknown>;
   close: () => void;
 }> {
@@ -183,8 +196,18 @@ async function openUpdatedRelayClient(args: {
       role: "client",
     }),
   );
+  const wireOutbound: Array<{ isBinary: boolean; byteLength: number }> = [];
+  const wireInbound: Array<{ isBinary: boolean; text: string | null }> = [];
+  let helloText: string | undefined;
   const transport: Transport = {
-    send: (data) => ws.send(data),
+    send: (data) => {
+      if (typeof data === "string") helloText ??= data;
+      wireOutbound.push({
+        isBinary: typeof data !== "string",
+        byteLength: typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength,
+      });
+      ws.send(data);
+    },
     close: (code?: number, reason?: string) => ws.close(code, reason),
     onmessage: null,
     onclose: null,
@@ -192,10 +215,10 @@ async function openUpdatedRelayClient(args: {
   };
   ws.on("message", (data, isBinary) => {
     const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as Buffer);
+    const text = isBinary ? null : buffer.toString("utf8");
+    wireInbound.push({ isBinary, text });
     transport.onmessage?.({
-      data: isBinary
-        ? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength)
-        : buffer.toString("utf8"),
+      data: text ?? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
       isBinary,
     });
   });
@@ -260,6 +283,12 @@ async function openUpdatedRelayClient(args: {
     channel,
     serverInfo: serverInfoMessage.message.payload,
     messages,
+    wireOutbound,
+    wireInbound,
+    retryHello: () => {
+      if (helloText === undefined) throw new Error("Missing relay handshake hello");
+      transport.send(helloText);
+    },
     waitFor,
     close: () => ws.close(),
   };
@@ -288,38 +317,35 @@ function parseEncryptedJson(sharedKey: Uint8Array, text: string): unknown {
   return JSON.parse(plaintext);
 }
 
-async function getAvailablePort(): Promise<number> {
+// Wrangler binds the port itself (`--port 0`) and reports it once it listens.
+// Reserving a free port first and passing it in races other test files that
+// bind ports between the reservation and wrangler's bind.
+async function waitForRelayListening(relay: ChildProcess, timeout = 60000): Promise<number> {
   return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close(() => reject(new Error("Failed to acquire port")));
-        return;
-      }
-      server.close(() => resolve(address.port));
-    });
+    const output: string[] = [];
+    const cleanup = () => {
+      clearTimeout(timer);
+      relay.stdout?.off("data", onData);
+      relay.stderr?.off("data", onData);
+      relay.off("exit", onExit);
+    };
+    const fail = (reason: string) => {
+      cleanup();
+      reject(new Error(`${reason}. Recent output:\n${output.slice(-20).join("")}`));
+    };
+    const onData = (data: Buffer) => {
+      output.push(data.toString());
+      const ready = /Ready on http:\/\/127\.0\.0\.1:(\d+)\r?\n/.exec(output.join(""));
+      if (!ready) return;
+      cleanup();
+      resolve(Number(ready[1]));
+    };
+    const onExit = (code: number | null) => fail(`Local relay exited with code ${code}`);
+    const timer = setTimeout(() => fail(`Local relay did not listen within ${timeout}ms`), timeout);
+    relay.stdout?.on("data", onData);
+    relay.stderr?.on("data", onData);
+    relay.once("exit", onExit);
   });
-}
-
-async function waitForServer(port: number, timeout = 15000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const socket = net.connect(port, "127.0.0.1", () => {
-          socket.end();
-          resolve();
-        });
-        socket.on("error", reject);
-      });
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error(`Server did not start on port ${port} within ${timeout}ms`);
 }
 
 async function waitForRelayWebSocketReady(port: number, timeout = 60000): Promise<void> {
@@ -391,7 +417,6 @@ async function waitForCapturedLog(
       await waitForRelayWebSocketReady(relayPort, 60000);
       return;
     }
-    relayPort = options.port ?? (await getAvailablePort());
     const relayDir = path.resolve(process.cwd(), "../relay");
     const relayArgs = [
       "wrangler",
@@ -400,7 +425,7 @@ async function waitForCapturedLog(
       "--ip",
       "127.0.0.1",
       "--port",
-      String(relayPort),
+      String(options.port ?? 0),
       "--live-reload=false",
       "--show-interactive-dev-session=false",
     ];
@@ -444,7 +469,7 @@ async function waitForCapturedLog(
       }
     });
 
-    await waitForServer(relayPort, 30000);
+    relayPort = await waitForRelayListening(relayProcess);
     await waitForRelayWebSocketReady(relayPort, 60000);
   };
 
@@ -452,6 +477,7 @@ async function waitForCapturedLog(
     if (!relayProcess) return;
     const process = relayProcess;
     relayProcess = null;
+    if (process.exitCode !== null || process.signalCode !== null) return;
     const exited = once(process, "exit");
     process.kill("SIGTERM");
     await withTimeout(exited, 10000, "Local relay did not stop");
@@ -571,6 +597,24 @@ async function waitForCapturedLog(
         });
         expect(recovered.registration).toEqual(registration);
         if (!recovered.registration) throw new Error("Expected recovered registration");
+        // A sender can already hold this grant with the receiver's previous relay address.
+        const staleOffer = await createConnectionOfferV2({
+          ...decodeOfferFromFragmentUrl(registration.offer),
+          relay: { endpoint: "127.0.0.1:1", useTls: false },
+          minimumSecurityMode: "protected",
+        });
+        await sourceClient.manageHostInstructions({
+          action: "register",
+          destinationId: serverId,
+          offer: encodeOfferToFragmentUrl({
+            offer: staleOffer,
+            appBaseUrl: "https://app.paseo.sh",
+          }),
+          token: registration.token,
+        });
+        expect(
+          (await sourceClient.manageHostInstructions(registrationStatus)).hasRegistration,
+        ).toBe(true);
         await sourceClient.manageHostInstructions({
           action: "register",
           destinationId: serverId,
@@ -582,9 +626,7 @@ async function waitForCapturedLog(
         ).toBe(true);
         const mcp = new McpClient({ name: "instruction-source", version: "1" });
         cleanup.push(() => mcp.close());
-        await mcp.connect(
-          new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${source.port}/mcp/agents`)),
-        );
+        await mcp.connect(instructionMcpTransport(source));
         const directory = await mcp.callTool({ name: "list_hosts", arguments: {} });
         expect(directory.structuredContent?.instructionHint).toContain("list_instruction_targets");
         await expect
@@ -1021,9 +1063,7 @@ async function waitForCapturedLog(
 
         const mcp = new McpClient({ name: "stop-instruction-source", version: "1" });
         cleanup.push(() => mcp.close());
-        await mcp.connect(
-          new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${source.port}/mcp/agents`)),
-        );
+        await mcp.connect(instructionMcpTransport(source));
         const submitted = await mcp.callTool({
           name: "send_host_instruction",
           arguments: {
@@ -1168,9 +1208,7 @@ async function waitForCapturedLog(
         });
         const mcp = new McpClient({ name: "cancelling-instruction-source", version: "1" });
         cleanup.push(() => mcp.close());
-        await mcp.connect(
-          new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${source.port}/mcp/agents`)),
-        );
+        await mcp.connect(instructionMcpTransport(source));
         const submitted = await mcp.callTool({
           name: "send_host_instruction",
           arguments: { serverId, agentId: agent.id, workspaceId: workspace.id, prompt: "Queued" },
@@ -1293,9 +1331,7 @@ async function waitForCapturedLog(
 
         const mcp = new McpClient({ name: "revoked-instruction-source", version: "1" });
         cleanup.push(() => mcp.close());
-        await mcp.connect(
-          new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${source.port}/mcp/agents`)),
-        );
+        await mcp.connect(instructionMcpTransport(source));
         const submitted = await mcp.callTool({
           name: "send_host_instruction",
           arguments: {
@@ -1495,13 +1531,17 @@ async function waitForCapturedLog(
         relayEndpoint: daemon.config.relayEndpoint,
       });
       const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
-      const connectOverRelay = (password?: string): Promise<void> => {
+      const connectOverRelay = (options?: {
+        password?: string;
+        localCredential?: () => string | undefined;
+      }): Promise<void> => {
         const connection = new URL(`relay://127.0.0.1:${relayPort}/${serverId}`);
         connection.searchParams.set("key", daemonPublicKeyB64);
-        if (password) connection.searchParams.set("password", password);
+        if (options?.password) connection.searchParams.set("password", options.password);
         const client = createHostClient(connection.toString(), {
           clientId: crypto.randomUUID(),
           reconnect: { enabled: false },
+          ...(options?.localCredential ? { localCredential: options.localCredential } : {}),
         });
         clients.push(client);
         return client.connect();
@@ -1513,9 +1553,22 @@ async function waitForCapturedLog(
         (error: unknown) => error,
       );
       expect(getDaemonAuthFailureReason(rejection)).toBe("password_required");
-      await expect(connectOverRelay("wrong-password")).rejects.toThrow("Incorrect password");
+      await expect(connectOverRelay({ password: "wrong-password" })).rejects.toThrow(
+        "Incorrect password",
+      );
 
-      await connectOverRelay("relay-password");
+      // A daemon's local-credential secret is never accepted over the relay transport.
+      const localToken = readLocalCredential(daemon.paseoHome);
+      expect(localToken).toBeTruthy();
+      const localCredRejection = await connectOverRelay({
+        localCredential: () => localToken ?? undefined,
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(getDaemonAuthFailureReason(localCredRejection)).toBe("incorrect_password");
+
+      await connectOverRelay({ password: "relay-password" });
       expect((await createPaseoApi(clients.at(-1)!).workspaces.list()).entries).toEqual([]);
     } finally {
       try {
@@ -1924,11 +1977,31 @@ async function waitForCapturedLog(
         expect(client.channel.securityMode()).toBe("protected");
         expect(client.serverInfo.features?.relayProtectedSecurity).toBe(true);
 
-        await client.channel.send(JSON.stringify({ type: "ping" }));
+        const pingPayload = JSON.stringify({ type: "ping" });
+        const inboundBeforeRetry = client.wireInbound.length;
+        client.retryHello();
+        const outboundBeforePing = client.wireOutbound.length;
+        await client.channel.send(pingPayload);
         const pong = await client.waitFor(
           (message) => (message as { type?: string }).type === "pong",
         );
         expect(pong).toEqual({ type: "pong" });
+        // Handshake frames (e2ee_hello / e2ee_ready) are text; every protected
+        // application JSON frame (hello, server_info, ping, pong) crosses as binary.
+        expect(client.wireOutbound[0]?.isBinary).toBe(false);
+        const readyText = client.wireInbound[0]?.text;
+        if (readyText == null) throw new Error("Missing text relay handshake ready");
+        expect(JSON.parse(readyText)).toMatchObject({ type: "e2ee_ready" });
+        expect(client.wireInbound.slice(inboundBeforeRetry)).toContainEqual({
+          isBinary: false,
+          text: readyText,
+        });
+        const pingWire = client.wireOutbound[outboundBeforePing];
+        expect(pingWire?.isBinary).toBe(true);
+        expect(pingWire?.byteLength).toBe(client.channel.outboundWireByteLength(pingPayload));
+        const applicationFrames = client.wireInbound.filter((frame) => frame.text !== readyText);
+        expect(applicationFrames.length).toBeGreaterThanOrEqual(2);
+        expect(applicationFrames.every((frame) => frame.isBinary)).toBe(true);
         await waitForCapturedLog(
           lines,
           (line) => line.includes('"securityMode":"protected"'),

@@ -471,7 +471,7 @@ test("sidebar Add host preserves its caller and stays closed after theme changes
   page,
 }) => {
   await gotoAppShell(page);
-  await expect(page).toHaveURL(/\/open-project$/);
+  await expect(page).toHaveURL(/\/new(?:\?|$)/);
   const originalUrl = page.url();
   await openSidebarAddHost(page);
   await expect(page).toHaveURL(originalUrl);
@@ -482,7 +482,7 @@ test("sidebar Add host preserves its caller and stays closed after theme changes
 
 async function openSidebarAddHost(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Hosts", exact: true }).click();
-  await page.getByRole("button", { name: "Add host", exact: true }).click();
+  await page.getByRole("option", { name: "Add host", exact: true }).click();
   await expect(page.getByRole("button", { name: "Direct connection", exact: true })).toBeVisible();
 }
 
@@ -526,7 +526,7 @@ test("Space toggles the focused Use SSL checkbox in the direct host form", async
 
 test("sidebar Add host completes without navigating", async ({ page }) => {
   await gotoAppShell(page);
-  await expect(page).toHaveURL(/\/open-project$/);
+  await expect(page).toHaveURL(/\/new(?:\?|$)/);
   const originalUrl = page.url();
   await openSidebarAddHost(page);
   await connectToTestHost(page);
@@ -556,7 +556,7 @@ test("New workspace Add host preserves the prompt after connecting", async ({ pa
 
 async function openNewWorkspaceAddHost(page: import("@playwright/test").Page) {
   await page.getByTestId("host-picker-trigger").click();
-  await page.getByRole("button", { name: "Add host", exact: true }).click();
+  await page.getByRole("option", { name: "Add host", exact: true }).click();
 }
 
 async function connectToTestHost(page: import("@playwright/test").Page) {
@@ -566,3 +566,41 @@ async function connectToTestHost(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByTestId("add-host-modal")).toBeHidden({ timeout: 30_000 });
 }
+
+test.describe("Settings host page on a wide touch screen", () => {
+  test.use({ viewport: { width: 1400, height: 480 }, hasTouch: true, isMobile: true });
+
+  test("an info tip opened by a tap closes when the pane scrolls or another spot is tapped", async ({
+    page,
+  }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+
+    const infoTip = page
+      .getByTestId("host-page-idle-runtime-cleanup-card")
+      .getByRole("button", { name: /^About / });
+    await infoTip.scrollIntoViewIfNeeded();
+    await infoTip.tap();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+
+    await infoTip.evaluate((element) => {
+      for (let node = element.parentElement; node; node = node.parentElement) {
+        if (
+          node.scrollHeight > node.clientHeight &&
+          getComputedStyle(node).overflowY !== "visible"
+        ) {
+          node.scrollTop += 40;
+          return;
+        }
+      }
+      throw new Error("The settings pane has nothing to scroll");
+    });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+    await infoTip.tap();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.getByTestId("host-page-identity").tap();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  });
+});

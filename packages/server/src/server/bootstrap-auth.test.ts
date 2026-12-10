@@ -1,10 +1,18 @@
+import http from "node:http";
+import os from "node:os";
 import { WebSocket } from "ws";
 import { hash } from "bcryptjs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import pino from "pino";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
+import { createPaseoDaemon } from "./bootstrap.js";
+import { loadConfig } from "./config.js";
+import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { isPlatform } from "../test-utils/platform.js";
 import { DaemonAuthenticationError, DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { readLocalCredentialForTarget } from "./local-credential.js";
 import { formatHelloRejectedFrame } from "./websocket-server.js";
@@ -93,6 +101,54 @@ describe("daemon bearer auth", () => {
         headers: { Authorization: `Bearer ${localToken}` },
       });
       expect(local.status).toBe(200);
+
+      const forwardedExternal = await fetch(`http://127.0.0.1:${daemonHandle.port}/api/status`, {
+        headers: {
+          Authorization: `Bearer ${localToken}`,
+          "X-Forwarded-For": "203.0.113.9",
+        },
+      });
+      expect(forwardedExternal.status).toBe(401);
+
+      const forwardedMcp = await fetch(`http://127.0.0.1:${daemonHandle.port}/mcp/agents`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${localToken}`,
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.9",
+        },
+        body: "{}",
+      });
+      expect(forwardedMcp.status).toBe(401);
+
+      const forwardedWs = new WebSocket(`ws://127.0.0.1:${daemonHandle.port}/ws`, {
+        headers: { "X-Forwarded-For": "203.0.113.9" },
+      });
+      await new Promise<void>((resolve, reject) => {
+        forwardedWs.once("open", () => resolve());
+        forwardedWs.once("error", reject);
+      });
+      const forwardedWsFrames: unknown[] = [];
+      const forwardedWsClosed = new Promise<{ code: number; reason: string }>((resolve) => {
+        forwardedWs.on("message", (data) => forwardedWsFrames.push(JSON.parse(data.toString())));
+        forwardedWs.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+      });
+      forwardedWs.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: "forwarded-local-cred",
+          clientType: "cli",
+          protocolVersion: 1,
+          auth: { kind: "localCredential", token: localToken },
+        }),
+      );
+      await expect(forwardedWsClosed).resolves.toEqual({
+        code: 4401,
+        reason: "Incorrect password",
+      });
+      expect(forwardedWsFrames).toEqual([
+        { type: "hello.rejected", reason: "incorrect_password", accepts: ["password"] },
+      ]);
     } finally {
       await daemonHandle.close();
     }
@@ -591,4 +647,116 @@ describe("daemon bearer auth", () => {
       message: "Pair again",
     });
   });
+
+  test.skipIf(isPlatform("win32"))(
+    "authenticates localCredential over a Unix domain socket across WebSocket, /api/status, and /mcp/agents",
+    async () => {
+      const paseoHome = await mkdtemp(join(os.tmpdir(), "paseo-unix-auth-"));
+      const socketPath = join(paseoHome, "daemon.sock");
+      await writeFile(
+        join(paseoHome, "config.json"),
+        JSON.stringify({
+          version: 1,
+          daemon: {
+            listen: socketPath,
+            relay: { enabled: false },
+            auth: { password: CORRECT_PASSWORD_HASH },
+          },
+        }),
+      );
+      const config = loadConfig(paseoHome, { env: {} });
+      config.agentClients = createTestAgentClients();
+      config.mcpEnabled = true;
+      const daemon = await createPaseoDaemon(config, pino({ level: "silent" }), {
+        builtinPlugins: new BuiltinPluginLoader(undefined, []),
+        lazyTerminalWorker: true,
+      });
+
+      const unixHttpRequest = (params: {
+        path: string;
+        method: "GET" | "POST";
+        token: string;
+        body?: string;
+      }): Promise<number> =>
+        new Promise((resolve, reject) => {
+          const req = http.request(
+            {
+              socketPath,
+              path: params.path,
+              method: params.method,
+              headers: {
+                Authorization: `Bearer ${params.token}`,
+                ...(params.body
+                  ? {
+                      "Content-Type": "application/json",
+                      Accept: "application/json, text/event-stream",
+                    }
+                  : {}),
+              },
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            },
+          );
+          req.once("error", reject);
+          req.end(params.body);
+        });
+
+      try {
+        await daemon.start();
+        const localToken = (await readFile(join(paseoHome, "local-credential"), "utf8")).trim();
+
+        expect(
+          await unixHttpRequest({ path: "/api/status", method: "GET", token: localToken }),
+        ).toBe(200);
+        expect(
+          await unixHttpRequest({
+            path: "/mcp/agents",
+            method: "POST",
+            token: localToken,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "initialize",
+              params: {
+                protocolVersion: "2024-11-05",
+                capabilities: {},
+                clientInfo: { name: "unix-test", version: "1.0.0" },
+              },
+            }),
+          }),
+        ).toBe(200);
+
+        const ws = new WebSocket(`ws+unix://${socketPath}:/ws`);
+        await new Promise<void>((resolve, reject) => {
+          ws.once("open", () => resolve());
+          ws.once("error", reject);
+        });
+        const serverInfo = new Promise<Record<string, unknown>>((resolve, reject) => {
+          ws.once("message", (data) =>
+            resolve(JSON.parse(data.toString()) as Record<string, unknown>),
+          );
+          ws.once("close", () => reject(new Error("closed before server_info")));
+        });
+        ws.send(
+          JSON.stringify({
+            type: "hello",
+            clientId: "unix-local-cred",
+            clientType: "cli",
+            protocolVersion: 1,
+            auth: { kind: "localCredential", token: localToken },
+          }),
+        );
+        await expect(serverInfo).resolves.toMatchObject({
+          type: "session",
+          message: { payload: { status: "server_info", localCredentialAuth: true } },
+        });
+        ws.close();
+      } finally {
+        await daemon.stop();
+        await rm(paseoHome, { recursive: true, force: true });
+      }
+    },
+  );
 });

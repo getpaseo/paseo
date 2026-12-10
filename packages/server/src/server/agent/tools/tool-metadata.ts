@@ -66,6 +66,7 @@ export const BUILTIN_TOOL_METADATA = {
   reply_host_instruction: { group: "orchestration", scope: "agent", permission: "workspace.write" },
   create_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   list_workspaces: { group: "orchestration", scope: "both", permission: "workspace.read" },
+  inspect_workspace: { group: "orchestration", scope: "both", permission: "workspace.read" },
   archive_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   rename_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   update_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },

@@ -13,6 +13,7 @@ import { OpenCodeV2Session } from "./session.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import type { V2Api } from "./api.js";
 import { V2Runtime } from "./runtime.js";
+import { validateOpenCodeResponse } from "./http-response.js";
 
 function terminalEvents(events: AgentStreamEvent[]) {
   return events.filter(
@@ -894,8 +895,23 @@ describe("OpenCode v2 session lifecycle", () => {
             void store.apply("parent", "opencode", event.event);
         });
         try {
-          for (const info of [child, sibling, grandchild]) sessions.set(info.id, info);
-          harness.push({ id: child.id, created: 2, type: "session.created", data: child });
+          for (const info of [child, sibling, grandchild]) {
+            sessions.set(info.id, info);
+            harness.push({
+              id: info.id,
+              created: 2,
+              type: "session.created",
+              durable: { aggregateID: info.id, seq: 1, version: 1 },
+              data: {
+                sessionID: info.id,
+                projectID: "project",
+                location: info.location,
+                parentID: info.parentID,
+                slug: info.id,
+                version: "2.4.2",
+              },
+            });
+          }
           const ids = async () => (await store.list("parent")).map(({ id }) => id).sort();
           await expect.poll(ids).toEqual([child.id, grandchild.id, sibling.id]);
           expect((await store.list("parent")).find(({ id }) => id === child.id)?.status).toBe(
@@ -2187,6 +2203,288 @@ describe("OpenCode v2 session lifecycle", () => {
       await session.close();
     }
   });
+
+  test("initialize does not duplicate full parent history fetch or child reconciliation", async () => {
+    const harness = new V2Harness();
+    const child = {
+      ...harness.info,
+      id: "child-1",
+      parentID: "session",
+      title: "Historical child",
+      outcome: "succeeded" as const,
+      time: { created: 1, updated: 50, idle: 50 },
+    };
+    harness.history.push(
+      { id: "u-1", type: "user", text: "hi", time: { created: 1 } },
+      {
+        id: "a-1",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "model" },
+        time: { created: 2, completed: 3 },
+        content: [{ type: "text", text: "hello" }],
+      },
+    );
+    let parentAscMessageReads = 0;
+    let parentChildLists = 0;
+    const origMessageList = harness.api.message.list;
+    harness.api.message.list = async (input, options) => {
+      if (input.sessionID === "session" && input.order === "asc") parentAscMessageReads += 1;
+      return origMessageList(input, options);
+    };
+    harness.api.session.list = async (input) => {
+      if (input?.parentID === "session") {
+        parentChildLists += 1;
+        return { data: [child], cursor: {} };
+      }
+      return { data: [], cursor: {} };
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      // Allow background inventory microtasks/refresh to run.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(parentAscMessageReads).toBe(1);
+      expect(parentChildLists).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("multi-subagent burst over real V2Runtime HTTP avoids MaxListenersExceededWarning and HTTP polling storms", async () => {
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error) => warnings.push(warning);
+    process.on("warning", onWarning);
+
+    const cwd = "/tmp/project";
+    const baseTokens = { input: 100, output: 50, reasoning: 0, cache: { read: 0, write: 0 } };
+    const parentInfo: SessionInfo = {
+      id: "parent",
+      location: { directory: cwd },
+      title: "Parent",
+      agent: "build",
+      model: { providerID: "test", id: "model" },
+      tokens: baseTokens,
+      cost: 0,
+      time: { created: 1, updated: 100, idle: 100 },
+    };
+    const children: SessionInfo[] = Array.from({ length: 40 }, (_, index) => ({
+      id: `child-${index}`,
+      parentID: "parent",
+      location: { directory: cwd },
+      title: `Worker ${index}`,
+      agent: "worker",
+      model: { providerID: "test", id: "model" },
+      tokens: baseTokens,
+      cost: 0,
+      ...(index >= 9 ? { outcome: "succeeded" as const } : {}),
+      time: {
+        created: index + 1,
+        updated: index + 100,
+        ...(index >= 9 ? { idle: index + 100 } : {}),
+      },
+    }));
+    const activeMap = Object.fromEntries(
+      children.slice(0, 9).map((child) => [child.id, { type: "running" }]),
+    );
+    const messagesBySession = new Map<string, SessionMessageInfo[]>();
+    messagesBySession.set("parent", [
+      { id: "p-u-1", type: "user", text: "go", time: { created: 1 } },
+      {
+        id: "p-a-1",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "model" },
+        time: { created: 2, completed: 3 },
+        content: [{ type: "text", text: "started" }],
+        tokens: baseTokens,
+      },
+      { id: "p-i-1", type: "idle", outcome: "succeeded", time: { created: 4 } },
+    ]);
+    for (const [index, child] of children.entries()) {
+      const history: SessionMessageInfo[] = [
+        { id: `${child.id}-u-1`, type: "user", text: "task", time: { created: 1 } },
+        {
+          id: `${child.id}-a-1`,
+          type: "assistant",
+          agent: "worker",
+          model: { providerID: "test", id: "model" },
+          time: { created: 2, completed: 3 },
+          content: [{ type: "text", text: "result" }],
+        },
+      ];
+      if (index < 9) {
+        history.push(
+          { id: `${child.id}-u-2`, type: "user", text: "continue", time: { created: 4 } },
+          {
+            id: `live-${index}`,
+            type: "assistant",
+            agent: "worker",
+            model: { providerID: "test", id: "model" },
+            time: { created: 5 },
+            content: [],
+          },
+        );
+      }
+      messagesBySession.set(child.id, history);
+    }
+
+    const sessionsById = new Map<string, SessionInfo>([
+      ["parent", parentInfo],
+      ...children.map((child) => [child.id, child] as const),
+    ]);
+    let totalHttpCalls = 0;
+    let sseStream: import("node:http").ServerResponse | null = null;
+    const staticJsonResponses = new Map<string, unknown>([
+      ["/api/info", { version: "2.4.2", pid: 1, urls: [], paths: { tmp: "/tmp" } }],
+      ["/api/plugin", { data: [{ id: "builtin", state: { status: "active" } }] }],
+      ["/api/agent", { data: [{ name: "build", mode: "primary" }] }],
+      ["/api/shell", { location: { directory: cwd }, data: [] }],
+      ["/api/session/active", { data: activeMap }],
+    ]);
+    const writeJson = (
+      response: import("node:http").ServerResponse,
+      status: number,
+      body: unknown,
+    ) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(body));
+    };
+    const server = createServer((request, response) => {
+      totalHttpCalls += 1;
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/event") {
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        });
+        sseStream = response;
+        response.write(
+          `data: ${JSON.stringify({ id: "0", created: 1, type: "server.connected", data: {} })}\n\n`,
+        );
+        return;
+      }
+      if (staticJsonResponses.has(url.pathname)) {
+        writeJson(response, 200, staticJsonResponses.get(url.pathname));
+        return;
+      }
+      if (url.pathname === "/api/session" && request.method === "GET") {
+        const data = url.searchParams.get("parentID") === "parent" ? children : [];
+        writeJson(response, 200, { data, cursor: {} });
+        return;
+      }
+      const sessionMatch = url.pathname.match(/^\/api\/session\/([^/]+)$/);
+      if (sessionMatch) {
+        const id = decodeURIComponent(sessionMatch[1]);
+        const info = sessionsById.get(id);
+        writeJson(
+          response,
+          info ? 200 : 404,
+          info ? { data: info } : { _tag: "SessionNotFoundError", sessionID: id },
+        );
+        return;
+      }
+      const msgMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/message$/);
+      if (msgMatch) {
+        const list = messagesBySession.get(decodeURIComponent(msgMatch[1])) ?? [];
+        const ordered = url.searchParams.get("order") === "desc" ? list.toReversed() : list;
+        writeJson(response, 200, { data: ordered, cursor: {} });
+        return;
+      }
+      writeJson(response, 200, { data: [] });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing port");
+
+    const runtime = new V2Runtime({
+      logger: createTestLogger(),
+      selection: { kind: "explicit", server: { url: `http://127.0.0.1:${address.port}` } },
+    });
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime,
+    });
+    let session: Awaited<ReturnType<OpenCodeV2AgentClient["resumeSession"]>> | undefined;
+    try {
+      session = await client.resumeSession({
+        provider: "opencode",
+        sessionId: "parent",
+        nativeHandle: "parent",
+        metadata: { cwd },
+      });
+      const initHttpCalls = totalHttpCalls;
+      // Prior code issued >800 HTTP calls on initialize for 40 children; with dedup & hoisting it stays well under 200.
+      expect(initHttpCalls).toBeLessThan(200);
+
+      const streamedByChild = new Map<string, string>();
+      let sawBackground = false;
+      session.subscribe((event) => {
+        if (event.type === "background_work") sawBackground = true;
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "assistant_message"
+        ) {
+          streamedByChild.set(
+            event.event.id,
+            (streamedByChild.get(event.event.id) ?? "") + event.event.item.text,
+          );
+        }
+      });
+      await expect.poll(() => sawBackground).toBe(true);
+
+      // Stream 450 live deltas across 9 active subagents.
+      const callsBeforeDeltas = totalHttpCalls;
+      for (let c = 0; c < 9; c++) {
+        const sessionID = `child-${c}`;
+        sseStream?.write(
+          `data: ${JSON.stringify({
+            id: `ts-${c}`,
+            created: 100,
+            type: "session.text.started",
+            data: { sessionID, assistantMessageID: `live-${c}`, ordinal: 0 },
+          })}\n\n`,
+        );
+        for (let step = 0; step < 50; step++) {
+          sseStream?.write(
+            `data: ${JSON.stringify({
+              id: `td-${c}-${step}`,
+              created: 101 + step,
+              type: "session.text.delta",
+              data: { sessionID, assistantMessageID: `live-${c}`, ordinal: 0, delta: "x" },
+            })}\n\n`,
+          );
+        }
+      }
+
+      const completedStreamCount = () => {
+        let count = 0;
+        for (const text of streamedByChild.values()) {
+          if (text.length === 50) count += 1;
+        }
+        return count;
+      };
+      await expect.poll(completedStreamCount).toBe(9);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // Live deltas must be applied locally without triggering any HTTP polling storm.
+      expect(totalHttpCalls - callsBeforeDeltas).toBe(0);
+      expect(warnings.filter((w) => w.name === "MaxListenersExceededWarning")).toEqual([]);
+    } finally {
+      process.off("warning", onWarning);
+      await session?.close();
+      sseStream?.end();
+      await runtime.shutdown();
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 20_000);
 });
 
 test("OpenCode v2 runtime safety retains shells, queued reports and its own executions", async () => {
@@ -2310,6 +2608,59 @@ test("OpenCode v2 runtime safety follows descendant locations before releasing t
     expect(await session.canStopRuntime!()).toBe(true);
     await session.close();
     expect(harness.releases).toBe(1);
+  } finally {
+    await session.close();
+  }
+});
+
+test("OpenCode v2 runtime safety skips a missing location and still checks surviving locations", async () => {
+  const harness = new V2Harness();
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+  const child = {
+    ...harness.info,
+    id: "child",
+    parentID: session.id!,
+    location: { directory: "/tmp/child-worktree" },
+  };
+  harness.api.session.list = async (input) => ({
+    data: input.parentID === session.id ? [child] : [],
+    cursor: {},
+  });
+  let missingResponse = Response.json({ _tag: "LocationNotFoundError" }, { status: 404 });
+  let childRunning = true;
+  harness.api.shell.list = async (input) => {
+    const directory = input?.location?.directory ?? "";
+    if (directory === harness.info.location.directory) {
+      await validateOpenCodeResponse("http://localhost/api/shell", missingResponse);
+    }
+    return {
+      location: { directory },
+      data: childRunning
+        ? [
+            {
+              id: "child-shell",
+              status: "running",
+              command: "sleep 7200",
+              cwd: directory,
+              shell: "sh",
+              file: "/tmp/out",
+              metadata: {},
+              time: { started: 1 },
+            },
+          ]
+        : [],
+    };
+  };
+  try {
+    expect(await session.canStopRuntime!()).toBe(false);
+    childRunning = false;
+    expect(await session.canStopRuntime!()).toBe(true);
+    missingResponse = Response.json({}, { status: 404 });
+    await expect(session.canStopRuntime!()).rejects.toThrow("HTTP 404");
   } finally {
     await session.close();
   }
@@ -2603,14 +2954,18 @@ test("polls a live shell without rereading conversation history", async () => {
 
 test("buffers tool promotion and shell events during background history bootstrap", async () => {
   const harness = new V2Harness();
-  let historyReads = 0;
+  let gateNextBootstrap = false;
+  let bootstrapStarted = false;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   harness.api.message.list = async () => {
-    historyReads++;
-    if (historyReads === 3) await gate;
+    if (gateNextBootstrap) {
+      gateNextBootstrap = false;
+      bootstrapStarted = true;
+      await gate;
+    }
     return { data: [], cursor: {} };
   };
   const shell = {
@@ -2632,7 +2987,19 @@ test("buffers tool promotion and shell events during background history bootstra
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
   try {
-    await expect.poll(() => historyReads).toBeGreaterThanOrEqual(3);
+    await expect
+      .poll(() => events.findLast((event) => event.type === "background_work"))
+      .toMatchObject({ items: [] });
+    events.length = 0;
+    gateNextBootstrap = true;
+    harness.push({
+      id: "revert-bootstrap",
+      created: 1,
+      type: "session.revert.committed",
+      durable: { aggregateID: harness.info.id, seq: 0, version: 1 },
+      data: { sessionID: harness.info.id, messageID: "root" },
+    });
+    await expect.poll(() => bootstrapStarted).toBe(true);
     harness.push({
       id: "input",
       created: 2,
@@ -3256,5 +3623,347 @@ describe("OpenCode v2 rewind", () => {
     });
     expect(calls).toEqual(["stage", "commit"]);
     expect(stages).toEqual([expect.objectContaining({ messageID: "msg_1", files: true })]);
+  });
+});
+
+describe("OpenCode v2 slash commands and skill mentions", () => {
+  function createSkillHarness() {
+    const harness = new V2Harness();
+    const location = { directory: "/tmp/project" };
+    let commandListCalls = 0;
+    let skillListCalls = 0;
+    harness.api.command.list = async () => {
+      commandListCalls += 1;
+      return {
+        location,
+        data: [{ name: "review", description: "Review changes", source: "command" }],
+      } as unknown as Awaited<ReturnType<V2Api["command"]["list"]>>;
+    };
+    harness.api.skill.list = async () => {
+      skillListCalls += 1;
+      return {
+        location,
+        data: [
+          { id: "grill-with-docs", description: "Grill with docs" },
+          { id: "review-docs", description: "Review docs" },
+          { id: "docs", description: "Docs skill" },
+          { id: "mcp:check", description: "MCP skill with colon" },
+        ],
+      } as unknown as Awaited<ReturnType<V2Api["skill"]["list"]>>;
+    };
+    const sentPrompts: Array<Parameters<V2Api["session"]["prompt"]>[0]> = [];
+    const sentCommands: Array<Parameters<V2Api["session"]["command"]>[0]> = [];
+    const sentCompacts: Array<Parameters<V2Api["session"]["compact"]>[0]> = [];
+    const origPrompt = harness.prompt;
+    harness.prompt = async (input, options) => {
+      sentPrompts.push(input);
+      await origPrompt(input, options);
+    };
+    harness.api.session.command = async (input) => {
+      sentCommands.push(input);
+      if (harness.autoComplete) harness.finishExecution();
+    };
+    harness.api.session.compact = async (input) => {
+      sentCompacts.push(input);
+      if (harness.autoComplete) harness.finishExecution();
+    };
+    return {
+      harness,
+      sentPrompts,
+      sentCommands,
+      sentCompacts,
+      get commandListCalls() {
+        return commandListCalls;
+      },
+      get skillListCalls() {
+        return skillListCalls;
+      },
+    };
+  }
+
+  test("resolves inline skill mention on idle turn with @mention and exact offset", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("Answer briefly: what is 2+2? /grill-with-docs");
+      expect(h.sentPrompts).toHaveLength(1);
+      const sent = h.sentPrompts[0]!;
+      expect(sent.text).toBe("Answer briefly: what is 2+2? @grill-with-docs");
+      expect(sent.skills).toEqual([
+        {
+          id: "grill-with-docs",
+          mention: { start: 29, end: 45, text: "@grill-with-docs" },
+        },
+      ]);
+      expect(sent.text.slice(29, 45)).toBe("@grill-with-docs");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resolves leading skill with prose, standalone skill, and trailing-space-only skill", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("/grill-with-docs check the plan");
+      expect(h.sentPrompts[0]).toMatchObject({
+        text: "@grill-with-docs check the plan",
+        skills: [
+          {
+            id: "grill-with-docs",
+            mention: { start: 0, end: 16, text: "@grill-with-docs" },
+          },
+        ],
+      });
+
+      await session.run("/grill-with-docs ");
+      expect(h.sentPrompts[1]).toMatchObject({
+        text: "Use the grill-with-docs skill.",
+        skills: [{ id: "grill-with-docs" }],
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resolves multiple skills, punctuation boundaries, colon IDs, and deduplicates by id", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run(
+        "Use /grill-with-docs, /mcp:check. Then /review-docs! Repeat /grill-with-docs.",
+      );
+      const sent = h.sentPrompts[0]!;
+      expect(sent.text).toBe(
+        "Use @grill-with-docs, @mcp:check. Then @review-docs! Repeat @grill-with-docs.",
+      );
+      expect(sent.skills).toEqual([
+        { id: "grill-with-docs", mention: { start: 4, end: 20, text: "@grill-with-docs" } },
+        { id: "mcp:check", mention: { start: 22, end: 32, text: "@mcp:check" } },
+        { id: "review-docs", mention: { start: 39, end: 51, text: "@review-docs" } },
+      ]);
+      for (const skill of sent.skills ?? []) {
+        expect(sent.text.slice(skill.mention!.start, skill.mention!.end)).toBe(skill.mention!.text);
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resolves skills alongside attachments without scanning chat_history or text attachments", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run([
+        {
+          type: "text",
+          mimeType: "text/plain",
+          contextKind: "chat_history",
+          text: "Previous chat mentioned /review-docs",
+        },
+        { type: "text", text: "/grill-with-docs inspect this image" },
+        { type: "image", mimeType: "image/png", data: "AAAA" },
+        {
+          type: "text",
+          mimeType: "text/plain",
+          text: "Attached note with /docs",
+        },
+      ]);
+      const sent = h.sentPrompts[0]!;
+      expect(sent.files).toEqual([{ uri: "data:image/png;base64,AAAA" }]);
+      expect(sent.text).toContain("Previous chat mentioned /review-docs");
+      expect(sent.text).toContain("Attached note with /docs");
+      expect(sent.text).toContain("@grill-with-docs inspect this image");
+      expect(sent.skills).toHaveLength(1);
+      const [skill] = sent.skills!;
+      expect(skill?.id).toBe("grill-with-docs");
+      expect(sent.text.slice(skill!.mention!.start, skill!.mention!.end)).toBe("@grill-with-docs");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("leaves file paths untouched and skips command lookup when no slash mention candidate exists", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("Compare /docs/api.md and src/docs/index.ts with /docs.ts");
+      expect(h.sentPrompts[0]?.text).toBe(
+        "Compare /docs/api.md and src/docs/index.ts with /docs.ts",
+      );
+      expect(h.sentPrompts[0]?.skills).toBeUndefined();
+      // /docs.ts is a single-segment candidate so lookup ran once; /docs/api.md alone skips lookup.
+      const callsBeforePathOnly = h.skillListCalls;
+      await session.run("Read /docs/api.md and packages/app/index.ts");
+      expect(h.skillListCalls).toBe(callsBeforePathOnly);
+      expect(h.sentPrompts[1]?.text).toBe("Read /docs/api.md and packages/app/index.ts");
+      expect(h.sentPrompts[1]?.skills).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("attaches skills selected inside leading command arguments and ignores code blocks", async () => {
+    const h = createSkillHarness();
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      await session.run("/review src/index.ts /docs");
+      expect(h.sentCommands).toEqual([
+        {
+          sessionID: "session",
+          name: "review",
+          text: "src/index.ts @docs",
+          files: [],
+          skills: [{ id: "docs", mention: { start: 13, end: 18, text: "@docs" } }],
+        },
+      ]);
+
+      const fenced = "Explain:\n```sh\nls /docs\n```";
+      await session.run(fenced);
+      expect(h.sentPrompts[0]?.text).toBe(fenced);
+      expect(h.sentPrompts[0]?.skills).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("steers leading and inline skills natively into a running turn", async () => {
+    const h = createSkillHarness();
+    h.harness.autoComplete = false;
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const { turnId } = await session.startTurn("Work");
+      await expect.poll(() => h.harness.prompts).toEqual(["Work"]);
+
+      await expect(
+        session.steerActiveTurn!("/grill-with-docs the plan", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "accepted" });
+      expect(h.sentPrompts[1]).toMatchObject({
+        text: "@grill-with-docs the plan",
+        skills: [
+          {
+            id: "grill-with-docs",
+            mention: { start: 0, end: 16, text: "@grill-with-docs" },
+          },
+        ],
+        delivery: "steer",
+      });
+
+      await expect(
+        session.steerActiveTurn!("Also apply /review-docs.", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "accepted" });
+      expect(h.sentPrompts[2]).toMatchObject({
+        text: "Also apply @review-docs.",
+        skills: [
+          {
+            id: "review-docs",
+            mention: { start: 11, end: 23, text: "@review-docs" },
+          },
+        ],
+        delivery: "steer",
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("returns unavailable on steer for /compact, /summarize, and provider commands", async () => {
+    const h = createSkillHarness();
+    h.harness.autoComplete = false;
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const { turnId } = await session.startTurn("Work");
+      await expect.poll(() => h.harness.prompts).toEqual(["Work"]);
+
+      await expect(
+        session.steerActiveTurn!("/compact", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      await expect(
+        session.steerActiveTurn!("  /summarize  ", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      await expect(
+        session.steerActiveTurn!("/review now", { expectedTurnId: turnId }),
+      ).resolves.toEqual({ status: "unavailable" });
+      expect(h.sentPrompts).toHaveLength(1);
+      expect(h.sentCommands).toHaveLength(0);
+      expect(h.sentCompacts).toHaveLength(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("returns unavailable when the active turn ends during async skill resolution on steer", async () => {
+    const h = createSkillHarness();
+    h.harness.autoComplete = false;
+    let releaseSkills!: () => void;
+    const origSkillList = h.harness.api.skill.list;
+    h.harness.api.skill.list = async (input) => {
+      await new Promise<void>((resolve) => {
+        releaseSkills = resolve;
+      });
+      return origSkillList(input);
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: h.harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      let completed = false;
+      const unsubscribe = session.subscribe((event) => {
+        if (event.type === "turn_completed") completed = true;
+      });
+      try {
+        const { turnId } = await session.startTurn("Work");
+        await expect.poll(() => h.harness.prompts).toEqual(["Work"]);
+
+        const steering = session.steerActiveTurn!("Use /grill-with-docs", {
+          expectedTurnId: turnId,
+        });
+        await expect.poll(() => Boolean(releaseSkills)).toBe(true);
+        h.harness.finishExecution();
+        await expect.poll(() => completed).toBe(true);
+        releaseSkills();
+
+        await expect(steering).resolves.toEqual({ status: "unavailable" });
+        expect(h.sentPrompts).toHaveLength(1);
+      } finally {
+        unsubscribe();
+      }
+    } finally {
+      await session.close();
+    }
   });
 });
