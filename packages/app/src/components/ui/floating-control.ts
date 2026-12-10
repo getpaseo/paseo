@@ -42,7 +42,7 @@ export function floatingChrome(theme: Theme) {
   return {
     backgroundColor: theme.colors.surface3,
     borderWidth: FLOATING_CHROME_BORDER_WIDTH,
-    borderColor: theme.colors.surface4,
+    borderColor: theme.colors.borderAccent,
     borderRadius: theme.borderRadius.full,
   };
 }

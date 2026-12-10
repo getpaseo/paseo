@@ -1,10 +1,8 @@
 import { Platform, type ViewStyle } from "react-native";
 import { isWeb } from "@/constants/platform";
-import { paintHexOver } from "@/utils/color";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
 import {
-  deriveBorder,
-  deriveBorderFocus,
+  deriveBorderLadder,
   derivePageSurfaceStates,
   deriveSurfaceStates,
   deriveTreeGuide,
@@ -243,7 +241,7 @@ export interface LightThemeConfig {
   foregroundMuted: string;
   foregroundExtraMuted: string;
   border?: string;
-  borderAccent: string;
+  borderAccent?: string;
   accent: string;
   accentBright: string;
   accentForeground?: string;
@@ -279,6 +277,15 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     scheme: "light",
   });
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, tint.foreground, "light");
+  const borders = deriveBorderLadder({
+    surface0: tint.surface0,
+    surface1: tint.surface1,
+    surface2: tint.surface2,
+    foreground: tint.foreground,
+    scheme: "light",
+    border: tint.border,
+    borderAccent: tint.borderAccent,
+  });
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
@@ -302,14 +309,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
-    border: tint.border ?? deriveBorder(tint.surface0, tint.foreground, "light"),
-    borderAccent: tint.borderAccent,
-    borderFocus: deriveBorderFocus(
-      tint.borderAccent,
-      tint.foreground,
-      paintHexOver(tint.surface0, tint.surface1),
-      paintHexOver(tint.surface0, tint.surface2),
-    ),
+    ...borders,
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -356,7 +356,6 @@ const lightSemanticColors = buildLightSemanticColors({
   foreground: "#1a1a1e",
   foregroundMuted: "#71717a",
   foregroundExtraMuted: "#a1a1aa",
-  borderAccent: "#ececf1",
   accent: "#20744A",
   accentBright: "#239956",
   accentForeground: "#ffffff",
@@ -387,7 +386,7 @@ export interface DarkThemeConfig {
   foregroundMuted: string;
   foregroundExtraMuted: string;
   border?: string;
-  borderAccent: string;
+  borderAccent?: string;
   accent: string;
   accentBright: string;
   accentForeground?: string;
@@ -424,6 +423,15 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     scheme: "dark",
   });
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, foreground, "dark");
+  const borders = deriveBorderLadder({
+    surface0: tint.surface0,
+    surface1: tint.surface1,
+    surface2: tint.surface2,
+    foreground,
+    scheme: "dark",
+    border: tint.border,
+    borderAccent: tint.borderAccent,
+  });
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
@@ -447,14 +455,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
-    border: tint.border ?? deriveBorder(tint.surface0, foreground, "dark"),
-    borderAccent: tint.borderAccent,
-    borderFocus: deriveBorderFocus(
-      tint.borderAccent,
-      foreground,
-      paintHexOver(tint.surface0, tint.surface1),
-      paintHexOver(tint.surface0, tint.surface2),
-    ),
+    ...borders,
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -506,7 +507,6 @@ const paseoDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#141716",
   foregroundMuted: "#A1A5A4",
   foregroundExtraMuted: "#717574",
-  borderAccent: "#2F3534",
   accent: "#20744A",
   accentBright: "#7ccba0",
   destructive: "#c64f43", // warm red, hue ~7 — reads as red (not pink) against the green tint
@@ -524,7 +524,6 @@ const zincDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#131316",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  borderAccent: "#303036",
   accent: "#e4e4e7",
   accentBright: "#fafafa",
   accentForeground: "#18181b", // monochrome zinc accent is near-white — needs dark text
@@ -543,7 +542,6 @@ const midnightDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#121420",
   foregroundMuted: "#9a9db0",
   foregroundExtraMuted: "#6b6e82",
-  borderAccent: "#2e3040",
   accent: "#3b6fcf",
   accentBright: "#7eaaeb",
   destructive: "#c44a52", // red with a hint of cool lean against the blue tint
@@ -561,7 +559,6 @@ const claudeDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#1a1918",
   foregroundMuted: "#ada9a5",
   foregroundExtraMuted: "#78746f",
-  borderAccent: "#36332f",
   accent: "#d97757",
   accentBright: "#e89a7f",
   destructive: "#cf513e", // warm orange-red, hue ~10 — sits with the Claude orange accent
@@ -579,7 +576,6 @@ const ghosttyDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#21252d",
   foregroundMuted: "#c8ccd8",
   foregroundExtraMuted: "#a0a4b2",
-  borderAccent: "#3f4454",
   accent: "#3570e0", // dark enough to carry white text on filled buttons
   accentBright: "#b4d0fc",
   destructive: "#c44a55", // red with slight cool lean against the slate-blue surfaces
@@ -598,7 +594,6 @@ const nikusDarkColors = buildDarkSemanticColors({
   foreground: "#dad7cb",
   foregroundMuted: "#9b968c",
   foregroundExtraMuted: "#75716a",
-  borderAccent: "#353431",
   accent: "#e1cd81",
   accentBright: "#ecdca0",
   accentForeground: "#1e1d1b", // warm muted gold accent needs dark charcoal foreground for contrast
@@ -798,7 +793,6 @@ const pureBlackDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#000000",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  borderAccent: "#242424",
   accent: "#20744A",
   accentBright: "#7ccba0",
   destructive: "#c44a4a",
