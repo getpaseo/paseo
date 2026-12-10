@@ -226,6 +226,11 @@ describe("math source adaptation — valid inline and display math", () => {
     ["$x < y$ and $a > b$", "x < y"],
     ["$a < b > c$", "a < b > c"],
     ["Paragraph line\n    with 4-space indented continuation $x$", "x"],
+    ["$0.931$", "0.931"],
+    ["reaches **$0.931$** here", "0.931"],
+    ["**$0.42$–$0.53$**", "0.42"],
+    ["（$0.25$）", "0.25"],
+    ["$1,000$.", "1,000"],
   ])("parses inline math %s through md4c", async (source, firstContent) => {
     const rendered = prepareMarkdownSource(source).render();
     const ast = await parseMarkdown(rendered, MATH_FLAGS);
