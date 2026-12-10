@@ -1,10 +1,40 @@
+// A slash-joined token is a path when any of these hold: two or more slashes, a
+// segment with "." (extension or domain), a segment starting with "@", or a
+// prefix of /, ./, ../, ~/. A drive letter uses a backslash. One slash with no
+// dot and no "@" segment (Yes/No, and/or, step1/2, 1/2) stays in the count.
+function isFilesystemPathToken(token: string): boolean {
+  const word = token.replace(/[),.;:!?]+$/u, "");
+  if (/^[A-Za-z]:\\/.test(word)) {
+    return true;
+  }
+  if (
+    word.startsWith("/") ||
+    word.startsWith("./") ||
+    word.startsWith("../") ||
+    word.startsWith("~/")
+  ) {
+    return true;
+  }
+  if (!word.includes("/")) {
+    return false;
+  }
+  const parts = word.split("/");
+  if (parts.length >= 3) {
+    return true;
+  }
+  return parts.some((part) => part.includes(".") || part.startsWith("@"));
+}
+
 export function resolveTextDirection(text: string): "ltr" | "rtl" {
   const prose = text
     .replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, " ")
     .replace(/`+[^`]*`+/g, " ")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/https?:\/\/[^\s)]+/gi, " ")
-    .replace(/(?:^|\s)(?:\.{1,2}\/|\/|[A-Za-z]:\\|[\w.-]+\/)[^\s]*/g, " ");
+    .replace(/(?:^|\s)\S+/g, (chunk) => {
+      const token = chunk.trimStart();
+      return isFilesystemPathToken(token) ? " " : chunk;
+    });
   let rtl = 0;
   let ltr = 0;
   for (const character of prose) {
@@ -16,6 +46,9 @@ export function resolveTextDirection(text: string): "ltr" | "rtl" {
       rtl++;
     } else if (
       /[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u0370-\u0374\u0376-\u0377\u037a-\u037d\u037f\u0386\u0388-\u038a\u038c\u038e-\u03a1\u03a3-\u03f5\u03f7-\u0481\u048a-\u052f]/.test(
+        character,
+      ) ||
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u.test(
         character,
       )
     ) {

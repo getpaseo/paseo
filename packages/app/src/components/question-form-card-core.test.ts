@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
@@ -194,4 +194,120 @@ describe("resolveTextDirection", () => {
   ])("resolves %s as %s", (text, direction) => {
     expect(resolveTextDirection(text)).toBe(direction);
   });
+});
+
+const DIRECTION_CASES = [
+  {
+    title: "counts Han letters around an Arabic term as ltr",
+    text: "是否要添加阿拉伯语（العربية）支持？",
+    direction: "ltr" as const,
+  },
+  {
+    title: "counts Hangul around a Hebrew term as ltr",
+    text: "한국어 질문입니다 שלום",
+    direction: "ltr" as const,
+  },
+  {
+    title: "counts kana around an Arabic term as ltr",
+    text: "これはテストです العربية",
+    direction: "ltr" as const,
+  },
+  {
+    title: "counts Cyrillic around an Arabic term as ltr",
+    text: "Какой язык العربية",
+    direction: "ltr" as const,
+  },
+  {
+    title: "counts Greek around an Arabic term as ltr",
+    text: "Ποια γλώσσα العربية",
+    direction: "ltr" as const,
+  },
+  {
+    title: "keeps slash-separated Yes/No in the direction count",
+    text: "Yes/No (כן/לא)",
+    direction: "ltr" as const,
+  },
+  {
+    title: "keeps slash-separated and/or in the direction count",
+    text: "and/or (כן/לא)",
+    direction: "ltr" as const,
+  },
+  {
+    title: "keeps a slash date like 1/2 in the direction count",
+    text: "step1/2 (כן/לא)",
+    direction: "ltr" as const,
+  },
+  {
+    title: "still strips a relative source path inside Hebrew",
+    text: "ראו src/app/x.ts כאן",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips an absolute path inside Hebrew",
+    text: "שלום /usr/lib/x",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips a home path inside Hebrew",
+    text: "שלום ~/foo/bar",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips src/index.ts inside a short Hebrew sentence",
+    text: "ראו src/index.ts כאן",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips foo/bar.ts inside a short Hebrew sentence",
+    text: "שלום foo/bar.ts",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips example.com/docs inside a short Hebrew sentence",
+    text: "ראו example.com/docs כאן",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips node_modules/@scope/pkg inside a short Hebrew sentence",
+    text: "ראו node_modules/@scope/pkg כאן",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips a/b/c.ts inside a short Hebrew sentence",
+    text: "אב a/b/c.ts",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips ./x inside a short Hebrew sentence",
+    text: "א ./x",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips ../x inside a short Hebrew sentence",
+    text: "א ../x",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips a backslash drive path inside Hebrew",
+    text: "שלום C:\\Users\\foo",
+    direction: "rtl" as const,
+  },
+  {
+    title: "still strips an http URL inside Hebrew",
+    text: "ראו http://example.com/docs כאן",
+    direction: "rtl" as const,
+  },
+  {
+    title: "keeps a bare 1/2 token as ltr",
+    text: "1/2",
+    direction: "ltr" as const,
+  },
+];
+
+describe("resolveTextDirection scripts and slash prose", () => {
+  for (const c of DIRECTION_CASES) {
+    it(c.title, () => {
+      expect(resolveTextDirection(c.text)).toBe(c.direction);
+    });
+  }
 });
