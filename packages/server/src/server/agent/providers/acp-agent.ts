@@ -273,6 +273,67 @@ function toACPRequestError(error: unknown): Error {
   return new ACPRequestError(error);
 }
 
+const ACP_TRANSPORT_RETRY_DELAYS_MS = [500, 1500] as const;
+
+const ACP_MIDSTREAM_CONTINUE_PROMPT =
+  "The previous response was interrupted by a transient transport error. Continue from where you left off without repeating completed tool calls or work.";
+
+const ACP_NON_RETRYABLE_ERROR_RE =
+  /not logged in|please sign in|authentication failed|auth_required|unauthorized|permission denied|rate limit|quota|upgrade your plan/i;
+
+const ACP_TRANSPORT_RETRYABLE_ERROR_RE =
+  /retriableerror|stream ended without turnended|keepalive ping timed out|ping timed out|disconnected before secure tls connection was established|\[(?:aborted|internal|unavailable)\].*(?:tls|socket|econnreset|http\/2|http\s*50[234]|connection|ping)|http\s*50[234]\b|502 bad gateway|503 service unavailable|504 gateway timeout|econnreset|socket hang up|connect econnrefused|connect etimedout|http\/2 stream closed|connection stalled/i;
+
+export function isACPTransportRetryableErrorMessage(message: string): boolean {
+  const text = message.trim();
+  if (!text) {
+    return false;
+  }
+  if (ACP_NON_RETRYABLE_ERROR_RE.test(text)) {
+    return false;
+  }
+  return ACP_TRANSPORT_RETRYABLE_ERROR_RE.test(text);
+}
+
+/**
+ * Cursor ACP often surfaces transport failures as an `Error: RetriableError: ...`
+ * assistant message line (either as the entire reply or appended after partial output)
+ * and then resolves the prompt with `end_turn`.
+ */
+export function extractACPTransportRetryableAssistantError(
+  text: string,
+): { errorLine: string; hasPriorOutput: boolean } | null {
+  const lines = text
+    .trim()
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) {
+    return null;
+  }
+  const lastLine = lines[lines.length - 1] ?? "";
+  if (
+    !/^error:\s*retriableerror\b/i.test(lastLine) ||
+    !isACPTransportRetryableErrorMessage(lastLine)
+  ) {
+    return null;
+  }
+  const hasPriorOutput = lines.some(
+    (line) =>
+      !/^error:\s*retriableerror\b/i.test(line) || !isACPTransportRetryableErrorMessage(line),
+  );
+  return { errorLine: lastLine, hasPriorOutput };
+}
+
+function delayMs(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 function resolveTerminalCommand(
   command: string,
   args?: string[],
@@ -2129,6 +2190,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private retiringForInterrupt = false;
   private retiredAfterInterrupt = false;
   private fallbackAssistantMessageId: string | null = null;
+  private currentTurnAssistantText = "";
+  private attemptEmittedAssistantOutput = false;
+  private toolCallCountAtTurnStart = 0;
+  private transportRetryDelaysMs: number[] = [...ACP_TRANSPORT_RETRY_DELAYS_MS];
   private closed = false;
   private streamFailure: ProviderStreamLimitError | null = null;
   private streamFailurePromise: Promise<never> | null = null;
@@ -2377,44 +2442,193 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.activeTurn = this.createActiveTurnWaiter(turnId);
     this.fallbackAssistantMessageId = null;
     this.submittedUserMessageTurnId = null;
+    this.currentTurnAssistantText = "";
+    this.attemptEmittedAssistantOutput = false;
+    this.toolCallCountAtTurnStart = this.toolCalls.size;
     this.emitBootstrapThreadEvent();
     this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
     this.emitSubmittedUserMessage(prompt, messageId, turnId, options?.clientMessageId);
 
     const connection = this.connection;
     const child = this.child;
-    const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
-    connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
-    void connection
-      .prompt({
-        sessionId: this.sessionId,
-        messageId,
-        prompt: toACPContentBlocks(prompt),
-      })
-      .then((response) => {
-        if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
-          return;
-        }
-        this.handlePromptResponse(response, turnId);
-        return;
-      })
-      .catch((error) => {
-        if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
-          return;
-        }
-        const summary = summarizeACPRequestError(error);
-        this.finishTurn({
-          type: "turn_failed",
-          provider: this.provider,
-          error: summary.message,
-          code: summary.code,
-          diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
-          turnId,
-        });
-      })
-      .finally(() => connection.signal.removeEventListener("abort", failOnDisconnect));
+    void this.runPromptWithTransportRetry({
+      connection,
+      child,
+      prompt,
+      messageId,
+      turnId,
+    });
 
     return { turnId };
+  }
+
+  private async runPromptWithTransportRetry(input: {
+    connection: ClientSideConnection;
+    child: ChildProcess | null;
+    prompt: AgentPromptInput;
+    messageId: string;
+    turnId: string;
+  }): Promise<void> {
+    if (!this.sessionId) {
+      return;
+    }
+
+    const { connection, child, turnId } = input;
+    const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
+    connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
+
+    const delays = this.transportRetryDelaysMs;
+    const maxAttempts = delays.length + 1;
+    const promptBlocks = toACPContentBlocks(input.prompt);
+    let useContinuationPrompt = false;
+
+    try {
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        if (!this.isForegroundTurnActive(turnId) || connection.signal.aborted) {
+          return;
+        }
+
+        this.currentTurnAssistantText = "";
+        this.attemptEmittedAssistantOutput = false;
+        const activeBlocks = useContinuationPrompt
+          ? toACPContentBlocks(ACP_MIDSTREAM_CONTINUE_PROMPT)
+          : promptBlocks;
+
+        try {
+          const response = await connection.prompt({
+            sessionId: this.sessionId,
+            messageId: attempt === 0 ? input.messageId : randomUUID(),
+            prompt: activeBlocks,
+          });
+          if (!this.isForegroundTurnActive(turnId)) {
+            return;
+          }
+          const retry = this.resolveCompletedPromptRetry({
+            attempt,
+            maxRetries: delays.length,
+            response,
+            aborted: connection.signal.aborted,
+            useContinuationPrompt,
+          });
+          if (retry) {
+            useContinuationPrompt = retry.midStream;
+            this.emitTransportRetry(attempt + 1, turnId, retry.errorMessage, retry.midStream);
+            await delayMs(delays[attempt] ?? 0);
+            continue;
+          }
+          this.handlePromptResponse(response, turnId);
+          return;
+        } catch (error) {
+          if (!this.isForegroundTurnActive(turnId)) {
+            return;
+          }
+          const summary = summarizeACPRequestError(error);
+          const retry = this.resolveRejectedPromptRetry({
+            attempt,
+            maxRetries: delays.length,
+            message: summary.message,
+            aborted: connection.signal.aborted,
+            useContinuationPrompt,
+          });
+          if (retry) {
+            useContinuationPrompt = retry.midStream;
+            this.emitTransportRetry(attempt + 1, turnId, retry.errorMessage, retry.midStream);
+            await delayMs(delays[attempt] ?? 0);
+            continue;
+          }
+          this.finishTurn({
+            type: "turn_failed",
+            provider: this.provider,
+            error: summary.message,
+            code: summary.code,
+            diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
+            turnId,
+          });
+          return;
+        }
+      }
+    } finally {
+      connection.signal.removeEventListener("abort", failOnDisconnect);
+    }
+  }
+
+  private isForegroundTurnActive(turnId: string): boolean {
+    return !this.closed && !this.retiringForInterrupt && this.activeForegroundTurnId === turnId;
+  }
+
+  private resolveCompletedPromptRetry(input: {
+    attempt: number;
+    maxRetries: number;
+    response: PromptResponse;
+    aborted: boolean;
+    useContinuationPrompt: boolean;
+  }): { errorMessage: string; midStream: boolean } | null {
+    if (
+      input.attempt >= input.maxRetries ||
+      input.response.stopReason === "cancelled" ||
+      input.aborted
+    ) {
+      return null;
+    }
+    const assistantError = extractACPTransportRetryableAssistantError(
+      this.currentTurnAssistantText,
+    );
+    if (!assistantError) {
+      return null;
+    }
+    return {
+      errorMessage: assistantError.errorLine,
+      midStream:
+        this.turnStartedToolCalls() || assistantError.hasPriorOutput || input.useContinuationPrompt,
+    };
+  }
+
+  private resolveRejectedPromptRetry(input: {
+    attempt: number;
+    maxRetries: number;
+    message: string;
+    aborted: boolean;
+    useContinuationPrompt: boolean;
+  }): { errorMessage: string; midStream: boolean } | null {
+    if (
+      input.attempt >= input.maxRetries ||
+      input.aborted ||
+      !isACPTransportRetryableErrorMessage(input.message)
+    ) {
+      return null;
+    }
+    return {
+      errorMessage: input.message,
+      midStream:
+        this.turnStartedToolCalls() ||
+        this.attemptEmittedAssistantOutput ||
+        input.useContinuationPrompt,
+    };
+  }
+
+  private turnStartedToolCalls(): boolean {
+    return this.toolCalls.size > this.toolCallCountAtTurnStart;
+  }
+
+  private emitTransportRetry(
+    attempt: number,
+    turnId: string,
+    errorMessage: string,
+    midStream: boolean,
+  ): void {
+    const detail = errorMessage.trim() || "transport error";
+    const prefix = midStream
+      ? `Continuing after a mid-stream transport error (attempt ${attempt})`
+      : `Retrying after a transport error (attempt ${attempt})`;
+    this.pushEvent({
+      type: "timeline",
+      provider: this.provider,
+      turnId,
+      item: {
+        type: "error",
+        message: `${prefix}: ${detail}`,
+      },
+    });
   }
 
   // The SDK aborts the connection without rejecting the pending prompt, and before the child's
@@ -3985,6 +4199,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return null;
     }
     if (type === "assistant_message") {
+      this.currentTurnAssistantText += chunkText;
+      this.attemptEmittedAssistantOutput = true;
       return {
         type: "assistant_message",
         text: chunkText,
