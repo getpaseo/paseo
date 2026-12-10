@@ -1416,7 +1416,6 @@ export const es: TranslationResources = {
     },
     filterEmpty: {
       title: "Ningún espacio de trabajo coincide",
-      description: "Cambia o borra los filtros de la barra lateral para ver espacios de trabajo.",
       clear: "Borrar filtros",
     },
     archived: {
@@ -1494,7 +1493,8 @@ export const es: TranslationResources = {
       },
       empty: {
         title: "Aún no hay proyectos",
-        description: "Añade un proyecto para empezar",
+        addProjectDescription: "Abre una carpeta o repositorio",
+        importSessionDescription: "Continúa una sesión de agente anterior",
       },
     },
     workspace: {
@@ -3182,6 +3182,7 @@ export const es: TranslationResources = {
           midnight: "Medianoche",
           claude: "claudio",
           ghostty: "fantasmal",
+          nikus: "Nikus",
           pureBlack: "Negro puro",
           auto: "Sistema",
         },

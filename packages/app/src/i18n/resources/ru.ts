@@ -1399,8 +1399,6 @@ export const ru: TranslationResources = {
     },
     filterEmpty: {
       title: "Нет подходящих рабочих пространств",
-      description:
-        "Измените или очистите фильтры боковой панели, чтобы увидеть рабочие пространства.",
       clear: "Очистить фильтры",
     },
     archived: {
@@ -1478,7 +1476,8 @@ export const ru: TranslationResources = {
       },
       empty: {
         title: "Пока нет проектов",
-        description: "Добавьте проект, чтобы начать работу",
+        addProjectDescription: "Открыть папку или репозиторий",
+        importSessionDescription: "Продолжить прошлую сессию агента",
       },
     },
     workspace: {
@@ -3171,6 +3170,7 @@ export const ru: TranslationResources = {
           midnight: "Полночь",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Абсолютно чёрная",
           auto: "Системная",
         },

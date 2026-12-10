@@ -1391,7 +1391,6 @@ export const en = {
     },
     filterEmpty: {
       title: "No workspaces match",
-      description: "Change or clear the sidebar filters to see workspaces.",
       clear: "Clear filters",
     },
     archived: {
@@ -1469,7 +1468,8 @@ export const en = {
       },
       empty: {
         title: "No projects yet",
-        description: "Add a project to get started",
+        addProjectDescription: "Open a folder or repo",
+        importSessionDescription: "Continue a past agent session",
       },
     },
     workspace: {
@@ -3277,6 +3277,7 @@ export const en = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Pure black",
           auto: "System",
         },
