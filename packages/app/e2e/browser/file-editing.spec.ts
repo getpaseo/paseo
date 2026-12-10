@@ -1174,19 +1174,26 @@ window.addEventListener('contextmenu', modifiedClick);
     catch (error) { document.getElementById(id).textContent = label + " blocked"; }
   }
   report("parent", "Parent DOM", function () { return parent.document.body; });
-  report("storage", "Storage", function () { return localStorage.length; });
   report("cookie", "Cookies", function () { return document.cookie; });
+  // The page gets an in-memory stand-in: it must not see the app's storage, and its writes must not reach it.
+  var seen = localStorage.getItem("app-storage-probe");
+  localStorage.setItem("preview-storage-probe", "written");
+  document.getElementById("storage").textContent = seen === null ? "Storage isolated" : "Storage shared";
 </script>
 </body></html>`,
       "utf8",
     );
     await workspace.navigateTo();
+    await page.evaluate(() => window.localStorage.setItem("app-storage-probe", "app"));
     await openWorkspaceFile(page, "origin.html");
 
     const preview = htmlPreview(page);
     await expect(preview.document.getByText("Parent DOM blocked", { exact: true })).toBeVisible();
-    await expect(preview.document.getByText("Storage blocked", { exact: true })).toBeVisible();
+    await expect(preview.document.getByText("Storage isolated", { exact: true })).toBeVisible();
     await expect(preview.document.getByText("Cookies blocked", { exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(() => window.localStorage.getItem("preview-storage-probe")),
+    ).toBeNull();
   });
 
   test("persists Vim keybindings and reports Vim mode with cursor position", async ({
