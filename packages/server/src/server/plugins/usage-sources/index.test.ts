@@ -3699,3 +3699,58 @@ test("in-flight normal discovery cannot overwrite a newer forceRefresh result", 
   expect(cachedReports.map((entry) => entry.id)).toEqual(["omp:fresh"]);
   expect(callIndex).toBe(2);
 });
+
+test("concurrent forceRefresh discoveries share one forced probe", async () => {
+  let now = 10_000;
+  let releaseOld!: () => void;
+  const oldGate = new Promise<void>((resolve) => {
+    releaseOld = resolve;
+  });
+  let releaseForced!: () => void;
+  const forcedGate = new Promise<void>((resolve) => {
+    releaseForced = resolve;
+  });
+  let callIndex = 0;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          await oldGate;
+          return [{ key: "stale", input: { id: "stale" } }];
+        }
+        await forcedGate;
+        return [{ key: `fresh-${callIndex}`, input: { id: `fresh-${callIndex}` } }];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  // Start a normal discovery that hangs, then launch two concurrent forceRefresh requests.
+  const staleRequest = registry.listReports();
+  const forcedOne = registry.listReports({ forceRefresh: true });
+  const forcedTwo = registry.listReports({ forceRefresh: true });
+
+  releaseForced();
+  const [oneReports, twoReports] = await Promise.all([forcedOne, forcedTwo]);
+  expect(oneReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(twoReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(callIndex).toBe(2);
+
+  releaseOld();
+  await staleRequest;
+  const cachedReports = await registry.listReports();
+  expect(cachedReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(callIndex).toBe(2);
+});

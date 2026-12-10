@@ -184,7 +184,7 @@ export class UsageSourceRegistry {
   >();
   private readonly discoveryInFlight = new Map<
     string,
-    { epoch: number; keyEpoch: number; promise: Promise<DiscoveredAccount[]> }
+    { epoch: number; keyEpoch: number; forced: boolean; promise: Promise<DiscoveredAccount[]> }
   >();
   private readonly discoveryEpochBySource = new Map<string, number>();
   private readonly discoveryKeyEpoch = new Map<string, number>();
@@ -1178,6 +1178,10 @@ export class UsageSourceRegistry {
       }
     } else if (forceRefresh) {
       this.discoveryCache.delete(cacheKey);
+      const existing = this.discoveryInFlight.get(baseKey);
+      if (existing && existing.epoch === sourceEpoch && existing.forced) {
+        return existing.promise;
+      }
       this.discoveryKeyEpoch.set(baseKey, (this.discoveryKeyEpoch.get(baseKey) ?? 0) + 1);
       this.discoveryInFlight.delete(baseKey);
     } else {
@@ -1218,7 +1222,12 @@ export class UsageSourceRegistry {
         }
       });
 
-    this.discoveryInFlight.set(baseKey, { epoch: sourceEpoch, keyEpoch, promise: pending });
+    this.discoveryInFlight.set(baseKey, {
+      epoch: sourceEpoch,
+      keyEpoch,
+      forced: forceRefresh,
+      promise: pending,
+    });
     return pending;
   }
 
