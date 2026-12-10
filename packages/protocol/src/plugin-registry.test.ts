@@ -129,6 +129,17 @@ describe("plugin listings sent to apps", () => {
     expect(index.plugins.map((plugin) => plugin.artifact.kind)).toEqual(["git", "oci"]);
   });
 
+  it("accepts future integer schemaVersion bumps on the registry index", () => {
+    const index = PluginRegistryIndexSchema.parse({
+      ...LEGACY_INDEX,
+      schemaVersion: 2,
+    });
+    expect(index.schemaVersion).toBe(2);
+    expect(
+      PluginRegistryIndexSchema.safeParse({ ...LEGACY_INDEX, schemaVersion: 1.5 }).success,
+    ).toBe(false);
+  });
+
   it("parses scorecard, history, author enrichment, links, funding, and requirements optionally", () => {
     const detail = PluginListingDetailSchema.parse({
       ...LEGACY_PLUGIN,

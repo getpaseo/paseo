@@ -271,7 +271,7 @@ export const PublishedPluginDetailSchema = PublishedPluginSchema.extend({
   history: z.array(PluginRevisionSchema).optional(),
 });
 export const PluginRegistryIndexSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.number().int(),
   registry: z.object({
     name: z.string(),
     url: z.string().url(),
