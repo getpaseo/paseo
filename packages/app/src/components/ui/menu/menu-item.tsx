@@ -311,6 +311,9 @@ export interface MenuItemProps {
   closeOnSelect?: boolean;
   testID?: string;
   tooltip?: string;
+  accessibilityLabel?: string;
+  "aria-busy"?: boolean;
+  customContent?: ReactNode;
 }
 
 export function MenuItem(props: PropsWithChildren<MenuItemProps>): ReactElement {
@@ -362,6 +365,9 @@ function MenuRow({
   closeOnSelect = true,
   testID,
   tooltip,
+  accessibilityLabel,
+  "aria-busy": ariaBusy,
+  customContent,
   accessibilityRole,
 }: PropsWithChildren<
   MenuItemProps & { accessibilityRole: "menuitem" | "checkbox" }
@@ -432,6 +438,8 @@ function MenuRow({
       {...sheetKeyProps}
       testID={testID}
       accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
+      aria-busy={ariaBusy}
       accessibilityState={accessibilityState}
       aria-checked={selected}
       // Popovers manage focus via arrow keys; compact sheets rely on the browser's Tab order.
@@ -447,16 +455,20 @@ function MenuRow({
         </View>
       ) : null}
       {leadingContent ? <View style={styles.leadingSlot}>{leadingContent}</View> : null}
-      <View style={styles.itemContent}>
-        <Text numberOfLines={1} style={itemTextStyle}>
-          {label}
-        </Text>
-        {description && !isPending && !isSuccess ? (
-          <Text numberOfLines={2} style={styles.itemDescription}>
-            {description}
+      {customContent !== undefined ? (
+        <View style={styles.customItemContent}>{customContent}</View>
+      ) : (
+        <View style={styles.itemContent}>
+          <Text numberOfLines={1} style={itemTextStyle}>
+            {label}
           </Text>
-        ) : null}
-      </View>
+          {description && !isPending && !isSuccess ? (
+            <Text numberOfLines={2} style={styles.itemDescription}>
+              {description}
+            </Text>
+          ) : null}
+        </View>
+      )}
       {trailingContent ? <View style={styles.trailingSlot}>{trailingContent}</View> : null}
     </Pressable>
   );
@@ -641,5 +653,11 @@ const styles = StyleSheet.create((theme) => ({
   itemContent: {
     flexShrink: 1,
     minWidth: 0,
+  },
+  customItemContent: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
   },
 }));
