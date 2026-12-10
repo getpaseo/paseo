@@ -2,6 +2,7 @@ import path from "node:path";
 
 const PASEO_NODE_ENV = "PASEO_NODE_ENV";
 const ELECTRON_RUN_AS_NODE = "ELECTRON_RUN_AS_NODE";
+const WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH = "NoDefaultCurrentDirectoryInExePath";
 
 const RUNTIME_CONTROL_ENV_KEYS = [
   PASEO_NODE_ENV,
@@ -104,8 +105,29 @@ export function stripLinuxDesktopRuntimeEnv(
   stripAppImageRuntimeEnv(env, { platform });
 }
 
+/**
+ * Set `NoDefaultCurrentDirectoryInExePath=1` on Windows unless the environment
+ * already defines it (under any case).
+ */
+export function applyWindowsNoDefaultCurrentDirectoryInExePath(
+  env: ProcessEnvRecord,
+  options?: { platform?: NodeJS.Platform },
+): void {
+  if ((options?.platform ?? process.platform) !== "win32") return;
+  const hasExplicitValue = Object.keys(env).some(
+    (key) =>
+      key.toLowerCase() === WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH.toLowerCase() &&
+      env[key] !== undefined,
+  );
+  if (!hasExplicitValue) {
+    env[WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH] = "1";
+  }
+}
+
 function buildInternalProcessEnv<T extends ProcessEnvRecord>(baseEnv: T): T {
-  return { ...baseEnv };
+  const env = { ...baseEnv };
+  applyWindowsNoDefaultCurrentDirectoryInExePath(env);
+  return env;
 }
 
 function buildExternalProcessEnv(
@@ -122,6 +144,7 @@ function buildExternalProcessEnv(
       delete sanitized[key];
     }
   }
+  applyWindowsNoDefaultCurrentDirectoryInExePath(sanitized);
   return sanitized as ExternalProcessEnv;
 }
 
