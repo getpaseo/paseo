@@ -589,7 +589,6 @@
     "title": "赞助 Paseo",
     "sponsors": "赞助商",
     "becomeSponsor": "成为赞助商",
-    "spotOpen": "还有 1 个名额",
     "maintainer": "维护者 <maintainer>Mo</maintainer>",
     "note": {
       "independent": "Paseo 是一个独立项目，每天有数万名开发者在使用。",
@@ -604,14 +603,56 @@
     },
     "company": {
       "title": "以公司身份赞助",
-      "description": "在资金上支持 Paseo，同时提升你公司的曝光度",
+      "description": "触达每天使用 AI 编程 Agent、远程机器和开发者基础设施的开发者。如果你在做开发工具、云基础设施、托管服务或 AI 产品，这里就是你的受众。",
       "perMonth": "每月",
-      "homepage": "你的 Logo 出现在 paseo.sh 首页和文档中，每月约 100,000 名访客",
-      "readme": "你的 Logo 出现在 GitHub README 中，每月约 30,000 名访客",
-      "discord": "在 Discord 社区发布公告，约 2,700 名成员",
-      "x": "我在 X 上发布一条公告",
-      "emailFirst": "或先给我发邮件",
-      "emailWhenOpen": "发邮件给我，名额空出时通知你"
+      "stats": {
+        "site": {
+          "value": "10 万+",
+          "label": "paseo.sh 月访客"
+        },
+        "readme": {
+          "value": "约 5 万",
+          "label": "GitHub README 月访客"
+        },
+        "discord": {
+          "value": "约 3,000",
+          "label": "Discord 成员"
+        }
+      },
+      "spots": "共 {{count}} 个名额",
+      "spotsOpen": "{{count}} 个名额中还剩 {{open}} 个",
+      "allFilled": "名额已满",
+      "allFilledNote": "发邮件给我，名额空出时通知你",
+      "note": "直接在上方订阅即可。每位赞助商在上线前都会经过我的审核；如果不合适，我会全额退款。想先问问题？发邮件到 <email>{{email}}</email>。"
+    },
+    "standard": {
+      "name": "赞助商",
+      "description": "在 paseo.sh 和 GitHub README 中展示 Logo 和简介。",
+      "checkout": "成为赞助商",
+      "perks": {
+        "homepage": "在 paseo.sh 首页展示 Logo 和简介",
+        "docs": "在每个文档页面底部展示 Logo 和简介",
+        "readme": "在 GitHub README 中展示 Logo 和简介",
+        "listing": "在本页面列出"
+      }
+    },
+    "gold": {
+      "name": "金牌",
+      "heading": "金牌赞助商",
+      "description": "在 paseo.sh、文档、更新日志和 GitHub README 中占据最前位置。",
+      "checkout": "成为金牌赞助商",
+      "perks": {
+        "homepage": "在 paseo.sh 首页首排展示带 Logo 和简介的卡片",
+        "rail": "在每个文档页面和更新日志的侧边栏中常驻一张卡片",
+        "readme": "在 GitHub README 中排在最前",
+        "listing": "在本页面列出"
+      },
+      "inviteTitle": "预订金牌名额",
+      "invite": "在 paseo.sh 首排展示，在每个文档页面和更新日志的侧边栏中展示卡片，并在 GitHub README 中排在最前。",
+      "openTitle_one": "还有 {{count}} 个金牌名额。",
+      "openTitle_other": "还有 {{count}} 个金牌名额。",
+      "slot": "你的 Logo",
+      "railInvite": "你的 Logo 和简介展示在每个文档页面和更新日志旁。"
     }
   },
   "download": {

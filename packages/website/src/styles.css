@@ -131,6 +131,31 @@
   font-size: 0.875em;
 }
 
+/* Sponsors: Gold surfaces carry a warm wash and a gold top edge. */
+.sponsor-gold-card {
+  background: linear-gradient(180deg, var(--color-gold-wash), transparent 62%), var(--color-card);
+  box-shadow: inset 0 1px 0 var(--color-gold-soft);
+}
+
+.sponsor-gold-tier {
+  background:
+    linear-gradient(180deg, var(--color-gold-wash), transparent 55%), var(--color-background);
+}
+
+.sponsor-gold-tier::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--color-gold-line) 15%,
+    var(--color-gold-line) 85%,
+    transparent
+  );
+}
+
 /* Changelog */
 .changelog-release {
   padding-bottom: 3rem;
@@ -795,6 +820,10 @@
   --color-prose-strong: rgba(255, 255, 255, 0.85);
   --color-status-success: #6cb17b;
   --color-status-warning: #c09664;
+  --color-gold: #c9a66b;
+  --color-gold-line: rgba(201, 166, 107, 0.5);
+  --color-gold-soft: rgba(201, 166, 107, 0.26);
+  --color-gold-wash: rgba(201, 166, 107, 0.05);
   --color-status-danger: #d8847b;
   --color-dot-success: #35c264;
   --color-dot-warning: #db932e;
@@ -931,6 +960,10 @@
   --color-prose-strong: rgba(20, 24, 23, 0.92);
   --color-status-success: #3e704a;
   --color-status-warning: #8f6224;
+  --color-gold: #8a6422;
+  --color-gold-line: rgba(160, 118, 44, 0.55);
+  --color-gold-soft: rgba(160, 118, 44, 0.28);
+  --color-gold-wash: rgba(176, 132, 52, 0.06);
   --color-status-danger: #9d433b;
   --color-dot-success: #299f51;
   --color-dot-warning: #b37824;
@@ -1035,6 +1068,10 @@
     --color-prose-strong: rgba(20, 24, 23, 0.92);
     --color-status-success: #3e704a;
     --color-status-warning: #8f6224;
+    --color-gold: #8a6422;
+    --color-gold-line: rgba(160, 118, 44, 0.55);
+    --color-gold-soft: rgba(160, 118, 44, 0.28);
+    --color-gold-wash: rgba(176, 132, 52, 0.06);
     --color-status-danger: #9d433b;
     --color-dot-success: #299f51;
     --color-dot-warning: #b37824;

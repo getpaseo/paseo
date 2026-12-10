@@ -8,6 +8,7 @@ import {
   type ChangelogReleaseGroup,
 } from "~/changelog";
 import { SiteShell } from "~/components/site-shell";
+import { GoldSponsorsRail } from "~/components/sponsorship";
 import { UntranslatedNotice } from "~/components/untranslated-notice";
 import { formatDate, getTranslator, routeLocale, useLocale } from "~/i18n";
 import { pageMeta } from "~/meta";
@@ -117,11 +118,18 @@ function Changelog() {
   const locale = useLocale();
   return (
     <SiteShell width="default">
-      <div className="max-w-2xl">
-        <h1 className="mb-12 text-3xl font-medium tracking-tight">{t("changelog.title")}</h1>
-        {getChangelogReleaseGroups(locale).map((group) => (
-          <Release key={group.version} group={group} />
-        ))}
+      <div className="lg:grid lg:grid-cols-[minmax(0,42rem)_15rem] lg:justify-between lg:gap-14">
+        <div className="min-w-0 max-w-2xl">
+          <h1 className="mb-12 text-3xl font-medium tracking-tight">{t("changelog.title")}</h1>
+          {getChangelogReleaseGroups(locale).map((group) => (
+            <Release key={group.version} group={group} />
+          ))}
+        </div>
+        <aside className="hidden lg:block">
+          <div className="sticky top-8 pt-1.5">
+            <GoldSponsorsRail surface="changelog-rail" />
+          </div>
+        </aside>
       </div>
     </SiteShell>
   );
