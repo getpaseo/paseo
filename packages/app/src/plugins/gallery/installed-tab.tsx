@@ -16,7 +16,6 @@ import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { usePluginEvaluationError } from "@/plugins/registry";
 import { usePluginExecutionDecision } from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
-import { settingsStyles } from "@/styles/settings";
 import { usePluginActions } from "./actions";
 import { listingAuthor, listingAuthorAvatar, installedListingId } from "./listing";
 import { updatePlugins, usePluginOperation } from "./operations";
@@ -299,7 +298,7 @@ export function InstalledTab({
             ))
           ) : (
             <View style={styles.empty}>
-              <Text style={settingsStyles.rowHint}>
+              <Text style={styles.emptyText}>
                 {normalizedQuery
                   ? t("settings.plugins.gallery.empty.noMatches")
                   : t("settings.plugins.states.empty")}
@@ -319,4 +318,5 @@ export function InstalledTab({
 
 const styles = StyleSheet.create((theme) => ({
   empty: { padding: theme.spacing[6], alignItems: "center", gap: theme.spacing[3] },
+  emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));
