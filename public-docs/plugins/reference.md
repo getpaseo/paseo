@@ -20,7 +20,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - [file panels](#file-panels) for viewing or editing matching files;
 - global, workspace, and agent actions in the Command Center, with [keyboard shortcuts](#actions);
 - slash commands, [controls](#composer-items), pills, and searchable external resources in the message composer;
-- [buttons](#header-buttons) in the workspace header, [menu items](#changes-menu-items) in the Changes pane, and [fields](#new-workspace-items) on the New workspace screen;
+- [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
 - transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
@@ -240,7 +240,7 @@ client.addScreen({
 });
 ```
 
-`PluginText` is `string | PluginMessage`. Message references work in screen titles (including title functions), settings and sidebar titles, workspace and file panel titles, Command Center titles, slash-command descriptions and argument hints, button titles and labels, nested menu titles, Changes menu item titles, attachment-source titles/picker titles/search placeholders, and theme names. Existing literal strings remain valid. Keep IDs, slash-command names, icons, URLs, and command search keywords stable.
+`PluginText` is `string | PluginMessage`. Message references work in screen titles (including title functions), settings and sidebar titles, workspace and file panel titles, Command Center titles, slash-command descriptions and argument hints, button titles and labels, nested menu titles, attachment-source titles/picker titles/search placeholders, and theme names. Existing literal strings remain valid. Keep IDs, slash-command names, icons, URLs, and command search keywords stable.
 
 Descriptor types keep their existing string defaults. When explicitly annotating translated descriptors, use the text parameter, for example `PluginScreenContribution<PluginText>`. Inline registrations infer this automatically.
 
@@ -3168,38 +3168,6 @@ Paseo moves excess contributions into a shared overflow menu. On phones and narr
 header has no room for plugin buttons, so each one is a row of the workspace menu (`···`), with its
 icon and title; its menus and popovers open as pages of that sheet. Placement and overflow are host
 decisions.
-
-## Changes menu items {#changes-menu-items}
-
-`client.addChangesMenuItem({ id, title, icon?, when?, onPress })` appends an action behind a
-separator in the Changes pane options menu for workspaces on this plugin's host (`serverId`), and
-returns a cleanup function.
-
-```ts
-const stop = client.addChangesMenuItem({
-  id: "open-diff-review",
-  title: "Open diff review",
-  icon: "GitCompare",
-  when: ({ comparison }) => comparison.head.kind === "worktree",
-  onPress({ workspaceId, cwd, comparison }) {
-    void [workspaceId, cwd, comparison.mode];
-  },
-});
-```
-
-| Field     | Required | Behavior                                                                                                                |
-| --------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `id`      | Yes      | Unique kebab-case item ID within this plugin.                                                                           |
-| `title`   | Yes      | Menu item label (`string` or `PluginMessage`).                                                                          |
-| `icon`    | No       | Serializable icon (`PluginSerializableIcon`: Lucide icon name or `{ svg }`).                                            |
-| `when`    | No       | Predicate receiving `PluginChangesMenuContext`; returning `false` hides the item. Throwing hides the item safely.       |
-| `onPress` | Yes      | Sync or async handler receiving `PluginChangesMenuContext`. Errors are isolated and reported without breaking the menu. |
-
-`PluginChangesMenuContext` is read-only and carries:
-
-- `workspaceId`: active workspace ID.
-- `cwd`: workspace checkout path.
-- `comparison`: `{ mode, base, head, mergeBase }` matching the active comparison (`mode` is `"all"`, `"uncommitted"`, or `"base"`; `base` is `{ kind: "rev", rev } | { kind: "empty" }`; `head` is `{ kind: "rev", rev } | { kind: "worktree" }`; `mergeBase` is `boolean`). When `base` or `all` mode has no comparison base available, plugin items are omitted rather than receiving an empty-tree base; `{ kind: "empty" }` is reserved for empty-tree comparisons.
 
 ## Composer items
 

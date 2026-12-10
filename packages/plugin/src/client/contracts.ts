@@ -174,32 +174,6 @@ export interface PluginSidebarViewController {
   subscribe(listener: () => void): PluginCleanup;
 }
 
-export type PluginChangesEndpoint =
-  | { kind: "rev"; rev: string }
-  | { kind: "empty" }
-  | { kind: "worktree" };
-
-export interface PluginChangesComparison {
-  readonly mode: string;
-  readonly base: Exclude<PluginChangesEndpoint, { kind: "worktree" }>;
-  readonly head: Exclude<PluginChangesEndpoint, { kind: "empty" }>;
-  readonly mergeBase: boolean;
-}
-
-export interface PluginChangesMenuContext {
-  readonly workspaceId: string;
-  readonly cwd: string;
-  readonly comparison: PluginChangesComparison;
-}
-
-export interface PluginChangesMenuItemContribution<Text extends PluginText = string> {
-  id: string;
-  title: Text;
-  icon?: PluginSerializableIcon;
-  when?(context: PluginChangesMenuContext): boolean;
-  onPress(context: PluginChangesMenuContext): void | Promise<void>;
-}
-
 export interface PluginWorkspaceRowBadgeItemProps extends PluginHostProps {
   workspaceId: string;
 }
@@ -367,9 +341,6 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
   addScreen(contribution: PluginScreenContribution<PluginText>): PluginCleanup;
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;
-  addChangesMenuItem<Text extends PluginText = string>(
-    contribution: PluginChangesMenuItemContribution<Text>,
-  ): PluginCleanup;
   addSidebarHeaderItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
   addSidebarFooterItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
   /**
