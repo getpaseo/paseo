@@ -190,18 +190,3 @@ export function selectRecentProjectCombos(input: {
 
   return selected.sort(compareCombosAlphabetically);
 }
-
-/**
- * Shows host badges on the quick-launch pills only when the displayed combos span at least two
- * distinct hosts; single-host stacks omit the badge for a cleaner pill.
- */
-export function shouldShowRecentProjectHostBadges(
-  combos: readonly Pick<RecentProjectCombo, "serverId">[],
-): boolean {
-  if (combos.length < 2) return false;
-  const firstServerId = combos[0]?.serverId;
-  for (let index = 1; index < combos.length; index += 1) {
-    if (combos[index]?.serverId !== firstServerId) return true;
-  }
-  return false;
-}

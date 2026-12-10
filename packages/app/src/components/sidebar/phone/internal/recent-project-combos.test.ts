@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { shouldShowSidebarHostLabels } from "@/hooks/sidebar-workspaces-view-model";
 import type { WorkspaceStructureProject } from "@/projects/workspace-structure";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { hitTestFloatingPill } from "./floating-pill-geometry";
 import {
   selectRecentProjectCombos,
-  shouldShowRecentProjectHostBadges,
   type RecentProjectHostSummary,
   type RecentProjectWorkspaceRecord,
 } from "./recent-project-combos";
@@ -307,27 +307,77 @@ describe("selectRecentProjectCombos", () => {
   });
 });
 
-describe("shouldShowRecentProjectHostBadges", () => {
-  it("returns false for 0, 1, or single-host combos and true for 2+ distinct hosts", () => {
-    expect(shouldShowRecentProjectHostBadges([])).toBe(false);
-    expect(shouldShowRecentProjectHostBadges([{ serverId: "srv-mac" }])).toBe(false);
-    expect(
-      shouldShowRecentProjectHostBadges([
-        { serverId: "srv-mac" },
-        { serverId: "srv-mac" },
-        { serverId: "srv-mac" },
-      ]),
-    ).toBe(false);
-    expect(
-      shouldShowRecentProjectHostBadges([{ serverId: "srv-mac" }, { serverId: "srv-dev" }]),
-    ).toBe(true);
-    expect(
-      shouldShowRecentProjectHostBadges([
-        { serverId: "srv-mac" },
-        { serverId: "srv-dev" },
-        { serverId: "srv-mac" },
-      ]),
-    ).toBe(true);
+describe("host badge visibility via shouldShowSidebarHostLabels", () => {
+  it("shows host badges when all 3 selected combos share one host in a multi-host workspace structure", () => {
+    const projects: WorkspaceStructureProject[] = [
+      makeProject({
+        viewKey: "vk-game",
+        projectName: "game",
+        hosts: [{ serverId: "srv-dev", projectId: "p-game", iconWorkingDir: "/dev/game" }],
+      }),
+      makeProject({
+        viewKey: "vk-leads",
+        projectName: "leads",
+        hosts: [{ serverId: "srv-dev", projectId: "p-leads", iconWorkingDir: "/dev/leads" }],
+      }),
+      makeProject({
+        viewKey: "vk-paseo",
+        projectName: "paseo",
+        hosts: [
+          { serverId: "srv-dev", projectId: "p-paseo-dev", iconWorkingDir: "/dev/paseo" },
+          { serverId: "srv-mac", projectId: "p-paseo-mac", iconWorkingDir: "/mac/paseo" },
+        ],
+      }),
+    ];
+
+    const workspaces: RecentProjectWorkspaceRecord[] = [
+      { serverId: "srv-dev", workspaceId: "ws-game", projectId: "p-game", activityAtMs: 300 },
+      { serverId: "srv-dev", workspaceId: "ws-leads", projectId: "p-leads", activityAtMs: 200 },
+      { serverId: "srv-dev", workspaceId: "ws-paseo", projectId: "p-paseo-dev", activityAtMs: 100 },
+    ];
+
+    const combos = selectRecentProjectCombos({
+      mru: [
+        { serverId: "srv-dev", workspaceId: "ws-game" },
+        { serverId: "srv-dev", workspaceId: "ws-leads" },
+        { serverId: "srv-dev", workspaceId: "ws-paseo" },
+      ],
+      projects,
+      workspaces,
+      hosts: HOSTS,
+      supportsWorkspaceMultiplicityByServerId: NO_MULTIPLICITY,
+    });
+
+    // All 3 selected pills live on srv-dev, yet the sidebar spans srv-dev + srv-mac.
+    expect(combos.map((c) => `${c.projectName}@${c.hostLabel}`)).toEqual([
+      "game@dev",
+      "leads@dev",
+      "paseo@dev",
+    ]);
+    expect(shouldShowSidebarHostLabels(projects)).toBe(true);
+  });
+
+  it("omits host badges when all projects live on a single host", () => {
+    const singleHostProjects: WorkspaceStructureProject[] = [
+      makeProject({
+        viewKey: "vk-game",
+        projectName: "game",
+        hosts: [{ serverId: "srv-dev", projectId: "p-game", iconWorkingDir: "/dev/game" }],
+      }),
+      makeProject({
+        viewKey: "vk-leads",
+        projectName: "leads",
+        hosts: [{ serverId: "srv-dev", projectId: "p-leads", iconWorkingDir: "/dev/leads" }],
+      }),
+      makeProject({
+        viewKey: "vk-paseo",
+        projectName: "paseo",
+        hosts: [{ serverId: "srv-dev", projectId: "p-paseo", iconWorkingDir: "/dev/paseo" }],
+      }),
+    ];
+
+    expect(shouldShowSidebarHostLabels([])).toBe(false);
+    expect(shouldShowSidebarHostLabels(singleHostProjects)).toBe(false);
   });
 });
 

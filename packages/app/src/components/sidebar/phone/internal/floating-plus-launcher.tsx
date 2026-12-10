@@ -20,7 +20,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { scheduleOnRN } from "react-native-worklets";
-import { ProjectIconView } from "@/components/project-icon-view";
+import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import {
   FLOATING_CHROME_BORDER_WIDTH,
   FLOATING_CONTROL_SIZE,
@@ -38,7 +38,6 @@ import { builtinSidebarNavIcon } from "@/sidebar-nav";
 import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
-import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 import { hitTestFloatingPill } from "./floating-pill-geometry";
 import {
   useRecentProjectCombos,
@@ -50,7 +49,6 @@ const PILL_STAGGER_MS = 20;
 const SCRIM_OPEN_MS = 150;
 const CLOSE_DURATION_MS = 130;
 const ACTIVE_HIGHLIGHT_MS = 80;
-const PILL_PROJECT_ICON_SIZE = 20;
 
 const OPEN_SPRING = { stiffness: 700, damping: 42, mass: 1 } as const;
 const ACTIVE_SPRING = { stiffness: 800, damping: 45, mass: 1 } as const;
@@ -419,15 +417,14 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
         >
           <View style={styles.pillActiveFill} />
         </Animated.View>
-        <View style={styles.pillIconSlot}>
-          <ProjectIconView
-            iconDataUri={combo.iconDataUri}
-            initial={projectIconPlaceholderLabelFromDisplayName(combo.projectName)}
-            projectViewKey={combo.projectViewKey}
-            size={PILL_PROJECT_ICON_SIZE}
-            textStyle={styles.pillIconText}
-          />
-        </View>
+        <ProjectStatusIndicator
+          iconDataUri={combo.iconDataUri}
+          displayName={combo.projectName}
+          projectViewKey={combo.projectViewKey}
+          statusBucket={null}
+          backdrop="surfaceSidebar"
+          testID={`floating-pill-icon-${combo.key}`}
+        />
         <Text style={styles.pillProjectName} numberOfLines={1} ellipsizeMode="tail">
           {combo.projectName}
         </Text>
@@ -519,13 +516,6 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface4,
     borderWidth: 1.5,
     borderColor: theme.colors.borderFocus,
-  },
-  pillIconSlot: {
-    flexShrink: 0,
-  },
-  pillIconText: {
-    fontSize: 9,
-    fontWeight: theme.fontWeight.semibold,
   },
   pillProjectName: {
     color: theme.colors.foreground,

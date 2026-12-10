@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import type { HostBadgeModel } from "@/hosts/appearance";
+import { shouldShowSidebarHostLabels } from "@/hooks/use-sidebar-workspaces-list";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { createProjectIconTarget, type ProjectIconTarget } from "@/projects/icon-target";
 import { useProjectIcons } from "@/projects/icons";
@@ -13,7 +14,6 @@ import { workspaceEqualityFns } from "@/stores/session-store-hooks/selectors";
 import { workspaceMruStore } from "@/workspace-switcher/mru";
 import {
   selectRecentProjectCombos,
-  shouldShowRecentProjectHostBadges,
   type RecentProjectCombo,
   type RecentProjectWorkspaceRecord,
 } from "./recent-project-combos";
@@ -101,7 +101,7 @@ export function useRecentProjectCombos(): readonly RecentProjectComboViewModel[]
     [hosts, mru, projects, supportsWorkspaceMultiplicityByServerId, workspaces],
   );
 
-  const showHostBadges = useMemo(() => shouldShowRecentProjectHostBadges(rawCombos), [rawCombos]);
+  const showHostBadges = useMemo(() => shouldShowSidebarHostLabels(projects), [projects]);
   const hostBadgeByServerId = useHostBadges({ enabled: showHostBadges });
 
   const iconTargets = useMemo<ProjectIconTarget[]>(() => {
