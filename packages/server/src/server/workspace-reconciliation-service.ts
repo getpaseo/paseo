@@ -14,7 +14,7 @@ import type {
 } from "./workspace-registry.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { areEquivalentPaths, createPathContainmentMatcher } from "../utils/path.js";
-import { resolveManagedWorkspaceScope } from "../utils/managed-workspace.js";
+import { resolveManagedWorkspaceScopeAsync } from "../utils/managed-workspace.js";
 import {
   deriveProjectKind,
   reconcileWorkspacePlacement,
@@ -379,17 +379,14 @@ export class WorkspaceReconciliationService {
     });
 
     const missingUnownedWorkspaces = workspaceDirectoryStates
-      .filter(({ workspace, state }) => {
-        if (state !== "missing" || workspace.projectId !== null) return false;
-        if (workspace.isPaseoOwnedDirectory) return true;
-        return Boolean(resolveManagedWorkspaceScope(workspace.cwd, this.paseoHome));
-      })
+      .filter(({ workspace, state }) => state === "missing" && workspace.projectId === null)
       .map(({ workspace }) => workspace);
     await mapBounded(missingUnownedWorkspaces, async (workspace) => {
+      const managedScope = await resolveManagedWorkspaceScopeAsync(workspace.cwd, this.paseoHome);
+      if (!workspace.isPaseoOwnedDirectory && !managedScope) return;
       // Check $PASEO_HOME (grandparent of $PASEO_HOME/workspaces/<id>, or parent of
       // workspacesRoot for nested managed subdirectories) so deleting the workspaces/
       // root or nested directory archives records while an unmounted home stays protected.
-      const managedScope = resolveManagedWorkspaceScope(workspace.cwd, this.paseoHome);
       const anchorDirectory = managedScope
         ? dirname(managedScope.workspacesRoot)
         : dirname(dirname(workspace.cwd));
