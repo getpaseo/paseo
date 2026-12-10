@@ -8216,6 +8216,30 @@ describe("respectful ACP probing defaults and hygiene", () => {
     expect(background.catalogRefresh).toBe("background");
   });
 
+  it("keys the default catalog on the env Paseo sets, not the daemon environment it inherits", async () => {
+    const registration = runAcpProvider({
+      id: "default-acp",
+      label: "Default ACP",
+      command: ["/usr/bin/agent", "acp"],
+    });
+    // The daemon forks the plugin process with its own environment, which can change every boot.
+    const keyOnBoot = async (bootSession: string, endpoint: string) => {
+      vi.stubEnv("PASEO_TEST_BOOT_SESSION", bootSession);
+      const env = { ...(process.env as Record<string, string>), AGENT_ENDPOINT: endpoint };
+      return registration.getCatalogCacheKey!({
+        scope: "global",
+        launch: { command: "/usr/bin/agent", args: ["acp"], env },
+      });
+    };
+    try {
+      const firstBoot = await keyOnBoot("boot-1", "https://a.example");
+      expect(await keyOnBoot("boot-2", "https://a.example")).toBe(firstBoot);
+      expect(await keyOnBoot("boot-2", "https://b.example")).not.toBe(firstBoot);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("reuses the initialized capability probe for global discover() (1 spawn total) and cleans up on close", async () => {
     const harness = connectorHarness();
     const registration = runAcpProvider({

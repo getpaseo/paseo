@@ -2758,6 +2758,29 @@ describe("ACPAgentClient catalog discovery without a model resolver", () => {
   });
 });
 
+describe("ACPAgentClient catalog cache key", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test("keys on the configured env, not the daemon environment that changes every boot", async () => {
+    const keyOnBoot = async (bootSession: string, endpoint: string) => {
+      vi.stubEnv("PASEO_TEST_BOOT_SESSION", bootSession);
+      const client = new ACPAgentClient({
+        provider: "custom-acp",
+        logger: createTestLogger(),
+        defaultCommand: ["custom-acp", "acp"],
+        runtimeSettings: { env: { AGENT_ENDPOINT: endpoint } },
+      });
+      return client.getCatalogCacheKey({ scope: "global", force: false });
+    };
+
+    const firstBoot = await keyOnBoot("boot-1", "https://a.example");
+    expect(await keyOnBoot("boot-2", "https://a.example")).toBe(firstBoot);
+    expect(await keyOnBoot("boot-2", "https://b.example")).not.toBe(firstBoot);
+  });
+});
+
 describe("ACPAgentClient config features", () => {
   test("enables Auto Accept for unattended ACP creation", () => {
     const client = new ACPAgentClient({
