@@ -468,10 +468,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   }, [layout.canDockSidebars]);
 
   const cycleTheme = useCallback(() => {
-    void updateSettings({
-      theme: getNextThemePreference(settings.theme),
-      pluginThemeSnapshot: null,
-    });
+    void updateSettings({ theme: getNextThemePreference(settings.theme) });
   }, [settings.theme, updateSettings]);
 
   useCompactWebViewportZoomLock(isCompactLayout);

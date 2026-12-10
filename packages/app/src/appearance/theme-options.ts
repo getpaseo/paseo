@@ -17,7 +17,7 @@ export function useThemeOptions(): readonly ThemeCatalogOption[] {
 
   const onSelectBuiltIn = useCallback(
     (theme: BuiltInThemePreference) => {
-      void updateSettings({ theme, pluginThemeSnapshot: null });
+      void updateSettings({ theme });
     },
     [updateSettings],
   );
