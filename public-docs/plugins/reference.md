@@ -1236,7 +1236,7 @@ export default function contribute(client: PluginClientContext) {
 
 | Field        | Meaning                                                                                                                                                                                                                                                                                                                           |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | Typed `PluginTheme` color tokens for the active Paseo theme.                                                                                                                                                                                                                                                                      |
+| `theme`      | Typed `PluginTheme` color and font-size tokens for the active Paseo theme.                                                                                                                                                                                                                                                        |
 | `host`       | Selected host `id` and display `label`.                                                                                                                                                                                                                                                                                           |
 | `layout`     | `compact` and the `ios`, `android`, or `web` platform.                                                                                                                                                                                                                                                                            |
 | `params`     | The params the screen was opened with, as string keys and values. `{}` when none.                                                                                                                                                                                                                                                 |
@@ -1837,6 +1837,19 @@ when rendering across hosts, such as in a sidebar view.
 
 Unknown providers render Paseo's standard provider fallback.
 
+`ProjectIcon` renders a project's configured icon or its deterministic lettered placeholder. Import it alongside `ProviderIcon` from `@getpaseo/plugin/client/ui`.
+
+```tsx
+<ProjectIcon project={project} size={18} />
+```
+
+| Prop          | Type         | Required | Behavior                                                                        |
+| ------------- | ------------ | -------- | ------------------------------------------------------------------------------- |
+| `project`     | `ProjectRef` | Yes      | Target project reference (`hostId` and `id`, resolved from Paseo's host store). |
+| `size`        | `number`     | No       | Icon width and height in px. Defaults to 16.                                    |
+| `displayName` | `string`     | No       | Fallback name for the lettered placeholder. Defaults to the host project name.  |
+| `testID`      | `string`     | No       | Optional test identifier forwarded to the icon container.                       |
+
 ## Chat footer items {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` registers a per-agent component at the bottom of each interactive scrolling chat on the plugin's host and returns a cleanup function. Use it for live per-agent status, follow-up prompts, or action cards that scroll with the conversation instead of staying pinned above the composer.
@@ -2028,7 +2041,7 @@ limit rather than truncating it. Daemons that support this operation advertise
 
 Plugin UI runs on desktop, browser, iOS, and Android, across every Paseo theme. `theme` is a typed `PluginTheme` mapped from the active host theme. Color and spacing must come from those props. Hardcoded colors and unstyled `Text` break when the host theme changes.
 
-Recreate styles when `theme` or `layout.compact` changes.
+Recreate styles when `theme` or `layout.compact` changes. `theme.fontSize` exposes `PluginFontSizes` tokens (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, and `code`) scaled by Settings > Appearance (Interface, Content, and Code size). Because `theme.fontSize` is optional on older Paseo apps, provide a numeric fallback such as `theme.fontSize?.base ?? 14`.
 
 | Key                             | Required for               | Use it for                          |
 | ------------------------------- | -------------------------- | ----------------------------------- |
@@ -2043,6 +2056,15 @@ Recreate styles when `theme` or `layout.compact` changes.
 | `theme.colors.statusSuccess`    | Success feedback           | Success messages and indicators     |
 | `theme.colors.statusWarning`    | Warning feedback           | Warning messages and indicators     |
 | `theme.colors.statusDanger`     | Failure copy               | Error messages and destructive text |
+| `theme.fontSize?.sm`            | Small labels               | Captions and compact metadata       |
+| `theme.fontSize?.base`          | Body text                  | Default labels, rows, and buttons   |
+| `theme.fontSize?.lg`            | Subheadings                | Section headers                     |
+| `theme.fontSize?.xl`            | Screen titles              | Panel and screen headings           |
+| `theme.fontSize?.["2xl"]`       | Display headings           | Large section titles                |
+| `theme.fontSize?.["3xl"]`       | Prominent headings         | Oversized titles                    |
+| `theme.fontSize?.["4xl"]`       | Hero numbers               | Large KPI or hero headings          |
+| `theme.fontSize?.content`       | Reading text               | Scales with Content size setting    |
+| `theme.fontSize?.code`          | Monospace blocks           | Scales with Code size setting       |
 | `layout.compact`                | Padding and stacking       | `true` on mobile and narrow windows |
 | `layout.platform`               | Platform-specific behavior | `ios`, `android`, or `web`          |
 

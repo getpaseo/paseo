@@ -53,12 +53,14 @@ export function ProjectIconView({
   projectViewKey,
   size,
   textStyle,
+  testID,
 }: {
   iconDataUri: string | null;
   initial: string;
   projectViewKey: string;
   size: number;
   textStyle: StyleProp<TextStyle>;
+  testID?: string;
 }) {
   const normalizedInitial = normalizeProjectIconInitial(initial);
   // The uploaded image is sized but never clipped — see projectIconRadius.
@@ -76,17 +78,17 @@ export function ProjectIconView({
 
   const fallback = useMemo(
     () => (
-      <View style={fallbackStyles}>
+      <View style={fallbackStyles} testID={testID}>
         <Text style={textStyles} numberOfLines={1}>
           {normalizedInitial}
         </Text>
       </View>
     ),
-    [fallbackStyles, normalizedInitial, textStyles],
+    [fallbackStyles, normalizedInitial, testID, textStyles],
   );
 
   return iconDataUri ? (
-    <ProjectIconImage dataUri={iconDataUri} fallback={fallback} style={box} />
+    <ProjectIconImage dataUri={iconDataUri} fallback={fallback} style={box} testID={testID} />
   ) : (
     fallback
   );
