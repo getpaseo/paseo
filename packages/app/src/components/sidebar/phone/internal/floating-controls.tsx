@@ -1,7 +1,8 @@
 import Settings from "lucide-react-native/icons/settings";
-import { memo, useCallback } from "react";
+import { memo, useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { View, type ViewStyle } from "react-native";
+import Animated, { type AnimatedStyle } from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useOpenNewWorkspace } from "@/components/sidebar/sidebar-nav-rows";
 import type { SidebarListBottomInsets } from "@/components/sidebar/sidebar-list-scroll";
@@ -64,50 +65,61 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
   const capsuleHitSlop = iconButtonChromeHitSlop("floating");
   const glyphSize = useIconButtonChromeGlyphSize("floating", true);
-  return (
-    <View style={styles.overlay} pointerEvents="box-none" testID="sidebar-floating-controls">
+  const renderFloatingBar = useCallback(
+    (plusButton: ReactNode, peerDimStyle: AnimatedStyle<ViewStyle>) => (
       <FloatingBar
         bottomInset={bottomSafeArea}
         contentHeight={FLOATING_CONTROL_SIZE}
         backdrop="surfaceSidebar"
       >
         <FloatingBarRow>
-          <FloatingCapsule>
-            <ToolbarButton
-              size="floating"
-              compact
-              label={t(builtinSidebarNavLabelKey("search"))}
-              onPress={openSearch}
-              testID="sidebar-search"
-            >
-              <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
-            </ToolbarButton>
-            <ToolbarButton
-              size="floating"
-              compact
-              label={t("sidebar.actions.settings")}
-              onPress={actions.onSettings}
-              testID="sidebar-settings"
-            >
-              <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
-            </ToolbarButton>
-            <PhoneMoreSheet
-              place={more}
-              actions={actions}
-              triggerStyle={capsuleButtonStyle}
-              triggerHitSlop={capsuleHitSlop}
-              glyphSize={glyphSize}
-            />
-          </FloatingCapsule>
+          <Animated.View style={peerDimStyle}>
+            <FloatingCapsule>
+              <ToolbarButton
+                size="floating"
+                compact
+                label={t(builtinSidebarNavLabelKey("search"))}
+                onPress={openSearch}
+                testID="sidebar-search"
+              >
+                <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
+              </ToolbarButton>
+              <ToolbarButton
+                size="floating"
+                compact
+                label={t("sidebar.actions.settings")}
+                onPress={actions.onSettings}
+                testID="sidebar-settings"
+              >
+                <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
+              </ToolbarButton>
+              <PhoneMoreSheet
+                place={more}
+                actions={actions}
+                triggerStyle={capsuleButtonStyle}
+                triggerHitSlop={capsuleHitSlop}
+                glyphSize={glyphSize}
+              />
+            </FloatingCapsule>
+          </Animated.View>
           <View style={styles.spacer} />
+          {plusButton}
         </FloatingBarRow>
       </FloatingBar>
+    ),
+    [actions, bottomSafeArea, capsuleButtonStyle, capsuleHitSlop, glyphSize, more, openSearch, t],
+  );
+
+  return (
+    <View style={styles.overlay} pointerEvents="box-none" testID="sidebar-floating-controls">
       <FloatingPlusLauncher
         bottomSafeArea={bottomSafeArea}
         accessibilityLabel={t(builtinSidebarNavLabelKey("new-workspace"))}
         onTapNewWorkspace={openNewWorkspace}
         onBeforeNavigate={actions.closeSidebar}
-      />
+      >
+        {renderFloatingBar}
+      </FloatingPlusLauncher>
     </View>
   );
 });

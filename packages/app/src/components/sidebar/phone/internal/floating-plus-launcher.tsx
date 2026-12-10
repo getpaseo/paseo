@@ -1,11 +1,12 @@
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import {
   StyleSheet as RNStyleSheet,
   Text,
   View,
   type AccessibilityActionEvent,
+  type ViewStyle,
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
@@ -16,6 +17,7 @@ import Animated, {
   withDelay,
   withSpring,
   withTiming,
+  type AnimatedStyle,
   type SharedValue,
 } from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -93,11 +95,18 @@ export function FloatingPlusLauncher({
   accessibilityLabel,
   onTapNewWorkspace,
   onBeforeNavigate,
+  children,
 }: {
   bottomSafeArea: number;
   accessibilityLabel: string;
   onTapNewWorkspace: () => void;
   onBeforeNavigate: () => void;
+  /**
+   * Optional bar renderer that places the `+` button in flex flow (e.g. inside `FloatingBarRow`)
+   * so it never overlaps sibling controls on narrow viewports while still receiving the dim style
+   * for peer controls.
+   */
+  children?: (plusButton: ReactNode, peerDimStyle: AnimatedStyle<ViewStyle>) => ReactNode;
 }) {
   const combos = useRecentProjectCombos();
   const { width: viewportWidth } = useViewportSnapshot();
@@ -301,6 +310,10 @@ export function FloatingPlusLauncher({
     opacity: scrimProgress.value,
   }));
 
+  const peerDimStyle = useAnimatedStyle(() => ({
+    opacity: 1 - scrimProgress.value * 0.5,
+  }));
+
   const plusPressedStyle = useAnimatedStyle(() => ({
     opacity: isPressed.value === 1 && isOpen.value === 0 ? 1 : 0,
   }));
@@ -325,59 +338,65 @@ export function FloatingPlusLauncher({
     [pillProgress0, pillProgress1, pillProgress2],
   );
 
+  const plusButton = (
+    <GestureDetector gesture={gesture}>
+      <View
+        accessible
+        collapsable={false}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
+        onAccessibilityAction={handleAccessibilityAction}
+        {...webActivationProps}
+        style={styles.plusButton}
+        testID="sidebar-global-new-workspace"
+      >
+        <Animated.View pointerEvents="none" style={[rnStyles.plusPressedOverlay, plusPressedStyle]}>
+          <View style={styles.plusButtonPressedFill} />
+        </Animated.View>
+        <Animated.View style={plusGlyphStyle}>
+          <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
+        </Animated.View>
+      </View>
+    </GestureDetector>
+  );
+
   return (
     <>
       {combos.length > 0 ? (
-        <>
-          <Animated.View pointerEvents="none" style={[rnStyles.scrim, scrimAnimatedStyle]}>
-            <View style={styles.scrimFill} />
-          </Animated.View>
-          <View pointerEvents="none" style={pillStackAnchorStyle} testID="floating-pill-stack">
-            {combos.map((combo, index) => {
-              const progress = pillProgressValues[index];
-              if (!progress) return null;
-              return (
-                <FloatingLauncherPill
-                  key={combo.key}
-                  combo={combo}
-                  index={index}
-                  totalCount={combos.length}
-                  maxPillWidth={maxPillWidth}
-                  hostBadgeMaxWidth={hostBadgeMaxWidth}
-                  pillProgress={progress}
-                  activeIndex={activeIndex}
-                />
-              );
-            })}
-          </View>
-        </>
+        <Animated.View pointerEvents="none" style={[rnStyles.scrim, scrimAnimatedStyle]}>
+          <View style={styles.scrimFill} />
+        </Animated.View>
       ) : null}
 
-      <View style={buttonAnchorStyle} pointerEvents="box-none">
-        <GestureDetector gesture={gesture}>
-          <View
-            accessible
-            collapsable={false}
-            accessibilityRole="button"
-            accessibilityLabel={accessibilityLabel}
-            accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
-            onAccessibilityAction={handleAccessibilityAction}
-            {...webActivationProps}
-            style={styles.plusButton}
-            testID="sidebar-global-new-workspace"
-          >
-            <Animated.View
-              pointerEvents="none"
-              style={[rnStyles.plusPressedOverlay, plusPressedStyle]}
-            >
-              <View style={styles.plusButtonPressedFill} />
-            </Animated.View>
-            <Animated.View style={plusGlyphStyle}>
-              <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
-            </Animated.View>
-          </View>
-        </GestureDetector>
-      </View>
+      {children ? (
+        children(plusButton, peerDimStyle)
+      ) : (
+        <View style={buttonAnchorStyle} pointerEvents="box-none">
+          {plusButton}
+        </View>
+      )}
+
+      {combos.length > 0 ? (
+        <View pointerEvents="none" style={pillStackAnchorStyle} testID="floating-pill-stack">
+          {combos.map((combo, index) => {
+            const progress = pillProgressValues[index];
+            if (!progress) return null;
+            return (
+              <FloatingLauncherPill
+                key={combo.key}
+                combo={combo}
+                index={index}
+                totalCount={combos.length}
+                maxPillWidth={maxPillWidth}
+                hostBadgeMaxWidth={hostBadgeMaxWidth}
+                pillProgress={progress}
+                activeIndex={activeIndex}
+              />
+            );
+          })}
+        </View>
+      ) : null}
     </>
   );
 }
