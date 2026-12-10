@@ -1,8 +1,8 @@
-import { spawn } from "node:child_process";
 import { cp, mkdir, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { precompressAssets } from "./precompress-assets.mjs";
+import { runCommand } from "./run-command.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -14,29 +14,9 @@ function fmtMiB(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
 }
 
-function run(command, args, options) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      stdio: "inherit",
-      shell: false,
-      ...options,
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code !== 0) {
-        reject(new Error(`Command failed with exit code ${code}: ${command} ${args.join(" ")}`));
-        return;
-      }
-      resolve();
-    });
-  });
-}
-
-async function exportBrowserWebApp() {
+function exportBrowserWebApp() {
   console.log("Exporting browser web app...");
-  await run("npm", ["run", "build:web", "--workspace=@getpaseo/app"], {
-    cwd: REPO_ROOT,
-  });
+  runCommand("npm", ["run", "build:web", "--workspace=@getpaseo/app"], { cwd: REPO_ROOT });
 }
 
 async function cleanTarget() {
@@ -80,7 +60,7 @@ async function measureBundle(dir) {
 }
 
 async function main() {
-  await exportBrowserWebApp();
+  exportBrowserWebApp();
 
   const sourceStat = await stat(SOURCE_DIST).catch(() => null);
   if (!sourceStat?.isDirectory()) {

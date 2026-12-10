@@ -16,6 +16,7 @@
     "**/*.gen.ts",
     "**/*.gen.tsx",
     "**/*.icon/**",
+    "**/AGENTS.md",
     "packages/react-native-enriched-markdown/**"
   ]
 }

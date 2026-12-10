@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const devCli = resolve(repoRoot, "scripts/dev-cli.mjs");
 
 const baseUrl = process.env.PASEO_PROFILE_APP_URL ?? "http://localhost:19010";
 const serverId = requiredEnv("PASEO_PROFILE_SERVER_ID");
@@ -24,19 +25,8 @@ function requiredEnv(name) {
 
 function createTerminal() {
   const output = execFileSync(
-    "npm",
-    [
-      "run",
-      "cli",
-      "--",
-      "terminal",
-      "create",
-      "--cwd",
-      workspaceId,
-      "--name",
-      "Tab Switch Profile",
-      "--json",
-    ],
+    process.execPath,
+    [devCli, "terminal", "create", "--cwd", workspaceId, "--name", "Tab Switch Profile", "--json"],
     { cwd: repoRoot, encoding: "utf8" },
   );
   const match = output.match(/\{[\s\S]*\}/);
@@ -47,7 +37,7 @@ function createTerminal() {
 }
 
 function killTerminal(terminalId) {
-  execFileSync("npm", ["run", "cli", "--", "terminal", "kill", terminalId], {
+  execFileSync(process.execPath, [devCli, "terminal", "kill", terminalId], {
     cwd: repoRoot,
     encoding: "utf8",
   });
