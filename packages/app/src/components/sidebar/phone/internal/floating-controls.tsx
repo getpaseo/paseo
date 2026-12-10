@@ -1,5 +1,5 @@
 import Settings from "lucide-react-native/icons/settings";
-import { useCallback } from "react";
+import { memo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -46,7 +46,7 @@ const ThemedSettings = withUnistyles(Settings);
  * Search, Settings and More in a capsule on the left, New workspace as a plus button on the right, floating
  * over the list. Rows scroll behind all of it.
  */
-export function PhoneFloatingControls({
+export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   more,
   actions,
   bottomSafeArea,
@@ -109,7 +109,7 @@ export function PhoneFloatingControls({
       </FloatingBarRow>
     </FloatingBar>
   );
-}
+});
 
 const styles = StyleSheet.create({
   spacer: { flex: 1 },

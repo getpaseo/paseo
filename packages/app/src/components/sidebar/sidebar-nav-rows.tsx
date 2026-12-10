@@ -3,10 +3,11 @@ import { useCallback, useMemo, useRef } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
-import { useHostFeature } from "@/runtime/host-features";
+import { selectHostFeature } from "@/runtime/host-features";
 import { shownSidebarItems, useSidebarArrangement } from "@/sidebar-nav";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
+import { useSessionStore } from "@/stores/session-store";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 
 interface SidebarNavRowProps {
@@ -55,31 +56,41 @@ export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
   const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
-  const activeWorkspace = useWorkspace(activeWorkspaceServerId, activeWorkspaceId);
-  const supportsWorkspaceMultiplicity = useHostFeature(
-    activeWorkspaceServerId,
-    "workspaceMultiplicity",
-  );
-  const canUseActiveWorkspaceContext = Boolean(
-    activeWorkspace &&
-    (supportsWorkspaceMultiplicity || canCreateWorktreeForProjectKind(activeWorkspace.projectKind)),
-  );
 
-  const handlePress = useCallback(() => {
+  return useCallback(() => {
     onBeforeNavigate?.();
-    router.push(
-      activeWorkspaceServerId
-        ? buildNewWorkspaceRoute(
-            activeWorkspace && canUseActiveWorkspaceContext
-              ? {
-                  serverId: activeWorkspaceServerId,
-                  sourceDirectory: activeWorkspace.projectRootPath,
-                  projectId: activeWorkspace.projectId,
-                }
-              : { serverId: activeWorkspaceServerId },
-          )
-        : buildNewWorkspaceRoute(),
+    if (!activeWorkspaceServerId) {
+      router.push(buildNewWorkspaceRoute());
+      return;
+    }
+
+    const sessionState = useSessionStore.getState();
+    const activeWorkspace = selectWorkspace(
+      sessionState,
+      activeWorkspaceServerId,
+      activeWorkspaceId,
     );
-  }, [activeWorkspace, activeWorkspaceServerId, canUseActiveWorkspaceContext, onBeforeNavigate]);
-  return handlePress;
+    const supportsWorkspaceMultiplicity = selectHostFeature(
+      sessionState,
+      activeWorkspaceServerId,
+      "workspaceMultiplicity",
+    );
+    const canUseActiveWorkspaceContext = Boolean(
+      activeWorkspace &&
+      (supportsWorkspaceMultiplicity ||
+        canCreateWorktreeForProjectKind(activeWorkspace.projectKind)),
+    );
+
+    router.push(
+      buildNewWorkspaceRoute(
+        activeWorkspace && canUseActiveWorkspaceContext
+          ? {
+              serverId: activeWorkspaceServerId,
+              sourceDirectory: activeWorkspace.projectRootPath,
+              projectId: activeWorkspace.projectId,
+            }
+          : { serverId: activeWorkspaceServerId },
+      ),
+    );
+  }, [activeWorkspaceId, activeWorkspaceServerId, onBeforeNavigate]);
 }

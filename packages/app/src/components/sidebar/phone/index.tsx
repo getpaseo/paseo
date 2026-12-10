@@ -1,4 +1,4 @@
-import { useMemo, type ComponentType, type ReactNode } from "react";
+import { memo, useMemo, type ComponentType, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -43,7 +43,7 @@ const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
  * the controls. When `enabled` is false, the wrapper providers stay mounted so the sidebar list
  * keeps its tree identity across compact <-> wide transitions.
  */
-export function PhoneSidebarChrome({
+export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   enabled = true,
   closeButton,
   actions,
@@ -68,14 +68,18 @@ export function PhoneSidebarChrome({
     () => (enabled ? phoneFloatingControlsInsets(safeArea.bottom) : NO_BOTTOM_INSETS),
     [enabled, safeArea.bottom],
   );
-  const listTop = enabled ? (
-    <PhoneListTopView
-      top={top}
-      closeButton={closeButton}
-      rightInset={safeArea.right}
-      onBeforeNavigate={actions.closeSidebar}
-    />
-  ) : undefined;
+  const listTop = useMemo(
+    () =>
+      enabled ? (
+        <PhoneListTopView
+          top={top}
+          closeButton={closeButton}
+          rightInset={safeArea.right}
+          onBeforeNavigate={actions.closeSidebar}
+        />
+      ) : undefined,
+    [actions.closeSidebar, closeButton, enabled, safeArea.right, top],
+  );
   return (
     <UsageSidebarRoot>
       <SidebarListBottomInsetsProvider insets={bottomInsets}>
@@ -90,7 +94,7 @@ export function PhoneSidebarChrome({
       ) : null}
     </UsageSidebarRoot>
   );
-}
+});
 
 type ListTopItem = SidebarArrangement<"compact">["listTop"]["entries"][number]["item"];
 
@@ -114,7 +118,7 @@ const CLOSE_BUTTON_SIZE = TOUCH_TARGET;
  * for it. Without one, the button keeps that line to itself, because the first section header's
  * chevron sits on the same rail. Either way the first bar follows the line as it follows a section.
  */
-function PhoneListTopView({
+const PhoneListTopView = memo(function PhoneListTopView({
   top,
   closeButton,
   rightInset,
@@ -155,7 +159,7 @@ function PhoneListTopView({
       <View style={styles.closeSlot(rightInset)}>{closeButton}</View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   leadingLine: {
