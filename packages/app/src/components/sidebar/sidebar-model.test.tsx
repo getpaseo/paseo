@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import {
@@ -81,6 +82,7 @@ function seedTwoProjects() {
 describe("sidebar model", () => {
   afterEach(() => {
     act(() => {
+      useSidebarViewStore.getState().setGroupMode("project");
       setHostProfiles([]);
       useSessionStore.getState().clearSession(SERVER_ID);
     });
@@ -96,25 +98,29 @@ describe("sidebar model", () => {
     expect(result.current).toBe(previous);
   });
 
-  it("isolates display and structural list models from workspace status updates in project mode", () => {
+  it("isolates shortcut, display, and structural list models from workspace status updates in project mode", () => {
     act(() => {
       seedTwoProjects();
     });
 
+    let shortcutRenders = 0;
     let displayRenders = 0;
     let listRenders = 0;
 
     const { result } = renderHook(
       () => {
+        const shortcut = useSidebarModel();
         const display = useSidebarDisplayModel();
         const list = useSidebarListModel();
+        shortcutRenders += 1;
         displayRenders += 1;
         listRenders += 1;
-        return { display, list };
+        return { shortcut, display, list };
       },
       { wrapper: Provider },
     );
 
+    const initialShortcut = result.current.shortcut;
     const initialDisplay = result.current.display;
     const initialList = result.current.list;
     expect(initialList.projects.map((p) => p.viewKey)).toHaveLength(2);
@@ -129,6 +135,7 @@ describe("sidebar model", () => {
       unchangedListener,
     );
 
+    shortcutRenders = 0;
     displayRenders = 0;
     listRenders = 0;
 
@@ -153,8 +160,10 @@ describe("sidebar model", () => {
       );
     });
 
+    expect(result.current.shortcut).toBe(initialShortcut);
     expect(result.current.display).toBe(initialDisplay);
     expect(result.current.list).toBe(initialList);
+    expect(shortcutRenders).toBe(0);
     expect(displayRenders).toBe(0);
     expect(listRenders).toBe(0);
     expect(changedListener).toHaveBeenCalledTimes(1);
@@ -162,6 +171,68 @@ describe("sidebar model", () => {
 
     unsubChanged();
     unsubUnchanged();
+  });
+
+  it("delivers matching workspaceGroups and workspaceEntriesByKey together in status mode", () => {
+    act(() => {
+      useSidebarViewStore.getState().setGroupMode("status");
+      seedTwoProjects();
+    });
+
+    const { result } = renderHook(() => useSidebarListModel(), { wrapper: Provider });
+    expect(result.current.workspaceGroups.length).toBeGreaterThan(0);
+    for (const group of result.current.workspaceGroups) {
+      for (const row of group.rows) {
+        expect(result.current.workspaceEntriesByKey.get(row.workspaceKey)).toBe(row);
+      }
+    }
+
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({
+              id: "ws-1",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              pinnedAt: "2026-12-10T10:00:00.000Z",
+            }),
+          ],
+          [
+            "ws-2",
+            makeWorkspace({
+              id: "ws-2",
+              projectId: "prj-2",
+              projectDisplayName: "Project 2",
+              status: "running",
+            }),
+          ],
+          [
+            "ws-3",
+            makeWorkspace({
+              id: "ws-3",
+              projectId: "prj-2",
+              projectDisplayName: "Project 2",
+              status: "done",
+            }),
+          ],
+        ]),
+      );
+    });
+
+    const keysFromGroups: string[] = [];
+    for (const group of result.current.workspaceGroups) {
+      for (const row of group.rows) {
+        keysFromGroups.push(row.workspaceKey);
+        expect(result.current.workspaceEntriesByKey.get(row.workspaceKey)).toBe(row);
+      }
+    }
+    expect(keysFromGroups).toContain(`${SERVER_ID}:ws-3`);
+    for (const chat of result.current.pinnedGroups.pinnedChats) {
+      expect(result.current.workspaceEntriesByKey.get(chat.workspaceKey)).toBeDefined();
+    }
   });
 
   it("does not wake on workspace or pin updates while inactive (closed mobile sidebar)", () => {

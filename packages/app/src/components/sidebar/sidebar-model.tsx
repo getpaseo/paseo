@@ -135,6 +135,7 @@ export interface SidebarDisplayModel {
 
 export interface SidebarListModel extends SidebarWorkspacesListResult {
   entriesStore: SidebarEntriesStore;
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   allProjects: SidebarProjectEntry[];
   resolvedProjectFilters: readonly string[];
   hasProjectsBeforeFilter: boolean;
@@ -147,24 +148,7 @@ export interface SidebarListModel extends SidebarWorkspacesListResult {
   shortcutModel: SidebarShortcutModel;
 }
 
-interface SidebarModel extends SidebarWorkspacesListResult {
-  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
-  /**
-   * Every project the sidebar could show, before any filter narrows it.
-   *
-   * `projects` is the FILTERED list. A surface that offers a filter picker must read this one, or
-   * narrowing the filter deletes the rows that would undo it.
-   */
-  allProjects: SidebarProjectEntry[];
-  /** The project filter as it is actually being applied — see `resolveActiveProjectFilters`. */
-  resolvedProjectFilters: readonly string[];
-  hasProjectsBeforeFilter: boolean;
-  groupMode: SidebarGroupMode;
-  workspaceGroups: SidebarWorkspaceGroup[];
-  projectIconTargets: SidebarProjectIconTarget[];
-  pinnedGroups: PinnedSidebarGroups;
-  collapsedProjectKeys: ReadonlySet<string>;
-  toggleProjectCollapsed: (projectViewKey: string) => void;
+interface SidebarModel {
   shortcutModel: SidebarShortcutModel;
 }
 
@@ -361,6 +345,7 @@ export function SidebarModelProvider({
     () => ({
       ...list,
       entriesStore,
+      workspaceEntriesByKey: dynamicEntriesByKey,
       projects: filteredProjects,
       allProjects: list.projects,
       resolvedProjectFilters,
@@ -375,6 +360,7 @@ export function SidebarModelProvider({
     }),
     [
       collapsedProjectKeys,
+      dynamicEntriesByKey,
       entriesStore,
       filteredProjects,
       groupMode,
@@ -388,32 +374,9 @@ export function SidebarModelProvider({
   );
   const value = useMemo<SidebarModel>(
     () => ({
-      ...list,
-      projects: filteredProjects,
-      allProjects: list.projects,
-      resolvedProjectFilters,
-      hasProjectsBeforeFilter: list.projects.length > 0,
-      workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
-      groupMode,
-      workspaceGroups,
-      projectIconTargets: structuralProjection.projectIconTargets,
-      pinnedGroups: structuralProjection.pinnedGroups,
-      collapsedProjectKeys,
-      toggleProjectCollapsed,
       shortcutModel,
     }),
-    [
-      collapsedProjectKeys,
-      filteredProjects,
-      filteredWorkspaceEntriesByKey,
-      groupMode,
-      list,
-      resolvedProjectFilters,
-      shortcutModel,
-      structuralProjection,
-      toggleProjectCollapsed,
-      workspaceGroups,
-    ],
+    [shortcutModel],
   );
 
   return (
