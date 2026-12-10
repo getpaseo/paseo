@@ -330,10 +330,11 @@ export class ProviderCatalogSession {
     if (entry && !entry.enabled) {
       return entry;
     }
-    if (!entry || entry.status === "loading") {
+    if (!entry || entry.status === "loading" || entry.status === "error") {
       // Awaits the in-flight warmup (deduped per-cwd) so old clients still get
-      // a resolved answer rather than a loading placeholder.
-      await manager.warmUpSnapshotForCwd({ cwd, providers: [provider] });
+      // a resolved answer rather than a loading placeholder. Errors are retryable:
+      // otherwise one transient discovery failure persists until a manual refresh.
+      await manager.warmUpSnapshotForCwd({ cwd, providers: [provider], retryError: true });
       entry = findEntry();
     }
     return entry;
