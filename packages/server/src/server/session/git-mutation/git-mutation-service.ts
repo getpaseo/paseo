@@ -6,7 +6,10 @@ import {
   type GitMutationRefreshReason,
 } from "../../../utils/checkout-git.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
-import { withManagedGitDiscoveryCeiling } from "../../../utils/managed-workspace.js";
+import {
+  resolveManagedWorkspaceScopeAsync,
+  withManagedGitDiscoveryCeiling,
+} from "../../../utils/managed-workspace.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import { assertSafeGitRef as assertWorktreeSafeGitRef } from "../../worktree-session.js";
 
@@ -107,10 +110,14 @@ export function createGitMutationService(deps: {
         throw new Error(`Branch not found: ${branch}`);
       }
       await ensureCleanWorkingTree(cwd);
+      const context =
+        paseoHome && (await resolveManagedWorkspaceScopeAsync(cwd, paseoHome))
+          ? { paseoHome }
+          : undefined;
       const result = await checkoutResolvedBranch({
         cwd,
         resolution,
-        context: paseoHome ? { paseoHome } : undefined,
+        ...(context ? { context } : {}),
       });
       await notifyGitMutation(cwd, "switch-branch", { invalidateForge: true });
       return result;

@@ -179,8 +179,10 @@ export class CheckoutSession {
     this.runGitWithCeiling = withManagedGitDiscoveryCeiling(runGitCommand, options.paseoHome);
   }
 
-  private get checkoutContext() {
-    return { paseoHome: this.paseoHome, worktreesRoot: this.worktreesRoot };
+  private async checkoutContextForCwd(cwd: string) {
+    return (await resolveManagedWorkspaceScopeAsync(cwd, this.paseoHome))
+      ? { paseoHome: this.paseoHome, worktreesRoot: this.worktreesRoot }
+      : undefined;
   }
 
   private async ensureCheckoutGitRepository(cwd: string): Promise<void> {
@@ -718,7 +720,12 @@ export class CheckoutSession {
     const { cwd, paths, requestId } = msg;
     try {
       await this.ensureCheckoutGitRepository(cwd);
-      await discardChanges(cwd, paths, this.checkoutContext);
+      const context = await this.checkoutContextForCwd(cwd);
+      if (context) {
+        await discardChanges(cwd, paths, context);
+      } else {
+        await discardChanges(cwd, paths);
+      }
       await this.gitMutation.notifyGitMutation(cwd, "discard-changes");
       await this.scheduleDiffRefresh(cwd);
       this.host.emit({
@@ -820,14 +827,16 @@ export class CheckoutSession {
         throw new Error("Commit message is required");
       }
 
-      await commitChanges(
-        cwd,
-        {
-          message,
-          addAll: msg.addAll ?? true,
-        },
-        this.checkoutContext,
-      );
+      const context = await this.checkoutContextForCwd(cwd);
+      const commitOptions = {
+        message,
+        addAll: msg.addAll ?? true,
+      };
+      if (context) {
+        await commitChanges(cwd, commitOptions, context);
+      } else {
+        await commitChanges(cwd, commitOptions);
+      }
       await this.gitMutation.notifyGitMutation(cwd, "commit-changes");
       await this.scheduleDiffRefresh(cwd);
 
@@ -968,7 +977,12 @@ export class CheckoutSession {
 
     try {
       await this.ensureCheckoutGitRepository(cwd);
-      await pullCurrentBranch(cwd, undefined, this.checkoutContext);
+      const context = await this.checkoutContextForCwd(cwd);
+      if (context) {
+        await pullCurrentBranch(cwd, undefined, context);
+      } else {
+        await pullCurrentBranch(cwd);
+      }
       await this.gitMutation.notifyGitMutation(cwd, "pull", { invalidateForge: true });
       await this.scheduleDiffRefresh(cwd);
 

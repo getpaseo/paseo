@@ -133,7 +133,10 @@ import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-regist
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { workspaceStatusForClient } from "./workspace-waiting-status-compat.js";
 import { workspaceProjectlessForClient } from "./workspace-projectless-compat.js";
-import { resolveManagedWorkspaceScope } from "../utils/managed-workspace.js";
+import {
+  resolveManagedWorkspaceScope,
+  resolveManagedWorkspaceScopeAsync,
+} from "../utils/managed-workspace.js";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
@@ -1226,11 +1229,13 @@ export class Session {
         emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
         handleWorkspaceGitBranchSnapshot: (cwd, branchName) =>
           this.workspaceGitObserver.handleBranchSnapshot(cwd, branchName),
-        renameCurrentBranch: (cwd, branch) =>
-          this.renameCurrentBranch(cwd, branch, {
-            paseoHome: this.paseoHome,
-            worktreesRoot: this.worktreesRoot,
-          }),
+        renameCurrentBranch: async (cwd, branch) =>
+          (await resolveManagedWorkspaceScopeAsync(cwd, this.paseoHome))
+            ? this.renameCurrentBranch(cwd, branch, {
+                paseoHome: this.paseoHome,
+                worktreesRoot: this.worktreesRoot,
+              })
+            : this.renameCurrentBranch(cwd, branch),
       },
       gitMutation: this.gitMutation,
       workspaceGitService: this.workspaceGitService,
