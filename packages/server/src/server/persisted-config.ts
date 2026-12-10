@@ -384,6 +384,14 @@ export const PersistedConfigSchema = z
     app: z
       .object({
         baseUrl: z.string().optional(),
+        defaultSidebarView: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe(
+            'Default sidebar view ("default" or "<pluginId>/<viewId>") applied when a client has no saved local sidebar view preference.',
+          ),
       })
       .strict()
       .optional(),

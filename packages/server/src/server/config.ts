@@ -590,6 +590,7 @@ function resolveStaticLoadConfigSettings(
     ]),
     trustedProxies: resolveTrustedProxiesConfig(env, persisted),
     appBaseUrl: env.PASEO_APP_BASE_URL ?? persisted.app?.baseUrl ?? DEFAULT_APP_BASE_URL,
+    appDefaultSidebarView: persisted.app?.defaultSidebarView,
   };
 }
 
@@ -622,6 +623,7 @@ export type ResolvedDaemonSettings = Pick<
   | "relayEnabled"
   | "relayRequireProtectedSecurity"
   | "appBaseUrl"
+  | "appDefaultSidebarView"
   | "idleRuntimeCleanup"
   | "resumeOnStartup"
   | "resumePrompt"

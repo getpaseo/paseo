@@ -5,12 +5,16 @@ import { SettingsCard, SettingsRow, SettingsSection, SettingsSelect } from "@/co
 import { Button } from "@/components/ui/button";
 import { useInstalledPlugins } from "../registry";
 import { sidebarViews } from "./catalog";
-import { useSidebarViewSelection } from "./selection";
+import { useHostDefaultSidebarView, useSidebarViewSelection } from "./selection";
 
 export function SidebarViewPicker() {
   const { t } = useTranslation();
   const views = sidebarViews(useInstalledPlugins());
-  const { state, reload, setSelection, pending, error } = useSidebarViewSelection();
+  const hostDefault = useHostDefaultSidebarView();
+  const { state, reload, setSelection, pending, error } = useSidebarViewSelection(undefined, {
+    hostDefault,
+    availableViewIds: views.map((view) => view.id),
+  });
   let content;
   if (state.status === "loading") {
     content = (
