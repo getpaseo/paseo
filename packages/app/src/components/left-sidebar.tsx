@@ -343,6 +343,85 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     ],
   );
 
+  const renderSidebarContent = useCallback(
+    (phoneListTop: ReactNode) => (
+      <>
+        {!isCompactLayout && hasNavRows ? (
+          <SidebarNavScroll closeGestureRef={closeGestureRef}>
+            <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={closeSidebar} />
+          </SidebarNavScroll>
+        ) : null}
+
+        <SidebarWorkspaceBody
+          active={active}
+          closeSidebar={closeSidebar}
+          leading={phoneListTop}
+          showSkeleton={isInitialLoad && !hasActiveHostFilter}
+          collapsedProjectKeys={collapsedProjectKeys}
+          onToggleProjectCollapsed={toggleProjectCollapsed}
+          shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+          groupMode={groupMode}
+          workspaceGroups={workspaceGroups}
+          projectIconTargets={projectIconTargets}
+          pinnedGroups={pinnedGroups}
+          projects={projects}
+          hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+          hasActiveProjectFilter={resolvedProjectFilters.length > 0}
+          workspaceEntriesByKey={workspaceEntriesByKey}
+          isRefreshing={isManualRefresh && isRevalidating}
+          onRefresh={handleRefresh}
+          onAddProject={handleOpenProject}
+          onImportSession={openImportSession}
+          parentGestureRef={closeGestureRef}
+        />
+
+        {!isCompactLayout ? <SidebarCalloutSlot /> : null}
+
+        {!isCompactLayout ? (
+          <SidebarFooter
+            handleOpenProject={handleOpenProject}
+            handleSettings={handleSettings}
+            labels={labels}
+            handleAddHost={handleAddHost}
+            handleManageHosts={handleManageHosts}
+            handleOpenHostSettings={handleOpenHostSettings}
+            onBeforeNavigate={closeSidebar}
+          />
+        ) : null}
+      </>
+    ),
+    [
+      active,
+      closeGestureRef,
+      closeSidebar,
+      collapsedProjectKeys,
+      groupMode,
+      handleAddHost,
+      handleManageHosts,
+      handleOpenHostSettings,
+      handleOpenProject,
+      handleRefresh,
+      handleSettings,
+      hasActiveHostFilter,
+      hasNavRows,
+      hasProjectsBeforeFilter,
+      isCompactLayout,
+      isInitialLoad,
+      isManualRefresh,
+      isRevalidating,
+      labels,
+      openImportSession,
+      pinnedGroups,
+      projectIconTargets,
+      projects,
+      resolvedProjectFilters.length,
+      shortcutIndexByWorkspaceKey,
+      toggleProjectCollapsed,
+      workspaceEntriesByKey,
+      workspaceGroups,
+    ],
+  );
+
   return (
     <>
       <RetainedPanelActivity active={active}>
@@ -372,55 +451,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
                 closeButton={closeButton}
                 actions={phoneMoreActions}
               >
-                {(phoneListTop) => (
-                  <>
-                    {!isCompactLayout && hasNavRows ? (
-                      <SidebarNavScroll closeGestureRef={closeGestureRef}>
-                        <SidebarNavRows
-                          style={styles.sidebarHeaderGroup}
-                          onBeforeNavigate={closeSidebar}
-                        />
-                      </SidebarNavScroll>
-                    ) : null}
-
-                    <SidebarWorkspaceBody
-                      active={active}
-                      closeSidebar={closeSidebar}
-                      leading={phoneListTop}
-                      showSkeleton={isInitialLoad && !hasActiveHostFilter}
-                      collapsedProjectKeys={collapsedProjectKeys}
-                      onToggleProjectCollapsed={toggleProjectCollapsed}
-                      shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-                      groupMode={groupMode}
-                      workspaceGroups={workspaceGroups}
-                      projectIconTargets={projectIconTargets}
-                      pinnedGroups={pinnedGroups}
-                      projects={projects}
-                      hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-                      hasActiveProjectFilter={resolvedProjectFilters.length > 0}
-                      workspaceEntriesByKey={workspaceEntriesByKey}
-                      isRefreshing={isManualRefresh && isRevalidating}
-                      onRefresh={handleRefresh}
-                      onAddProject={handleOpenProject}
-                      onImportSession={openImportSession}
-                      parentGestureRef={closeGestureRef}
-                    />
-
-                    {!isCompactLayout ? <SidebarCalloutSlot /> : null}
-
-                    {!isCompactLayout ? (
-                      <SidebarFooter
-                        handleOpenProject={handleOpenProject}
-                        handleSettings={handleSettings}
-                        labels={labels}
-                        handleAddHost={handleAddHost}
-                        handleManageHosts={handleManageHosts}
-                        handleOpenHostSettings={handleOpenHostSettings}
-                        onBeforeNavigate={closeSidebar}
-                      />
-                    ) : null}
-                  </>
-                )}
+                {renderSidebarContent}
               </PhoneSidebarChrome>
 
               {leading.resizable ? (
@@ -761,7 +792,6 @@ function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void
     </>
   );
 }
-
 
 interface SidebarNavScrollProps {
   closeGestureRef: RefObject<GestureType | undefined>;

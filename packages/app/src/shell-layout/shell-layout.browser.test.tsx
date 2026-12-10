@@ -1,6 +1,6 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, Profiler, useMemo, type ReactNode } from "react";
+import React, { act, Profiler, useCallback, useMemo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text, View } from "react-native";
@@ -627,8 +627,12 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
 
       const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
       const footer = container.querySelector<HTMLElement>('[data-testid="sidebar-footer"]');
+      const listScroll = container.querySelector<HTMLElement>(
+        '[data-testid="sidebar-project-workspace-list-scroll"]',
+      );
       expect(slot).not.toBeNull();
       expect(footer).not.toBeNull();
+      expect(listScroll).not.toBeNull();
       expect(getComputedStyle(slot!).position).toBe("relative");
       expect(slot!.getBoundingClientRect().height).toBe(600);
       expect(footer!.getBoundingClientRect().height).toBeGreaterThan(0);
@@ -641,22 +645,34 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       await expect.poll(() => getComputedStyle(slot!).position).toBe("absolute");
       expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
       expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
+      expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
+        listScroll,
+      );
 
-      // Fold across 600px to 480px compact -> stays mounted in exact same RegionSlot
+      // Fold across 600px to 480px compact -> workspace list stays mounted in exact same RegionSlot
+      // while phone chrome swaps the desktop footer for floating controls.
       await setBrowserViewport(480, 800);
       await expect
         .poll(() => container.querySelector('[data-testid="sidebar-close"]'))
         .not.toBeNull();
       expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
-      expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
+      expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
+        listScroll,
+      );
+      expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="sidebar-footer"]')).toBeNull();
       expect(getComputedStyle(slot!).position).toBe("absolute");
 
-      // Unfold back to 1280px -> switches back to relative dock in place without remounting
+      // Unfold back to 1280px -> switches back to relative dock in place without remounting list
       await setBrowserViewport(1280, 800);
       await expect.poll(() => getComputedStyle(slot!).position).toBe("relative");
       expect(container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
+      expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
+      expect(container.querySelector('[data-testid="sidebar-footer"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
-      expect(container.querySelector('[data-testid="sidebar-footer"]')).toBe(footer);
+      expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
+        listScroll,
+      );
     } finally {
       usePanelStore.setState(initialPanelState, true);
     }
@@ -734,17 +750,17 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     await setBrowserViewport(1280, 800);
     let focusedCommits = 0;
     let retainedCommits = 0;
-    const onWorkspaceARender = () => {
-      focusedCommits += 1;
-    };
-    const onWorkspaceBRender = () => {
-      retainedCommits += 1;
-    };
-    const compactHeaderA = <View testID="ws-a-compact" />;
-    const compactHeaderB = <View testID="ws-b-compact" />;
 
     function WorkspaceDeckFreezeHarness({ activeId }: { activeId: "a" | "b" }) {
       const intent = useMemo(() => makeIntent({ leadingWantedDocked: true }), []);
+      const onWorkspaceARender = useCallback(() => {
+        focusedCommits += 1;
+      }, []);
+      const onWorkspaceBRender = useCallback(() => {
+        retainedCommits += 1;
+      }, []);
+      const compactHeaderA = useMemo(() => <View testID="ws-a-compact" />, []);
+      const compactHeaderB = useMemo(() => <View testID="ws-b-compact" />, []);
       const paneA = useMemo(
         () => (
           <View>
@@ -755,7 +771,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
             </Profiler>
           </View>
         ),
-        [],
+        [compactHeaderA, onWorkspaceARender],
       );
       const paneB = useMemo(
         () => (
@@ -767,7 +783,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
             </Profiler>
           </View>
         ),
-        [],
+        [compactHeaderB, onWorkspaceBRender],
       );
       return (
         <SafeAreaInsetsContext.Provider value={ZERO_SAFE_AREA_INSETS}>
