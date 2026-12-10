@@ -34,6 +34,7 @@ import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
+import { useKeyboardTargetLift } from "@/keyboard/shift";
 import { shouldAnimateNativeScrollToBottom } from "./native-scroll-animation";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { useBottomAnchorController } from "./bottom-anchor-controller";
@@ -62,6 +63,12 @@ import {
 import { useHistoryStartPagination } from "./use-history-start-pagination";
 import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import { useStreamTopOverlayInset } from "./top-overlay";
+import {
+  findLastUserMessageRowId,
+  isAtFollowableEnd,
+  PROMPT_ANCHOR_PENDING_TIMEOUT_MS,
+  PROMPT_ANCHOR_TOP_INSET_PX,
+} from "./prompt-anchor";
 import {
   createHistoryStartSettleScheduler,
   type HistoryStartSettleScheduler,
@@ -196,6 +203,20 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const programmaticScrollEventBudgetRef = useRef(0);
   const historyStartReadyRef = useRef(false);
   const historyStartSettleSchedulerRef = useRef<HistoryStartSettleScheduler | null>(null);
+  // A sent prompt keeps its place near the top while the reply grows below it. LegendList keeps
+  // the room below the reply that lets the prompt sit there (`anchoredEndSpace`), and gives it
+  // back as the reply fills it.
+  const [promptAnchor, setPromptAnchor] = useState<{ rowId: string; offset: number } | null>(null);
+  const pendingPromptRef = useRef<{
+    previousRowId: string | null;
+    timeout: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const isPromptScrollPendingRef = useRef(false);
+  const anchoredEndSpaceRef = useRef(0);
+  // The keyboard lifts the list and clips its top by the same distance.
+  const keyboardLift = useKeyboardTargetLift();
+  const keyboardLiftRef = useRef(keyboardLift);
+  keyboardLiftRef.current = keyboardLift;
 
   const historyItems = useMemo(() => {
     if (segments.historyVirtualized.length === 0) {
@@ -339,8 +360,12 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   });
 
   const [rowLayoutSyncRegistry] = useState<RowLayoutSyncRegistry>(() => new Map());
-  const isAtEnd = useStableEvent(
-    () => distanceFromEnd(streamViewportMetricsRef.current) <= AT_END_OFFSET_PX,
+  const isAtEnd = useStableEvent(() =>
+    isAtFollowableEnd({
+      distanceFromEnd: distanceFromEnd(streamViewportMetricsRef.current),
+      anchoredEndSpace: anchoredEndSpaceRef.current,
+      threshold: AT_END_OFFSET_PX,
+    }),
   );
   // A hold on the content end mounts the end pin while detached (`holdRow`). The release reads the
   // tracked distance instead of the offset: the content size reaches JS before the pin's scroll does.
@@ -436,6 +461,10 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   //   the rows the user is dragging, and resumes following if the gesture ends at the end.
   // - Detached: the visible rows. LegendList keeps the first visible row in place, so history loading
   //   above or rows growing below leave what the user is reading where it is.
+  // - A sent prompt: one scroll puts the prompt near the top once LegendList has sized the room
+  //   below it, and from there the list is detached. The room is not content, so following resumes
+  //   only once the reply has filled it (`isAtFollowableEnd`): the end pin would otherwise chase an
+  //   end that moves back with every line.
   const isFollowingEnd = bottomAnchorController.mode === "sticky-bottom";
   // An end hold pins the end only while its row's bottom is the end. A reply landing below the row
   // drops the pin in the commit that mounts the reply, so the reply grows below the held row.
@@ -460,6 +489,81 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     [baseListContentContainerStyle, topOverlayInset],
   );
 
+  const clearPendingPrompt = useStableEvent(() => {
+    const pending = pendingPromptRef.current;
+    if (pending) clearTimeout(pending.timeout);
+    pendingPromptRef.current = null;
+  });
+  const clearPromptAnchor = useStableEvent(() => {
+    clearPendingPrompt();
+    isPromptScrollPendingRef.current = false;
+    anchoredEndSpaceRef.current = 0;
+    setPromptAnchor(null);
+  });
+  const beginPromptAnchor = useStableEvent(() => {
+    clearPendingPrompt();
+    cancelDisclosureHold();
+    bottomAnchorController.detachForPrompt();
+    const timeout = setTimeout(() => {
+      if (!pendingPromptRef.current) return;
+      pendingPromptRef.current = null;
+      bottomAnchorController.requestLocalAnchor({ agentId, reason: "message-sent" });
+    }, PROMPT_ANCHOR_PENDING_TIMEOUT_MS);
+    pendingPromptRef.current = { previousRowId: findLastUserMessageRowId([rows]), timeout };
+  });
+  // The prompt's row arrives after the send. Confirming the prompt can also replace its row.
+  useEffect(() => {
+    const pending = pendingPromptRef.current;
+    const rowId = findLastUserMessageRowId([rows]);
+    if (pending) {
+      if (!rowId || rowId === pending.previousRowId) return;
+      clearPendingPrompt();
+      isPromptScrollPendingRef.current = true;
+      setPromptAnchor({
+        rowId,
+        offset: topOverlayInset + PROMPT_ANCHOR_TOP_INSET_PX + keyboardLiftRef.current,
+      });
+      return;
+    }
+    if (promptAnchor && rowId && !rows.some((row) => row.id === promptAnchor.rowId)) {
+      setPromptAnchor({ ...promptAnchor, rowId });
+    }
+  }, [clearPendingPrompt, promptAnchor, rows, topOverlayInset]);
+  // Following the end owns the offset again: the room is gone or was never filled.
+  useEffect(() => {
+    if (isFollowingEnd) clearPromptAnchor();
+  }, [clearPromptAnchor, isFollowingEnd]);
+  useEffect(() => clearPromptAnchor, [agentId, clearPromptAnchor]);
+  const handleAnchoredEndSpaceSize = useStableEvent((size: number) => {
+    anchoredEndSpaceRef.current = size;
+  });
+  const handleAnchoredEndSpaceReady = useStableEvent((info: { anchorKey: string | undefined }) => {
+    if (!isPromptScrollPendingRef.current || !promptAnchor) return;
+    if (info.anchorKey !== promptAnchor.rowId) return;
+    isPromptScrollPendingRef.current = false;
+    const { rowId, offset } = promptAnchor;
+    // The room mounts as content padding in the commit after LegendList sizes it. A scroll sent
+    // before that commit mounts is clamped to the old end.
+    requestAnimationFrame(() => {
+      void listRef.current?.scrollToKey({ key: rowId, viewOffset: offset, animated: false });
+    });
+  });
+  const promptAnchorIndex = promptAnchor
+    ? rows.findIndex((row) => row.id === promptAnchor.rowId)
+    : -1;
+  const anchoredEndSpace = useMemo(
+    () =>
+      promptAnchor && promptAnchorIndex >= 0
+        ? {
+            anchorIndex: promptAnchorIndex,
+            anchorOffset: promptAnchor.offset,
+            onSizeChanged: handleAnchoredEndSpaceSize,
+            onReady: handleAnchoredEndSpaceReady,
+          }
+        : undefined,
+    [handleAnchoredEndSpaceReady, handleAnchoredEndSpaceSize, promptAnchor, promptAnchorIndex],
+  );
+
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       historyStartReadyRef.current = true;
@@ -477,6 +581,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   useEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
+        if (reason === "message-sent") {
+          beginPromptAnchor();
+          return;
+        }
+        clearPromptAnchor();
         bottomAnchorController.requestLocalAnchor({
           agentId,
           reason,
@@ -493,7 +602,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         viewportRef.current = null;
       }
     };
-  }, [agentId, bottomAnchorController, holdRow, viewportRef]);
+  }, [agentId, beginPromptAnchor, bottomAnchorController, clearPromptAnchor, holdRow, viewportRef]);
 
   // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
   // list resumes only from the end, so the button shows anywhere short of it. While following, the
@@ -535,13 +644,15 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
   const isScrollEventAtEnd = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    return (
-      distanceFromEnd({
+    return isAtFollowableEnd({
+      distanceFromEnd: distanceFromEnd({
         offsetY: contentOffset.y,
         contentHeight: contentSize.height,
         viewportHeight: layoutMeasurement.height,
-      }) <= AT_END_OFFSET_PX
-    );
+      }),
+      anchoredEndSpace: anchoredEndSpaceRef.current,
+      threshold: AT_END_OFFSET_PX,
+    });
   });
 
   const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -802,6 +913,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         onItemSizeChanged={handleItemSizeChanged}
         onReady={handleListPlaced}
         maintainVisibleContentPosition={maintainVisibleContentPosition}
+        anchoredEndSpace={anchoredEndSpace}
         renderScrollComponent={renderScrollComponent}
         // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
         // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList

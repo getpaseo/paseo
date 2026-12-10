@@ -42,6 +42,11 @@ import {
 import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
 import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "@/chat-rail/gutters";
 import { useScrollToMessage } from "./use-scroll-to-message.web";
+import {
+  findLastUserMessageRowId,
+  PROMPT_ANCHOR_PENDING_TIMEOUT_MS,
+  PROMPT_ANCHOR_TOP_INSET_PX,
+} from "./prompt-anchor";
 
 interface CreateWebStreamStrategyInput {
   isMobileBreakpoint: boolean;
@@ -61,6 +66,26 @@ const CONTENT_PADDING_BOTTOM_PX = 16;
 const UPWARD_INPUT_EVIDENCE_TIMEOUT_MS = 100;
 const VIRTUALIZER_SCROLL_MARGIN_PX = HISTORY_START_SLOT_HEIGHT_PX + CONTENT_PADDING_TOP_PX;
 const MAX_SYNC_LAYOUT_PASSES = 16;
+// A wide viewport keeps the turn before a sent prompt in view above it.
+const PROMPT_ANCHOR_WIDE_INSET_RATIO = 0.3;
+
+type PromptAnchorState =
+  | { status: "pending"; previousRowId: string | null; timeout: number }
+  | { status: "anchored"; rowId: string; spacerHeight: number };
+
+function findLastPromptRowId(segments: StreamRenderInput["segments"]): string | null {
+  return findLastUserMessageRowId([
+    segments.historyVirtualized,
+    segments.historyMounted,
+    segments.liveHead,
+  ]);
+}
+
+function hasRow(segments: StreamRenderInput["segments"], rowId: string): boolean {
+  return [segments.liveHead, segments.historyMounted, segments.historyVirtualized].some((rows) =>
+    rows.some((item) => item.id === rowId),
+  );
+}
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -76,6 +101,10 @@ const historyStartSlotStyle: CSSProperties = {
 };
 
 const streamRowsHostStyle: CSSProperties = { position: "relative", width: "100%" };
+
+// Its height is written to the DOM in the layout that measures it. React never changes this style
+// object, so a render keeps the written height.
+const promptAnchorSpacerStyle: CSSProperties = { height: 0, flexShrink: 0 };
 
 // Rows and the live auxiliary (turn footer, pending permissions) center their content with
 // `alignSelf`, which only applies inside a flex container.
@@ -521,6 +550,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const pendingResumeGeometryCheckRef = useRef(false);
   // Set by holdRow; the next reading reconcile sees the disclosure's layout.
   const disclosurePendingRef = useRef(false);
+  const promptAnchorRef = useRef<PromptAnchorState | null>(null);
+  const promptAnchorSpacerRef = useRef<HTMLDivElement | null>(null);
   const shouldUseVirtualizer = segments.historyVirtualized.length > 0;
   const {
     renderHistoryVirtualizedRow,
@@ -849,6 +880,61 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     isActive,
   ]);
 
+  // The spacer after the content gives a sent prompt the scroll room to sit at its inset. It is
+  // the room the reply has not filled yet, so the scroll height stays put while the reply grows.
+  const measurePromptAnchor = useStableEvent(
+    (rowId: string): { scrollTop: number; spacerHeight: number } | null => {
+      const container = scrollContainerRef.current;
+      const content = contentRef.current;
+      if (!container || !content) return null;
+      const escapedId = rowId.replace(/["\\]/g, "\\$&");
+      const row = content.querySelector<HTMLElement>(`[data-history-row-id="${escapedId}"]`);
+      if (!row) return null;
+      const containerBounds = container.getBoundingClientRect();
+      const rowBounds = row.getBoundingClientRect();
+      if (!hasLayoutBox(container, containerBounds) || !hasLayoutBox(row, rowBounds)) return null;
+      const rowTop = rowBounds.top - containerBounds.top + container.scrollTop;
+      const inset = isMobileBreakpoint
+        ? PROMPT_ANCHOR_TOP_INSET_PX
+        : Math.round(container.clientHeight * PROMPT_ANCHOR_WIDE_INSET_RATIO);
+      const scrollTop = Math.max(0, rowTop - inset);
+      return {
+        scrollTop,
+        spacerHeight: Math.max(
+          0,
+          Math.ceil(scrollTop + container.clientHeight - content.offsetHeight),
+        ),
+      };
+    },
+  );
+
+  // The spacer only shrinks: growing it would hand the reader room the reply never asked for.
+  const updatePromptAnchorSpacer = useStableEvent(() => {
+    const anchor = promptAnchorRef.current;
+    const spacer = promptAnchorSpacerRef.current;
+    if (anchor?.status !== "anchored" || !spacer) return;
+    // Confirming a sent prompt can replace its row.
+    if (!hasRow(segmentsRef.current, anchor.rowId)) {
+      const replacement = findLastPromptRowId(segmentsRef.current);
+      if (!replacement) return;
+      anchor.rowId = replacement;
+    }
+    const measured = measurePromptAnchor(anchor.rowId);
+    if (!measured) return;
+    const spacerHeight = Math.min(anchor.spacerHeight, measured.spacerHeight);
+    if (spacerHeight === anchor.spacerHeight) return;
+    anchor.spacerHeight = spacerHeight;
+    spacer.style.height = `${spacerHeight}px`;
+    if (spacerHeight === 0) promptAnchorRef.current = null;
+  });
+
+  const clearPromptAnchor = useStableEvent(() => {
+    const anchor = promptAnchorRef.current;
+    if (anchor?.status === "pending") window.clearTimeout(anchor.timeout);
+    promptAnchorRef.current = null;
+    if (promptAnchorSpacerRef.current) promptAnchorSpacerRef.current.style.height = "0px";
+  });
+
   const scrollMessagesToBottom = useCallback(
     (behavior: ScrollBehaviorLike = "auto") => {
       const scrollContainer = scrollContainerRef.current;
@@ -859,6 +945,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       ) {
         return;
       }
+      // Read the end after the spacer has given back the room the reply filled.
+      updatePromptAnchorSpacer();
       if (isScrollContainerOverscrolledPastBottom(scrollContainer)) {
         return;
       }
@@ -868,7 +956,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       syncNearBottom(scrollContainer, onNearBottomChange);
       evaluateHistoryStart();
     },
-    [evaluateHistoryStart, onNearBottomChange],
+    [evaluateHistoryStart, onNearBottomChange, updatePromptAnchorSpacer],
   );
 
   const scheduleStickToBottom = useCallback(() => {
@@ -1000,7 +1088,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         VIRTUALIZER_SCROLL_MARGIN_PX +
         Math.max(0, rowsHostHeight - virtualSpacerHeight) +
         auxiliaryHeight +
-        CONTENT_PADDING_BOTTOM_PX,
+        CONTENT_PADDING_BOTTOM_PX +
+        (promptAnchorSpacerRef.current?.offsetHeight ?? 0),
       nonVirtualRowCount: mountedIndex,
     };
     return { rows, hiddenIds: hiddenIds as ReadonlySet<string> };
@@ -1089,6 +1178,49 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       disclosurePendingRef.current = false;
       if (isScrollContainerAtBottom(container)) setFollowOutput(true);
     }
+  });
+
+  // Returns false while the prompt's row is not laid out, so the next commit tries again.
+  const applyPromptAnchor = useStableEvent((rowId: string): boolean => {
+    const container = scrollContainerRef.current;
+    const spacer = promptAnchorSpacerRef.current;
+    const measured = measurePromptAnchor(rowId);
+    if (!container || !spacer || !measured) return false;
+    spacer.style.height = `${measured.spacerHeight}px`;
+    promptAnchorRef.current =
+      measured.spacerHeight > 0
+        ? { status: "anchored", rowId, spacerHeight: measured.spacerHeight }
+        : null;
+    cancelPendingStickToBottom();
+    // The reader's old row must not pull the viewport back: the prompt's position owns it now.
+    readingAnchor.reset();
+    container.scrollTop = measured.scrollTop;
+    lastKnownScrollTopRef.current = container.scrollTop;
+    lastClampedBaselineScrollTopRef.current = container.scrollTop;
+    reconcileReadingPosition();
+    updateScrollMetrics();
+    evaluateHistoryStart();
+    return true;
+  });
+
+  // Following output stops when the prompt is sent, so the reply grows below the prompt instead
+  // of pushing what the reader is reading off the top.
+  const beginPromptAnchor = useStableEvent(() => {
+    const previous = promptAnchorRef.current;
+    if (previous?.status === "pending") window.clearTimeout(previous.timeout);
+    cancelPendingStickToBottom();
+    setFollowOutput(false);
+    const timeout = window.setTimeout(() => {
+      if (promptAnchorRef.current?.status !== "pending") return;
+      clearPromptAnchor();
+      setFollowOutput(true);
+      forceStickToBottom();
+    }, PROMPT_ANCHOR_PENDING_TIMEOUT_MS);
+    promptAnchorRef.current = {
+      status: "pending",
+      previousRowId: findLastPromptRowId(segmentsRef.current),
+      timeout,
+    };
   });
 
   // Apply row positions and their scroll correction in the same paint, including
@@ -1202,6 +1334,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (hasRouteBottomAnchorRequest && !followOutputRef.current) {
       return;
     }
+    clearPromptAnchor();
     setFollowOutput(true);
     forceStickToBottom();
     const timeout = window.setTimeout(() => {
@@ -1222,11 +1355,24 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     };
   }, [
     activationKey,
+    clearPromptAnchor,
     forceStickToBottom,
     hasRouteBottomAnchorRequest,
     isActivationReady,
     scheduleStickToBottom,
   ]);
+
+  // A sent prompt is anchored in the commit that lays out its row, before that frame paints.
+  useLayoutEffect(() => {
+    const anchor = promptAnchorRef.current;
+    if (!isActive || anchor?.status !== "pending") return;
+    const rowId = findLastPromptRowId(segments);
+    if (!rowId || rowId === anchor.previousRowId) return;
+    if (!applyPromptAnchor(rowId)) return;
+    window.clearTimeout(anchor.timeout);
+  }, [applyPromptAnchor, isActive, segments]);
+
+  useEffect(() => clearPromptAnchor, [clearPromptAnchor]);
 
   // Following output is a layout invariant: rows, footer, and bottom offset must
   // reach the browser in the same paint.
@@ -1325,6 +1471,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       flushSync(() => {
         measureVirtualizedRows();
       });
+      updatePromptAnchorSpacer();
       const nextGeometry = getObservedViewportGeometry(scrollContainer);
       if (pendingResumeGeometryCheckRef.current) {
         pendingResumeGeometryCheckRef.current = false;
@@ -1377,6 +1524,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     isHistoryStartSettling,
     forceStickToBottom,
     updateScrollMetrics,
+    updatePromptAnchorSpacer,
     measureVirtualizedRows,
   ]);
 
@@ -1534,7 +1682,15 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   useEffect(() => {
     const handle: StreamViewportHandle = {
       focus: () => scrollContainerRef.current?.focus({ preventScroll: true }),
-      scrollToBottom: () => {
+      scrollToBottom: (reason) => {
+        if (reason === "message-sent") {
+          beginPromptAnchor();
+          return;
+        }
+        // A rewind drops the turn the spacer was holding room for.
+        if (reason === "rewind" || promptAnchorRef.current?.status === "pending") {
+          clearPromptAnchor();
+        }
         setFollowOutput(true);
         cancelPendingStickToBottom();
         forceStickToBottom();
@@ -1567,7 +1723,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       cancelPendingStickToBottom();
     };
   }, [
+    beginPromptAnchor,
     cancelPendingStickToBottom,
+    clearPromptAnchor,
     forceStickToBottom,
     measureRows,
     readingAnchor,
@@ -1753,6 +1911,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
             {liveAuxiliary}
           </div>
         </div>
+        <div
+          ref={promptAnchorSpacerRef}
+          aria-hidden
+          data-testid="prompt-anchor-spacer"
+          style={promptAnchorSpacerStyle}
+        />
       </div>
       {scrollEnabled && !isMobileBreakpoint ? (
         <DomOverlayScrollbar

@@ -684,7 +684,7 @@ describe("createWebStreamStrategy", () => {
     scrollTo.mockClear();
 
     act(() => {
-      viewportRef.current?.scrollToBottom("message-sent");
+      viewportRef.current?.scrollToBottom("jump-to-bottom");
     });
 
     expect(scrollTo).toHaveBeenCalledWith({ top: 5725, behavior: "auto" });
@@ -693,7 +693,7 @@ describe("createWebStreamStrategy", () => {
     scrollContainer.scrollTop = 4960.5;
 
     act(() => {
-      viewportRef.current?.scrollToBottom("message-sent");
+      viewportRef.current?.scrollToBottom("jump-to-bottom");
     });
 
     expect(scrollTo).toHaveBeenCalledWith({ top: 5725, behavior: "auto" });
@@ -702,7 +702,7 @@ describe("createWebStreamStrategy", () => {
     scrollContainer.scrollTop = 4967;
 
     act(() => {
-      viewportRef.current?.scrollToBottom("message-sent");
+      viewportRef.current?.scrollToBottom("jump-to-bottom");
     });
 
     expect(scrollTo).not.toHaveBeenCalled();

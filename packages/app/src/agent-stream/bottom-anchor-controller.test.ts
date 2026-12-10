@@ -353,6 +353,27 @@ describe("bottom anchor controller driver", () => {
     expect(harness.scrollAttempts).toHaveLength(0);
   });
 
+  it("stays detached for a sent prompt until a user scroll ends at the end", () => {
+    const harness = createDriverHarness();
+
+    harness.driver.requestLocalAnchor({ agentId: "agent-1", reason: "jump-to-bottom" });
+    harness.driver.detachForPrompt();
+    harness.driver.handleContentSizeChange();
+    harness.scheduler.flushAll();
+
+    expect(harness.scrollAttempts).toHaveLength(0);
+    expect(harness.driver.getSnapshot()).toMatchObject({
+      mode: "detached",
+      pendingRequest: null,
+    });
+
+    harness.driver.beginUserScroll();
+    harness.driver.endUserScroll({ isAtEnd: true });
+    harness.scheduler.flushAll();
+
+    expect(harness.driver.getSnapshot().mode).toBe("sticky-bottom");
+  });
+
   // While following, the list keeps its end through every content change, so a drag that kept
   // following would see each streamed line move the rows under the finger.
   it("stops following while a user scroll owns the viewport", () => {

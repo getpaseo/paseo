@@ -82,6 +82,7 @@ One owner keeps the scroll offset at any moment:
 | Disclosure hold        | LegendList's `maintainVisibleContentPosition` on the hold's anchor row, or the end pin for the last row's bottom. |
 | User scroll            | The finger. The controller detaches at drag start.                                                                |
 | Detached               | LegendList's `maintainVisibleContentPosition` on the first visible row.                                           |
+| Sent prompt            | One `scrollToKey` once LegendList's `anchoredEndSpace` has sized the room below the prompt, then detached.        |
 | Keyboard motion        | Nobody. The keyboard translates the list with the composer and leaves the offset alone.                           |
 
 The end pin is a zero-height view at the bottom of the content and the content's first native
@@ -89,6 +90,11 @@ child, with React Native's `maintainVisibleContentPosition` set to `{ minIndexFo
 native correction runs on the UI thread around each mount, so a row that grows or lands at the end
 scrolls in the frame it lays out. The controller scrolls only for a viewport resize (the composer
 growing or shrinking) and an explicit jump, both through the native `scrollToEnd`.
+
+A sent prompt settles near the top of the viewport and the reply grows below it without following
+(`prompt-anchor.ts`). The room below the reply is not content: following resumes only once the reply
+has filled it. With the end pin in charge, every line would scroll the list and the shrinking room
+would scroll it back a frame later.
 
 Do not use LegendList's `maintainScrollAtEnd` instead. It scrolls from JS after the mount to the end
 its JS sizes predict: growth paints below the viewport for a frame, and the scroll lands short of
