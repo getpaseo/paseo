@@ -3188,11 +3188,11 @@ async function readRemoteUntrustedSource(
   );
   if (configured) return configured;
 
-  const prMatch = /^paseo-pr-(\d+)$/.exec(remoteName);
-  if (!prMatch) return undefined;
-
+  // COMPAT(unmarkedForkPrRemote): added after v0.20.3, remove after 2027-06-10.
   // Cross-repository fork PR remotes configure a tracking fetch refspec, whereas same-repo
   // synthetic push remotes do not.
+  const prMatch = /^paseo-pr-(\d+)$/.exec(remoteName);
+  if (!prMatch) return undefined;
   const fetchSpec = await readGitConfigString(cwd, `remote.${remoteName}.fetch`);
   if (!fetchSpec) return undefined;
 
