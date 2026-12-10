@@ -2,7 +2,7 @@ import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-ser
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
-import { basename, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
 import {
@@ -20,7 +20,11 @@ import {
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
-import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
+import {
+  areEquivalentPaths,
+  createRealpathAwarePathMatcher,
+  getRealpathAwareRelativePath,
+} from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
 
@@ -215,9 +219,44 @@ export function createWorkspaceProvisioningService(deps: {
     }
   }
 
+  /**
+   * A linked Git worktree belongs to its repository's project. Returns the same
+   * directory inside the main checkout, or null when `rootPath` should keep its
+   * own project: it is not a linked worktree, the main checkout is not a plain
+   * `<root>/.git` repository (submodule, separate Git dir, bare repository), the
+   * selected subdirectory is absent there, or the user already added `rootPath`
+   * as a project.
+   */
+  async function resolveMainCheckoutProjectRoot(
+    rootPath: string,
+    checkout: ProjectCheckoutLitePayload,
+  ): Promise<{ rootPath: string; checkout: ProjectCheckoutLitePayload } | null> {
+    const { worktreeRoot, mainRepoRoot } = checkout;
+    if (!checkout.isGit || !worktreeRoot || !mainRepoRoot) return null;
+    const mainRoot = resolve(mainRepoRoot);
+    if (areEquivalentPaths(mainRoot, worktreeRoot)) return null;
+    const selectedPath = getRealpathAwareRelativePath(worktreeRoot, rootPath);
+    if (selectedPath === null) return null;
+    const projectRoot = resolve(mainRoot, selectedPath);
+    if (!(await deps.isDirectory(join(mainRoot, ".git")))) return null;
+    if (!(await deps.isDirectory(projectRoot))) return null;
+    const ownProject = (await projectRegistry.list()).some(
+      (project) => !project.archivedAt && areEquivalentPaths(project.rootPath, rootPath),
+    );
+    if (ownProject) return null;
+    const mainCheckout = await workspaceGitService.getCheckout(projectRoot);
+    if (!mainCheckout.isGit || !mainCheckout.worktreeRoot) return null;
+    if (!areEquivalentPaths(mainCheckout.worktreeRoot, mainRoot)) return null;
+    return { rootPath: projectRoot, checkout: mainCheckout };
+  }
+
   async function findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord> {
-    const rootPath = resolve(cwd);
-    const checkout = await workspaceGitService.getCheckout(rootPath);
+    const selectedRoot = resolve(cwd);
+    const selectedCheckout = await workspaceGitService.getCheckout(selectedRoot);
+    const { rootPath, checkout } = (await resolveMainCheckoutProjectRoot(
+      selectedRoot,
+      selectedCheckout,
+    )) ?? { rootPath: selectedRoot, checkout: selectedCheckout };
     const timestamp = new Date().toISOString();
     return projectRegistry.getOrCreateActiveByRoot({
       rootPath,
@@ -313,6 +352,7 @@ export function createWorkspaceProvisioningService(deps: {
       await workspaceRegistry.upsert(workspace, {
         expectsInitialAgent: context?.expectsInitialAgent,
       });
+      await restorePrunedProject(project);
       emitWorkspaceCreated(workspace);
       return workspace;
     };
@@ -356,8 +396,17 @@ export function createWorkspaceProvisioningService(deps: {
     await workspaceRegistry.upsert(workspace, {
       expectsInitialAgent: input.expectsInitialAgent,
     });
+    await restorePrunedProject(project);
     emitWorkspaceCreated(workspace);
     return workspace;
+  }
+
+  /**
+   * Pruning can delete a project between its lookup and the workspace write. Both
+   * sides re-check after their own write, so one of them sees the other.
+   */
+  async function restorePrunedProject(project: PersistedProjectRecord): Promise<void> {
+    if (!(await projectRegistry.get(project.projectId))) await projectRegistry.upsert(project);
   }
 
   function emitWorkspaceCreated(workspace: PersistedWorkspaceRecord): void {
