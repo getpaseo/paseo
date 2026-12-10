@@ -41,7 +41,6 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { fingerprintRequest, type MessageReceipts } from "./message-receipts/index.js";
 import { startProviderSwitchTurn } from "./agent/provider-switch-turn.js";
-import { writeUploadedImage } from "./file-upload/index.js";
 import {
   isDaemonBackgroundWorkItem,
   type AgentBackgroundWorkItem,
@@ -10766,7 +10765,7 @@ export class Session {
 
     const agentId = resolved.agentId;
     try {
-      const { prompt, uploadedImages } = await resolveAgentPrompt({
+      const { prompt, uploadedImages, attachments } = await resolveAgentPrompt({
         paseoHome: this.paseoHome,
         text: msg.text,
         images: msg.images,
@@ -10788,10 +10787,9 @@ export class Session {
         thinkingOptionId: msg.thinkingOptionId ?? null,
         providerOptions: msg.providerOptions ?? null,
         prompt,
-        ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
       };
       if (msg.activeTurnBehavior === "queue") {
-        await this.queueProviderSwitch(agentId, msg, providerSwitch, request);
+        await this.queueProviderSwitch(agentId, msg, providerSwitch, request, attachments);
         await this.agentQueue.flush({ agentId });
         const queuedAgent = await this.getAgentPayloadById(agentId);
         this.emitForSource(
@@ -10820,10 +10818,7 @@ export class Session {
             recipientId: agentId,
             prompt,
             text: msg.text,
-            attachments: msg.images?.length ? undefined : msg.attachments,
-            ...(msg.images?.length
-              ? { resolveAttachments: () => this.queuedAttachments(msg) }
-              : {}),
+            attachments,
             uploadedImages,
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
@@ -10939,6 +10934,7 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.provider.switch.request" }>,
     providerSwitch: QueuedProviderSwitch,
     request: Record<string, unknown>,
+    attachments: AgentAttachment[],
   ): Promise<void> {
     await this.messageReceipts.accept({
       agentId,
@@ -10951,7 +10947,7 @@ export class Session {
           messageId: msg.messageId,
           fingerprint: fingerprintRequest(request),
           text: msg.text,
-          attachments: await this.queuedAttachments(msg),
+          attachments,
           providerSwitch,
           activeTurnBehavior: "queue",
           clearPendingPermissions: false,
@@ -10962,21 +10958,6 @@ export class Session {
         });
       },
     });
-  }
-
-  /** What a queued message saves: images a client sent inline become uploaded files. */
-  private async queuedAttachments(
-    msg: Pick<
-      Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
-      "images" | "attachments"
-    >,
-  ): Promise<AgentAttachment[]> {
-    const images = await Promise.all(
-      (msg.images ?? []).map((image) =>
-        writeUploadedImage({ paseoHome: this.paseoHome, ...image }),
-      ),
-    );
-    return [...images, ...(msg.attachments ?? [])];
   }
 
   private async handleSendAgentMessageRequest(
@@ -10999,7 +10980,7 @@ export class Session {
     try {
       const agentId = resolved.agentId;
 
-      const { prompt, uploadedImages } = await resolveAgentPrompt({
+      const { prompt, uploadedImages, attachments } = await resolveAgentPrompt({
         paseoHome: this.paseoHome,
         text: msg.text,
         images: msg.images,
@@ -11018,7 +10999,6 @@ export class Session {
       const requested = msg.activeTurnBehavior;
       const request = {
         prompt,
-        ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
         sourceAgentId: msg.sourceAgentId,
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
@@ -11035,7 +11015,7 @@ export class Session {
           messageId: msg.messageId,
           fingerprint,
           text: msg.text,
-          attachments: await this.queuedAttachments(msg),
+          attachments,
           ...(msg.sourceAgentId
             ? {
                 source: {
@@ -11067,8 +11047,7 @@ export class Session {
           agentId,
           prompt,
           text: msg.text,
-          attachments: msg.images?.length ? undefined : msg.attachments,
-          ...(msg.images?.length ? { resolveAttachments: () => this.queuedAttachments(msg) } : {}),
+          attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
           fingerprint,
