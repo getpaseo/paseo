@@ -2,6 +2,9 @@ import { useWorkspaceRowPress } from "../../../modules/paseo-press-feedback";
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_ROW_PADDING,
+  sidebarScale,
+  scaleSidebarMetric,
+  scaleSidebarLayout,
 } from "@/components/sidebar/sidebar-metrics";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import {
@@ -1245,9 +1248,9 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
   },
   workspaceRow: {
-    minHeight: density.rowHeight,
-    marginBottom: theme.spacing[0.5],
-    paddingVertical: SIDEBAR_ROW_PADDING,
+    minHeight: scaleSidebarLayout(density.rowHeight, sidebarScale(theme.fontSize.base)),
+    marginBottom: scaleSidebarMetric(theme.spacing[0.5], sidebarScale(theme.fontSize.base)),
+    paddingVertical: scaleSidebarMetric(SIDEBAR_ROW_PADDING, sidebarScale(theme.fontSize.base)),
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,

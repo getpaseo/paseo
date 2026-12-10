@@ -5,6 +5,9 @@ import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import {
   SIDEBAR_CONTENT_END_INSET,
+  sidebarScale,
+  scaleSidebarMetric,
+  scaleSidebarLayout,
   SIDEBAR_GROUP_LINK_HEIGHT,
   SIDEBAR_ITEM_GAP,
 } from "@/components/sidebar/sidebar-metrics";
@@ -88,8 +91,8 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    height: SIDEBAR_GROUP_LINK_HEIGHT,
-    marginBottom: SIDEBAR_ITEM_GAP,
+    height: scaleSidebarLayout(SIDEBAR_GROUP_LINK_HEIGHT, sidebarScale(theme.fontSize.base)),
+    marginBottom: scaleSidebarMetric(SIDEBAR_ITEM_GAP, sidebarScale(theme.fontSize.base)),
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,

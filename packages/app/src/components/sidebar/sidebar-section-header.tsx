@@ -13,10 +13,13 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_TRAILING_CONTROL_GAP,
-  SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
   SIDEBAR_FOLDED_SECTION_TAIL,
   SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
   SIDEBAR_SECTION_TITLE_PADDING_TOP,
+  sidebarScale,
+  scaleSidebarMetric,
+  scaleSidebarLayout,
+  scaledRuledSectionHeaderHeight,
   SIDEBAR_SECTION_HEADER_HEIGHT,
   SIDEBAR_SECTION_RULE,
   SIDEBAR_TEXT_LINE,
@@ -158,13 +161,19 @@ export function SidebarSectionHeader({
 
 const styles = StyleSheet.create((theme) => {
   const header = {
-    height: SIDEBAR_SECTION_HEADER_HEIGHT,
+    height: scaleSidebarLayout(SIDEBAR_SECTION_HEADER_HEIGHT, sidebarScale(theme.fontSize.base)),
     marginHorizontal: -LIST_INSET,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingTop: SIDEBAR_SECTION_TITLE_PADDING_TOP,
-    paddingBottom: SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
+    paddingTop: scaleSidebarLayout(
+      SIDEBAR_SECTION_TITLE_PADDING_TOP,
+      sidebarScale(theme.fontSize.base),
+    ),
+    paddingBottom: scaleSidebarLayout(
+      SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
+      sidebarScale(theme.fontSize.base),
+    ),
     paddingLeft: EDGE_INSET,
     // Ends where the rows' content ends, so the actions and chevron share their trailing rail.
     paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
@@ -173,24 +182,27 @@ const styles = StyleSheet.create((theme) => {
   const title = {
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
-    lineHeight: SIDEBAR_TEXT_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_TEXT_LINE, sidebarScale(theme.fontSize.base)),
   } as const;
   return {
     header,
     ruledHeader: {
       ...header,
-      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+      height: scaledRuledSectionHeaderHeight(sidebarScale(theme.fontSize.base)),
       borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: theme.colors.border,
     },
     ruledHeaderQuiet: {
       ...header,
-      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+      height: scaledRuledSectionHeaderHeight(sidebarScale(theme.fontSize.base)),
       borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: "transparent",
     },
     foldedTail: {
-      marginBottom: SIDEBAR_FOLDED_SECTION_TAIL,
+      marginBottom: scaleSidebarLayout(
+        SIDEBAR_FOLDED_SECTION_TAIL,
+        sidebarScale(theme.fontSize.base),
+      ),
     },
     rule: {
       borderTopWidth: SIDEBAR_SECTION_RULE,
@@ -269,21 +281,24 @@ export function SidebarSectionBody({
   return <View style={style}>{children}</View>;
 }
 
-const bodyStyles = StyleSheet.create({
-  "lead-row": { paddingTop: sectionBodyLead("row") },
-  "lead-headerRow": { paddingTop: sectionBodyLead("headerRow") },
-  "lead-groupHeader": { paddingTop: sectionBodyLead("groupHeader") },
-  "lead-link": { paddingTop: sectionBodyLead("link") },
-  "tail-row": { paddingBottom: sectionBodyTail("row") },
-  "tail-headerRow": { paddingBottom: sectionBodyTail("headerRow") },
-  "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader") },
-  "tail-link": { paddingBottom: sectionBodyTail("link") },
-  "tail-row-above": { paddingTop: sectionBodyTail("row") },
-  "tail-headerRow-above": { paddingTop: sectionBodyTail("headerRow") },
-  "tail-groupHeader-above": { paddingTop: sectionBodyTail("groupHeader") },
-  "tail-link-above": { paddingTop: sectionBodyTail("link") },
-  "lead-row-above": { paddingBottom: sectionBodyLead("row") },
-  "lead-headerRow-above": { paddingBottom: sectionBodyLead("headerRow") },
-  "lead-groupHeader-above": { paddingBottom: sectionBodyLead("groupHeader") },
-  "lead-link-above": { paddingBottom: sectionBodyLead("link") },
+const bodyStyles = StyleSheet.create((theme) => {
+  const scale = sidebarScale(theme.fontSize.base);
+  return {
+    "lead-row": { paddingTop: sectionBodyLead("row", scale) },
+    "lead-headerRow": { paddingTop: sectionBodyLead("headerRow", scale) },
+    "lead-groupHeader": { paddingTop: sectionBodyLead("groupHeader", scale) },
+    "lead-link": { paddingTop: sectionBodyLead("link", scale) },
+    "tail-row": { paddingBottom: sectionBodyTail("row", scale) },
+    "tail-headerRow": { paddingBottom: sectionBodyTail("headerRow", scale) },
+    "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader", scale) },
+    "tail-link": { paddingBottom: sectionBodyTail("link", scale) },
+    "tail-row-above": { paddingTop: sectionBodyTail("row", scale) },
+    "tail-headerRow-above": { paddingTop: sectionBodyTail("headerRow", scale) },
+    "tail-groupHeader-above": { paddingTop: sectionBodyTail("groupHeader", scale) },
+    "tail-link-above": { paddingTop: sectionBodyTail("link", scale) },
+    "lead-row-above": { paddingBottom: sectionBodyLead("row", scale) },
+    "lead-headerRow-above": { paddingBottom: sectionBodyLead("headerRow", scale) },
+    "lead-groupHeader-above": { paddingBottom: sectionBodyLead("groupHeader", scale) },
+    "lead-link-above": { paddingBottom: sectionBodyLead("link", scale) },
+  };
 });

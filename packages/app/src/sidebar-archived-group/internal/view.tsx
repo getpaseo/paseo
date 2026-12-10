@@ -10,7 +10,8 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { sidebarScale } from "@/components/sidebar/sidebar-metrics";
 import { scheduleOnRN } from "react-native-worklets";
 import {
   useArchivedWorkspace,
@@ -54,11 +55,12 @@ import { useRowProjects } from "./use-row-projects";
  * group only; the open group draws over the list's bottom, so opening or closing it moves no row
  * of the list, at any scroll position.
  */
-export function SidebarArchivedGroup({
+function SidebarArchivedGroupContent({
   space,
   hostBadgeByServerId,
   onNavigate,
   children,
+  scale,
 }: {
   /** The height the group shares with the list above it; null until measured. */
   space: number | null;
@@ -70,6 +72,7 @@ export function SidebarArchivedGroup({
    * sidebar's toasts. They fill the list's area when there is no group, and let presses through.
    */
   children: ReactNode;
+  scale: number;
 }) {
   const includeBackground = useSidebarViewStore((state) => state.showBackground);
   const { workspaces, hasMore } = useArchivedWorkspaces({
@@ -93,9 +96,10 @@ export function SidebarArchivedGroup({
         selection,
         space,
         sizing,
+        scale,
         rowHeight: tallestRow.height,
       }),
-    [expanded, hasMore, open, selection, sizing, space, tallestRow.height, workspaces],
+    [expanded, hasMore, open, selection, sizing, scale, space, tallestRow.height, workspaces],
   );
   const { trackRendered } = tallestRow;
   useLayoutEffect(() => trackRendered(group?.rows ?? []), [group, trackRendered]);
@@ -112,6 +116,7 @@ export function SidebarArchivedGroup({
         hasClosedRow: closedRow !== null,
         closedRowHeight: closedRow ? tallestRow.heightOf(closedRow.key) : null,
         sizing,
+        scale,
       })
     : 0;
 
@@ -119,7 +124,10 @@ export function SidebarArchivedGroup({
   // How far the open group's rows rise above where the closed group's top sits.
   const travel =
     group && expanded
-      ? Math.max(0, openGroupHeight({ group, rowHeight: tallestRow.height, sizing }) - reserved)
+      ? Math.max(
+          0,
+          openGroupHeight({ group, rowHeight: tallestRow.height, sizing, scale }) - reserved,
+        )
       : 0;
 
   return (
@@ -146,6 +154,10 @@ export function SidebarArchivedGroup({
     </>
   );
 }
+
+export const SidebarArchivedGroup = withUnistyles(SidebarArchivedGroupContent, (theme) => ({
+  scale: sidebarScale(theme.fontSize.base),
+}));
 
 function ArchivedDock({
   group,
