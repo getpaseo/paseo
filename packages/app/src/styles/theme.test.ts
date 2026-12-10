@@ -79,7 +79,7 @@ describe("Nikus theme", () => {
     expect(darkNikusTheme.colors.surfaceSidebar).toBe("#222222");
     expect(darkNikusTheme.colors.foreground).toBe("#dad7cb");
     expect(darkNikusTheme.colors.foregroundMuted).toBe("#9b968c");
-    expect(darkNikusTheme.colors.border).toBe("#2a2a28");
+    expect(darkNikusTheme.colors.border).toMatch(/^rgba\(/);
     expect(darkNikusTheme.colors.accent).toBe("#e1cd81");
     expect(darkNikusTheme.colors.accentForeground).toBe("#1e1d1b");
   });

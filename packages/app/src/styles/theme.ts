@@ -598,7 +598,6 @@ const nikusDarkColors = buildDarkSemanticColors({
   foreground: "#dad7cb",
   foregroundMuted: "#9b968c",
   foregroundExtraMuted: "#75716a",
-  border: "#2a2a28",
   borderAccent: "#353431",
   accent: "#e1cd81",
   accentBright: "#ecdca0",
