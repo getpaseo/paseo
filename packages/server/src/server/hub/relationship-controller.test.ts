@@ -78,7 +78,10 @@ describe("Hub relationship", () => {
         },
         credential: { secret: expect.any(String) },
         enrollment: { token: "one-time-token" },
-        identity: { serverId: expect.any(String), daemonPublicKey: expect.any(String) },
+        identity: {
+          serverId: expect.any(String),
+          daemonKeyFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+        },
       },
     });
     expect(pending.mode).toBe(privateFileMode);
@@ -960,5 +963,66 @@ describe("Hub relationship", () => {
     await relationship.restartDaemon();
 
     expect(await relationship.storedOwnedStatus(created.payload.agentId!)).toBe("closed");
+  });
+
+  test("migrates a legacy persisted pending identity so the raw key is scrubbed before retrying enrollment", async () => {
+    relationship = await HubRelationshipHarness.start();
+    const rawPublicKey = relationship.daemonPublicKeyB64();
+    const expectedFingerprint = `sha256:${createHash("sha256").update(rawPublicKey).digest("hex")}`;
+    await relationship.corruptRelationshipFile(
+      JSON.stringify({
+        version: 2,
+        state: "pending",
+        relationship: {
+          daemonId: "daemon-legacy-pending",
+          idempotencyKey: "ceremony-legacy-pending",
+          hubOrigin: "https://hub.test",
+          createdAt: "2026-07-13T00:00:00.000Z",
+          permissions: ["hub.execute"],
+        },
+        credential: { secret: "credential" },
+        enrollment: { token: "enrollment-token" },
+        identity: { serverId: "server-1", daemonPublicKey: rawPublicKey },
+      }),
+    );
+
+    relationship.holdEnrollment();
+    const startup = relationship.startStoppedDaemon();
+    const enrollment = await relationship.enrollmentBegins();
+    const pending = relationship.enrollmentInvocation();
+
+    expect(enrollment.daemonPublicKey).toBe(expectedFingerprint);
+    expect(JSON.stringify(pending.record)).not.toContain(rawPublicKey);
+    expect(pending.record.identity).toEqual({
+      serverId: "server-1",
+      daemonKeyFingerprint: expectedFingerprint,
+    });
+
+    relationship.completeEnrollment();
+    await startup;
+  });
+
+  test("Hub enrollment and persisted state carry a SHA-256 fingerprint instead of the raw pairing public key", async () => {
+    relationship = await HubRelationshipHarness.start();
+    const rawPublicKey = relationship.daemonPublicKeyB64();
+    const expectedFingerprint = `sha256:${createHash("sha256").update(rawPublicKey).digest("hex")}`;
+    relationship.holdEnrollment();
+    const connecting = relationship.beginConnect("one-time-token");
+
+    const enrollment = await relationship.enrollmentBegins();
+    const pending = relationship.enrollmentInvocation();
+
+    expect(enrollment.daemonPublicKey).toBe(expectedFingerprint);
+    expect(enrollment.daemonPublicKey).not.toBe(rawPublicKey);
+    expect(JSON.stringify(pending.record)).not.toContain(rawPublicKey);
+    expect(pending.record.identity).toEqual({
+      serverId: expect.any(String),
+      daemonKeyFingerprint: expectedFingerprint,
+    });
+
+    relationship.completeEnrollment();
+    await connecting.result;
+    await relationship.socketDialed();
+    expect(JSON.stringify(relationship.relationshipFile())).not.toContain(rawPublicKey);
   });
 });

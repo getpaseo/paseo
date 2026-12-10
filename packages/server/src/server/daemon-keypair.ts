@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -22,6 +23,15 @@ const KeyPairSchema = z.object({
 type StoredKeyPair = z.infer<typeof KeyPairSchema>;
 
 const KEYPAIR_FILENAME = "daemon-keypair.json";
+const SHA256_FINGERPRINT_PATTERN = /^sha256:[a-f0-9]{64}$/;
+
+export function isDaemonKeyFingerprint(value: string): boolean {
+  return SHA256_FINGERPRINT_PATTERN.test(value);
+}
+
+export function daemonKeyFingerprint(publicKeyB64: string): string {
+  return `sha256:${createHash("sha256").update(publicKeyB64).digest("hex")}`;
+}
 
 export interface DaemonKeyPairBundle {
   keyPair: KeyPair;

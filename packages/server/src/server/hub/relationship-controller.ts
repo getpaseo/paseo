@@ -3,6 +3,7 @@ import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import type pino from "pino";
 import { z } from "zod";
+import { daemonKeyFingerprint, isDaemonKeyFingerprint } from "../daemon-keypair.js";
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
 import type { WebSocketLike } from "../websocket-server.js";
 import {
@@ -68,7 +69,7 @@ const PendingSchema = z.object({
   relationship: RelationshipSchema,
   credential: CredentialSchema,
   enrollment: z.object({ token: z.string().min(1) }),
-  identity: z.object({ serverId: z.string().min(1), daemonPublicKey: z.string().min(1) }),
+  identity: z.object({ serverId: z.string().min(1), daemonKeyFingerprint: z.string().min(1) }),
 });
 const ActiveSchema = z.object({
   version: z.literal(2),
@@ -162,7 +163,7 @@ export interface HubRelationshipControllerOptions {
   paseoHome: string;
   hostname: string;
   serverId: string;
-  daemonPublicKey: string;
+  daemonKeyFingerprint: string;
   logger: pino.Logger;
   remote: HubRelationshipRemote;
   clock?: HubRelationshipClock;
@@ -313,7 +314,10 @@ export class HubRelationshipController implements HubRelationshipManagement {
       },
       credential: { secret: randomBytes(32).toString("base64url") },
       enrollment: { token: input.token },
-      identity: { serverId: this.options.serverId, daemonPublicKey: this.options.daemonPublicKey },
+      identity: {
+        serverId: this.options.serverId,
+        daemonKeyFingerprint: this.options.daemonKeyFingerprint,
+      },
     };
     this.persist(pending);
     this.record = pending;
@@ -412,7 +416,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
       token: pending.enrollment.token,
       hostname: this.options.hostname,
       serverId: pending.identity.serverId,
-      daemonPublicKey: pending.identity.daemonPublicKey,
+      daemonPublicKey: pending.identity.daemonKeyFingerprint,
       credentialVerifier: verifier,
       permissions: pending.relationship.permissions,
     });
@@ -623,7 +627,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
     try {
       const raw = JSON.parse(readFileSync(this.filePath, "utf8"));
       record = RecordSchema.parse(raw);
-      if (isLegacyRecord(raw)) this.persist(record);
+      if (isLegacyRecord(raw) || hasLegacyPendingIdentity(raw)) this.persist(record);
     } catch (error) {
       const quarantinePath = path.join(
         path.dirname(this.filePath),
@@ -657,22 +661,51 @@ function isLegacyRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && Reflect.get(value, "version") === 1;
 }
 
-function migrateLegacyRecord(value: unknown): unknown {
-  if (!isLegacyRecord(value)) return value;
-  const relationship = Reflect.get(value, "relationship");
-  if (typeof relationship !== "object" || relationship === null) return value;
-  const scopes = Reflect.get(relationship, "scopes");
-  if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === "string")) return value;
-  const { scopes: _legacyScopes, ...relationshipWithoutScopes } = relationship as Record<
-    string,
-    unknown
-  >;
+function hasLegacyPendingIdentity(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  if (Reflect.get(value, "state") !== "pending") return false;
+  const identity = Reflect.get(value, "identity");
+  if (typeof identity !== "object" || identity === null) return false;
+  return (
+    typeof Reflect.get(identity, "daemonPublicKey") === "string" &&
+    Reflect.get(identity, "daemonKeyFingerprint") === undefined
+  );
+}
+
+function migrateLegacyPendingIdentity(value: Record<string, unknown>): Record<string, unknown> {
+  if (!hasLegacyPendingIdentity(value)) return value;
+  const identity = Reflect.get(value, "identity") as Record<string, unknown>;
+  const { daemonPublicKey, ...identityRest } = identity;
+  const rawKey = daemonPublicKey as string;
   return {
-    ...(value as Record<string, unknown>),
-    version: 2,
-    relationship: {
-      ...relationshipWithoutScopes,
-      permissions: permissionsForLegacyHubScopes(scopes),
+    ...value,
+    identity: {
+      ...identityRest,
+      daemonKeyFingerprint: isDaemonKeyFingerprint(rawKey) ? rawKey : daemonKeyFingerprint(rawKey),
     },
   };
+}
+
+function migrateLegacyRecord(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  let migrated = value as Record<string, unknown>;
+  if (isLegacyRecord(migrated)) {
+    const relationship = Reflect.get(migrated, "relationship");
+    if (typeof relationship !== "object" || relationship === null) return value;
+    const scopes = Reflect.get(relationship, "scopes");
+    if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === "string")) return value;
+    const { scopes: _legacyScopes, ...relationshipWithoutScopes } = relationship as Record<
+      string,
+      unknown
+    >;
+    migrated = {
+      ...migrated,
+      version: 2,
+      relationship: {
+        ...relationshipWithoutScopes,
+        permissions: permissionsForLegacyHubScopes(scopes),
+      },
+    };
+  }
+  return migrateLegacyPendingIdentity(migrated);
 }
