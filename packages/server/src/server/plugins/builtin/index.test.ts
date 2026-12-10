@@ -360,11 +360,11 @@ async function createStartupFixture(input: {
   let spawned = 0;
   const compiler = new PluginCompiler({
     compileTimeoutMs: 2_000,
-    spawnWorker: () => {
+    forkWorker: (_modulePath, _args, options) => {
       spawned += 1;
       return fork(spawned <= input.stalledWorkers ? stalled : responsive, [], {
+        ...options,
         execArgv: [],
-        serialization: "advanced",
       });
     },
   });

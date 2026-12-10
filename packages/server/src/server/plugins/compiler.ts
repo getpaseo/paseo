@@ -79,7 +79,6 @@ export class CompileStallBreaker {
 
 export interface PluginCompilerDependencies {
   forkWorker?: typeof fork;
-  spawnWorker?: () => ChildProcess;
   compileTimeoutMs?: number;
   stopTimeoutMs?: number;
 }
@@ -93,15 +92,6 @@ const workerExecArgv = source
   ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href]
   : [];
 
-export function spawnCompilerWorker(forkWorker: typeof fork = fork): ChildProcess {
-  return forkWorker(workerUrl, [], {
-    execArgv: workerExecArgv,
-    serialization: "advanced",
-    stdio: ["ignore", "inherit", "inherit", "ipc"],
-    windowsHide: true,
-  });
-}
-
 interface CompilerProcess {
   child: ChildProcess;
   exited: Promise<void>;
@@ -112,7 +102,7 @@ interface CompilerProcess {
 // loop before it can reap that child, leaving a zombie under the daemon PID.
 export class PluginCompiler {
   private readonly queue = pLimit(1);
-  private readonly spawnWorker: () => ChildProcess;
+  private readonly forkWorker: typeof fork;
   private readonly compileTimeoutMs: number;
   private readonly stopTimeoutMs: number;
   private worker: CompilerProcess | null = null;
@@ -120,8 +110,7 @@ export class PluginCompiler {
   private stopping: Promise<unknown> = Promise.resolve();
 
   constructor(dependencies: PluginCompilerDependencies = {}) {
-    const forkWorker = dependencies.forkWorker ?? fork;
-    this.spawnWorker = dependencies.spawnWorker ?? (() => spawnCompilerWorker(forkWorker));
+    this.forkWorker = dependencies.forkWorker ?? fork;
     this.compileTimeoutMs = dependencies.compileTimeoutMs ?? COMPILE_TIMEOUT_MS;
     this.stopTimeoutMs = dependencies.stopTimeoutMs ?? STOP_TIMEOUT_MS;
   }
@@ -160,7 +149,12 @@ export class PluginCompiler {
   }
 
   private startWorker(): CompilerProcess {
-    const child = this.spawnWorker();
+    const child = this.forkWorker(workerUrl, [], {
+      execArgv: workerExecArgv,
+      serialization: "advanced",
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      windowsHide: true,
+    });
     const exited = new Promise<void>((resolve) => {
       child.once("exit", () => resolve());
       child.on("error", () => {

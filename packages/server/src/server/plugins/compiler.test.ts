@@ -19,7 +19,6 @@ import {
   compilePlugin,
   compileDirectoryPlugin,
   resolveExistingAsarUnpackedEsbuildBinary,
-  spawnCompilerWorker,
   unpackedEsbuildBinaryFromPackageDir,
 } from "./compiler.js";
 
@@ -1341,7 +1340,7 @@ process.on("message", (task) => {
       const compiler = new PluginCompiler({
         compileTimeoutMs: 250,
         stopTimeoutMs: 10_000,
-        spawnWorker: () => {
+        forkWorker: () => {
           launches += 1;
           return launches === 1 ? stalledWorker : freshWorker;
         },
@@ -1429,9 +1428,9 @@ process.on("message", () => {
       let launches = 0;
       const compiler = new PluginCompiler({
         stopTimeoutMs: 250,
-        spawnWorker: () => {
+        forkWorker: (modulePath, args, options) => {
           launches += 1;
-          return launches === 1 ? hangingWorker : spawnCompilerWorker();
+          return launches === 1 ? hangingWorker : fork(modulePath, args, options);
         },
       });
 
