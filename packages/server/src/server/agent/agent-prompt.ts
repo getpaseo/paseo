@@ -561,11 +561,13 @@ export async function sendPreparedPromptToAgent(
   }
 
   try {
-    await ensureAgentLoaded(params.agentId, {
+    const loaded = await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
       logger: params.logger,
     });
+    if (loaded.pendingImportHandoff)
+      await params.agentManager.acquireImportedSessionForSend(params.agentId);
   } catch (error) {
     // A send that could not load the agent leaves it where it was: still archived.
     // Concurrent sends share this load, so none of them holds a live session.

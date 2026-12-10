@@ -22,6 +22,7 @@ export const PROVIDER_CAPABILITIES = [
   "session.configure",
   "session.launch_wrap",
   "session.list",
+  "session.read_only",
   "session.metrics",
   "session.persistence",
   "session.revert.both",
@@ -391,6 +392,7 @@ export type ProviderInput =
       sessionId: string;
       config: ProviderSessionConfig;
       persistence?: ProviderPersistence;
+      importAccess?: "readOnly" | "handoff";
       history: "replay" | "skip";
     }
   | { type: "session.prompt"; sessionId: string; prompt: ProviderPrompt }
@@ -863,6 +865,7 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
     case "session.open": {
       const capabilities: ProviderCapability[] = [];
       if (input.persistence) capabilities.push("session.persistence");
+      if (input.importAccess) capabilities.push("session.read_only");
       if (input.config.toolPolicy) capabilities.push("permission.tool_policy");
       if (input.config.wrap) capabilities.push("session.launch_wrap");
       return capabilities;
@@ -1128,6 +1131,7 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       sessionId: idSchema,
       config: sessionConfigSchema,
       persistence: persistenceSchema.optional(),
+      importAccess: z.enum(["readOnly", "handoff"]).optional(),
       history: z.enum(["replay", "skip"]),
     })
     .strip(),

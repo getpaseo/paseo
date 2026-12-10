@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
+import { rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -193,10 +194,17 @@ describe("Codex custom provider import list", () => {
         { config, storedConfig: config },
       );
       const requestsBeforeImportedTurn = requestCount();
+      await imported.session.close();
+      const writer = await customCodex.resumeSession(
+        imported.persistence,
+        imported.config,
+        undefined,
+        { importAccess: "handoff" },
+      );
       try {
-        await imported.session.run("hello again after import");
+        await writer.run("hello again after import");
       } finally {
-        await imported.session.close();
+        await writer.close();
       }
       expect(requestCount()).toBeGreaterThan(requestsBeforeImportedTurn);
     },
@@ -204,7 +212,7 @@ describe("Codex custom provider import list", () => {
   );
 });
 
-async function seedNativePlanThread(cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
+async function seedNativePlanThread(cwd: string, env: NodeJS.ProcessEnv) {
   const child = await spawnProcess("codex", ["app-server"], { cwd, env, stdio: "pipe" });
   const seed = new CodexAppServerClient(child, createTestLogger());
   try {
@@ -235,9 +243,10 @@ async function seedNativePlanThread(cwd: string, env: NodeJS.ProcessEnv): Promis
     expect(
       await withTimeout(completed.promise, 15_000, "Native Codex turn did not finish"),
     ).toMatchObject({ turn: { status: "completed" } });
-    return thread.id;
-  } finally {
+    return { sessionId: thread.id, owner: seed };
+  } catch (error) {
     await seed.dispose();
+    throw error;
   }
 }
 
@@ -246,6 +255,7 @@ test("import preserves the Codex thread model, reasoning effort, and Plan mode",
   mkdirSync(artifacts, { recursive: true });
   const cwd = mkdtempSync(path.join(artifacts, "codex-import-settings-"));
   const endpoint = await startResponsesEndpoint();
+  let owner: CodexAppServerClient | undefined;
   try {
     writeFileSync(
       path.join(cwd, "config.toml"),
@@ -260,24 +270,54 @@ test("import preserves the Codex thread model, reasoning effort, and Plan mode",
       ].join("\n"),
     );
     const env = { ...process.env, CODEX_HOME: cwd };
-    const sessionId = await seedNativePlanThread(cwd, env);
+    const seeded = await seedNativePlanThread(cwd, env);
+    const { sessionId } = seeded;
+    owner = seeded.owner;
     const expectedRequest = { model: "gpt-5.4", reasoning: { effort: "high" } };
     expect(endpoint.lastRequest()).toMatchObject(expectedRequest);
     const daemon = await createTestPaseoDaemon({
       agentClients: {},
       providerOverrides: { codex: { env: { CODEX_HOME: cwd }, options: { service_tier: "fast" } } },
-      paseoHomeRoot: cwd,
     });
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     try {
       await client.connect();
       const agent = await client.importAgent({ provider: "codex", sessionId, cwd });
+      // Reopening a tab or archiving its Paseo record must not claim or archive the terminal session.
+      await daemon.daemon.agentManager.archiveSnapshot(agent.id, new Date().toISOString());
+      await daemon.daemon.agentManager.unarchiveSnapshot(agent.id);
+      await client.listCommands(agent.id);
       const previousRequests = endpoint.requestCount();
-      await client.sendAgentMessage(agent.id, "Reply done again.");
+      const retry = { messageId: crypto.randomUUID() };
+      try {
+        await expect(client.sendAgentMessage(agent.id, "Reply done again.", retry)).rejects.toThrow(
+          /close it there/i,
+        );
+        expect(endpoint.requestCount()).toBe(previousRequests);
+        const completed = Promise.withResolvers<void>();
+        owner.setNotificationHandler((method) => {
+          if (method === "turn/completed") completed.resolve();
+        });
+        await owner.request("turn/start", {
+          threadId: sessionId,
+          input: [{ type: "text", text: "Continue in the terminal." }],
+        });
+        await withTimeout(
+          completed.promise,
+          15_000,
+          "The terminal lost control of its conversation",
+        );
+        expect(endpoint.lastRequest()).toMatchObject(expectedRequest);
+      } finally {
+        await owner.dispose();
+        owner = undefined;
+      }
+      const beforeHandoff = endpoint.requestCount();
+      await client.sendAgentMessage(agent.id, "Reply done again.", retry);
       expect(await client.waitForFinish(agent.id, 30_000)).toMatchObject({ status: "idle" });
-      expect(endpoint.requestCount()).toBeGreaterThan(previousRequests);
+      expect(endpoint.requestCount()).toBe(beforeHandoff + 1);
       expect(endpoint.lastRequest()).toMatchObject(expectedRequest);
-      expect(agent).toMatchObject({
+      expect((await client.fetchAgent(agent.id)).agent).toMatchObject({
         model: "gpt-5.4",
         thinkingOptionId: "high",
         runtimeInfo: { extra: { collaborationMode: "Plan" } },
@@ -297,7 +337,8 @@ test("import preserves the Codex thread model, reasoning effort, and Plan mode",
       await daemon.close();
     }
   } finally {
+    await owner?.dispose();
     await closeServer(endpoint.server);
-    rmSync(cwd, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 60_000);

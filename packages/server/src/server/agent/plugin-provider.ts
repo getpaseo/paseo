@@ -54,6 +54,7 @@ import type {
   AgentPersistenceHandle,
   AgentPromptInput,
   AgentRunOptions,
+  AgentResumeSessionOptions,
   AgentRunResult,
   AgentSession,
   AgentSessionConfig,
@@ -136,6 +137,7 @@ interface PendingOpenDescendantState {
 }
 
 interface OpenProviderSessionInput {
+  importAccess?: "readOnly" | "handoff";
   sessionId: string;
   config: ProviderSessionConfig;
   persistence?: ProviderPersistence;
@@ -464,6 +466,7 @@ class ProviderRuntime {
         sessionId: input.sessionId,
         config: input.config,
         persistence: input.persistence,
+        ...(input.importAccess ? { importAccess: input.importAccess } : {}),
         history: input.history,
       });
       await ready;
@@ -1266,6 +1269,7 @@ class PluginAgentClient implements AgentClient {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
+    options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     if (!overrides?.cwd) {
       throw new Error(`Plugin provider '${this.provider}' requires cwd to resume a session`);
@@ -1274,6 +1278,7 @@ class PluginAgentClient implements AgentClient {
       config: { ...overrides, provider: this.provider, cwd: overrides.cwd },
       launchContext,
       persistence: decodePersistence(handle),
+      importAccess: options?.importAccess,
       history: "replay",
       persist: true,
     });
@@ -1350,6 +1355,14 @@ class PluginAgentClient implements AgentClient {
     }));
   }
 
+  async canImportReadOnly(): Promise<boolean> {
+    const supported = (await this.runtime.connectedCapabilities()).includes("session.read_only");
+    if (!supported && this.provider === "muse") {
+      throw new Error("Update the Muse provider to import a session without taking control of it.");
+    }
+    return supported;
+  }
+
   async importSession(
     input: ImportProviderSessionInput,
     context: ImportProviderSessionContext,
@@ -1358,6 +1371,7 @@ class PluginAgentClient implements AgentClient {
       config: { ...context.config, provider: this.provider, cwd: input.cwd },
       launchContext: context.launchContext,
       persistence: decodePersistenceId(input.providerHandleId),
+      importAccess: (context.readOnly ?? (await this.canImportReadOnly())) ? "readOnly" : undefined,
       history: "replay",
       persist: true,
     });
@@ -1388,6 +1402,7 @@ class PluginAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext;
     persistence?: ProviderPersistence;
     history: "replay" | "skip";
+    importAccess?: OpenProviderSessionInput["importAccess"];
     persist: boolean;
   }): Promise<PluginAgentSession> {
     const sessionId = randomUUID();
@@ -1396,6 +1411,7 @@ class PluginAgentClient implements AgentClient {
       config: mapSessionConfig(input.config, input.launchContext, input.persist),
       persistence: input.persistence,
       history: input.history,
+      importAccess: input.importAccess,
     });
     const forget = () => {
       for (const [id, owner] of this.rootsBySession) {

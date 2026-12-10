@@ -379,6 +379,8 @@ when `session.open.persistence` is absent. Resume the identified native session 
 Return an opaque persistence value in `session.opened` or `session.persistence`; Paseo stores it
 without inspecting it.
 
+Offer `session.read_only` if the provider can read a stored conversation while another client owns it. On `session.open` with `importAccess: "readOnly"`, use a native history read. Leave pending approvals, settings, and the writer lease with the owner. On `importAccess: "handoff"`, acquire the same conversation for writing and surface a busy response if another client still holds it. Preserve its current settings.
+
 When `history` is `"replay"`, publish the native session's existing `timeline.item` snapshots before
 `session.ready`. Use `history: "skip"` to open without replaying old rows.
 

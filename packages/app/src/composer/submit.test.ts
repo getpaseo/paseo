@@ -222,7 +222,7 @@ describe("submitAgentInput", () => {
     await expect(submit()).resolves.toBe("failed");
 
     expect(composer).toEqual({
-      text: "queued message",
+      text: "  queued message  ",
       attachments: [{ id: "img-1" }],
       error: "Host disconnected",
       draft: "active",
@@ -264,7 +264,7 @@ describe("submitAgentInput", () => {
 
     expect(onSubmitError).toHaveBeenCalledWith(submitError);
     expect(setUserInput).toHaveBeenNthCalledWith(1, "");
-    expect(setUserInput).toHaveBeenNthCalledWith(2, "hello world");
+    expect(setUserInput).toHaveBeenNthCalledWith(2, "  hello world  ");
     expect(setAttachments).toHaveBeenNthCalledWith(1, []);
     expect(setAttachments).toHaveBeenNthCalledWith(2, attachments);
     expect(setSendError).toHaveBeenNthCalledWith(1, null);
@@ -302,7 +302,7 @@ describe("submitAgentInput", () => {
     ).resolves.toBe("failed");
 
     expect(setUserInput).toHaveBeenNthCalledWith(1, "");
-    expect(setUserInput).toHaveBeenNthCalledWith(2, "steer this turn");
+    expect(setUserInput).toHaveBeenNthCalledWith(2, "  steer this turn  ");
     expect(setAttachments).toHaveBeenNthCalledWith(1, []);
     expect(setAttachments).toHaveBeenNthCalledWith(2, [{ id: "img-1" }]);
     expect(setSendError).toHaveBeenLastCalledWith("connection lost after delivery");

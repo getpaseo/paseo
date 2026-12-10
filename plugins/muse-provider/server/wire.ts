@@ -133,7 +133,11 @@ export const sessionSchema = z.object({
   }),
   viewCursor: z.string(),
   history: z
-    .object({ mode: z.string(), items: z.array(itemSchema).nullable().default([]) })
+    .object({
+      mode: z.string(),
+      items: z.array(itemSchema).nullable().default([]),
+      snapshot: z.object({ state: z.object({ items: z.array(itemSchema) }) }).nullish(),
+    })
     .optional(),
   pendingRequests: z
     .array(

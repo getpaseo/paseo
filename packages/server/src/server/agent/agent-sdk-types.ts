@@ -672,6 +672,7 @@ export interface ImportProviderSessionInput {
 }
 
 export interface ImportProviderSessionContext {
+  readOnly?: boolean;
   config: AgentSessionConfig;
   storedConfig: AgentSessionConfig;
   launchContext?: AgentLaunchContext;
@@ -816,6 +817,8 @@ export type AgentResumePurpose = "interactive" | "history";
 
 /** Runtime-only intent for a persisted-session resume. Never persist this option. */
 export interface AgentResumeSessionOptions {
+  /** A read-only import stays detached until a send explicitly claims the native writer. */
+  importAccess?: "readOnly" | "handoff";
   /** Defaults to interactive. History loading may be read-only for archived native sessions. */
   purpose?: AgentResumePurpose;
   /** See AgentCreateSessionOptions.configuredModelIds. */
@@ -1098,6 +1101,7 @@ export interface AgentClient {
   listImportableSessions?(
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]>;
+  canImportReadOnly?(): boolean | Promise<boolean>;
   importSession?(
     input: ImportProviderSessionInput,
     context: ImportProviderSessionContext,

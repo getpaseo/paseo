@@ -94,7 +94,8 @@ async function harness(
       mode = "onRequest",
       model = "meta/muse-spark-1.3",
       systemPrompt = "Test instructions",
-    }: { mode?: string; model?: string | null; systemPrompt?: string } = {},
+      readOnly = false,
+    }: { mode?: string; model?: string | null; systemPrompt?: string; readOnly?: boolean } = {},
   ) {
     await send({
       type: "session.open",
@@ -113,6 +114,7 @@ async function harness(
         systemPrompt,
       },
       persistence,
+      ...(readOnly ? { importAccess: "readOnly" as const } : {}),
       history: "replay",
     });
     return wait((event) => event.type === "session.ready" || event.type === "request.failed");
@@ -502,6 +504,33 @@ test("resume restores earlier messages and sends the current system prompt once"
     ],
     [{ type: "text", text: "hello" }],
   ]);
+});
+
+test("read-only import shows the saved Muse transcript without claiming the terminal session or answering its approval", async () => {
+  const h = await harness("resume-without-cursor");
+  const opened = await h.open(
+    { version: 1, data: { sessionId: "terminal-session" } },
+    { readOnly: true, mode: "allowAll" },
+  );
+  expect(opened, JSON.stringify(opened)).toMatchObject({ type: "session.ready" });
+  expect(h.events).toContainEqual(
+    expect.objectContaining({
+      type: "timeline.item",
+      item: expect.objectContaining({ type: "assistant_message", text: "RESUME_MARKER_OK" }),
+    }),
+  );
+  expect(
+    h.events.filter((e) => e.type === "session.permission_requested" || e.type === "session.turn"),
+  ).toEqual([]);
+  expect((await h.recorded()).filter((f) => f.method).map((f) => f.method)).toEqual([
+    "initialize",
+    "initialized",
+    "session/read",
+  ]);
+  expect((await h.recorded()).find((f) => f.method === "session/read").params).toEqual({
+    sessionId: "terminal-session",
+    excludeItems: false,
+  });
 });
 
 for (const cursor of [undefined, "v:old:7"]) {

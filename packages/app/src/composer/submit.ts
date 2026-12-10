@@ -109,7 +109,7 @@ export async function submitAgentInput<TAttachment>(
     } catch (error) {
       input.onSubmitError?.(error);
       if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
-        input.setUserInput(trimmedMessage);
+        input.setUserInput(input.message);
         input.setAttachments(attachments);
       }
       input.setSendError(

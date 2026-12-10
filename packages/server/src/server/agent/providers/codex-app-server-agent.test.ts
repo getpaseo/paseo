@@ -2122,9 +2122,26 @@ describe("Codex app-server provider", () => {
         { config, storedConfig: config },
       );
 
+      expect(appServer.requests().map((request) => request.method)).toContain("thread/read");
+      expect(appServer.requests().map((request) => request.method)).not.toContain("thread/resume");
+      await imported.session.close();
+      const handoff = createFakeCodexAppServer({
+        "config/read": () => ({
+          config: { model: configuredModel, model_reasoning_effort: "low" },
+        }),
+        "collaborationMode/list": () => ({
+          data: [{ name: "Code", mode: "default", model: null, reasoning_effort: null }],
+        }),
+      });
+      const writer = await createProviderWithFakeAppServer(handoff).resumeSession(
+        imported.persistence,
+        imported.config,
+        undefined,
+        { importAccess: "handoff" },
+      );
       try {
-        await imported.session.startTurn("first follow-up after import");
-        await expect(appServer.waitForTurnStart()).resolves.toMatchObject({
+        await writer.startTurn("first follow-up after import");
+        await expect(handoff.waitForTurnStart()).resolves.toMatchObject({
           threadId: "native-thread",
           model: configuredModel ?? "gpt-5.4",
           effort: "low",
@@ -2134,8 +2151,9 @@ describe("Codex app-server provider", () => {
           },
         });
         appServer.assertNoErrors();
+        handoff.assertNoErrors();
       } finally {
-        await imported.session.close();
+        await writer.close();
       }
     },
   );

@@ -175,7 +175,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isArchivedCodexThreadResumeError(error: unknown, threadId: string): boolean {
+function shouldRestoreArchivedCodexThread(
+  error: unknown,
+  threadId: string,
+  externalImport: boolean,
+): boolean {
+  if (externalImport) return false;
   if (!(error instanceof Error)) return false;
   const expectedMessage =
     `session ${threadId} is archived. ` +
@@ -4739,7 +4744,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     } catch (error) {
       const threadId = this.currentThreadId;
       const message = error instanceof Error ? error.message : String(error);
-      if (isArchivedCodexThreadResumeError(error, threadId)) {
+      if (shouldRestoreArchivedCodexThread(error, threadId, this.readImportedSettings)) {
         try {
           await this.client.request("thread/unarchive", { threadId });
         } catch (unarchiveError) {
@@ -8982,7 +8987,13 @@ export class CodexAppServerAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
-    return this.openResumedSession({ handle, overrides, launchContext, options });
+    return this.openResumedSession({
+      handle,
+      overrides,
+      launchContext,
+      options,
+      readImportedSettings: options?.importAccess === "handoff",
+    });
   }
 
   private async openResumedSession({
@@ -9093,6 +9104,10 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
+  canImportReadOnly(): boolean {
+    return true;
+  }
+
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
     const imported = await importSessionFromPersistence({
       provider: CODEX_PROVIDER,
@@ -9103,7 +9118,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           handle,
           overrides: config,
           launchContext,
-          readImportedSettings: true,
+          options: { purpose: "history" },
         }),
     });
     try {

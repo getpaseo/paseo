@@ -601,6 +601,7 @@ function wrapClientProvider(
       ? async (options) =>
           await listImportableSessions({ ...options, providerOptions: configuredDefaults() })
       : undefined,
+    canImportReadOnly: inner.canImportReadOnly?.bind(inner),
     importSession: importSession
       ? async (input, context) => {
           const imported = await importSession(input, {

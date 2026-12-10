@@ -18,6 +18,7 @@ import { MuseError, actionableError } from "./errors.js";
 import { Timeline, todoItem } from "./timeline.js";
 import { modes, efforts, presentCatalog } from "./catalog.js";
 import {
+  pageSchema,
   pendingSchema,
   itemNotificationSchema,
   approvalResolvedSchema,
@@ -57,6 +58,7 @@ function tokenUsage(input: unknown): ProviderUsage {
 }
 
 interface SessionOptions {
+  readOnly: boolean;
   serveArgs: string[];
   id: string;
   config: ProviderSessionConfig;
@@ -95,6 +97,10 @@ export class Session {
     reject(error: Error): void;
   } | null = null;
 
+  get readOnly(): boolean {
+    return this.options.readOnly;
+  }
+
   constructor(private readonly options: SessionOptions) {
     this.config = options.config;
     this.host = new MspConnection({
@@ -104,6 +110,7 @@ export class Session {
       serveArgs: options.serveArgs,
     });
     this.host.onNotification((notification) => {
+      if (this.readOnly) return;
       if (this.opening) this.buffered.push(notification);
       else this.enqueue(notification);
     });
@@ -114,38 +121,7 @@ export class Session {
 
   async open(input: Extract<ProviderInput, { type: "session.open" }>): Promise<void> {
     await this.host.initialize();
-    const mcpServers = Object.fromEntries(
-      Object.entries(this.config.mcpServers).map(([id, server]) => [id, mcpServer(server)]),
-    );
-    let response;
-    if (input.persistence) {
-      if (input.persistence.version !== 1)
-        throw new MuseError("invalidPersistence", "Unsupported Muse persistence version");
-      const saved = persistenceSchema.parse(input.persistence.data);
-      // A fresh timeline needs history. MSP cursor resumes return only the suffix,
-      // so even legacy persistence cursors cannot restore this session's projection.
-      response = await this.host.command(
-        "session/resume",
-        { sessionId: saved.sessionId, config: { mcpServers } },
-        sessionSchema,
-      );
-      this.config = {
-        ...this.config,
-        model: this.config.model ?? saved.model,
-        thinkingOption: this.config.thinkingOption ?? saved.thinkingOption,
-      };
-    } else {
-      response = await this.host.command(
-        "session/start",
-        {
-          workspaceRoot: this.config.cwd,
-          modelId: this.config.model,
-          approvalMode: approvalModeSchema.parse(this.config.mode ?? "onRequest"),
-          config: { mcpServers },
-        },
-        sessionSchema,
-      );
-    }
+    const response = await this.openNative(input);
     if (!response.viewCursor)
       throw new MuseError(
         "emptyViewCursor",
@@ -186,6 +162,7 @@ export class Session {
       model: response.session.modelId ?? this.config.model,
       mode: response.session.approvalMode?.mode ?? this.config.mode ?? "onRequest",
     };
+
     this.options.emit({
       type: "session.opened",
       requestId: input.requestId,
@@ -195,19 +172,18 @@ export class Session {
       capabilities: this.options.capabilities,
       persistence: this.persistence(),
     });
-    if (input.history === "replay" && response.history?.mode === "inline") {
-      if (!response.history.items)
-        throw new MuseError("invalidHistory", "Muse inline history has no items");
-      for (const item of response.history.items) await this.fold(item);
-    }
-    await this.restorePending(response.pendingRequests);
+    if (input.history === "replay")
+      await this.replayHistory(response, input.importAccess !== undefined);
+    if (!this.readOnly) await this.restorePending(response.pendingRequests);
     // Inline history precedes suffix events; replayed turn terminals do not own a fresh run.
     this.opening = false;
     for (const notification of this.buffered) this.enqueue(notification);
     this.buffered.length = 0;
     await this.notifications;
-    await this.readCatalog();
-    await this.live().commands.refresh();
+    if (!this.readOnly) {
+      await this.readCatalog(input.importAccess !== "handoff");
+      await this.live().commands.refresh();
+    }
     this.publishPersistence();
     this.publishConfig();
     this.options.emit({
@@ -215,6 +191,104 @@ export class Session {
       requestId: input.requestId,
       sessionId: this.options.id,
     });
+  }
+
+  private async openNative(input: Extract<ProviderInput, { type: "session.open" }>) {
+    const mcpServers = Object.fromEntries(
+      Object.entries(this.config.mcpServers).map(([id, server]) => [id, mcpServer(server)]),
+    );
+    if (this.readOnly && !input.persistence)
+      throw new MuseError(
+        "invalidPersistence",
+        "A read-only import requires a saved Muse session.",
+      );
+    let response;
+    if (input.persistence) {
+      if (input.persistence.version !== 1)
+        throw new MuseError("invalidPersistence", "Unsupported Muse persistence version");
+      const saved = persistenceSchema.parse(input.persistence.data);
+      // A fresh timeline needs history. MSP cursor resumes return only the suffix,
+      // so even legacy persistence cursors cannot restore this session's projection.
+      response = this.readOnly
+        ? await this.host.request(
+            "session/read",
+            { sessionId: saved.sessionId, excludeItems: false },
+            sessionSchema,
+          )
+        : await this.host.command(
+            "session/resume",
+            { sessionId: saved.sessionId, config: { mcpServers } },
+            sessionSchema,
+          );
+      if (input.importAccess && response.session.sessionId !== saved.sessionId)
+        throw new MuseError("invalidPersistence", "Muse returned a different session.");
+      this.config = {
+        ...this.config,
+        model: this.config.model ?? saved.model,
+        thinkingOption:
+          input.importAccess === "handoff"
+            ? undefined
+            : (this.config.thinkingOption ?? saved.thinkingOption),
+      };
+    } else {
+      response = await this.host.command(
+        "session/start",
+        {
+          workspaceRoot: this.config.cwd,
+          modelId: this.config.model,
+          approvalMode: approvalModeSchema.parse(this.config.mode ?? "onRequest"),
+          config: { mcpServers },
+        },
+        sessionSchema,
+      );
+    }
+    return response;
+  }
+
+  private async replayHistory(
+    response: z.infer<typeof sessionSchema>,
+    imported: boolean,
+  ): Promise<void> {
+    const history = response.history;
+    let items = imported ? history?.snapshot?.state.items : undefined;
+    if (history?.mode === "inline") {
+      if (!history.items) throw new MuseError("invalidHistory", "Muse inline history has no items");
+      items = history.items;
+    }
+    if (items) {
+      for (const item of items) await this.fold(item);
+    } else if (imported) {
+      await this.readSavedItems(response.session.sessionId, response.viewCursor);
+    }
+  }
+
+  // Approval and turn events on this page belong to the terminal. Project only transcript items.
+  private async readSavedItems(sessionId: string, head: string): Promise<void> {
+    let cursor: string | undefined;
+    do {
+      const page = await this.host.request(
+        "view/page",
+        { sessionId, cursor, direction: "forward", limit: 1000 },
+        pageSchema,
+      );
+      for (const event of page.events) {
+        if (event.params.sessionId !== sessionId) continue;
+        switch (event.method) {
+          case "item/started":
+          case "item/updated":
+          case "item/completed":
+            await this.fold(itemNotificationSchema.parse(event.params).item);
+            break;
+          case "item/delta":
+            this.live().timeline.delta(deltaSchema.parse(event.params));
+            break;
+        }
+        if (event.params.viewCursor === head) return;
+      }
+      if (page.nextCursor && page.nextCursor === cursor)
+        throw new MuseError("invalidHistory", "Muse history cursor did not advance.");
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
   }
 
   private live(): Live {
@@ -234,7 +308,7 @@ export class Session {
     for (const approval of pending.approvals) await this.permission(approval);
     for (const question of pending.userInputs) this.live().questions.requested(question);
   }
-  private async readCatalog(): Promise<void> {
+  private async readCatalog(useDefaultEffort: boolean): Promise<void> {
     this.catalog = presentCatalog(
       await this.host.request("model/list", { sessionId: this.live().nativeId }, catalogSchema),
     );
@@ -243,7 +317,9 @@ export class Session {
     this.config = {
       ...this.config,
       model,
-      thinkingOption: this.config.thinkingOption ?? selected?.defaultThinkingOptionId,
+      thinkingOption:
+        this.config.thinkingOption ??
+        (useDefaultEffort ? selected?.defaultThinkingOptionId : undefined),
     };
   }
 
