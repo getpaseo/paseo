@@ -31,7 +31,15 @@ import {
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import { ShellLayoutFreezeBoundary, ShellLayoutProvider, useShellLayout } from "./provider";
+import {
+  ShellLayoutFreezeBoundary,
+  ShellLayoutProvider,
+  useEffectiveOverlay,
+  useGetLeadingPresentation,
+  useIsLeadingDocked,
+  useShellLayout,
+} from "./provider";
+import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import { CenterSlot, RegionSlot } from "./region-slot";
 import type { ShellIntent } from "./types";
 import { ZERO_SAFE_AREA_INSETS } from "./viewport-model";
@@ -991,5 +999,236 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     await setBrowserViewport(480, 800);
     await expect.poll(() => Math.round(schedulesRoot!.getBoundingClientRect().width)).toBe(480);
     expect(container.querySelector('[data-testid="themed-screen-draft"]')).toBe(schedulesInput);
+  });
+});
+
+describe("ShellLayout subscription isolation (R2 + R3)", () => {
+  it("does not re-render useIsLeadingDocked consumers on overlay <-> hidden while useGetLeadingPresentation stays current", async () => {
+    await setBrowserViewport(1280, 800);
+
+    let dockConsumerRenders = 0;
+    let latestDocked = false;
+    let latestGetter: (() => string) | null = null;
+
+    const MemoDockConsumer = React.memo(function MemoDockConsumer() {
+      dockConsumerRenders += 1;
+      latestDocked = useIsLeadingDocked();
+      latestGetter = useGetLeadingPresentation();
+      return <Text testID="dock-state">{latestDocked ? "dock" : "non-dock"}</Text>;
+    });
+
+    function Harness({
+      chromeEnabled,
+      leadingWantedDocked,
+    }: {
+      chromeEnabled: boolean;
+      leadingWantedDocked: boolean;
+    }) {
+      const intent = useMemo(
+        () =>
+          makeIntent({
+            chromeEnabled,
+            leadingWantedDocked,
+            activeOverlay: chromeEnabled && !leadingWantedDocked ? "leading" : "none",
+          }),
+        [chromeEnabled, leadingWantedDocked],
+      );
+      const children = useMemo(() => <MemoDockConsumer />, []);
+      return (
+        <ViewportProvider>
+          <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+            {children}
+          </ShellLayoutProvider>
+        </ViewportProvider>
+      );
+    }
+
+    await act(async () => {
+      root.render(<Harness chromeEnabled leadingWantedDocked={false} />);
+    });
+    expect(dockConsumerRenders).toBe(1);
+    expect(latestDocked).toBe(false);
+    expect(latestGetter!()).toBe("overlay");
+
+    // overlay -> hidden: boolean docked remains false -> 0 re-renders, imperative getter updates.
+    await act(async () => {
+      root.render(<Harness chromeEnabled={false} leadingWantedDocked={false} />);
+    });
+    expect(dockConsumerRenders).toBe(1);
+    expect(latestGetter!()).toBe("hidden");
+
+    // hidden -> overlay: boolean docked remains false -> 0 re-renders, imperative getter updates.
+    await act(async () => {
+      root.render(<Harness chromeEnabled leadingWantedDocked={false} />);
+    });
+    expect(dockConsumerRenders).toBe(1);
+    expect(latestGetter!()).toBe("overlay");
+
+    // overlay -> dock: boolean docked flips false -> true -> 1 re-render.
+    await act(async () => {
+      root.render(<Harness chromeEnabled leadingWantedDocked />);
+    });
+    expect(dockConsumerRenders).toBe(2);
+    expect(latestDocked).toBe(true);
+    expect(latestGetter!()).toBe("dock");
+
+    // dock -> overlay: boolean docked flips true -> false -> 1 re-render.
+    await act(async () => {
+      root.render(<Harness chromeEnabled leadingWantedDocked={false} />);
+    });
+    expect(dockConsumerRenders).toBe(3);
+    expect(latestDocked).toBe(false);
+    expect(latestGetter!()).toBe("overlay");
+  });
+
+  it("does not re-render useWorkspaceRowPress consumers on overlay <-> hidden transitions while re-rendering on dock <-> overlay", async () => {
+    await setBrowserViewport(1280, 800);
+
+    let rowRenderCount = 0;
+    let latestDelayPressIn: number | undefined;
+    let navigated = 0;
+    let latestPress: ReturnType<typeof useWorkspaceRowPress> | null = null;
+
+    const MemoRowConsumer = React.memo(function MemoRowConsumer() {
+      rowRenderCount += 1;
+      const press = useWorkspaceRowPress({
+        onPress: () => {
+          navigated += 1;
+        },
+        selected: false,
+      });
+      latestDelayPressIn = press.delayPressIn;
+      latestPress = press;
+      return <View testID="row-press-probe">{press.feedback}</View>;
+    });
+
+    function Harness({
+      chromeEnabled,
+      leadingWantedDocked,
+    }: {
+      chromeEnabled: boolean;
+      leadingWantedDocked: boolean;
+    }) {
+      const intent = useMemo(
+        () =>
+          makeIntent({
+            chromeEnabled,
+            leadingWantedDocked,
+            activeOverlay: chromeEnabled && !leadingWantedDocked ? "leading" : "none",
+          }),
+        [chromeEnabled, leadingWantedDocked],
+      );
+      const children = useMemo(() => <MemoRowConsumer />, []);
+      return (
+        <ViewportProvider>
+          <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+            {children}
+          </ShellLayoutProvider>
+        </ViewportProvider>
+      );
+    }
+
+    await act(async () => {
+      root.render(<Harness chromeEnabled leadingWantedDocked={false} />);
+    });
+    expect(rowRenderCount).toBe(1);
+    expect(latestDelayPressIn).toBeUndefined();
+
+    // overlay -> hidden: docked stays false, so the row must not re-render.
+    await act(async () => {
+      root.render(<Harness chromeEnabled={false} leadingWantedDocked={false} />);
+    });
+    expect(rowRenderCount).toBe(1);
+
+    // Calling handlePress on hidden native/web behavior reads current "hidden" presentation imperatively:
+    // mouse press-down must not open a hidden sidebar.
+    const fakeMouseEvent = {
+      nativeEvent: { button: 0 },
+    } as unknown as Parameters<NonNullable<typeof latestPress>["onPressIn"]>[0];
+    expect(latestPress!.onPressIn(fakeMouseEvent)).toBe(false);
+    expect(navigated).toBe(0);
+
+    // hidden -> overlay: still not docked, so still 0 extra renders.
+    await act(async () => {
+      root.render(<Harness chromeEnabled leadingWantedDocked={false} />);
+    });
+    expect(rowRenderCount).toBe(1);
+
+    // overlay -> dock: docked flips false -> true, so the row re-renders once with delayPressIn=0.
+    await act(async () => {
+      root.render(<Harness chromeEnabled leadingWantedDocked />);
+    });
+    expect(rowRenderCount).toBe(2);
+    expect(latestDelayPressIn).toBe(0);
+    expect(latestPress!.onPressIn(fakeMouseEvent)).toBe(true);
+    expect(navigated).toBe(1);
+  });
+
+  it("does not re-render structural useShellLayout consumers when effectiveOverlay toggles", async () => {
+    await setBrowserViewport(480, 800);
+
+    let structuralRenderCount = 0;
+    let overlayRenderCount = 0;
+    const observedOverlays: string[] = [];
+
+    const MemoStructuralConsumer = React.memo(function MemoStructuralConsumer() {
+      structuralRenderCount += 1;
+      const layout = useShellLayout();
+      return <Text testID="structural-placement">{layout.leading.placement}</Text>;
+    });
+
+    const MemoOverlayConsumer = React.memo(function MemoOverlayConsumer() {
+      overlayRenderCount += 1;
+      const overlay = useEffectiveOverlay();
+      observedOverlays.push(overlay);
+      return <Text testID="overlay-target">{overlay}</Text>;
+    });
+
+    function Harness({ activeOverlay }: { activeOverlay: ShellIntent["activeOverlay"] }) {
+      const intent = useMemo(
+        () =>
+          makeIntent({
+            leadingWantedDocked: false,
+            activeOverlay,
+          }),
+        [activeOverlay],
+      );
+      const children = useMemo(
+        () => (
+          <>
+            <MemoStructuralConsumer />
+            <MemoOverlayConsumer />
+          </>
+        ),
+        [],
+      );
+      return (
+        <ViewportProvider>
+          <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+            {children}
+          </ShellLayoutProvider>
+        </ViewportProvider>
+      );
+    }
+
+    await act(async () => {
+      root.render(<Harness activeOverlay="none" />);
+    });
+    expect(structuralRenderCount).toBe(1);
+    expect(overlayRenderCount).toBe(1);
+
+    await act(async () => {
+      root.render(<Harness activeOverlay="leading" />);
+    });
+    expect(observedOverlays).toEqual(["none", "leading"]);
+    expect(overlayRenderCount).toBe(2);
+    expect(structuralRenderCount).toBe(1);
+
+    await act(async () => {
+      root.render(<Harness activeOverlay="none" />);
+    });
+    expect(observedOverlays).toEqual(["none", "leading", "none"]);
+    expect(overlayRenderCount).toBe(3);
+    expect(structuralRenderCount).toBe(1);
   });
 });

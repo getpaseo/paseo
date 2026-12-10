@@ -132,3 +132,6 @@ export interface ShellLayout {
   readonly trailing: TrailingRegionGeometry;
   readonly chromeCorners: ShellChromeCornersLayout;
 }
+
+/** Structural shell geometry without high-frequency overlay open/close state (`useEffectiveOverlay`). */
+export type ShellStructuralLayout = Omit<ShellLayout, "effectiveOverlay">;
