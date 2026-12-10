@@ -2296,7 +2296,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         ) {
           distribution.legacyFallback.push({
             target: entry.target,
-            mayUseRest: repository.data.isFork || Boolean(entry.headRepositoryOwner),
+            mayUseRest: Boolean(repository.data.isFork) && !entry.headRepositoryOwner,
           });
         } else {
           finalizeBatchPollTarget({
