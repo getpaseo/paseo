@@ -1824,26 +1824,6 @@ export const ru: TranslationResources = {
       loadFailed: "Не удалось загрузить журналы демона: {{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Добавить проект",
-        description: "Откройте папку на своем компьютере",
-      },
-      importSession: {
-        title: "Импортировать сессию",
-        description: "Импортируйте недавние сессии из внешних CLI",
-      },
-      setupProviders: {
-        title: "Настроить провайдеров",
-        description: "Настройте Claude Code, Codex и другие провайдеры",
-      },
-      pairDevice: {
-        title: "Подключить устройство",
-        description: "Подключите свой телефон к этому демону",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "Введите текст для поиска...",
     browse: "Обзор…",

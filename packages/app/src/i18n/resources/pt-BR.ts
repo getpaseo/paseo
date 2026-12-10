@@ -1826,26 +1826,6 @@ export const ptBR: TranslationResources = {
       loadFailed: "Não foi possível carregar logs do daemon: {{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Adicionar um projeto",
-        description: "Abra uma pasta na sua máquina",
-      },
-      importSession: {
-        title: "Importar sessão",
-        description: "Importe sessões externas recentes da CLI",
-      },
-      setupProviders: {
-        title: "Configurar provedores",
-        description: "Configure Claude Code, Codex e outros",
-      },
-      pairDevice: {
-        title: "Parear dispositivo",
-        description: "Conecte seu celular a este daemon",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "Digite para pesquisar...",
     browse: "Procurar…",

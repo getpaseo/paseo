@@ -8,7 +8,7 @@ import {
 
 describe("settings sidebar presentation", () => {
   afterEach(() => {
-    settingsPresentation.enterRoute({ key: "reset", pathname: "/open-project" }, null);
+    settingsPresentation.enterRoute({ key: "reset", pathname: "/new" }, null);
     settingsPresentation.clearSidebarVisit();
   });
 

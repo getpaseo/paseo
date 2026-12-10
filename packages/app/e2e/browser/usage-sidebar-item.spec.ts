@@ -63,7 +63,7 @@ import { seedDockedSidebarWidth } from "../support/helpers/sidebar-footer-overfl
 import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { createTempGitRepo } from "../support/helpers/workspace";
-import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 
 const WIDE = { width: 1440, height: 900 };
 const COMPACT = { width: 390, height: 844 };
@@ -188,7 +188,7 @@ test.describe("Usage item", () => {
     await page.setViewportSize(COMPACT);
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
     await gotoAppShell(page);
-    await openCompactSettings(page, buildOpenProjectRoute());
+    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
     await openSettingsHostSection(page, getServerId(), "usage");
     await expect(page.getByTestId("usage-card").getByText("31% used")).toBeVisible();
     await expect(usageItem(page)).toHaveCount(0);

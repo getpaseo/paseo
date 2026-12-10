@@ -1777,26 +1777,6 @@ export const zhCN: TranslationResources = {
       loadFailed: "无法加载 daemon 日志：{{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "添加 project",
-        description: "打开此机器上的文件夹",
-      },
-      importSession: {
-        title: "导入会话",
-        description: "导入最近的外部 CLI 会话",
-      },
-      setupProviders: {
-        title: "设置 providers",
-        description: "配置 Claude Code、Codex 等",
-      },
-      pairDevice: {
-        title: "配对设备",
-        description: "将手机连接到此 daemon",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "输入以搜索...",
     browse: "浏览…",

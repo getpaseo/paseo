@@ -8,7 +8,7 @@ const initialPanelState = usePanelStore.getState();
 
 afterEach(() => {
   usePanelStore.setState(initialPanelState, true);
-  settingsPresentation.enterRoute({ key: "reset", pathname: "/open-project" }, null);
+  settingsPresentation.enterRoute({ key: "reset", pathname: "/new" }, null);
   settingsPresentation.clearSidebarVisit();
 });
 
@@ -119,7 +119,7 @@ describe("settings navigation sidebar handoff", () => {
     expect(replaced).toEqual([]);
   });
 
-  it("returns to last workspace or open-project when sidebar cannot open (wide or hostless)", () => {
+  it("returns to last workspace or new workspace when sidebar cannot open (wide or hostless)", () => {
     const replaced: unknown[] = [];
     let dismissed = false;
 
@@ -137,6 +137,6 @@ describe("settings navigation sidebar handoff", () => {
     );
 
     expect(dismissed).toBe(true);
-    expect(replaced).toEqual(["/open-project"]);
+    expect(replaced).toEqual(["/new"]);
   });
 });

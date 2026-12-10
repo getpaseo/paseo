@@ -2,7 +2,7 @@ import { router, type Href } from "expo-router";
 import { navigateToLastWorkspace } from "@/stores/navigation-active-workspace-store";
 import {
   buildClientHostSettingsRoute,
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   buildProjectSettingsRoute,
   buildProjectsSettingsRoute,
   buildProviderSettingsRoute,
@@ -139,7 +139,7 @@ export function returnFromSettings(
       // Detail pages such as a plugin's page are pushed onto Settings; replacing only the top
       // entry would leave the rest of Settings mounted underneath.
       if (resolved.canDismiss()) resolved.dismissAll();
-      resolved.replace(buildOpenProjectRoute());
+      resolved.replace(buildNewWorkspaceRoute());
     }
     return;
   }

@@ -1837,26 +1837,6 @@ export const fr: TranslationResources = {
       loadFailed: "Impossible de charger les journaux du daemon : {{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Ajouter un projet",
-        description: "Ouvrez un dossier sur votre machine",
-      },
-      importSession: {
-        title: "Importer une session",
-        description: "Ouvrez une session Claude Code, Codex ou autre lancée dans un terminal",
-      },
-      setupProviders: {
-        title: "Configurer les fournisseurs",
-        description: "Configurez Claude Code, Codex et plus encore",
-      },
-      pairDevice: {
-        title: "Associer un appareil",
-        description: "Connectez votre téléphone à ce daemon",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "Tapez pour rechercher…",
     browse: "Parcourir…",
