@@ -11,7 +11,7 @@ import {
   floatingBarClearance,
   floatingBarTop,
 } from "@/components/ui/floating-bar";
-import { FloatingButton, FloatingCapsule } from "@/components/ui/floating-action-button";
+import { FloatingCapsule } from "@/components/ui/floating-action-button";
 import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import {
   iconButtonChromeHitSlop,
@@ -27,6 +27,7 @@ import {
   type SidebarPlace,
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { FloatingPlusLauncher } from "./floating-plus-launcher";
 import { PhoneMoreSheet, type PhoneMoreActions } from "./more-sheet";
 
 export type { PhoneMoreActions };
@@ -64,50 +65,51 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   const capsuleHitSlop = iconButtonChromeHitSlop("floating");
   const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   return (
-    <FloatingBar
-      bottomInset={bottomSafeArea}
-      contentHeight={FLOATING_CONTROL_SIZE}
-      backdrop="surfaceSidebar"
-      testID="sidebar-floating-controls"
-    >
-      <FloatingBarRow>
-        <FloatingCapsule>
-          <ToolbarButton
-            size="floating"
-            compact
-            label={t(builtinSidebarNavLabelKey("search"))}
-            onPress={openSearch}
-            testID="sidebar-search"
-          >
-            <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
-          </ToolbarButton>
-          <ToolbarButton
-            size="floating"
-            compact
-            label={t("sidebar.actions.settings")}
-            onPress={actions.onSettings}
-            testID="sidebar-settings"
-          >
-            <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
-          </ToolbarButton>
-          <PhoneMoreSheet
-            place={more}
-            actions={actions}
-            triggerStyle={capsuleButtonStyle}
-            triggerHitSlop={capsuleHitSlop}
-            glyphSize={glyphSize}
-          />
-        </FloatingCapsule>
-        <View style={styles.spacer} />
-        <FloatingButton
-          icon={builtinSidebarNavIcon("new-workspace")}
-          tone="primary"
-          accessibilityLabel={t(builtinSidebarNavLabelKey("new-workspace"))}
-          onPress={openNewWorkspace}
-          testID="sidebar-global-new-workspace"
-        />
-      </FloatingBarRow>
-    </FloatingBar>
+    <>
+      <FloatingBar
+        bottomInset={bottomSafeArea}
+        contentHeight={FLOATING_CONTROL_SIZE}
+        backdrop="surfaceSidebar"
+        testID="sidebar-floating-controls"
+      >
+        <FloatingBarRow>
+          <FloatingCapsule>
+            <ToolbarButton
+              size="floating"
+              compact
+              label={t(builtinSidebarNavLabelKey("search"))}
+              onPress={openSearch}
+              testID="sidebar-search"
+            >
+              <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
+            </ToolbarButton>
+            <ToolbarButton
+              size="floating"
+              compact
+              label={t("sidebar.actions.settings")}
+              onPress={actions.onSettings}
+              testID="sidebar-settings"
+            >
+              <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
+            </ToolbarButton>
+            <PhoneMoreSheet
+              place={more}
+              actions={actions}
+              triggerStyle={capsuleButtonStyle}
+              triggerHitSlop={capsuleHitSlop}
+              glyphSize={glyphSize}
+            />
+          </FloatingCapsule>
+          <View style={styles.spacer} />
+        </FloatingBarRow>
+      </FloatingBar>
+      <FloatingPlusLauncher
+        bottomSafeArea={bottomSafeArea}
+        accessibilityLabel={t(builtinSidebarNavLabelKey("new-workspace"))}
+        onTapNewWorkspace={openNewWorkspace}
+        onBeforeNavigate={actions.closeSidebar}
+      />
+    </>
   );
 });
 
