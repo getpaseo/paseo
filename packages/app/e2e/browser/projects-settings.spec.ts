@@ -357,7 +357,7 @@ test.describe("Projects settings — compact navigation", () => {
     editableProject,
   }) => {
     await gotoAppShell(page);
-    await openCompactSettings(page, buildOpenProjectRoute());
+    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
     await page.getByRole("button", { name: "Projects", exact: true }).click();
     await expect(page).toHaveURL(buildProjectsSettingsRoute(getServerId()));
 
