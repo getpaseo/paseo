@@ -86,7 +86,7 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
 }
 
 describe("toPluginTheme", () => {
-  it("maps the app theme into the plugin color tokens", () => {
+  it("maps the app theme into the plugin color and fontSize tokens", () => {
     expect(toPluginTheme(lightTheme)).toEqual({
       colors: {
         surface0: lightTheme.colors.surface0,
@@ -101,6 +101,46 @@ describe("toPluginTheme", () => {
         statusWarning: lightTheme.colors.statusWarning,
         statusDanger: lightTheme.colors.statusDanger,
       },
+      fontSize: {
+        sm: lightTheme.fontSize.sm,
+        base: lightTheme.fontSize.base,
+        lg: lightTheme.fontSize.lg,
+        xl: lightTheme.fontSize.xl,
+        "2xl": lightTheme.fontSize["2xl"],
+        "3xl": lightTheme.fontSize["3xl"],
+        "4xl": lightTheme.fontSize["4xl"],
+        content: lightTheme.fontSize.content,
+        code: lightTheme.fontSize.code,
+      },
+    });
+  });
+
+  it("preserves scaled interface, content, and code font sizes", () => {
+    const scaled = {
+      ...lightTheme,
+      fontSize: {
+        ...lightTheme.fontSize,
+        sm: 15,
+        base: 18,
+        lg: 21,
+        xl: 23,
+        "2xl": 26,
+        "3xl": 28,
+        "4xl": 33,
+        content: 20,
+        code: 16,
+      },
+    };
+    expect(toPluginTheme(scaled).fontSize).toEqual({
+      sm: 15,
+      base: 18,
+      lg: 21,
+      xl: 23,
+      "2xl": 26,
+      "3xl": 28,
+      "4xl": 33,
+      content: 20,
+      code: 16,
     });
   });
 });

@@ -8,12 +8,15 @@ import type { SidebarViewSelectionState } from "./selection";
 
 export function SidebarViewFrame({
   state,
+  loading = false,
   fallback,
   children,
   reload,
   aboveReplacement,
 }: {
   state: SidebarViewSelectionState;
+  /** True while plugin catalogs are still loading for a selected plugin view. */
+  loading?: boolean;
   fallback: ReactNode;
   children: ReactNode;
   reload(): void;
@@ -34,7 +37,9 @@ export function SidebarViewFrame({
         <Button onPress={reload}>{t("common.actions.retry")}</Button>
       </View>,
     );
-  return children ? replacement(children) : fallback;
+  if (children) return replacement(children);
+  if (loading) return replacement(<SidebarAgentListSkeleton />);
+  return fallback;
 }
 const styles = StyleSheet.create((theme) => ({
   failure: { padding: theme.spacing[4], gap: theme.spacing[3] },
