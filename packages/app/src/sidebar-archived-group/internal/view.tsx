@@ -178,13 +178,13 @@ function ArchivedDock({
   const hasBody = shown.rows.length > 0 || shown.showMore;
   return (
     <View style={styles.dock} pointerEvents="box-none" testID="sidebar-archived-group">
-      <View style={styles.headerGround}>
+      <View style={[styles.headerGround, !hasBody && styles.dockEdge]}>
         <SidebarSectionHeader
           title={t("sidebar.archived.title")}
           icon={Archive}
           collapsed={!expanded}
           onToggle={onToggle}
-          ruled={!hasBody}
+          ruled={false}
           chevron="trailing"
           opens="up"
           testID="sidebar-archived-section-header"
@@ -428,13 +428,17 @@ const styles = StyleSheet.create((theme) => ({
   edgeBand: {
     height: theme.spacing[6],
   },
-  // The list's horizontal inset, so the rows line up with the ones above; the header reaches back
-  // through it to draw its rule edge to edge.
+  // The list's horizontal inset, so the rows line up with the ones above.
   headerGround: {
     paddingHorizontal: theme.spacing[2],
     backgroundColor: theme.colors.surfaceSidebar,
   },
-  // The rows, with the section rule on their top edge in place of the header's.
+  // The dock's top edge over the list, edge to edge: on the header while no rows are up.
+  dockEdge: {
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+  },
+  // The rows, with the dock's top edge on them while they are up.
   sheet: {
     paddingHorizontal: theme.spacing[2],
     borderTopWidth: 1,

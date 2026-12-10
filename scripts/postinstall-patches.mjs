@@ -78,6 +78,9 @@ const patchedPackages = [
   // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
   // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
   // on launch. No upstream fix.
+  // A nested list measures its position in that container again when a drag begins: content above
+  // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
+  // autoscroll then worked from the old position. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",

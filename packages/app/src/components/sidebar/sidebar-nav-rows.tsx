@@ -1,22 +1,20 @@
 import { router, usePathname } from "expo-router";
-import CalendarClock from "lucide-react-native/icons/calendar-clock";
-import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
-import { memo, useCallback, useMemo, useRef, type ComponentType, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { useShortcutKeys } from "@/keyboard";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import {
+  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
-  type BuiltinSidebarNavId,
-} from "@/sidebar-nav/model";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+  shownSidebarItems,
+  useSidebarArrangement,
+  type BuiltinSidebarItemId,
+} from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
@@ -29,28 +27,26 @@ interface SidebarNavRowProps {
 interface SidebarNavRowsProps extends SidebarNavRowProps {
   /** Style for the group wrapper, which the sidebar owns. */
   style?: StyleProp<ViewStyle>;
-  /** Sits to the right of the first row, which shrinks to make room. */
-  firstRowTrailing?: ReactNode;
 }
 
 /** The top-level items the user keeps visible, in display order. */
 export function useVisibleSidebarNavItems() {
-  const { items } = useSidebarNavItems("header");
-  return useMemo(() => items.filter((item) => item.visible), [items]);
+  const { arrangement } = useSidebarArrangement("wide");
+  return useMemo(() => shownSidebarItems(arrangement.header), [arrangement]);
 }
 
 /**
  * Top-level sidebar navigation, ordered and filtered by the user's
  * `sidebarNavItems` preference. Renders nothing — not even the bordered group
- * wrapper — when every item is hidden and there is no `firstRowTrailing`.
+ * wrapper — when every item is hidden.
  */
-export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
+export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps) {
   const visibleItems = useVisibleSidebarNavItems();
   const groupRef = useRef<View | null>(null);
 
-  if (visibleItems.length === 0 && !firstRowTrailing) return null;
+  if (visibleItems.length === 0) return null;
 
-  const [firstRow, ...restRows] = visibleItems.map((item) => {
+  const rows = visibleItems.map((item) => {
     if (item.kind === "plugin") {
       return (
         <PluginSidebarItem
@@ -68,24 +64,13 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
 
   return (
     <View ref={groupRef} collapsable={false} style={style}>
-      {firstRowTrailing ? (
-        <View style={styles.firstRow}>
-          <View style={styles.firstRowItem}>{firstRow}</View>
-          {firstRowTrailing}
-        </View>
-      ) : (
-        firstRow
-      )}
-      {restRows}
+      {rows}
     </View>
   );
 }
 
-const SidebarNewWorkspaceRow = memo(function SidebarNewWorkspaceRow({
-  onBeforeNavigate,
-}: SidebarNavRowProps) {
-  const { t } = useTranslation();
-  const shortcutKeys = useShortcutKeys(builtinSidebarNavShortcutAction("new-workspace"));
+/** Opens New workspace, in the active workspace's project when its host can make another one. */
+export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
   const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
@@ -115,10 +100,19 @@ const SidebarNewWorkspaceRow = memo(function SidebarNewWorkspaceRow({
         : buildNewWorkspaceRoute(),
     );
   }, [activeWorkspace, activeWorkspaceServerId, canUseActiveWorkspaceContext, onBeforeNavigate]);
+  return handlePress;
+}
+
+const SidebarNewWorkspaceRow = memo(function SidebarNewWorkspaceRow({
+  onBeforeNavigate,
+}: SidebarNavRowProps) {
+  const { t } = useTranslation();
+  const shortcutKeys = useShortcutKeys(builtinSidebarNavShortcutAction("new-workspace"));
+  const handlePress = useOpenNewWorkspace(onBeforeNavigate);
 
   return (
     <SidebarHeaderRow
-      icon={Plus}
+      icon={builtinSidebarNavIcon("new-workspace")}
       label={t(builtinSidebarNavLabelKey("new-workspace"))}
       onPress={handlePress}
       testID="sidebar-global-new-workspace"
@@ -138,7 +132,7 @@ function SidebarSearchRow() {
 
   return (
     <SidebarHeaderRow
-      icon={Search}
+      icon={builtinSidebarNavIcon("search")}
       label={t(builtinSidebarNavLabelKey("search"))}
       onPress={handlePress}
       testID="sidebar-search"
@@ -158,7 +152,7 @@ function SidebarSchedulesRow({ onBeforeNavigate }: SidebarNavRowProps) {
 
   return (
     <SidebarHeaderRow
-      icon={CalendarClock}
+      icon={builtinSidebarNavIcon("schedules")}
       label={t(builtinSidebarNavLabelKey("schedules"))}
       onPress={handlePress}
       isActive={pathname.includes("/schedules")}
@@ -168,19 +162,9 @@ function SidebarSchedulesRow({ onBeforeNavigate }: SidebarNavRowProps) {
   );
 }
 
-const BUILTIN_ROWS: Record<BuiltinSidebarNavId, ComponentType<SidebarNavRowProps>> = {
+/** A row for each built-in item of the header. */
+const BUILTIN_ROWS: Record<BuiltinSidebarItemId<"header">, ComponentType<SidebarNavRowProps>> = {
   "new-workspace": SidebarNewWorkspaceRow,
   search: SidebarSearchRow,
   schedules: SidebarSchedulesRow,
 };
-
-const styles = StyleSheet.create({
-  firstRow: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  firstRowItem: {
-    flex: 1,
-    minWidth: 0,
-  },
-});

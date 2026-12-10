@@ -208,6 +208,22 @@ describe("selectArchivedGroup", () => {
       expect(group?.showMore).toBe(true);
     });
 
+    it("fits more rows when the rendered rows have no line under the title", () => {
+      const group = selectArchivedGroup({
+        latest: LATEST,
+        hasMore: true,
+        open: null,
+        expanded: true,
+        selection: null,
+        space: spaceFor(["row", "row", "row", "link"]) + 2 * ROW_HEIGHTS.touch,
+        sizing: "touch",
+        rowHeight: ROW_HEIGHTS.touch,
+      });
+
+      expect(names(group)).toEqual(["1", "2", "3", "4"]);
+      expect(group?.showMore).toBe(true);
+    });
+
     it("keeps one row however little room there is", () => {
       const group = selectArchivedGroup({
         latest: LATEST,

@@ -174,6 +174,13 @@ export function archivedRow(page: Page, workspaceId: string, serverId = getServe
   return page.getByTestId(`sidebar-archived-row-${serverId}:${workspaceId}`);
 }
 
+/** An archived workspace's row in the Command Center's Archived list or search results. */
+export function archivedResult(page: Page, workspaceId: string, serverId = getServerId()): Locator {
+  return page
+    .getByTestId("command-center-panel")
+    .getByTestId(`command-center-workspace-${serverId}:${workspaceId}`);
+}
+
 export function liveRow(page: Page, workspaceId: string): Locator {
   return page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
 }

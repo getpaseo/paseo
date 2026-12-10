@@ -2,10 +2,12 @@ import {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ComponentProps,
+  type MutableRefObject,
   type ReactNode,
 } from "react";
 import {
@@ -17,6 +19,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
+import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { isNative } from "@/constants/platform";
@@ -70,6 +73,34 @@ function createRowsPastBottom(): RowsPastBottom {
 }
 
 const RowsPastBottomContext = createContext<RowsPastBottom | null>(null);
+
+/**
+ * What floats over the bottom of the sidebar list, in pixels from the list's bottom edge: `list`
+ * is the room the list leaves after its last row so that row can scroll clear, and `toasts` is
+ * where the toast stage ends.
+ */
+export interface SidebarListBottomInsets {
+  list: number;
+  toasts: number;
+}
+
+const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
+const BottomInsetsContext = createContext<SidebarListBottomInsets>(NO_BOTTOM_INSETS);
+
+/** Declares controls floating over the sidebar list's bottom edge. */
+export function SidebarListBottomInsetsProvider({
+  insets,
+  children,
+}: {
+  insets: SidebarListBottomInsets;
+  children: ReactNode;
+}) {
+  return <BottomInsetsContext.Provider value={insets}>{children}</BottomInsetsContext.Provider>;
+}
+
+export function useSidebarListBottomInsets(): SidebarListBottomInsets {
+  return useContext(BottomInsetsContext);
+}
 
 /** Shares the sidebar list's extent with what is drawn over its bottom, such as Archived. */
 export function SidebarListExtentProvider({ children }: { children: ReactNode }) {
@@ -158,19 +189,25 @@ function useRowsPastBottomReporter() {
 
 /** The scrolling body of the sidebar list. */
 export function SidebarListScroll({
+  leading,
   children,
   testID,
-  nativeScrollProps,
+  parentGestureRef,
 }: {
+  /** Scrolls ahead of the rows, edge to edge: it keeps its own horizontal inset. */
+  leading?: ReactNode;
   children: ReactNode;
   testID: string;
-  nativeScrollProps?: object;
+  /** The pan that closes the sidebar. */
+  parentGestureRef?: MutableRefObject<GestureType | undefined>;
 }) {
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
   const scrollRef = useRef<ScrollView>(null);
   const extent = useRowsPastBottomReporter();
   const { scrolledTo } = extent;
+  const bottomInsets = useSidebarListBottomInsets();
+  const endClearanceStyle = useMemo(() => ({ height: bottomInsets.list }), [bottomInsets.list]);
 
   const reveal = useCallback(
     async (block: View) => {
@@ -194,11 +231,16 @@ export function SidebarListScroll({
   const content = (
     <View ref={contentRef} style={FILL} collapsable={false}>
       {/* Measured on its own, without the fill and the room left for toasts: where the rows end.
-          Web reports a view's layout only when its size changes, so this is the rows' own box. */}
+          Web reports a view's layout only when its size changes, so what leads the rows is inside
+          this box too. */}
       <View onLayout={extent.onRowsLayout} collapsable={false}>
-        <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
+        {leading}
+        <View style={styles.rows}>
+          <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
+        </View>
       </View>
       <SidebarToastClearance />
+      {bottomInsets.list > 0 ? <View style={endClearanceStyle} /> : null}
     </View>
   );
 
@@ -211,7 +253,10 @@ export function SidebarListScroll({
     >
       {isNative ? (
         <NestableScrollContainer
-          {...nativeScrollProps}
+          // NestableScrollContainer forwards props to an RNGH FlatList. Keep vertical scroll and
+          // the close pan simultaneous: vertical intent scrolls immediately, clear horizontal
+          // intent can still activate close from inside the list.
+          {...({ simultaneousHandlers: parentGestureRef } as object)}
           {...NATIVE_FILL_PROPS}
           // The container hands out the host scroll view, typed as gesture-handler's.
           ref={scrollRef as unknown as ComponentProps<typeof NestableScrollContainer>["ref"]}
@@ -268,10 +313,12 @@ const styles = StyleSheet.create((theme) => ({
   viewport: {
     flex: 1,
   },
+  // Section headers and group blocks carry their own vertical space, so the list adds none.
+  // Room for the sidebar toast comes from SidebarToastClearance at the end of the content.
   listContent: {
     flexGrow: 1,
-    // Section headers and group blocks carry their own vertical space, so the list adds none.
-    // Room for the sidebar toast comes from SidebarToastClearance at the end of the content.
+  },
+  rows: {
     paddingHorizontal: theme.spacing[2],
   },
 }));

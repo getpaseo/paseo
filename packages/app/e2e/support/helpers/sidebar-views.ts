@@ -9,6 +9,7 @@ import { gotoWorkspace } from "./launcher";
 import { openSidebarNavSettings, leaveSettings } from "./sidebar-nav-settings";
 import { visibleTestId } from "./plugin-sidebar-items";
 import { getServerId } from "./server-id";
+import { closeMobileAgentSidebar, openMobileAgentSidebar } from "./sidebar";
 
 export async function withSidebarViews(
   page: Page,
@@ -179,6 +180,13 @@ function sidebarViews(
       } finally {
         await client.killTerminal(created.terminal.id);
       }
+    },
+    async expectNavRowsAboveViewOnPhone() {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openMobileAgentSidebar(page);
+      await expectPlugin();
+      await closeMobileAgentSidebar(page);
+      await page.setViewportSize({ width: 1280, height: 900 });
     },
     async restoreDefault() {
       await choose("Default view");

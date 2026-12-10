@@ -99,6 +99,7 @@ export const fr: TranslationResources = {
       workspacePlaceholder: "Rechercher des espaces de travail…",
       actionPlaceholder: "Rechercher des actions…",
       searchingFiles: "Recherche de fichiers…",
+      clearSearch: "Effacer la recherche",
       noMatches: "Aucun résultat",
       actions: "Actions",
       agent: "Agent",
@@ -1421,6 +1422,9 @@ export const fr: TranslationResources = {
     pinned: {
       title: "Épinglés",
     },
+    plugins: {
+      title: "Plugins",
+    },
     host: {
       noHost: "Aucun hôte",
       switchTitle: "Changer d’hôte",
@@ -1432,6 +1436,7 @@ export const fr: TranslationResources = {
       hosts: "Hôtes",
       settings: "Paramètres",
       closeSidebar: "Fermer la barre latérale",
+      more: "Plus",
       moreActions: "Plus d’actions",
     },
     footer: {
@@ -3208,6 +3213,16 @@ export const fr: TranslationResources = {
           title: "Pied de page",
           description:
             "Choisissez les lignes affichées en bas de la barre latérale et leur ordre. « Ajouter un projet » et la rangée d’icônes restent toujours visibles",
+        },
+        listTop: {
+          title: "Haut de la liste",
+          description: "Désactivé, Utilisation passe dans le menu Plus",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "Menu Plus",
         },
         moveUp: "Monter",
         moveDown: "Descendre",

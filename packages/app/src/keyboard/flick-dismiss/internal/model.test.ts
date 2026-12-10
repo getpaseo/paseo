@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   beginDrag,
+  type FarEnd,
   IDLE_SCROLL_KEYBOARD_DISMISS_GESTURE,
   recordScroll,
   releaseDrag,
@@ -24,15 +25,20 @@ function event(point: Point): ScrollKeyboardDismissEvent {
   };
 }
 
-function dragThrough(start: Point, points: Point[]): ScrollKeyboardDismissGesture {
+function dragThrough(start: Point, points: Point[], farEnd: FarEnd): ScrollKeyboardDismissGesture {
   return points.reduce(
     (gesture, point) => recordScroll(gesture, event(point)),
-    beginDrag(event(start)),
+    beginDrag(event(start), farEnd),
   );
 }
 
-function shouldDismiss(start: Point, points: Point[], release: Point): boolean {
-  return releaseDrag(dragThrough(start, points), event(release)).shouldDismiss;
+function shouldDismiss(
+  start: Point,
+  points: Point[],
+  release: Point,
+  farEnd: FarEnd = "start",
+): boolean {
+  return releaseDrag(dragThrough(start, points, farEnd), event(release)).shouldDismiss;
 }
 
 describe("scroll keyboard dismissal", () => {
@@ -60,6 +66,18 @@ describe("scroll keyboard dismissal", () => {
     expect(shouldDismiss({ ts: 1000, y: 0 }, [{ ts: 1040, y: 120 }], { ts: 1080, y: 240 })).toBe(
       false,
     );
+  });
+
+  it("dismisses for a flick toward the far end of an inverted list", () => {
+    expect(
+      shouldDismiss({ ts: 1000, y: 0 }, [{ ts: 1040, y: 120 }], { ts: 1080, y: 240 }, "end"),
+    ).toBe(true);
+  });
+
+  it("keeps the keyboard up when an inverted list moves toward its near end", () => {
+    expect(
+      shouldDismiss({ ts: 1000, y: 240 }, [{ ts: 1040, y: 120 }], { ts: 1080, y: 0 }, "end"),
+    ).toBe(false);
   });
 
   it("keeps a fast-but-decelerating drag below the release threshold", () => {
@@ -133,7 +151,10 @@ describe("scroll keyboard dismissal", () => {
   });
 
   it("returns to idle after release", () => {
-    const release = releaseDrag(beginDrag(event({ ts: 1000, y: 0 })), event({ ts: 1020, y: -60 }));
+    const release = releaseDrag(
+      beginDrag(event({ ts: 1000, y: 0 }), "start"),
+      event({ ts: 1020, y: -60 }),
+    );
     expect(release.gesture).toBe(IDLE_SCROLL_KEYBOARD_DISMISS_GESTURE);
   });
 });

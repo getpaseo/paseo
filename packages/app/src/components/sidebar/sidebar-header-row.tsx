@@ -13,7 +13,11 @@ import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { PressRow } from "@/components/ui/press-row";
 import { Shortcut } from "@/components/ui/shortcut";
-import { density, densityIconBox } from "@/styles/density";
+import {
+  SIDEBAR_ITEM_HIT_SLOP,
+  SIDEBAR_ONE_LINE_ROW_HEIGHT,
+} from "@/components/sidebar/sidebar-metrics";
+import { densityIconBox, type DensityIconSizes } from "@/styles/density";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 
 type SidebarHeaderRowVariant = "header" | "compact" | "inline";
@@ -64,7 +68,7 @@ export function SidebarHeaderRow({
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const isHighlighted = isHovered || isActive;
-  const iconSize = variant === "header" ? "md" : "sm";
+  const iconSize = ROW_ICON_SIZES[variant];
 
   let right = trailing ?? null;
   if (right === null && shortcutKeys && isHovered) {
@@ -96,6 +100,7 @@ export function SidebarHeaderRow({
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
         onPress={onPress}
+        hitSlop={SIDEBAR_ITEM_HIT_SLOP}
         pressTestID={testID}
         nativeID={nativeID}
         accessible
@@ -131,7 +136,7 @@ export function SidebarRowLabel({
 }: {
   icon: SidebarRowIcon | null;
   label: string;
-  iconSize?: "sm" | "md";
+  iconSize?: DensityIconSizes;
   isHighlighted: boolean;
 }) {
   return (
@@ -143,7 +148,7 @@ export function SidebarRowLabel({
           color={isHighlighted ? "foreground" : "foregroundMuted"}
         />
       ) : (
-        <View style={iconSize === "md" ? styles.iconSpacer : styles.iconSpacerCompact} />
+        <View style={styles.iconSpacer(iconSize)} />
       )}
       <Text style={[styles.label, isHighlighted && styles.labelHighlighted]}>{label}</Text>
     </>
@@ -151,6 +156,16 @@ export function SidebarRowLabel({
 }
 
 const SELECTED_STATE = { selected: true } as const;
+
+/**
+ * Touch-sized, every row's icon is `md`, so it fills the avatar rail and the label starts on the
+ * titles' rail. Pointer-sized, rows inside a group keep the smaller glyph.
+ */
+const ROW_ICON_SIZES: Record<SidebarHeaderRowVariant, DensityIconSizes> = {
+  header: "md",
+  compact: { touch: "md", pointer: "sm" },
+  inline: { touch: "md", pointer: "sm" },
+};
 
 const styles = StyleSheet.create((theme) => ({
   container: {
@@ -177,9 +192,9 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: "row",
     alignItems: "center",
-    // Same row geometry as the settings sidebar items. Shorter than the header
-    // strip so the hover highlight clears the strip's bottom separator.
-    minHeight: density.tightRowHeight,
+    // A sidebar list's one-line row. Shorter than the header strip, so the hover highlight clears
+    // the strip's bottom separator.
+    minHeight: SIDEBAR_ONE_LINE_ROW_HEIGHT,
     borderRadius: theme.borderRadius.lg,
   },
   rowHighlighted: {
@@ -199,14 +214,16 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: density.tightRowHeight,
+    minHeight: SIDEBAR_ONE_LINE_ROW_HEIGHT,
     paddingVertical: theme.spacing[1],
     // Match the project rows' inner padding so the icons align on one vertical
     // edge with the list below.
     paddingHorizontal: theme.spacing[2],
   },
-  iconSpacer: { width: densityIconBox("md"), height: densityIconBox("md") },
-  iconSpacerCompact: { width: densityIconBox("sm"), height: densityIconBox("sm") },
+  iconSpacer: (size: DensityIconSizes) => ({
+    width: densityIconBox(size),
+    height: densityIconBox(size),
+  }),
   label: {
     flexShrink: 1,
     fontSize: theme.fontSize.base,

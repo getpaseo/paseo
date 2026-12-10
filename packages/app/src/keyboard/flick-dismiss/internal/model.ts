@@ -1,5 +1,5 @@
 /**
- * Pure state machine for the chat history's flick-to-dismiss gesture.
+ * Pure state machine for the flick that closes the keyboard over a list.
  *
  * Native keyboardDismissMode cannot express this interaction: "on-drag"
  * dismisses on the first pixel, and iOS "interactive" only follows a finger
@@ -9,6 +9,12 @@
 
 const DISMISS_VELOCITY_POINTS_PER_MS = 1.5;
 const RELEASE_SAMPLE_MIN_MS = 30;
+
+/**
+ * The end of the scroll content away from the focused field: the content start for the chat's
+ * older messages, the content end for an inverted list. A flick toward it closes the keyboard.
+ */
+export type FarEnd = "start" | "end";
 
 /**
  * The subset of a native scroll event used by the classifier. React Native's
@@ -33,7 +39,7 @@ interface DragSamples {
 
 export type ScrollKeyboardDismissGesture =
   | { phase: "idle" }
-  | { phase: "dragging"; samples: DragSamples };
+  | { phase: "dragging"; farEnd: FarEnd; samples: DragSamples };
 
 export const IDLE_SCROLL_KEYBOARD_DISMISS_GESTURE: ScrollKeyboardDismissGesture = Object.freeze({
   phase: "idle",
@@ -47,11 +53,15 @@ function resolveEventTimeMs(event: ScrollKeyboardDismissEvent): number {
   return event.timeStamp;
 }
 
-export function beginDrag(event: ScrollKeyboardDismissEvent): ScrollKeyboardDismissGesture {
+export function beginDrag(
+  event: ScrollKeyboardDismissEvent,
+  farEnd: FarEnd,
+): ScrollKeyboardDismissGesture {
   const timestamp = resolveEventTimeMs(event);
   const offsetY = event.nativeEvent.contentOffset.y;
   return {
     phase: "dragging",
+    farEnd,
     samples: {
       startTs: timestamp,
       startY: offsetY,
@@ -79,6 +89,7 @@ export function recordScroll(
   const { samples } = gesture;
   return {
     phase: "dragging",
+    farEnd: gesture.farEnd,
     samples: {
       startTs: samples.startTs,
       startY: samples.startY,
@@ -114,12 +125,14 @@ export function releaseDrag(
     spanStartY = samples.previousSampleY;
   }
 
-  // The list runs oldest to newest, so moving toward older messages lowers the offset.
+  // Moving toward the content start lowers the offset.
   const spanDurationMs = releaseTs - spanStartTs;
-  const towardOlderVelocity = spanDurationMs > 0 ? (spanStartY - releaseY) / spanDurationMs : 0;
+  const towardStart = spanStartY - releaseY;
+  const towardFarEnd = gesture.farEnd === "start" ? towardStart : -towardStart;
+  const towardFarEndVelocity = spanDurationMs > 0 ? towardFarEnd / spanDurationMs : 0;
 
   return {
     gesture: IDLE_SCROLL_KEYBOARD_DISMISS_GESTURE,
-    shouldDismiss: towardOlderVelocity > DISMISS_VELOCITY_POINTS_PER_MS,
+    shouldDismiss: towardFarEndVelocity > DISMISS_VELOCITY_POINTS_PER_MS,
   };
 }

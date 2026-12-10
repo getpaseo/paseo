@@ -1,5 +1,8 @@
 import { useWorkspaceRowPress } from "../../../modules/paseo-press-feedback";
-import { SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_ROW_PADDING,
+} from "@/components/sidebar/sidebar-metrics";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import {
   memo,
@@ -142,6 +145,8 @@ interface StatusWorkspaceListProps {
   sidebarFilterEmpty?: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
+  /** Scrolls ahead of the Pinned section. */
+  leading?: ReactNode;
 }
 
 export function SidebarStatusWorkspaceList({
@@ -158,6 +163,7 @@ export function SidebarStatusWorkspaceList({
   sidebarFilterEmpty = false,
   parentGestureRef,
   dragGestureHostActive,
+  leading,
 }: StatusWorkspaceListProps) {
   const { t } = useTranslation();
   const activeWorkspaceSelection = useSidebarSelectedWorkspace();
@@ -345,6 +351,7 @@ export function SidebarStatusWorkspaceList({
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
             ruled={false}
+            peek={leadingPinnedWorkspace !== null}
             testID="sidebar-pinned-section-header"
           />
           {pinnedCollapsed && !leadingPinnedWorkspace ? null : (
@@ -376,7 +383,7 @@ export function SidebarStatusWorkspaceList({
           )}
         </View>
       ) : null}
-      <WorkspacesSectionHeader ruled={pinnedWorkspaces.length > 0} />
+      <WorkspacesSectionHeader ruled={pinnedWorkspaces.length > 0} peek={workspacesPeek !== null} />
       {workspacesCollapsed ? (
         workspacesPeekBody
       ) : (
@@ -389,7 +396,13 @@ export function SidebarStatusWorkspaceList({
 
   return (
     <View style={styles.container}>
-      <SidebarListScroll testID="sidebar-status-list-scroll">{content}</SidebarListScroll>
+      <SidebarListScroll
+        leading={leading}
+        parentGestureRef={parentGestureRef}
+        testID="sidebar-status-list-scroll"
+      >
+        {content}
+      </SidebarListScroll>
     </View>
   );
 }
@@ -1231,7 +1244,7 @@ const styles = StyleSheet.create((theme) => ({
   workspaceRow: {
     minHeight: density.rowHeight,
     marginBottom: theme.spacing[0.5],
-    paddingVertical: theme.spacing[2],
+    paddingVertical: SIDEBAR_ROW_PADDING,
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,

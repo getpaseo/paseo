@@ -9,6 +9,7 @@ import { useKeyboardShift } from "@/keyboard/shift";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   beginDrag,
+  type FarEnd,
   IDLE_SCROLL_KEYBOARD_DISMISS_GESTURE,
   recordScroll,
   releaseDrag,
@@ -18,17 +19,17 @@ import { NATIVE_KEYBOARD_DISMISS_MODE } from "./native-dismiss-mode";
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
 
 /**
- * Owns how the chat history closes the keyboard: a flick toward older messages,
- * a drag into the keyboard on iOS, and a tap on content that no control claims.
- * The native stream spreads the two keyboard props and forwards the LegendList
- * scroll lifecycle; removing this hook and those calls removes the feature.
+ * Closes the keyboard when the user flicks a list toward its far end, and on iOS when a drag
+ * reaches the keyboard. A list the keyboard lifts clips its far end while the keyboard is up; the
+ * flick brings it back without resizing the list. Spread the result on the list and forward its
+ * scroll lifecycle; how taps treat the keyboard stays the list's own choice.
  */
-export function useScrollKeyboardDismiss() {
+export function useFlickKeyboardDismiss({ farEnd }: { farEnd: FarEnd }) {
   const { shift } = useKeyboardShift();
   const gestureRef = useRef(IDLE_SCROLL_KEYBOARD_DISMISS_GESTURE);
 
   const onScrollBeginDrag = useStableEvent((event: ScrollEvent) => {
-    gestureRef.current = beginDrag(event);
+    gestureRef.current = beginDrag(event, farEnd);
   });
 
   const onScroll = useStableEvent((event: ScrollEvent) => {
@@ -41,7 +42,7 @@ export function useScrollKeyboardDismiss() {
 
     // `shift` is the app's UI-thread-derived keyboard inset. Besides avoiding a
     // second calculation on JS, this prevents a hardware keyboard's focused
-    // composer from being blurred when no software keyboard occupies space.
+    // field from being blurred when no software keyboard occupies space.
     if (!release.shouldDismiss || shift.value <= 0) {
       return;
     }
@@ -57,9 +58,6 @@ export function useScrollKeyboardDismiss() {
 
   return {
     keyboardDismissMode: NATIVE_KEYBOARD_DISMISS_MODE,
-    // "handled" lets links, tool calls, and copy buttons act on the first tap
-    // while the keyboard is open. A tap that no child claims still closes it.
-    keyboardShouldPersistTaps: "handled" as const,
     onScroll,
     onScrollBeginDrag,
     onScrollEndDrag,

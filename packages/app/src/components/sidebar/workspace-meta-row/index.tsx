@@ -27,6 +27,7 @@ import {
 import { DiffStat } from "@/components/diff-stat";
 import { CheckIndicator } from "./check-indicator";
 import type { CheckSummary, CheckSummaryState } from "./check-summary";
+import { SIDEBAR_ROW_META_LINE } from "@/components/sidebar/sidebar-metrics";
 import { selectMetaRowItems, type MetaRowItem } from "./meta-items";
 import { workspaceServiceLabelKey, type WorkspaceServiceSummary } from "./service-summary";
 
@@ -389,7 +390,7 @@ const styles = StyleSheet.create((theme) => ({
   identityText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
   },
   diffItem: {
@@ -424,44 +425,44 @@ const styles = StyleSheet.create((theme) => ({
   serviceName: {
     color: theme.colors.statusSuccess,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
   },
   serviceNameUnhealthy: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
   },
   prText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   prTextHovered: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   // Matches the indicator — see COLOR_MAPPINGS in check-indicator.tsx.
   checksTextPassed: {
     color: theme.colors.statusSuccess,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   checksTextFailed: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   checksTextRunning: {
     color: theme.colors.statusWarning,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
 }));

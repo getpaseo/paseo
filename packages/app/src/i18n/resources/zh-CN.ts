@@ -98,6 +98,7 @@ export const zhCN: TranslationResources = {
       workspacePlaceholder: "搜索工作区...",
       actionPlaceholder: "搜索操作...",
       searchingFiles: "正在搜索文件...",
+      clearSearch: "清除搜索",
       noMatches: "没有匹配项",
       actions: "操作",
       agent: "Agent",
@@ -1383,6 +1384,9 @@ export const zhCN: TranslationResources = {
     pinned: {
       title: "已置顶",
     },
+    plugins: {
+      title: "插件",
+    },
     host: {
       noHost: "没有 Host",
       switchTitle: "切换 Host",
@@ -1394,6 +1398,7 @@ export const zhCN: TranslationResources = {
       hosts: "Hosts",
       settings: "设置",
       closeSidebar: "关闭侧边栏",
+      more: "更多",
       moreActions: "更多操作",
     },
     footer: {
@@ -3101,6 +3106,16 @@ export const zhCN: TranslationResources = {
         footer: {
           title: "底部",
           description: "选择侧边栏底部显示的行及其顺序。添加项目和图标行始终显示",
+        },
+        listTop: {
+          title: "列表顶部",
+          description: "关闭后，使用情况移到“更多”菜单",
+        },
+        plugins: {
+          title: "插件",
+        },
+        more: {
+          title: "“更多”菜单",
         },
         moveUp: "上移",
         moveDown: "下移",

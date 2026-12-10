@@ -92,7 +92,6 @@ function SidebarMenuToggleButton({
       ) : (
         <ThemedPanelLeft
           size={iconButtonChromeGlyphSize("large")}
-          strokeWidth={1.5}
           uniProps={extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping}
         />
       )}
