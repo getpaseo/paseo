@@ -2889,7 +2889,7 @@ class ClaudeAgentSession implements AgentSession {
       this.completeAutonomousTurn();
     }
 
-    const sdkMessage = this.toSdkUserMessage(prompt);
+    const sdkMessage = this.toSdkUserMessage(prompt, options?.origin);
     const sdkUserMessageId =
       typeof sdkMessage.uuid === "string" && sdkMessage.uuid.length > 0 ? sdkMessage.uuid : null;
     this.rememberRewindUserAnchor(sdkUserMessageId);
@@ -2987,7 +2987,7 @@ class ClaudeAgentSession implements AgentSession {
     if (!query || !input || this.query !== query || this.input !== input) {
       return { status: "unavailable" };
     }
-    const message = this.toSdkUserMessage(prompt);
+    const message = this.toSdkUserMessage(prompt, options.origin);
     message.priority = "next";
     if (
       (this.activeForegroundTurnId ?? this.autonomousTurn?.id) !== options.expectedTurnId ||
@@ -4437,7 +4437,10 @@ class ClaudeAgentSession implements AgentSession {
     return result;
   }
 
-  private toSdkUserMessage(prompt: AgentPromptInput): SDKUserMessage {
+  private toSdkUserMessage(
+    prompt: AgentPromptInput,
+    origin?: AgentRunOptions["origin"],
+  ): SDKUserMessage {
     const content: Array<
       | { type: "text"; text: string }
       | {
@@ -4498,6 +4501,8 @@ class ClaudeAgentSession implements AgentSession {
       parent_tool_use_id: null,
       uuid: messageId,
       session_id: this.claudeSessionId ?? "",
+      // Claude Code treats a message without origin as unattributed, not as the user's.
+      ...(origin === "human" ? { origin: { kind: "human" as const } } : {}),
     };
   }
 

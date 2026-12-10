@@ -10404,6 +10404,8 @@ export class Session {
         "agent.session.send_agent_message",
       );
       const requested = msg.activeTurnBehavior;
+      // A message from another agent is never a person's input, whatever the client claims.
+      const origin = msg.origin === "human" && !msg.sourceAgentId ? msg.origin : undefined;
       const request = {
         prompt,
         ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
@@ -10424,6 +10426,7 @@ export class Session {
           fingerprint,
           text: msg.text,
           attachments: await this.queuedAttachments(msg),
+          ...(origin ? { origin } : {}),
           ...(msg.sourceAgentId
             ? {
                 source: {
@@ -10460,6 +10463,7 @@ export class Session {
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           messageId: msg.messageId,
           fingerprint,
+          ...(origin ? { origin } : {}),
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
           sessionMode: msg.sessionMode,
           clearPendingPermissions: true,

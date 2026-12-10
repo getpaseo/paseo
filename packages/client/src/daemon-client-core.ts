@@ -713,6 +713,8 @@ export interface AgentMessageReceipt {
 export interface SendMessageOptions {
   sourceAgentId?: string;
   sourceAgentServerId?: string;
+  /** Set only for text a person typed. */
+  origin?: "human";
   sessionMode?: string;
   messageId?: string;
   /**
@@ -4863,6 +4865,7 @@ export class DaemonClientCore {
       text,
       sourceAgentId: options.sourceAgentId,
       sourceAgentServerId: options.sourceAgentServerId,
+      ...(options.origin ? { origin: options.origin } : {}),
       sessionMode: options.sessionMode,
       ...(messageId ? { messageId } : {}),
       activeTurnBehavior,

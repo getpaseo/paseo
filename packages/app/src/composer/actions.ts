@@ -62,6 +62,7 @@ export interface ComposerSendClient {
     text: string,
     options: {
       messageId: string;
+      origin?: "human";
       activeTurnBehavior?: AgentActiveTurnBehavior;
       images?: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
@@ -301,6 +302,7 @@ export async function dispatchComposerAgentMessage(
     }
     const result = await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
+      origin: "human",
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       ...(imagePayload.images ? { images: imagePayload.images } : {}),
       attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
@@ -443,7 +445,7 @@ export async function enqueueComposerAgentMessage(
       input.onProviderSwitchQueued?.();
       return;
     }
-    await input.client.sendAgentMessage(input.agentId, text, queued);
+    await input.client.sendAgentMessage(input.agentId, text, { ...queued, origin: "human" });
     optimistic?.commit();
   } catch (error) {
     optimistic?.rollback();

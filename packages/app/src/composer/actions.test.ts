@@ -459,6 +459,7 @@ describe("dispatchComposerAgentMessage", () => {
     });
 
     expect(client.calls[0]?.options.activeTurnBehavior).toBe("steer");
+    expect(client.calls[0]?.options.origin).toBe("human");
   });
 
   it("stamps only a steer optimistic row with the daemon active turn ID", async () => {
@@ -813,6 +814,7 @@ describe("enqueueComposerAgentMessage", () => {
         text: "queue this",
         options: {
           messageId: expect.any(String),
+          origin: "human",
           activeTurnBehavior: "queue",
           attachments: [
             review.attachment,
