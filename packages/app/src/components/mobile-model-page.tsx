@@ -429,23 +429,22 @@ export function CollapsibleProfilesCard({
     if (!activeProfileId) return null;
     return profiles.find((profile) => profile.id === activeProfileId)?.name ?? null;
   }, [activeProfileId, activeProfileName, profiles]);
-  const trailingAction = useMemo(() => {
-    if (expanded) {
-      return onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null;
-    }
-    if (resolvedCollapsedName) {
-      return (
-        <Text
-          style={[styles.collapsedProfileSummary, styles.passThrough]}
-          numberOfLines={1}
-          testID="agent-controls-profiles-active"
-        >
-          {resolvedCollapsedName}
-        </Text>
-      );
-    }
-    return null;
-  }, [expanded, onEditProfiles, resolvedCollapsedName]);
+  const action = useMemo(
+    () => (expanded && onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null),
+    [expanded, onEditProfiles],
+  );
+  const status = useMemo(() => {
+    if (expanded || !resolvedCollapsedName) return null;
+    return (
+      <Text
+        style={styles.collapsedProfileSummary}
+        numberOfLines={1}
+        testID="agent-controls-profiles-active"
+      >
+        {resolvedCollapsedName}
+      </Text>
+    );
+  }, [expanded, resolvedCollapsedName]);
   const viewportHeight = computeBoundedListHeight(items.length);
 
   return (
@@ -454,7 +453,8 @@ export function CollapsibleProfilesCard({
         leading={leading}
         title={t("modelSelector.profiles")}
         expanded={expanded}
-        action={trailingAction}
+        action={action}
+        status={status}
         onToggle={onToggle}
         testID="agent-controls-profiles"
       />
