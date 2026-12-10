@@ -482,10 +482,11 @@ test.describe("Plugin sidebar items", () => {
       await expect(page.getByText("Sync details", { exact: true })).toHaveCount(0);
     });
 
-    await test.step("on a compact layout the sheet and the sidebar close", async () => {
+    await test.step("on a compact layout the sheet, the More sheet and the sidebar close", async () => {
       await page.setViewportSize(COMPACT);
       await gotoAppShell(page);
       await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
+      await openPhoneMoreSheet(page);
       const compactSync = footerItem(page, SHOWCASE_PLUGIN_ID, "sync");
       await expect(compactSync).toBeInViewport();
       await compactSync.click();
