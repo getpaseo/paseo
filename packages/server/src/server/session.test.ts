@@ -422,6 +422,8 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     paseoHome: options.paseoHome ?? "/tmp/paseo-home",
     agentManager: asAgentManager({
       listAgents: vi.fn(() => []),
+      listProviderAvailability: vi.fn(async () => []),
+      invalidateProviderAvailability: vi.fn(),
       listProviderSubagentActivity: vi.fn(() => []),
       getAgentBackgroundWorkSummary: () => undefined,
       getAgentWaitingOn: () => 0,
