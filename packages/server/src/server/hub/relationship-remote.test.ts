@@ -668,7 +668,7 @@ async function connectController(
     hubUrl: hub.origin,
     token: "enrollment-token",
     permissions: ["hub.execute"],
-    callerPermissions: OWNER_PERMISSIONS,
+    callerPermissions: () => OWNER_PERMISSIONS,
   });
   return controller;
 }

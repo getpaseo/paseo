@@ -96,7 +96,7 @@ test("a silently lost Hub connection leaves connected state and reconnects when 
       hubUrl: `http://127.0.0.1:${proxyPort}`,
       token: "test-token",
       permissions: ["hub.execute"],
-      callerPermissions: OWNER_PERMISSIONS,
+      callerPermissions: () => OWNER_PERMISSIONS,
     });
     await expect.poll(() => controller.status().state).toBe("connected");
     const connectedAt = controller.status().connectedAt;

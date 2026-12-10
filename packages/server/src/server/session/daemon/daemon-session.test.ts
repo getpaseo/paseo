@@ -229,11 +229,11 @@ describe("DaemonSession", () => {
       getPermissions: () => currentPermissions,
       hubRelationships: {
         connect: async (input) => {
-          connectCalls.push(input.callerPermissions);
+          connectCalls.push(input.callerPermissions());
           return status;
         },
         updatePermissions: async (input) => {
-          updateCalls.push(input.callerPermissions);
+          updateCalls.push(input.callerPermissions());
           return status;
         },
         status: () => status,

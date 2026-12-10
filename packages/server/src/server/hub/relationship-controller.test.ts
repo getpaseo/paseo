@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
 import path from "node:path";
+import pino from "pino";
 import { afterEach, describe, expect, test } from "vitest";
 import { DaemonRpcError } from "@getpaseo/client";
+import { PermissionCeilingError, type DaemonPermission } from "../authorization/index.js";
 import { getHostName } from "../host-name.js";
+import { HubRelationshipController } from "./relationship-controller.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
 
 async function captureUnhandledRejections(action: () => Promise<void>): Promise<unknown[]> {
@@ -1290,7 +1294,8 @@ describe("Hub relationship", () => {
         expect(firstRequest.permissions).toEqual(["workspace.read"]);
 
         second = client.updateHubPermissions({ grant: ["daemon.read"] });
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        // `getHubStatus` follows `second` on the same WebSocket, confirming `second` entered the queue.
+        await client.getHubStatus();
         expect(relationship!.permissionUpdateAttempts()).toHaveLength(1);
 
         relationship!.completePermissionUpdate();
@@ -1313,5 +1318,124 @@ describe("Hub relationship", () => {
       "workspace.read",
       "daemon.read",
     ]);
+  });
+
+  test("queued Hub permission update re-checks live caller permissions when dequeued", async () => {
+    const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-hub-queued-ceiling-"));
+    let resolveFirstUpdate!: () => void;
+    const firstUpdateGate = new Promise<void>((resolve) => {
+      resolveFirstUpdate = resolve;
+    });
+    let markFirstUpdateStarted!: () => void;
+    const firstUpdateStarted = new Promise<void>((resolve) => {
+      markFirstUpdateStarted = resolve;
+    });
+    const remoteCalls: string[][] = [];
+    let callerPermissions: DaemonPermission[] = ["access.manage", "hub.execute", "workspace.read"];
+    const controller = new HubRelationshipController({
+      paseoHome,
+      hostname: "test-daemon.local",
+      serverId: "server-1",
+      daemonKeyFingerprint: `sha256:${createHash("sha256").update("public-key").digest("hex")}`,
+      logger: pino({ level: "silent" }),
+      remote: {
+        async enroll(input) {
+          return {
+            daemonId: input.daemonId,
+            permissions: input.permissions,
+            webSocketUrl: "wss://hub.test/daemon",
+          };
+        },
+        async updatePermissions(input) {
+          remoteCalls.push(input.permissions.slice());
+          markFirstUpdateStarted();
+          await firstUpdateGate;
+          return { permissions: input.permissions };
+        },
+        async revoke() {},
+        openSocket() {
+          return { close: () => undefined };
+        },
+      },
+      attachSocket: async () => undefined,
+      updateAttachedPermissions: () => undefined,
+      createExecutionAgents: () => ({
+        create: async () => {
+          throw new Error("Unexpected agent creation");
+        },
+        subscribe: () => () => undefined,
+        invalidateAuthority: async () => undefined,
+      }),
+    });
+
+    try {
+      await controller.connect({
+        hubUrl: "https://hub.test",
+        token: "token",
+        permissions: [],
+        callerPermissions: () => callerPermissions,
+      });
+
+      const first = controller.updatePermissions({
+        grant: ["workspace.read"],
+        revoke: [],
+        callerPermissions: () => callerPermissions,
+      });
+      await firstUpdateStarted;
+
+      const second = controller.updatePermissions({
+        grant: ["hub.execute"],
+        revoke: [],
+        callerPermissions: () => callerPermissions,
+      });
+
+      // Revoke the caller's own `hub.execute` permission while `second` is waiting in the queue.
+      callerPermissions = ["access.manage", "workspace.read"];
+      resolveFirstUpdate();
+
+      await expect(first).resolves.toMatchObject({ permissions: ["workspace.read"] });
+      await expect(second).rejects.toBeInstanceOf(PermissionCeilingError);
+      expect(remoteCalls).toEqual([["workspace.read"]]);
+      expect(controller.status().permissions).toEqual(["workspace.read"]);
+    } finally {
+      resolveFirstUpdate();
+      await controller.stop();
+      await rm(paseoHome, { recursive: true, force: true });
+    }
+  });
+
+  test("queued Hub permission updates reject if the Hub relationship changes", async () => {
+    relationship = await HubRelationshipHarness.start();
+    await relationship.beginConnect("owner-token", "https://hub.test", false).result;
+
+    relationship.holdPermissionUpdate();
+    await relationship.withTrustedClient(async (client) => {
+      let released = false;
+      const first = client.updateHubPermissions({ grant: ["workspace.read"] });
+      let second: ReturnType<typeof client.updateHubPermissions> | undefined;
+      try {
+        await relationship!.permissionUpdateBegins();
+        second = client.updateHubPermissions({ grant: ["daemon.read"] });
+        await client.getHubStatus();
+
+        await relationship!.disconnect(true);
+        await relationship!.beginConnect("other-token", "https://other-hub.test", false).result;
+
+        relationship!.completePermissionUpdate();
+        released = true;
+
+        await expect(first).rejects.toThrow("Hub relationship changed while updating permissions");
+        await expect(second).rejects.toThrow("Hub relationship changed while updating permissions");
+      } finally {
+        if (!released) {
+          relationship!.completePermissionUpdate();
+        }
+        await Promise.allSettled([first, ...(second ? [second] : [])]);
+      }
+    });
+
+    expect(relationship.permissionUpdateAttempts()).toHaveLength(1);
+    expect(relationship.relationshipFile()?.relationship.hubOrigin).toBe("https://other-hub.test");
+    expect(relationship.relationshipFile()?.relationship.permissions).toEqual([]);
   });
 });

@@ -169,7 +169,7 @@ export class DaemonSession {
           hubUrl: msg.hubUrl,
           token: msg.token,
           permissions: msg.permissions,
-          callerPermissions: this.getPermissions(),
+          callerPermissions: this.getPermissions,
         });
         this.host.emit({
           type: "hub.management.daemon.connect.response",
@@ -181,7 +181,7 @@ export class DaemonSession {
         const status = await this.hubRelationships.updatePermissions({
           grant: msg.grant,
           revoke: msg.revoke,
-          callerPermissions: this.getPermissions(),
+          callerPermissions: this.getPermissions,
         });
         this.host.emit({
           type: "hub.management.daemon.permissions.update.response",
