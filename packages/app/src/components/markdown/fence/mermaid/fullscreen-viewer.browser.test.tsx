@@ -1,8 +1,9 @@
-import React, { act, useCallback, useState } from "react";
+import React, { act, useCallback, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { CoreRegistriesProvider, createRecordingCoreRegistries } from "@/core-actions/testing";
 import { useKeyboardShortcuts } from "@/keyboard/use-shortcuts";
 import { WindowLayoutProvider, WindowLayoutSurface } from "@/window-layout";
@@ -83,4 +84,40 @@ it("closes the fullscreen diagram with Escape without interrupting the running a
 
   await userEvent.keyboard("{Escape}");
   expect(registries.ranIds()).toEqual(["paseo/agent.interrupt"]);
+});
+
+let setChatActive: (active: boolean) => void = noop;
+
+function RetainedChat({ children }: { children: ReactNode }) {
+  const [active, setActive] = useState(true);
+  setChatActive = setActive;
+  return <RetainedPanelActivity active={active}>{children}</RetainedPanelActivity>;
+}
+
+it("closes the fullscreen diagram for good when its chat leaves the screen", async () => {
+  const registries = createRecordingCoreRegistries();
+  await act(async () => {
+    root.render(
+      <CoreRegistriesProvider registries={registries}>
+        <SafeAreaInsetsContext.Provider value={statusBarInsets}>
+          <WindowLayoutProvider>
+            <RetainedChat>
+              <DiagramInRunningChat />
+            </RetainedChat>
+          </WindowLayoutProvider>
+        </SafeAreaInsetsContext.Provider>
+      </CoreRegistriesProvider>,
+    );
+  });
+
+  const closeButton = page.getByTestId("mermaid-fullscreen-close");
+  await expect.element(closeButton).toBeVisible();
+  await act(async () => setChatActive(false));
+  await expect.element(closeButton).not.toBeInTheDocument();
+
+  await userEvent.keyboard("{Escape}");
+  expect(registries.ranIds()).toEqual(["paseo/agent.interrupt"]);
+
+  await act(async () => setChatActive(true));
+  await expect.element(closeButton).not.toBeInTheDocument();
 });

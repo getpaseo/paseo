@@ -1,4 +1,5 @@
 import { Modal } from "@/components/ui/modal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { View } from "react-native";
 import X from "lucide-react-native/icons/x";
@@ -27,6 +28,17 @@ const FALLBACK_SIZE = { width: 240, height: 240 };
 const VIEWER_FIT = { padding: SPACING[6] };
 
 export function MermaidFullscreenViewer(props: MermaidFullscreenViewerProps) {
+  const panelActive = useRetainedPanelActive();
+  const { onClose } = props;
+
+  // Same contract as AttachmentLightbox: the diagram closes for good when its chat leaves the
+  // screen, and unmounts in this inactive commit so its overlay stops claiming Escape.
+  useEffect(() => {
+    if (!panelActive) onClose();
+  }, [onClose, panelActive]);
+
+  if (!panelActive) return null;
+
   return (
     <Modal
       transparent

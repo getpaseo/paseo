@@ -1,6 +1,7 @@
-import React, { useEffect, useImperativeHandle, type Ref } from "react";
+import React, { useEffect, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreRegistriesProvider, createRecordingCoreRegistries } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
@@ -44,7 +45,15 @@ interface TestWebViewProps {
 
 const emptyTextStyle = {};
 
-it("routes Android hardware Escape to the native diagram viewer before the agent", async () => {
+let setChatActive: (active: boolean) => void = () => {};
+
+function RetainedChat({ children }: { children: ReactNode }) {
+  const [active, setActive] = useState(true);
+  setChatActive = setActive;
+  return <RetainedPanelActivity active={active}>{children}</RetainedPanelActivity>;
+}
+
+async function renderDiagramWithHardwareKeyboard() {
   const nativeRegistration = await vi.importActual<
     typeof import("@/keyboard/internal/overlay-registration")
   >("@/keyboard/internal/overlay-registration.ts");
@@ -98,32 +107,68 @@ it("routes Android hardware Escape to the native diagram viewer before the agent
   const view = render(
     <CoreRegistriesProvider registries={core}>
       <ToastProvider>
-        <MermaidFenceHost
-          code={"graph TD\nA --> B"}
-          phase="complete"
-          inheritedStyles={emptyTextStyle}
-          textStyle={emptyTextStyle}
-        />
+        <RetainedChat>
+          <MermaidFenceHost
+            code={"graph TD\nA --> B"}
+            phase="complete"
+            inheritedStyles={emptyTextStyle}
+            textStyle={emptyTextStyle}
+          />
+        </RetainedChat>
       </ToastProvider>
     </CoreRegistriesProvider>,
   );
+  return {
+    view,
+    core,
+    pressEscape,
+    overlayKeys: () => overlayKeys,
+    dispose() {
+      view.unmount();
+      detach();
+      pipeline.dispose();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it("routes Android hardware Escape to the native diagram viewer before the agent", async () => {
+  const { view, core, pressEscape, overlayKeys, dispose } =
+    await renderDiagramWithHardwareKeyboard();
   try {
     act(() => view.getByLabelText("Diagram").click());
     expect(view.queryByLabelText("Close")).not.toBeNull();
-    const keysWhileOpen = overlayKeys;
+    expect(overlayKeys()).toEqual(["Escape"]);
 
     act(pressEscape);
     expect(core.ranIds()).toEqual([]);
-    expect(keysWhileOpen).toEqual(["Escape"]);
     await waitFor(() => expect(view.queryByLabelText("Close")).toBeNull());
-    expect(overlayKeys).toEqual([]);
+    expect(overlayKeys()).toEqual([]);
 
     act(pressEscape);
     expect(core.ranIds()).toEqual(["paseo/agent.interrupt"]);
   } finally {
-    view.unmount();
-    detach();
-    pipeline.dispose();
-    vi.unstubAllGlobals();
+    dispose();
+  }
+});
+
+it("closes the native diagram viewer for good when its chat leaves the screen", async () => {
+  const { view, core, pressEscape, overlayKeys, dispose } =
+    await renderDiagramWithHardwareKeyboard();
+  try {
+    act(() => view.getByLabelText("Diagram").click());
+    expect(overlayKeys()).toEqual(["Escape"]);
+
+    act(() => setChatActive(false));
+    await waitFor(() => expect(view.queryByLabelText("Close")).toBeNull());
+    expect(overlayKeys()).toEqual([]);
+
+    act(pressEscape);
+    expect(core.ranIds()).toEqual(["paseo/agent.interrupt"]);
+
+    act(() => setChatActive(true));
+    expect(view.queryByLabelText("Close")).toBeNull();
+  } finally {
+    dispose();
   }
 });
