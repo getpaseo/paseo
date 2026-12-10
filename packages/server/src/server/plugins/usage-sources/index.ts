@@ -1201,7 +1201,10 @@ export class UsageSourceRegistry {
           (this.discoveryKeyEpoch.get(baseKey) ?? 0) === keyEpoch &&
           this.sources.get(source.id) === source
         ) {
-          if (this.discoveryCache.size >= DISCOVERY_CACHE_MAX) {
+          if (
+            !this.discoveryCache.has(cacheKey) &&
+            this.discoveryCache.size >= DISCOVERY_CACHE_MAX
+          ) {
             const oldestKey = this.discoveryCache.keys().next().value;
             if (oldestKey !== undefined) {
               this.discoveryCache.delete(oldestKey);

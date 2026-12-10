@@ -3754,3 +3754,68 @@ test("concurrent forceRefresh discoveries share one forced probe", async () => {
   expect(cachedReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
   expect(callIndex).toBe(2);
 });
+
+test("refreshing an expired discoveryCache key at capacity does not evict an unrelated entry", async () => {
+  let now = 0;
+  const sessions = new Map<
+    string,
+    { sessionKey: string; provider: string; env: Record<string, string> }
+  >();
+  for (let i = 0; i < 256; i += 1) {
+    sessions.set(`agent-${i}`, {
+      sessionKey: `session-${i}`,
+      provider: "omp",
+      env: { AGENT_INDEX: String(i) },
+    });
+  }
+
+  let discoverCountAgent0 = 0;
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    {
+      hasAgent: (id) => sessions.has(id),
+      usageSession: (id) => sessions.get(id) ?? null,
+    },
+    20_000,
+    100,
+  );
+  registry.register({
+    id: "omp",
+    label: "omp",
+    providers: ["omp"],
+    discover: async (scope) => {
+      const idx = scope.kind === "session" ? scope.env.AGENT_INDEX : "host";
+      if (idx === "0") {
+        discoverCountAgent0 += 1;
+      }
+      return [{ key: `acct-${idx}`, input: { idx } }];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  // Insert agent-0 first (expires at 100), then agents 1..254 (expire at 150).
+  await registry.listReports({ agentId: "agent-0" });
+  now = 50;
+  for (let i = 1; i < 255; i += 1) {
+    await registry.listReports({ agentId: `agent-${i}` });
+  }
+
+  // At now=110, refresh expired agent-0 below capacity so it updates in place at position 0 (expires at 210),
+  // then insert agent-255 to reach capacity 256.
+  now = 110;
+  await registry.listReports({ agentId: "agent-0" });
+  await registry.listReports({ agentId: "agent-255" });
+  expect(discoverCountAgent0).toBe(2);
+
+  // At now=160, agent-1 (expired, expiresAt=150) refreshes while cache is at capacity (256),
+  // and agent-0 at position 0 is still valid (expiresAt=210).
+  now = 160;
+  await registry.listReports({ agentId: "agent-1" });
+
+  // Refreshing agent-1 must not have evicted unrelated valid agent-0.
+  now = 170;
+  await registry.listReports({ agentId: "agent-0" });
+  expect(discoverCountAgent0).toBe(2);
+});

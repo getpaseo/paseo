@@ -31,6 +31,7 @@ vi.mock("ws", () => ({
 }));
 
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
+import { SuspendGapDetector } from "../utils/suspend-gap-detector.js";
 
 interface Deferred<T = void> {
   promise: Promise<T>;
@@ -56,7 +57,10 @@ interface SlowRequestLog {
   suspendGapMs?: number;
 }
 
-function createSlowRequestHarness(options?: { monotonicNow?: () => number }) {
+function createSlowRequestHarness(options?: {
+  monotonicNow?: () => number;
+  suspendGapDetector?: SuspendGapDetector;
+}) {
   const logs: SlowRequestLog[] = [];
   const logger = pino(
     { level: "warn" },
@@ -97,6 +101,7 @@ function createSlowRequestHarness(options?: { monotonicNow?: () => number }) {
     {
       allowedOrigins: new Set(),
       ...(options?.monotonicNow ? { monotonicNow: options.monotonicNow } : {}),
+      ...(options?.suspendGapDetector ? { suspendGapDetector: options.suspendGapDetector } : {}),
     } as never,
     createStub<WorkspaceAutoName>({
       scheduleForWorktree: () => {},
@@ -330,5 +335,32 @@ describe("ws_slow_request concurrency and suspend-gap telemetry", () => {
     const postLog = logs.find((entry) => entry.msg === "ws_slow_request");
     expect(postLog?.spannedSuspend).toBeUndefined();
     expect(postLog?.suspendGapMs).toBeUndefined();
+  });
+
+  it("calling close() twice stops the suspend gap detector only once", async () => {
+    let now = 1_000;
+    const detector = new SuspendGapDetector({
+      now: () => now,
+      intervalMs: 1_000,
+      suspendThresholdMs: 5_000,
+    });
+    detector.start();
+    try {
+      const { server } = createSlowRequestHarness({
+        monotonicNow: () => now,
+        suspendGapDetector: detector,
+      });
+
+      await server.close();
+      await server.close();
+
+      const startMs = now;
+      now += 20_000;
+      const overlap = detector.measureOverlap(startMs, now);
+      expect(overlap.spannedSuspend).toBe(true);
+      expect(overlap.suspendGapMs).toBeGreaterThanOrEqual(18_000);
+    } finally {
+      detector.stop();
+    }
   });
 });

@@ -271,7 +271,7 @@ describe("WorkspaceGitService metadata watch scoping", () => {
   function setupTwoWorktreeRepo(options?: {
     hasOriginRemote?: boolean;
     initialRefs?: Map<string, string>;
-    currentForEachRefOutput?: () => string;
+    currentForEachRefOutput?: () => string | Promise<string>;
   }) {
     const watcher = createWatcherHarness();
     const branches = new Map<string, string>([
@@ -314,7 +314,7 @@ describe("WorkspaceGitService metadata watch scoping", () => {
       }
       if (args[0] === "for-each-ref") {
         return {
-          stdout: options?.currentForEachRefOutput?.() ?? "",
+          stdout: (await options?.currentForEachRefOutput?.()) ?? "",
           stderr: "",
           truncated: false,
           exitCode: 0,
@@ -511,6 +511,110 @@ describe("WorkspaceGitService metadata watch scoping", () => {
     await flushPromises();
 
     expect(getCalledCwds(getCheckoutSnapshotFacts).sort()).toEqual([WORKTREE_A, WORKTREE_B].sort());
+  });
+
+  test("packed-refs rewrite deleting a packed remote ref triggers repo-wide structural refresh", async () => {
+    let forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/remotes/origin/extra\u0000444",
+    ].join("\n");
+    const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
+      setupTwoWorktreeRepo({
+        initialRefs: new Map<string, string>([
+          ["refs/heads/feat-a", "111"],
+          ["refs/heads/feat-b", "222"],
+          ["refs/remotes/origin/main", "333"],
+          ["refs/remotes/origin/extra", "444"],
+        ]),
+        currentForEachRefOutput: () => `${forEachRefStdout}\n`,
+      });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    // Prune packed remote ref origin/extra.
+    forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+    ].join("\n");
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    repoWatcher?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts).sort()).toEqual([WORKTREE_A, WORKTREE_B].sort());
+  });
+
+  test("non-seed packed-refs batch arriving while seed-only packed-refs resolution is in flight is not dropped", async () => {
+    let resolveForEachRef: ((output: string) => void) | null = null;
+    let forEachRefCalls = 0;
+    const postBatch2Stdout = [
+      "refs/heads/feat-a\u0000112",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/tags/v1.0\u0000999",
+    ].join("\n");
+
+    const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
+      setupTwoWorktreeRepo({
+        initialRefs: new Map<string, string>([
+          ["refs/heads/feat-a", "111"],
+          ["refs/heads/feat-b", "222"],
+          ["refs/remotes/origin/main", "333"],
+          ["refs/tags/v1.0", "999"],
+        ]),
+        currentForEachRefOutput: () => {
+          forEachRefCalls += 1;
+          if (forEachRefCalls === 1) {
+            return new Promise<string>((resolve) => {
+              resolveForEachRef = resolve;
+            });
+          }
+          return `${postBatch2Stdout}\n`;
+        },
+      });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    expect(repoWatcher).toBeDefined();
+
+    // Batch 1 includes a non-packed structural event (tag create) alongside packed-refs,
+    // so triggerPackedRefsResolution starts in seedOnly=true while for-each-ref stays in flight.
+    repoWatcher?.callback(null, [
+      { path: path.join(GIT_DIR, "refs", "tags", "v1.0"), type: "create" },
+      { path: path.join(GIT_DIR, "packed-refs"), type: "update" },
+    ]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+    expect(resolveForEachRef).not.toBeNull();
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    // Batch 2 arrives with a packed-refs update (seedOnly=false) while Pass 1 is still in flight.
+    repoWatcher?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+
+    // Pass 1 observes the post-Batch-2 snapshot (feat-a moved 111 -> 112).
+    resolveForEachRef?.(`${postBatch2Stdout}\n`);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts)).toEqual([WORKTREE_A]);
   });
 
   test("mixed metadata batch keeps sibling worktrees on narrow refs scope", async () => {

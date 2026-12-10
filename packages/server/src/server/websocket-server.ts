@@ -1500,6 +1500,7 @@ export class VoiceAssistantWebSocketServer {
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
+      this.suspendGapDetector.stop();
     }
     if (this.applicationSocketLeaseInterval) {
       clearInterval(this.applicationSocketLeaseInterval);
@@ -1508,7 +1509,6 @@ export class VoiceAssistantWebSocketServer {
     this.applicationSocketLease.clear();
     this.notifiedUnreadFinishAt.clear();
     this.flushRuntimeMetrics({ final: true });
-    this.suspendGapDetector.stop();
     this.eventLoopDelayMonitor?.disable();
     this.eventLoopDelayMonitor = null;
 
