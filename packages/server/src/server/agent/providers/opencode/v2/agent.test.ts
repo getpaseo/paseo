@@ -2304,8 +2304,8 @@ describe("OpenCode v2 session lifecycle", () => {
       },
       { id: "p-i-1", type: "idle", outcome: "succeeded", time: { created: 4 } },
     ]);
-    for (const child of children) {
-      messagesBySession.set(child.id, [
+    for (const [index, child] of children.entries()) {
+      const history: SessionMessageInfo[] = [
         { id: `${child.id}-u-1`, type: "user", text: "task", time: { created: 1 } },
         {
           id: `${child.id}-a-1`,
@@ -2315,7 +2315,21 @@ describe("OpenCode v2 session lifecycle", () => {
           time: { created: 2, completed: 3 },
           content: [{ type: "text", text: "result" }],
         },
-      ]);
+      ];
+      if (index < 9) {
+        history.push(
+          { id: `${child.id}-u-2`, type: "user", text: "continue", time: { created: 4 } },
+          {
+            id: `live-${index}`,
+            type: "assistant",
+            agent: "worker",
+            model: { providerID: "test", id: "model" },
+            time: { created: 5 },
+            content: [],
+          },
+        );
+      }
+      messagesBySession.set(child.id, history);
     }
 
     const sessionsById = new Map<string, SessionInfo>([

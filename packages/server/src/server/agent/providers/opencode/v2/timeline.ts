@@ -27,8 +27,9 @@ function detachedSuffix(text: string, start: number): string {
 // Text and reasoning each number parts from zero, independent of snapshot position.
 export class V2Timeline {
   private readonly content = new Map<string, string>();
-  private readonly streams = new Map<string, string>();
+  private readonly streams = new Map<string, { part: TextPartIdentity; text: string }>();
   private readonly emittedUsers = new Set<string>();
+  private readonly snapshotAssistants = new Set<string>();
   private readonly settledAssistants = new Set<string>();
   private readonly acceptedStructuredTurns = new Set<string>();
   private lastUserTurn: { userId: string; structured: boolean } | null = null;
@@ -39,11 +40,61 @@ export class V2Timeline {
 
   startPart(part: TextPartIdentity) {
     if (this.settledAssistants.has(part.assistantMessageID)) return;
-    this.streams.set(textPartKey(part.assistantMessageID, part.type, part.ordinal), "");
+    this.streams.set(textPartKey(part.assistantMessageID, part.type, part.ordinal), {
+      part,
+      text: "",
+    });
   }
 
   isStreaming(part: TextPartIdentity): boolean {
     return this.streams.has(textPartKey(part.assistantMessageID, part.type, part.ordinal));
+  }
+
+  hasSnapshotAssistant(assistantMessageID: string): boolean {
+    return this.snapshotAssistants.has(assistantMessageID);
+  }
+
+  hasUnsettledAssistants(): boolean {
+    return this.snapshotAssistants.size > 0;
+  }
+
+  bufferDelta(event: TextPartDelta): boolean {
+    if (this.settledAssistants.has(event.assistantMessageID)) return false;
+    const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
+    const stream = this.streams.get(key);
+    if (!stream) return false;
+    if (event.delta.length > 0) {
+      stream.text += event.delta;
+    }
+    return true;
+  }
+
+  flushStreams(publish: (event: AgentStreamEvent) => void): void {
+    for (const [key, stream] of this.streams) {
+      const { assistantMessageID, type, ordinal } = stream.part;
+      if (this.settledAssistants.has(assistantMessageID)) continue;
+      if (!this.snapshotAssistants.has(assistantMessageID)) continue;
+      if (this.lastUserTurn?.structured && type === "text") continue;
+      const emitted = this.content.get(key) ?? "";
+      if (stream.text.length <= emitted.length) continue;
+      if (!stream.text.startsWith(emitted)) {
+        throw new Error("OpenCode changed previously emitted message content");
+      }
+      this.content.set(key, stream.text);
+      const item = this.textItem({
+        messageID: assistantMessageID,
+        type,
+        ordinal,
+        text: stream.text,
+        previous: emitted,
+      });
+      publish({
+        type: "timeline",
+        provider: "opencode",
+        item,
+        timestamp: new Date().toISOString(),
+      });
+    }
   }
 
   constructor(
@@ -54,12 +105,12 @@ export class V2Timeline {
   delta(event: TextPartDelta): AgentStreamEvent | null {
     if (this.settledAssistants.has(event.assistantMessageID)) return null;
     const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
-    const streamed = this.streams.get(key);
+    const stream = this.streams.get(key);
     // Deltas are ephemeral and have no offset. After reconnect, only stream
     // parts whose start we observed; snapshots recover any interrupted part.
-    if (streamed === undefined || event.delta.length === 0) return null;
-    const text = streamed + event.delta;
-    this.streams.set(key, text);
+    if (!stream || event.delta.length === 0) return null;
+    const text = stream.text + event.delta;
+    stream.text = text;
     const emitted = this.content.get(key) ?? "";
     if (text.length <= emitted.length) return null;
     if (!text.startsWith(emitted))
@@ -180,7 +231,10 @@ export class V2Timeline {
     }
     if (isAssistantSettled(message)) {
       this.settledAssistants.add(message.id);
+      this.snapshotAssistants.delete(message.id);
       this.evictMessageContent(message, textOrdinal, reasoningOrdinal);
+    } else {
+      this.snapshotAssistants.add(message.id);
     }
   }
 

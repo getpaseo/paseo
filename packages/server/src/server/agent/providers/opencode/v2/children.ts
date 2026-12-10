@@ -38,6 +38,7 @@ interface Child {
   lastSettledId: string | null;
   timelineCutId: string | null;
   lastUpdated: number | null;
+  lastActivityEpoch: number;
   settled: boolean;
   signature?: string;
 }
@@ -53,6 +54,7 @@ function createChildState(parentID: string): Child {
     lastSettledId: null,
     timelineCutId: null,
     lastUpdated: null,
+    lastActivityEpoch: 0,
     settled: false,
   };
 }
@@ -123,6 +125,7 @@ export class SessionChildren {
   private flushDelay: number | null = null;
   private pendingDelay: number | null = null;
   private draining: Promise<void> | null = null;
+  private activityEpoch = 0;
   private closed = false;
   constructor(private readonly options: ChildrenOptions) {}
   close() {
@@ -160,7 +163,30 @@ export class SessionChildren {
     }
     return false;
   }
+  private markActivity(child: Child) {
+    child.lastActivityEpoch = ++this.activityEpoch;
+  }
+  private canStreamLive(child: Child, assistantMessageID: string): boolean {
+    return (
+      child.signature !== undefined &&
+      Boolean(child.timeline?.hasSnapshotAssistant(assistantMessageID))
+    );
+  }
+  private emitChildTimeline(id: string, event: Extract<AgentStreamEvent, { type: "timeline" }>) {
+    this.options.emit({
+      type: "provider_subagent",
+      provider: "opencode",
+      event: {
+        type: "timeline",
+        id,
+        item: event.item,
+        timestamp: event.timestamp,
+      },
+    });
+  }
   private queueChild(sessionID: string, delayMs: number) {
+    const child = this.children.get(sessionID);
+    if (child) this.markActivity(child);
     this.pendingChildren.add(sessionID);
     this.pendingDelay = this.pendingDelay === null ? delayMs : Math.min(this.pendingDelay, delayMs);
     if (!this.draining) this.scheduleFlush(this.pendingDelay);
@@ -178,39 +204,41 @@ export class SessionChildren {
   private handleStreamEvent(sessionID: string, child: Child, event: OpenCodeEvent): boolean {
     if (event.type === "session.text.started" || event.type === "session.reasoning.started") {
       child.settled = false;
+      this.markActivity(child);
       child.timeline ??= new V2Timeline();
       child.timeline.startPart({
         assistantMessageID: event.data.assistantMessageID,
         ordinal: event.data.ordinal,
         type: event.type === "session.text.started" ? "text" : "reasoning",
       });
+      if (!this.canStreamLive(child, event.data.assistantMessageID)) {
+        this.queueChild(sessionID, this.options.deltaDebounceMs ?? DEFAULT_DELTA_DEBOUNCE_MS);
+      }
       return true;
     }
     if (event.type !== "session.text.delta" && event.type !== "session.reasoning.delta") {
       return false;
     }
+    child.settled = false;
+    this.markActivity(child);
     const identity = {
       assistantMessageID: event.data.assistantMessageID,
       ordinal: event.data.ordinal,
       type: event.type === "session.text.delta" ? ("text" as const) : ("reasoning" as const),
     };
-    if (child.timeline?.isStreaming(identity)) {
+    if (
+      this.canStreamLive(child, identity.assistantMessageID) &&
+      child.timeline?.isStreaming(identity)
+    ) {
       const streamed = child.timeline.delta({ ...identity, delta: event.data.delta });
       if (streamed && streamed.type === "timeline") {
-        this.options.emit({
-          type: "provider_subagent",
-          provider: "opencode",
-          event: {
-            type: "timeline",
-            id: sessionID,
-            item: streamed.item,
-            timestamp: streamed.timestamp,
-          },
-        });
+        this.emitChildTimeline(sessionID, streamed);
       }
       return true;
     }
-    // Fall back to debounced snapshot sync when `started` was missed (e.g., mid-stream reconnect).
+    // Keep stream offsets aligned while waiting for upsert and snapshot sync to establish
+    // the assistant message, so subsequent deltas stream locally without polling HTTP.
+    child.timeline?.bufferDelta({ ...identity, delta: event.data.delta });
     this.queueChild(sessionID, this.options.deltaDebounceMs ?? DEFAULT_DELTA_DEBOUNCE_MS);
     return true;
   }
@@ -273,6 +301,7 @@ export class SessionChildren {
     this.pendingDelay = null;
     if (childIDs.length === 0) return;
 
+    const snapshotEpoch = this.activityEpoch;
     let active: Record<string, unknown>;
     try {
       active = await this.options.client().session.active();
@@ -289,7 +318,9 @@ export class SessionChildren {
         const info = await this.options.client().session.get({ sessionID: childID });
         if (this.closed) return;
         const current = this.children.get(childID);
-        if (current) await this.reconcileChild(info, current.parentID, active, { force: true });
+        if (current) {
+          await this.reconcileChild(info, current.parentID, active, snapshotEpoch, { force: true });
+        }
       } catch (error) {
         if (isSessionNotFoundError(error)) this.remove(childID);
         else if (!this.closed) this.options.reportError?.(error);
@@ -297,11 +328,16 @@ export class SessionChildren {
     }
   }
   async reconcile(parentID: string) {
+    const snapshotEpoch = this.activityEpoch;
     const active = await this.options.client().session.active();
     if (this.closed) return;
-    await this.reconcileTree(parentID, active);
+    await this.reconcileTree(parentID, active, snapshotEpoch);
   }
-  private async reconcileTree(parentID: string, active: Record<string, unknown>) {
+  private async reconcileTree(
+    parentID: string,
+    active: Record<string, unknown>,
+    snapshotEpoch: number,
+  ) {
     const previous = [...this.children].filter(([, child]) => child.parentID === parentID);
     const seen = new Set<string>();
     let cursor: string | undefined;
@@ -313,10 +349,10 @@ export class SessionChildren {
       if (this.closed) return;
       for (const child of page.data) {
         seen.add(child.id);
-        const outcome = await this.reconcileChild(child, parentID, active);
+        const outcome = await this.reconcileChild(child, parentID, active, snapshotEpoch);
         if (this.closed) return;
         if (outcome !== "unchanged" || this.hasKnownChildren(child.id)) {
-          await this.reconcileTree(child.id, active);
+          await this.reconcileTree(child.id, active, snapshotEpoch);
         }
       }
       cursor = page.cursor.next ?? undefined;
@@ -332,10 +368,10 @@ export class SessionChildren {
         continue;
       }
       if (this.closed) return;
-      const outcome = await this.reconcileChild(info, parentID, active);
+      const outcome = await this.reconcileChild(info, parentID, active, snapshotEpoch);
       if (this.closed) return;
       if (outcome !== "unchanged" || this.hasKnownChildren(id)) {
-        await this.reconcileTree(id, active);
+        await this.reconcileTree(id, active, snapshotEpoch);
       }
     }
   }
@@ -389,6 +425,7 @@ export class SessionChildren {
     child: Child,
     info: SessionInfo,
     status: ChildStatus,
+    snapshotEpoch: number,
   ): Promise<void> {
     const fetched = await syncTailMessagesByIds(this.options.client(), info.id, child.tailIds);
     if (this.closed || this.children.get(info.id) !== child) return;
@@ -399,36 +436,44 @@ export class SessionChildren {
       : -1;
     const toProcess = cutIndex >= 0 ? fetched.slice(cutIndex + 1) : fetched;
 
-    await child.timeline.messages(toProcess, (event) => {
+    const emitTimeline = (event: AgentStreamEvent) => {
       if (event.type === "timeline") {
-        this.options.emit({
-          type: "provider_subagent",
-          provider: "opencode",
-          event: { type: "timeline", id: info.id, item: event.item, timestamp: event.timestamp },
-        });
+        this.emitChildTimeline(info.id, event);
       }
-    });
+    };
+    await child.timeline.messages(toProcess, emitTimeline);
+    if (this.closed || this.children.get(info.id) !== child) return;
+    child.timeline.flushStreams(emitTimeline);
     if (this.closed || this.children.get(info.id) !== child) return;
 
     if (fetched.length > 0) {
       child.tailIds = mergeTailIds(child.tailIds, fetched);
     }
-    this.updateChildSettlement(child, info, status, fetched);
+    this.updateChildSettlement(child, info, status, fetched, snapshotEpoch);
   }
   private updateChildSettlement(
     child: Child,
     info: SessionInfo,
     status: ChildStatus,
     fetched: readonly SessionMessageInfo[],
+    snapshotEpoch: number,
   ): void {
     const hasUnsettledAssistant = fetched.some(
       (message) => message.type === "assistant" && !isAssistantSettled(message),
     );
+    const hasNewActivity = child.lastActivityEpoch > snapshotEpoch;
+    const hasTimelineUnsettled = child.timeline?.hasUnsettledAssistants() ?? false;
     const canSettle =
       status !== "running" &&
       !hasUnsettledAssistant &&
+      !hasNewActivity &&
+      !hasTimelineUnsettled &&
+      !this.pendingChildren.has(info.id) &&
       !this.options.hasPendingPermissions?.(info.id);
-    child.lastUpdated = info.time.updated;
+    child.lastUpdated =
+      child.lastUpdated === null
+        ? info.time.updated
+        : Math.max(child.lastUpdated, info.time.updated);
     if (canSettle) {
       if (fetched.length > 0) {
         child.lastSettledId = fetched.at(-1)!.id;
@@ -444,6 +489,7 @@ export class SessionChildren {
     info: SessionInfo,
     parentID: string,
     active: Record<string, unknown>,
+    snapshotEpoch: number,
     options?: { force?: boolean },
   ): Promise<"updated" | "unchanged"> {
     const status = resolveChildStatus(info, active);
@@ -466,7 +512,7 @@ export class SessionChildren {
       this.options.emit({ type: "provider_subagent", provider: "opencode", event: presentation });
     }
 
-    await this.syncChildTimeline(child, info, status);
+    await this.syncChildTimeline(child, info, status, snapshotEpoch);
     return "updated";
   }
 }
