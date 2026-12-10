@@ -4056,7 +4056,9 @@ export class VoiceAssistantWebSocketServer {
     const allStates = notificationEntries.map((entry) => entry.state);
     const nowMs = Date.now();
     const focusTarget =
-      params.open?.type === "agent" ? { kind: "agent" as const, id: params.open.agentId } : null;
+      params.open?.type === "agent" && "agentId" in params.open
+        ? { kind: "agent" as const, id: params.open.agentId }
+        : null;
 
     const plan = computeNotificationPlan({
       allStates,
