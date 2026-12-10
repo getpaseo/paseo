@@ -76,6 +76,8 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   const closeTimerRef = useRef<number | null>(null);
   const pointerDownRef = useRef(false);
   const activePressPointerTypeRef = useRef<string | null>(null);
+  const pressTokenRef = useRef(0);
+  const releasePressListenersRef = useRef<(() => void) | null>(null);
   const isLongRef = useRef(isLong);
   const isListOpenRef = useRef(isListOpen);
   isLongRef.current = isLong;
@@ -141,6 +143,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   useEffect(
     () => () => {
       clearCloseTimer();
+      releasePressListenersRef.current?.();
       hoverIntent.dispose();
     },
     [clearCloseTimer, hoverIntent],
@@ -177,12 +180,31 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   const handlePointerDownRail = useCallback((event: RNPointerEvent) => {
     const pointerType = event.nativeEvent.pointerType || "mouse";
+    const pressToken = ++pressTokenRef.current;
     pointerDownRef.current = true;
     activePressPointerTypeRef.current = pointerType;
     window.requestAnimationFrame(() => {
       pointerDownRef.current = false;
-      activePressPointerTypeRef.current = null;
     });
+    releasePressListenersRef.current?.();
+    const clearAfterRelease = () => {
+      releasePressListenersRef.current?.();
+      window.requestAnimationFrame(() => {
+        if (pressTokenRef.current === pressToken) {
+          activePressPointerTypeRef.current = null;
+        }
+      });
+    };
+    const removeListeners = () => {
+      window.removeEventListener("pointerup", clearAfterRelease, true);
+      window.removeEventListener("pointercancel", clearAfterRelease, true);
+      if (releasePressListenersRef.current === removeListeners) {
+        releasePressListenersRef.current = null;
+      }
+    };
+    releasePressListenersRef.current = removeListeners;
+    window.addEventListener("pointerup", clearAfterRelease, true);
+    window.addEventListener("pointercancel", clearAfterRelease, true);
   }, []);
 
   const handlePointerEnterRail = useCallback(

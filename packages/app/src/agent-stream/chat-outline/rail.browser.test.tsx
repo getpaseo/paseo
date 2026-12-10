@@ -309,6 +309,10 @@ describe("ChatOutlineRail", () => {
     railEl.dispatchEvent(
       new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", isPrimary: true }),
     );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    railEl.dispatchEvent(
+      new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", isPrimary: true }),
+    );
     tick5Button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
     const list = page.getByTestId("chat-outline-list");
