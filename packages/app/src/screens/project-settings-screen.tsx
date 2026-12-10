@@ -38,6 +38,7 @@ import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
+import { useRemoveProject } from "@/projects/use-remove-project";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { useToast } from "@/contexts/toast-context";
@@ -100,6 +101,13 @@ export interface ProjectSettingsScreenProps {
   onBackToProjects: () => void;
 }
 
+interface ActiveProjectTarget {
+  key: string;
+  project: ProjectSummary;
+  selectedHost: ProjectHostEntry;
+  client: DaemonClient;
+}
+
 export default function ProjectSettingsScreen({
   serverId,
   projectId,
@@ -122,17 +130,66 @@ export default function ProjectSettingsScreen({
     selectedHost?.isOnline === true &&
     selectedHost.serverId.trim().length > 0 &&
     selectedHost.repoRoot.trim().length > 0;
+  const targetKey = `${serverId}:${projectId}`;
+  const liveTarget = useMemo<ActiveProjectTarget | null>(
+    () =>
+      project && selectedHost && client && canEdit
+        ? { key: targetKey, project, selectedHost, client }
+        : null,
+    [canEdit, client, project, selectedHost, targetKey],
+  );
+  // Keep the project mounted while removal finishes or unwinds navigation so a live
+  // project-list update does not flash the "not editable" empty state.
+  const [retainedTarget, setRetainedTarget] = useState<ActiveProjectTarget | null>(liveTarget);
+  const [removedKey, setRemovedKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (liveTarget) {
+      setRetainedTarget(liveTarget);
+    }
+  }, [liveTarget]);
 
-  if (!project || !selectedHost || !client || !canEdit) {
+  const fallbackTarget = retainedTarget?.key === targetKey ? retainedTarget : null;
+  const actionTarget = liveTarget ?? fallbackTarget;
+  const activeHosts = useMemo(
+    () =>
+      actionTarget
+        ? [
+            {
+              serverId: actionTarget.selectedHost.serverId,
+              projectId: actionTarget.selectedHost.projectId,
+            },
+          ]
+        : [],
+    [actionTarget],
+  );
+  const activeDisplayName = actionTarget?.selectedHost.projectName ?? "";
+  const handleProjectRemoved = useCallback(() => {
+    setRemovedKey(targetKey);
+    onBackToProjects();
+  }, [onBackToProjects, targetKey]);
+  const { isRemoving, removeProject } = useRemoveProject({
+    displayName: activeDisplayName,
+    hosts: activeHosts,
+    onRemoved: handleProjectRemoved,
+  });
+
+  const isRemovingOrRemoved = isRemoving || removedKey === targetKey;
+  const shownTarget =
+    liveTarget ??
+    (isRemovingOrRemoved && retainedTarget?.key === targetKey ? retainedTarget : null);
+
+  if (!shownTarget) {
     return <NoProject onBackToProjects={onBackToProjects} />;
   }
 
   return (
     <ProjectSettingsBody
-      project={project}
-      selectedHost={selectedHost}
-      client={client}
+      project={shownTarget.project}
+      selectedHost={shownTarget.selectedHost}
+      client={shownTarget.client}
       isHostGone={isHostGone}
+      isRemoving={isRemovingOrRemoved}
+      onRemoveProject={removeProject}
       onBackToProjects={onBackToProjects}
     />
   );
@@ -188,6 +245,8 @@ interface ProjectSettingsBodyProps {
   selectedHost: ProjectHostEntry;
   client: DaemonClient;
   isHostGone: boolean;
+  isRemoving: boolean;
+  onRemoveProject: () => void;
   onBackToProjects: () => void;
 }
 
@@ -196,6 +255,8 @@ function ProjectSettingsBody({
   selectedHost,
   client,
   isHostGone,
+  isRemoving,
+  onRemoveProject,
   onBackToProjects,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
@@ -320,7 +381,41 @@ function ProjectSettingsBody({
         isHostGone,
         onBackToProjects,
       })}
+
+      {!readQuery.isLoading && !isHostGone ? (
+        <ProjectDangerZone removing={isRemoving} onRemove={onRemoveProject} />
+      ) : null}
     </View>
+  );
+}
+
+function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <SettingsSection
+      title={t("settings.project.dangerZone")}
+      testID="project-settings-danger-zone"
+      flush
+    >
+      <SettingsCard>
+        <SettingsRow
+          label={t("sidebar.project.actions.remove")}
+          hint={t("settings.project.removeHint")}
+        >
+          <Button
+            variant="outline"
+            onPress={onRemove}
+            loading={removing}
+            disabled={removing}
+            testID="project-settings-remove-button"
+          >
+            {removing
+              ? t("sidebar.project.actions.removing")
+              : t("sidebar.project.confirmations.removeConfirm")}
+          </Button>
+        </SettingsRow>
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 
@@ -1126,6 +1221,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   errorBlock: {
     marginTop: theme.spacing[2],
+    marginBottom: theme.spacing[6],
   },
   scriptRow: {
     flexDirection: "row",
@@ -1155,6 +1251,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   footer: {
     marginTop: theme.spacing[4],
+    marginBottom: theme.spacing[8],
     flexDirection: "row",
     justifyContent: "flex-end",
   },

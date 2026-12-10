@@ -57,6 +57,8 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 /** Larger on touch so the kebab is an easy tap target. */
 const KEBAB_BOX = { touch: 32, pointer: 18 };
+/** Trimmed top slop prevents overlap with the touch project '+' button immediately above. */
+const KEBAB_HIT_SLOP = { top: 4, bottom: 8, left: 8, right: 8 } as const;
 const ThemedCopy = withUnistyles(Copy);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedCheckSquare = withUnistyles(CheckSquare);
@@ -334,7 +336,7 @@ export function SidebarWorkspaceMenu({
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
-        hitSlop={8}
+        hitSlop={KEBAB_HIT_SLOP}
         style={triggerStyle}
         accessibilityRole={isWeb ? undefined : "button"}
         accessibilityLabel={t("sidebar.workspace.actions.menu")}

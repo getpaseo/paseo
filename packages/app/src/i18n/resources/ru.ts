@@ -3909,6 +3909,8 @@ export const ru: TranslationResources = {
         saving: "Сохранение...",
         cancel: "Отмена",
       },
+      dangerZone: "Опасная зона",
+      removeHint: "Удаляет проект из Paseo, не затрагивая файлы на диске",
     },
   },
   externalProtocolPrompt: {

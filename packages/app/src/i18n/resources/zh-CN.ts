@@ -3794,6 +3794,8 @@ export const zhCN: TranslationResources = {
         saving: "正在保存...",
         cancel: "取消",
       },
+      dangerZone: "危险操作",
+      removeHint: "从 Paseo 移除此 project，不会删除磁盘上的文件",
     },
   },
   externalProtocolPrompt: {
