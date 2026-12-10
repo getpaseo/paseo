@@ -20,7 +20,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native/context";
 import * as Linking from "expo-linking";
-import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
+import { useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import {
   createContext,
   type ReactNode,
@@ -98,10 +98,11 @@ import {
 } from "@/navigation/host-runtime-bootstrap";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
+  resolveSettingsSidebarGesturesEnabled,
   useSettingsRouteEntry,
   useSettingsSidebarPresentation,
 } from "@/navigation/settings-presentation";
-import { ThemedStack } from "@/navigation/themed-stack";
+import { AppRootStack } from "@/navigation/root-stack";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { AgentNavigationListener } from "@/desktop/agent-navigation";
 import { LegacyAgentSkillsMigration } from "@/agent-skills/legacy-migration";
@@ -460,16 +461,14 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       viewportWidth,
     }),
   });
-  const { presentation: sidebarPresentation, visible: sidebarVisible } =
-    useSettingsSidebarPresentation({
-      visible: chromeEnabled,
-      presentation: resolveLeftSidebarPresentation({
-        chromeEnabled,
-        isCompactLayout,
-        isFocusModeEnabled: isWorkspaceFocusModeEnabled,
-        desktopSidebarVisible,
-      }),
-    });
+  const sidebarPresentation = useSettingsSidebarPresentation(
+    resolveLeftSidebarPresentation({
+      chromeEnabled,
+      isCompactLayout,
+      isFocusModeEnabled: isWorkspaceFocusModeEnabled,
+      desktopSidebarVisible,
+    }),
+  );
   const applyPanelLayout = usePanelStore((state) => state.applyPanelLayout);
   // Publishes the layout to the store, which owns the panel targets each layout allows.
   useLayoutEffect(() => {
@@ -540,9 +539,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <FloatingPanelPortalHost />
       </AppearanceStyleBoundary>
       {isCompactLayout ? (
-        <CompactSidebarHost visible={sidebarVisible} interactive={chromeEnabled}>
-          {themedSidebarChrome}
-        </CompactSidebarHost>
+        <CompactSidebarHost interactive={chromeEnabled}>{themedSidebarChrome}</CompactSidebarHost>
       ) : null}
       <AppearanceStyleBoundary>
         <DownloadToast />
@@ -579,32 +576,30 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   );
 
   return (
-    <AppContainerLifetime sidebarGesturesEnabled={sidebarPresentation === "overlay"}>
+    <AppContainerLifetime
+      sidebarGesturesEnabled={resolveSettingsSidebarGesturesEnabled({
+        presentation: sidebarPresentation,
+        pathname,
+      })}
+    >
       <SheetHostScope enabled={isCompactLayout}>{surface}</SheetHostScope>
     </AppContainerLifetime>
   );
 }
 
-// Keep native scroll ranges and gesture hosts intact while Settings covers the sidebar.
+// Keep native scroll ranges and gesture hosts intact while Settings uses the sidebar slide.
 function CompactSidebarHost({
-  visible,
   interactive,
   children,
 }: {
-  visible: boolean;
   interactive: boolean;
   children: ReactNode;
 }) {
   return (
     <View
       collapsable={false}
-      dataSet={visible ? WINDOW_OVERLAY_HOST_DATASET : undefined}
-      style={[
-        layoutStyles.compactSidebarHost,
-        { opacity: visible ? 1 : 0 },
-        // DOM descendants can override pointer-events:none.
-        isWeb && !visible && { display: "none" },
-      ]}
+      dataSet={interactive ? WINDOW_OVERLAY_HOST_DATASET : undefined}
+      style={layoutStyles.compactSidebarHost}
       pointerEvents={interactive ? "box-none" : "none"}
       accessibilityElementsHidden={!interactive}
       importantForAccessibility={interactive ? "auto" : "no-hide-descendants"}
@@ -880,46 +875,10 @@ function FaviconStatusSync() {
   return null;
 }
 
-const ROOT_STACK_SCREEN_OPTIONS = {
-  headerShown: false,
-  animation: "none" as const,
-};
-const ROOT_STACK_NESTED_NAVIGATOR_SCREENS = ["h/[serverId]"] as const;
-// Settings owns reactive typography leaves; its scroll and form state survive appearance edits.
-const ROOT_STACK_SCREEN_OWNED_APPEARANCE = ["settings/[section]"] as const;
-
 function RootStack() {
   const storeReady = useStoreReady();
   useNativeSplashLaunchCommit();
-  return (
-    <ThemedStack
-      screenOptions={ROOT_STACK_SCREEN_OPTIONS}
-      nestedNavigatorScreens={ROOT_STACK_NESTED_NAVIGATOR_SCREENS}
-      screenOwnedAppearance={ROOT_STACK_SCREEN_OWNED_APPEARANCE}
-    >
-      <Stack.Screen name="index" />
-      <Stack.Protected guard={storeReady}>
-        <Stack.Screen name="welcome" />
-        <Stack.Screen name="settings/index" />
-        <Stack.Screen name="settings/[section]" />
-        <Stack.Screen name="settings/hosts/index" />
-        <Stack.Screen name="new" />
-        <Stack.Screen name="open-project" />
-        <Stack.Screen name="sessions" />
-        <Stack.Screen name="schedules" />
-      </Stack.Protected>
-      <Stack.Screen name="h/[serverId]" />
-      <Stack.Screen name="settings/device-hosts/[serverId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/[hostSection]" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugins/[pluginId]/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugins/[pluginId]/[screenId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/plugin-directory/[owner]/[slug]" />
-      <Stack.Screen name="settings/hosts/[serverId]/projects/index" />
-      <Stack.Screen name="settings/hosts/[serverId]/projects/[projectId]" />
-      <Stack.Screen name="settings/hosts/[serverId]/providers/[providerId]" />
-    </ThemedStack>
-  );
+  return <AppRootStack storeReady={storeReady} />;
 }
 
 function WorkspaceRouteNavigationBridge() {

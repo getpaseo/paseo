@@ -29,12 +29,12 @@ Compact panel selection is not persisted; a cold start begins at `agent`.
 
 An overlay sidebar holds `agent-list`, and only a compact layout holds `file-explorer`.
 A compact Settings visit entered from the sidebar suspends it: the host stays mounted and
-laid out on native. Its target and scroll position survive until return to the originating
-workspace. Route changes and `onLayout` both precede native screen appearance, so the sidebar
-stays visible until Settings emits the native navigator's `transitionEnd`. Web uses layout.
-Input and activity stop during the handoff. Widening or leaving for another destination discards
-the return. Commands issued while suspended settle immediately behind Settings, so explicit
-agent navigation does not reveal a closing sidebar animation.
+laid out on native while input and activity stop. Its scroll position survives across the visit.
+Route changes and `onLayout` both precede native screen appearance, so the sidebar slides away
+using its existing `position` motion once Settings begins appearing on native (or lays out on
+web). Returning from the Settings root slides the sidebar back in over Settings first; Settings
+leaves the stack once the sidebar has settled over it. Widening or leaving for another destination
+discards the return.
 
 App chrome publishes the layout (compact or wide, and the left sidebar presentation `overlay`,
 `dock`, `hidden`, or `suspended`) to `panel-store`, which drops any target the layout does not present. A stale
