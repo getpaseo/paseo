@@ -17,8 +17,14 @@ interface CommandManifestEntry {
   readonly load: () => Promise<Command>;
 }
 
-const ROOT_VALUE_OPTIONS = new Set(["-o", "--format", "--host", "--home"]);
-const ROOT_STOP_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
+// classify.ts skips these values when looking for a command; list every root option that takes one.
+export const ROOT_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  "-o",
+  "--format",
+  "--host",
+  "--home",
+]);
+export const ROOT_STOP_FLAGS: ReadonlySet<string> = new Set(["-v", "--version", "-h", "--help"]);
 
 const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {

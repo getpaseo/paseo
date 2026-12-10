@@ -1,138 +1,57 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  parsePassthroughCliArgs,
-  parsePassthroughCliArgsFromArgv,
-  runPassthroughCli,
-} from "./passthrough";
+import { tmpdir } from "node:os";
+import { classifyInvocation } from "@getpaseo/cli/dist/classify.js";
+import { describe, expect, it, vi } from "vitest";
+import { resolvePassthroughCliArgs, runPassthroughCli } from "./passthrough";
 
-const originalDefaultApp = process.defaultApp;
-const originalDesktopCli = process.env.PASEO_DESKTOP_CLI;
-
-function setDefaultApp(value: boolean): void {
-  Object.defineProperty(process, "defaultApp", {
-    configurable: true,
-    value,
+function passthroughArgsFor(argv: string[], forceCli = false): string[] | null {
+  return resolvePassthroughCliArgs({
+    launch: classifyInvocation({ argv, cwd: process.cwd() }),
+    forceCli,
   });
 }
 
 describe("passthrough CLI", () => {
-  afterEach(() => {
-    setDefaultApp(originalDefaultApp);
-    if (originalDesktopCli === undefined) {
-      delete process.env.PASEO_DESKTOP_CLI;
-    } else {
-      process.env.PASEO_DESKTOP_CLI = originalDesktopCli;
-    }
+  it.each([
+    ["no arguments", []],
+    ["the macOS process serial number", ["-psn_0_12345"]],
+    ["the Linux wrapper's --no-sandbox", ["--no-sandbox"]],
+    ["Chromium GPU flags", ["--disable-gpu", "--ozone-platform=wayland"]],
+    ["remote debugging", ["--remote-debugging-port=9233"]],
+  ])("starts the GUI for %s", (_label, argv) => {
+    expect(passthroughArgsFor(argv)).toBeNull();
   });
 
-  it("returns null when no CLI args are provided", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo"],
-        isDefaultApp: false,
-        forceCli: false,
-      }),
-    ).toBeNull();
-  });
-
-  it("ignores macOS GUI launch arguments", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", "-psn_0_12345"],
-        isDefaultApp: false,
-        forceCli: false,
-      }),
-    ).toBeNull();
-  });
-
-  it("ignores --no-sandbox injected by Linux wrapper", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: ["/usr/bin/Paseo", "--no-sandbox", "status"],
-        isDefaultApp: false,
-        forceCli: false,
-      }),
-    ).toEqual(["status"]);
-  });
-
-  it("returns null when only --no-sandbox is present", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: ["/usr/bin/Paseo", "--no-sandbox"],
-        isDefaultApp: false,
-        forceCli: false,
-      }),
-    ).toBeNull();
-  });
-
-  it("ignores Linux desktop identity arguments injected by the Nix wrapper", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: [
-          "/nix/store/electron/bin/electron",
-          "/nix/store/paseo-desktop/share/paseo-desktop/electron-app",
-          "--no-sandbox",
-          "--class=paseo-desktop",
-          "daemon",
-          "status",
-        ],
-        isDefaultApp: true,
-        forceCli: false,
-      }),
-    ).toEqual(["daemon", "status"]);
-  });
-
-  it("ignores Electron remote debugging switches", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: ["/usr/bin/Paseo", "--remote-debugging-port=9233"],
-        isDefaultApp: false,
-        forceCli: false,
-      }),
-    ).toBeNull();
-  });
-
-  it("preserves CLI flags for direct app invocations", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", "--version"],
-        isDefaultApp: false,
-        forceCli: false,
-      }),
-    ).toEqual(["--version"]);
-  });
-
-  it("passes --open-project through as a normal CLI arg", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", "--open-project", "/tmp/project"],
-        isDefaultApp: false,
-        forceCli: false,
-      }),
-    ).toEqual(["--open-project", "/tmp/project"]);
+  it.each([
+    [["--version"], ["--version"]],
+    [
+      ["daemon", "set-password"],
+      ["daemon", "set-password"],
+    ],
+    [
+      ["--no-sandbox", "--class=paseo-desktop", "daemon", "status"],
+      ["daemon", "status"],
+    ],
+    [
+      ["--no-sandbox", "run", "--", "--disable-gpu"],
+      ["run", "--", "--disable-gpu"],
+    ],
+    [
+      ["run", "--", "--disable-gpu"],
+      ["run", "--", "--disable-gpu"],
+    ],
+  ])("hands %j to the CLI", (argv, expected) => {
+    expect(passthroughArgsFor(argv)).toEqual(expected);
   });
 
   it("forces CLI mode for shim launches even without args", () => {
-    expect(
-      parsePassthroughCliArgs({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo"],
-        isDefaultApp: false,
-        forceCli: true,
-      }),
-    ).toEqual([]);
+    expect(passthroughArgsFor([], true)).toEqual([]);
   });
 
-  it("parses terminal args for direct app CLI passthrough", () => {
-    setDefaultApp(false);
-    delete process.env.PASEO_DESKTOP_CLI;
-
-    expect(
-      parsePassthroughCliArgsFromArgv([
-        "/Applications/Paseo.app/Contents/MacOS/Paseo",
-        "daemon",
-        "set-password",
-      ]),
-    ).toEqual(["daemon", "set-password"]);
+  it.each([
+    ["a project folder", ["--open-project", tmpdir()]],
+    ["a paseo:// link", ["paseo://settings/general"]],
+  ])("leaves %s to the GUI", (_label, argv) => {
+    expect(passthroughArgsFor(argv)).toBeNull();
   });
 
   it("runs passthrough CLI through the programmatic entrypoint", async () => {

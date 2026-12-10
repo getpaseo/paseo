@@ -1,39 +1,23 @@
 import { pathToFileURL } from "node:url";
+import type { CliInvocation } from "@getpaseo/cli/dist/classify.js";
 import { resolvePassthroughCliEntrypoint } from "./entrypoints.js";
 
 const DESKTOP_CLI_ENV = "PASEO_DESKTOP_CLI";
-const IGNORED_ARG_PREFIXES = ["-psn_", "--class=", "--no-sandbox", "--remote-debugging-port="];
 
 export type PassthroughCliRunner = (argv: string[]) => Promise<number>;
 
-export function parsePassthroughCliArgs(input: {
-  argv: string[];
-  isDefaultApp: boolean;
+export function resolvePassthroughCliArgs(input: {
+  launch: CliInvocation;
   forceCli: boolean;
 }): string[] | null {
-  const startIndex = input.isDefaultApp ? 2 : 1;
-  const effective: string[] = [];
-
-  for (const arg of input.argv.slice(startIndex)) {
-    if (IGNORED_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
-      continue;
-    }
-    effective.push(arg);
+  if (input.launch.kind !== "cli") {
+    return null;
   }
-
-  if (input.forceCli) {
-    return effective;
-  }
-
-  return effective.length > 0 ? effective : null;
+  return input.forceCli || input.launch.argv.length > 0 ? input.launch.argv : null;
 }
 
-export function parsePassthroughCliArgsFromArgv(argv: string[]): string[] | null {
-  return parsePassthroughCliArgs({
-    argv,
-    isDefaultApp: process.defaultApp,
-    forceCli: process.env[DESKTOP_CLI_ENV] === "1",
-  });
+export function resolvePassthroughCliArgsFromLaunch(launch: CliInvocation): string[] | null {
+  return resolvePassthroughCliArgs({ launch, forceCli: process.env[DESKTOP_CLI_ENV] === "1" });
 }
 
 async function importPassthroughCliRunner(): Promise<PassthroughCliRunner> {

@@ -19,16 +19,15 @@ assert.equal(isPathLikeArg("foo"), false);
 console.log("  ✅ path-like detection matches the expected prefixes");
 
 console.log("  Testing existing directory detection and command precedence...");
-const existingProject = join(await mkdtemp(join(tmpdir(), "paseo-open-project-")), "project");
+const existingProject = join(await mkdtemp(join(tmpdir(), "paseo-open-project-")), "repository");
 await mkdir(existingProject);
 const originalCwd = process.cwd();
 process.chdir(join(existingProject, ".."));
 
-assert.equal(isExistingDirectory({ pathArg: "project", cwd: process.cwd() }), true);
+assert.equal(isExistingDirectory({ pathArg: "repository", cwd: process.cwd() }), true);
 assert.equal(
   classifyInvocation({
-    argv: ["project"],
-    knownCommands: new Set(["run", "status"]),
+    argv: ["repository"],
     cwd: process.cwd(),
   }).kind,
   "open-project",
@@ -36,7 +35,6 @@ assert.equal(
 assert.equal(
   classifyInvocation({
     argv: ["run"],
-    knownCommands: new Set(["run", "status"]),
     cwd: process.cwd(),
   }).kind,
   "cli",

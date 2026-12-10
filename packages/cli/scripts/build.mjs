@@ -3,10 +3,11 @@
 // @getpaseo/server and its heavy subpaths external so daemon spawning and heavy commands
 // resolve from the installed @getpaseo/server package.
 
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import ts from "typescript";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const outDir = path.join(packageRoot, "dist");
@@ -31,6 +32,8 @@ await build({
     index: path.join(packageRoot, "src/index.ts"),
     // Electron imports runCli to supply its own argv and handle the exit code.
     run: path.join(packageRoot, "src/run.ts"),
+    // Electron classifies its launch argv before deciding whether to start the GUI.
+    classify: path.join(packageRoot, "src/classify.ts"),
   },
   outdir: outDir,
   bundle: true,
@@ -55,3 +58,19 @@ await build({
   },
   logLevel: "warning",
 });
+
+// The desktop package typechecks against this entry; esbuild emits no declarations.
+const classifySource = path.join(packageRoot, "src/classify.ts");
+const declaration = ts.transpileDeclaration(await readFile(classifySource, "utf8"), {
+  compilerOptions: {},
+  fileName: classifySource,
+  reportDiagnostics: true,
+});
+if (declaration.diagnostics?.length) {
+  throw new Error(
+    declaration.diagnostics
+      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
+      .join("\n"),
+  );
+}
+await writeFile(path.join(outDir, "classify.d.ts"), declaration.outputText);

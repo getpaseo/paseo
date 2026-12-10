@@ -128,6 +128,21 @@ describe("CLI startup import boundary", () => {
   );
 
   it.skipIf(!existsSync(distEntry))(
+    "bundled classifier loads synchronously from CommonJS, as the desktop main process does",
+    () => {
+      const classifierPath = path.join(packageRoot, "dist/classify.js");
+      const script = `
+        const { classifyInvocation } = require(${JSON.stringify(classifierPath)});
+        console.log(JSON.stringify(classifyInvocation({ argv: ["--help"], cwd: process.cwd() })));
+      `;
+      const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
+
+      expect(run.status, run.stderr).toBe(0);
+      expect(JSON.parse(run.stdout)).toEqual({ kind: "cli", argv: ["--help"] });
+    },
+  );
+
+  it.skipIf(!existsSync(distEntry))(
     "bundled dist/index.js serves --version without loading heavy modules at runtime",
     () => {
       const script = `
