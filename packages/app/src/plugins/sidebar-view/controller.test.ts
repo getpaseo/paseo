@@ -244,4 +244,32 @@ describe("scoped plugin sidebarView controller", () => {
     await expect(ctrlB.toggle("beta-view")).rejects.toThrow(/stopped/i);
     void makeRuntime;
   });
+
+  it("serializes concurrent toggle calls atomically through the store write queue", async () => {
+    let stored: string | null = null;
+    const writes: string[] = [];
+    const store = createSidebarViewSelectionStore({
+      async getItem() {
+        return stored;
+      },
+      async setItem(_key, value) {
+        await Promise.resolve();
+        stored = value;
+        writes.push(value);
+      },
+    });
+    const owned = new Set(["agents"]);
+    const ctrl = createPluginSidebarViewController({
+      pluginId: "alpha",
+      isOwnedViewId: (id) => owned.has(id),
+      isStopped: () => false,
+      store,
+    });
+
+    await Promise.all([ctrl.toggle("agents"), ctrl.toggle("agents")]);
+
+    expect(writes).toEqual(["alpha/agents", "default"]);
+    expect(ctrl.isActive("default")).toBe(true);
+    expect(ctrl.isActive("agents")).toBe(false);
+  });
 });

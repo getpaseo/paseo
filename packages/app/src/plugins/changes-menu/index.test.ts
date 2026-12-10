@@ -107,12 +107,8 @@ describe("resolveChangesComparison", () => {
       head: { kind: "worktree" },
       mergeBase: true,
     });
-    expect(resolveChangesComparison("all", undefined)).toEqual({
-      mode: "all",
-      base: { kind: "empty" },
-      head: { kind: "worktree" },
-      mergeBase: false,
-    });
+    expect(resolveChangesComparison("all", undefined)).toBeNull();
+    expect(resolveChangesComparison("base", "   ")).toBeNull();
   });
 });
 
@@ -215,10 +211,11 @@ describe("resolvePluginChangesMenuItems", () => {
     ]);
 
     const comparison = resolveChangesComparison("all", "origin/main");
+    expect(comparison).not.toBeNull();
     const items = resolvePluginChangesMenuItems({
       plugins: [hostAPlugin, hostBPlugin],
       serverId: "srv-a",
-      context: { workspaceId: "ws-1", cwd: "/repo", comparison },
+      context: { workspaceId: "ws-1", cwd: "/repo", comparison: comparison! },
     });
 
     expect(items).toHaveLength(1);

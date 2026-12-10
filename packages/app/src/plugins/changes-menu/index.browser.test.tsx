@@ -425,4 +425,50 @@ describe("ChangesOptionsMenu plugin items", () => {
       },
     ]);
   });
+
+  it("omits plugin items when base/all mode has no available comparison base ref", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(checkoutStatusQueryKey("srv-1", "/repo"), {
+      requestId: "status-no-base",
+      cwd: "/repo",
+      isGit: true,
+      hasRemote: false,
+      currentBranch: "main",
+      baseRef: null,
+      comparisonBaseRef: null,
+      remoteUrl: null,
+      error: null,
+    });
+    const toast: ToastApi = {
+      show: () => () => {},
+      copied: () => {},
+      error: () => {},
+    };
+    const plugin = makePlugin("no-base-tools", "srv-1", [
+      {
+        id: "review-all",
+        title: "Review all",
+        onPress() {},
+      },
+    ]);
+    vi.spyOn(pluginRegistry, "getSnapshot").mockReturnValue([plugin]);
+    vi.spyOn(pluginRegistry, "subscribe").mockImplementation(() => () => {});
+
+    selectWorkingDiffComparison({
+      serverId: "srv-1",
+      workspaceId: "ws-1",
+      cwd: "/repo",
+      comparison: "all",
+    });
+
+    renderSurface(queryClient, toast, "tree");
+    await expect.element(page.getByTestId("changes-options-menu")).toBeVisible();
+    await page.getByTestId("changes-options-menu").click();
+
+    await expect.element(page.getByTestId("changes-open-tab")).toBeVisible();
+    await expect.element(page.getByText("Review all")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("changes-menu-plugin-separator")).not.toBeInTheDocument();
+  });
 });

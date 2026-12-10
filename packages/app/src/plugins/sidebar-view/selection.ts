@@ -27,7 +27,8 @@ export interface SidebarViewSelectionStore {
   subscribeSelection(listener: () => void): () => void;
   load(): Promise<void>;
   reload(): void;
-  setSelection(selection: string): Promise<void>;
+  setSelection(selection: string, beforeWrite?: () => void): Promise<void>;
+  toggleSelection(target: string, beforeWrite?: () => void): Promise<void>;
 }
 
 function toError(error: unknown): Error {
@@ -107,10 +108,17 @@ export function createSidebarViewSelectionStore(
     void load();
   }
 
-  function setSelection(selection: string): Promise<void> {
+  function commitSelection(
+    nextForCurrent: (current: string | null) => string,
+    beforeWrite?: () => void,
+  ): Promise<void> {
     const task = writeQueue
       .catch(() => undefined)
       .then(async () => {
+        await load();
+        beforeWrite?.();
+        const current = snapshot.state.status === "ready" ? snapshot.state.selection : null;
+        const selection = nextForCurrent(current);
         if (
           snapshot.state.status === "ready" &&
           snapshot.state.selection === selection &&
@@ -144,6 +152,14 @@ export function createSidebarViewSelectionStore(
     return task;
   }
 
+  function setSelection(selection: string, beforeWrite?: () => void): Promise<void> {
+    return commitSelection(() => selection, beforeWrite);
+  }
+
+  function toggleSelection(target: string, beforeWrite?: () => void): Promise<void> {
+    return commitSelection((current) => (current === target ? "default" : target), beforeWrite);
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
@@ -161,6 +177,7 @@ export function createSidebarViewSelectionStore(
     load,
     reload,
     setSelection,
+    toggleSelection,
   };
 }
 
@@ -248,16 +265,16 @@ export function createPluginSidebarViewController({
     return state.status === "ready" && state.selection === target;
   }
 
+  function assertActive(): void {
+    if (isStopped() || signal?.aborted) {
+      throw new Error("Plugin has stopped");
+    }
+  }
+
   async function select(viewId: string): Promise<void> {
-    if (isStopped() || signal?.aborted) {
-      throw new Error("Plugin has stopped");
-    }
+    assertActive();
     const target = resolveTarget(viewId);
-    await store.load();
-    if (isStopped() || signal?.aborted) {
-      throw new Error("Plugin has stopped");
-    }
-    await store.setSelection(target);
+    await store.setSelection(target, assertActive);
   }
 
   async function selectDefault(): Promise<void> {
@@ -265,17 +282,9 @@ export function createPluginSidebarViewController({
   }
 
   async function toggle(viewId: string): Promise<void> {
-    if (isStopped() || signal?.aborted) {
-      throw new Error("Plugin has stopped");
-    }
+    assertActive();
     const target = resolveTarget(viewId);
-    await store.load();
-    if (isStopped() || signal?.aborted) {
-      throw new Error("Plugin has stopped");
-    }
-    const { state } = store.getSnapshot();
-    const active = state.status === "ready" && state.selection === target;
-    await store.setSelection(active ? "default" : target);
+    await store.toggleSelection(target, assertActive);
   }
 
   function subscribe(listener: () => void): PluginCleanup {

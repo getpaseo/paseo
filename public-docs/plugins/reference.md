@@ -3199,7 +3199,7 @@ const stop = client.addChangesMenuItem({
 
 - `workspaceId`: active workspace ID.
 - `cwd`: workspace checkout path.
-- `comparison`: `{ mode, base, head, mergeBase }` matching the active comparison (`mode` is `"all"`, `"uncommitted"`, or `"base"`; `base` is `{ kind: "rev", rev } | { kind: "empty" }`; `head` is `{ kind: "rev", rev } | { kind: "worktree" }`; `mergeBase` is `boolean`).
+- `comparison`: `{ mode, base, head, mergeBase }` matching the active comparison (`mode` is `"all"`, `"uncommitted"`, or `"base"`; `base` is `{ kind: "rev", rev } | { kind: "empty" }`; `head` is `{ kind: "rev", rev } | { kind: "worktree" }`; `mergeBase` is `boolean`). When `base` or `all` mode has no comparison base available, plugin items are omitted rather than receiving an empty-tree base; `{ kind: "empty" }` is reserved for empty-tree comparisons.
 
 ## Composer items
 

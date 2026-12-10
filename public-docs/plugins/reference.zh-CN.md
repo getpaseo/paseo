@@ -2627,7 +2627,7 @@ const stop = client.addChangesMenuItem({
 
 - `workspaceId`：当前工作区 ID。
 - `cwd`：工作区检出目录路径。
-- `comparison`：`{ mode, base, head, mergeBase }`，对应当前激活的对比（`mode` 为 `"all"`、`"uncommitted"` 或 `"base"`；`base` 为 `{ kind: "rev", rev } | { kind: "empty" }`；`head` 为 `{ kind: "rev", rev } | { kind: "worktree" }`；`mergeBase` 为 `boolean`）。
+- `comparison`：`{ mode, base, head, mergeBase }`，对应当前激活的对比（`mode` 为 `"all"`、`"uncommitted"` 或 `"base"`；`base` 为 `{ kind: "rev", rev } | { kind: "empty" }`；`head` 为 `{ kind: "rev", rev } | { kind: "worktree" }`；`mergeBase` 为 `boolean`）。当 `base` 或 `all` 模式尚无可用对比基线时，宿主会省略插件菜单项而非传入空树基线；`{ kind: "empty" }` 保留用于空树对比。
 
 ## Composer 项 {#composer-items}
 

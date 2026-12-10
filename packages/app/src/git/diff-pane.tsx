@@ -1974,20 +1974,19 @@ export function ChangesSurface({
     ],
   );
   const normalizedWorkspaceId = workspaceId?.trim();
-  const pluginMenuContext = useMemo<ChangesPluginMenuTarget | null>(
-    () =>
-      normalizedWorkspaceId
-        ? {
-            serverId,
-            context: {
-              workspaceId: normalizedWorkspaceId,
-              cwd,
-              comparison: resolveChangesComparison(diffMode, baseRef),
-            },
-          }
-        : null,
-    [baseRef, cwd, diffMode, normalizedWorkspaceId, serverId],
-  );
+  const pluginMenuContext = useMemo<ChangesPluginMenuTarget | null>(() => {
+    if (!normalizedWorkspaceId) return null;
+    const comparison = resolveChangesComparison(diffMode, baseRef);
+    if (!comparison) return null;
+    return {
+      serverId,
+      context: {
+        workspaceId: normalizedWorkspaceId,
+        cwd,
+        comparison,
+      },
+    };
+  }, [baseRef, cwd, diffMode, normalizedWorkspaceId, serverId]);
   const changesHeaderModel = useMemo(
     () =>
       buildChangesHeaderModel({

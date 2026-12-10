@@ -19,7 +19,7 @@ export interface ResolvedPluginChangesMenuItem {
 export function resolveChangesComparison(
   mode: "uncommitted" | "base" | "all",
   baseRef?: string,
-): PluginChangesComparison {
+): PluginChangesComparison | null {
   if (mode === "uncommitted") {
     return {
       mode,
@@ -29,11 +29,12 @@ export function resolveChangesComparison(
     };
   }
   const trimmedBaseRef = baseRef?.trim();
+  if (!trimmedBaseRef) return null;
   return {
     mode,
-    base: trimmedBaseRef ? { kind: "rev", rev: trimmedBaseRef } : { kind: "empty" },
+    base: { kind: "rev", rev: trimmedBaseRef },
     head: mode === "base" ? { kind: "rev", rev: "HEAD" } : { kind: "worktree" },
-    mergeBase: Boolean(trimmedBaseRef),
+    mergeBase: true,
   };
 }
 
