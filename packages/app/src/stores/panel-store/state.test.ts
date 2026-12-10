@@ -182,17 +182,18 @@ describe("panel-store wide navigation overlay", () => {
     expect(usePanelStore.getState().mobilePanel).toBe(selection);
   });
 
-  it("publishes an immediate destination when navigation closes a suspended sidebar", () => {
+  it("publishes panel commands while the sidebar is suspended so settings transitions animate", () => {
     const panels = usePanelStore.getState();
     panels.showMobileAgentList();
     panels.applyPanelLayout({ isCompact: true, leftSidebar: "suspended" });
-    const commands: boolean[] = [];
-    const unsubscribe = subscribeMobilePanelSelection((_selection, immediate) =>
-      commands.push(immediate),
+    const targets: string[] = [];
+    const unsubscribe = subscribeMobilePanelSelection((selection) =>
+      targets.push(selection.target),
     );
     panels.showMobileAgent();
+    panels.showMobileAgentList();
     unsubscribe();
-    expect(commands).toEqual([true, true]);
+    expect(targets).toEqual(["agent-list", "agent", "agent-list"]);
   });
 
   it("drops the overlay target once the sidebar is no longer presented as an overlay", () => {
@@ -245,4 +246,24 @@ describe("panel-store wide navigation overlay", () => {
       expect(usePanelStore.getState().mobilePanel.revision).toBeGreaterThan(openedRevision);
     },
   );
+
+  it("publishes an immediate revision when snapping the mobile sidebar open", () => {
+    const panels = usePanelStore.getState();
+    panels.showMobileAgentList();
+    const opening = usePanelStore.getState().mobilePanel;
+
+    panels.snapMobileAgentList();
+    expect(usePanelStore.getState().mobilePanel).toEqual({
+      target: "agent-list",
+      revision: opening.revision + 1,
+      immediate: true,
+    });
+
+    // A normal selection afterward returns to animated transitions without retaining immediate.
+    panels.showMobileAgent();
+    expect(usePanelStore.getState().mobilePanel).toEqual({
+      target: "agent",
+      revision: opening.revision + 2,
+    });
+  });
 });

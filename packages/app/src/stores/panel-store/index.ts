@@ -78,6 +78,7 @@ export interface PanelState {
   exitFocusMode: () => void;
   showMobileAgent: () => void;
   showMobileAgentList: () => void;
+  snapMobileAgentList: () => void;
   showMobileFileExplorer: () => void;
   toggleMobileAgentList: () => void;
   openDesktopAgentList: () => void;
@@ -104,8 +105,9 @@ const DEFAULT_DESKTOP_OPEN = isWeb;
 function setMobilePanelTargetPatch(
   state: PanelState,
   target: MobilePanelView,
+  options?: { immediate?: boolean },
 ): PanelState | Pick<PanelState, "mobilePanel"> {
-  const mobilePanel = setMobilePanelTarget(state.mobilePanel, target);
+  const mobilePanel = setMobilePanelTarget(state.mobilePanel, target, options);
   return mobilePanel === state.mobilePanel ? state : { mobilePanel };
 }
 
@@ -154,6 +156,8 @@ export const usePanelStore = create<PanelState>()(
       showMobileAgent: () => set((state) => setMobilePanelTargetPatch(state, "agent")),
 
       showMobileAgentList: () => set((state) => setMobilePanelTargetPatch(state, "agent-list")),
+      snapMobileAgentList: () =>
+        set((state) => setMobilePanelTargetPatch(state, "agent-list", { immediate: true })),
       showMobileFileExplorer: () =>
         set((state) => setMobilePanelTargetPatch(state, "file-explorer")),
 

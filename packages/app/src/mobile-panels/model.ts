@@ -8,6 +8,7 @@ export interface MobilePanelMotionState extends MobilePanelSelection {
   gesture: MobilePanelGesture | null;
   motionTarget: MobilePanelView;
   settledTarget: MobilePanelView;
+  settledRevision: number;
 }
 
 export interface MobilePanelCommit {
@@ -17,7 +18,7 @@ export interface MobilePanelCommit {
 
 export interface MobilePanelTransition {
   animationTarget?: MobilePanelView;
-  immediateTarget?: MobilePanelView;
+  snapTarget?: MobilePanelView;
   commit?: MobilePanelCommit;
   state: MobilePanelMotionState;
 }
@@ -40,16 +41,21 @@ function settleMobilePanelAtPosition(
   "worklet";
   const isCanonicalMotion = state.target === state.motionTarget;
   const isAtTarget = Math.abs(position - getMobilePanelAnchor(state.target)) <= 0.002;
-  if (state.gesture || !isCanonicalMotion || !isAtTarget || state.settledTarget === state.target) {
+  if (
+    state.gesture ||
+    !isCanonicalMotion ||
+    !isAtTarget ||
+    (state.settledTarget === state.target && state.settledRevision === state.revision)
+  ) {
     return { state };
   }
   return {
-    state: { ...state, settledTarget: state.target },
+    state: { ...state, settledTarget: state.target, settledRevision: state.revision },
   };
 }
 
 export type MobilePanelEvent =
-  | { type: "command"; selection: MobilePanelSelection; immediate?: boolean }
+  | { type: "command"; selection: MobilePanelSelection }
   | { type: "gesture.begin"; origin: MobilePanelView }
   | {
       type: "gesture.finish";
@@ -67,6 +73,7 @@ export function createMobilePanelMotionState(
     gesture: null,
     motionTarget: selection.target,
     settledTarget: selection.target,
+    settledRevision: selection.revision,
   };
 }
 
@@ -79,14 +86,17 @@ export function transitionMobilePanel(
     if (event.selection.revision <= state.revision) {
       return { state };
     }
-    if (event.immediate) {
+    if (event.selection.immediate) {
       return {
-        immediateTarget: event.selection.target,
+        snapTarget: event.selection.target,
         state: {
-          ...event.selection,
+          ...state,
+          target: event.selection.target,
+          revision: event.selection.revision,
           gesture: null,
           motionTarget: event.selection.target,
           settledTarget: event.selection.target,
+          settledRevision: event.selection.revision,
         },
       };
     }
@@ -97,7 +107,8 @@ export function transitionMobilePanel(
       animationTarget: continuesCurrentMotion ? undefined : event.selection.target,
       state: {
         ...state,
-        ...event.selection,
+        target: event.selection.target,
+        revision: event.selection.revision,
         gesture: null,
         motionTarget: event.selection.target,
       },
