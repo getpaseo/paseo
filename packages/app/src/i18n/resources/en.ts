@@ -4004,6 +4004,8 @@ export const en = {
         saving: "Saving...",
         cancel: "Cancel",
       },
+      dangerZone: "Danger zone",
+      removeHint: "Removes this project from Paseo without deleting files on disk",
     },
   },
   externalProtocolPrompt: {

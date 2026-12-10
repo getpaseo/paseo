@@ -3926,6 +3926,8 @@ export const ko: TranslationResources = {
         saving: "저장하는 중...",
         cancel: "취소",
       },
+      dangerZone: "위험 구역",
+      removeHint: "디스크의 파일을 삭제하지 않고 Paseo에서 이 프로젝트를 제거합니다",
     },
   },
   externalProtocolPrompt: {

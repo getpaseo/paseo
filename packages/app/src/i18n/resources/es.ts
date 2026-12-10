@@ -3916,6 +3916,8 @@ export const es: TranslationResources = {
         saving: "Guardando...",
         cancel: "Cancelar",
       },
+      dangerZone: "Zona de peligro",
+      removeHint: "Quita este proyecto de Paseo sin eliminar los archivos en el disco",
     },
   },
   externalProtocolPrompt: {
