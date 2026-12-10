@@ -87,6 +87,24 @@ describe("workspace placement", () => {
     });
   });
 
+  test("records a Windows worktree root reported by Git in native form", () => {
+    const placement = initialWorkspacePlacement({
+      source: "checkout",
+      cwd: "C:\\repo-feature",
+      checkout: {
+        cwd: "C:\\repo-feature",
+        isGit: true,
+        currentBranch: "feature",
+        remoteUrl: null,
+        worktreeRoot: "C:/repo-feature",
+        isPaseoOwnedWorktree: false,
+        mainRepoRoot: "C:/repo",
+      },
+    });
+
+    expect(placement.worktreeRoot).toBe("C:\\repo-feature");
+  });
+
   test("keeps the recorded placement when nothing was read at the workspace directory", () => {
     const workspace = createPersistedWorkspaceRecord({
       workspaceId: "workspace-one",
