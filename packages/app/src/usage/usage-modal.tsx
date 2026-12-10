@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { AdaptiveModalSheet, SheetHeaderSubtitle } from "@/components/adaptive-modal-sheet";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
+import { builtinSidebarNavLabelKey } from "@/sidebar-nav";
 import { useHostUsageWithControls } from "./controls";
 import { getHostPickerLabel } from "@/components/hosts/host-picker";
 import { hasHostChoice, useUsageHostSelection } from "./hosts";

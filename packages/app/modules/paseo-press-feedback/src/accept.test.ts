@@ -69,20 +69,6 @@ it.each([
   },
   { name: "hidden sidebar", sidebar: "hidden", target: "agent", native: true, accepted: false },
   {
-    name: "suspended open overlay",
-    sidebar: "suspended",
-    target: "agent-list",
-    native: true,
-    accepted: true,
-  },
-  {
-    name: "suspended closed overlay",
-    sidebar: "suspended",
-    target: "agent",
-    native: true,
-    accepted: false,
-  },
-  {
     name: "web sidebar independent of native panel target",
     sidebar: "overlay",
     target: "agent",
@@ -110,7 +96,6 @@ it("still acknowledges a selected overlay row before the sidebar leaves", () => 
 it.each([
   { name: "mouse press on the docked sidebar", sidebar: "dock", accepted: true },
   { name: "mouse press on the open overlay", sidebar: "overlay", accepted: false },
-  { name: "mouse press on the suspended overlay", sidebar: "suspended", accepted: false },
   { name: "mouse press with the sidebar hidden", sidebar: "hidden", accepted: false },
   {
     name: "touch or keyboard press on the docked sidebar",

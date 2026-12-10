@@ -2236,6 +2236,548 @@ export default function contribute() {
   }, 120_000);
 });
 
+describe("PluginService required plugin concurrency", () => {
+  it("blocks before and openSession while a required plugin reloads, and fails closed if reload fails", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-reload-gate-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+    });
+    const running = new Set<string>();
+    let releaseSecondStart: (() => void) | null = null;
+    let startCount = 0;
+    let shouldFailStart = false;
+    const beforeSeenRunning: boolean[] = [];
+    const openSeenRunning: boolean[] = [];
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        startCount += 1;
+        if (startCount >= 2) {
+          await new Promise<void>((resolve) => {
+            releaseSecondStart = resolve;
+          });
+        }
+        if (shouldFailStart) throw new Error("boom during reload");
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+      before: async (_name, request) => {
+        beforeSeenRunning.push(running.has("guard"));
+        return request;
+      },
+      sessionAttachments: {
+        open: async (request) => {
+          openSeenRunning.push(running.has("guard"));
+          return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
+        },
+        launched: () => undefined,
+        launchFailed: () => undefined,
+        refresh: async () => ({ stale: false }),
+        tools: () => [],
+        close: () => undefined,
+      },
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+    expect(running.has("guard")).toBe(true);
+
+    const reloadPromise = service.reloadPlugin("guard");
+    await expect.poll(() => releaseSecondStart !== null).toBe(true);
+    expect(running.has("guard")).toBe(false);
+
+    const beforePromise = service.before("workspace.create.before", {
+      title: "test",
+      cwd: home,
+    });
+    const openPromise = service.openSession({
+      agentId: "ag_1",
+      provider: "claude",
+      cwd: home,
+      prompt: "hi",
+    });
+    await Promise.resolve();
+    expect(beforeSeenRunning).toEqual([]);
+    expect(openSeenRunning).toEqual([]);
+
+    releaseSecondStart!();
+    await reloadPromise;
+    await Promise.all([beforePromise, openPromise]);
+    expect(beforeSeenRunning).toEqual([true]);
+    expect(openSeenRunning).toEqual([true]);
+
+    // If a subsequent reload fails, queued launches must reject fail-closed instead of running unwrapped.
+    releaseSecondStart = null;
+    shouldFailStart = true;
+    const failedReload = service.reloadPlugin("guard");
+    await expect.poll(() => releaseSecondStart !== null).toBe(true);
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    releaseSecondStart!();
+    await expect(failedReload).rejects.toThrow("boom during reload");
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "boom during reload" }]);
+    await service.stopAllPlugins();
+  });
+
+  it("triggers fail-closed shutdown if a plugin exits while setPluginRequired saves", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-save-race-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: true },
+    });
+    const running = new Set<string>();
+    const unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      subscribeUnexpectedExit: (listener) => {
+        unexpectedExitListeners.add(listener);
+        return () => unexpectedExitListeners.delete(listener);
+      },
+      bindPaseoSessionHost: () => undefined,
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+
+    // Simulate the child exiting right after the pre-save check, before configStore finishes persisting.
+    const originalPatch = store.patch.bind(store);
+    let injectedCrash = false;
+    store.patch = async (updater) => {
+      if (!injectedCrash) {
+        injectedCrash = true;
+        running.delete("guard");
+        for (const listener of unexpectedExitListeners) {
+          listener("guard", "exited with code 1");
+        }
+      }
+      return originalPatch(updater);
+    };
+
+    await expect(service.setPluginRequired("guard", true)).rejects.toThrow(
+      'Required plugin "guard" exited while saving configuration',
+    );
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.pluginId).toBe("guard");
+    await service.stopAllPlugins();
+  });
+
+  it("does not trigger fail-closed shutdown when disabling or removing a required plugin during reload", async () => {
+    for (const action of ["disable", "remove"] as const) {
+      const home = await mkdtemp(path.join(tmpdir(), `paseo-req-reload-${action}-`));
+      roots.push(home);
+      const store = createStore(home, {
+        guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+      });
+      const running = new Set<string>();
+      let releaseSecondStart: (() => void) | null = null;
+      let startCount = 0;
+      const failures: Array<{ pluginId: string; reason: string }> = [];
+
+      const runtime: TestPluginRuntime = {
+        ...emptyUsageRuntime,
+        catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+        invoke: async () => undefined,
+        getLogs: () => [],
+        clearLogs: () => undefined,
+        startPlugin: async (pluginId, _path, canPublish) => {
+          startCount += 1;
+          if (startCount >= 2) {
+            await new Promise<void>((resolve) => {
+              releaseSecondStart = resolve;
+            });
+          }
+          if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+          running.add(pluginId);
+        },
+        stopPluginById: async (pluginId) => running.delete(pluginId),
+        stopAll: async () => running.clear(),
+        subscribe: () => () => undefined,
+        bindPaseoSessionHost: () => undefined,
+      };
+
+      const service = bindTestSessionHost(
+        new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+          runtime,
+          onRequiredPluginFailure: (failure) => failures.push(failure),
+        }),
+      );
+      await service.start();
+
+      const reloadPromise = service.reloadPlugin("guard");
+      await expect.poll(() => releaseSecondStart !== null).toBe(true);
+
+      const actionPromise =
+        action === "disable" ? service.disablePlugin("guard") : service.removePlugin("guard");
+      await expect
+        .poll(() =>
+          action === "disable"
+            ? store.get().plugins?.guard?.enabled === false
+            : store.get().plugins?.guard === undefined,
+        )
+        .toBe(true);
+
+      releaseSecondStart!();
+      await expect(reloadPromise).rejects.toThrow("Plugin start cancelled: guard");
+      await actionPromise;
+      expect(failures).toEqual([]);
+      await service.stopAllPlugins();
+    }
+  });
+
+  it("triggers fail-closed shutdown if a concurrent disable fails to save during reload", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-reload-disable-fail-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+    });
+    const running = new Set<string>();
+    let releaseSecondStart: (() => void) | null = null;
+    let releaseDisableSave: (() => void) | null = null;
+    let startCount = 0;
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        startCount += 1;
+        if (startCount >= 2) {
+          await new Promise<void>((resolve) => {
+            releaseSecondStart = resolve;
+          });
+        }
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+
+    store.patch = async () => {
+      await new Promise<void>((resolve) => {
+        releaseDisableSave = resolve;
+      });
+      throw new Error("disk full");
+    };
+
+    const reloadPromise = service.reloadPlugin("guard");
+    await expect.poll(() => releaseSecondStart !== null).toBe(true);
+
+    const disablePromise = service.disablePlugin("guard");
+    await expect.poll(() => releaseDisableSave !== null).toBe(true);
+
+    // Reload sees pending disable and cancels start, then waits for the disable save to settle.
+    releaseSecondStart!();
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    await Promise.resolve();
+    expect(failures).toEqual([]);
+
+    // When the disable save fails, the required plugin is still configured as required but not running.
+    releaseDisableSave!();
+    await expect(disablePromise).rejects.toThrow("disk full");
+    await expect(reloadPromise).rejects.toThrow("Plugin start cancelled: guard");
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "Plugin start cancelled: guard" }]);
+    await service.stopAllPlugins();
+  });
+
+  async function setupUpdateWithFailedDisableSave(failRestore: boolean) {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-update-disable-fail-"));
+    const repository = path.join(home, "repo");
+    roots.push(home);
+    await mkdir(repository, { recursive: true });
+    await runGitCommand(["init", "-b", "main"], { cwd: repository });
+    await runGitCommand(["config", "user.name", "Paseo Tests"], { cwd: repository });
+    await runGitCommand(["config", "user.email", "paseo@example.test"], { cwd: repository });
+    await writeFile(path.join(repository, "paseo-plugin.json"), JSON.stringify({ id: "guard" }));
+    await writeFile(path.join(repository, "index.server.ts"), "export default () => () => {};\n");
+    await runGitCommand(["add", "-A"], { cwd: repository });
+    await runGitCommand(["commit", "-m", "initial"], { cwd: repository });
+
+    const managedSources = new ManagedPluginSources(home);
+    let initial = await managedSources.prepareInstall({
+      source: pathToFileURL(repository).href,
+    });
+    initial = await managedSources.place("guard", initial);
+    managedSources.commit("guard", initial.record);
+
+    const running = new Set<string>();
+    const beforeSeenRunning: boolean[] = [];
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+    let releaseCandidateStart: (() => void) | null = null;
+    let markCandidateStartReached!: () => void;
+    const candidateStartReached = new Promise<void>((resolve) => {
+      markCandidateStartReached = resolve;
+    });
+    let releaseDisableSave: (() => void) | null = null;
+    let markDisableSaveReached!: () => void;
+    const disableSaveReached = new Promise<void>((resolve) => {
+      markDisableSaveReached = resolve;
+    });
+    let markSecondStopReached!: () => void;
+    const secondStopReached = new Promise<void>((resolve) => {
+      markSecondStopReached = resolve;
+    });
+    let startCount = 0;
+    let stopCount = 0;
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      validatePlugin: async () => undefined,
+      startPlugin: async (pluginId, _sourcePath, canPublish) => {
+        startCount += 1;
+        if (startCount === 2) {
+          await new Promise<void>((resolve) => {
+            releaseCandidateStart = resolve;
+            markCandidateStartReached();
+          });
+        }
+        if (startCount === 3 && failRestore) {
+          throw new Error("restore failed");
+        }
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => {
+        stopCount += 1;
+        if (stopCount >= 2) markSecondStopReached();
+        return running.delete(pluginId);
+      },
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+      before: async (_name, request) => {
+        beforeSeenRunning.push(running.has("guard"));
+        return request;
+      },
+    };
+
+    const store = createStore(home, {
+      guard: { source: "directory", path: initial.directory, enabled: true, required: true },
+    });
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        managedSources,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+    expect(running.has("guard")).toBe(true);
+
+    await writeFile(
+      path.join(repository, "index.server.ts"),
+      "export default () => () => { void 2; };\n",
+    );
+    await runGitCommand(["add", "-A"], { cwd: repository });
+    await runGitCommand(["commit", "-m", "v2"], { cwd: repository });
+    const [preview] = await service.previewUpdates({ pluginId: "guard" });
+    expect(preview?.outcome).toBe("update");
+
+    store.patch = async () => {
+      await new Promise<void>((resolve) => {
+        releaseDisableSave = resolve;
+        markDisableSaveReached();
+      });
+      throw new Error("disk full");
+    };
+
+    const updatePromise = service.applyUpdates([preview!.proposal!]);
+    await candidateStartReached;
+
+    const disablePromise = service.disablePlugin("guard");
+    await disableSaveReached;
+
+    releaseCandidateStart!();
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    await secondStopReached;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(beforeSeenRunning).toEqual([]);
+
+    releaseDisableSave!();
+    await expect(disablePromise).rejects.toThrow("disk full");
+    const [result] = await updatePromise;
+    expect(result?.outcome).toBe("error");
+
+    return { service, running, beforeSeenRunning, failures, blockedBefore };
+  }
+
+  it("restores the prior revision when a concurrent disable fails to save during update", async () => {
+    const { service, running, beforeSeenRunning, failures, blockedBefore } =
+      await setupUpdateWithFailedDisableSave(false);
+    await blockedBefore;
+    expect(running.has("guard")).toBe(true);
+    expect(beforeSeenRunning).toEqual([true]);
+    expect(failures).toEqual([]);
+    await service.stopAllPlugins();
+  }, 30_000);
+
+  it("triggers fail-closed shutdown when both disable save and restore fail during update", async () => {
+    const { service, failures, blockedBefore } = await setupUpdateWithFailedDisableSave(true);
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "restore failed" }]);
+    await service.stopAllPlugins();
+  }, 30_000);
+
+  it("blocks launches while enabling a disabled required plugin until it is running", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-enable-gate-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: false, required: true },
+    });
+    const running = new Set<string>();
+    const beforeSeenRunning: boolean[] = [];
+    let releaseStart: (() => void) | null = null;
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+      before: async (_name, request) => {
+        beforeSeenRunning.push(running.has("guard"));
+        return request;
+      },
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
+    );
+    await service.start();
+    expect(running.has("guard")).toBe(false);
+
+    const enablePromise = service.enablePlugin("guard");
+    await expect.poll(() => releaseStart !== null).toBe(true);
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    await Promise.resolve();
+    expect(beforeSeenRunning).toEqual([]);
+
+    releaseStart!();
+    await enablePromise;
+    await blockedBefore;
+    expect(beforeSeenRunning).toEqual([true]);
+    await service.stopAllPlugins();
+  });
+
+  it("triggers fail-closed shutdown when enabling a disabled required plugin fails and rollback cannot save", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-enable-rollback-fail-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: false, required: true },
+    });
+    const running = new Set<string>();
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+    let releaseStart: (() => void) | null = null;
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async () => {
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
+        throw new Error("init failed");
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+
+    const originalPatch = store.patch.bind(store);
+    let patchCalls = 0;
+    store.patch = async (updater) => {
+      patchCalls += 1;
+      if (patchCalls >= 2) throw new Error("disk full");
+      return originalPatch(updater);
+    };
+
+    const enablePromise = service.enablePlugin("guard");
+    await expect.poll(() => releaseStart !== null).toBe(true);
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+
+    releaseStart!();
+    await expect(enablePromise).rejects.toThrow("init failed");
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "disk full" }]);
+    await service.stopAllPlugins();
+  });
+});
+
 async function applyReviewedUpdate(service: PluginService, pluginId: string) {
   const [preview] = await service.previewUpdates({ pluginId });
   expect(preview?.outcome).toBe("update");

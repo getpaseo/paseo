@@ -20,6 +20,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/utils/host-route-browser";
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
+import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
 
 export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
@@ -38,6 +39,7 @@ const lastWorkspaceSelectionStore = createLastWorkspaceSelectionStore(
 function navigateDeps(): NavigateToWorkspaceDeps {
   return {
     revealTab: revealWorkspaceTab,
+    clearSettingsSidebarReturn: clearSettingsSidebarVisit,
     revealWorkspace: (workspaceKey, surface) => {
       useWorkspaceLayoutStore.getState().focusWorkspace(workspaceKey);
       const panels = usePanelStore.getState();

@@ -227,6 +227,25 @@ test("Escape interrupts only the embed that has focus", async ({ page }) => {
   );
 });
 
+test("Cmd+L focuses an embed's composer before any click", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await withEmbeds(
+    page,
+    {
+      agents: [{ title: "Focus agent", model: "e2e-fast-stream", prompt: "Say hello." }],
+      composer: { controls: "all" },
+    },
+    async ({ agents: [agent], embed }) => {
+      const input = embed(agent.agentId).getByRole("textbox");
+      await expect(input).toBeVisible();
+      await expect(input).not.toBeFocused();
+      await page.keyboard.press("ControlOrMeta+l");
+      await expect(input).toBeFocused();
+    },
+  );
+});
+
 test("a phone-width plugin modal shows an agent's chat", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 800 });

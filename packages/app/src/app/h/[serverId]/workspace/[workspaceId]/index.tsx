@@ -4,6 +4,7 @@ import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
+import { ShellLayoutFreezeBoundary } from "@/shell-layout/provider";
 import {
   type ActiveWorkspaceSelection,
   useActiveWorkspaceSelection,
@@ -252,6 +253,17 @@ function WorkspaceDeckEntry({
     }
   }, [onUnmountInactive, selection, shouldKeepMounted]);
 
+  const workspaceScreen = useMemo(
+    () => (
+      <WorkspaceScreen
+        serverId={selection.serverId}
+        workspaceId={selection.workspaceId}
+        isRouteFocused={active}
+      />
+    ),
+    [active, selection.serverId, selection.workspaceId],
+  );
+
   if (!shouldKeepMounted) {
     return null;
   }
@@ -261,11 +273,7 @@ function WorkspaceDeckEntry({
       active={active}
       testID={`workspace-deck-entry-${selection.serverId}:${selection.workspaceId}`}
     >
-      <WorkspaceScreen
-        serverId={selection.serverId}
-        workspaceId={selection.workspaceId}
-        isRouteFocused={active}
-      />
+      <ShellLayoutFreezeBoundary frozen={!active}>{workspaceScreen}</ShellLayoutFreezeBoundary>
     </RetainedPanel>
   );
 }

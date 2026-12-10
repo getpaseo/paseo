@@ -4,7 +4,7 @@ import {
   SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
   SidebarDisplayPreferencesMenu,
 } from "@/components/sidebar/display-preferences/menu";
-import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
+import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
@@ -12,9 +12,10 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 /**
  * The Workspaces section header. It carries the display menu, which is the way back out of a
  * filter, so a list that a filter emptied still shows it. `ruled` is false when nothing sits
- * above it in the list and the nav separator already draws the line.
+ * above it in the list and the nav separator already draws the line; `peek` is as on
+ * `SidebarSectionHeader`.
  */
-export function WorkspacesSectionHeader({ ruled }: { ruled: boolean }) {
+export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek: boolean }) {
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
   return (
@@ -23,6 +24,8 @@ export function WorkspacesSectionHeader({ ruled }: { ruled: boolean }) {
       collapsed={collapsed}
       onToggle={toggle}
       ruled={ruled}
+      showRule={false}
+      peek={peek}
       testID="sidebar-workspaces-section-header"
       actions={displayMenuAction}
     />
@@ -48,13 +51,7 @@ function DisplayMenuAction() {
 const displayMenuAction = <DisplayMenuAction />;
 
 const styles = StyleSheet.create((theme) => ({
-  // The menu's icon sits on the trailing glyph rail with the group chevrons and row kebabs.
-  railSlot: {
-    marginRight: trailingRailMargin({
-      touch: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
-      pointer: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
-    }),
-  },
+  railSlot: sectionActionSlot(SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE),
   tooltipText: {
     fontSize: theme.fontSize.base,
     color: theme.colors.popoverForeground,

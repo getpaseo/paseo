@@ -31,7 +31,10 @@ export interface PressRowProps extends PressTargetProps {
   actions?: ReactNode;
   /** Passive content after the actions, such as a chevron. A press on it presses the row. */
   trailing?: ReactNode;
-  /** Lays out the view that holds `trailing`. */
+  /**
+   * Lays out the view that holds `trailing`. That view is one item of the row, so a percentage
+   * inside `trailing` resolves against it, not the row; size the group against the row here.
+   */
   trailingStyle?: StyleProp<ViewStyle>;
 }
 

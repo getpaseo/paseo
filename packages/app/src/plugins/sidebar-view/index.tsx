@@ -3,12 +3,13 @@ import { SidebarViewFrame } from "./frame";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { router } from "expo-router";
-import { useMemo, useCallback, type ReactNode } from "react";
+import { useMemo, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
+import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
@@ -20,16 +21,54 @@ import { createPluginClientStateSource } from "../client-state/source";
 import { entityRefs } from "../client-state/refs";
 import { PluginEnvironmentProvider } from "../popover";
 import { resolvePluginPlatform } from "../platform";
-import { useInstalledPlugins } from "../registry";
+import { pluginRegistry, useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
-import { sidebarViews, type SidebarViewEntry } from "./catalog";
+import { hasLoadingPluginCatalog, sidebarViews, type SidebarViewEntry } from "./catalog";
 import { useSidebarViewSelection } from "./selection";
 
 const source = createPluginClientStateSource();
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
-export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; dismiss(): void }) {
+function useHasLoadingPluginCatalog(active: boolean): boolean {
+  const hostRegistryLoaded = useHostRegistryLoaded();
+  const hosts = useHosts();
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!active) return () => {};
+      const stopRegistry = pluginRegistry.subscribe(listener);
+      const stopRuntime = getHostRuntimeStore().subscribeAll(listener);
+      return () => {
+        stopRegistry();
+        stopRuntime();
+      };
+    },
+    [active],
+  );
+  const getSnapshot = useCallback(() => {
+    if (!active) return false;
+    const store = getHostRuntimeStore();
+    return hasLoadingPluginCatalog({
+      hosts,
+      hostRegistryLoaded,
+      getConnectionStatus: (serverId) =>
+        store.getSnapshot(serverId)?.connectionStatus ?? "connecting",
+      getCatalogStatus: (serverId) => pluginRegistry.getCatalogStatus(serverId),
+    });
+  }, [active, hostRegistryLoaded, hosts]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function SidebarViewSlot({
+  children,
+  dismiss,
+  aboveReplacement,
+}: {
+  children: ReactNode;
+  dismiss(): void;
+  /** Drawn above whatever stands in for the default list: a plugin's view or its load states. */
+  aboveReplacement?: ReactNode;
+}) {
   const { t } = useTranslation();
   const installed = useInstalledPlugins();
   const { state, reload, setSelection, pending, error } = useSidebarViewSelection();
@@ -50,6 +89,9 @@ export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; di
     state.status === "ready"
       ? sidebarViews(installed).find((view) => view.id === state.selection)
       : undefined;
+  const waitingForCatalog = useHasLoadingPluginCatalog(
+    state.status === "ready" && state.selection !== "default" && !entry,
+  );
   const view = entry ? (
     <View style={styles.content} testID="plugin-sidebar-view">
       <SurfaceErrorBoundary
@@ -62,7 +104,13 @@ export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; di
     </View>
   ) : null;
   return (
-    <SidebarViewFrame state={state} fallback={children} reload={reload}>
+    <SidebarViewFrame
+      state={state}
+      loading={waitingForCatalog}
+      fallback={children}
+      reload={reload}
+      aboveReplacement={aboveReplacement}
+    >
       {view}
     </SidebarViewFrame>
   );
