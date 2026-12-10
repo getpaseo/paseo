@@ -216,24 +216,20 @@ export function FloatingPlusLauncher({
         openProgress.value = withSpring(1, OPEN_SPRING);
         scrimProgress.value = withTiming(1, { duration: SCRIM_OPEN_MS });
         const bottomIndex = count - 1;
-        if (count >= 1) {
-          pillProgress0.value = withDelay(
-            (bottomIndex - 0) * PILL_STAGGER_MS,
-            withSpring(1, OPEN_SPRING),
-          );
-        }
-        if (count >= 2) {
-          pillProgress1.value = withDelay(
-            (bottomIndex - 1) * PILL_STAGGER_MS,
-            withSpring(1, OPEN_SPRING),
-          );
-        }
-        if (count >= 3) {
-          pillProgress2.value = withDelay(
-            (bottomIndex - 2) * PILL_STAGGER_MS,
-            withSpring(1, OPEN_SPRING),
-          );
-        }
+        // Animate all three pill slots so a background refresh adding a 2nd or 3rd combo mid-hold
+        // renders visibly instead of creating an invisible selectable slot.
+        pillProgress0.value = withDelay(
+          Math.max(0, bottomIndex - 0) * PILL_STAGGER_MS,
+          withSpring(1, OPEN_SPRING),
+        );
+        pillProgress1.value = withDelay(
+          Math.max(0, bottomIndex - 1) * PILL_STAGGER_MS,
+          withSpring(1, OPEN_SPRING),
+        );
+        pillProgress2.value = withDelay(
+          Math.max(0, bottomIndex - 2) * PILL_STAGGER_MS,
+          withSpring(1, OPEN_SPRING),
+        );
         scheduleOnRN(triggerOpenHaptic);
       })
       .onUpdate((event) => {
