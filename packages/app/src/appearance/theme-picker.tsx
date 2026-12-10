@@ -76,7 +76,7 @@ function ThemeTile({
             <ThemePreview theme={previewTheme} />
           )}
         </View>
-        <Text style={styles.label} numberOfLines={1}>
+        <Text style={styles.label} numberOfLines={2}>
           {label}
         </Text>
       </PressHighlight>
