@@ -958,7 +958,6 @@ export class Session {
   private unsubscribeUsageReports: (() => void) | null = null;
   private unsubscribeWorkspaceMutations: (() => void) | null = null;
   private unsubscribeBeforeWorkspacePublish: (() => void) | null = null;
-  private readonly workspaceProjectlessCache = new Map<string, boolean>();
   private registryMutationQueue: Promise<void> = Promise.resolve();
   private projectUpdateQueue: Promise<void> = Promise.resolve();
   private isCleanedUp = false;
@@ -1589,9 +1588,6 @@ export class Session {
     );
 
     this.sessionLogger.trace({}, "agent.session.lifecycle.created");
-    if (!this.workspaceRegistry.peekSync) {
-      void this.seedWorkspaceProjectlessCache();
-    }
   }
 
   updateAppVersion(appVersion: string | null): void {
@@ -2209,22 +2205,8 @@ export class Session {
         mutation.kind === "remove" ||
         mutation.workspace?.archivedAt
       ) {
-        if (mutation.kind === "remove") {
-          this.workspaceProjectlessCache.delete(mutation.workspaceId);
-        } else if (mutation.workspace) {
-          this.workspaceProjectlessCache.set(
-            mutation.workspaceId,
-            mutation.workspace.projectId === null,
-          );
-        }
         this.workspaceGitObserver.removeForWorkspaceId(mutation.workspaceId);
       } else {
-        if (mutation.workspace) {
-          this.workspaceProjectlessCache.set(
-            mutation.workspaceId,
-            mutation.workspace.projectId === null,
-          );
-        }
         await this.syncWorkspaceMutationObserver(mutation);
       }
       if (this.isCleanedUp) {
@@ -8560,7 +8542,6 @@ export class Session {
       expectsInitialAgent: Boolean(request.firstAgentContext),
       ...backgroundIntent,
     });
-    this.workspaceProjectlessCache.set(workspace.workspaceId, workspace.projectId === null);
     await this.syncWorkspaceGitObserverForWorkspace(workspace);
     const descriptor = await this.describeWorkspaceRecord(workspace);
     await this.emitCreatedWorkspaceUpdate(
@@ -10994,19 +10975,6 @@ export class Session {
     if (shouldNotify) notified.add(subscription.owner.source);
   }
 
-  private async seedWorkspaceProjectlessCache(): Promise<void> {
-    try {
-      const all = await this.workspaceRegistry.listAll();
-      for (const workspace of all) {
-        if (!this.workspaceProjectlessCache.has(workspace.workspaceId)) {
-          this.workspaceProjectlessCache.set(workspace.workspaceId, workspace.projectId === null);
-        }
-      }
-    } catch {
-      // Best-effort cache warm; async fallback resolves any missed workspaces.
-    }
-  }
-
   private hasAnyLegacyProjectlessSource(): boolean {
     if (this.clientSources.size === 0) {
       return !this.supports(CLIENT_CAPS.projectlessWorkspaces);
@@ -11024,11 +10992,7 @@ export class Session {
     const workspaceId = agent?.workspaceId;
     if (!workspaceId) return "unknown";
     const peeked = this.workspaceRegistry.peekSync?.(workspaceId);
-    if (peeked !== undefined) {
-      return peeked !== null && peeked.projectId === null;
-    }
-    const cached = this.workspaceProjectlessCache.get(workspaceId);
-    return cached !== undefined ? cached : "unknown";
+    return peeked === undefined ? "unknown" : peeked !== null && peeked.projectId === null;
   }
 
   private async resolveAgentWorkspaceProjectless(agentId: string): Promise<boolean> {
@@ -11039,9 +11003,7 @@ export class Session {
     const workspace =
       this.workspaceRegistry.peekSync?.(workspaceId) ??
       (await this.workspaceRegistry.get(workspaceId).catch(() => null));
-    const isProjectless = workspace !== null && workspace.projectId === null;
-    this.workspaceProjectlessCache.set(workspaceId, isProjectless);
-    return isProjectless;
+    return workspace !== null && workspace.projectId === null;
   }
 
   private async emitSubscribedEventAfterLookup(

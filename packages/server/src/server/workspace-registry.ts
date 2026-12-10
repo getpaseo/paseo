@@ -170,7 +170,7 @@ export interface WorkspaceRegistry {
   listAll(): Promise<PersistedWorkspaceRecord[]>;
   listActive(): Promise<PersistedWorkspaceRecord[]>;
   get(workspaceId: string): Promise<PersistedWorkspaceRecord | null>;
-  peekSync?(workspaceId: string): PersistedWorkspaceRecord | null;
+  peekSync?(workspaceId: string): PersistedWorkspaceRecord | null | undefined;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
@@ -291,8 +291,8 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     return this.cache.get(id) ?? null;
   }
 
-  peekSync(id: string): TRecord | null {
-    return this.loaded ? (this.cache.get(id) ?? null) : null;
+  peekSync(id: string): TRecord | null | undefined {
+    return this.loaded ? (this.cache.get(id) ?? null) : undefined;
   }
 
   async upsert(record: TRecord): Promise<void> {

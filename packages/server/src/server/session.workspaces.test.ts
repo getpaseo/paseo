@@ -10308,6 +10308,7 @@ test("workspace create emits through a matching workspace subscription", async (
       },
       listAll: async () => Array.from(workspaces.values()),
       get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
+      peekSync: (workspaceId) => workspaces.get(workspaceId) ?? null,
       upsert: async (workspace, context) => {
         workspaces.set(workspace.workspaceId, workspace);
         await mutationListener?.({
@@ -10363,6 +10364,7 @@ test("workspace create stays out of a non-matching workspace subscription", asyn
       },
       listAll: async () => Array.from(workspaces.values()),
       get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
+      peekSync: (workspaceId) => workspaces.get(workspaceId) ?? null,
       upsert: async (workspace) => {
         workspaces.set(workspace.workspaceId, workspace);
       },
@@ -12265,6 +12267,7 @@ function setupProjectlessSessionHarness() {
       listActive: async () => Array.from(workspaces.values()).filter((w) => !w.archivedAt),
       listAll: async () => Array.from(workspaces.values()),
       get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
+      peekSync: (workspaceId) => workspaces.get(workspaceId) ?? null,
       update: async (workspaceId, updater) => {
         const current = workspaces.get(workspaceId);
         if (!current) return null;
