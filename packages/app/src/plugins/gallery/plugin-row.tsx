@@ -2,9 +2,9 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { Image, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
 import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE } from "@/styles/theme";
 
 const ThemedChevron = withUnistyles(ChevronRight);
@@ -98,7 +98,7 @@ export function PluginRow({
   testID,
 }: PluginRowProps) {
   const rowStyle = useCallback(
-    ({ hovered }: HoverState) => [settingsStyles.row, styles.row, hovered && styles.hovered],
+    ({ hovered }: HoverState) => [styles.row, hovered && styles.hovered],
     [],
   );
   return (
@@ -152,7 +152,15 @@ export function PluginRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  row: { gap: theme.spacing[3] },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: theme.spacing[4],
+    paddingHorizontal: theme.spacing[4],
+    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
+    gap: theme.spacing[3],
+  },
   hovered: { backgroundColor: theme.colors.surface2 },
   pressed: { backgroundColor: theme.colors.surface3 },
   tile: {

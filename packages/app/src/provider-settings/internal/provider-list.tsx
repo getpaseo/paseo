@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
+import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
 import { AddProviderSheet } from "./add-provider-sheet";
 import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
@@ -160,25 +160,31 @@ function ProviderRowsSkeleton() {
   const { t } = useTranslation();
   const pulse = useSkeletonPulse();
   return (
-    <View
-      style={settingsStyles.card}
-      accessibilityLabel={t("settings.providers.loading")}
-      testID="providers-skeleton"
-    >
-      {SKELETON_ROW_KEYS.map((key, index) => (
-        <View key={key} style={[settingsStyles.row, index > 0 && settingsStyles.rowBorder]}>
-          <View style={styles.skeletonContent}>
-            <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
-            <SkeletonPulse pulse={pulse} style={styles.skeletonTitle} />
+    <View accessibilityLabel={t("settings.providers.loading")}>
+      <SettingsCard testID="providers-skeleton">
+        {SKELETON_ROW_KEYS.map((key) => (
+          <View key={key} style={styles.skeletonRow}>
+            <View style={styles.skeletonContent}>
+              <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
+              <SkeletonPulse pulse={pulse} style={styles.skeletonTitle} />
+            </View>
+            <SkeletonPulse pulse={pulse} style={styles.skeletonSwitch} />
           </View>
-          <SkeletonPulse pulse={pulse} style={styles.skeletonSwitch} />
-        </View>
-      ))}
+        ))}
+      </SettingsCard>
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  skeletonRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: theme.spacing[4],
+    paddingHorizontal: theme.spacing[4],
+    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
+  },
   skeletonContent: {
     flex: 1,
     flexDirection: "row",

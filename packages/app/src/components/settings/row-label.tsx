@@ -21,14 +21,15 @@ export function SettingsRowTitle({ label, accessory }: { label: string; accessor
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // No wrap: keep the accessory (such as an info tip or status badge) beside the label rather than
+  // stranding it on an orphan line when a long label wraps to two lines.
   line: {
     flexDirection: "row",
-    flexWrap: "wrap",
     alignItems: "center",
     gap: theme.spacing[2],
   },
   title: { flexShrink: 1, minWidth: 0 },
   // An accessory is taller than the label's line. It hangs into the row's padding instead, so the
   // label and hint keep the distances of a row without one.
-  accessory: { marginVertical: -theme.spacing[1] },
+  accessory: { flexShrink: 0, marginVertical: -theme.spacing[1] },
 }));
