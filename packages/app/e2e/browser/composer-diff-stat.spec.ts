@@ -172,12 +172,27 @@ test("composer diff stat reveals Changes, then opens the diff in the focused pan
   }
 });
 
+async function waitForSettledDiffSurface(surface: Page | Locator, maxWidth?: number) {
+  const root = surface.getByTestId("git-diff-canvas-root").filter({ visible: true }).first();
+  if ((await root.count()) === 0) return;
+  const canvas = surface.getByTestId("git-diff-canvas").filter({ visible: true }).first();
+  await expect
+    .poll(async () => {
+      const [rootBox, canvasBox] = await Promise.all([root.boundingBox(), canvas.boundingBox()]);
+      if (!rootBox || !canvasBox || rootBox.width <= 0) return false;
+      if (maxWidth !== undefined && rootBox.width > maxWidth) return false;
+      return Math.abs(rootBox.width - canvasBox.width) <= 2;
+    })
+    .toBe(true);
+}
+
 async function tapFirstAddedDiffLine(
   page: Page,
   surface: Locator = page.getByTestId("working-diff-panel"),
 ) {
   const body = surface.getByTestId("diff-file-0-body");
   await expect(body).toBeVisible({ timeout: 30000 });
+  await waitForSettledDiffSurface(surface);
   const bounds = await body.boundingBox();
   if (!bounds) throw new Error("Expanded diff body has no bounds");
   const fontSize = await surface
@@ -626,9 +641,11 @@ test.describe("send review feedback", () => {
 
 async function showCompactLayout(page: Page) {
   await page.setViewportSize({ width: 390, height: 844 });
+  await waitForSettledDiffSurface(page, 390);
 }
 async function showWideLayout(page: Page) {
   await page.setViewportSize({ width: 1400, height: 900 });
+  await waitForSettledDiffSurface(page);
 }
 async function selectAgentTab(page: Page, agentId: string) {
   await page.getByTestId(`workspace-tab-agent_${agentId}`).click({ position: { x: 12, y: 13 } });
