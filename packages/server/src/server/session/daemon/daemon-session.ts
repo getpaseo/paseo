@@ -24,6 +24,7 @@ import {
   DaemonPasswordError,
   type DaemonPasswordStatus,
 } from "../../auth/daemon-password-store.js";
+import { PermissionCeilingError, type DaemonPermission } from "../../authorization/index.js";
 
 export interface DaemonRuntimeConfig {
   listen: string | null;
@@ -81,6 +82,7 @@ export interface DaemonSessionOptions {
     currentPassword?: string;
   }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
   logger: pino.Logger;
+  getPermissions: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
   reloadConfig: () => Promise<DaemonConfigReloadResult>;
 }
@@ -111,6 +113,7 @@ export class DaemonSession {
   private readonly getPasswordStatus: DaemonSessionOptions["getPasswordStatus"];
   private readonly setDaemonPassword: DaemonSessionOptions["setDaemonPassword"];
   private readonly logger: pino.Logger;
+  private readonly getPermissions: () => readonly DaemonPermission[];
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly reloadConfig: () => Promise<DaemonConfigReloadResult>;
@@ -134,6 +137,7 @@ export class DaemonSession {
     this.getPasswordStatus = options.getPasswordStatus;
     this.setDaemonPassword = options.setDaemonPassword;
     this.logger = options.logger;
+    this.getPermissions = options.getPermissions;
     this.hubRelationships = options.hubRelationships ?? null;
     this.reloadConfig = options.reloadConfig;
     this.selfUpdate = new DaemonSelfUpdateSessionController({
@@ -165,6 +169,7 @@ export class DaemonSession {
           hubUrl: msg.hubUrl,
           token: msg.token,
           permissions: msg.permissions,
+          callerPermissions: this.getPermissions(),
         });
         this.host.emit({
           type: "hub.management.daemon.connect.response",
@@ -176,6 +181,7 @@ export class DaemonSession {
         const status = await this.hubRelationships.updatePermissions({
           grant: msg.grant,
           revoke: msg.revoke,
+          callerPermissions: this.getPermissions(),
         });
         this.host.emit({
           type: "hub.management.daemon.permissions.update.response",
@@ -203,7 +209,7 @@ export class DaemonSession {
           requestId: msg.requestId,
           requestType: msg.type,
           error: error instanceof Error ? error.message : String(error),
-          code: "handler_error",
+          code: error instanceof PermissionCeilingError ? "access_denied" : "handler_error",
         },
       });
     }

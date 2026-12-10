@@ -8,6 +8,7 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type { HubExecutionAgents } from "./daemon-executions.js";
@@ -667,6 +668,7 @@ async function connectController(
     hubUrl: hub.origin,
     token: "enrollment-token",
     permissions: ["hub.execute"],
+    callerPermissions: OWNER_PERMISSIONS,
   });
   return controller;
 }

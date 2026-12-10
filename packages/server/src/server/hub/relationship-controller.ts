@@ -7,6 +7,7 @@ import { daemonKeyFingerprint, isDaemonKeyFingerprint } from "../daemon-keypair.
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
 import type { WebSocketLike } from "../websocket-server.js";
 import {
+  assertPermissionsWithinCeiling,
   isDaemonPermission,
   parseDaemonPermissions,
   permissionsForLegacyHubScopes,
@@ -135,10 +136,12 @@ export interface HubRelationshipManagement {
     hubUrl: string;
     token: string;
     permissions: readonly string[];
+    callerPermissions: readonly DaemonPermission[];
   }): Promise<HubRelationshipStatus>;
   updatePermissions(input: {
     grant: readonly string[];
     revoke: readonly string[];
+    callerPermissions: readonly DaemonPermission[];
   }): Promise<HubRelationshipStatus>;
   status(): HubRelationshipStatus;
   disconnect(input: {
@@ -224,6 +227,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
   private enrollmentGeneration = 0;
   private retryAttempt = 0;
   private readonly inFlightEnrollments = new Set<Promise<void>>();
+  private permissionUpdateQueue: Promise<void> = Promise.resolve();
   private executionAgents: { daemonId: string; value: HubExecutionAgents } | null = null;
 
   constructor(private readonly options: HubRelationshipControllerOptions) {
@@ -285,18 +289,22 @@ export class HubRelationshipController implements HubRelationshipManagement {
     hubUrl: string;
     token: string;
     permissions: readonly string[];
+    callerPermissions: readonly DaemonPermission[];
   }): Promise<HubRelationshipStatus> {
     const permissions = parseDaemonPermissions(input.permissions);
+    const callerPermissions = parseDaemonPermissions(input.callerPermissions);
+    assertPermissionsWithinCeiling(permissions, callerPermissions);
     if (this.record?.state === "pending") {
       if (normalizeHubUrl(input.hubUrl) !== this.record.relationship.hubOrigin) {
         throw new Error("A pending Hub enrollment already exists for a different Hub");
       }
+      assertPermissionsWithinCeiling(this.record.relationship.permissions, callerPermissions);
       this.record = { ...this.record, enrollment: { token: input.token } };
       const enrollmentGeneration = this.beginEnrollmentAttempt();
       this.persist(this.record);
       this.state = "connecting";
       this.lastError = null;
-      await this.tryEnrollment(this.record, enrollmentGeneration);
+      await this.tryEnrollment(this.record, enrollmentGeneration, callerPermissions);
       return this.status();
     }
     if (this.record && this.record.state !== "revoked") {
@@ -323,39 +331,70 @@ export class HubRelationshipController implements HubRelationshipManagement {
     this.record = pending;
     this.state = "connecting";
     this.lastError = null;
-    await this.tryEnrollment(pending, this.beginEnrollmentAttempt());
+    await this.tryEnrollment(pending, this.beginEnrollmentAttempt(), callerPermissions);
     return this.status();
   }
 
   async updatePermissions(input: {
     grant: readonly string[];
     revoke: readonly string[];
+    callerPermissions: readonly DaemonPermission[];
   }): Promise<HubRelationshipStatus> {
-    if (!this.record || this.record.state !== "active") {
-      throw new Error("This daemon is not connected to a Hub");
-    }
     const grant = parseDaemonPermissions(input.grant);
     const revoke = parseDaemonPermissions(input.revoke);
-    const permissions = parseDaemonPermissions([
-      ...this.record.relationship.permissions.filter((permission) => !revoke.includes(permission)),
-      ...grant,
-    ]);
-    const result = await this.options.remote.updatePermissions({
-      daemonId: this.record.relationship.daemonId,
-      hubOrigin: this.record.relationship.hubOrigin,
-      credential: this.record.credential.secret,
-      permissions,
+    const callerPermissions = parseDaemonPermissions(input.callerPermissions);
+    assertPermissionsWithinCeiling(grant, callerPermissions);
+    return this.enqueuePermissionUpdate(async () => {
+      const record = this.record;
+      if (!record || record.state !== "active") {
+        throw new Error("This daemon is not connected to a Hub");
+      }
+      const existingPermissions = record.relationship.permissions;
+      const existingDaemonId = record.relationship.daemonId;
+      const permissions = parseDaemonPermissions([
+        ...existingPermissions.filter((permission) => !revoke.includes(permission)),
+        ...grant,
+      ]);
+      const result = await this.options.remote.updatePermissions({
+        daemonId: existingDaemonId,
+        hubOrigin: record.relationship.hubOrigin,
+        credential: record.credential.secret,
+        permissions,
+      });
+      const returnedPermissions = parseDaemonPermissions(result.permissions);
+      const allowedCeiling = parseDaemonPermissions([
+        ...callerPermissions,
+        ...existingPermissions.filter((permission) => !revoke.includes(permission)),
+      ]);
+      assertPermissionsWithinCeiling(returnedPermissions, allowedCeiling);
+      if (!samePermissions(result.permissions, permissions)) {
+        throw new Error("Hub permission response did not match the local grant");
+      }
+      const current = this.record;
+      if (
+        !current ||
+        current.state !== "active" ||
+        current.relationship.daemonId !== existingDaemonId
+      ) {
+        throw new Error("This daemon is no longer connected to the Hub");
+      }
+      this.record = {
+        ...current,
+        relationship: { ...current.relationship, permissions },
+      };
+      this.persist(this.record);
+      this.options.updateAttachedPermissions(hubPrincipalId(this.record), permissions);
+      return this.status();
     });
-    if (!samePermissions(result.permissions, permissions)) {
-      throw new Error("Hub permission response did not match the local grant");
-    }
-    this.record = {
-      ...this.record,
-      relationship: { ...this.record.relationship, permissions },
-    };
-    this.persist(this.record);
-    this.options.updateAttachedPermissions(hubPrincipalId(this.record), permissions);
-    return this.status();
+  }
+
+  private enqueuePermissionUpdate<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.permissionUpdateQueue.then(task, task);
+    this.permissionUpdateQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   async disconnect(input: {
@@ -406,7 +445,11 @@ export class HubRelationshipController implements HubRelationshipManagement {
     return { status: this.status(), ...(warning ? { warning } : {}) };
   }
 
-  private async tryEnrollment(pending: PendingRecord, enrollmentGeneration: number): Promise<void> {
+  private async tryEnrollment(
+    pending: PendingRecord,
+    enrollmentGeneration: number,
+    callerPermissions?: readonly DaemonPermission[],
+  ): Promise<void> {
     if (enrollmentGeneration !== this.enrollmentGeneration) return;
     const verifier = createHash("sha256").update(pending.credential.secret).digest("base64url");
     const request = this.options.remote.enroll({
@@ -428,6 +471,10 @@ export class HubRelationshipController implements HubRelationshipManagement {
     try {
       const enrollment = await request;
       if (enrollmentGeneration !== this.enrollmentGeneration) return;
+      const enrollmentPermissions = parseDaemonPermissions(enrollment.permissions);
+      if (callerPermissions) {
+        assertPermissionsWithinCeiling(enrollmentPermissions, callerPermissions);
+      }
       if (
         enrollment.daemonId !== pending.relationship.daemonId ||
         !samePermissions(enrollment.permissions, pending.relationship.permissions)
