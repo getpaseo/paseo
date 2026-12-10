@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { SiteShell } from "~/components/site-shell";
-import { SponsorPaseoSection, SponsorSpotSection } from "~/components/sponsorship";
+import { SponsorPaseoSection, SponsorTiersSection } from "~/components/sponsorship";
 import { getTranslator, routeLocale } from "~/i18n";
 import { pageMeta } from "~/meta";
 
@@ -23,7 +23,7 @@ function Sponsor() {
     <SiteShell width="default" sponsors="sponsor-page">
       <div className="space-y-24">
         <SponsorPaseoSection />
-        <SponsorSpotSection />
+        <SponsorTiersSection />
       </div>
     </SiteShell>
   );

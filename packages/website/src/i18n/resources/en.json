@@ -589,7 +589,6 @@
     "title": "Sponsor Paseo",
     "sponsors": "Sponsors",
     "becomeSponsor": "Become a sponsor",
-    "spotOpen": "1 spot open",
     "maintainer": "<maintainer>Mo</maintainer>, maintainer",
     "note": {
       "independent": "Paseo is an independent project used by tens of thousands of developers daily.",
@@ -604,14 +603,56 @@
     },
     "company": {
       "title": "Sponsor as a company",
-      "description": "Support Paseo financially and get visibility for your company",
+      "description": "Reach developers running AI coding agents, remote machines, and developer infrastructure every day. If you build dev tools, cloud infrastructure, hosting, or AI products, this is your audience.",
       "perMonth": "a month",
-      "homepage": "Your logo on the paseo.sh homepage and docs, around 100,000 visitors a month",
-      "readme": "Your logo in the GitHub README, around 30,000 visitors a month",
-      "discord": "An announcement in the Discord, around 2,700 members",
-      "x": "An announcement from me on X",
-      "emailFirst": "Or email me first",
-      "emailWhenOpen": "Email me to hear when a spot opens"
+      "stats": {
+        "site": {
+          "value": "100,000+",
+          "label": "monthly visitors on paseo.sh"
+        },
+        "readme": {
+          "value": "~50,000",
+          "label": "monthly visitors on the GitHub README"
+        },
+        "discord": {
+          "value": "~3,000",
+          "label": "Discord members"
+        }
+      },
+      "spots": "{{count}} spots",
+      "spotsOpen": "{{open}} of {{count}} spots open",
+      "allFilled": "All spots filled",
+      "allFilledNote": "Email me to hear when one opens",
+      "note": "Subscribe directly above. I review each sponsor before publishing and issue a full refund if it is not a fit. Questions first? Email <email>{{email}}</email>."
+    },
+    "standard": {
+      "name": "Sponsor",
+      "description": "Logo and tagline across paseo.sh and the GitHub README.",
+      "checkout": "Become a sponsor",
+      "perks": {
+        "homepage": "Logo and tagline on the paseo.sh homepage",
+        "docs": "Logo and tagline in the footer of every docs page",
+        "readme": "Logo and tagline in the GitHub README",
+        "listing": "Listing on this page"
+      }
+    },
+    "gold": {
+      "name": "Gold",
+      "heading": "Gold sponsors",
+      "description": "Top placement across paseo.sh, docs, changelog, and the GitHub README.",
+      "checkout": "Become a Gold sponsor",
+      "perks": {
+        "homepage": "Top-row card with logo and tagline on the paseo.sh homepage",
+        "rail": "Persistent sidebar card on every docs page and the changelog",
+        "readme": "Top placement in the GitHub README",
+        "listing": "Listing on this page"
+      },
+      "inviteTitle": "Reserve a Gold spot",
+      "invite": "Top-row placement on paseo.sh, a sidebar card on every docs page and the changelog, and top placement in the GitHub README.",
+      "openTitle_one": "{{count}} Gold spot is open.",
+      "openTitle_other": "{{count}} Gold spots are open.",
+      "slot": "Your logo",
+      "railInvite": "Your logo and tagline on every docs page and the changelog."
     }
   },
   "download": {

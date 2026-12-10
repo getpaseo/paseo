@@ -2,7 +2,8 @@ import { createFileRoute, Outlet, useLocation } from "@tanstack/react-router";
 import { useState } from "react";
 import { DocsOutline } from "~/components/docs-outline";
 import { DocsMobileHeader, DocsSidebar } from "~/components/docs-sidebar";
-import { SponsorsRail, SponsorsSection } from "~/components/sponsorship";
+import { GoldSponsorsRail, SponsorsSection } from "~/components/sponsorship";
+import { sponsorsInTier } from "~/data/sponsors";
 import { getDoc } from "~/docs";
 import { splitLocalePath, useLocale } from "~/i18n";
 import "~/styles.css";
@@ -30,14 +31,20 @@ function DocsLayout() {
         <main className="flex-1 min-w-0 px-6 md:px-12 pt-8 lg:pt-10 pb-12">
           <div className="max-w-prose mx-auto">
             <Outlet />
-            <SponsorsSection surface="docs-footer" />
+            {/* Below xl the right rail is hidden, so the Gold sponsors move to the footer. */}
+            <div className="pt-8 xl:hidden">
+              <GoldSponsorsRail surface="docs-footer" />
+            </div>
+            <SponsorsSection surface="docs-footer" sponsors={sponsorsInTier("standard")} />
           </div>
         </main>
 
-        {/* Right outline, with the sponsors under it */}
+        {/* Right outline, with the Gold sponsors under it */}
         <aside className="hidden xl:flex flex-col sticky top-0 h-screen w-60 shrink-0 px-2 overflow-y-auto">
           {doc && <DocsOutline headings={doc.headings} />}
-          <SponsorsRail />
+          <div className="shrink-0 pt-1 pr-4 pb-8 pl-3 first:pt-[42px]">
+            <GoldSponsorsRail surface="docs-toc" />
+          </div>
         </aside>
       </div>
     </div>

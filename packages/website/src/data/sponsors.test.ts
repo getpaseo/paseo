@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { SPONSORS, sponsorHref } from "./sponsors";
+import { SPONSORS, SPONSOR_TIERS, openSpotCount, sponsorHref, sponsorsInTier } from "./sponsors";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const WEBSITE_PUBLIC = fileURLToPath(new URL("../../public", import.meta.url));
@@ -16,6 +16,7 @@ const README_SPONSOR_CELLS = 3;
 
 const ACME = {
   name: "Acme",
+  tier: "standard" as const,
   url: "https://acme.dev",
   logo: { onDark: "", onLight: "" },
   description: "",
@@ -25,6 +26,12 @@ describe("sponsorHref", () => {
   it("tags a website link with the surface it is shown on", () => {
     expect(sponsorHref(ACME, "website", "docs-toc")).toBe(
       "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=docs-toc",
+    );
+  });
+
+  it("tags the changelog rail apart from the docs", () => {
+    expect(sponsorHref(ACME, "website", "changelog-rail")).toBe(
+      "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=changelog-rail",
     );
   });
 
@@ -51,6 +58,15 @@ function readmeSponsorCells(readme: string) {
 }
 
 describe("SPONSORS", () => {
+  it("lists Gold sponsors first, the order every surface and README shows", () => {
+    expect(SPONSORS).toEqual([...sponsorsInTier("gold"), ...sponsorsInTier("standard")]);
+  });
+
+  it.each(Object.values(SPONSOR_TIERS))("never sells more $tier spots than exist", (plan) => {
+    expect(sponsorsInTier(plan.tier).length).toBeLessThanOrEqual(plan.spots);
+    expect(openSpotCount(plan.tier)).toBe(plan.spots - sponsorsInTier(plan.tier).length);
+  });
+
   it.each(SPONSORS)("ships both logo inks for $name", (sponsor) => {
     expect(existsSync(`${WEBSITE_PUBLIC}${sponsor.logo.onDark}`)).toBe(true);
     expect(existsSync(`${WEBSITE_PUBLIC}${sponsor.logo.onLight}`)).toBe(true);
