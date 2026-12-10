@@ -12,6 +12,22 @@ export interface WorkspaceReadStateController {
   markUnread: () => Promise<void>;
 }
 
+export function resolveWorkspaceReadStateFlags({
+  statusBucket,
+  supportsMarkUnread,
+}: {
+  statusBucket: SidebarStateBucket;
+  supportsMarkUnread: boolean;
+}): {
+  hasClearableAttention: boolean;
+  canMarkUnread: boolean;
+} {
+  return {
+    hasClearableAttention: statusBucket === "attention" || statusBucket === "failed",
+    canMarkUnread: supportsMarkUnread && statusBucket === "done",
+  };
+}
+
 export function useWorkspaceReadState({
   serverId,
   workspaceId,
@@ -22,8 +38,10 @@ export function useWorkspaceReadState({
   statusBucket: SidebarStateBucket;
 }): WorkspaceReadStateController {
   const supportsMarkUnread = useHostFeature(serverId, "workspaceMarkUnread");
-  const hasClearableAttention = statusBucket === "attention" || statusBucket === "failed";
-  const canMarkUnread = supportsMarkUnread && statusBucket === "done";
+  const { hasClearableAttention, canMarkUnread } = resolveWorkspaceReadStateFlags({
+    statusBucket,
+    supportsMarkUnread,
+  });
 
   const clearAttention = useCallback(async () => {
     if (!hasClearableAttention) {

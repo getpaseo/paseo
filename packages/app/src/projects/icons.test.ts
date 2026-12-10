@@ -1,12 +1,5 @@
-/**
- * @vitest-environment jsdom
- */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
-import React, { type ReactNode } from "react";
 import { describe, expect, it } from "vitest";
-import type { ProjectIconTarget } from "./icon-target";
-import { resolveProjectIconLookup, useProjectIcons } from "./icons";
+import { resolveProjectIconLookup, stabilizeProjectIconMap } from "./icons";
 
 describe("project icon lookup", () => {
   const target = {
@@ -33,38 +26,29 @@ describe("project icon lookup", () => {
   });
 });
 
-function makeTarget(viewKey: string, projectId: string): ProjectIconTarget {
-  return {
-    projectViewKey: viewKey,
-    serverId: "srv-1",
-    projectId,
-    iconWorkingDir: `/repo/${projectId}`,
-  };
-}
+describe("stabilizeProjectIconMap", () => {
+  it("reuses the previous Map reference when keys and icon values match", () => {
+    const first = new Map<string, string | null>([
+      ["view-a", "data:image/png;base64,AAA"],
+      ["view-b", null],
+    ]);
+    const sameEntries = new Map<string, string | null>([
+      ["view-a", "data:image/png;base64,AAA"],
+      ["view-b", null],
+    ]);
+    const changedValue = new Map<string, string | null>([
+      ["view-a", "data:image/png;base64,BBB"],
+      ["view-b", null],
+    ]);
+    const addedKey = new Map<string, string | null>([
+      ["view-a", "data:image/png;base64,AAA"],
+      ["view-b", null],
+      ["view-c", null],
+    ]);
 
-describe("useProjectIcons", () => {
-  it("keeps the returned Map reference when projectViewKey -> iconDataUri entries are unchanged", () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const wrapper = ({ children }: { children: ReactNode }) =>
-      React.createElement(QueryClientProvider, { client: queryClient }, children);
-
-    const { result, rerender } = renderHook(
-      ({ projects }: { projects: readonly ProjectIconTarget[] }) => useProjectIcons({ projects }),
-      {
-        initialProps: {
-          projects: [makeTarget("view-a", "prj-a"), makeTarget("view-b", "prj-b")],
-        },
-        wrapper,
-      },
-    );
-    const firstMap = result.current;
-
-    rerender({
-      projects: [makeTarget("view-a", "prj-a"), makeTarget("view-b", "prj-b")],
-    });
-
-    expect(result.current).toBe(firstMap);
+    expect(stabilizeProjectIconMap(null, first)).toBe(first);
+    expect(stabilizeProjectIconMap(first, sameEntries)).toBe(first);
+    expect(stabilizeProjectIconMap(first, changedValue)).toBe(changedValue);
+    expect(stabilizeProjectIconMap(first, addedKey)).toBe(addedKey);
   });
 });

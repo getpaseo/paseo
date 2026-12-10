@@ -85,6 +85,16 @@ function areIconMapsEqual(
   return true;
 }
 
+export function stabilizeProjectIconMap(
+  previous: Map<string, string | null> | null,
+  next: Map<string, string | null>,
+): Map<string, string | null> {
+  if (previous && areIconMapsEqual(previous, next)) {
+    return previous;
+  }
+  return next;
+}
+
 export function useProjectIcons(input: {
   projects: readonly ProjectIconTarget[];
 }): Map<string, string | null> {
@@ -136,10 +146,8 @@ export function useProjectIcons(input: {
         byTarget.get(`${project.serverId}:${project.projectId}`) ?? null,
       );
     }
-    if (previousResultRef.current && areIconMapsEqual(previousResultRef.current, byProject)) {
-      return previousResultRef.current;
-    }
-    previousResultRef.current = byProject;
-    return byProject;
+    const stabilized = stabilizeProjectIconMap(previousResultRef.current, byProject);
+    previousResultRef.current = stabilized;
+    return stabilized;
   }, [data, input.projects, requests]);
 }

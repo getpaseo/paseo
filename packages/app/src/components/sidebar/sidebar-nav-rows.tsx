@@ -51,6 +51,37 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
   );
 }
 
+export function resolveOpenNewWorkspaceRoute(
+  sessionState: ReturnType<typeof useSessionStore.getState>,
+  serverId: string | null,
+  workspaceId: string | null,
+) {
+  if (!serverId) {
+    return buildNewWorkspaceRoute();
+  }
+
+  const activeWorkspace = selectWorkspace(sessionState, serverId, workspaceId);
+  const supportsWorkspaceMultiplicity = selectHostFeature(
+    sessionState,
+    serverId,
+    "workspaceMultiplicity",
+  );
+  const canUseActiveWorkspaceContext = Boolean(
+    activeWorkspace &&
+    (supportsWorkspaceMultiplicity || canCreateWorktreeForProjectKind(activeWorkspace.projectKind)),
+  );
+
+  return buildNewWorkspaceRoute(
+    activeWorkspace && canUseActiveWorkspaceContext
+      ? {
+          serverId,
+          sourceDirectory: activeWorkspace.projectRootPath,
+          projectId: activeWorkspace.projectId,
+        }
+      : { serverId },
+  );
+}
+
 /** Opens New workspace, in the active workspace's project when its host can make another one. */
 export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
@@ -59,37 +90,11 @@ export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
 
   return useCallback(() => {
     onBeforeNavigate?.();
-    if (!activeWorkspaceServerId) {
-      router.push(buildNewWorkspaceRoute());
-      return;
-    }
-
-    const sessionState = useSessionStore.getState();
-    const activeWorkspace = selectWorkspace(
-      sessionState,
-      activeWorkspaceServerId,
-      activeWorkspaceId,
-    );
-    const supportsWorkspaceMultiplicity = selectHostFeature(
-      sessionState,
-      activeWorkspaceServerId,
-      "workspaceMultiplicity",
-    );
-    const canUseActiveWorkspaceContext = Boolean(
-      activeWorkspace &&
-      (supportsWorkspaceMultiplicity ||
-        canCreateWorktreeForProjectKind(activeWorkspace.projectKind)),
-    );
-
     router.push(
-      buildNewWorkspaceRoute(
-        activeWorkspace && canUseActiveWorkspaceContext
-          ? {
-              serverId: activeWorkspaceServerId,
-              sourceDirectory: activeWorkspace.projectRootPath,
-              projectId: activeWorkspace.projectId,
-            }
-          : { serverId: activeWorkspaceServerId },
+      resolveOpenNewWorkspaceRoute(
+        useSessionStore.getState(),
+        activeWorkspaceServerId,
+        activeWorkspaceId,
       ),
     );
   }, [activeWorkspaceId, activeWorkspaceServerId, onBeforeNavigate]);
