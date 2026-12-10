@@ -623,6 +623,7 @@ export default function contribute(server: PluginServerContext) {
 | `agent.open.before`                                              | Yes   | Add launch-only `env`, `appendSystemPrompt`, `tools`, and `mcpServers` each time an agent opens |
 | `workspace.create.after`, `workspace.archive.after`              | No    | Observe workspaces                                                                              |
 | `agent.create.after`, `agent.close.after`, `agent.archive.after` | No    | Observe agents                                                                                  |
+| `workspace.update.after`, `agent.update.after`                   | No    | Observe saved title changes: `previousTitle`, `title`, `source`                                 |
 | `agent.turn.before`, `agent.turn.after`                          | No    | Observe turns. Read the turn and send a follow-up through `paseo`.                              |
 | `agent.permission.before`, `agent.permission.after`              | No    | Answer a pending permission through `paseo`, or observe its result                              |
 

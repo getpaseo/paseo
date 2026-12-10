@@ -73,7 +73,7 @@ export function useWorkspaceTabRename(
         void queryClient.invalidateQueries({ queryKey: terminalsQueryKey });
         return;
       }
-      await client.updateAgent(renamingTab.id, { name: trimmed });
+      await client.updateAgent(renamingTab.id, { name: trimmed, titleSource: "user" });
       void queryClient.invalidateQueries({
         queryKey: ["sidebarAgentsList", normalizedServerId],
       });

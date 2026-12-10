@@ -5,11 +5,13 @@ import type {
   AgentManager,
   ManagedAgent,
   ManagedImportableProviderSession,
+  ImportRollbackOptions,
 } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import type { AgentPersistenceHandle, AgentProvider } from "./agent-sdk-types.js";
 import { ensureAgentLoaded, type AgentLoaderManager } from "./agent-loading.js";
 import { unarchiveAgentState } from "./agent-prompt.js";
+import { reconcileImportRollbackArchive, revertImportOwnedFields } from "./import-rollback.js";
 import { toRecentProviderSessionDescriptorPayload } from "./agent-projections.js";
 import type { WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -37,7 +39,8 @@ export type ImportSessionAgentManager = AgentLoaderManager &
     | "notifyAgentState"
     | "reconcileProviderHistory"
     | "unarchiveSnapshot"
-  >;
+  > &
+  Partial<Pick<AgentManager, "hasInFlightRun" | "unarchiveForImport" | "rollbackImportedArchive">>;
 
 const providerSessionImportMutations = new WeakMap<
   ImportSessionAgentManager,
@@ -244,25 +247,53 @@ async function importProviderSessionNow(
     // ensureAgentLoaded keeps that history without reading the provider, so
     // reconcileProviderHistory appends any turns added externally on disk.
     const historyPresent = await input.agentManager.hasStoredHistory(archivedRecord.id);
-    await unarchiveAgentState(input.agentStorage, input.agentManager, archivedRecord.id, {
+    const updates = {
       workspaceId,
       labels: Object.keys(labelPatch).length > 0 ? labelPatch : undefined,
-    });
+    };
+    const transition = agentManagerHasAtomicImport(input.agentManager)
+      ? await input.agentManager.unarchiveForImport(archivedRecord.id, updates)
+      : await unarchiveForImportFallback(input, archivedRecord.id, updates);
+    if (!transition.didUnarchive) {
+      throw new Error(`Provider session is already imported: ${providerHandleId}`);
+    }
+
     try {
-      const snapshot = await ensureAgentLoaded(archivedRecord.id, {
+      const loadedSnapshot = await ensureAgentLoaded(archivedRecord.id, {
         agentManager: input.agentManager,
         agentStorage: input.agentStorage,
         logger: input.logger,
+        importToken: transition.importToken,
       });
       if (historyPresent) {
         await input.agentManager.reconcileProviderHistory(archivedRecord.id);
       }
+      const snapshot = input.agentManager.getAgent(archivedRecord.id) ?? loadedSnapshot;
       return {
-        snapshot: input.agentManager.getAgent(archivedRecord.id) ?? snapshot,
+        snapshot,
         timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
       };
     } catch (error) {
-      await rollbackArchivedImport(input, archivedRecord, archivedRecord.archivedAt);
+      const rollback: ImportRollbackOptions = {
+        archivedRecord,
+        targetWorkspaceId: workspaceId,
+        labelPatch,
+        importEpoch: transition.importEpoch,
+        unarchivedUpdatedAt: transition.unarchivedUpdatedAt,
+        importToken: transition.importToken,
+      };
+      try {
+        if (agentManagerHasAtomicImport(input.agentManager)) {
+          await input.agentManager.rollbackImportedArchive(archivedRecord.id, rollback);
+        } else {
+          await rollbackArchivedImport(input, rollback);
+        }
+      } catch (rollbackError) {
+        input.logger.error(
+          { err: rollbackError, agentId: archivedRecord.id },
+          "Failed to roll back archived provider import",
+        );
+      }
       throw error;
     }
   }
@@ -323,31 +354,100 @@ async function resolveProviderSessionImportMutationKey(
       )}`;
 }
 
+function agentManagerHasAtomicImport(
+  manager: ImportSessionAgentManager,
+): manager is ImportSessionAgentManager &
+  Pick<AgentManager, "unarchiveForImport" | "rollbackImportedArchive"> {
+  return (
+    typeof manager.unarchiveForImport === "function" &&
+    typeof manager.rollbackImportedArchive === "function"
+  );
+}
+
+async function unarchiveForImportFallback(
+  input: ImportProviderSessionInput,
+  agentId: string,
+  updates: Parameters<AgentManager["unarchiveForImport"]>[1],
+): ReturnType<AgentManager["unarchiveForImport"]> {
+  const didUnarchive = await unarchiveAgentState(
+    input.agentStorage,
+    input.agentManager,
+    agentId,
+    updates,
+  );
+  const stored = didUnarchive ? await input.agentStorage.get(agentId) : null;
+  return { didUnarchive, importEpoch: 0, unarchivedUpdatedAt: stored?.updatedAt };
+}
+
 async function rollbackArchivedImport(
   input: ImportProviderSessionInput,
-  archivedRecord: StoredAgentRecord,
-  archivedAt: string,
+  rollback: ImportRollbackOptions,
 ): Promise<void> {
+  const { agentStorage, agentManager, logger } = input;
+  const { archivedRecord } = rollback;
+  const { id: agentId, archivedAt, persistence } = archivedRecord;
+  if (!archivedAt) return;
+
+  const hasSupersedingState = (current: StoredAgentRecord): boolean => {
+    const live = agentManager.getAgent(agentId);
+    return Boolean(
+      agentManager.hasInFlightRun?.(agentId) ||
+      current.persistence?.sessionId !== persistence?.sessionId ||
+      (live && live.persistence?.sessionId !== persistence?.sessionId),
+    );
+  };
+
+  const currentBeforeRollback = await agentStorage.get(agentId);
+  if (
+    !currentBeforeRollback ||
+    currentBeforeRollback.archivedAt !== null ||
+    hasSupersedingState(currentBeforeRollback)
+  ) {
+    return;
+  }
+
   try {
-    if (input.agentManager.getAgent(archivedRecord.id)) {
-      await input.agentManager.closeAgent(archivedRecord.id);
-    }
-    await input.agentManager.archiveSnapshot(archivedRecord.id, archivedAt);
+    if (agentManager.getAgent(agentId)) await agentManager.closeAgent(agentId);
   } catch (error) {
-    input.logger.error(
-      { err: error, agentId: archivedRecord.id },
+    logger.error({ err: error, agentId }, "Failed to close provider session after import failure");
+  }
+
+  let reverted: StoredAgentRecord | null = null;
+  try {
+    reverted = await agentStorage.updateIfPresent(agentId, (current) => {
+      if (
+        (current.archivedAt !== null && current.archivedAt !== archivedAt) ||
+        hasSupersedingState(current)
+      ) {
+        return current;
+      }
+
+      return revertImportOwnedFields(current, rollback);
+    });
+    if (!reverted || reverted.archivedAt !== null || hasSupersedingState(reverted)) return;
+    await agentManager.archiveSnapshot(agentId, archivedAt);
+  } catch (error) {
+    logger.error(
+      { err: error, agentId },
       "Failed to re-archive provider session after import failure",
     );
   }
 
-  try {
-    await input.agentStorage.upsert(archivedRecord);
-  } catch (error) {
-    input.logger.error(
-      { err: error, agentId: archivedRecord.id },
-      "Failed to restore archived agent record after import failure",
+  await agentStorage.updateIfPresent(agentId, (current) => {
+    if (
+      (current.archivedAt !== null && current.archivedAt !== archivedAt) ||
+      hasSupersedingState(current)
+    ) {
+      return current;
+    }
+    return reconcileImportRollbackArchive(
+      current,
+      rollback,
+      currentBeforeRollback,
+      reverted,
+      archivedAt,
     );
-  }
+  });
 }
 
 function parseRecentProviderSessionsSince(since: string | undefined): number | null {

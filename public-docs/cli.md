@@ -213,6 +213,8 @@ paseo workspace rename <workspace-id> --reset   # back to the branch or director
 paseo workspace archive <workspace-id>
 ```
 
+A title you set in the app is locked. `paseo workspace rename` (alias `paseo workspace update`) and `paseo agent update --name` refuse to replace it unless you pass `--force-user-title`, as do agent tools, which have no override. Forcing a rename releases the lock. `paseo workspace ls --json` and `paseo agent inspect --json` show who set the current title and up to 20 earlier names.
+
 Inside an agent session, `PASEO_WORKSPACE_ID` holds the agent's own workspace ID, so an agent can run `paseo workspace rename "$PASEO_WORKSPACE_ID" "Auth rework"` or `paseo workspace archive "$PASEO_WORKSPACE_ID"` even when other workspaces share its directory.
 
 Add `--forge <name>` to PR checkout when Paseo cannot infer the forge from the source checkout. See [Git worktrees](/docs/worktrees) for setup hooks and services.

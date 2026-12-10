@@ -5,6 +5,9 @@ export interface WorkspaceRow {
   workspaceId: string;
   project: string;
   name: string;
+  /** Who last set the title, and the names the workspace has had. In `--json` only. */
+  titleSource?: WorkspaceDescriptorPayload["titleSource"];
+  nameHistory?: WorkspaceDescriptorPayload["nameHistory"];
   isolation: "local" | "worktree";
   status: WorkspaceDescriptorPayload["status"];
   cwd: string;
@@ -37,6 +40,8 @@ export function toWorkspaceRow(workspace: WorkspaceDescriptorPayload): Workspace
     workspaceId: workspace.id,
     project: workspace.projectDisplayName,
     name: workspace.name,
+    ...(workspace.titleSource ? { titleSource: workspace.titleSource } : {}),
+    ...(workspace.nameHistory ? { nameHistory: workspace.nameHistory } : {}),
     isolation: workspace.workspaceKind === "worktree" ? "worktree" : "local",
     status: workspace.status,
     cwd: workspace.workspaceDirectory,

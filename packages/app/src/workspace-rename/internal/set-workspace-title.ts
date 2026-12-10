@@ -31,6 +31,10 @@ export function useSetWorkspaceTitle(
       const accepted = await client.setWorkspaceTitle(
         workspace.workspaceId,
         trimmed.length === 0 ? null : trimmed,
+        undefined,
+        {
+          titleSource: "user",
+        },
       );
       return accepted.title;
     },

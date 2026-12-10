@@ -6,6 +6,13 @@ import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
 import { applyRecordPatch } from "./record-patch.js";
+import {
+  NameHistoryEntrySchema,
+  TitleSourceSchema,
+  type NameHistoryEntry,
+  type TitleSource,
+} from "@getpaseo/protocol/messages";
+import { describeTitleChange, type TitleChange } from "./title-history.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
   generateProjectId,
@@ -65,6 +72,9 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  // Who last wrote the title, and the names it has had. See title-history.ts.
+  titleSource: TitleSourceSchema.optional(),
+  nameHistory: z.array(NameHistoryEntrySchema).optional(),
   // The worktree's git branch. Decoupled from displayName/title by construction:
   // displayName holds the human name (title), branch holds the git branch. Only
   // worktree workspaces carry a branch; directory/local_checkout leave it null.
@@ -172,6 +182,7 @@ export interface WorkspaceRegistry {
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
+    context?: WorkspaceMutationContext,
   ): Promise<PersistedWorkspaceRecord | null>;
   upsert(record: PersistedWorkspaceRecord, context?: WorkspaceMutationContext): Promise<void>;
   /**
@@ -208,6 +219,11 @@ export interface WorkspaceRegistry {
 }
 
 type RegistryRecord = PersistedProjectRecord | PersistedWorkspaceRecord;
+
+interface RegistryCommitHooks<TRecord> {
+  onUnchanged?: (current: TRecord | null) => void;
+  afterCommit?: (previous: TRecord | null, current: TRecord) => void;
+}
 
 class FileBackedRegistry<TRecord extends RegistryRecord> {
   private readonly filePath: string;
@@ -267,22 +283,51 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     return this.cache.get(id) ?? null;
   }
 
-  async upsert(record: TRecord): Promise<void> {
+  async upsert(
+    record: TRecord,
+    _context?: WorkspaceMutationContext,
+    hooks?: RegistryCommitHooks<TRecord>,
+  ): Promise<void> {
     const parsed = this.schema.parse(record);
-    await this.mutateCache((records) => {
-      records.set(this.getId(parsed), parsed);
-      return undefined;
-    });
+    const id = this.getId(parsed);
+    let previous: TRecord | null = null;
+    await this.mutateCache(
+      (records) => {
+        previous = records.get(id) ?? null;
+        records.set(id, parsed);
+      },
+      {
+        onUnchanged: () => hooks?.onUnchanged?.(previous),
+        afterCommit: () => hooks?.afterCommit?.(previous, parsed),
+      },
+    );
   }
 
-  async update(id: string, updater: (record: TRecord) => TRecord): Promise<TRecord | null> {
-    return this.mutateCache((records) => {
-      const existing = records.get(id);
-      if (!existing) return null;
-      const next = this.schema.parse(updater(existing));
-      records.set(id, next);
-      return next;
-    });
+  async update(
+    id: string,
+    updater: (record: TRecord) => TRecord,
+    _context?: WorkspaceMutationContext,
+    hooks?: RegistryCommitHooks<TRecord>,
+  ): Promise<TRecord | null> {
+    let previous: TRecord | null = null;
+    let next: TRecord | null = null;
+    return this.mutateCache(
+      (records) => {
+        previous = records.get(id) ?? null;
+        if (!previous) return null;
+        const candidate = updater(previous);
+        if (Object.is(candidate, previous)) return previous;
+        next = this.schema.parse(candidate);
+        records.set(id, next);
+        return next;
+      },
+      {
+        onUnchanged: () => hooks?.onUnchanged?.(previous),
+        afterCommit: () => {
+          if (next) hooks?.afterCommit?.(previous, next);
+        },
+      },
+    );
   }
 
   protected async archiveIfActive(id: string, archivedAt: string): Promise<TRecord | null> {
@@ -349,6 +394,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       beforeWrite?: (records: readonly TRecord[]) => Promise<void>;
       afterWrite?: () => Promise<void>;
       afterCommit?: () => void;
+      onUnchanged?: () => void;
     },
   ): Promise<TResult> {
     const previous = this.mutationQueue;
@@ -365,7 +411,10 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       const staged = new Map(this.cache);
       const result = updater(staged);
       const recordsChanged = !mapsEqual(this.cache, staged);
-      if (!recordsChanged && !hooks?.forcePersist?.(result)) return result;
+      if (!recordsChanged && !hooks?.forcePersist?.(result)) {
+        hooks?.onUnchanged?.();
+        return result;
+      }
       const records = Array.from(staged.values());
       await hooks?.beforeWrite?.(records);
       if (recordsChanged) await this.writeRecords(this.filePath, records);
@@ -541,6 +590,8 @@ export class FileBackedProjectRegistry
   }
 }
 
+export type WorkspaceTitleChange = TitleChange & { workspaceId: string };
+
 export class FileBackedWorkspaceRegistry
   extends FileBackedRegistry<PersistedWorkspaceRecord>
   implements WorkspaceRegistry
@@ -555,6 +606,8 @@ export class FileBackedWorkspaceRegistry
   private readonly deferredBroadcasts = new Map<string, Set<symbol>>();
   private readonly settlingPublicationCounts = new Map<string, number>();
   private readonly deferredWaiters = new Map<string, Set<() => void>>();
+
+  private readonly titleLogger: Logger;
 
   constructor(
     filePath: string,
@@ -574,6 +627,7 @@ export class FileBackedWorkspaceRegistry
       component: "workspaces",
       writeRecords: options?.writeRecords,
     });
+    this.titleLogger = logger;
   }
 
   subscribeToMutations(
@@ -664,17 +718,66 @@ export class FileBackedWorkspaceRegistry
     }
   }
 
+  private readonly titleListeners = new Set<(change: WorkspaceTitleChange) => void>();
+
+  /** Notified after a title write to an existing record is on disk. */
+  subscribeToTitleChanges(listener: (change: WorkspaceTitleChange) => void): () => void {
+    this.titleListeners.add(listener);
+    return () => this.titleListeners.delete(listener);
+  }
+
+  private publishTitleChange(
+    previous: PersistedWorkspaceRecord | null,
+    next: PersistedWorkspaceRecord,
+  ): void {
+    const change = previous ? describeTitleChange(previous, next) : null;
+    if (!change) {
+      return;
+    }
+    for (const listener of this.titleListeners) {
+      try {
+        listener({ workspaceId: next.workspaceId, ...change });
+      } catch (error) {
+        this.titleLogger.warn(
+          { err: error, workspaceId: next.workspaceId },
+          "Workspace title listener failed",
+        );
+      }
+    }
+  }
+
   override async update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
+    context?: WorkspaceMutationContext,
   ): Promise<PersistedWorkspaceRecord | null> {
-    const workspace = await super.update(workspaceId, updater);
-    if (!workspace) return null;
-    if (workspace.archivedAt) {
-      this.clearAllDeferredHolds(workspaceId);
-    }
-    if (!this.isBroadcastDeferred(workspaceId)) {
-      await this.notifyMutation({ kind: "upsert", workspaceId, workspace });
+    const token =
+      context?.publish === false ? (context.deferToken ?? Symbol("workspace-defer")) : undefined;
+    let previous: PersistedWorkspaceRecord | null = null;
+    let changed = false;
+    const workspace = await super.update(workspaceId, updater, undefined, {
+      onUnchanged: (current) => {
+        if (current && token) this.acquireDeferredPublication(workspaceId, token);
+      },
+      afterCommit: (before, current) => {
+        previous = before;
+        changed = true;
+        if (token) this.acquireDeferredPublication(workspaceId, token);
+        else if (!before?.archivedAt && current.archivedAt) this.clearAllDeferredHolds(workspaceId);
+      },
+    });
+    if (!workspace || !changed) return workspace;
+    this.publishTitleChange(previous, workspace);
+    if (token || this.isBroadcastDeferred(workspaceId)) return workspace;
+
+    try {
+      await this.notifyMutation({
+        kind: "upsert",
+        workspaceId,
+        workspace,
+        ...(context?.expectsInitialAgent ? { expectsInitialAgent: true } : {}),
+      });
+    } finally {
       this.resolveDeferredWaitersIfSettled(workspaceId);
     }
     return workspace;
@@ -684,33 +787,32 @@ export class FileBackedWorkspaceRegistry
     record: PersistedWorkspaceRecord,
     context?: WorkspaceMutationContext,
   ): Promise<void> {
-    if (context?.publish === false) {
-      const token = context.deferToken ?? Symbol("workspace-defer");
-      this.acquireDeferredPublication(record.workspaceId, token);
-      try {
-        await super.upsert(record);
-      } catch (error) {
-        this.releaseDeferredPublication(record.workspaceId, token);
-        throw error;
-      }
-      return;
-    }
-    await super.upsert(record);
-    if (record.archivedAt) {
-      this.clearAllDeferredHolds(record.workspaceId);
-    }
-    if (this.isBroadcastDeferred(record.workspaceId)) {
-      return;
-    }
+    const { workspaceId } = record;
+    const token =
+      context?.publish === false ? (context.deferToken ?? Symbol("workspace-defer")) : undefined;
+    let previous: PersistedWorkspaceRecord | null = null;
+    await super.upsert(record, undefined, {
+      onUnchanged: (current) => {
+        if (current && token) this.acquireDeferredPublication(workspaceId, token);
+      },
+      afterCommit: (before, current) => {
+        previous = before;
+        if (token) this.acquireDeferredPublication(workspaceId, token);
+        else if (!before?.archivedAt && current.archivedAt) this.clearAllDeferredHolds(workspaceId);
+      },
+    });
+    this.publishTitleChange(previous, record);
+    if (token || this.isBroadcastDeferred(workspaceId)) return;
+
     try {
       await this.notifyMutation({
         kind: "upsert",
-        workspaceId: record.workspaceId,
+        workspaceId,
         workspace: record,
         ...(context?.expectsInitialAgent ? { expectsInitialAgent: true } : {}),
       });
     } finally {
-      this.resolveDeferredWaitersIfSettled(record.workspaceId);
+      this.resolveDeferredWaitersIfSettled(workspaceId);
     }
   }
 
@@ -938,6 +1040,8 @@ export function createPersistedWorkspaceRecord(input: {
   kind: PersistedWorkspaceKind;
   displayName: string;
   title?: string | null;
+  titleSource?: TitleSource;
+  nameHistory?: NameHistoryEntry[];
   branch?: string | null;
   worktreeRoot?: string | null;
   baseBranch?: string | null;
