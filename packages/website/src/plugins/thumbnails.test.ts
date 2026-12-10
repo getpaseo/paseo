@@ -1,6 +1,7 @@
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
@@ -38,11 +39,17 @@ const plugin: Plugin = {
 
 const avatar = 'src="https://github.com/acme.png?size=80"';
 
-/** Renders a card on an English page, inside the router and language provider every page has. */
-async function renderOnPage(card: ReactElement): Promise<string> {
+/** Renders a card on a page at `path`, inside the router and language provider every page has. */
+async function renderOnPage(card: ReactElement, path = "/"): Promise<string> {
+  const rootRoute = createRootRoute();
+  const localeRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/{-$locale}",
+    component: () => createElement(LocaleProvider, null, card),
+  });
   const router = createRouter({
-    routeTree: createRootRoute({ component: () => createElement(LocaleProvider, null, card) }),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: rootRoute.addChildren([localeRoute]),
+    history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
   return renderToStaticMarkup(createElement(RouterProvider, { router }));
@@ -91,6 +98,31 @@ describe("plugin card thumbnails", () => {
     );
     expect(html).toContain('loading="lazy"');
     expect(html).toContain('decoding="async"');
+  });
+
+  it("renders localized card thumbnails on non-English pages while keeping English default on /", async () => {
+    const zhSource = "https://cdn.jsdelivr.net/npm/paseo-example@1.2.3/preview-zh-CN.png";
+    const localized: Plugin = {
+      ...plugin,
+      translations: { "zh-CN": { media: [zhSource] } },
+    };
+    const enHtml = await renderOnPage(createElement(PluginCard, { plugin: localized }), "/");
+    expect(enHtml).toContain(`/plugins/thumb/592/${encodeURIComponent(source)}?`);
+    expect(enHtml).not.toContain(encodeURIComponent(zhSource));
+
+    const zhHtml = await renderOnPage(createElement(PluginCard, { plugin: localized }), "/zh-CN");
+    expect(zhHtml).toContain(`/plugins/thumb/592/${encodeURIComponent(zhSource)}?`);
+    expect(zhHtml).not.toContain(encodeURIComponent(source));
+
+    const videoOnlyLocalized: Plugin = {
+      ...plugin,
+      translations: { "zh-CN": { media: [video] } },
+    };
+    const fallbackHtml = await renderOnPage(
+      createElement(PluginCard, { plugin: videoOnlyLocalized }),
+      "/zh-CN",
+    );
+    expect(fallbackHtml).toContain(`/plugins/thumb/592/${encodeURIComponent(source)}?`);
   });
 });
 
@@ -150,6 +182,12 @@ describe("thumbnail route", () => {
       "https://raw.githubusercontent.com/acme/example/abc123/preview.png",
       "image/webp",
       "webp",
+    ],
+    [
+      592,
+      "https://github.com/acme/example/raw/0123456789abcdef0123456789abcdef01234567/assets/preview.png",
+      "image/avif,image/webp",
+      "avif",
     ],
     [592, source, "image/png,image/*;q=0.8", undefined],
   ] as const)(
@@ -219,6 +257,22 @@ describe("thumbnail route", () => {
       "http://cdn.jsdelivr.net/preview.png",
       "https://user:pass@cdn.jsdelivr.net/preview.png",
       "https://cdn.jsdelivr.net:8080/preview.png",
+      "https://github.com/acme/example/blob/main/preview.png",
+      "https://github.com/acme/example/releases/download/v1.0.0/preview.png",
+      "https://github.com/acme/example/raw/main",
+      "https://github.com/acme/example/raw/main/",
+      "https://github.com/acme/example/raw/main//preview.png",
+      "https://github.com/acme/example/raw/main/%2e%2e/releases/preview.png",
+      "https://github.com/acme/example/raw/main/dir%2fpreview.png",
+      "https://github.com/acme/example/raw/main/dir%5cpreview.png",
+      "https://github.com/../acme/example/raw/main/preview.png",
+      "https://github.com/acme/example/blob/%2e%2e/raw/main/preview.png",
+      "https://github.com\\acme\\example\\raw\\main\\preview.png",
+      "https://gist.github.com/acme/12345/raw/abc/preview.png",
+      "https://github.com.evil.test/acme/example/raw/main/preview.png",
+      "http://github.com/acme/example/raw/main/preview.png",
+      "https://user:pass@github.com/acme/example/raw/main/preview.png",
+      "https://github.com:8443/acme/example/raw/main/preview.png",
     ].map(
       (url) =>
         [
@@ -271,5 +325,61 @@ describe("thumbnail route", () => {
     );
     expect(response.status).toBe(200);
     expect(upstream.calls[0].input).toBe(screenshot);
+  });
+
+  it("allows localized screenshot URLs while still rejecting unlisted URLs and disallowed hosts", async () => {
+    const zhSource = "https://cdn.jsdelivr.net/npm/paseo-example@1.2.3/preview-zh-CN.png";
+    const zhVideo = "https://cdn.jsdelivr.net/npm/paseo-example@1.2.3/demo-zh-CN.mp4";
+    const localized: Plugin = {
+      ...plugin,
+      translations: { "zh-CN": { media: [zhSource, zhVideo] } },
+    };
+
+    const upstream = imageFetch(imageResponse("localized-thumbnail"));
+    const allowedResponse = await handlePluginThumbnailRequest(
+      thumbnailRequest(zhSource),
+      [localized],
+      upstream.fetchImage,
+    );
+    expect(allowedResponse.status).toBe(200);
+    expect(await allowedResponse.text()).toBe("localized-thumbnail");
+
+    const unlistedResponse = await handlePluginThumbnailRequest(
+      thumbnailRequest(zhSource + "?unlisted=1"),
+      [localized],
+      imageFetch().fetchImage,
+    );
+    expect(unlistedResponse.status).toBe(404);
+
+    const videoResponse = await handlePluginThumbnailRequest(
+      thumbnailRequest(zhVideo),
+      [localized],
+      imageFetch().fetchImage,
+    );
+    expect(videoResponse.status).toBe(404);
+
+    const badHostResponse = await handlePluginThumbnailRequest(
+      thumbnailRequest("https://example.com/preview-zh-CN.png"),
+      [
+        {
+          ...plugin,
+          translations: { "zh-CN": { media: ["https://example.com/preview-zh-CN.png"] } },
+        },
+      ],
+      imageFetch().fetchImage,
+    );
+    expect(badHostResponse.status).toBe(400);
+  });
+
+  it("emits thumbnail srcSet for github.com raw media URLs and rejects non-raw github.com URLs", () => {
+    const rawUrl =
+      "https://github.com/acme/example/raw/0123456789abcdef0123456789abcdef01234567/preview.png";
+    expect(pluginCardScreenshot(plugin.id, rawUrl)).toEqual({
+      src: `/plugins/thumb/592/${encodeURIComponent(rawUrl)}?plugin=acme%2Fexample`,
+      srcSet: `/plugins/thumb/592/${encodeURIComponent(rawUrl)}?plugin=acme%2Fexample 1x, /plugins/thumb/1184/${encodeURIComponent(rawUrl)}?plugin=acme%2Fexample 2x`,
+    });
+
+    const blobUrl = "https://github.com/acme/example/blob/main/preview.png";
+    expect(pluginCardScreenshot(plugin.id, blobUrl)).toEqual({ src: blobUrl });
   });
 });

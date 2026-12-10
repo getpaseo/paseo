@@ -115,6 +115,7 @@ import {
   applyDictationTranscript,
   computeCanStartDictation,
   resolveAlternateSendAction,
+  resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveMessageInputEnterAction,
@@ -716,6 +717,7 @@ interface ComposerTextSurfaceProps {
   editable: boolean;
   scrollEnabled: boolean;
   autoFocus: boolean;
+  submitBehavior?: EditingTextInputProps["submitBehavior"];
   onKeyPress: ((event: WebTextInputKeyPressEvent) => void) | undefined;
   onSelectionChange: (event: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => void;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
@@ -810,6 +812,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onBlur={props.onBlur}
         style={textInputStyle}
         multiline
+        submitBehavior={props.submitBehavior}
         scrollEnabled={props.scrollEnabled}
         editable={props.editable}
         onKeyPress={props.onKeyPress}
@@ -1918,6 +1921,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const shouldHandleKeyPress = supportsConfigurableComposerSendKeys;
     const shouldSubmitOnEnter = supportsConfigurableComposerSendKeys && !isCompact;
+    const composerSubmitBehavior = resolveComposerSubmitBehavior(
+      shouldSubmitOnEnter,
+      sendShortcut,
+      isWeb,
+    );
 
     const handleDesktopKeyPress = useCallback(
       (event: WebTextInputKeyPressEvent) => {
@@ -2228,6 +2236,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             editable={!isDictating && !isRealtimeVoiceForCurrentAgent && !disabled}
             scrollEnabled={isComposerScrollEnabled}
             autoFocus={false}
+            submitBehavior={composerSubmitBehavior}
             onKeyPress={shouldHandleKeyPress ? handleDesktopKeyPress : undefined}
             onSelectionChange={handleSelectionChange}
             onPasteImages={onPasteImages}
@@ -2264,6 +2273,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isRealtimeVoiceForCurrentAgent,
         disabled,
         isComposerScrollEnabled,
+        composerSubmitBehavior,
         shouldHandleKeyPress,
         handleDesktopKeyPress,
         handleSelectionChange,
@@ -2475,7 +2485,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     gap: theme.spacing[3],
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.border,
     borderRadius: COMPOSER_CORNER_RADIUS,
     paddingTop: COMPOSER_PADDING_TOP,
     paddingBottom: COMPOSER_PADDING_BOTTOM,
@@ -2497,7 +2507,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   inputWrapperReadOnly: {
     borderStyle: "dotted",
   },
-  // A neutral step up from the resting `borderAccent`, never the accent. There is no hover
+  // A neutral step up from the resting `border`, never the accent. There is no hover
   // step: `surface3` is fainter than the resting border in the pure black theme.
   inputWrapperFocused: {
     borderColor: theme.colors.borderFocus,

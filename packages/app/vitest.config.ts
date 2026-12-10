@@ -219,6 +219,7 @@ export default defineConfig({
               },
             }),
             headless: true,
+            viewport: { width: 1280, height: 800 },
             connectTimeout: 180_000,
             instances: [{ browser: "chromium" }],
             screenshotDirectory: ".vitest-screenshots",

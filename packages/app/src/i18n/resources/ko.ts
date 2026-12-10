@@ -94,15 +94,21 @@ export const ko: TranslationResources = {
       filePlaceholder: "파일 검색...",
       modelPlaceholder: "모델 검색...",
       profilePlaceholder: "프로필 검색...",
+      themePlaceholder: "테마 검색...",
       workspacePlaceholder: "워크스페이스 검색...",
       actionPlaceholder: "작업 검색...",
       searchingFiles: "파일 검색 중...",
+      clearSearch: "검색 지우기",
       noMatches: "일치 항목 없음",
       actions: "작업",
       agent: "에이전트",
       files: "파일",
       workspaces: "워크스페이스",
       recentWorkspaces: "최근 워크스페이스",
+      archivedWorkspaces: "보관된 워크스페이스",
+      archivedPlaceholder: "보관함 검색...",
+      archivedCut: "최근 {{count}}개 표시 중. 입력하여 전체 검색.",
+      archivedMatchesCut: "최근 일치 {{count}}개 표시 중. 더 입력해 좁히세요.",
       tabs: {
         all: "전체",
         workspaces: "워크스페이스",
@@ -112,6 +118,7 @@ export const ko: TranslationResources = {
       searchFiles: "파일 검색",
       switchModel: "모델 전환",
       applyProfile: "프로필 적용",
+      changeTheme: "테마 변경",
       open: "{{name}} 열기",
       openInSidePane: "사이드 패널에서 {{name}} 열기",
       openInFocusedPane: "포커스된 창에서 {{name}} 열기",
@@ -124,6 +131,7 @@ export const ko: TranslationResources = {
       profileSearchKeywords: "프로필 프로필 적용 에이전트 프로필 프리셋",
       modelGroupLabel: "모델",
       modelSearchKeywords: "모델 전환 모델 변경 모델 설정 모델 선택",
+      themeSearchKeywords: "테마 테마 변경 테마 전환 모양 색상",
       thinkingGroupLabel: "추론",
       thinkingSearchKeywords: "추론 수준 사고 생각",
       modeGroupLabel: "모드",
@@ -141,11 +149,11 @@ export const ko: TranslationResources = {
       desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",
       mobile: "메시지, @files, /commands",
       fallback: "메시지...",
-      terminal: "Prompt",
+      terminal: "프롬프트 입력",
     },
     input: {
       accessibilityLabel: "에이전트에게 메시지...",
-      terminalAccessibilityLabel: "Terminal prompt",
+      terminalAccessibilityLabel: "터미널 프롬프트",
       fullscreen: "전체 화면",
       exitFullscreen: "전체 화면 종료",
       focusHint: "{{shortcut}}로 포커스",
@@ -332,44 +340,18 @@ export const ko: TranslationResources = {
       unarchiving: "보관 해제 중...",
     },
   },
-  sessions: {
-    title: "기록",
-    empty: "아직 세션이 없습니다",
-    noMatches: "일치하는 세션이 없습니다",
-    tooManyMatches: "일치 항목이 너무 많습니다 — 검색 범위를 좁히세요",
-    hostLoadFailed: "{{host}}: 기록을 불러오지 못했습니다",
-    searchPlaceholder: "기록 검색",
-    actions: {
-      loadMore: "더 불러오기",
-      clearSearch: "검색 지우기",
-    },
+  archivedAgents: {
+    title: "보관된 에이전트",
+    placeholder: "보관된 에이전트 검색...",
+    empty: "보관된 에이전트가 없습니다",
+    showAll: "모두 보기",
+    loading: "불러오는 중...",
+    loadFailed: "보관된 에이전트를 불러오지 못했습니다: {{message}}",
   },
   agentList: {
     fallbackTitle: "새 세션",
-    dateSections: {
-      recent: "최근",
-      today: "오늘",
-      yesterday: "어제",
-      thisWeek: "이번 주",
-      thisMonth: "이번 달",
-      older: "이전",
-    },
-    status: {
-      initializing: "시작 중",
-      idle: "대기 중",
-      running: "실행 중",
-      error: "오류",
-      closed: "종료됨",
-    },
     badges: {
       archived: "보관됨",
-      pending: "대기 {{count}}개",
-      attention: "주의",
-    },
-    archiveSheet: {
-      hostOffline: "호스트 오프라인",
-      runningAgent: "이 에이전트는 아직 실행 중입니다. 보관하면 에이전트가 중지됩니다.",
-      archive: "보관",
     },
   },
   message: {
@@ -439,8 +421,19 @@ export const ko: TranslationResources = {
       answerPlaceholder: "답변을 입력하세요...",
       otherPlaceholder: "기타...",
     },
+    waitingOnAgents: "에이전트 대기 중",
+    agentHeartbeats: {
+      title: "하트비트",
+      pillOne: "하트비트 1개",
+      pillMany: "하트비트 {{count}}개",
+      next: "다음 {{time}}",
+      paused: "일시 중지됨",
+      runNow: "지금 실행",
+      pause: "일시 중지",
+      resume: "재개",
+      manage: "하트비트 관리",
+    },
     backgroundWork: {
-      heartbeat: "하트비트",
       pillOne: "백그라운드 작업 1개",
       pillMany: "백그라운드 작업 {{count}}개",
       notRunning: "더 이상 실행 중이 아님",
@@ -488,7 +481,7 @@ export const ko: TranslationResources = {
     },
   },
   importSession: {
-    chooseHostTitle: en.importSession.chooseHostTitle,
+    chooseHostTitle: "호스트에서 가져오기",
     title: "세션 가져오기",
     searchPlaceholder: "세션 검색...",
     scope: {
@@ -532,18 +525,14 @@ export const ko: TranslationResources = {
       hostOffline: "{{hostName}}이(가) 오프라인입니다",
       cannotReachHost: "{{hostName}}에 연결할 수 없습니다",
       hostStatus: "호스트 상태: {{status}}",
-      needsHostUpgrade: "이 워크스페이스를 복원하려면 호스트를 업데이트하세요.",
+      needsHostUpgrade: "이 워크스페이스의 보관을 취소하려면 호스트를 업데이트하세요.",
       manageHost: "호스트 관리",
       recovery: {
-        archivedTitle: "워크스페이스가 보관되었습니다",
-        restoreDescription:
-          "{{workspaceName}}를 복원하여 에이전트로 돌아갑니다. 워크트리는 {{branch}} 브랜치를 사용합니다.",
-        restoreWithoutBranchDescription: "{{workspaceName}}를 복원하여 에이전트로 돌아갑니다.",
-        unarchiveDescription: "{{workspaceName}}가 보관되었습니다. 다시 열려면 보관을 취소하세요.",
-        restoreAction: "복원",
+        archived: "보관됨",
+        archivedAgo: "보관: {{time}}",
+        branch: "브랜치",
         unarchiveAction: "보관 취소",
-        restoringTitle: "워크스페이스 복원 중",
-        restoringAction: "복원 중...",
+        unarchivingAction: "보관 취소 중...",
         unavailableTitle: "워크스페이스를 사용할 수 없습니다",
         checkFailedTitle: "워크스페이스를 확인하지 못했습니다",
       },
@@ -850,7 +839,7 @@ export const ko: TranslationResources = {
         closeWithoutSaving: "저장하지 않고 닫기",
         closePaneTitle: "창을 닫으시겠어요?",
         bulkUnsaved:
-          "{{count}} 탭에 저장되지 않은 변경 사항이 있습니다. 종료하면 해당 초안이 삭제됩니다.",
+          "탭 {{count}}개에 저장되지 않은 변경 사항이 있습니다. 탭을 닫으면 해당 초안이 삭제됩니다.",
         closeTerminalTitle: "터미널을 닫을까요?",
         closeTerminalMessage: "이 터미널에서 실행 중인 프로세스가 즉시 중지됩니다.",
         archiveRunningAgentTitle: "실행 중인 에이전트를 보관할까요?",
@@ -1333,11 +1322,14 @@ export const ko: TranslationResources = {
       projectUnavailable: "프로젝트를 더 이상 사용할 수 없습니다",
     },
     statusGroupAccessibility: "{{label}} 그룹",
+    heartbeatCount_one: "하트비트 {{count}}개",
+    heartbeatCount_other: "하트비트 {{count}}개",
     statusBucket: {
       needsInput: "입력 필요",
       failed: "실패",
       readyToReview: "검토 대기",
       working: "실행 중",
+      waiting: "대기 중",
       done: "완료",
     },
     display: {
@@ -1349,12 +1341,15 @@ export const ko: TranslationResources = {
         created: "생성일",
         manual: "수동",
         lastPrompt: "마지막 프롬프트",
+        status: "상태",
+        statusChange: "상태 변경",
         updateHost: "작업 공간을 정렬하려면 호스트를 업데이트하세요",
       },
       grouping: {
         label: "그룹화",
         project: "프로젝트",
         status: "상태",
+        none: "없음",
         labels: "레이블",
       },
       titleSource: {
@@ -1371,6 +1366,8 @@ export const ko: TranslationResources = {
         checks: "검사",
         services: "서비스",
         labels: "레이블",
+        waitingCount: "대기 수",
+        heartbeats: "하트비트",
         diff: "Diff 통계",
         timestamp: "마지막 활동",
       },
@@ -1390,11 +1387,19 @@ export const ko: TranslationResources = {
     },
     filterEmpty: {
       title: "일치하는 워크스페이스가 없습니다",
-      description: "워크스페이스를 보려면 사이드바 필터를 변경하거나 지우세요.",
       clear: "필터 지우기",
+    },
+    archived: {
+      title: "보관됨",
+      unarchive: "보관 취소",
+      unarchiving: "보관 취소 중",
+      showAll: "모두 보기",
     },
     pinned: {
       title: "고정됨",
+    },
+    plugins: {
+      title: "플러그인",
     },
     host: {
       noHost: "호스트 없음",
@@ -1407,6 +1412,7 @@ export const ko: TranslationResources = {
       hosts: "호스트",
       settings: "설정",
       closeSidebar: "사이드바 닫기",
+      more: "더 보기",
       moreActions: "추가 작업",
     },
     footer: {
@@ -1424,7 +1430,6 @@ export const ko: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "기록",
       search: "검색",
       schedules: "일정",
     },
@@ -1459,7 +1464,8 @@ export const ko: TranslationResources = {
       },
       empty: {
         title: "아직 프로젝트가 없습니다",
-        description: "시작하려면 프로젝트를 추가하세요",
+        addProjectDescription: "폴더 또는 저장소 열기",
+        importSessionDescription: "이전 에이전트 세션 계속하기",
       },
     },
     workspace: {
@@ -1480,6 +1486,7 @@ export const ko: TranslationResources = {
         menu: "워크스페이스 작업",
         newWorkspace: "새 워크스페이스",
         showMore: "더 보기",
+        showMoreCount: "{{count}}개 더 보기",
         showLess: "간략히 보기",
         createWorkspaceFor: "{{projectName}}을(를) 위한 새 워크스페이스 생성",
         copyPath: "경로 복사",
@@ -1490,6 +1497,8 @@ export const ko: TranslationResources = {
         select: "선택",
         archive: "보관",
         archiveWorkspace: "워크스페이스 보관",
+        markAsRead: "읽음으로 표시",
+        markAsUnread: "읽지 않음으로 표시",
         hideFromSidebar: "사이드바에서 숨기기",
         archiving: "보관하는 중...",
         hiding: "숨기는 중...",
@@ -1552,12 +1561,12 @@ export const ko: TranslationResources = {
         "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 워크트리에서 그 워크트리를 선택하거나, 새 브랜치를 만드세요.",
     },
     tooltips: {
-      project: "Choose the project",
-      host: "Choose the host",
-      isolation: "Choose the isolation level",
+      project: "프로젝트 선택",
+      host: "호스트 선택",
+      isolation: "격리 수준 선택",
       startingRef: "시작 위치를 선택하세요",
       worktree: "작업할 워크트리를 선택하세요",
-      launch: "Choose what to launch",
+      launch: "실행할 항목 선택",
     },
     refPicker: {
       startingRef: "시작 ref",
@@ -1591,13 +1600,13 @@ export const ko: TranslationResources = {
       empty: "일치하는 워크트리가 없습니다.",
     },
     launch: {
-      title: "What to launch",
-      chat: "Chat",
-      terminal: "Terminal",
-      manageProfiles: "Manage profiles",
-      submit: "Launch",
-      promptPlaceholder: "Prompt {{name}}",
-      commandPlaceholder: "Run a command, or leave empty for a blank terminal",
+      title: "실행할 항목",
+      chat: "채팅",
+      terminal: "터미널",
+      manageProfiles: "프로필 관리",
+      submit: "실행",
+      promptPlaceholder: "{{name}}에게 프롬프트 입력",
+      commandPlaceholder: "명령을 실행하거나 비워 두어 빈 터미널을 여세요",
     },
   },
   desktop: {
@@ -1612,7 +1621,23 @@ export const ko: TranslationResources = {
       detail: "로컬 데몬을 중지하는 중입니다.",
     },
     daemon: {
-      lifecycle: en.desktop.daemon.lifecycle,
+      lifecycle: {
+        owned: "이 데스크톱 세션에서 시작됨",
+        attached: "기존 데몬에 연결됨",
+        ownedMessage: "이 데몬은 현재 데스크톱 세션에서 시작되었습니다.",
+        attachedMessage: "이 데몬은 현재 데스크톱 세션에서 시작되지 않았습니다.",
+        stopTitle: "로컬 데몬을 중지할까요?",
+        stopMessage:
+          "{{ownership}}\n홈: {{home}}\n슈퍼바이저 PID: {{pid}}\n실행 중인 에이전트 작업이 중단됩니다.",
+        stop: "데몬 중지",
+        stopping: "중지 중…",
+        stopFailed: "데몬을 중지할 수 없습니다",
+        pauseAttached: "자동 데몬 관리를 일시 중지할까요? 연결된 데몬은 계속 실행됩니다.",
+        pause: "관리 일시 중지",
+        workerUpdated: "워커가 {{version}} 버전으로 업데이트됨",
+        supervisorRefresh:
+          "실행 중인 슈퍼바이저는 기존 코드를 유지합니다. 슈퍼바이저를 갱신하려면 런처에서 중지한 후 다시 시작해야 합니다.",
+      },
       title: "데몬",
       status: {
         title: "상태",
@@ -1670,11 +1695,10 @@ export const ko: TranslationResources = {
         upToDate: "앱이 최신 상태입니다.",
         upToDateWithLastChecked: "최신 상태입니다. 마지막 확인: {{time}}.",
         pending: "업데이트가 준비되면 알려드리겠습니다.",
-        pendingWithLastChecked:
-          "업데이트가 준비되면 알려드리겠습니다. {{time}}에서 마지막으로 확인했습니다.",
+        pendingWithLastChecked: "업데이트가 준비되면 알려드리겠습니다. 마지막 확인: {{time}}.",
         pendingWithVersion: "업데이트 발견: {{version}}. 다운로드 중...",
         pendingWithVersionAndLastChecked:
-          "업데이트 발견: {{version}}. 다운로드 중... {{time}}에서 마지막으로 확인했습니다.",
+          "업데이트 발견: {{version}}. 다운로드 중... 마지막 확인: {{time}}.",
         pendingWithVersionProgress: "업데이트 발견: {{version}}. 다운로드 중... {{percent}}%",
         pendingWithVersionProgressAndLastChecked:
           "업데이트 발견: {{version}}. 다운로드 중... {{percent}}% {{time}}에서 마지막으로 확인했습니다.",
@@ -1685,11 +1709,9 @@ export const ko: TranslationResources = {
         downloadAvailableWithLastChecked:
           "사용 가능한 앱 업데이트가 있습니다. {{time}}에서 마지막으로 확인했습니다.",
         availableWithVersion: "업데이트 준비됨: {{version}}",
-        availableWithVersionAndLastChecked:
-          "업데이트 준비됨: {{version}}. {{time}}에서 마지막으로 확인했습니다.",
+        availableWithVersionAndLastChecked: "업데이트 준비됨: {{version}}. 마지막 확인: {{time}}.",
         available: "설치할 앱 업데이트가 준비되었습니다.",
-        availableWithLastChecked:
-          "앱 업데이트를 설치할 준비가 되었습니다. {{time}}에서 마지막으로 확인했습니다.",
+        availableWithLastChecked: "앱 업데이트를 설치할 준비가 되었습니다. 마지막 확인: {{time}}.",
         installed: "앱 업데이트가 설치되었습니다. 재시작이 필요합니다.",
         failed: "앱을 업데이트하지 못했습니다.",
         idle: "업데이트 상태를 아직 확인하지 않았습니다.",
@@ -2441,6 +2463,7 @@ export const ko: TranslationResources = {
     pillLabelOne: "하위 에이전트 1개",
     pillLabelMany: "하위 에이전트 {{count}}개",
     pillLabelWorking: "{{count}}개 실행 중",
+    pillLabelWaiting: "{{count}}개 대기 중",
     pillLabelFailed: "{{count}}개 실패",
     pillLabelNeedsInputOne: "1개 입력 필요",
     pillLabelNeedsInputMany: "{{count}}개 입력 필요",
@@ -2491,7 +2514,7 @@ export const ko: TranslationResources = {
         preview: "미리보기",
         source: "소스",
         fileSize: "파일 크기 {{size}}",
-        lines: "{{count}} 라인",
+        lines: "{{count}}줄",
         editorStatus: "편집기 상태 {{status}}",
         unsavedChanges: "저장되지 않은 변경사항",
         saving: "저장 중...",
@@ -2548,12 +2571,12 @@ export const ko: TranslationResources = {
   toolCallGroup: {
     thought: "생각함",
     editedFiles: {
-      one: "{{count}} 파일을 편집했습니다.",
-      other: "{{count}} 파일을 편집했습니다.",
+      one: "파일 {{count}}개 편집",
+      other: "파일 {{count}}개 편집",
     },
     commands: {
-      one: "{{count}} 명령을 실행했습니다.",
-      other: "{{count}} 명령을 실행했습니다.",
+      one: "명령 {{count}}개 실행",
+      other: "명령 {{count}}개 실행",
     },
     readFiles: {
       one: "파일 {{count}}개 읽음",
@@ -2683,6 +2706,7 @@ export const ko: TranslationResources = {
       resettingNow: "지금 재설정 중",
       resetsIn: "{{duration}} 후 재설정",
       retryingIn: "{{duration}} 후 다시 시도",
+      deferredRetry: "요청 한도 초과 · {{duration}} 후 다시 시도",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
       limitReached: "한도에 도달함",
@@ -2708,6 +2732,7 @@ export const ko: TranslationResources = {
     },
     backToWorkspace: "뒤로",
     addHost: "호스트 추가",
+    manageHosts: "호스트 관리",
     enableBuiltInDaemon: "내장 데몬 활성화",
     projects: "프로젝트",
     projectList: {
@@ -2743,7 +2768,43 @@ export const ko: TranslationResources = {
       addRoute: "경로 추가",
       activeRoute: "활성",
     },
-    layout: en.settings.layout,
+    layout: {
+      openInSidePane: {
+        title: "열리는 위치",
+        destinations: {
+          main: "메인 패널",
+          side: "사이드 패널",
+          explorer: "탐색기 사이드바",
+        },
+        sources: {
+          explorerFiles: {
+            label: "탐색기 사이드바에서 파일을 클릭할 때",
+            description: "탐색기에서 선택한 파일을 작업 화면 옆에 엽니다",
+          },
+          diffs: {
+            label: "탐색기 사이드바나 채팅에서 변경 사항을 클릭할 때",
+            description: "탐색기와 에이전트 대화의 변경 사항을 작업 화면 옆에 엽니다",
+          },
+          chatFiles: {
+            label: "에이전트 채팅에서 파일을 클릭할 때",
+            description: "파일 링크와 도구 호출 파일을 대화 옆에 엽니다",
+          },
+          diffFiles: {
+            label: "변경 사항에서 파일을 클릭할 때",
+            description: "변경 사항에서 선택한 소스 파일을 그 옆에 엽니다",
+          },
+          subagents: {
+            label: "에이전트 채팅에서 하위 에이전트를 클릭할 때",
+            description: "하위 에이전트를 상위 에이전트 옆에 엽니다",
+          },
+          pullRequests: {
+            label: "탐색기 사이드바에서 PR을 클릭할 때",
+            description: "PR 상세 정보를 '변경 사항' 패널 옆에 엽니다",
+          },
+          serviceUrls: { label: "스크립트의 서비스 URL을 클릭할 때" },
+        },
+      },
+    },
     editor: {
       title: "편집기",
       vimKeybindings: "Vim 키 바인딩",
@@ -2829,7 +2890,18 @@ export const ko: TranslationResources = {
       host: "개요",
       daemon: "데몬",
     },
-    plugins: pluginSettings.ko,
+    plugins: {
+      ...pluginSettings.ko,
+      logs: {
+        action: "로그",
+        title: "로그: {{name}}",
+        loading: "로그 불러오는 중…",
+        refresh: "새로 고침",
+        refreshing: "새로 고치는 중…",
+        errorTitle: "플러그인 로그를 불러올 수 없습니다",
+        empty: "아직 플러그인 출력이 없습니다",
+      },
+    },
     metadataGeneration: {
       title: "메타데이터 생성",
       description:
@@ -3123,6 +3195,7 @@ export const ko: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "순수 검정",
           auto: "시스템",
         },
@@ -3150,6 +3223,12 @@ export const ko: TranslationResources = {
           title: "푸터",
           description:
             "사이드바 하단에 표시할 행과 순서를 선택하세요. 프로젝트 추가와 아이콘 행은 항상 표시됩니다",
+        },
+        plugins: {
+          title: "플러그인",
+        },
+        more: {
+          title: "더 보기 메뉴",
         },
         moveUp: "위로 이동",
         moveDown: "아래로 이동",
@@ -3378,6 +3457,10 @@ export const ko: TranslationResources = {
       },
       skills: {
         ...en.settings.host.skills,
+        docs: "스킬",
+        openDocs: "스킬 문서 열기",
+        unavailable: "오케스트레이션 스킬을 관리하려면 이 호스트에 연결하세요",
+        unsupported: "오케스트레이션 스킬을 관리하려면 이 호스트를 업데이트하세요",
         sectionTitle: "오케스트레이션 스킬",
         title: "오케스트레이션 스킬",
         description: "에이전트에게 Paseo 도구 사용법을 알려 줍니다",

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Socket } from "node:net";
@@ -9,6 +10,10 @@ import {
   resolveBaseRefInput,
   resolveRepositoryDefaultBaseRef,
 } from "./worktree-base-ref.js";
+
+function allowConnectionReset(error: NodeJS.ErrnoException): void {
+  if (error.code !== "ECONNRESET") throw error;
+}
 
 describe("worktree base refs", () => {
   let dir: string;
@@ -26,7 +31,9 @@ describe("worktree base refs", () => {
     git(repo, "add", "file");
     git(repo, "-c", "commit.gpgsign=false", "commit", "-m", "initial");
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
 
   it("uses local refs without a remote and rejects invalid inputs", async () => {
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/heads/main");
@@ -230,6 +237,22 @@ describe("worktree base refs", () => {
     git(repo, "branch", "-D", "release/v2");
     await expect(resolveBaseRefInput(repo, "release/v2")).rejects.toThrow("Base branch not found");
   });
+
+  it("excludes synthetic paseo-pr-* remotes from bare branch and default base resolution", async () => {
+    const remote = join(dir, "fork-pr.git");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "branch", "fork-only");
+    git(repo, "push", remote, "fork-only");
+    git(repo, "branch", "-D", "fork-only");
+    git(repo, "remote", "add", "paseo-pr-42", remote);
+    git(repo, "fetch", "paseo-pr-42");
+
+    await expect(resolveBaseRefInput(repo, "fork-only")).rejects.toThrow("Base branch not found");
+    expect(await resolveBaseRefInput(repo, "paseo-pr-42/fork-only")).toBe(
+      "refs/remotes/paseo-pr-42/fork-only",
+    );
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/heads/main");
+  });
   it("falls back to the cached ref when a remote accepts a connection but never answers", async () => {
     const remote = join(dir, "remote.git");
     git(dir, "clone", "--bare", repo, remote);
@@ -239,6 +262,7 @@ describe("worktree base refs", () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => {
       sockets.push(socket);
+      socket.on("error", allowConnectionReset);
       socket.resume();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

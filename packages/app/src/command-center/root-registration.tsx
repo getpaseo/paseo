@@ -7,14 +7,15 @@ import CircleDashed from "lucide-react-native/icons/circle-dashed";
 import Copy from "lucide-react-native/icons/copy";
 import Folder from "lucide-react-native/icons/folder";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
-import History from "lucide-react-native/icons/rotate-ccw-clock";
 import Home from "lucide-react-native/icons/house";
 import Import from "lucide-react-native/icons/import";
 import Keyboard from "lucide-react-native/icons/keyboard";
+import Palette from "lucide-react-native/icons/palette";
 import PanelLeft from "lucide-react-native/icons/panel-left";
 import Plus from "lucide-react-native/icons/plus";
 import Settings from "lucide-react-native/icons/settings";
 import { withUnistyles } from "react-native-unistyles";
+import { useThemeOptions } from "@/appearance/theme-options";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { getDesktopHost } from "@/desktop/host";
@@ -32,19 +33,16 @@ import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
   buildOpenProjectRoute,
   buildSchedulesRoute,
-  buildSessionsRoute,
   buildSettingsRoute,
 } from "@/utils/host-routes";
 import type { CommandCenterContribution, CommandCenterIconProps } from "./contributions";
 import { getCommandCenterIcon } from "./icon";
 import { useCommandCenterActionRunner, useCommandCenterActions } from "./provider";
-import { buildGroupingContribution } from "./root-contributions";
+import { buildGroupingContribution, buildThemeSublistContribution } from "./root-contributions";
+import { getThemeCommandCenterIcon } from "./theme-icon";
 
 const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
-  color: theme.colors.foregroundMuted,
-}));
-const ThemedHistory = withUnistyles(History, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedCalendarClock = withUnistyles(CalendarClock, (theme) => ({
@@ -69,6 +67,7 @@ const ThemedArrowLeftRight = withUnistyles(ArrowLeftRight, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const BrowserHostCopyIcon = getCommandCenterIcon(Copy);
+const ThemeIcon = getCommandCenterIcon(Palette);
 
 function PlusIcon({ size }: CommandCenterIconProps) {
   return <ThemedPlus size={size} strokeWidth={2.4} />;
@@ -80,10 +79,6 @@ function AddProjectIcon({ size }: CommandCenterIconProps) {
 
 function SettingsIcon({ size }: CommandCenterIconProps) {
   return <ThemedSettings size={size} strokeWidth={2.2} />;
-}
-
-function HistoryIcon({ size }: CommandCenterIconProps) {
-  return <ThemedHistory size={size} strokeWidth={2.2} />;
 }
 
 function SchedulesIcon({ size }: CommandCenterIconProps) {
@@ -129,7 +124,6 @@ export function CommandCenterRootActions() {
   const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
   const settingsRoute = useMemo<Href>(() => buildSettingsRoute(), []);
   const homeRoute = useMemo<Href>(() => buildOpenProjectRoute(), []);
-  const sessionsRoute = useMemo<Href>(() => buildSessionsRoute(), []);
   const schedulesRoute = useMemo<Href>(() => buildSchedulesRoute(), []);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
   // Narrow selector on purpose: a whole-store subscription would re-register every root action
@@ -141,6 +135,7 @@ export function CommandCenterRootActions() {
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
   const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
+  const themeOptions = useThemeOptions();
   const actions = useMemo<CommandCenterContribution[]>(() => {
     const platform = getDisplayPlatform();
     const shortcutKeys = (actionId: string) =>
@@ -237,24 +232,6 @@ export function CommandCenterRootActions() {
           title: t("shell.commandCenter.home"),
           sectionTitle: t("shell.commandCenter.actions"),
           icon: HomeIcon,
-        },
-      },
-      {
-        id: "history",
-        group: "actions",
-        groupRank: 0,
-        rank: 4,
-        keywords: ["history", "sessions", "recent"],
-        visibility: "always",
-        run: () => {
-          clearCommandCenterFocusRestoreElement();
-          router.push(sessionsRoute);
-        },
-        presentation: {
-          kind: "action",
-          title: t("sidebar.sections.sessions"),
-          sectionTitle: t("shell.commandCenter.actions"),
-          icon: HistoryIcon,
         },
       },
       {
@@ -367,6 +344,30 @@ export function CommandCenterRootActions() {
     }
 
     availableActions.push(
+      buildThemeSublistContribution({
+        labels: {
+          section: t("shell.commandCenter.actions"),
+          changeTheme: t("shell.commandCenter.changeTheme"),
+          placeholder: t("shell.commandCenter.themePlaceholder"),
+          themeKeyword: t("settings.appearance.theme.title"),
+          searchKeywords: t("shell.commandCenter.themeSearchKeywords"),
+        },
+        icon: ThemeIcon,
+        options: themeOptions.map((option) => ({
+          key: option.key,
+          id: option.id,
+          label: option.label,
+          keywords: [
+            option.id,
+            ...(option.colorScheme
+              ? [option.colorScheme, t(`settings.appearance.theme.options.${option.colorScheme}`)]
+              : []),
+          ],
+          icon: getThemeCommandCenterIcon(option.swatch),
+          selected: option.selected,
+          select: option.select,
+        })),
+      }),
       buildGroupingContribution({
         groupMode,
         labels: {
@@ -390,12 +391,12 @@ export function CommandCenterRootActions() {
     openAddProject,
     openImportSession,
     schedulesRoute,
-    sessionsRoute,
     setGroupMode,
     setShortcutsDialogOpen,
     settingsRoute,
     shortcutsAvailable,
     t,
+    themeOptions,
     toast,
     toggleAgentList,
   ]);

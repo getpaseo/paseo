@@ -570,13 +570,13 @@ test("Changes selects exact local and remote bases and retains the selection aft
   const picker = tree.getByTestId("workspace-base-branch-trigger");
   await expect(picker).toBeVisible();
   await picker.click();
-  await expect(page.getByRole("button", { name: "release", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "release", exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("base-picker.png") });
-  await page.getByRole("button", { name: "release", exact: true }).click();
+  await page.getByRole("option", { name: "release", exact: true }).click();
   await expect(picker).toContainText("release");
   await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
   await picker.click();
-  await page.getByRole("button", { name: "upstream/release", exact: true }).click();
+  await page.getByRole("option", { name: "upstream/release", exact: true }).click();
   await expect(picker).toContainText("upstream/release");
   await expect(tree.getByText("committed-only.ts", { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("base-selected.png") });
@@ -639,7 +639,7 @@ test("Changes shows a failed base selection and lets the user retry", async ({ p
     .filter({ visible: true })
     .first();
   await picker.click();
-  const option = page.getByRole("button", { name: "release", exact: true });
+  const option = page.getByRole("option", { name: "release", exact: true });
   await expect(option).toBeVisible();
   execFileSync("git", ["branch", "-D", "release"], { cwd: workspace.repoPath });
   await option.click();
@@ -1572,6 +1572,35 @@ test("scrolling clears the hovered review affordance", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Add review comment" })).toHaveCount(0);
 });
 
+test("a pinned file header hides the review affordance of the line it covers", async ({ page }) => {
+  const lines = Array.from({ length: 120 }, (_, index) => `export const line${index} = ${index};`);
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  const scroller = page.getByTestId("git-diff-scroll");
+  await scroller.evaluate((element) => {
+    element.scrollTop = 240;
+    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  const header = page.locator('[data-diff-header-path="src/selection.ts"]');
+  const [headerBounds, scrollerBounds] = await Promise.all([
+    header.boundingBox(),
+    scroller.boundingBox(),
+  ]);
+  if (!headerBounds || !scrollerBounds) throw new Error("Pinned diff header has no bounds");
+  expect(headerBounds.y).toBeCloseTo(scrollerBounds.y, 0);
+  const x = headerBounds.x + headerBounds.width - 32;
+  const affordance = page.getByRole("button", { name: "Add review comment" });
+
+  await page.mouse.move(x, headerBounds.y + headerBounds.height + 20);
+  await expect(affordance).toBeVisible();
+  await page.mouse.move(x, headerBounds.y + headerBounds.height / 2);
+  await expect(affordance).toHaveCount(0);
+  await page.mouse.move(x, headerBounds.y + headerBounds.height + 20);
+  await expect(affordance).toBeVisible();
+});
+
 test("canvas diff uses the overlay scrollbar and its thumb controls vertical scrolling", async ({
   page,
 }) => {
@@ -2307,7 +2336,7 @@ async function chooseBase(page: Page, picker: Locator, label: string): Promise<v
   await picker.click();
   await page
     .getByTestId("combobox-desktop-container")
-    .getByRole("button", { name: label, exact: true })
+    .getByRole("option", { name: label, exact: true })
     .click();
 }
 

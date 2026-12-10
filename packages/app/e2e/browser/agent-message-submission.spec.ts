@@ -47,11 +47,7 @@ import {
   waitForWorkspaceInSidebar,
   workspaceDeckEntryLocator,
 } from "../support/helpers/workspace-ui";
-import {
-  openSessions,
-  clickSessionRow,
-  expectWorkspaceTabVisible,
-} from "../support/helpers/archive-tab";
+import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
 import { expectInFlightForkAvailable } from "../support/helpers/assistant-fork";
 import {
   scrollTimelineToNewestLoadedEdge,
@@ -452,11 +448,11 @@ async function expectInterruptedTurnOrderAfterReconnect(
 
 async function visitEvictionWorkspaces(
   page: Page,
-  agents: readonly { agentId: string }[],
+  agents: readonly { agentId: string; workspaceId: string }[],
 ): Promise<void> {
-  for (const [index, agent] of agents.entries()) {
-    await openSessions(page);
-    await clickSessionRow(page, `Workspace eviction ${index + 1}.`);
+  const serverId = getServerId();
+  for (const agent of agents) {
+    await switchWorkspaceViaSidebar({ page, serverId, workspaceId: agent.workspaceId });
     await expectWorkspaceTabVisible(page, agent.agentId);
     await expectComposerVisible(page);
   }

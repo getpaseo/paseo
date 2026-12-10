@@ -72,6 +72,8 @@ function plugin(): InstalledPlugin {
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    chatFooterItems: [],
+    changesMenuItems: [],
   };
 }
 

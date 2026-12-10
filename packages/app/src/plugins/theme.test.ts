@@ -1,7 +1,7 @@
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { contrastRatio } from "@/utils/color";
 import {
@@ -85,6 +85,8 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    chatFooterItems: [],
+    changesMenuItems: [],
   };
 }
 
@@ -304,17 +306,27 @@ describe("plugin theme roles", () => {
     expect(buildPluginTheme(LATTE).colors.surfaceSidebar).toBe(LATTE.colors.control);
   });
 
-  it("accepts an optional hex `sidebar` and rejects unknown colors", () => {
-    expect(parsePluginThemeContribution(withColors(MOCHA, { sidebar: "#11111b" }))).toMatchObject({
-      colors: { sidebar: "#11111b" },
-    });
-    expect(() => parsePluginThemeContribution(withColors(MOCHA, { sidebar: "darker" }))).toThrow();
-    expect(() =>
-      parsePluginThemeContribution({
+  it("accepts an optional hex `sidebar`, rejects invalid colors, and warns/strips unknown keys", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(parsePluginThemeContribution(withColors(MOCHA, { sidebar: "#11111b" }))).toMatchObject(
+        {
+          colors: { sidebar: "#11111b" },
+        },
+      );
+      expect(() =>
+        parsePluginThemeContribution(withColors(MOCHA, { sidebar: "darker" })),
+      ).toThrow();
+      const parsed = parsePluginThemeContribution({
         ...MOCHA,
+        futureField: "ignored",
         colors: { ...MOCHA.colors, unknownColor: "#000000" },
-      }),
-    ).toThrow();
+      });
+      expect(parsed).toEqual(MOCHA);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

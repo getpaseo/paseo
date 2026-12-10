@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { type StyleProp, Text, type TextStyle, View } from "react-native";
 import { ProjectIconImage } from "@/components/project-icon-image";
 import { deriveIdentityColorName, identityColor } from "@/styles/identity-colors";
+import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 
 const WHITE_TEXT = { color: "#ffffff" } as const;
 const FALLBACK_LAYOUT = { alignItems: "center", justifyContent: "center" } as const;
@@ -20,6 +21,22 @@ const RADIUS_RATIO = 0.25;
 
 export function projectIconRadius(size: number): number {
   return Math.round(size * RADIUS_RATIO);
+}
+
+/**
+ * Clamps any caller-supplied initial string to a single uppercase character so multi-character
+ * project names can never wrap or overflow inside a small square icon tile.
+ */
+export function normalizeProjectIconInitial(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const first = Array.from(trimmed)[0] ?? "";
+  return Array.from(first.toUpperCase())[0] ?? "";
+}
+
+/** Extracts the single uppercase fallback initial for a project display name. */
+export function projectIconInitial(displayName: string): string {
+  return normalizeProjectIconInitial(projectIconPlaceholderLabelFromDisplayName(displayName));
 }
 
 /**
@@ -43,6 +60,7 @@ export function ProjectIconView({
   size: number;
   textStyle: StyleProp<TextStyle>;
 }) {
+  const normalizedInitial = normalizeProjectIconInitial(initial);
   // The uploaded image is sized but never clipped — see projectIconRadius.
   const box = useMemo(() => ({ width: size, height: size }), [size]);
   const fallbackStyles = useMemo(
@@ -59,10 +77,12 @@ export function ProjectIconView({
   const fallback = useMemo(
     () => (
       <View style={fallbackStyles}>
-        <Text style={textStyles}>{initial}</Text>
+        <Text style={textStyles} numberOfLines={1}>
+          {normalizedInitial}
+        </Text>
       </View>
     ),
-    [fallbackStyles, initial, textStyles],
+    [fallbackStyles, normalizedInitial, textStyles],
   );
 
   return iconDataUri ? (

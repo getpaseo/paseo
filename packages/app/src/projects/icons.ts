@@ -72,9 +72,33 @@ export function useProjectIcon({ serverId, cwd }: { serverId: string; cwd: strin
   };
 }
 
+function areIconMapsEqual(
+  left: ReadonlyMap<string, string | null>,
+  right: ReadonlyMap<string, string | null>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of right) {
+    if (!left.has(key) || !Object.is(left.get(key), value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function stabilizeProjectIconMap(
+  previous: Map<string, string | null> | null,
+  next: Map<string, string | null>,
+): Map<string, string | null> {
+  if (previous && areIconMapsEqual(previous, next)) {
+    return previous;
+  }
+  return next;
+}
+
 export function useProjectIcons(input: {
   projects: readonly ProjectIconTarget[];
 }): Map<string, string | null> {
+  const previousResultRef = useRef<Map<string, string | null> | null>(null);
   const serverIds = useMemo(
     () => [...new Set(input.projects.map((project) => project.serverId))],
     [input.projects],
@@ -122,6 +146,8 @@ export function useProjectIcons(input: {
         byTarget.get(`${project.serverId}:${project.projectId}`) ?? null,
       );
     }
-    return byProject;
+    const stabilized = stabilizeProjectIconMap(previousResultRef.current, byProject);
+    previousResultRef.current = stabilized;
+    return stabilized;
   }, [data, input.projects, requests]);
 }

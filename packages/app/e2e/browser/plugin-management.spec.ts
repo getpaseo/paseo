@@ -21,12 +21,14 @@ import {
   clearSearch,
   closePluginLogs,
   expectGalleryMenuWithoutSourceInstall,
+  expectNoPluginRequiredBadge,
   expectPluginActionPending,
   expectPluginFailed,
   expectPluginHealthy,
   expectPluginOff,
   expectPluginOn,
   expectPluginRemoved,
+  expectPluginRequiredBadge,
   expectPluginsOff,
   expectPluginsOn,
   expectPluginsRoute,
@@ -47,6 +49,7 @@ import {
   selectInstalledTab,
   selectPluginPageAction,
   submitSourceInstall,
+  togglePluginRequiredFromPage,
   turnOffPluginsFromMenu,
   turnOnPluginsFromAlert,
   turnOnPluginsFromMenu,
@@ -523,8 +526,8 @@ async function installLocalPluginWithStatusExamples(
   await openSourceInstall(page);
   await expectPluginSourceDocsOpen(page);
   await submitSourceInstall(page, directory);
-  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   await expectSourceInstalled(page, "e2e-plugin");
+  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   await expectPluginOn(page, "e2e-plugin");
   await expectPluginHealthy(page, "e2e-plugin");
   await expect(page.getByText("Exercises the complete local plugin lifecycle")).toBeVisible();
@@ -670,11 +673,11 @@ async function retryGitInstallAndInspectRows(
   await capturePluginInstallForm(page, testInfo, "compact-error");
 
   await submitSourceInstall(page, pathToFileURL(repository).href);
+  await expectSourceInstalled(page, "git-e2e-plugin");
   await approveClientPluginsInUi(page, [
     "compact-plugin-with-a-realistically-long-name",
     "git-e2e-plugin",
   ]);
-  await expectSourceInstalled(page, "git-e2e-plugin");
   await expectPluginsOn(page);
   await expectPluginOn(page, "git-e2e-plugin");
   await expect(
@@ -955,4 +958,51 @@ test("keeps Reload pending past a minute while the plugin queue is busy", async 
   } finally {
     await queue.settle();
   }
+});
+
+test("toggles Required from the plugin actions menu, shows badges, and degrades cleanly on older hosts", async ({
+  page,
+  pluginEnvironment,
+}) => {
+  const { client, directory } = pluginEnvironment;
+  const pluginDirectory = await createDirectoryPlugin(
+    directory,
+    "required-e2e",
+    "Required plugin toggle test",
+    "Required v1",
+  );
+
+  await gotoAppShell(page);
+  await client.patchDaemonConfig({ pluginsEnabled: true });
+  await client.installPluginSource({ source: pluginDirectory });
+  await approveClientPluginsInUi(page, ["required-e2e"]);
+  await openPluginSettings(page);
+  await expectPluginOn(page, "required-e2e");
+  await expectNoPluginRequiredBadge(page, "required-e2e");
+
+  // Toggle Required ON from the plugin page three-dot menu.
+  await openPluginPage(page, "required-e2e");
+  await togglePluginRequiredFromPage(page, "required-e2e", false);
+  await expectToast(page, "Marked required-e2e as required");
+  await expect(page.getByText("required", { exact: true }).filter({ visible: true })).toBeVisible();
+
+  // Badge is also visible on the Installed tab row.
+  await backToPlugins(page, "required-e2e");
+  await expectPluginRequiredBadge(page, "required-e2e");
+
+  // Toggle Required OFF from the three-dot menu.
+  await openPluginPage(page, "required-e2e");
+  await togglePluginRequiredFromPage(page, "required-e2e", true);
+  await expectToast(page, "required-e2e is no longer required");
+  await backToPlugins(page, "required-e2e");
+  await expectNoPluginRequiredBadge(page, "required-e2e");
+
+  // Older daemon without pluginRequired hides the menu item cleanly.
+  await advertisePluginCapabilities(page, { pluginRequired: false });
+  await gotoAppShell(page);
+  await openPluginSettings(page);
+  await openPluginPage(page, "required-e2e");
+  await openPluginPageActions(page, "required-e2e");
+  await expect(page.getByRole("checkbox", { name: /Required/ })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();
 });

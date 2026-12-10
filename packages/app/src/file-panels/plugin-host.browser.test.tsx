@@ -126,9 +126,11 @@ function createPluginFilePanel(
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
+    chatFooterItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    changesMenuItems: [],
   };
   return {
     id: "plugin:test-plugin/notes",

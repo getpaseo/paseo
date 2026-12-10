@@ -11,22 +11,30 @@ export function SidebarViewFrame({
   fallback,
   children,
   reload,
+  aboveReplacement,
 }: {
   state: SidebarViewSelectionState;
   fallback: ReactNode;
   children: ReactNode;
   reload(): void;
+  aboveReplacement?: ReactNode;
 }) {
   const { t } = useTranslation();
-  if (state.status === "loading") return <SidebarAgentListSkeleton />;
+  const replacement = (content: ReactNode) => (
+    <>
+      {aboveReplacement}
+      {content}
+    </>
+  );
+  if (state.status === "loading") return replacement(<SidebarAgentListSkeleton />);
   if (state.status === "error")
-    return (
+    return replacement(
       <View style={styles.failure}>
         <Text style={styles.text}>{t("sidebar.view.readFailed")}</Text>
         <Button onPress={reload}>{t("common.actions.retry")}</Button>
-      </View>
+      </View>,
     );
-  return children ?? fallback;
+  return children ? replacement(children) : fallback;
 }
 const styles = StyleSheet.create((theme) => ({
   failure: { padding: theme.spacing[4], gap: theme.spacing[3] },

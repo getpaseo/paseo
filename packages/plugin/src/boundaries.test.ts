@@ -638,21 +638,48 @@ describe("plugin agent tools SDK boundary", () => {
     expect(
       typeErrors(`
       import { z } from "zod";
-      import { defineAgentTool, type PluginServerContext, type AgentToolResult, type AgentToolContext, type AgentToolDefinition } from "@getpaseo/plugin/server";
+      import {
+        defineAgentTool,
+        type PluginServerContext,
+        type PluginSessionOpenCapabilities,
+        type AgentToolResult,
+        type AgentToolContext,
+        type AgentToolDefinition,
+      } from "@getpaseo/plugin/server";
       const tool: AgentToolDefinition = defineAgentTool({
         name: "create_issue",
         description: "Create an issue",
         input: z.object({ title: z.string(), count: z.string().transform(Number) }),
-        async execute(input, { agent, paseo, signal }) {
+        async execute(input, { agent, paseo, notifications, signal }) {
           const count: number = input.count;
           // @ts-expect-error input is inferred from the schema
           input.missing;
+          await notifications.send({
+            title: "Issue created",
+            body: input.title,
+            open: { type: "agent", agentId: agent.id },
+          });
           return { text: agent.id + input.title, structuredContent: { count } };
         },
       });
       export default function contribute(server: PluginServerContext) {
         server.addHook("agent.open.before", async ({ request }) => {
           const title: string | null = request.title;
+          const capabilities: PluginSessionOpenCapabilities = request.capabilities;
+          const toolsCap: boolean = capabilities.tools;
+          const disabled: readonly string[] = capabilities.disabledTools;
+          const promptCap: boolean = capabilities.appendSystemPrompt;
+          const mcpCap: boolean = capabilities.mcpServers;
+          void toolsCap;
+          void disabled;
+          void promptCap;
+          void mcpCap;
+          // @ts-expect-error capabilities is read-only
+          request.capabilities = capabilities;
+          // @ts-expect-error capabilities fields are read-only
+          request.capabilities.tools = false;
+          // @ts-expect-error disabledTools is read-only
+          request.capabilities.disabledTools.push("list_agents");
           // @ts-expect-error labels are read-only
           request.labels.x = "changed";
           if (request.labels.x !== "y") return;
@@ -665,7 +692,7 @@ describe("plugin agent tools SDK boundary", () => {
         server.addHook("agent.open.before", async ({ request }) => {
           const background: boolean = request.background;
           if (background) return;
-          // A hook written before background and metadata returns its own object without them.
+          // A hook written before background, metadata, and capabilities returns its own object without them.
           return {
             agentId: request.agentId, workspaceId: request.workspaceId, provider: request.provider,
             cwd: request.cwd, reason: request.reason, purpose: request.purpose, title: request.title,
@@ -831,7 +858,7 @@ describe("plugin subscription SDK boundary", () => {
   it("types contracts, overloaded handlers, the client hook, and the client entry handle", () => {
     expect(
       typeErrors(`
-      import { defineRpc, defineSubscription, type SubscriptionEvent, type SubscriptionInput } from "@getpaseo/plugin";
+      import { defineRpc, defineSubscription, type PluginCleanup, type SubscriptionEvent, type SubscriptionInput } from "@getpaseo/plugin";
       import type { PluginClientContext } from "@getpaseo/plugin/client";
       import { useRpc, useSubscription } from "@getpaseo/plugin/client";
       import type { PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
@@ -856,6 +883,13 @@ describe("plugin subscription SDK boundary", () => {
           void push({ path: 1, status: "modified" });
           signal.addEventListener("abort", () => undefined, { once: true });
         });
+        server.handle(diffWatch, () => {
+          const cleanup: PluginCleanup = () => undefined;
+          return cleanup;
+        });
+        server.handle(diffWatch, async () => {
+          return async () => undefined;
+        });
         server.handle(frames, async (_input, { push }) => {
           await push(new Uint8Array(4));
           await push({ type: "resized", width: 2 });
@@ -863,6 +897,8 @@ describe("plugin subscription SDK boundary", () => {
         server.handle(thumbnail, ({ path }) => new Uint8Array(path.length));
         // @ts-expect-error subscription handlers receive push, not an output
         server.handle(diffWatch, () => ({ path: "a", status: "added" as const }) as unknown as number);
+        // @ts-expect-error async subscription handlers cannot resolve to a non-cleanup value
+        server.handle(diffWatch, async () => 123);
       }
       function Panel() {
         const state = useSubscription(diffWatch, { a: "main", b: "HEAD" }, (change) => {
@@ -1046,6 +1082,12 @@ describe("plugin notifications SDK boundary", () => {
         if (result.status === "sent") {
           const id: string = result.notificationId;
           void id;
+        }
+        if (result.status === "suppressed") {
+          const reason: "focused" = result.reason;
+          void reason;
+          // @ts-expect-error a suppressed notification has no notificationId
+          void result.notificationId;
         }
         await server.notifications.send({
           title: "Agent ready",
@@ -1262,7 +1304,9 @@ describe("composer pill item SDK boundary", () => {
         PluginClientContext,
         PluginComposerPillItemContribution,
         PluginComposerPillItemProps,
+        PluginComposerPillPopoverProps,
         PluginPopoverProps,
+        PluginSidebarItemProps,
       } from "@getpaseo/plugin/client";
       import { ComposerPill, type ComposerPillProps } from "@getpaseo/plugin/client/ui";
       import { Text } from "react-native";
@@ -1273,6 +1317,19 @@ describe("composer pill item SDK boundary", () => {
         return <Text style={{ color: theme.colors.foreground }}>Details</Text>;
       }
 
+      function Scoped({ workspaceId, agentId, close }: PluginComposerPillPopoverProps) {
+        close();
+        return <Text>{\`\${workspaceId}:\${agentId}\`}</Text>;
+      }
+
+      function SidebarEntry({ openPopover }: PluginSidebarItemProps) {
+        // @ts-expect-error a sidebar item has no workspace or agent to hand its popover
+        openPopover(Scoped);
+        openPopover(Details);
+        return null;
+      }
+      void SidebarEntry;
+
       function InboxPill({ workspaceId, agentId, openPopover, openScreen }: PluginComposerPillItemProps) {
         const props: ComposerPillProps = {
           icon: "Inbox",
@@ -1281,6 +1338,7 @@ describe("composer pill item SDK boundary", () => {
           disabled: false,
           async onPress() {
             openPopover(Details);
+            openPopover(Scoped);
           },
         };
         if (workspaceId === "hidden") return null;
@@ -1489,6 +1547,162 @@ describe("plugin actions and shortcuts SDK boundary", () => {
         void (<Shortcut />);
         return () => {
           for (const remove of removers) remove();
+        };
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin chat footer item SDK boundary", () => {
+  it("exposes addChatFooterItem with identity, host props, and openScreen", () => {
+    expect(
+      typeErrors(`
+      import {
+        useAgent,
+        type PluginChatFooterItemContribution,
+        type PluginChatFooterItemProps,
+        type PluginClientContext,
+      } from "@getpaseo/plugin/client";
+      import { Pressable, Text } from "react-native";
+
+      function AgentFooter(props: PluginChatFooterItemProps) {
+        const { agentId, host, theme, layout, openScreen } = props;
+        const title = useAgent(agentId, (entry) => entry.title);
+        const id: string = agentId;
+        const hostId: string = host.id;
+        const compact: boolean = layout.compact;
+        // @ts-expect-error activeCalls is not exposed on PluginChatFooterItemProps
+        void props.activeCalls;
+        // @ts-expect-error workspaceId is not exposed on PluginChatFooterItemProps
+        void props.workspaceId;
+        void id;
+        void hostId;
+        void compact;
+        // @ts-expect-error openScreen takes { screenId, params? }
+        openScreen("inbox");
+        return (
+          <Pressable onPress={() => openScreen({ screenId: "inbox", params: { agentId } })}>
+            <Text style={{ color: theme.colors.foreground }}>{title ?? agentId}</Text>
+          </Pressable>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginChatFooterItemContribution = {
+          id: "questions",
+          Component: AgentFooter,
+        };
+        const remove = client.addChatFooterItem(contribution);
+        // @ts-expect-error id is required
+        client.addChatFooterItem({ Component: AgentFooter });
+        // @ts-expect-error Component is required
+        client.addChatFooterItem({ id: "missing-component" });
+        return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("sidebarView controller and changes menu item SDK boundary", () => {
+  it("types scoped client.sidebarView controller methods and cleanup", () => {
+    expect(
+      typeErrors(`
+      import type { PluginCleanup } from "@getpaseo/plugin";
+      import type {
+        PluginClientContext,
+        PluginSidebarViewController,
+      } from "@getpaseo/plugin/client";
+
+      export default function contribute(client: PluginClientContext) {
+        const controller: PluginSidebarViewController = client.sidebarView;
+        const active: boolean = controller.isActive("agents");
+        const selected: Promise<void> = controller.select("agents");
+        const restored: Promise<void> = controller.selectDefault();
+        const toggled: Promise<void> = controller.toggle("agents");
+        const unsubscribe: PluginCleanup = controller.subscribe(() => {});
+        void [active, selected, restored, toggled];
+        // @ts-expect-error sidebarView is readonly
+        client.sidebarView = controller;
+        // @ts-expect-error selectDefault takes no arguments
+        void controller.selectDefault("agents");
+        return () => {
+          unsubscribe();
+        };
+      }
+    `),
+    ).toEqual([]);
+  });
+
+  it("types addChangesMenuItem with comparison endpoints, icon, when, and onPress", () => {
+    expect(
+      typeErrors(`
+      import {
+        defineTranslations,
+        type PluginChangesComparison,
+        type PluginChangesEndpoint,
+        type PluginChangesMenuContext,
+        type PluginChangesMenuItemContribution,
+        type PluginClientContext,
+        type PluginText,
+      } from "@getpaseo/plugin/client";
+
+      const messages = defineTranslations({ resources: { en: { title: "Review diff" } } });
+
+      export default function contribute(client: PluginClientContext) {
+        const baseRev: PluginChangesEndpoint = { kind: "rev", rev: "origin/main" };
+        const emptyBase: PluginChangesEndpoint = { kind: "empty" };
+        const worktreeHead: PluginChangesEndpoint = { kind: "worktree" };
+        void [baseRev, emptyBase, worktreeHead];
+
+        const comparison: PluginChangesComparison = {
+          mode: "all",
+          base: { kind: "rev", rev: "origin/main" },
+          head: { kind: "worktree" },
+          mergeBase: true,
+        };
+        void comparison;
+
+        const item: PluginChangesMenuItemContribution = {
+          id: "open-review",
+          title: "Open review",
+          icon: "GitCompare",
+          when: (ctx: PluginChangesMenuContext) => {
+            const ws: string = ctx.workspaceId;
+            const cwd: string = ctx.cwd;
+            const mergeBase: boolean = ctx.comparison.mergeBase;
+            if (ctx.comparison.base.kind === "rev") {
+              void ctx.comparison.base.rev;
+            }
+            if (ctx.comparison.head.kind === "worktree") {
+              void ctx.comparison.head.kind;
+            }
+            // @ts-expect-error base cannot be worktree
+            ctx.comparison.base.kind === "worktree";
+            // @ts-expect-error head cannot be empty
+            ctx.comparison.head.kind === "empty";
+            // @ts-expect-error context fields are readonly
+            ctx.workspaceId = "other";
+            return Boolean(ws && cwd && !mergeBase);
+          },
+          async onPress(ctx) {
+            void ctx.comparison.mode;
+          },
+        };
+        const translated: PluginChangesMenuItemContribution<PluginText> = {
+          id: "translated-review",
+          title: messages.message("title"),
+          icon: { svg: '<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>' },
+          onPress() {},
+        };
+        const removeFirst = client.addChangesMenuItem(item);
+        const removeSecond = client.addChangesMenuItem(translated);
+        // @ts-expect-error icon must be serializable (Lucide name or { svg }), not a component
+        client.addChangesMenuItem({ id: "bad-icon", title: "Bad", icon: () => null, onPress() {} });
+        return () => {
+          removeFirst();
+          removeSecond();
         };
       }
     `),

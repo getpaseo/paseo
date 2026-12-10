@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -209,10 +210,15 @@ export function WorkspaceSwitcherHud() {
   const {
     settings: { workspaceTitleSource },
   } = useAppSettings();
+  const rowIdPrefix = useId();
 
   if (!visible) {
     return null;
   }
+
+  const activeRowId = snapshot.items[snapshot.selectedIndex]
+    ? `${rowIdPrefix}-row-${snapshot.selectedIndex}`
+    : undefined;
 
   const releaseLabel =
     snapshot.mode === "hold" && snapshot.releaseModifier
@@ -242,6 +248,8 @@ export function WorkspaceSwitcherHud() {
             testID="workspace-switcher-hud"
             accessibilityRole="menu"
             accessibilityLabel={t("workspaceSwitcher.title")}
+            aria-activedescendant={activeRowId}
+            tabIndex={isWeb ? -1 : undefined}
             style={styles.card}
           >
             <View style={styles.header}>
@@ -259,6 +267,7 @@ export function WorkspaceSwitcherHud() {
                 {snapshot.items.map((item, index) => (
                   <WorkspaceSwitcherRow
                     key={item.workspaceKey}
+                    rowId={`${rowIdPrefix}-row-${index}`}
                     item={item}
                     index={index}
                     selected={index === snapshot.selectedIndex}
@@ -343,6 +352,7 @@ const RelativeActivityTime = memo(function RelativeActivityTime({ date }: { date
 });
 
 const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
+  rowId,
   item,
   index,
   selected,
@@ -352,6 +362,7 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
   hostBadge,
   onCommit,
 }: {
+  rowId: string;
   item: SwitcherWorkspaceCandidate;
   index: number;
   selected: boolean;
@@ -396,9 +407,11 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
       onPointerLeave={handlePointerLeave}
     >
       <PressHighlight
+        nativeID={rowId}
         accessibilityRole="menuitem"
         accessibilityState={accessibilityState}
         aria-selected={selected}
+        tabIndex={isWeb ? -1 : undefined}
         testID={`workspace-switcher-row-${item.workspaceKey}`}
         onPress={handlePress}
         style={[styles.row, rowStateStyle]}

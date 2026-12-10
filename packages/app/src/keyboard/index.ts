@@ -9,6 +9,7 @@ export {
 } from "./internal/overlay-dispatch";
 export { hasFocusedTextInput, registerFocusedTextInput } from "./internal/focused-text-input";
 export { useKeyboardFocusSurface } from "./internal/use-focus-surface";
+export { KeyboardRoot } from "./internal/keyboard-root";
 export { subscribeHardwareKeyboard } from "./internal/sources/hardware";
 export type { HardwareKeyboardEvent } from "./internal/sources/hardware";
 export {
@@ -18,7 +19,7 @@ export {
 } from "./internal/conventions";
 export type { BrowserKeyboardPolicy } from "./internal/sources/electron-browser";
 export { useHardwareKeyboardPresent } from "./availability";
-export { readPressModifiers } from "./internal/press-modifiers";
+export { isMousePress, readPressModifiers } from "./internal/press-modifiers";
 export type { PressModifiers } from "./internal/press-modifiers";
 export {
   createKeybindingRegistry,

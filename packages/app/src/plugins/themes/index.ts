@@ -27,11 +27,8 @@ import {
 import { useInstalledPlugins } from "../registry";
 import type { InstalledPlugin } from "../types";
 
-const contributionSchema: z.ZodType<PluginThemeContribution> = z.strictObject({
-  id: z.string(),
-  name: z.union([z.string().trim().min(1).max(60), z.custom<PluginMessage>(isPluginMessage)]),
-  appearance: z.enum(["light", "dark"]),
-  colors: z.strictObject({
+const themeColorsSchema = z
+  .object({
     background: HexColorSchema,
     foreground: HexColorSchema,
     raised: HexColorSchema,
@@ -46,8 +43,32 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.strictObject({
     surface3: HexColorSchema.optional(),
     surface4: HexColorSchema.optional(),
     foregroundExtraMuted: HexColorSchema.optional(),
-  }),
-});
+  })
+  .strip();
+
+const contributionSchema: z.ZodType<PluginThemeContribution> = z
+  .object({
+    id: z.string(),
+    name: z.union([z.string().trim().min(1).max(60), z.custom<PluginMessage>(isPluginMessage)]),
+    appearance: z.enum(["light", "dark"]),
+    colors: themeColorsSchema,
+  })
+  .strip();
+
+const TOP_LEVEL_THEME_KEYS = new Set(["id", "name", "appearance", "colors"]);
+const THEME_COLOR_KEYS = new Set(Object.keys(themeColorsSchema.shape));
+
+function warnUnknownThemeKeys(
+  label: string,
+  value: unknown,
+  allowedKeys: ReadonlySet<string>,
+): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  const unknown = Object.keys(value).filter((key) => !allowedKeys.has(key));
+  if (unknown.length > 0) {
+    console.warn(`[Plugins] ${label} ignored unknown fields: ${unknown.join(", ")}`);
+  }
+}
 
 export interface PluginThemeOption {
   id: string;
@@ -64,7 +85,12 @@ interface PluginThemeTarget {
 }
 
 export function parsePluginThemeContribution(value: unknown): PluginThemeContribution {
-  return contributionSchema.parse(value);
+  const parsed = contributionSchema.parse(value);
+  warnUnknownThemeKeys(`Theme ${parsed.id}`, value, TOP_LEVEL_THEME_KEYS);
+  const rawColors =
+    typeof value === "object" && value !== null ? Reflect.get(value, "colors") : undefined;
+  warnUnknownThemeKeys(`Theme ${parsed.id} colors`, rawColors, THEME_COLOR_KEYS);
+  return parsed;
 }
 
 function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {

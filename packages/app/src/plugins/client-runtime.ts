@@ -16,6 +16,7 @@ import { pickImageAttachments } from "@/hooks/use-image-attachment-picker";
 import { readPickedImageBase64 } from "@/hooks/read-picked-image";
 import type { InstalledPlugin } from "./types";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
+import { defaultSidebarViewSelectionStore } from "./sidebar-view/selection";
 
 export function createPluginClientRuntime(
   installation: InstalledPlugin,
@@ -36,6 +37,8 @@ export function createPluginClientRuntime(
       signal: installation.lifetime.signal,
     }),
     hosts: getPluginClientApi(installation).hosts,
+    lifetimeSignal: installation.lifetime.signal,
+    sidebarViewStore: defaultSidebarViewSelectionStore,
     addComposerPill(contribution) {
       return pluginButtonStore.addComposerPill(installation, contribution);
     },
