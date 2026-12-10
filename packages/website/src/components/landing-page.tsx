@@ -110,12 +110,14 @@ import {
 import { FAQItem } from "~/components/faq-item";
 import { SiteFooter } from "~/components/site-footer";
 import { HomepageBackingSection, SponsorShowcase } from "~/components/sponsorship";
+import type { Contributors } from "~/contributors";
 import "~/styles.css";
 
 interface LandingPageProps {
   title: React.ReactNode;
   subtitle: React.ReactNode;
   pluginCount: Promise<number | null>;
+  contributors: Promise<Contributors | null>;
   showHubEyebrow?: boolean;
 }
 
@@ -123,6 +125,7 @@ export function LandingPage({
   title,
   subtitle,
   pluginCount,
+  contributors,
   showHubEyebrow = false,
 }: LandingPageProps) {
   return (
@@ -194,7 +197,7 @@ export function LandingPage({
             </div>
             <ChapterDivider />
             <div className="py-16 md:py-20">
-              <HomepageBackingSection />
+              <HomepageBackingSection contributors={contributors} />
             </div>
           </ChapterBand>
 
