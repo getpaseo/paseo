@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -127,9 +128,25 @@ async function withConnectedPiDaemon(
 }
 
 let canRun = false;
+let piSupportsSections = false;
+
+// Pi passes `systemPromptOptions.sections` to extensions from 1.2 onward.
+function installedPiSupportsSections(): boolean {
+  try {
+    const output = execFileSync("pi", ["--version"], { encoding: "utf8", timeout: 10_000 });
+    const match = /(\d+)\.(\d+)\.\d+/.exec(output);
+    if (!match) return false;
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    return major > 1 || (major === 1 && minor >= 2);
+  } catch {
+    return false;
+  }
+}
 
 beforeAll(async () => {
   canRun = await canRunRealProvider("pi");
+  piSupportsSections = canRun && installedPiSupportsSections();
 });
 
 beforeEach((context) => {
@@ -185,7 +202,10 @@ test(
 
 test(
   "real Pi daemon keeps sections that Pi extensions write alongside the Paseo system prompt",
-  async () => {
+  async (context) => {
+    if (!piSupportsSections) {
+      context.skip();
+    }
     const cwd = tmpCwd("pi-extension-sections-");
 
     try {
