@@ -397,8 +397,7 @@
       "openSource": "开源理念"
     },
     "closingCta": {
-      "eyebrow": "开始使用",
-      "title": "你的 Agent，在每块屏幕上。",
+      "title": "开始使用 Paseo",
       "description": "下载桌面应用，或在任意机器上运行 daemon。基于 Apache 2.0 开源。"
     },
     "socialProof": {
