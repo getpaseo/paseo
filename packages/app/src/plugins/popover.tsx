@@ -47,6 +47,8 @@ type PluginPopoverSurfaceProps = Pick<
   | "offset"
   | "scrollable"
   | "testID"
+  | "minWidth"
+  | "maxWidth"
 >;
 
 /**
@@ -54,9 +56,20 @@ type PluginPopoverSurfaceProps = Pick<
  * sheet on compact ones when the enclosing `MenuRoot` uses `compactMode="sheet"`. Hands plugins a
  * raw bounded canvas (`scrollable={false}`) unless a menu caller opts into `scrollable`.
  */
-export function PluginPopoverSurface({ scrollable = false, ...props }: PluginPopoverSurfaceProps) {
+export function PluginPopoverSurface({
+  minWidth = 280,
+  maxWidth = 420,
+  scrollable = false,
+  ...props
+}: PluginPopoverSurfaceProps) {
   return (
-    <MenuSurface {...props} minWidth={280} maxWidth={420} maxHeight={440} scrollable={scrollable} />
+    <MenuSurface
+      {...props}
+      minWidth={minWidth}
+      maxWidth={maxWidth}
+      maxHeight={440}
+      scrollable={scrollable}
+    />
   );
 }
 

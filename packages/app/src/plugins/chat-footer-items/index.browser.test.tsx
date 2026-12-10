@@ -105,6 +105,7 @@ function makePlugin(
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    forgeClientProviders: [],
     ...overrides,
   };
 }

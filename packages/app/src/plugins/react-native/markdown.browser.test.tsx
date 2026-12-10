@@ -169,6 +169,7 @@ function createInstalledPlugin(serverId: string): InstalledPlugin {
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    forgeClientProviders: [],
   };
 }
 

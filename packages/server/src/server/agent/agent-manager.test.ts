@@ -1,3 +1,4 @@
+import { getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
 import type { AttachedAgentTool, PluginSessionsRuntime } from "../plugins/agent-tools.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import {
@@ -16154,6 +16155,55 @@ test.each([false, true])(
     }
   },
 );
+
+test("sends Forge context to the provider while keeping user text in the timeline", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-forge-prompt-"));
+  let providerPrompt: AgentPromptInput | undefined;
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new (class extends TestAgentSession {
+        override async startTurn(prompt?: AgentPromptInput): Promise<{ turnId: string }> {
+          providerPrompt = prompt;
+          return await super.startTurn();
+        }
+      })(config);
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    forgeDefinitionLookup: getForgeDefinitionOrNeutral,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+  try {
+    await manager.runAgent(
+      agent.id,
+      [
+        { type: "text", text: "Review this" },
+        {
+          type: "github_issue",
+          mimeType: "application/github-issue",
+          number: 55,
+          title: "Issue",
+          url: "https://github.com/getpaseo/paseo/issues/55",
+        },
+      ],
+      { clientMessageId: "forge-user-message" },
+    );
+
+    expect(JSON.stringify(providerPrompt)).toContain("GitHub Issue #55: Issue");
+    expect(await manager.getTimeline(agent.id)).toContainEqual(
+      expect.objectContaining({
+        type: "user_message",
+        clientMessageId: "forge-user-message",
+        text: "Review this",
+      }),
+    );
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
 
 test("a rejected agent prompt never becomes a delivered notification", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-message-rejected-"));

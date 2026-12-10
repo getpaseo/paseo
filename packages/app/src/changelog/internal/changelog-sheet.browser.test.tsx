@@ -94,6 +94,7 @@ describe("changelog Markdown safety", () => {
             client={fakeClient}
           >
             <ForgeShorthandProvider
+              serverId="server-1"
               forge="github"
               remoteUrl="https://github.com/acme/widgets.git"
               forgeWeb={null}

@@ -52,6 +52,8 @@ import { CommandCenterWorkspaceActions } from "@/command-center/workspace-regist
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
 import { PluginShortcuts, pluginActionOwnerOrder } from "@/plugins/shortcuts";
 import { pluginRegistry } from "@/plugins/registry";
+import { PluginImagePreviewHost } from "@/plugins/image-preview/host";
+import { PluginOverlayHost } from "@/plugins/overlays/host";
 import { AddProjectFlowHost } from "@/components/add-project-flow-host";
 import { WorktreeSetupCalloutSource } from "@/components/worktree-setup-callout-source";
 import { DownloadToast } from "@/components/download-toast";
@@ -574,6 +576,8 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspaceArchiveUndoShortcutHost />
         <CommandCenter />
         <WorkspaceSwitcherHud />
+        <PluginOverlayHost />
+        <PluginImagePreviewHost />
         <AddProjectFlowHost />
         <HostChooserModal />
         <HostConfirmationSheet />

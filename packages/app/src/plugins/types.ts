@@ -25,6 +25,7 @@ import type {
   PluginScreenContribution as SDKPluginScreenContribution,
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
   PluginChatFooterItemContribution,
+  PluginForgeClientProviderContribution,
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
@@ -92,6 +93,7 @@ export interface PluginKeybindingEntry {
   combo: string;
   /** A bare scope name from `when: { scope }`. */
   scope?: string;
+  legacyCommandId?: string;
 }
 
 export interface EvaluatedPlugin {
@@ -120,6 +122,7 @@ export interface EvaluatedPlugin {
   timelineTransformers: PluginTimelineTransformerContribution[];
   timelineRenderers: PluginTimelineRendererContribution[];
   notificationOpenHandlers: PluginNotificationOpenHandler[];
+  forgeClientProviders: PluginForgeClientProviderContribution[];
 }
 
 export interface InstalledPlugin extends EvaluatedPlugin {
@@ -148,6 +151,7 @@ export type {
   PluginNewWorkspaceItemContribution,
   PluginComposerPillContribution,
   PluginComposerPillItemContribution,
+  PluginForgeClientProviderContribution,
   PluginSidebarContribution,
   PluginSidebarItemContribution,
   PluginWorkspaceRowBadgeItemContribution,
