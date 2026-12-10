@@ -2,7 +2,6 @@ import { useCallback, useMemo, useState, type ReactElement, type RefObject } fro
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginAttachmentItem, PluginSerializableIcon } from "@getpaseo/plugin";
 import type { PluginAttachmentSourceContribution } from "../types";
 import { searchPluginAttachments } from "@getpaseo/plugin/client/host";
@@ -35,8 +34,6 @@ interface InstalledAttachmentSource {
 
 interface PluginAttachmentPickerInput {
   serverId: string;
-  client: DaemonClient | null;
-  connected: boolean;
   attachments: UserComposerAttachment[];
   onChangeAttachments: (attachments: UserComposerAttachment[]) => void;
   anchorRef: RefObject<View | null>;
@@ -93,15 +90,14 @@ export function usePluginAttachmentPicker(
         trimmedQuery,
       ],
       queryFn: async () => {
-        if (!input.client || !active) throw new Error("Plugin host is offline");
-        const client = input.client;
+        if (!active) throw new Error("Plugin host is offline");
         return searchPluginAttachments(
           active.source,
-          (method, rpcInput) => client.invokePluginRpc(active.plugin.id, method, rpcInput),
+          (method, rpcInput) => active.plugin.invoke(method, rpcInput),
           trimmedQuery,
         );
       },
-      enabled: input.connected && active !== null,
+      enabled: active !== null,
       dataShape: "list",
       staleTimeMs: SEARCH_STALE_TIME_MS,
     },
