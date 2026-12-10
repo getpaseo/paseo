@@ -54,7 +54,9 @@ export async function seedSidebarNavPreferences(
 ): Promise<void> {
   await page.addInitScript(
     ({ key, sidebarNavItems }) => {
-      localStorage.setItem(key, JSON.stringify({ sidebarNavItems }));
+      const settings = JSON.parse(localStorage.getItem(key) ?? "{}");
+      if (settings.sidebarNavItems) return;
+      localStorage.setItem(key, JSON.stringify({ ...settings, sidebarNavItems }));
     },
     { key: APP_SETTINGS_KEY, sidebarNavItems: preferences },
   );
