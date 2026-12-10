@@ -879,4 +879,10 @@ describe("translation resources", () => {
     expect(en.startup.logs.unavailable).toBe("No daemon logs available.");
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
   });
+
+  it("registers the proper-noun Nikus theme label across all 9 locales", () => {
+    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.settings.appearance.theme.options.nikus).toBe("Nikus");
+    }
+  });
 });

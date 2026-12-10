@@ -587,6 +587,27 @@ const ghosttyDarkColors = buildDarkSemanticColors({
   terminalBrightBlack: "#4a4f5e",
 });
 
+// Nikus — warm charcoal with warm cream text and muted gold accent (inspired by @nikuscs)
+const nikusDarkColors = buildDarkSemanticColors({
+  surface0: "#222222",
+  surface1: "#262626",
+  surface2: "#2f2e2c",
+  surface3: "#42403c",
+  surface4: "#58554f",
+  surfaceSidebar: "#222222",
+  foreground: "#dad7cb",
+  foregroundMuted: "#9b968c",
+  foregroundExtraMuted: "#75716a",
+  border: "#2a2a28",
+  borderAccent: "#353431",
+  accent: "#e1cd81",
+  accentBright: "#ecdca0",
+  accentForeground: "#1e1d1b", // warm muted gold accent needs dark charcoal foreground for contrast
+  destructive: "#c75044",
+  terminalBlack: "#1b1b19",
+  terminalBrightBlack: "#4e4c47",
+});
+
 export const SPACING = {
   0: 0,
   0.5: 2,
@@ -764,6 +785,7 @@ export const darkZincTheme = buildDarkTheme(zincDarkColors);
 export const darkMidnightTheme = buildDarkTheme(midnightDarkColors);
 export const darkClaudeTheme = buildDarkTheme(claudeDarkColors);
 export const darkGhosttyTheme = buildDarkTheme(ghosttyDarkColors);
+export const darkNikusTheme = buildDarkTheme(nikusDarkColors);
 
 // Pure black — zero-luminance background with high-contrast surfaces. A control over the
 // workspace surface (`surface2` on `surface1`) steps by a contrast ratio of 1.12, the step Paseo
@@ -869,6 +891,13 @@ export const THEME_OPTIONS = [
     unistylesName: "darkGhostty",
     theme: darkGhosttyTheme,
     swatch: "#8caaee",
+  },
+  {
+    name: "nikus",
+    group: "variant",
+    unistylesName: "darkNikus",
+    theme: darkNikusTheme,
+    swatch: "#E1CD81",
   },
   {
     name: "pureBlack",
