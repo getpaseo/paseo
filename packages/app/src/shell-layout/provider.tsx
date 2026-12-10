@@ -107,8 +107,6 @@ const DEFAULT_FALLBACK_INTENT: ShellIntent = {
   trailingMinWidth: 240,
   centerMinWidth: 0,
   activeOverlay: "none",
-  leadingSuspended: false,
-  leadingSuspendedVisible: false,
   floatingHeaderEligible: false,
   hasTopLeftWindowControls: false,
   leadingUsageItemShown: false,
@@ -129,15 +127,13 @@ export function shellOverlayToMobilePanelTarget(overlay: ActiveShellOverlay): Mo
 
 /**
  * Single write site that reconciles stale transient overlay intent in `usePanelStore` against
- * the solved `ShellLayout` placements. A suspended compact sidebar behind Settings retains its
- * `agent-list` target so Back from Settings returns to the open sidebar.
+ * the solved `ShellLayout` placements.
  */
 export function reconcileOverlayIntent(input: {
   layout: Pick<ShellLayout, "leading" | "trailing">;
   leadingPreviouslyRetainedOverlay: boolean;
 }): void {
-  const allowLeading =
-    input.layout.leading.placement === "overlay" || input.layout.leading.suspended;
+  const allowLeading = input.layout.leading.placement === "overlay";
   const allowTrailing = input.layout.trailing.placement === "overlay";
   usePanelStore.getState().reconcileOverlayTarget({
     allowLeading,
@@ -165,8 +161,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
   const insets = useMemoizedInsets(solved.insets);
   const footerInlineActions = useMemoizedFooterActions(solved.footerInlineActions);
   const footerOverflowActions = useMemoizedFooterActions(solved.footerOverflowActions);
-  const { placement, visible, interactive, width, height, resizable, suspended, footerRowWidth } =
-    solved;
+  const { placement, visible, interactive, width, height, resizable, footerRowWidth } = solved;
   return useMemo<LeadingRegionGeometry>(
     () => ({
       placement,
@@ -176,7 +171,6 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       height,
       insets,
       resizable,
-      suspended,
       footerRowWidth,
       footerInlineActions,
       footerOverflowActions,
@@ -189,7 +183,6 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       height,
       insets,
       resizable,
-      suspended,
       footerRowWidth,
       footerInlineActions,
       footerOverflowActions,
@@ -326,9 +319,7 @@ export function ShellLayoutProvider({
   const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
 
   const leading = useMemoizedLeadingRegion(solved.leading);
-  const leadingPresentation: LeftSidebarPresentation = leading.suspended
-    ? "suspended"
-    : leading.placement;
+  const leadingPresentation: LeftSidebarPresentation = leading.placement;
   const centerChrome = useMemoizedCenterChrome(solved.center.chrome);
   const center = useMemoizedCenterRegion(solved.center, centerChrome);
   const trailing = useMemoizedTrailingRegion(solved.trailing);
@@ -361,7 +352,7 @@ export function ShellLayoutProvider({
 
   // Reconcile transient overlay intent post-paint only when a region loses overlay eligibility
   // (never during render or layout-effect commit, preventing synchronous double renders).
-  const leadingRetainsOverlay = leading.placement === "overlay" || leading.suspended;
+  const leadingRetainsOverlay = leading.placement === "overlay";
   const prevLeadingRetainedOverlayRef = useRef(leadingRetainsOverlay);
   useEffect(() => {
     const leadingPreviouslyRetainedOverlay = prevLeadingRetainedOverlayRef.current;
@@ -609,8 +600,7 @@ function noopSubscribe(): () => void {
 }
 
 function readFallbackLeadingPresentation(): LeftSidebarPresentation {
-  const leading = readFallbackShellLayout().leading;
-  return leading.suspended ? "suspended" : leading.placement;
+  return readFallbackShellLayout().leading.placement;
 }
 
 function readFallbackEffectiveOverlay(): ActiveShellOverlay {
@@ -630,7 +620,7 @@ export function useShellLayout(): ShellLayout {
 
 /**
  * Subscribes strictly to the leading sidebar's primitive presentation mode
- * (`"dock" | "overlay" | "hidden" | "suspended"`), so workspace rows never rerender on
+ * (`"dock" | "overlay" | "hidden"`), so workspace rows never rerender on
  * unrelated window size or panel width changes.
  */
 export function useLeadingPresentation(): LeftSidebarPresentation {

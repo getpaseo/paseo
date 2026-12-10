@@ -8,7 +8,7 @@ import {
   type MutableRefObject,
   type ReactNode,
 } from "react";
-import { ScrollView, View, type CellRendererProps } from "react-native";
+import { ScrollView, View, type CellRendererProps, type ViewStyle } from "react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
@@ -28,6 +28,11 @@ function FillingCell({ children, style, onLayout }: CellRendererProps<number>) {
 
 const FILL = { flexGrow: 1 } as const;
 const NATIVE_FILL_PROPS = { CellRendererComponent: FillingCell } as object;
+// Web vertical ScrollViews default to touch-action: auto, which makes Chromium
+// fire pointercancel on horizontal swipes instead of letting closeGesture run.
+const WEB_VIEWPORT_TOUCH_STYLE = isNative
+  ? undefined
+  : ({ touchAction: "pan-y" } as unknown as ViewStyle);
 
 function measure(view: View | null): Promise<{ y: number; height: number } | null> {
   if (!view) return Promise.resolve(null);
@@ -131,7 +136,7 @@ export function SidebarListScroll({
       ) : (
         <ScrollView
           ref={scrollRef}
-          style={styles.viewport}
+          style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
           testID={testID}

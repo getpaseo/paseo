@@ -1,4 +1,4 @@
-import { router } from "expo-router";
+import { router, usePathname } from "expo-router";
 import { SidebarViewSlot } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
@@ -18,7 +18,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { BackHandler, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import {
   Gesture,
   type GestureType,
@@ -93,6 +93,7 @@ import {
   buildSettingsSectionRoute,
 } from "@/utils/host-routes";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
@@ -130,7 +131,10 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const isCompactLayout = useIsCompactFormFactor();
   const leading = useLeadingRegionLayout();
   const viewport = useViewportSnapshot();
+  const pathname = usePathname();
   const activeWorkspace = useActiveWorkspaceSelection();
+  const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
+  const sidebarOriginWorkspace = activeWorkspace ?? settingsSidebarWorkspace;
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
@@ -180,28 +184,34 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   }, [openProjectPicker]);
 
   const handleSettings = useCallback(() => {
-    openSettingsFromSidebar({ workspace: activeWorkspace, isCompact: isCompactLayout });
-  }, [activeWorkspace, isCompactLayout]);
+    openSettingsFromSidebar({
+      workspace: sidebarOriginWorkspace,
+      isCompact: isCompactLayout,
+      currentPathname: pathname,
+    });
+  }, [isCompactLayout, pathname, sidebarOriginWorkspace]);
 
   const handleAddHost = useAddHost();
 
   const handleManageHosts = useCallback(() => {
     openSettingsFromSidebar({
-      workspace: activeWorkspace,
+      workspace: sidebarOriginWorkspace,
       isCompact: isCompactLayout,
+      currentPathname: pathname,
       route: buildSettingsSectionRoute("hosts"),
     });
-  }, [activeWorkspace, isCompactLayout]);
+  }, [isCompactLayout, pathname, sidebarOriginWorkspace]);
 
   const handleOpenHostSettings = useCallback(
     (serverId: string) => {
       openSettingsFromSidebar({
-        workspace: activeWorkspace,
+        workspace: sidebarOriginWorkspace,
         isCompact: isCompactLayout,
+        currentPathname: pathname,
         route: buildSettingsHostSectionRoute(serverId, "daemon"),
       });
     },
-    [activeWorkspace, isCompactLayout],
+    [isCompactLayout, pathname, sidebarOriginWorkspace],
   );
 
   const handleSearch = useCallback(() => {
@@ -231,7 +241,20 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   );
 
   const isDocked = leading.placement === "dock";
-  const isOverlay = leading.placement === "overlay" || leading.suspended;
+  const isOverlay = leading.placement === "overlay";
+  const isCompactSidebarOpen = usePanelStore(
+    (state) => isCompactLayout && isOverlay && state.mobilePanel.target === "agent-list",
+  );
+  useEffect(() => {
+    if (Platform.OS !== "android" || !isCompactSidebarOpen) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      closeSidebar();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [closeSidebar, isCompactSidebarOpen]);
   const hasDivision = isDocked && !leading.resizable;
   const viewportWidth = Math.max(
     0,

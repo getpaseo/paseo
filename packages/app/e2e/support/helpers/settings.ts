@@ -4,6 +4,7 @@ import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import {
   buildClientHostSettingsRoute,
+  buildHostWorkspaceRoute,
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
   buildSettingsSectionRoute,
@@ -396,6 +397,71 @@ export async function goBackInSettings(page: Page): Promise<void> {
 export async function closeCompactSettings(page: Page): Promise<void> {
   await goBackInSettings(page);
   await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+}
+
+export async function openCompactSidebarOverSettings(page: Page): Promise<void> {
+  await goBackInSettings(page);
+  await expectCompactSidebarListOnScreen(page);
+  await expectAppRoute(page, buildSettingsRoute());
+}
+
+export async function closeCompactSidebarToSettings(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Close sidebar", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+  await expectCompactSettingsList(page);
+}
+
+export async function tapSidebarSettingsToRevealSettings(page: Page): Promise<void> {
+  await page.getByTestId("sidebar-settings").first().click();
+  await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+  await expectCompactSettingsList(page);
+}
+
+export async function openCompactWorkspaceFromSidebar(
+  page: Page,
+  workspace: { workspaceId: string },
+): Promise<void> {
+  await page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`).click();
+  await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+  await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Open menu", exact: true }).first(),
+  ).toBeInViewport();
+}
+
+export async function swipeTouchHorizontal(
+  page: Page,
+  input: { startX: number; endX: number; y?: number; steps?: number },
+): Promise<void> {
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("viewport size is required");
+  const y = input.y ?? Math.round(viewport.height / 2);
+  const steps = input.steps ?? 10;
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: input.startX, y, id: 1 }],
+    });
+    for (let step = 1; step <= steps; step += 1) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [
+          {
+            x: Math.round(input.startX + ((input.endX - input.startX) * step) / steps),
+            y,
+            id: 1,
+          },
+        ],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  } finally {
+    await cdp.detach();
+  }
 }
 
 export async function removeCurrentHostFromSettings(page: Page): Promise<void> {
@@ -1025,7 +1091,11 @@ export async function expectCompactSidebarOpen(page: Page) {
  * with them.
  */
 export async function expectCompactSidebarListOnScreen(page: Page) {
-  await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeInViewport();
+  await expect(
+    page
+      .getByTestId("sidebar-project-workspace-list-scroll")
+      .or(page.getByTestId("sidebar-status-list-scroll")),
+  ).toBeInViewport();
 }
 
 export async function closeCompactSidebar(page: Page) {
