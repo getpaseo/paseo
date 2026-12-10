@@ -116,6 +116,7 @@ function makePlugin(
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    changesMenuItems: [],
     ...overrides,
   };
 }
