@@ -195,6 +195,32 @@ test.describe("New workspace entry points", () => {
     }
   });
 
+  test("pressing + New workspace while already on /new reuses the screen without stacking a duplicate", async ({
+    page,
+  }) => {
+    const seeded: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-no-duplicate-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await switchWorkspaceViaSidebar({
+        page,
+        serverId: getServerId(),
+        workspaceId: seeded.workspaceId,
+      });
+      await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
+
+      await openGlobalNewWorkspaceComposer(page);
+      await openGlobalNewWorkspaceComposer(page);
+      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toHaveCount(1);
+
+      await page.goBack();
+      await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
+    } finally {
+      await seeded.cleanup();
+    }
+  });
+
   test("choosing a project returns focus to the composer, even when the picker was opened by clicking it", async ({
     page,
   }) => {
