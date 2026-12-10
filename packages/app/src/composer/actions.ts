@@ -78,6 +78,7 @@ export interface ComposerSendClient {
       providerOptions?: ProviderOptions;
       text: string;
       messageId: string;
+      origin?: "human";
       images?: Array<{ data: string; mimeType: string }>;
       attachments?: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
       activeTurnBehavior?: "queue";
@@ -288,6 +289,7 @@ export async function dispatchComposerAgentMessage(
         providerOptions: input.stagedProviderSwitch.providerOptions,
         text: input.text,
         messageId: clientMessageId,
+        origin: "human",
         ...(imagePayload.images ? { images: imagePayload.images } : {}),
         attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
       });
@@ -431,6 +433,7 @@ export async function enqueueComposerAgentMessage(
     const imagePayload = await prepareImagePayload(input, wirePayload.images);
     const queued = {
       messageId,
+      origin: "human" as const,
       activeTurnBehavior: "queue" as const,
       ...(imagePayload.images ? { images: imagePayload.images } : {}),
       attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
@@ -445,7 +448,7 @@ export async function enqueueComposerAgentMessage(
       input.onProviderSwitchQueued?.();
       return;
     }
-    await input.client.sendAgentMessage(input.agentId, text, { ...queued, origin: "human" });
+    await input.client.sendAgentMessage(input.agentId, text, queued);
     optimistic?.commit();
   } catch (error) {
     optimistic?.rollback();

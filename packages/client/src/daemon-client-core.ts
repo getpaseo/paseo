@@ -734,6 +734,8 @@ export interface SwitchAgentProviderOptions {
   providerOptions?: Record<string, unknown>;
   text: string;
   messageId?: string;
+  /** Set only for text a person typed. */
+  origin?: "human";
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentProviderSwitchRequest["attachments"];
   /** Wait in the host's message queue and switch after the running turn ends. */
@@ -776,6 +778,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   workspaceId?: string;
   callerAgentId?: string;
   initialPrompt?: string;
+  /** Set only when a person typed the initial prompt. */
+  origin?: "human";
   idempotencyKey?: string;
   clientMessageId?: string;
   outputSchema?: Record<string, unknown>;
@@ -4009,6 +4013,7 @@ export class DaemonClientCore {
       ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
       ...(options.callerAgentId !== undefined ? { callerAgentId: options.callerAgentId } : {}),
       ...(options.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
+      ...(options.origin ? { origin: options.origin } : {}),
       idempotencyKey: options.idempotencyKey,
       ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
       ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
@@ -4924,6 +4929,7 @@ export class DaemonClientCore {
         : {}),
       text: options.text,
       messageId,
+      ...(options.origin ? { origin: options.origin } : {}),
       images: options.images,
       attachments: options.attachments,
       ...(options.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),

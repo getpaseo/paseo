@@ -184,6 +184,7 @@ interface FakeSendCall {
   text: string;
   options: {
     messageId: string;
+    origin?: "human";
     activeTurnBehavior?: "interrupt" | "steer" | "queue";
     images?: Array<{ data: string; mimeType: string }>;
     attachments: AgentAttachment[];
@@ -881,6 +882,7 @@ describe("enqueueComposerAgentMessage", () => {
           providerOptions: { fast_mode: true },
           text: "do Z",
           messageId: expect.any(String),
+          origin: "human",
           activeTurnBehavior: "queue",
           attachments: [],
         },

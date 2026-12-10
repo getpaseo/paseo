@@ -5420,6 +5420,7 @@ export class Session {
           source: msg.callerAgentId
             ? { kind: "agent-message", agentId: msg.callerAgentId }
             : undefined,
+          ...(msg.origin === "human" && !msg.callerAgentId ? { origin: msg.origin } : {}),
           clientMessageId,
           outputSchema,
           images,
@@ -10214,6 +10215,7 @@ export class Session {
               : {}),
             uploadedImages,
             messageId: msg.messageId,
+            ...(msg.origin ? { origin: msg.origin } : {}),
             sessionMode: providerSwitch.modeId ?? undefined,
             providerSwitch,
             fingerprint: fingerprintRequest(request),
@@ -10227,6 +10229,7 @@ export class Session {
               prompt: joined.prompt,
               uploadedImages: joined.uploadedImages,
               messageId: msg.messageId,
+              ...(joined.origin ? { origin: joined.origin } : {}),
               beforeDispatch,
             }),
         );
@@ -10340,6 +10343,7 @@ export class Session {
           fingerprint: fingerprintRequest(request),
           text: msg.text,
           attachments: await this.queuedAttachments(msg),
+          ...(msg.origin ? { origin: msg.origin } : {}),
           providerSwitch,
           activeTurnBehavior: "queue",
           clearPendingPermissions: false,

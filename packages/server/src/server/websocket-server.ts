@@ -1013,6 +1013,7 @@ export class VoiceAssistantWebSocketServer {
               ...send,
               providerSwitch: batch.providerSwitch,
               messageId: batch.messageIds[0]!,
+              ...(batch.origin ? { origin: batch.origin } : {}),
             })
           : await sendPreparedPromptToAgent({
               ...send,
