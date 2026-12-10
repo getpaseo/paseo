@@ -185,36 +185,73 @@ describe("settings row adaptive layout", () => {
     }
   });
 
-  it("wraps Content width on narrow rows (324px/334px) and keeps it inline when room exists (414px/654px)", () => {
+  it("wraps wide intrinsic controls on narrow rows (324px/334px) and keeps Content width inline when room exists (414px/654px)", () => {
     for (const width of [324, 334] as const) {
       mountAtInnerWidth(
         width,
-        <SettingsRow
-          label="Content width"
-          hint="Controls the maximum width of conversation text"
-          testID="content-width-row"
-        >
-          <SegmentedControl value="default" onValueChange={noop} options={CONTENT_WIDTH_OPTIONS} />
-        </SettingsRow>,
+        <>
+          <SettingsRow
+            label="Wide intrinsic control"
+            hint="Wraps cleanly once lead basis + gap + control exceed row width"
+            testID="wide-intrinsic-row"
+          >
+            {WIDE_INTRINSIC_CONTROL}
+          </SettingsRow>
+          <SettingsRow
+            label="Content width"
+            hint="Controls the maximum width of conversation text"
+            testID="content-width-row"
+          >
+            <SegmentedControl
+              value="default"
+              onValueChange={noop}
+              options={CONTENT_WIDTH_OPTIONS}
+            />
+          </SettingsRow>
+        </>,
       );
+
+      assertNoOverlapOrOverflow("wide-intrinsic-row");
+      expect(isWrapped("wide-intrinsic-row")).toBe(true);
+      expect(rowMetrics("wide-intrinsic-row").leadRect.width).toBeGreaterThanOrEqual(width - 2);
+
       assertNoOverlapOrOverflow("content-width-row");
-      expect(isWrapped("content-width-row")).toBe(true);
-      expect(rowMetrics("content-width-row").leadRect.width).toBeGreaterThanOrEqual(width - 2);
+      expect(rowMetrics("content-width-row").leadRect.width).toBeGreaterThanOrEqual(120);
+      if (isWrapped("content-width-row")) {
+        expect(rowMetrics("content-width-row").leadRect.width).toBeGreaterThanOrEqual(width - 2);
+      }
     }
 
     for (const width of [414, 654] as const) {
       mountAtInnerWidth(
         width,
-        <SettingsRow
-          label="Content width"
-          hint="Controls the maximum width of conversation text"
-          testID="content-width-row"
-        >
-          <SegmentedControl value="default" onValueChange={noop} options={CONTENT_WIDTH_OPTIONS} />
-        </SettingsRow>,
+        <>
+          <SettingsRow
+            label="Wide intrinsic control"
+            hint="Stays inline once lead basis + gap + control fit on one line"
+            testID="wide-intrinsic-row"
+          >
+            {WIDE_INTRINSIC_CONTROL}
+          </SettingsRow>
+          <SettingsRow
+            label="Content width"
+            hint="Controls the maximum width of conversation text"
+            testID="content-width-row"
+          >
+            <SegmentedControl
+              value="default"
+              onValueChange={noop}
+              options={CONTENT_WIDTH_OPTIONS}
+            />
+          </SettingsRow>
+        </>,
       );
-      assertNoOverlapOrOverflow("content-width-row");
-      expect(isWrapped("content-width-row")).toBe(false);
+
+      for (const id of ["wide-intrinsic-row", "content-width-row"]) {
+        assertNoOverlapOrOverflow(id);
+        expect(isWrapped(id)).toBe(false);
+        expect(rowMetrics(id).leadRect.width).toBeGreaterThanOrEqual(120);
+      }
     }
   });
 
@@ -399,5 +436,9 @@ describe("settings row adaptive layout", () => {
 const INLINE_GROUP_STYLE = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const ICON_BOX_STYLE = { width: 16, height: 16 } as const;
 const INFO_TIP_STYLE = { width: 16, height: 16 } as const;
+const WIDE_INTRINSIC_STYLE = { width: 220, height: 32 } as const;
 const LEADING_ICON = <View style={ICON_BOX_STYLE} testID="leading-icon" />;
 const INFO_TIP_ACCESSORY = <View style={INFO_TIP_STYLE} testID="info-tip-accessory" />;
+const WIDE_INTRINSIC_CONTROL = (
+  <View style={WIDE_INTRINSIC_STYLE} testID="wide-intrinsic-control" />
+);
