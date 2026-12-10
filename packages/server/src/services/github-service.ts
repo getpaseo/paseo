@@ -1161,7 +1161,7 @@ interface PendingBatchPullRequestChecks {
 
 interface GitHubBatchDistribution {
   pendingChecks: PendingBatchPullRequestChecks[];
-  legacyFallback: Array<{ target: GitHubPollTarget; mayUseRest: boolean }>;
+  legacyFallback: GitHubPollTarget[];
   redirected: GitHubBatchPollEntry[];
 }
 
@@ -2217,26 +2217,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (distribution.pendingChecks.length > 0) {
       await loadBatchPullRequestChecks(distribution.pendingChecks, startedAt);
     }
-    const restPauseUntil = getRestPollPauseUntil(firstEntry.host);
-    const runnableFallback: GitHubPollTarget[] = [];
-    if (restPauseUntil > 0 && distribution.legacyFallback.length > 0) {
-      const error = new GitHubRestPollPausedError({
-        remaining: 0,
-        resetAt: new Date(restPauseUntil).toISOString(),
-      });
-      for (const item of distribution.legacyFallback) {
-        if (item.mayUseRest) {
-          pauseRestPollTarget(item.target, restPauseUntil, error);
-        } else {
-          runnableFallback.push(item.target);
-        }
-      }
-    } else {
-      for (const item of distribution.legacyFallback) {
-        runnableFallback.push(item.target);
-      }
-    }
-    await Promise.all(runnableFallback.map((target) => runGitHubPoll(target)));
+    await Promise.all(distribution.legacyFallback.map((target) => runGitHubPoll(target)));
     if (distribution.redirected.length > 0) {
       await runGitHubPollBatch(distribution.redirected, startedAt, read);
     }
@@ -2294,10 +2275,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           repository.data.isFork ||
           repository.data.pullRequests.nodes.length >= BATCH_PR_CANDIDATE_LIMIT
         ) {
-          distribution.legacyFallback.push({
-            target: entry.target,
-            mayUseRest: Boolean(repository.data.isFork) && !entry.headRepositoryOwner,
-          });
+          distribution.legacyFallback.push(entry.target);
         } else {
           finalizeBatchPollTarget({
             entry,
@@ -3821,12 +3799,13 @@ async function loadCurrentPullRequestView(
   return isOnDefaultBranch(options, origin?.defaultBranchRef?.name) ? null : status;
 }
 
-function isForkOnOriginDefaultBranch(
-  options: Pick<CurrentPullRequestLookup, "currentBranch" | "headRef">,
-  repo: z.infer<typeof GitHubRepoViewSchema>,
-  forkOwner: string,
-  originRepo: string | null,
-): boolean {
+function isForkOnOriginDefaultBranch(input: {
+  options: Pick<CurrentPullRequestLookup, "currentBranch" | "headRef">;
+  repo: z.infer<typeof GitHubRepoViewSchema>;
+  forkOwner: string;
+  originRepo: string | null;
+}): boolean {
+  const { options, repo, forkOwner, originRepo } = input;
   const repoName = repo.name ? `${forkOwner}/${repo.name}` : null;
   if (originRepo && originRepo.toLowerCase() !== repoName?.toLowerCase()) {
     return false;
@@ -3872,7 +3851,7 @@ async function resolveCurrentPullRequestView(
         forkOwner,
         viewMatch,
         repo: `${parentOwner}/${parentName}`,
-        onlyOpen: isForkOnOriginDefaultBranch(options, repo, forkOwner, originRepo),
+        onlyOpen: isForkOnOriginDefaultBranch({ options, repo, forkOwner, originRepo }),
       });
     }
     headRepositoryOwner = forkOwner;
@@ -3981,12 +3960,13 @@ async function listForkPullRequestNumbers(options: {
     .map((ref) => ref.number);
 }
 
-function recoverCachedRefsFromRestError(
-  error: unknown,
-  cacheKey: string | null,
-  cached: ForkPullRequestListCacheEntry | undefined,
-  forkListOptions?: ForkPullRequestListOptions,
-): z.infer<typeof ForkPullRequestRefsSchema> | null {
+function recoverCachedRefsFromRestError(input: {
+  error: unknown;
+  cacheKey: string | null;
+  cached: ForkPullRequestListCacheEntry | undefined;
+  forkListOptions?: ForkPullRequestListOptions;
+}): z.infer<typeof ForkPullRequestRefsSchema> | null {
+  const { error, cacheKey, cached, forkListOptions } = input;
   if (!(error instanceof GitHubCommandError)) {
     return null;
   }
@@ -4018,12 +3998,12 @@ async function loadForkPullRequestRefs(options: {
   try {
     stdout = await options.run(options.args, { cwd: options.cwd });
   } catch (error) {
-    const recovered = recoverCachedRefsFromRestError(
+    const recovered = recoverCachedRefsFromRestError({
       error,
-      options.cacheKey,
-      options.cached,
-      options.forkListOptions,
-    );
+      cacheKey: options.cacheKey,
+      cached: options.cached,
+      forkListOptions: options.forkListOptions,
+    });
     if (recovered) {
       return recovered;
     }
