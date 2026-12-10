@@ -11,7 +11,13 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
+import {
+  Text,
+  useWindowDimensions,
+  View,
+  type LayoutChangeEvent,
+  type PressableStateCallbackType,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SidebarRowLabel } from "@/components/sidebar/sidebar-header-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -175,7 +181,8 @@ interface MeasuredSummary {
  * chosen only once all three report for the current content, never from the previous content's.
  */
 function useMeasuredSummary(sources: readonly PinnedUsageSource[]): MeasuredSummary {
-  const measureKey = pinnedUsageMeasureKey(sources);
+  const { fontScale } = useWindowDimensions();
+  const measureKey = `${fontScale}:${pinnedUsageMeasureKey(sources)}`;
   const [available, setAvailable] = useState<number | null>(null);
   const [labelsWidth, setLabelsWidth] = useState<MeasuredWidth | null>(null);
   const [compactWidth, setCompactWidth] = useState<MeasuredWidth | null>(null);
@@ -360,7 +367,8 @@ export const UsageItemButton = memo(function UsageItemButton({
       </PressHighlight>
       {sources.length > 0 && !measure.measured ? (
         <View
-          // New content remounts the copies, so each reports its width until measured.
+          // Unmount the three hidden measurement copies once widths settle for the current
+          // content and font scale (container resizes reuse those cached widths).
           key={measure.measureKey}
           style={styles.measure}
           pointerEvents="none"

@@ -278,8 +278,9 @@ describe("MenuSurface sheet lazy mount lifecycle", () => {
     expect(sheetHarness.stats.unmounts).toBe(3);
   });
 
-  it("skips mounting ContextMenuContent on touch-only devices when enabledOnMobile={false}", () => {
+  it("skips mounting ContextMenuContent and disables contextmenu trigger on touch-only web when enabledOnMobile={false}", () => {
     const contentMounts = vi.fn();
+    const onOpenChange = vi.fn();
     function Probe() {
       React.useEffect(() => {
         contentMounts();
@@ -292,9 +293,9 @@ describe("MenuSurface sheet lazy mount lifecycle", () => {
         <I18nextProvider i18n={i18n}>
           <SafeAreaProvider initialMetrics={SAFE_AREA}>
             <CoreRegistriesProvider>
-              <ContextMenu>
+              <ContextMenu onOpenChange={onOpenChange}>
                 <View>
-                  <ContextMenuTrigger enabledOnMobile={false}>
+                  <ContextMenuTrigger enabledOnMobile={false} testID="project-row-trigger">
                     <Text>Project row</Text>
                   </ContextMenuTrigger>
                 </View>
@@ -311,14 +312,31 @@ describe("MenuSurface sheet lazy mount lifecycle", () => {
     expect(sheetHarness.stats).toEqual({ mounts: 0, unmounts: 0, events: [] });
     expect(contentMounts).not.toHaveBeenCalled();
 
-    // Enabled mobile context menu still mounts lazily on open.
+    const disabledTrigger = container.querySelector('[data-testid="project-row-trigger"]');
+    expect(disabledTrigger).not.toBeNull();
+    let cancelled = false;
+    act(() => {
+      const event = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 32,
+        clientY: 48,
+      });
+      cancelled = !disabledTrigger!.dispatchEvent(event);
+    });
+    expect(cancelled).toBe(false);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(sheetHarness.stats).toEqual({ mounts: 0, unmounts: 0, events: [] });
+
+    // Enabled mobile context menu still opens on contextmenu and mounts lazily.
+    onOpenChange.mockClear();
     act(() =>
       root.render(
         <I18nextProvider i18n={i18n}>
           <SafeAreaProvider initialMetrics={SAFE_AREA}>
             <CoreRegistriesProvider>
-              <ContextMenu open>
-                <ContextMenuTrigger>
+              <ContextMenu onOpenChange={onOpenChange}>
+                <ContextMenuTrigger testID="file-row-trigger">
                   <Text>File row</Text>
                 </ContextMenuTrigger>
                 <ContextMenuContent>
@@ -331,6 +349,19 @@ describe("MenuSurface sheet lazy mount lifecycle", () => {
       ),
     );
 
+    const enabledTrigger = container.querySelector('[data-testid="file-row-trigger"]');
+    expect(enabledTrigger).not.toBeNull();
+    act(() => {
+      const event = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 40,
+        clientY: 60,
+      });
+      cancelled = !enabledTrigger!.dispatchEvent(event);
+    });
+    expect(cancelled).toBe(true);
+    expect(onOpenChange).toHaveBeenCalledWith(true);
     expect(sheetHarness.stats).toEqual({ mounts: 1, unmounts: 0, events: ["present"] });
   });
 });

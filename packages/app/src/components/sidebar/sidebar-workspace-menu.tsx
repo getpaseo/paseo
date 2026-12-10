@@ -486,7 +486,6 @@ export function SidebarWorkspaceContextMenu({
       <ContextMenuTrigger
         {...triggerProps}
         {...checkboxSpaceKeyProps}
-        enabledOnMobile={false}
         accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
         highlightStyle={highlightStyle}
       >
