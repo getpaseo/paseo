@@ -215,3 +215,88 @@ test("sync IO exceptions must be removed when a module stops using the API", () 
   assert.equal(result.failed, true, result.output);
   assert.match(result.output, /Remove the unused sync IO exception for readFileSync/);
 });
+
+for (const source of [
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.row;',
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.rowContent;',
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.rowTitle;',
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.rowHint;',
+  'import { settingsStyles as s } from "@/styles/settings"; export const r = s["row"];',
+  'import { settingsStyles } from "@/styles/settings"; const alias = settingsStyles; export const { rowTitle } = alias;',
+]) {
+  test(`raw settings row style usage is reported: ${source}`, () => {
+    const result = lint(source, "paseo/no-raw-settings-row");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-raw-settings-row/);
+    assert.match(result.output, /SettingsRow/);
+  });
+}
+
+test("non-row settingsStyles tokens and shadowed identifiers are allowed", () => {
+  const result = lint(
+    'import { settingsStyles } from "@/styles/settings";\n' +
+      "export const card = settingsStyles.card;\n" +
+      "export const border = settingsStyles.rowBorder;\n" +
+      "export const err = settingsStyles.rowError;\n" +
+      "export function unrelated(settingsStyles: { row: number }) { return settingsStyles.row; }\n",
+    "paseo/no-raw-settings-row",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("re-adding raw row keys in packages/app/src/styles/settings.ts is reported", () => {
+  const result = lint(
+    "export const settingsStyles = { card: {}, row: {} };\n",
+    "paseo/no-raw-settings-row",
+    undefined,
+    "packages/app/src/styles/settings.ts",
+  );
+  assert.equal(result.failed, true, result.output);
+  assert.match(result.output, /no-raw-settings-row/);
+});
+
+test("hand-rolled horizontal space-between row styles and createCardRowGeometry are reported in settings screens", () => {
+  const handRolled = lint(
+    'export const styles = { customRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" } };\n',
+    "paseo/no-raw-settings-row",
+    undefined,
+    "packages/app/src/screens/settings/appearance/custom-section.tsx",
+  );
+  assert.equal(handRolled.failed, true, handRolled.output);
+  assert.match(handRolled.output, /no-raw-settings-row/);
+
+  const cardRowHelper = lint(
+    'import { createCardRowGeometry } from "@/components/ui/control-geometry";\nexport { createCardRowGeometry };\n',
+    "paseo/no-raw-settings-row",
+    undefined,
+    "packages/app/src/screens/settings/custom-section.tsx",
+  );
+  assert.equal(cardRowHelper.failed, true, cardRowHelper.output);
+  assert.match(cardRowHelper.output, /no-raw-settings-row/);
+
+  const nonSettings = lint(
+    'import { createCardRowGeometry } from "@/components/ui/control-geometry";\n' +
+      'export const styles = { row: { flexDirection: "row", justifyContent: "space-between" }, createCardRowGeometry };\n',
+    "paseo/no-raw-settings-row",
+    undefined,
+    "packages/app/src/plugins/gallery/custom-row.tsx",
+  );
+  assert.equal(nonSettings.failed, false, nonSettings.output);
+});
+
+test("repository config enforces no-raw-settings-row across packages/app/src with zero burn-down", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const source =
+    'import { settingsStyles } from "@/styles/settings";\nexport const s = settingsStyles.row;\n';
+  for (const filename of [
+    "packages/app/src/screens/settings/probe.tsx",
+    "packages/app/src/components/settings/probe.tsx",
+  ]) {
+    const rejected = lintWithConfig(source, config, filename);
+    assert.equal(rejected.failed, true, rejected.output);
+    assert.match(rejected.output, /no-raw-settings-row/);
+  }
+});

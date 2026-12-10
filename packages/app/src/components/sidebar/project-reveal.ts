@@ -1,60 +1,64 @@
 import { useSidebarJump } from "./sidebar-jump";
 import { resolveActiveProjectFilters } from "./sidebar-project-filter";
 import { usePanelStore } from "@/stores/panel-store";
-import { useSessionStore } from "@/stores/session-store";
-import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
 import type { ProjectSummary } from "@/utils/projects";
 import { filterWorkspacesByLabels } from "./sidebar-labels";
 
-export function revealSidebarProject(project: ProjectSummary, catalog: readonly ProjectSummary[]) {
+/** The sidebar's host-scoped directory may hydrate after Cmd-K's cached catalog. */
+export function reconcileSidebarProjectFilters(
+  key: string,
+  catalog: readonly Pick<SidebarProjectEntry, "viewKey" | "workspaces">[],
+  entriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>,
+) {
+  const project = catalog.find((item) => item.viewKey === key);
+  if (!project) return;
+  const view = useSidebarViewStore.getState();
+  const effective = resolveActiveProjectFilters(
+    view.projectFilters,
+    new Set(catalog.map((item) => item.viewKey)),
+  );
+  if (effective.length && !effective.includes(key)) view.toggleProjectFilter(key);
+
+  const entries = project.workspaces.flatMap((row) => {
+    const entry = entriesByKey.get(row.workspaceKey);
+    return entry ? [entry] : [];
+  });
+  if (entries.length !== project.workspaces.length) return;
+  if (!view.showBackground && entries.length && entries.every((row) => row.background))
+    view.toggleBackground();
+  const visible = useSidebarViewStore.getState().showBackground
+    ? entries
+    : entries.filter((row) => !row.background);
+  if (
+    view.labelFilter.labels.length &&
+    !filterWorkspacesByLabels({ workspaces: visible, ...view.labelFilter }).length
+  )
+    view.clearLabelFilter();
+}
+
+export function revealSidebarProject(
+  project: ProjectSummary,
+  layout: { isCompact: boolean; docked: boolean },
+) {
   const view = useSidebarViewStore.getState();
   const firstHost = project.hosts[0];
   if (!firstHost) return;
-  let placements = project.hosts.filter(
-    (host) => !view.hostFilters.length || view.hostFilters.includes(host.serverId),
-  );
-  if (!placements.length) {
+  if (
+    view.hostFilters.length &&
+    !project.hosts.some((host) => view.hostFilters.includes(host.serverId))
+  ) {
     view.toggleHostFilter(firstHost.serverId);
-    placements = [firstHost];
-  }
-  const { hostFilters } = useSidebarViewStore.getState();
-  const visibleKeys = catalog
-    .filter(
-      (item) =>
-        !hostFilters.length || item.hosts.some((host) => hostFilters.includes(host.serverId)),
-    )
-    .map((item) => item.viewKey);
-  const effective = resolveActiveProjectFilters(view.projectFilters, new Set(visibleKeys));
-  if (effective.length && !effective.includes(project.viewKey)) {
-    view.toggleProjectFilter(project.viewKey);
-  }
-  const workspaces = placements.flatMap((host) => host.workspaces);
-  if (!view.showBackground && workspaces.length && workspaces.every((row) => row.background)) {
-    view.toggleBackground();
-  }
-  if (view.labelFilter.labels.length) {
-    const showBackground = useSidebarViewStore.getState().showBackground;
-    const sessions = useSessionStore.getState().sessions;
-    const visible = placements.flatMap((host) =>
-      host.workspaces.flatMap((row) => {
-        const entry = sessions[host.serverId]?.workspaces.get(row.id);
-        return entry && (!entry.background || showBackground) ? [entry] : [];
-      }),
-    );
-    if (!filterWorkspacesByLabels({ workspaces: visible, ...view.labelFilter }).length)
-      view.clearLabelFilter();
   }
   if (view.groupMode !== "project") view.setGroupMode("project");
-  const sections = useSidebarCollapsedSectionsStore.getState();
-  if (sections.collapsedWorkspaces) sections.toggleWorkspacesCollapsed();
-  if (sections.collapsedProjectKeys.has(project.viewKey))
-    sections.setProjectCollapsed(project.viewKey, false);
   useSidebarJump.setState({ pending: { kind: "project", key: project.viewKey } });
   const panels = usePanelStore.getState();
   panels.exitFocusMode();
-  panels.openAgentListForLayout(panels.layout);
+  panels.openAgentListForLayout(layout);
   // If the requested dock fits, the shell reconciles the overlay away when it publishes "dock".
-  if (!panels.layout.isCompact && panels.layout.leftSidebar !== "dock")
-    panels.showMobileAgentList();
+  if (!layout.isCompact && !layout.docked) panels.showMobileAgentList();
 }

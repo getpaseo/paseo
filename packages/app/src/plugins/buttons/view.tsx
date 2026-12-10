@@ -45,7 +45,7 @@ import {
 import { Pill, PILL_ICON_SIZE, type PillProps } from "@/components/ui/pill";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
 import { pluginIconComponent } from "../icons";
@@ -460,20 +460,17 @@ function BrokenButton({
 
 function createButtonView({
   entry,
-  client,
   toast,
   compact,
   hostLabel,
   theme,
 }: {
   entry: RegisteredPluginButton;
-  client: ReturnType<typeof useHostRuntimeClient>;
   toast: ReturnType<typeof useToast>;
   compact: boolean;
   hostLabel: string;
   theme: PluginTheme;
-}): ButtonView | null {
-  if (!client) return null;
+}): ButtonView {
   return {
     entry,
     toast,
@@ -502,17 +499,15 @@ function PluginButtonHost({
   hostLabel: string;
   theme: PluginTheme;
 }) {
-  const client = useHostRuntimeClient(entry.installation.serverId);
   const toast = useToast();
   const view = useMemo(
-    () => createButtonView({ entry, client, toast, compact, hostLabel, theme }),
-    [entry, client, toast, compact, hostLabel, theme],
+    () => createButtonView({ entry, toast, compact, hostLabel, theme }),
+    [entry, toast, compact, hostLabel, theme],
   );
   const renderError = useCallback(
     (error: string) => <BrokenButton title={entry.button.title} error={error} compact={compact} />,
     [entry.button.title, compact],
   );
-  if (!view) return null;
   return (
     <SurfaceErrorBoundary
       installation={entry.installation}
@@ -532,22 +527,20 @@ const ThemedPluginButton = withUnistyles(PluginButtonHost);
  * Each row and page of a shared menu resolves its own installation's runtime: one menu can hold
  * buttons from several plugins, and none of them may run through another's host client.
  */
-function useMenuButtonView(entry: RegisteredPluginButton, theme: PluginTheme): ButtonView | null {
-  const client = useHostRuntimeClient(entry.installation.serverId);
+function useMenuButtonView(entry: RegisteredPluginButton, theme: PluginTheme): ButtonView {
   const toast = useToast();
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const serverId = entry.installation.serverId;
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   return useMemo(
-    () => createButtonView({ entry, client, toast, compact, hostLabel, theme }),
-    [entry, client, toast, compact, hostLabel, theme],
+    () => createButtonView({ entry, toast, compact, hostLabel, theme }),
+    [entry, toast, compact, hostLabel, theme],
   );
 }
 
 function MenuButtonRow({ entry, theme }: { entry: RegisteredPluginButton; theme: PluginTheme }) {
   const view = useMenuButtonView(entry, theme);
-  if (!view) return null;
   const { button } = entry;
   return (
     <SurfaceErrorBoundary installation={entry.installation} Surface={button.icon}>
@@ -578,7 +571,6 @@ function MenuButtonPage({
   theme: PluginTheme;
 }) {
   const view = useMenuButtonView(entry, theme);
-  if (!view) return null;
   return <ButtonSurfaceBody view={view} behavior={behavior} path={path} />;
 }
 
@@ -707,7 +699,10 @@ export function PluginHeaderButtons({
     <View
       accessibilityRole="toolbar"
       accessibilityLabel={t("workspace.header.actions.workspaceActions")}
-      style={styles.headerButtons}
+      style={[
+        styles.headerButtons,
+        compact ? styles.headerButtonsCompact : styles.headerButtonsWide,
+      ]}
     >
       {visible.map((entry) => (
         <ThemedPluginButton
@@ -738,7 +733,12 @@ const styles = StyleSheet.create((theme) => ({
   headerButtons: {
     flexDirection: "row",
     alignItems: "center",
-    gap: { xs: theme.spacing[1], md: theme.spacing[2] },
+  },
+  headerButtonsCompact: {
+    gap: theme.spacing[1],
+  },
+  headerButtonsWide: {
+    gap: theme.spacing[2],
   },
   headerButton: {
     height: HEADER_CONTROL_HEIGHT,

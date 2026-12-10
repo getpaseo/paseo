@@ -505,4 +505,58 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     await broadcast();
     expect(pushNotifications.sent).toHaveLength(1);
   });
+
+  it("bounds notifiedUnreadFinishAt and clears entries when an agent is evicted", async () => {
+    const { server, pushNotifications } = createServer();
+    const internals = asInternals<
+      WebSocketServerInternals & {
+        notifiedUnreadFinishAt: { size: number };
+      }
+    >(server);
+    const serverWithEvict = server as unknown as {
+      evictAgentNotificationState?: (agentId: string) => void;
+    };
+
+    const unreadFinish = new Date(1_000);
+    const CAP = 2048;
+    for (let i = 0; i < CAP + 5; i++) {
+      await internals.broadcastAgentAttention({
+        agentId: `agent-${i}`,
+        provider: "claude",
+        reason: "finished",
+        attentionTimestamp: unreadFinish,
+      });
+    }
+    expect(internals.notifiedUnreadFinishAt.size).toBe(CAP);
+    expect(pushNotifications.sent).toHaveLength(CAP + 5);
+
+    // Most recent agent is still deduplicated.
+    await internals.broadcastAgentAttention({
+      agentId: `agent-${CAP + 4}`,
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: unreadFinish,
+    });
+    expect(pushNotifications.sent).toHaveLength(CAP + 5);
+
+    // Oldest agent was evicted by the cap, so re-broadcasting notifies again.
+    await internals.broadcastAgentAttention({
+      agentId: "agent-0",
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: unreadFinish,
+    });
+    expect(pushNotifications.sent).toHaveLength(CAP + 6);
+
+    // Explicit lifecycle eviction removes the agent immediately.
+    serverWithEvict.evictAgentNotificationState?.(`agent-${CAP + 4}`);
+    expect(internals.notifiedUnreadFinishAt.size).toBe(CAP - 1);
+    await internals.broadcastAgentAttention({
+      agentId: `agent-${CAP + 4}`,
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: unreadFinish,
+    });
+    expect(pushNotifications.sent).toHaveLength(CAP + 7);
+  });
 });

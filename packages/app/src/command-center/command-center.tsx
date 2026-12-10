@@ -66,6 +66,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { FloatingBarRow } from "@/components/ui/floating-bar";
 import { FloatingButton } from "@/components/ui/floating-action-button";
 import { SearchField } from "@/components/ui/search-field";
+import { useGetLeadingPresentation } from "@/shell-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usesCompactBottomSheet } from "@/constants/presentation";
@@ -213,6 +214,8 @@ function useWorkspaceRows(
   const selectView = sidebarView.setSelection;
   const previousRows = useRef(new Map<string, CommandCenterWorkspaceResult>());
   const { agents, isInitialLoad: agentsLoading } = useAggregatedAgents({ demand: open });
+  const isCompact = useIsCompactFormFactor();
+  const getLeadingPresentation = useGetLeadingPresentation();
   const { projects, isLoading: projectsLoading } = useProjects({ enabled: open });
   const hosts = useHosts();
   const workspacesArriving = useWorkspacesArriving(open, hosts);
@@ -345,10 +348,22 @@ function useWorkspaceRows(
         ? projectSearchContributions(projects, t("settings.projects"), (project) => {
             clearCommandCenterFocusRestoreElement();
             if (selectedView !== "default") selectView("default");
-            revealSidebarProject(project, projects);
+            revealSidebarProject(project, {
+              isCompact,
+              docked: getLeadingPresentation() === "dock",
+            });
           })
         : [],
-    [open, canRevealProjects, projects, selectedView, selectView, t],
+    [
+      open,
+      canRevealProjects,
+      projects,
+      selectedView,
+      selectView,
+      t,
+      isCompact,
+      getLeadingPresentation,
+    ],
   );
 
   // Opening a workspace route loads that workspace before the rest of the directory, so rows

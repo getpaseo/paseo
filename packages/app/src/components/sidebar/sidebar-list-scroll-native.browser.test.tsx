@@ -1,3 +1,4 @@
+import { takeSidebarJump, useSidebarJump } from "./sidebar-jump";
 import React, { type ComponentProps } from "react";
 import { ScrollView, View } from "react-native";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
@@ -37,7 +38,7 @@ const gapStyle = { height: 800 };
 const rowStyle = { height: 40 };
 
 function Row() {
-  return <View {...useSidebarRevealRow("target")} testID="row" style={rowStyle} />;
+  return <View {...useSidebarRevealRow("workspace:target")} testID="row" style={rowStyle} />;
 }
 
 afterEach(cleanup);
@@ -56,7 +57,7 @@ it("keeps the native jump at the top as cells resize until a drag cancels correc
     </View>
   );
   const tree = render(list(gapStyle));
-  act(() => store.setState({ request: { key: "target", complete: false } }));
+  act(() => store.setState({ request: { key: "workspace:target", complete: false } }));
   await waitFor(() => expect(store.getState().request?.complete).toBe(true));
   const scroll = tree.getByTestId("scroll");
   expect(scroll.scrollTop).toBe(gapStyle.height);
@@ -85,4 +86,28 @@ it("keeps the native jump at the top as cells resize until a drag cancels correc
   } finally {
     measure.mockRestore();
   }
+});
+
+it("cancels the queued row frame when a native drag starts", async () => {
+  const store = createSidebarRowRevealStore();
+  const tree = render(
+    <View style={containerStyle}>
+      <SidebarRowRevealContext.Provider value={store}>
+        <SidebarListScroll testID="scroll">
+          <View style={gapStyle} />
+          <Row />
+        </SidebarListScroll>
+      </SidebarRowRevealContext.Provider>
+    </View>,
+  );
+  const jump = { kind: "workspace" as const, key: "target" };
+  act(() => {
+    useSidebarJump.setState({ pending: jump });
+    takeSidebarJump(jump, store, { groupMode: "project", visibleWorkspaceKey: "target" });
+  });
+  act(() => native.beginDrag!());
+  await new Promise(requestAnimationFrame);
+  expect(tree.getByTestId("scroll").scrollTop).toBe(0);
+  expect(store.getState().request).toBeNull();
+  expect(useSidebarJump.getState().pending).toBeNull();
 });

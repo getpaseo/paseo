@@ -1,11 +1,13 @@
 import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressRow } from "@/components/ui/press-row";
-import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
+import {
+  SidebarGroupChevron,
+  SidebarInlineChevron,
+  sidebarGroupStyles,
+} from "@/components/sidebar/sidebar-group-header";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -40,11 +42,9 @@ const EDGE_INSET = 16;
  * Touch-sized there are no rules: the title sits low in the bar, and space set on the visible ink
  * sets the sections apart (see `sidebar-metrics`). `actions` sit on the right edge and take their own presses.
  *
- * Touch-sized, the chevron is on the right edge, on the rail of the group chevrons and row kebabs,
- * always shown, and the actions sit one slot in from it, on the column of a project header's
- * kebab. Pointer-sized, `chevron` places it: `afterTitle` follows the title and shows while the
- * pointer is over the bar; `trailing` puts it on the right edge, always shown, for a section with
- * no actions there, such as Archived.
+ * `chevron` places the fold indicator: `afterTitle` follows the title (hover-revealed on pointer,
+ * always shown on touch) so `actions` sit directly on the trailing glyph rail; `trailing` puts it
+ * on the right edge, always shown, for a section with no actions there, such as Archived.
  *
  * `opens="up"` is for a section whose body sits above its bar, so the bar stays under the pointer
  * that opened it: open, the chevron points up at the rows. Render it after its body in reading
@@ -56,6 +56,7 @@ export function SidebarSectionHeader({
   onToggle,
   icon,
   ruled = true,
+  showRule = true,
   actions,
   chevron = "afterTitle",
   opens = "down",
@@ -67,6 +68,8 @@ export function SidebarSectionHeader({
   onToggle: () => void;
   icon?: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
   ruled?: boolean;
+  /** When false, a ruled header keeps its 1pt rule height as transparent space. */
+  showRule?: boolean;
   actions?: ReactNode;
   chevron?: "afterTitle" | "trailing";
   opens?: "down" | "up";
@@ -83,21 +86,20 @@ export function SidebarSectionHeader({
   const tone = lit ? "foreground" : "foregroundMuted";
 
   const sizing = controlSizingForLayout(useIsCompactFormFactor());
-  const placement = sizing === "touch" ? "trailing" : chevron;
   const hitSlop = useMemo(() => sectionHeaderHitSlop(sizing), [sizing]);
-  const chevronAfterTitle = placement === "afterTitle" && (hovered || revealsWithoutHover);
+  const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
   const actionSlot = useMemo(
     () =>
       actions ? (
-        <View style={[styles.actions, placement === "trailing" && styles.actionsBesideChevron]}>
+        <View style={[styles.actions, chevron === "trailing" && styles.actionsBesideChevron]}>
           {actions}
         </View>
       ) : null,
-    [actions, placement],
+    [actions, chevron],
   );
   const trailingChevron = useMemo(
     () =>
-      placement === "trailing" ? (
+      chevron === "trailing" ? (
         <SidebarGroupChevron
           collapsed={collapsed}
           opens={opens}
@@ -105,18 +107,20 @@ export function SidebarSectionHeader({
           testID={`${testID}-chevron`}
         />
       ) : null,
-    [placement, collapsed, opens, tone, testID],
+    [chevron, collapsed, opens, tone, testID],
   );
+
+  let headerStyle = styles.header;
+  if (ruled) {
+    headerStyle = showRule ? styles.ruledHeader : styles.ruledHeaderQuiet;
+  }
 
   // Hover is the press target's own: an action's menu is a portal that React counts as inside the
   // header, so a hover tracked on the row stays lit when that menu closes away from the pointer.
   return (
     <PressRow
       // A bar under its body is a dock's, which its own edge sets apart.
-      style={[
-        ruled ? styles.ruledHeader : styles.header,
-        opens === "down" && collapsed && !peek && styles.foldedTail,
-      ]}
+      style={[headerStyle, opens === "down" && collapsed && !peek && styles.foldedTail]}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={accessibilityState}
@@ -146,14 +150,7 @@ export function SidebarSectionHeader({
         {title}
       </Text>
       {chevronAfterTitle ? (
-        <View aria-hidden testID={`${testID}-chevron`}>
-          {/* Passive chrome behind the muted title: the bar's fold state, never its subject. */}
-          <DensityIcon
-            icon={collapsed ? ChevronRight : ChevronDown}
-            size="xs"
-            color="foregroundExtraMuted"
-          />
-        </View>
+        <SidebarInlineChevron collapsed={collapsed} opens={opens} testID={`${testID}-chevron`} />
       ) : null}
     </PressRow>
   );
@@ -185,6 +182,12 @@ const styles = StyleSheet.create((theme) => {
       height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
       borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: theme.colors.border,
+    },
+    ruledHeaderQuiet: {
+      ...header,
+      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+      borderTopWidth: SIDEBAR_SECTION_RULE,
+      borderTopColor: "transparent",
     },
     foldedTail: {
       marginBottom: SIDEBAR_FOLDED_SECTION_TAIL,

@@ -13,6 +13,7 @@ export interface ProjectIconImageProps {
   dataUri: string;
   fallback: ReactElement;
   style: StyleProp<ImageStyle>;
+  testID?: string;
 }
 
 /** How an icon draws: a parsed SVG, an image the platform decodes, or the fallback. */
@@ -62,18 +63,18 @@ function parseDataUri(dataUri: string): { mimeType: string; payload: string } | 
   return mimeType && payload ? { mimeType: mimeType.toLowerCase(), payload } : null;
 }
 
-export function ProjectIconImage({ dataUri, fallback, style }: ProjectIconImageProps) {
+export function ProjectIconImage({ dataUri, fallback, style, testID }: ProjectIconImageProps) {
   const icon = readIcon(dataUri);
   const source = useMemo(() => ({ uri: dataUri }), [dataUri]);
   const svgContainerStyle = useMemo(() => [style, SVG_CONTAINER], [style]);
 
   if (icon.kind === "svg") {
     return (
-      <View style={svgContainerStyle}>
+      <View style={svgContainerStyle} testID={testID}>
         <SvgAst ast={icon.ast} override={SVG_SIZE} />
       </View>
     );
   }
   if (icon.kind === "fallback") return fallback;
-  return <Image source={source} style={style} />;
+  return <Image source={source} style={style} testID={testID} />;
 }

@@ -15,7 +15,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { Theme } from "@/styles/theme";
@@ -175,7 +175,6 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
       normalizeWorkspaceOpaqueId(agent?.workspaceId) === normalizeWorkspaceOpaqueId(workspaceId)
     );
   });
-  const client = useHostRuntimeClient(serverId);
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
@@ -186,9 +185,6 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
 
   if (!plugin || !contribution || !workspaceExists) {
     return <PluginPanelUnavailable />;
-  }
-  if (!client) {
-    return <PluginPanelUnavailable message="Plugin host is offline." />;
   }
   if (contribution.context === "agent" && !agentExists) {
     return <PluginPanelUnavailable />;

@@ -32,12 +32,14 @@ const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMute
 const ThemedFolderPlus = withUnistyles(FolderPlus);
 const ThemedUsageIcon = withUnistyles(builtinSidebarNavIcon("usage"));
 const ThemedServer = withUnistyles(Server);
+const ThemedSchedulesIcon = withUnistyles(builtinSidebarNavIcon("schedules"));
 const ThemedCircleHelp = withUnistyles(CircleHelp);
 const ThemedSettings = withUnistyles(Settings);
 const ThemedPlus = withUnistyles(Plus);
 const addProjectLeading = <ThemedFolderPlus size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const usageLeading = <ThemedUsageIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const hostsLeading = <ThemedServer size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
+const schedulesLeading = <ThemedSchedulesIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const helpLeading = <ThemedCircleHelp size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const settingsLeading = <ThemedSettings size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const addHostLeading = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
@@ -48,8 +50,9 @@ const HELP_PAGE_ID = "help";
 export interface SidebarFooterOverflowMenuProps {
   /** The footer actions that did not fit in the row, in row order. */
   actions: readonly SidebarFooterAction[];
-  labels: { addProject: string; hosts: string; settings: string; usage: string };
+  labels: { addProject: string; hosts: string; schedules: string; settings: string; usage: string };
   onAddProject: () => void;
+  onSchedules: () => void;
   onSettings: () => void;
   onAddHost: () => void;
   onManageHosts: () => void;
@@ -65,6 +68,7 @@ export function SidebarFooterOverflowMenu({
   actions,
   labels,
   onAddProject,
+  onSchedules,
   onSettings,
   onAddHost,
   onManageHosts,
@@ -141,6 +145,17 @@ export function SidebarFooterOverflowMenu({
           >
             {labels.hosts}
           </DropdownMenuSubTrigger>
+        );
+      case "schedules":
+        return (
+          <DropdownMenuItem
+            key={action}
+            testID="sidebar-schedules"
+            leading={schedulesLeading}
+            onSelect={onSchedules}
+          >
+            {labels.schedules}
+          </DropdownMenuItem>
         );
       case "help":
         return (

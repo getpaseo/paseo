@@ -15,7 +15,7 @@ import {
   ScrollView,
   View,
   type CellRendererProps,
-  type LayoutChangeEvent,
+  type ViewStyle,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
@@ -23,11 +23,14 @@ import { createStore } from "zustand/vanilla";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
-import { useSidebarJump } from "./sidebar-jump";
+import { finishSidebarJump, useSidebarJump, type SidebarJump } from "./sidebar-jump";
+import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { isNative } from "@/constants/platform";
 
 interface RowReveal {
+  jump?: SidebarJump;
+  expandIfClipped?: () => boolean;
   key: string;
   projectKey?: string;
   complete: boolean;
@@ -39,9 +42,15 @@ export function createSidebarRowRevealStore() {
 export const SidebarRowRevealContext = createContext<ReturnType<
   typeof createSidebarRowRevealStore
 > | null>(null);
-const RevealContext = createContext<
-  ((block: View, isCurrent?: () => boolean) => Promise<boolean>) | null
->(null);
+interface RowFollow {
+  target: RowReveal;
+  current: () => boolean;
+  retry: () => void;
+}
+
+const RevealContext = createContext<((block: View, follow?: RowFollow) => Promise<void>) | null>(
+  null,
+);
 
 /** A request survives a folded section mounting its row, and is consumed only after layout. */
 export function useSidebarRevealRow(key: string, dragRef?: (node: unknown) => void) {
@@ -74,12 +83,17 @@ export function useSidebarRevealRow(key: string, dragRef?: (node: unknown) => vo
       frame = requestAnimationFrame(async () => {
         const view = node.current;
         // A newer jump may already be queued before the panel commits its new target.
-        const current = () =>
-          active &&
-          node.current === view &&
-          readTarget() === target &&
-          !useSidebarJump.getState().pending;
-        if (view && !target.complete && (await reveal(view, current))) target.complete = true;
+        const current = () => {
+          const pending = useSidebarJump.getState().pending;
+          return (
+            active &&
+            node.current === view &&
+            readTarget() === target &&
+            (!pending || pending === target.jump)
+          );
+        };
+        if (view && !target.complete && current())
+          await reveal(view, { target, current, retry: measureRow });
       });
     };
     retry.current = measureRow;
@@ -105,6 +119,11 @@ function FillingCell({ children, style, onLayout }: CellRendererProps<number>) {
 
 const FILL = { flexGrow: 1 } as const;
 const NATIVE_FILL_PROPS = { CellRendererComponent: FillingCell } as object;
+// Web vertical ScrollViews default to touch-action: auto, which makes Chromium
+// fire pointercancel on horizontal swipes instead of letting closeGesture run.
+const WEB_VIEWPORT_TOUCH_STYLE = isNative
+  ? undefined
+  : ({ touchAction: "pan-y" } as unknown as ViewStyle);
 
 interface VerticalBounds {
   y: number;
@@ -119,41 +138,39 @@ function isRowClipped(row: VerticalBounds, viewport: VerticalBounds, bottomOverl
   );
 }
 
+async function measureRowBounds(viewport: View | null, content: View | null, row: View) {
+  const [frame, list, item] = await Promise.all([
+    measure(viewport),
+    measure(content),
+    measure(row),
+  ]);
+  return frame?.height && list && item?.height
+    ? { viewport: frame, content: list, group: item }
+    : null;
+}
+
+function rowJumpLayout(
+  row: VerticalBounds,
+  viewport: VerticalBounds,
+  content: VerticalBounds,
+  tail: VerticalBounds,
+  bottomOverlap: number,
+  wasAligned: boolean,
+) {
+  const alignTop = wasAligned || isRowClipped(row, viewport, bottomOverlap);
+  const offset = alignTop ? Math.max(0, row.y - content.y) : viewport.y - content.y;
+  // Top-aligning the last rows requires extra room beyond the natural content.
+  const room =
+    offset > 0.5 ? Math.max(0, Math.ceil(content.y + offset + viewport.height - tail.y)) : 0;
+  return { alignTop, offset, room, needsLayout: offset > content.height - viewport.height + 0.5 };
+}
+
 function measure(view: View | null): Promise<VerticalBounds | null> {
   if (!view) return Promise.resolve(null);
   return new Promise((resolve) => {
     view.measureInWindow((_x, y, _width, height) => resolve({ y, height }));
   });
 }
-
-/**
- * How far the list's rows run past the bottom of its visible area, in pixels: negative when they
- * end above it. The scroll writes it; whatever covers the list's bottom reads it.
- */
-interface RowsPastBottom {
-  get: () => number;
-  set: (pixels: number) => void;
-  subscribe: (listener: () => void) => () => void;
-}
-
-function createRowsPastBottom(): RowsPastBottom {
-  let pixels = 0;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => pixels,
-    set: (next) => {
-      if (next === pixels) return;
-      pixels = next;
-      for (const listener of listeners) listener();
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
-}
-
-const RowsPastBottomContext = createContext<RowsPastBottom | null>(null);
 
 /**
  * What floats over the bottom of the sidebar list, in pixels from the list's bottom edge: `list`
@@ -167,6 +184,7 @@ export interface SidebarListBottomInsets {
 
 const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
 const BottomInsetsContext = createContext<SidebarListBottomInsets>(NO_BOTTOM_INSETS);
+const TopScrimHeightContext = createContext<number>(0);
 
 /** Declares controls floating over the sidebar list's bottom edge. */
 export function SidebarListBottomInsetsProvider({
@@ -177,6 +195,17 @@ export function SidebarListBottomInsetsProvider({
   children: ReactNode;
 }) {
   return <BottomInsetsContext.Provider value={insets}>{children}</BottomInsetsContext.Provider>;
+}
+
+/** Declares the height of the top dissolve scrim over the sidebar scroll viewport. */
+export function SidebarListTopScrimProvider({
+  height,
+  children,
+}: {
+  height: number;
+  children: ReactNode;
+}) {
+  return <TopScrimHeightContext.Provider value={height}>{children}</TopScrimHeightContext.Provider>;
 }
 
 export function useSidebarListBottomInsets(): SidebarListBottomInsets {
@@ -193,89 +222,13 @@ export function SidebarListExtentProvider({
   children: ReactNode;
   bottomOverlap?: number;
 }) {
-  const [rowsPastBottom] = useState(createRowsPastBottom);
   return (
-    <RowsPastBottomContext.Provider value={rowsPastBottom}>
-      <BottomOverlapContext.Provider value={bottomOverlap}>
-        {children}
-      </BottomOverlapContext.Provider>
-    </RowsPastBottomContext.Provider>
-  );
-}
-
-// Layout rounds to fractions of a pixel; a row cut by less than this is not cut.
-const CUT_TOLERANCE = 1;
-
-/**
- * Whether the list has rows out of sight under something covering the bottom `cover` pixels of
- * its visible area. A scroll at its end with room to spare has none.
- */
-export function useSidebarListRowsCutOff(cover: number): boolean {
-  const rowsPastBottom = useContext(RowsPastBottomContext);
-  const getSnapshot = useCallback(
-    () => (rowsPastBottom ? rowsPastBottom.get() > CUT_TOLERANCE - cover : false),
-    [rowsPastBottom, cover],
-  );
-  return useSyncExternalStore(
-    rowsPastBottom?.subscribe ?? subscribeToNothing,
-    getSnapshot,
-    getSnapshot,
+    <BottomOverlapContext.Provider value={bottomOverlap}>{children}</BottomOverlapContext.Provider>
   );
 }
 
 function subscribeToNothing() {
   return () => {};
-}
-
-/**
- * Keeps the shared extent current: where the rows end, how tall the visible area is, and how far
- * it is scrolled. Native lists report the scroll when it settles; their container owns `onScroll`.
- * A list that shrinks under its scroll position, or one scrolled to a group it reveals, reports
- * no scroll at all, so the offset is capped at the furthest the content can scroll and a reveal
- * records where it scrolled.
- */
-function useRowsPastBottomReporter() {
-  const rowsPastBottom = useContext(RowsPastBottomContext);
-  const extent = useRef({ rowsEnd: 0, viewport: 0, content: 0, scrolled: 0 });
-  const report = useCallback(() => {
-    const { rowsEnd, viewport, content, scrolled } = extent.current;
-    const offset = Math.min(scrolled, Math.max(0, content - viewport));
-    rowsPastBottom?.set(rowsEnd - offset - viewport);
-  }, [rowsPastBottom]);
-  const scrolledTo = useCallback(
-    (offset: number) => {
-      extent.current.scrolled = offset;
-      report();
-    },
-    [report],
-  );
-  const onContentSizeChange = useCallback(
-    (_width: number, height: number) => {
-      extent.current.content = height;
-      report();
-    },
-    [report],
-  );
-  const onViewportLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      extent.current.viewport = event.nativeEvent.layout.height;
-      report();
-    },
-    [report],
-  );
-  const onRowsLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      extent.current.rowsEnd = event.nativeEvent.layout.y + event.nativeEvent.layout.height;
-      report();
-    },
-    [report],
-  );
-  const onScroll = useCallback(
-    (event: NativeSyntheticEvent<NativeScrollEvent>) =>
-      scrolledTo(event.nativeEvent.contentOffset.y),
-    [scrolledTo],
-  );
-  return { onViewportLayout, onRowsLayout, onContentSizeChange, onScroll, scrolledTo };
 }
 
 /** The scrolling body of the sidebar list. */
@@ -298,78 +251,75 @@ export function SidebarListScroll({
   const [tailHeight, setTailHeight] = useState(0);
   const tailStyle = useMemo(() => ({ height: tailHeight }), [tailHeight]);
   const scrollRef = useRef<ScrollView>(null);
-  const extent = useRowsPastBottomReporter();
   const bottomOverlap = useContext(BottomOverlapContext) + useSidebarListBottomInsets().list;
   const overlapRef = useRef(bottomOverlap);
   const overlapStyle = useMemo(() => ({ height: bottomOverlap }), [bottomOverlap]);
-  const {
-    scrolledTo,
-    onScroll: reportScroll,
-    onViewportLayout: reportViewport,
-    onContentSizeChange: reportContentSize,
-  } = extent;
-
   // Opening a workspace can resize the list again after the row first appears (e.g. Archived
   // measures its footer). Keep that row visible across the resize until the user scrolls away.
   const lastReveal = useRef<{
     block: View;
-    current: () => boolean;
+    follow: RowFollow;
     offset: number;
     alignTop: boolean;
   } | null>(null);
   const measurement = useRef(0);
-  const reveal = useCallback(
-    async (block: View, isCurrent?: () => boolean) => {
-      const revision = ++measurement.current;
-      const [viewport, content, group, tail] = await Promise.all([
-        measure(viewportRef.current),
-        measure(contentRef.current),
-        measure(block),
-        isCurrent ? measure(tailRef.current) : null,
-      ]);
-      if (
-        revision !== measurement.current ||
-        !viewport?.height ||
-        !content ||
-        !group?.height ||
-        (isCurrent && !isCurrent())
-      )
-        return false;
-      const offset = viewport.y - content.y;
-      let next = offset;
-      if (isCurrent) {
-        if (!tail) return false;
-        const alignTop =
-          isRowClipped(group, viewport, overlapRef.current) ||
-          (lastReveal.current?.current === isCurrent && lastReveal.current.alignTop);
-        if (alignTop) next = Math.max(0, group.y - content.y);
-
-        // Without room below the final rows, both scroll views clamp a top-aligned jump.
-        const room =
-          next > 0.5 ? Math.max(0, Math.ceil(content.y + next + viewport.height - tail.y)) : 0;
-        setTailHeight(room);
-        // If the scroll range needs to grow, the tail's onLayout retries the jump.
-        if (next > content.height - viewport.height + 0.5) next = offset;
-        lastReveal.current = { block, current: isCurrent, offset: next, alignTop };
-      } else {
-        lastReveal.current = null;
-        next += Math.max(
-          0,
-          Math.min(group.y + group.height - viewport.y - viewport.height, group.y - viewport.y),
-        );
+  const rowStore = useContext(SidebarRowRevealContext);
+  const reveal = useCallback(async (block: View, follow?: RowFollow) => {
+    const revision = ++measurement.current;
+    const [bounds, tail] = await Promise.all([
+      measureRowBounds(viewportRef.current, contentRef.current, block),
+      follow ? measure(tailRef.current) : null,
+    ]);
+    if (!bounds || revision !== measurement.current || (follow && !follow.current())) return;
+    const { viewport, content, group } = bounds;
+    const offset = viewport.y - content.y;
+    let next = offset;
+    if (follow) {
+      if (!tail) return;
+      const last = lastReveal.current;
+      const {
+        alignTop,
+        offset: destination,
+        room,
+        needsLayout,
+      } = rowJumpLayout(
+        group,
+        viewport,
+        content,
+        tail,
+        overlapRef.current,
+        last?.follow.target === follow.target && last.alignTop,
+      );
+      if (alignTop && !follow.target.complete && follow.target.expandIfClipped?.()) {
+        follow.retry();
+        return;
       }
-      if (Math.abs(next - offset) > 0.5) {
-        scrollRef.current?.scrollTo({ y: next, animated: !isCurrent });
-        scrolledTo(next);
+      setTailHeight(room);
+      if (needsLayout) {
+        lastReveal.current = { block, follow, offset, alignTop };
+        return; // Retry once the tail has enlarged the scroll range.
       }
-      return true;
-    },
-    [scrolledTo],
-  );
+      next = destination;
+      lastReveal.current = { block, follow, offset: next, alignTop };
+    } else {
+      lastReveal.current = null;
+      next += Math.max(
+        0,
+        Math.min(group.y + group.height - viewport.y - viewport.height, group.y - viewport.y),
+      );
+    }
+    if (Math.abs(next - offset) > 0.5) {
+      scrollRef.current?.scrollTo({ y: next, animated: !follow });
+    }
+    if (follow) {
+      follow.target.complete = true;
+      finishSidebarJump(follow.target.jump);
+    }
+  }, []);
 
   const followLastReveal = useCallback(() => {
     const last = lastReveal.current;
-    if (last?.current()) void reveal(last.block, last.current);
+    if (last?.follow.current()) void reveal(last.block, last.follow);
   }, [reveal]);
   useLayoutEffect(() => {
     const previous = overlapRef.current;
@@ -377,46 +327,47 @@ export function SidebarListScroll({
     if (bottomOverlap > previous) followLastReveal();
   }, [bottomOverlap, followLastReveal]);
 
-  const onNativeContentSizeChange = useCallback(
-    (width: number, height: number) => {
-      reportContentSize(width, height);
-      // As the native window fills around a distant destination, measured cells replace
-      // estimated spacer heights. Re-check the row until the user takes over the scroll.
-      followLastReveal();
-    },
-    [reportContentSize, followLastReveal],
-  );
   const stopFollowing = useCallback(() => {
     ++measurement.current;
     lastReveal.current = null;
   }, []);
 
-  const onViewportLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      reportViewport(event);
-      followLastReveal();
-    },
-    [reportViewport, followLastReveal],
-  );
+  const onDragStart = useCallback(() => {
+    stopFollowing();
+    const request = rowStore?.getState().request;
+    if (request) {
+      rowStore?.setState({ request: null });
+      finishSidebarJump(request.jump);
+    }
+  }, [rowStore, stopFollowing]);
+
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
       const last = lastReveal.current;
-      if (last && Math.abs(event.nativeEvent.contentOffset.y - last.offset) > 1) stopFollowing();
-      reportScroll(event);
+      if (last && Math.abs(contentOffset.y - last.offset) > 1) stopFollowing();
+      if (
+        tailHeight &&
+        !lastReveal.current?.follow.current() &&
+        contentOffset.y <=
+          Math.max(0, contentSize.height - layoutMeasurement.height - tailHeight) + 0.5
+      )
+        setTailHeight(0);
     },
-    [reportScroll, stopFollowing],
+    [stopFollowing, tailHeight],
+  );
+
+  const topScrimHeight = useContext(TopScrimHeightContext);
+  const topScrimStyle = useMemo(
+    () => (topScrimHeight > 0 ? [styles.topScrim, { height: topScrimHeight }] : null),
+    [topScrimHeight],
   );
 
   const content = (
     <View ref={contentRef} style={FILL} collapsable={false}>
-      {/* Measured on its own, without the fill and the room left for toasts: where the rows end.
-          Web reports a view's layout only when its size changes, so what leads the rows is inside
-          this box too. */}
-      <View onLayout={extent.onRowsLayout} collapsable={false}>
-        {leading}
-        <View style={styles.rows}>
-          <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
-        </View>
+      {leading}
+      <View style={styles.rows}>
+        <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
       </View>
       <SidebarToastClearance />
       {bottomOverlap > 0 ? <View style={overlapStyle} /> : null}
@@ -425,7 +376,7 @@ export function SidebarListScroll({
   );
 
   return (
-    <View ref={viewportRef} style={styles.viewport} collapsable={false} onLayout={onViewportLayout}>
+    <View ref={viewportRef} style={styles.viewport} collapsable={false} onLayout={followLastReveal}>
       {isNative ? (
         <NestableScrollContainer
           // NestableScrollContainer forwards props to an RNGH FlatList. Keep vertical scroll and
@@ -438,8 +389,8 @@ export function SidebarListScroll({
           style={styles.viewport}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onContentSizeChange={onNativeContentSizeChange}
-          onScrollBeginDrag={stopFollowing}
+          onContentSizeChange={followLastReveal}
+          onScrollBeginDrag={onDragStart}
           onScrollEndDrag={onScroll}
           onMomentumScrollEnd={onScroll}
           testID={testID}
@@ -449,10 +400,9 @@ export function SidebarListScroll({
       ) : (
         <ScrollView
           ref={scrollRef}
-          style={styles.viewport}
+          style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onContentSizeChange={extent.onContentSizeChange}
           onScroll={onScroll}
           scrollEventThrottle={16}
           testID={testID}
@@ -460,6 +410,15 @@ export function SidebarListScroll({
           {content}
         </ScrollView>
       )}
+      {topScrimStyle ? (
+        <EdgeFade
+          edge="top"
+          solidFraction={0}
+          backdrop="surfaceSidebar"
+          style={topScrimStyle}
+          testID="sidebar-top-scrim"
+        />
+      ) : null}
     </View>
   );
 }
@@ -496,5 +455,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   rows: {
     paddingHorizontal: theme.spacing[2],
+  },
+  topScrim: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
   },
 }));

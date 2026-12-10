@@ -104,8 +104,9 @@ export const FloatingActionButton = forwardRef<View, FloatingActionButtonProps>(
 
 /**
  * Icon buttons sharing one floating chrome, sized by its buttons. Style each with the `floating`
- * icon-button chrome: one pitch wide and the chrome's height, so the buttons meet edge to edge and
- * the end glyphs centre half a control in from the chrome's ends.
+ * icon-button chrome: a `40×40` circle centred inside the `46px` interior with a uniform `3px`
+ * concentric inset, so the buttons meet edge to edge and the end glyphs centre half a control in
+ * from the chrome's ends.
  */
 export function FloatingCapsule({ children, testID }: { children: ReactNode; testID?: string }) {
   return (

@@ -9,6 +9,7 @@ import {
 import Search from "lucide-react-native/icons/search";
 import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -18,7 +19,6 @@ import {
   floatingChrome,
 } from "@/components/ui/floating-control";
 import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
-import { useIsCompactFormFactor } from "@/constants/layout";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
@@ -115,6 +115,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
     }, [value]);
 
     const isCompact = useIsCompactFormFactor();
+    const card = variant === "card";
     const leading = useMemo(() => {
       if (variant === "floating") {
         return (
@@ -147,10 +148,11 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       () => [
         styles.field,
         fullWidth && styles.fieldFullWidth,
-        variant === "card" && styles.fieldCard,
+        card && styles.fieldCard,
+        card && (isCompact ? styles.fieldCardCompact : styles.fieldCardWide),
         variant === "floating" && styles.fieldFloating,
       ],
-      [fullWidth, variant],
+      [card, fullWidth, isCompact, variant],
     );
 
     return (
@@ -233,8 +235,13 @@ const styles = StyleSheet.create((theme) => ({
     height: 46,
     minHeight: 46,
     paddingVertical: 0,
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
     borderRadius: theme.borderRadius.lg,
+  },
+  fieldCardCompact: {
+    paddingHorizontal: theme.spacing[4],
+  },
+  fieldCardWide: {
+    paddingHorizontal: theme.spacing[3],
   },
   // Drawn after the focus state, so the chrome stays the floating chrome's while typing: no focus
   // ring, and the hairline keeps its colour.

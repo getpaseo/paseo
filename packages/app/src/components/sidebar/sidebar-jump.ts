@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { createSidebarRowRevealStore } from "./sidebar-list-scroll";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 
-interface SidebarJump {
+export interface SidebarJump {
   kind: "workspace" | "project";
   key: string;
 }
@@ -12,21 +12,43 @@ export const useSidebarJump = create<{ pending: SidebarJump | null }>(() => ({ p
 export function takeSidebarJump(
   pending: SidebarJump,
   rows: ReturnType<typeof createSidebarRowRevealStore>,
-  target: { groupMode: SidebarGroupMode; visibleWorkspaceKey: string | null; projectKey?: string },
+  target: {
+    groupMode: SidebarGroupMode;
+    visibleWorkspaceKey: string | null;
+    projectKey?: string;
+    expandIfClipped?: () => boolean;
+  },
 ): boolean {
   if (useSidebarJump.getState().pending !== pending) return false;
   const isProject = pending.kind === "project";
-  if (isProject ? target.groupMode !== "project" : target.visibleWorkspaceKey !== pending.key) {
+  if (
+    isProject
+      ? target.groupMode !== "project" || target.projectKey !== pending.key
+      : target.visibleWorkspaceKey !== pending.key
+  ) {
     rows.setState({ request: null });
     return false;
   }
+  const previous = rows.getState().request;
+  if (
+    previous?.jump === pending &&
+    previous.projectKey === target.projectKey &&
+    previous.expandIfClipped === target.expandIfClipped
+  )
+    return true;
   rows.setState({
     request: {
+      jump: pending,
+      expandIfClipped: target.expandIfClipped,
       key: `${pending.kind}:${pending.key}`,
       projectKey: isProject ? pending.key : target.projectKey,
       complete: false,
     },
   });
-  useSidebarJump.setState({ pending: null });
   return true;
+}
+
+export function finishSidebarJump(jump?: SidebarJump) {
+  if (jump && useSidebarJump.getState().pending === jump)
+    useSidebarJump.setState({ pending: null });
 }

@@ -217,6 +217,21 @@ test("a workspace jump opens its project and scrolls the row into the sidebar", 
       const row = await requireBox(sidebarRow(page, subject.workspaceId));
       expect(Math.abs(row.y - (await requireBox(scroll)).y)).toBeLessThanOrEqual(1);
     }).toPass({ timeout: 10000 });
+
+    await header.click();
+    await expect(header).toHaveAttribute("aria-expanded", "false");
+    const peek = sidebarRow(page, subject.workspaceId);
+    await peek.scrollIntoViewIfNeeded();
+    await expectInsideFlyout(scroll, peek);
+    const previousOffset = await scroll.evaluate((node) => node.scrollTop);
+    await openCommandCenterWithShortcut(page);
+    await panel.getByTestId("command-center-input").fill("Navigation target");
+    await panel
+      .getByTestId(`command-center-workspace-${getServerId()}:${subject.workspaceId}`)
+      .click();
+    await expect(panel).toBeHidden();
+    await expect(header).toHaveAttribute("aria-expanded", "false");
+    expect(await scroll.evaluate((node) => node.scrollTop)).toBe(previousOffset);
   } finally {
     await subject.cleanup();
     await projects.cleanup();

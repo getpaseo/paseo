@@ -90,7 +90,7 @@ function placeCard(page: Page, place: string): Locator {
 }
 
 async function expectPlaceCards(page: Page, places: string[]) {
-  for (const place of ["listTop", "plugins", "more", "header", "footer"]) {
+  for (const place of ["plugins", "more", "header", "footer"]) {
     await expect(placeCard(page, place)).toHaveCount(places.includes(place) ? 1 : 0);
   }
 }
@@ -135,9 +135,7 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
     for (const cleanup of cleanups.toReversed()) await cleanup();
   });
 
-  test("a stock phone shows Sidebar view and Top of list, and More keeps Schedules", async ({
-    page,
-  }) => {
+  test("a stock phone shows Sidebar view, and More keeps Usage and Schedules", async ({ page }) => {
     await page.setViewportSize(PHONE);
     await page.addInitScript(() => {
       localStorage.setItem(
@@ -146,26 +144,25 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
       );
     });
     await openSidebarSettings(page);
-    await expectPlaceCards(page, ["listTop"]);
-    await expect(placeCard(page, "listTop").getByTestId("sidebar-nav-move-up-usage")).toHaveCount(
-      0,
-    );
+    await expectPlaceCards(page, []);
     await qaScreenshot(page, "phone-stock-settings");
 
     await openPhoneSidebar(page, workspaceId);
+    await expect(page.locator('[data-testid="sidebar-phone-logo"]:visible')).toBeVisible();
     await qaScreenshot(page, "phone-stock-sidebar");
     await openMoreSheet(page);
+    await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toBeVisible();
     await expect(page.locator('[data-testid="sidebar-schedules"]:visible')).toBeVisible();
     await qaScreenshot(page, "phone-stock-more");
 
     await page.setViewportSize(DESKTOP);
     await openSidebarSettings(page);
-    await expectPlaceCards(page, ["header", "footer"]);
+    await expectPlaceCards(page, ["footer"]);
     await qaScreenshot(page, "desktop-stock-settings");
 
     // Crossing the width class switches the page with the sidebar, without a reload.
     await page.setViewportSize(PHONE);
-    await expectPlaceCards(page, ["listTop"]);
+    await expectPlaceCards(page, []);
   });
 
   test("one header plugin adds a Plugins card", async ({ page }) => {
@@ -174,7 +171,7 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
     await gotoWorkspace(page, workspaceId);
     await approveClientPluginsInUi(page, [INBOX]);
     await openSidebarSettings(page);
-    await expectPlaceCards(page, ["listTop", "plugins"]);
+    await expectPlaceCards(page, ["plugins"]);
     // One pill has nothing to reorder, so its row has no arrows.
     await expect(placeCard(page, "plugins").getByTestId(/^sidebar-nav-move-/)).toHaveCount(0);
     await qaScreenshot(page, "phone-one-plugin-settings");
@@ -191,7 +188,7 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
     await gotoWorkspace(page, workspaceId);
     await approveClientPluginsInUi(page, [INBOX, DEPLOYS]);
     await openSidebarSettings(page);
-    await expectPlaceCards(page, ["listTop", "plugins", "more"]);
+    await expectPlaceCards(page, ["plugins", "more"]);
     const plugins = placeCard(page, "plugins");
     const inboxKey = `plugin:${INBOX}:inbox`;
     const deploysKey = `plugin:${DEPLOYS}:deploys`;

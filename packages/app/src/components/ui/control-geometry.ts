@@ -41,6 +41,7 @@ export {
   controlSizingForLayout,
   mapLayout,
   resolveControlSizing,
+  resolveLayoutValue,
   TOUCH_TARGET,
   type ControlSizing,
   type ControlSizingFacts,
@@ -80,8 +81,8 @@ export const HEADER_CONTROL_HEIGHT = bySizing({
 
 /**
  * Square icon-only buttons. Touch-sized, every icon button is one touch target; pointer-sized,
- * header buttons are larger than toolbar buttons. A floating button is one pitch of a floating
- * capsule wide, and as tall as the chrome it sits in, such as the phone sidebar's capsule.
+ * header buttons are larger than toolbar buttons. A floating button is one floating capsule pitch
+ * square (`40×40`), centred inside the capsule's `46px` interior with a `3px` concentric inset.
  */
 export const ICON_BUTTON_SIZES = {
   large: { touch: TOUCH_TARGET, pointer: POINTER_HEADER_CONTROL_HEIGHT },
@@ -270,6 +271,22 @@ export const SWITCH_HEIGHT = bySizing({
   touch: SWITCH_TOUCH.trackHeight,
   pointer: SWITCH_POINTER.trackHeight,
 });
+
+/**
+ * Standard card-row rail geometry (padding + switch-matched minHeight) shared by settings rows
+ * and non-settings card list/skeleton rows so their rails and heights stay in lockstep.
+ */
+export function createCardRowGeometry(theme: Theme) {
+  return {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    justifyContent: "space-between" as const,
+    paddingVertical: theme.spacing[4],
+    paddingHorizontal: theme.spacing[4],
+    // As tall as a row holding a switch, so rows with and without one line up.
+    minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
+  };
+}
 
 /**
  * A switch follows the same two sizes as every other control. Its thumb travel feeds an

@@ -27,7 +27,6 @@ import {
   archiveInOrder,
   expectArchivedGroup,
   expectArchivedGroupInReach,
-  expectFadeOnArchivedEdge,
   expectUnarchiving,
   expectArchivedList,
   expectRowsMarkedArchivedOnlyForScreenReaders,
@@ -39,7 +38,6 @@ import {
   listCutOffFade,
   liveListScrollOffset,
   pointAtArchivedHeader,
-  recordArchivedEdge,
   refuseFirstUnarchiveAndHoldSecond,
   liveRow,
   scrollLiveList,
@@ -383,22 +381,14 @@ test.describe("Sidebar Archived group", () => {
       await expect(archivedHeader(page)).toBeInViewport({ ratio: 1 });
     });
 
-    await test.step("the list fades into Archived only while rows run on under it", async () => {
+    await test.step("the list runs cleanly to Archived with no cut-off fade scrim at any scroll position", async () => {
       await scrollLiveList(page, "top");
-      await expect(listCutOffFade(page)).toBeAttached();
+      await expect(listCutOffFade(page)).toHaveCount(0);
       await scrollLiveList(page, "end");
       await expect(listCutOffFade(page)).toHaveCount(0);
     });
 
-    await test.step("the fade rides Archived's top edge while it opens and closes over rows", async () => {
-      await scrollLiveList(page, "top");
-      const pointer = await pointAtArchivedHeader(page);
-      expectFadeOnArchivedEdge(await recordArchivedEdge(page, pointer, 2), "always");
-      await scrollLiveList(page, "end");
-      expectFadeOnArchivedEdge(await recordArchivedEdge(page, pointer, 2), "while-rows-are-up");
-    });
-
-    await test.step("Archived opens and closes under one pointer, and leaves the list where it was", async () => {
+    await test.step("Archived opens and closes under one pointer, leaves the list where it was, and keeps zero fade scrim", async () => {
       const offset = await liveListScrollOffset(page);
       expect(offset).toBeGreaterThan(0);
       const pointer = await pointAtArchivedHeader(page);
@@ -406,8 +396,7 @@ test.describe("Sidebar Archived group", () => {
       await expectArchivedGroup(page, "open", ["Old task"]);
       await expect(archivedRow(page, archived)).toBeInViewport({ ratio: 1 });
       expect(await liveListScrollOffset(page)).toBe(offset);
-      // The open group covers the list's last rows.
-      await expect(listCutOffFade(page)).toBeAttached();
+      await expect(listCutOffFade(page)).toHaveCount(0);
       await page.mouse.click(pointer.x, pointer.y);
       await expectArchivedGroup(page, "closed", []);
       expect(await liveListScrollOffset(page)).toBe(offset);

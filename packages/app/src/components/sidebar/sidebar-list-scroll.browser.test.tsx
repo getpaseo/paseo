@@ -21,7 +21,10 @@ function Row({ id }: { id: string }) {
   return <View {...reveal} testID={id} style={rowStyle} />;
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useSidebarJump.setState({ pending: null });
+});
 
 it.each([true, false])(
   "ignores an older measurement when the next workspace is visible: %s",
@@ -169,3 +172,81 @@ it("top-aligns a previously visible row when Archived grows over it", async () =
   tree.rerender(list(64));
   await waitFor(() => expect(scroll.scrollTop).toBe(110));
 });
+
+it.each(["workspace", "project"] as const)(
+  "retries an unmeasured %s jump after reopening",
+  async (kind) => {
+    const store = createSidebarRowRevealStore();
+    const jump = { kind, key: "last" };
+    const key = kind + ":last";
+    const tree = render(
+      <View style={containerStyle}>
+        <SidebarRowRevealContext.Provider value={store}>
+          <SidebarListScroll testID="scroll">
+            <View style={gapStyle} />
+            <Row id={key} />
+          </SidebarListScroll>
+        </SidebarRowRevealContext.Provider>
+      </View>,
+    );
+    const placement = {
+      groupMode: "project" as const,
+      visibleWorkspaceKey: "last",
+      projectKey: "last",
+    };
+    act(() => {
+      useSidebarJump.setState({ pending: jump });
+      if (kind === "project") {
+        expect(takeSidebarJump(jump, store, { ...placement, projectKey: undefined })).toBe(false);
+        expect(store.getState().request).toBeNull();
+      }
+      expect(takeSidebarJump(jump, store, placement)).toBe(true);
+      store.setState({ request: null }); // Drawer closes before the scheduled measurement.
+    });
+    expect(useSidebarJump.getState().pending).toBe(jump);
+    expect(tree.getByTestId("scroll").scrollTop).toBe(0);
+    act(() => {
+      takeSidebarJump(jump, store, placement);
+    });
+    await waitFor(() => expect(useSidebarJump.getState().pending).toBeNull());
+    const scroll = tree.getByTestId("scroll");
+    expect(scroll.scrollTop).toBe(gapStyle.height);
+    const naturalMax = gapStyle.height + rowStyle.height - containerStyle.height;
+    scroll.scrollTop = naturalMax + 10;
+    await waitFor(() => expect(scroll.scrollTop).toBe(naturalMax + 10));
+    scroll.scrollTop = naturalMax - 10;
+    await waitFor(() => expect(scroll.scrollHeight - scroll.clientHeight).toBe(naturalMax));
+    expect(scroll.scrollTop).toBe(naturalMax - 10);
+  },
+);
+
+it.each([true, false])(
+  "measures the selected peek before unfolding its section (visible: %s)",
+  async (visible) => {
+    const store = createSidebarRowRevealStore();
+    const expand = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const tree = render(
+      <View style={containerStyle}>
+        <SidebarRowRevealContext.Provider value={store}>
+          <SidebarListScroll testID="scroll">
+            <View style={visible ? beforeRow : gapStyle} />
+            <Row id="workspace:peek" />
+            <View style={gapStyle} />
+          </SidebarListScroll>
+        </SidebarRowRevealContext.Provider>
+      </View>,
+    );
+    const pending = { kind: "workspace" as const, key: "peek" };
+    act(() => {
+      useSidebarJump.setState({ pending });
+      takeSidebarJump(pending, store, {
+        groupMode: "project",
+        visibleWorkspaceKey: "peek",
+        expandIfClipped: expand,
+      });
+    });
+    await waitFor(() => expect(useSidebarJump.getState().pending).toBeNull());
+    expect(expand).toHaveBeenCalledTimes(visible ? 0 : 2);
+    expect(tree.getByTestId("scroll").scrollTop).toBe(visible ? 0 : gapStyle.height);
+  },
+);
