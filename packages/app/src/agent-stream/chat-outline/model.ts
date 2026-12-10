@@ -1,9 +1,174 @@
 import type { AgentTimelinePromptIndexPayload } from "@getpaseo/client/internal/daemon-client";
+import {
+  CHAT_OUTLINE_LIST_HEIGHT,
+  CHAT_OUTLINE_LIST_PADDING_Y,
+  CHAT_OUTLINE_LIST_ROW_HEIGHT,
+  CHAT_OUTLINE_LIST_VIEWPORT_MARGIN,
+  CHAT_OUTLINE_LIST_VISIBLE_ROWS,
+  CHAT_OUTLINE_LIST_WIDTH,
+  CHAT_OUTLINE_MAX_TICKS,
+  CHAT_OUTLINE_POPOVER_GAP,
+} from "./geometry";
+
+export { CHAT_OUTLINE_MAX_TICKS };
 
 export type ChatOutlinePrompt = AgentTimelinePromptIndexPayload["prompts"][number];
 
+export interface ChatOutlineTickRange {
+  tickIndex: number;
+  start: number;
+  end: number;
+}
+
 export function shouldAcceptPromptIndexEpoch(timelineEpoch: string, indexEpoch: string): boolean {
   return timelineEpoch === indexEpoch;
+}
+
+export function isLongChatOutline(promptCount: number): boolean {
+  return promptCount > CHAT_OUTLINE_MAX_TICKS;
+}
+
+/**
+ * Partitions `promptCount` prompts across `tickCount` proportional ticks so tick `k` covers
+ * `[floor(k * n / K), floor((k + 1) * n / K))`.
+ */
+export function resolveChatOutlineTickRange(
+  tickIndex: number,
+  promptCount: number,
+  tickCount = CHAT_OUTLINE_MAX_TICKS,
+): ChatOutlineTickRange {
+  if (promptCount <= 0 || tickCount <= 0) {
+    return { tickIndex: 0, start: 0, end: 0 };
+  }
+  const clampedTick = Math.max(0, Math.min(tickCount - 1, tickIndex));
+  const start = Math.floor((clampedTick * promptCount) / tickCount);
+  const end = Math.floor(((clampedTick + 1) * promptCount) / tickCount);
+  return { tickIndex: clampedTick, start, end };
+}
+
+/**
+ * Finds the 24-tick bucket that contains `activePromptIndex` in `O(1)` integer arithmetic.
+ * Returns `null` when there is no active prompt or the index is out of bounds.
+ */
+export function resolveActiveChatOutlineTick(
+  activePromptIndex: number,
+  promptCount: number,
+  tickCount = CHAT_OUTLINE_MAX_TICKS,
+): number | null {
+  if (
+    promptCount <= 0 ||
+    tickCount <= 0 ||
+    activePromptIndex < 0 ||
+    activePromptIndex >= promptCount
+  ) {
+    return null;
+  }
+  const tick = Math.floor(((activePromptIndex + 1) * tickCount - 1) / promptCount);
+  return Math.max(0, Math.min(tickCount - 1, tick));
+}
+
+/**
+ * Representative prompt index when clicking a range tick directly on the rail: endpoints jump
+ * to the first/last prompt, and intermediate ticks jump to the center of their range.
+ */
+export function resolveTickRepresentativePromptIndex(
+  tickIndex: number,
+  promptCount: number,
+  tickCount = CHAT_OUTLINE_MAX_TICKS,
+): number | null {
+  if (promptCount <= 0 || tickCount <= 0) {
+    return null;
+  }
+  const clampedTick = Math.max(0, Math.min(tickCount - 1, tickIndex));
+  if (clampedTick === 0) {
+    return 0;
+  }
+  if (clampedTick === tickCount - 1) {
+    return promptCount - 1;
+  }
+  const { start, end } = resolveChatOutlineTickRange(clampedTick, promptCount, tickCount);
+  if (end <= start) {
+    return Math.min(promptCount - 1, start);
+  }
+  return Math.floor((start + end - 1) / 2);
+}
+
+export function resolveOutlineListCenterIndex(range: ChatOutlineTickRange): number {
+  if (range.end <= range.start) {
+    return range.start;
+  }
+  return (range.start + range.end - 1) / 2;
+}
+
+export function computeOutlineListScrollTop(input: {
+  targetPromptIndex: number;
+  promptCount: number;
+  rowHeight?: number;
+  visibleRows?: number;
+}): number {
+  const rowHeight = input.rowHeight ?? CHAT_OUTLINE_LIST_ROW_HEIGHT;
+  const visibleRows = input.visibleRows ?? CHAT_OUTLINE_LIST_VISIBLE_ROWS;
+  const maxScrollTop = Math.max(0, input.promptCount - visibleRows) * rowHeight;
+  const rawScrollTop = Math.round(input.targetPromptIndex - (visibleRows - 1) / 2) * rowHeight;
+  return Math.max(0, Math.min(maxScrollTop, rawScrollTop));
+}
+
+export function computeOutlineListPopoverPosition(input: {
+  railRect: { right: number; top: number; height: number };
+  viewportRect: { top: number; bottom: number; right?: number };
+  popoverWidth?: number;
+  popoverHeight?: number;
+  gap?: number;
+  margin?: number;
+}): { left: number; top: number; height: number } {
+  const popoverWidth = input.popoverWidth ?? CHAT_OUTLINE_LIST_WIDTH;
+  const popoverHeight = input.popoverHeight ?? CHAT_OUTLINE_LIST_HEIGHT;
+  const gap = input.gap ?? CHAT_OUTLINE_POPOVER_GAP;
+  const margin = input.margin ?? CHAT_OUTLINE_LIST_VIEWPORT_MARGIN;
+
+  const availableHeight = Math.max(
+    CHAT_OUTLINE_LIST_ROW_HEIGHT + CHAT_OUTLINE_LIST_PADDING_Y * 2,
+    input.viewportRect.bottom - input.viewportRect.top - margin * 2,
+  );
+  const height = Math.min(popoverHeight, availableHeight);
+  const railCenterY = input.railRect.top + input.railRect.height / 2;
+  const minTop = input.viewportRect.top + margin;
+  const maxTop = Math.max(minTop, input.viewportRect.bottom - height - margin);
+  const top = Math.max(minTop, Math.min(maxTop, Math.round(railCenterY - height / 2)));
+
+  const rawLeft = Math.round(input.railRect.right + gap);
+  const left =
+    input.viewportRect.right !== undefined && input.viewportRect.right > 0
+      ? Math.min(
+          rawLeft,
+          Math.max(margin, Math.round(input.viewportRect.right - popoverWidth - margin)),
+        )
+      : rawLeft;
+
+  return { left, top, height };
+}
+
+export function computeOutlineListVirtualSlice(input: {
+  scrollTop: number;
+  viewportHeight: number;
+  itemCount: number;
+  rowHeight?: number;
+  paddingY?: number;
+  overscan?: number;
+}): { startIndex: number; endIndex: number; totalHeight: number } {
+  const rowHeight = input.rowHeight ?? CHAT_OUTLINE_LIST_ROW_HEIGHT;
+  const paddingY = input.paddingY ?? CHAT_OUTLINE_LIST_PADDING_Y;
+  const overscan = input.overscan ?? 6;
+  const totalHeight = input.itemCount * rowHeight;
+  if (input.itemCount <= 0) {
+    return { startIndex: 0, endIndex: 0, totalHeight: 0 };
+  }
+  const contentScrollTop = Math.max(0, input.scrollTop - paddingY);
+  const firstVisible = Math.floor(contentScrollTop / rowHeight);
+  const visibleCount = Math.ceil(input.viewportHeight / rowHeight) + 1;
+  const startIndex = Math.max(0, firstVisible - overscan);
+  const endIndex = Math.min(input.itemCount, firstVisible + visibleCount + overscan);
+  return { startIndex, endIndex, totalHeight };
 }
 
 /**
