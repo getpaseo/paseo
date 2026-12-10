@@ -14,6 +14,8 @@ export function isWindowsCommandScript(
   return platform === "win32" && (extension === ".cmd" || extension === ".bat");
 }
 
+const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
 /**
  * Find a bare command name the way cmd.exe would on `PATH`, trying each `PATHEXT` extension. The
  * current directory is not searched. Returns undefined for a name with a path or an extension, and
@@ -21,7 +23,7 @@ export function isWindowsCommandScript(
  */
 export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string | undefined {
   if (name.includes("/") || name.includes("\\") || extname(name)) return undefined;
-  const extensions = (readWindowsEnv(env, "PATHEXT") || ".COM;.EXE;.BAT;.CMD")
+  const extensions = (readWindowsEnv(env, "PATHEXT") || DEFAULT_WINDOWS_PATHEXT)
     .split(";")
     .filter(Boolean);
   const directories = (readWindowsEnv(env, "PATH") ?? "").split(";");
