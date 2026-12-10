@@ -414,6 +414,30 @@ describe("plugin registry", () => {
     expect(xml).toContain("<loc>https://paseo.sh/zh-CN/plugins/category/themes</loc>");
   });
 
+  it("includes dynamic index.categories in sitemap-plugins.xml", async () => {
+    const cache = memoryKv();
+    const index = {
+      schemaVersion: 1,
+      registry: { name: "Test", url: "https://registry.example.test" },
+      categories: [{ slug: "workflows", label: "Workflows" }],
+      plugins: [{ ...plugin, categories: ["workflows"] }],
+      featured: [],
+      generatedAt: "2026-10-03",
+    };
+    await cache.put(
+      "plugins:index:v1:https://registry.example.test",
+      JSON.stringify({ fetchedAt: Date.now(), value: index }),
+    );
+    const response = await handlePluginRegistryRequest(
+      new Request("https://paseo.sh/sitemap-plugins.xml"),
+      { PLUGINS_REGISTRY_URL: "https://registry.example.test" },
+      { cache, waitUntil: () => undefined },
+    );
+    const xml = (await response?.text()) ?? "";
+    expect(xml).toContain("<loc>https://paseo.sh/plugins/category/workflows</loc>");
+    expect(xml).toContain("<loc>https://paseo.sh/zh-CN/plugins/category/workflows</loc>");
+  });
+
   it("strips the README title and quoted description that the page already shows", () => {
     expect(readmeBody("# Example\n\n> An example\n> plugin\n\n## Usage\n")).toBe("## Usage\n");
     expect(readmeBody("## Usage\n\n> Note\n")).toBe("## Usage\n\n> Note\n");
