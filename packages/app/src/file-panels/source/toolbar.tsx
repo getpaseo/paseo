@@ -1,15 +1,25 @@
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import WrapText from "lucide-react-native/icons/text-wrap";
+import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
+import {
+  PaneContentToolbar,
+  paneContentToolbarIconSize,
+  paneContentToolbarTrailingPadding,
+  ToolbarButton,
+} from "@/components/ui/pane-content-toolbar";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import type { Theme } from "@/styles/theme";
 import { formatFileSize } from "@/utils/format-file-size";
 import { FileConflictAlert, type FileConflictAlertState } from "./conflict-alert";
 import type { FileEditorStatus } from "./editor/model";
 
 const ThemedSpinner = withUnistyles(LoadingSpinner);
+const ThemedWrapText = withUnistyles(WrapText);
 const spinnerMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export type TextFileView = "preview" | "source";
@@ -23,6 +33,8 @@ export function TextFileToolbar({
   lineCount,
   view,
   onViewChange,
+  wrapLines,
+  onToggleWrapLines,
   editorStatus,
   cursor,
   vimMode,
@@ -32,12 +44,29 @@ export function TextFileToolbar({
   lineCount: number;
   view?: TextFileView;
   onViewChange?(view: TextFileView): void;
+  wrapLines?: boolean;
+  onToggleWrapLines?(): void;
   editorStatus?: FileEditorStatus;
   cursor?: { line: number; column: number };
   vimMode?: string | null;
   conflict?: FileConflictAlertState | null;
 }) {
   const { t } = useTranslation();
+  const compact = useIsCompactFormFactor();
+  const wrapLinesLabel = wrapLines
+    ? t("workspace.git.diff.scrollLongLines")
+    : t("workspace.git.diff.wrapLongLines");
+  let trailing: "framed" | "glyph" | null = null;
+  if (view && onViewChange) trailing = "framed";
+  else if (onToggleWrapLines) trailing = "glyph";
+  const rowStyle = trailing
+    ? [
+        styles.row,
+        inlineUnistylesStyle({
+          paddingRight: paneContentToolbarTrailingPadding(compact, trailing),
+        }),
+      ]
+    : styles.row;
   const views = [
     {
       value: "preview" as const,
@@ -49,7 +78,7 @@ export function TextFileToolbar({
   return (
     <View style={styles.chrome}>
       <PaneContentToolbar testID="file-panel-bar">
-        <View style={styles.row}>
+        <View style={rowStyle}>
           <View style={styles.metadata}>
             <Text
               style={styles.whisper}
@@ -106,6 +135,20 @@ export function TextFileToolbar({
               </Text>
             ) : null}
           </View>
+          {onToggleWrapLines ? (
+            <ToolbarButton
+              compact={compact}
+              label={wrapLinesLabel}
+              selected={Boolean(wrapLines)}
+              testID="file-toggle-wrap-lines"
+              onPress={onToggleWrapLines}
+            >
+              <ThemedWrapText
+                size={paneContentToolbarIconSize(compact)}
+                uniProps={extraMutedIconColorMapping}
+              />
+            </ToolbarButton>
+          ) : null}
           {view && onViewChange ? (
             <SegmentedControl
               size="sm"

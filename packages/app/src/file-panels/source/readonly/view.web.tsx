@@ -15,10 +15,12 @@ interface FileSourceViewProps {
   location: WorkspaceFileLocation;
   navigationRevision: number;
   presentation: Exclude<SourcePresentation, "unsupported">;
+  wrapLines: boolean;
   theme: EditorVisualTheme;
 }
 
 const languageCompartment = new Compartment();
+const wrappingCompartment = new Compartment();
 const themeCompartment = new Compartment();
 
 /** A read-only source view for files Source does not edit. Shows Loading until the editor exists. */
@@ -28,13 +30,14 @@ export function FileSourceView({
   location,
   navigationRevision,
   presentation,
+  wrapLines,
   theme,
 }: FileSourceViewProps) {
   const [find] = useState(() => new FileFindModel());
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [ready, setReady] = useState(false);
-  const initial = useRef({ content, filename, presentation, theme });
+  const initial = useRef({ content, filename, presentation, wrapLines, theme });
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -54,6 +57,7 @@ export function FileSourceView({
           languageCompartment.of(
             languageFor({ filename: values.filename, presentation: values.presentation }),
           ),
+          wrappingCompartment.of(values.wrapLines ? EditorView.lineWrapping : []),
           themeCompartment.of(editorTheme(values.theme)),
         ],
       }),
@@ -76,10 +80,11 @@ export function FileSourceView({
     viewRef.current?.dispatch({
       effects: [
         languageCompartment.reconfigure(languageFor({ filename, presentation })),
+        wrappingCompartment.reconfigure(wrapLines ? EditorView.lineWrapping : []),
         themeCompartment.reconfigure(editorTheme(theme)),
       ],
     });
-  }, [filename, presentation, theme]);
+  }, [filename, presentation, wrapLines, theme]);
 
   useEffect(() => {
     const view = viewRef.current;

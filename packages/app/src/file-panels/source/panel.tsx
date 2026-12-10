@@ -27,6 +27,7 @@ import { FileEditorView } from "./editor/view";
 import { selectSourcePresentation } from "./readonly/presentation";
 import { FileSourceView } from "./readonly/view";
 import { TextFileToolbar, type TextFileView } from "./toolbar";
+import { useSourceWrapLines } from "./wrap-preference";
 
 // CodeMirror and native source rendering consume appearance as props. Subscribe at the
 // rendering leaf so theme updates reconfigure it without replacing the editor/model.
@@ -118,6 +119,7 @@ function ReadonlyTextFile({
 }: TextFilePanelProps & { presentation: "highlighted" | "plain" }) {
   const text = useFileText(file);
   const { t } = useTranslation();
+  const { wrapLines, toggleWrapLines } = useSourceWrapLines(params.path);
   const [view, setView] = useTextFileView(params, revision);
   const sourceLocation = useMemo(
     () => ({ path: params.path, lineStart: params.lineStart, lineEnd: params.lineEnd }),
@@ -139,6 +141,8 @@ function ReadonlyTextFile({
         lineCount={text.text.split("\n").length}
         view={Preview ? view : undefined}
         onViewChange={Preview ? setView : undefined}
+        wrapLines={showPreview ? undefined : wrapLines}
+        onToggleWrapLines={showPreview ? undefined : toggleWrapLines}
       />
       {Preview ? (
         <RetainedPreview
@@ -157,6 +161,7 @@ function ReadonlyTextFile({
           location={sourceLocation}
           navigationRevision={revision}
           presentation={presentation}
+          wrapLines={wrapLines}
         />
       </RetainedView>
     </View>
@@ -174,6 +179,7 @@ function EditableTextFile({
 }: TextFilePanelProps) {
   const { settings } = useAppSettings();
   const { t } = useTranslation();
+  const { wrapLines, toggleWrapLines } = useSourceWrapLines(params.path);
   const [model] = useState(() => new FileEditorModel({ file }));
   const [view, setView] = useTextFileView(params, revision);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
@@ -241,6 +247,8 @@ function EditableTextFile({
         lineCount={snapshot.content.split("\n").length}
         view={Preview ? view : undefined}
         onViewChange={Preview ? setView : undefined}
+        wrapLines={showPreview ? undefined : wrapLines}
+        onToggleWrapLines={showPreview ? undefined : toggleWrapLines}
         editorStatus={snapshot.status}
         cursor={showPreview ? undefined : cursor}
         vimMode={showPreview ? null : vimMode}
@@ -263,6 +271,7 @@ function EditableTextFile({
           location={editorLocation}
           navigationRevision={revision}
           vimEnabled={settings.vimKeybindings}
+          wrapLines={wrapLines}
           onCursorChange={setCursor}
           onVimModeChange={setVimMode}
         />

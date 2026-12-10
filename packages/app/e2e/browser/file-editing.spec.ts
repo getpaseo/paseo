@@ -620,6 +620,17 @@ test.describe("CodeMirror workspace file editing", () => {
       .filter({ visible: true })
       .locator(".cm-scroller");
     await expect.poll(() => sourceScroller.evaluate(hasHorizontalOverflow)).toBe(true);
+
+    const wrapToggle = page.getByTestId("file-toggle-wrap-lines").filter({ visible: true });
+    await expect(wrapToggle).toBeVisible();
+    await wrapToggle.click();
+    await expect.poll(() => sourceScroller.evaluate(fitsViewportWidth)).toBe(true);
+    expect(await readFile(path.join(workspace.repoPath, "source.ts"), "utf8")).toBe(
+      `const value = "${longLine}";\n`,
+    );
+
+    await wrapToggle.click();
+    await expect.poll(() => sourceScroller.evaluate(hasHorizontalOverflow)).toBe(true);
   });
 
   test("autosaves, saves immediately, resolves conflicts, and restores live updates after reconnect", async ({

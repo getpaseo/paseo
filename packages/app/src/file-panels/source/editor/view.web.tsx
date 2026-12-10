@@ -14,6 +14,7 @@ interface FileEditorViewProps {
   location: WorkspaceFileLocation;
   navigationRevision: number;
   vimEnabled: boolean;
+  wrapLines: boolean;
   theme: EditorVisualTheme;
   onCursorChange(position: { line: number; column: number }): void;
   onVimModeChange(mode: string | null): void;
@@ -26,20 +27,13 @@ const wrappingCompartment = new Compartment();
 const themeCompartment = new Compartment();
 const vimCompartment = new Compartment();
 
-/** Markdown is prose, so its paragraphs wrap; code keeps its lines. */
-const WRAPPED_EXTENSIONS = new Set(["md", "markdown"]);
-
-function wrappingForFile(filename: string) {
-  const extension = filename.split(".").pop()?.toLowerCase() ?? "";
-  return WRAPPED_EXTENSIONS.has(extension) ? EditorView.lineWrapping : [];
-}
-
 export function FileEditorView({
   model,
   filename,
   location,
   navigationRevision,
   vimEnabled,
+  wrapLines,
   theme,
   onCursorChange,
   onVimModeChange,
@@ -54,6 +48,7 @@ export function FileEditorView({
     model,
     theme,
     vimEnabled,
+    wrapLines,
     content: snapshot.content,
     onReady,
   });
@@ -72,7 +67,7 @@ export function FileEditorView({
           find.extension,
           ...editorBaseExtensions(() => void values.model.save()),
           languageCompartment.of(getLanguageForFile(values.filename)?.extension ?? []),
-          wrappingCompartment.of(wrappingForFile(values.filename)),
+          wrappingCompartment.of(values.wrapLines ? EditorView.lineWrapping : []),
           themeCompartment.of(editorTheme(values.theme)),
           EditorView.updateListener.of((update) => {
             if (
@@ -130,10 +125,10 @@ export function FileEditorView({
     viewRef.current?.dispatch({
       effects: [
         languageCompartment.reconfigure(getLanguageForFile(filename)?.extension ?? []),
-        wrappingCompartment.reconfigure(wrappingForFile(filename)),
+        wrappingCompartment.reconfigure(wrapLines ? EditorView.lineWrapping : []),
       ],
     });
-  }, [filename]);
+  }, [filename, wrapLines]);
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: themeCompartment.reconfigure(editorTheme(theme)) });
