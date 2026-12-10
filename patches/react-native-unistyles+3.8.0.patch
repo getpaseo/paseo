@@ -1,0 +1,699 @@
+diff --git a/node_modules/react-native-unistyles/android/build.gradle b/node_modules/react-native-unistyles/android/build.gradle
+index 85103f2..c81962d 100644
+--- a/node_modules/react-native-unistyles/android/build.gradle
++++ b/node_modules/react-native-unistyles/android/build.gradle
+@@ -91,6 +91,7 @@ if (isNewArchitectureEnabled()) {
+ 
+ android {
+     compileSdkVersion safeExtGet('compileSdkVersion', 35)
++    ndkVersion safeExtGet('ndkVersion', '27.1.12297006')
+     namespace "com.unistyles"
+ 
+     defaultConfig {
+diff --git a/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.js b/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.js
+index f792ae1..de8d581 100644
+--- a/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.js
++++ b/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.js
+@@ -21,6 +21,10 @@ const withUnistyles = (Component, mappings) => {
+     ...props
+   }) => {
+     const narrowedProps = props;
++    const {
++      uniProps,
++      ...componentProps
++    } = narrowedProps;
+     const [classNames, animatedStyles] = (0, _getClassname.getClassName)(narrowedProps.style, true) ?? [];
+     const contentContainerStyleClassNames = (0, _getClassname.getClassName)(narrowedProps.contentContainerStyle);
+     const {
+@@ -34,10 +38,10 @@ const withUnistyles = (Component, mappings) => {
+     const {
+       key: uniPropsKey,
+       ...unistyleProps
+-    } = narrowedProps.uniProps ? narrowedProps.uniProps(proxifiedTheme, proxifiedRuntime) : {};
++    } = uniProps ? uniProps(proxifiedTheme, proxifiedRuntime) : {};
+     const emptyStyles = narrowedProps.style ? Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(narrowedProps.style)).filter(([key]) => !key.startsWith('unistyles') && !key.startsWith('_')).map(([key]) => [key, undefined])) : undefined;
+     const combinedProps = {
+-      ...(0, _utils.deepMergeObjects)(mappingsProps, unistyleProps, props),
++      ...(0, _utils.deepMergeObjects)(mappingsProps, unistyleProps, componentProps),
+       ...(narrowedProps.style ? {
+         // Override default component styles with undefined values to reset them
+         // animated styles can't be a class, so they stay inline
+diff --git a/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.native.js b/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.native.js
+index 85eac6b..8e8454a 100644
+--- a/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.native.js
++++ b/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.native.js
+@@ -82,6 +82,10 @@ const withUnistyles = (Component, mappings) => {
+     ...props
+   }) => {
+     const narrowedProps = props;
++    const {
++      uniProps,
++      ...componentProps
++    } = narrowedProps;
+     const NativeComponent = Component;
+ 
+     // @ts-ignore we don't know the type of the component
+@@ -139,13 +143,13 @@ const withUnistyles = (Component, mappings) => {
+     const {
+       key: uniPropsKey,
+       ...unistyleProps
+-    } = narrowedProps.uniProps ? narrowedProps.uniProps(proxifiedTheme, proxifiedRuntime) : {};
++    } = uniProps ? uniProps(proxifiedTheme, proxifiedRuntime) : {};
+     const {
+       styleSecrets,
+       contentContainerStyleSecrets
+     } = getScopedSecrets();
+     const finalProps = {
+-      ...(0, _utils.deepMergeObjects)(mappingsProps, unistyleProps, props),
++      ...(0, _utils.deepMergeObjects)(mappingsProps, unistyleProps, componentProps),
+       ...(narrowedProps.style ? {
+         style: styleSecrets.styles
+       } : {}),
+diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/registry.js b/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
+index 0b49d91..c470846 100644
+--- a/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
++++ b/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
+@@ -13,6 +13,17 @@ class UnistylesRegistry {
+   stylesheets = new Map();
+   stylesCache = new Set();
+   stylesCounter = new Map();
++  cleanupGeneration = 0;
++  finalizerTokens = new WeakMap();
++  finalizationRegistry = typeof FinalizationRegistry === 'undefined' ? undefined : new FinalizationRegistry(({
++    hash,
++    generation
++  }) => {
++    if (generation !== this.cleanupGeneration) {
++      return;
++    }
++    this.decrementAndMaybeCleanup(hash);
++  });
+   disposeListenersMap = new Map();
+   dependenciesMap = new Map();
+   // without the Babel plugin, what the StyleSheet function itself read, without the reads of its dynamic functions
+@@ -119,29 +130,48 @@ class UnistylesRegistry {
+     };
+   };
+   connect = (ref, hash) => {
+-    const stylesCounter = this.stylesCounter.get(hash) ?? new Set();
+-    stylesCounter.add(ref);
+-    this.stylesCounter.set(hash, stylesCounter);
++    this.stylesCounter.set(hash, (this.stylesCounter.get(hash) ?? 0) + 1);
++    if (!this.finalizationRegistry) {
++      return;
++    }
++    const token = {};
++    const tokensByHash = this.finalizerTokens.get(ref) ?? new Map();
++    const tokens = tokensByHash.get(hash) ?? [];
++    tokens.push(token);
++    tokensByHash.set(hash, tokens);
++    this.finalizerTokens.set(ref, tokensByHash);
++    this.finalizationRegistry.register(ref, {
++      hash,
++      generation: this.cleanupGeneration
++    }, token);
+   };
+   remove = (ref, hash) => {
+-    const stylesCounter = this.stylesCounter.get(hash) ?? new Set();
+-    stylesCounter.delete(ref);
+-    if (stylesCounter.size === 0) {
+-      // Safe to drop now: connect creates a new Set and the cleanup below only checks the DOM
+-      this.stylesCounter.delete(hash);
+-
+-      // Move this to the end of the event loop so the element is removed from the DOM
+-      return Promise.resolve().then(() => {
+-        // Check if element is still in the DOM
+-        if (document.querySelector(`.${hash}`)) {
+-          return false;
+-        }
+-        this.css.remove(hash);
+-        this.stylesCache.delete(hash);
+-        return true;
+-      });
++    const token = this.finalizerTokens.get(ref)?.get(hash)?.pop();
++    if (token) {
++      this.finalizationRegistry?.unregister(token);
+     }
+-    return Promise.resolve(false);
++    return this.decrementAndMaybeCleanup(hash);
++  };
++  decrementAndMaybeCleanup = hash => {
++    const next = (this.stylesCounter.get(hash) ?? 0) - 1;
++    if (next > 0) {
++      this.stylesCounter.set(hash, next);
++      return Promise.resolve(false);
++    }
++    this.stylesCounter.delete(hash);
++    // Move this to the end of the event loop so the element is removed from the DOM
++    return Promise.resolve().then(() => {
++      // Check if element is still in the DOM
++      if ((this.stylesCounter.get(hash) ?? 0) > 0) {
++        return false;
++      }
++      if (document.querySelector(`.${hash}`)) {
++        return false;
++      }
++      this.css.remove(hash);
++      this.stylesCache.delete(hash);
++      return true;
++    });
+   };
+   add = (value, forChild) => {
+     const generatedHash = (0, _utils.generateHash)(value);
+@@ -163,6 +193,7 @@ class UnistylesRegistry {
+     this.css.add(hash, value);
+   };
+   reset = () => {
++    this.cleanupGeneration += 1;
+     this.disposeListenersMap.forEach(dispose => dispose());
+     this.css.reset();
+     this.stylesheets.clear();
+diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
+index cec249f..a70cba4 100644
+--- a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
++++ b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
+@@ -35,10 +35,17 @@ class UnistylesRuntime {
+     return this.darkMedia;
+   }
+   get colorScheme() {
++    // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
++    // MediaQueryList change events while the document is hidden and drops the pending event
++    // of any list whose `matches` was read before the document became visible again, which
++    // would silence the adaptive-theme listeners registered on those two lists.
++    if ((0, _utils.isServer)()) {
++      return _types.ColorScheme.Unspecified;
++    }
+     switch (true) {
+-      case this.getLightMedia()?.matches:
++      case window.matchMedia('(prefers-color-scheme: light)').matches:
+         return _types.ColorScheme.Light;
+-      case this.getDarkMedia()?.matches:
++      case window.matchMedia('(prefers-color-scheme: dark)').matches:
+         return _types.ColorScheme.Dark;
+       default:
+         return _types.ColorScheme.Unspecified;
+@@ -175,9 +182,16 @@ class UnistylesRuntime {
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme((0, _utils.schemeToTheme)(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = (0, _utils.schemeToTheme)(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([_NativePlatform.UnistyleDependency.Theme, _NativePlatform.UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if ((0, _utils.isServer)()) {
+diff --git a/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.js b/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.js
+index 266b795..d151572 100644
+--- a/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.js
++++ b/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.js
+@@ -16,6 +16,10 @@ export const withUnistyles = (Component, mappings) => {
+     ...props
+   }) => {
+     const narrowedProps = props;
++    const {
++      uniProps,
++      ...componentProps
++    } = narrowedProps;
+     const [classNames, animatedStyles] = getClassName(narrowedProps.style, true) ?? [];
+     const contentContainerStyleClassNames = getClassName(narrowedProps.contentContainerStyle);
+     const {
+@@ -29,10 +33,10 @@ export const withUnistyles = (Component, mappings) => {
+     const {
+       key: uniPropsKey,
+       ...unistyleProps
+-    } = narrowedProps.uniProps ? narrowedProps.uniProps(proxifiedTheme, proxifiedRuntime) : {};
++    } = uniProps ? uniProps(proxifiedTheme, proxifiedRuntime) : {};
+     const emptyStyles = narrowedProps.style ? Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(narrowedProps.style)).filter(([key]) => !key.startsWith('unistyles') && !key.startsWith('_')).map(([key]) => [key, undefined])) : undefined;
+     const combinedProps = {
+-      ...deepMergeObjects(mappingsProps, unistyleProps, props),
++      ...deepMergeObjects(mappingsProps, unistyleProps, componentProps),
+       ...(narrowedProps.style ? {
+         // Override default component styles with undefined values to reset them
+         // animated styles can't be a class, so they stay inline
+diff --git a/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.native.js b/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.native.js
+index c4a5a3f..f68be40 100644
+--- a/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.native.js
++++ b/node_modules/react-native-unistyles/lib/module/core/withUnistyles/withUnistyles.native.js
+@@ -75,6 +75,10 @@ export const withUnistyles = (Component, mappings) => {
+     ...props
+   }) => {
+     const narrowedProps = props;
++    const {
++      uniProps,
++      ...componentProps
++    } = narrowedProps;
+     const NativeComponent = Component;
+ 
+     // @ts-ignore we don't know the type of the component
+@@ -132,13 +136,13 @@ export const withUnistyles = (Component, mappings) => {
+     const {
+       key: uniPropsKey,
+       ...unistyleProps
+-    } = narrowedProps.uniProps ? narrowedProps.uniProps(proxifiedTheme, proxifiedRuntime) : {};
++    } = uniProps ? uniProps(proxifiedTheme, proxifiedRuntime) : {};
+     const {
+       styleSecrets,
+       contentContainerStyleSecrets
+     } = getScopedSecrets();
+     const finalProps = {
+-      ...deepMergeObjects(mappingsProps, unistyleProps, props),
++      ...deepMergeObjects(mappingsProps, unistyleProps, componentProps),
+       ...(narrowedProps.style ? {
+         style: styleSecrets.styles
+       } : {}),
+diff --git a/node_modules/react-native-unistyles/lib/module/web/registry.js b/node_modules/react-native-unistyles/lib/module/web/registry.js
+index d0849f0..4dd9c88 100644
+--- a/node_modules/react-native-unistyles/lib/module/web/registry.js
++++ b/node_modules/react-native-unistyles/lib/module/web/registry.js
+@@ -9,6 +9,17 @@ export class UnistylesRegistry {
+   stylesheets = new Map();
+   stylesCache = new Set();
+   stylesCounter = new Map();
++  cleanupGeneration = 0;
++  finalizerTokens = new WeakMap();
++  finalizationRegistry = typeof FinalizationRegistry === 'undefined' ? undefined : new FinalizationRegistry(({
++    hash,
++    generation
++  }) => {
++    if (generation !== this.cleanupGeneration) {
++      return;
++    }
++    this.decrementAndMaybeCleanup(hash);
++  });
+   disposeListenersMap = new Map();
+   dependenciesMap = new Map();
+   // without the Babel plugin, what the StyleSheet function itself read, without the reads of its dynamic functions
+@@ -115,29 +126,48 @@ export class UnistylesRegistry {
+     };
+   };
+   connect = (ref, hash) => {
+-    const stylesCounter = this.stylesCounter.get(hash) ?? new Set();
+-    stylesCounter.add(ref);
+-    this.stylesCounter.set(hash, stylesCounter);
++    this.stylesCounter.set(hash, (this.stylesCounter.get(hash) ?? 0) + 1);
++    if (!this.finalizationRegistry) {
++      return;
++    }
++    const token = {};
++    const tokensByHash = this.finalizerTokens.get(ref) ?? new Map();
++    const tokens = tokensByHash.get(hash) ?? [];
++    tokens.push(token);
++    tokensByHash.set(hash, tokens);
++    this.finalizerTokens.set(ref, tokensByHash);
++    this.finalizationRegistry.register(ref, {
++      hash,
++      generation: this.cleanupGeneration
++    }, token);
+   };
+   remove = (ref, hash) => {
+-    const stylesCounter = this.stylesCounter.get(hash) ?? new Set();
+-    stylesCounter.delete(ref);
+-    if (stylesCounter.size === 0) {
+-      // Safe to drop now: connect creates a new Set and the cleanup below only checks the DOM
+-      this.stylesCounter.delete(hash);
+-
+-      // Move this to the end of the event loop so the element is removed from the DOM
+-      return Promise.resolve().then(() => {
+-        // Check if element is still in the DOM
+-        if (document.querySelector(`.${hash}`)) {
+-          return false;
+-        }
+-        this.css.remove(hash);
+-        this.stylesCache.delete(hash);
+-        return true;
+-      });
++    const token = this.finalizerTokens.get(ref)?.get(hash)?.pop();
++    if (token) {
++      this.finalizationRegistry?.unregister(token);
+     }
+-    return Promise.resolve(false);
++    return this.decrementAndMaybeCleanup(hash);
++  };
++  decrementAndMaybeCleanup = hash => {
++    const next = (this.stylesCounter.get(hash) ?? 0) - 1;
++    if (next > 0) {
++      this.stylesCounter.set(hash, next);
++      return Promise.resolve(false);
++    }
++    this.stylesCounter.delete(hash);
++    // Move this to the end of the event loop so the element is removed from the DOM
++    return Promise.resolve().then(() => {
++      // Check if element is still in the DOM
++      if ((this.stylesCounter.get(hash) ?? 0) > 0) {
++        return false;
++      }
++      if (document.querySelector(`.${hash}`)) {
++        return false;
++      }
++      this.css.remove(hash);
++      this.stylesCache.delete(hash);
++      return true;
++    });
+   };
+   add = (value, forChild) => {
+     const generatedHash = generateHash(value);
+@@ -159,6 +189,7 @@ export class UnistylesRegistry {
+     this.css.add(hash, value);
+   };
+   reset = () => {
++    this.cleanupGeneration += 1;
+     this.disposeListenersMap.forEach(dispose => dispose());
+     this.css.reset();
+     this.stylesheets.clear();
+diff --git a/node_modules/react-native-unistyles/lib/module/web/runtime.js b/node_modules/react-native-unistyles/lib/module/web/runtime.js
+index 0e6fac4..3d1de6c 100644
+--- a/node_modules/react-native-unistyles/lib/module/web/runtime.js
++++ b/node_modules/react-native-unistyles/lib/module/web/runtime.js
+@@ -31,10 +31,17 @@ export class UnistylesRuntime {
+     return this.darkMedia;
+   }
+   get colorScheme() {
++    // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
++    // MediaQueryList change events while the document is hidden and drops the pending event
++    // of any list whose `matches` was read before the document became visible again, which
++    // would silence the adaptive-theme listeners registered on those two lists.
++    if (isServer()) {
++      return ColorScheme.Unspecified;
++    }
+     switch (true) {
+-      case this.getLightMedia()?.matches:
++      case window.matchMedia('(prefers-color-scheme: light)').matches:
+         return ColorScheme.Light;
+-      case this.getDarkMedia()?.matches:
++      case window.matchMedia('(prefers-color-scheme: dark)').matches:
+         return ColorScheme.Dark;
+       default:
+         return ColorScheme.Unspecified;
+@@ -171,9 +178,16 @@ export class UnistylesRuntime {
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme(schemeToTheme(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = schemeToTheme(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if (isServer()) {
+diff --git a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+index f8dc6906c..c3c28f366 100644
+--- a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
++++ b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+@@ -9,6 +9,7 @@ type ExtractBreakpoints<T> = T extends object ? keyof T extends BreakpointsOrMed
+     [K in keyof T]: ExtractBreakpoints<T[K]>;
+ } : T;
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false;
++type ParseStyleValue<V, ShouldFlatten> = V extends object ? V extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<V> : V extends string ? ShouldFlatten extends true ? string : V : V;
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R ? (...args: A) => ParseNestedObject<R, false> : T extends object ? T extends {
+     variants: infer R;
+     compoundVariants: infer C;
+@@ -17,7 +18,7 @@ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer
+ } ? IsEmptyObject<ParseNestedObject<Omit<T, 'variants'>, false>> extends true ? ParseVariants<FlattenVariants<R, false>> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> extends never ? ParseVariants<FlattenVariants<R, true>> & ParseNestedObject<Omit<T, 'variants'>, false> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> : T extends {
+     compoundVariants: object;
+ } ? ParseNestedObject<Omit<T, 'compoundVariants'>, false> : {
+-    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object ? T[K] extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<T[K]> : T[K] extends string ? ShouldFlatten extends true ? string : T[K] : T[K];
++    [K in keyof T as K extends '_web' ? never : K]: ParseStyleValue<T[K], ShouldFlatten>;
+ } : T;
+ type FlattenVariants<T, ShouldFlatten> = T extends object ? {
+     [K in keyof T]: T[K] extends object ? {
+diff --git a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx b/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
+index 40b334e..d2e5d2b 100644
+--- a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
++++ b/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
+@@ -125,6 +125,7 @@ export const withUnistyles = <TComponent, TMappings extends GenericComponentProp
+ 
+     return ({ ref, ...props }: PropsWithUnistyles & { ref?: Ref<GenericComponentRef<TComponent>> }) => {
+         const narrowedProps = props as PropsWithUnistyles & UnistyleStyles
++        const { uniProps, ...componentProps } = narrowedProps
+         const NativeComponent = Component as ComponentType
+ 
+         // @ts-ignore we don't know the type of the component
+@@ -187,14 +188,14 @@ export const withUnistyles = <TComponent, TMappings extends GenericComponentProp
+         }, [narrowedProps.style, narrowedProps.contentContainerStyle, scope])
+ 
+         const { key: mappingsKey, ...mappingsProps } = mappings ? mappings(proxifiedTheme, proxifiedRuntime) : {}
+-        const { key: uniPropsKey, ...unistyleProps } = narrowedProps.uniProps
+-            ? narrowedProps.uniProps(proxifiedTheme, proxifiedRuntime)
++        const { key: uniPropsKey, ...unistyleProps } = uniProps
++            ? uniProps(proxifiedTheme, proxifiedRuntime)
+             : {}
+ 
+         const { styleSecrets, contentContainerStyleSecrets } = getScopedSecrets()
+ 
+         const finalProps = {
+-            ...deepMergeObjects(mappingsProps, unistyleProps, props),
++            ...deepMergeObjects(mappingsProps, unistyleProps, componentProps),
+             ...(narrowedProps.style
+                 ? {
+                       style: styleSecrets.styles,
+diff --git a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.tsx b/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.tsx
+index 8ac7f03..1091802 100644
+--- a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.tsx
++++ b/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.tsx
+@@ -28,13 +28,14 @@ export const withUnistyles = <TComponent, TMappings extends GenericComponentProp
+ 
+     return ({ ref, ...props }: PropsWithUnistyles & { ref?: Ref<GenericComponentRef<TComponent>> }) => {
+         const narrowedProps = props as PropsWithUnistyles & UnistyleStyles
++        const { uniProps, ...componentProps } = narrowedProps
+         const [classNames, animatedStyles] = getClassName(narrowedProps.style, true) ?? []
+         const contentContainerStyleClassNames = getClassName(narrowedProps.contentContainerStyle)
+         const { proxifiedRuntime, proxifiedTheme } = useProxifiedUnistyles()
+ 
+         const { key: mappingsKey, ...mappingsProps } = mappings ? mappings(proxifiedTheme, proxifiedRuntime) : {}
+-        const { key: uniPropsKey, ...unistyleProps } = narrowedProps.uniProps
+-            ? narrowedProps.uniProps(proxifiedTheme, proxifiedRuntime)
++        const { key: uniPropsKey, ...unistyleProps } = uniProps
++            ? uniProps(proxifiedTheme, proxifiedRuntime)
+             : {}
+ 
+         const emptyStyles = narrowedProps.style
+@@ -46,7 +47,7 @@ export const withUnistyles = <TComponent, TMappings extends GenericComponentProp
+             : undefined
+ 
+         const combinedProps = {
+-            ...deepMergeObjects(mappingsProps, unistyleProps, props),
++            ...deepMergeObjects(mappingsProps, unistyleProps, componentProps),
+             ...(narrowedProps.style
+                 ? {
+                       // Override default component styles with undefined values to reset them
+diff --git a/node_modules/react-native-unistyles/src/types/breakpoints.ts b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+index f48336266..d514a764d 100644
+--- a/node_modules/react-native-unistyles/src/types/breakpoints.ts
++++ b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+@@ -23,6 +23,16 @@ type ExtractBreakpoints<T> = T extends object
+ // Helper type to check if the base styles (without variants) are truly empty or just {}
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false
+ 
++type ParseStyleValue<V, ShouldFlatten> = V extends object
++    ? V extends OpaqueColorValue
++        ? ColorValue
++        : ExtractBreakpoints<V>
++    : V extends string
++      ? ShouldFlatten extends true
++          ? string
++          : V
++      : V
++
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R
+     ? (...args: A) => ParseNestedObject<R, false>
+     : T extends object
+@@ -45,15 +55,7 @@ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer
+             : T extends { compoundVariants: object }
+               ? ParseNestedObject<Omit<T, 'compoundVariants'>, false>
+               : {
+-                    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object
+-                        ? T[K] extends OpaqueColorValue
+-                            ? ColorValue
+-                            : ExtractBreakpoints<T[K]>
+-                        : T[K] extends string
+-                          ? ShouldFlatten extends true
+-                              ? string
+-                              : T[K]
+-                          : T[K]
++                    [K in keyof T as K extends '_web' ? never : K]: ParseStyleValue<T[K], ShouldFlatten>
+                 }
+       : T
+ 
+diff --git a/node_modules/react-native-unistyles/src/web/registry.ts b/node_modules/react-native-unistyles/src/web/registry.ts
+index 00c791c..492cd3b 100644
+--- a/node_modules/react-native-unistyles/src/web/registry.ts
++++ b/node_modules/react-native-unistyles/src/web/registry.ts
+@@ -14,7 +14,24 @@ type StyleSheetFunction = (theme: UnistylesTheme, miniRuntime: UnistylesMiniRunt
+ export class UnistylesRegistry {
+     private readonly stylesheets = new Map<StyleSheetWithSuperPowers<StyleSheet>, StyleSheet>()
+     private readonly stylesCache = new Set<string>()
+-    private readonly stylesCounter = new Map<string, Set<HTMLElement>>()
++    // Use counter instead of Set<HTMLElement> to avoid retaining detached DOM nodes
++    // FR is a fallback when remove() is missed
++    private readonly stylesCounter = new Map<string, number>()
++    // Bumped on reset() so stale FR callbacks are ignored
++    private cleanupGeneration = 0
++    // Per-registration unregister token, so remove() cancels only its own registration
++    private readonly finalizerTokens = new WeakMap<HTMLElement, Map<string, Array<object>>>()
++    // FR isn't available on every runtime - fall back to counter-only cleanup
++    private readonly finalizationRegistry =
++        typeof FinalizationRegistry === 'undefined'
++            ? undefined
++            : new FinalizationRegistry<{ hash: string; generation: number }>(({ hash, generation }) => {
++                  if (generation !== this.cleanupGeneration) {
++                      return
++                  }
++
++                  this.decrementAndMaybeCleanup(hash)
++              })
+     private readonly disposeListenersMap = new Map<object, VoidFunction>()
+     private readonly dependenciesMap = new Map<StyleSheetWithSuperPowers<StyleSheet>, Set<UnistyleDependency>>()
+     // without the Babel plugin, what the StyleSheet function itself read, without the reads of its dynamic functions
+@@ -155,36 +172,61 @@ export class UnistylesRegistry {
+     }
+ 
+     connect = (ref: HTMLElement, hash: string) => {
+-        const stylesCounter = this.stylesCounter.get(hash) ?? new Set()
++        this.stylesCounter.set(hash, (this.stylesCounter.get(hash) ?? 0) + 1)
+ 
+-        stylesCounter.add(ref)
+-        this.stylesCounter.set(hash, stylesCounter)
++        if (!this.finalizationRegistry) {
++            return
++        }
++
++        const token = {}
++        const tokensByHash = this.finalizerTokens.get(ref) ?? new Map<string, Array<object>>()
++        const tokens = tokensByHash.get(hash) ?? []
++
++        tokens.push(token)
++        tokensByHash.set(hash, tokens)
++        this.finalizerTokens.set(ref, tokensByHash)
++        this.finalizationRegistry.register(ref, { hash, generation: this.cleanupGeneration }, token)
+     }
+ 
+     remove = (ref: HTMLElement, hash: string) => {
+-        const stylesCounter = this.stylesCounter.get(hash) ?? new Set()
++        const token = this.finalizerTokens.get(ref)?.get(hash)?.pop()
+ 
+-        stylesCounter.delete(ref)
++        if (token) {
++            this.finalizationRegistry?.unregister(token)
++        }
+ 
+-        if (stylesCounter.size === 0) {
+-            // Safe to drop now: connect creates a new Set and the cleanup below only checks the DOM
+-            this.stylesCounter.delete(hash)
++        return this.decrementAndMaybeCleanup(hash)
++    }
+ 
+-            // Move this to the end of the event loop so the element is removed from the DOM
+-            return Promise.resolve().then(() => {
+-                // Check if element is still in the DOM
+-                if (document.querySelector(`.${hash}`)) {
+-                    return false
+-                }
++    private decrementAndMaybeCleanup = (hash: string): Promise<boolean> => {
++        const next = (this.stylesCounter.get(hash) ?? 0) - 1
+ 
+-                this.css.remove(hash)
+-                this.stylesCache.delete(hash)
++        if (next > 0) {
++            this.stylesCounter.set(hash, next)
+ 
+-                return true
+-            })
++            return Promise.resolve(false)
+         }
+ 
+-        return Promise.resolve(false)
++        // Drop the empty bucket from the Map
++        this.stylesCounter.delete(hash)
++
++        // Move this to the end of the event loop so the element is removed from the DOM
++        return Promise.resolve().then(() => {
++            // New connect raced in during the microtask
++            if ((this.stylesCounter.get(hash) ?? 0) > 0) {
++                return false
++            }
++
++            // Check if element is still in the DOM
++            if (document.querySelector(`.${hash}`)) {
++                return false
++            }
++
++            this.css.remove(hash)
++            this.stylesCache.delete(hash)
++
++            return true
++        })
+     }
+ 
+     add = (value: UnistylesValues, forChild?: boolean) => {
+@@ -206,6 +248,8 @@ export class UnistylesRegistry {
+     }
+ 
+     reset = () => {
++        // Invalidate pending FR callbacks from this generation
++        this.cleanupGeneration += 1
+         this.disposeListenersMap.forEach((dispose) => dispose())
+         this.css.reset()
+         this.stylesheets.clear()
+diff --git a/node_modules/react-native-unistyles/src/web/runtime.ts b/node_modules/react-native-unistyles/src/web/runtime.ts
+index 980b0c2..a013c64 100644
+--- a/node_modules/react-native-unistyles/src/web/runtime.ts
++++ b/node_modules/react-native-unistyles/src/web/runtime.ts
+@@ -39,10 +39,18 @@ export class UnistylesRuntime {
+     }
+ 
+     get colorScheme() {
++        // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
++        // MediaQueryList change events while the document is hidden and drops the pending event
++        // of any list whose `matches` was read before the document became visible again, which
++        // would silence the adaptive-theme listeners registered on those two lists.
++        if (isServer()) {
++            return ColorScheme.Unspecified
++        }
++
+         switch (true) {
+-            case this.getLightMedia()?.matches:
++            case window.matchMedia('(prefers-color-scheme: light)').matches:
+                 return ColorScheme.Light
+-            case this.getDarkMedia()?.matches:
++            case window.matchMedia('(prefers-color-scheme: dark)').matches:
+                 return ColorScheme.Dark
+             default:
+                 return ColorScheme.Unspecified
+@@ -208,9 +216,18 @@ export class UnistylesRuntime {
+             return
+         }
+ 
+-        this.rootElement?.classList.remove(this.themeName ?? '')
+-        this.setTheme(schemeToTheme(this.colorScheme) as AppThemeName)
++        // Drop the manual theme's class and publish the adaptive state before the theme changes,
++        // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++        const manualTheme = this.themeName
++        const adaptiveTheme = schemeToTheme(this.colorScheme) as AppThemeName
++
++        this.rootElement?.classList.remove(manualTheme ?? '')
++        this.services.state.themeName = adaptiveTheme
+         this.services.state.hasAdaptiveThemes = isEnabled
++
++        if (adaptiveTheme !== manualTheme) {
++            this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName])
++        }
+     }
+ 
+     setRootViewBackgroundColor = (color: string) => {
