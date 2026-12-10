@@ -20243,10 +20243,10 @@ test("provider availability caches positive and negative probes, deduplicates in
       { provider: "codex", available: false, error: null },
     ]);
     await expect(
-      manager.listDraftCommands({ provider: "claude", cwd: "/tmp", model: "sonnet" }),
+      manager.listDraftCommands({ provider: "claude", cwd: tmpdir(), model: "sonnet" }),
     ).resolves.toEqual([{ name: "compact", description: "Compact" }]);
     await expect(
-      manager.listDraftControls({ provider: "claude", cwd: "/tmp", model: "sonnet" }),
+      manager.listDraftControls({ provider: "claude", cwd: tmpdir(), model: "sonnet" }),
     ).resolves.toEqual({ controls: [] });
     expect(isAvailableCalls).toEqual({ claude: 1, codex: 1 });
 

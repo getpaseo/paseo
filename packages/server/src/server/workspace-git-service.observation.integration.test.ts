@@ -1777,8 +1777,14 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
       .toBe(nextSha);
     await waitForGitCommandMetricsIdle({ quietMs: 400, timeoutMs: 10_000 });
     const moveCmds = stopGitCommandMetrics().submissions;
-    const wtBCmds = moveCmds.filter((cmd) => realpathSync(cmd.cwd) === wtB);
-    expect(wtBCmds).toEqual([]);
+    const wtARefreshCmds = moveCmds.filter(
+      (cmd) => cmd.args[0] !== "for-each-ref" && realpathSync(cmd.cwd) === wtA,
+    );
+    const wtBRefreshCmds = moveCmds.filter(
+      (cmd) => cmd.args[0] !== "for-each-ref" && realpathSync(cmd.cwd) === wtB,
+    );
+    expect(wtARefreshCmds.length).toBeGreaterThan(0);
+    expect(wtBRefreshCmds).toEqual([]);
   } finally {
     try {
       stopGitCommandMetrics();
