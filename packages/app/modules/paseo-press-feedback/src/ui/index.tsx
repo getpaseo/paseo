@@ -4,8 +4,8 @@ import { commitsPressOnPointerDown } from "@/constants/touch-timing";
 import { isNative } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { isMousePress } from "@/keyboard";
-import { useLeadingPresentation } from "@/shell-layout/provider";
-import { usePanelStore, type LeftSidebarPresentation } from "@/stores/panel-store";
+import { useGetLeadingPresentation, useIsLeadingDocked } from "@/shell-layout/provider";
+import { usePanelStore } from "@/stores/panel-store";
 import { acceptWorkspaceRowPress, acceptsWorkspaceRowPressDown } from "../accept";
 import { RowFeedback, type RowFeedbackHandle } from "./feedback";
 
@@ -19,10 +19,8 @@ export function useWorkspaceRowPress({
   selected: boolean;
 }) {
   const feedback = useRef<RowFeedbackHandle>(null);
-  const leftSidebar = useLeadingPresentation();
-  const leftSidebarRef = useRef<LeftSidebarPresentation>(leftSidebar);
-  leftSidebarRef.current = leftSidebar;
-  const docked = leftSidebar === "dock";
+  const docked = useIsLeadingDocked();
+  const getLeadingPresentation = useGetLeadingPresentation();
   const touchFirst = useRevealsWithoutHover();
   // react-native-web holds press-in back 50ms unless told otherwise. A docked row that opens on
   // mouse-down cannot wait; a touch-first screen keeps the hold so a scroll start paints no fill.
@@ -33,12 +31,12 @@ export function useWorkspaceRowPress({
       const opensNow = acceptsWorkspaceRowPressDown({
         commitsOnPointerDown: commitsPressOnPointerDown,
         mouse: isMousePress(event),
-        sidebar: leftSidebarRef.current,
+        sidebar: getLeadingPresentation(),
       });
       if (opensNow) onPress();
       return opensNow;
     },
-    [onPress],
+    [getLeadingPresentation, onPress],
   );
   const handlePress = useCallback(() => {
     const cancelled = didLongPressRef?.current ?? false;
@@ -48,7 +46,7 @@ export function useWorkspaceRowPress({
       cancelled,
       native: isNative,
       selected,
-      sidebar: leftSidebarRef.current,
+      sidebar: getLeadingPresentation(),
       target: panel.mobilePanel.target,
       // Paint on the native UI thread before navigation occupies JS; never wait for paint.
       acknowledge: () => {
@@ -56,7 +54,7 @@ export function useWorkspaceRowPress({
       },
       navigate: onPress,
     });
-  }, [didLongPressRef, onPress, selected]);
+  }, [didLongPressRef, getLeadingPresentation, onPress, selected]);
   return {
     onPress: handlePress,
     onPressIn: handlePressIn,
