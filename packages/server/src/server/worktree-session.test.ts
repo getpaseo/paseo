@@ -648,8 +648,16 @@ describe("create-agent worktree setup boundary", () => {
         githubPrNumber: 526,
         paseoHome,
       });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      await Promise.all(setupPromises.splice(0));
+      expect(emitted).toContainEqual(
+        expect.objectContaining({
+          type: "workspace_setup_progress",
+          payload: expect.objectContaining({
+            workspaceId: prCheckout.workspace.workspaceId,
+            status: "blocked",
+          }),
+        }),
+      );
+      expect(setupPromises).toHaveLength(0);
       expect(existsSync(setupMarker)).toBe(false);
 
       // Remove PR worktree, retaining contributor/fork-pr local branch.
@@ -667,8 +675,16 @@ describe("create-agent worktree setup boundary", () => {
         worktreeSlug: "rechecked-fork-pr",
         paseoHome,
       });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      await Promise.all(setupPromises.splice(0));
+      expect(emitted).toContainEqual(
+        expect.objectContaining({
+          type: "workspace_setup_progress",
+          payload: expect.objectContaining({
+            workspaceId: rechecked.workspace.workspaceId,
+            status: "blocked",
+          }),
+        }),
+      );
+      expect(setupPromises).toHaveLength(0);
       expect(existsSync(setupMarker)).toBe(false);
       expect(rechecked.workspace.untrustedSource).toBeDefined();
 
@@ -680,8 +696,16 @@ describe("create-agent worktree setup boundary", () => {
         worktreeSlug: "fork-followup",
         paseoHome,
       });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      await Promise.all(setupPromises.splice(0));
+      expect(emitted).toContainEqual(
+        expect.objectContaining({
+          type: "workspace_setup_progress",
+          payload: expect.objectContaining({
+            workspaceId: branchedOff.workspace.workspaceId,
+            status: "blocked",
+          }),
+        }),
+      );
+      expect(setupPromises).toHaveLength(0);
       expect(existsSync(setupMarker)).toBe(false);
       expect(branchedOff.workspace.untrustedSource).toBeDefined();
 

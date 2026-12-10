@@ -485,38 +485,36 @@ describe("resolveWorktreeCreationIntent", () => {
     ).rejects.toBeInstanceOf(MissingCheckoutTargetError);
   });
 
-  test("preserves recorded untrusted provenance when checking out or branching off an untrusted ref", async () => {
+  test("preserves untrustedSource attached to checkout-branch and branch-off intents", () => {
     const forkSource = {
       kind: "change_request" as const,
       forge: "github",
       number: 526,
       headRepository: "therainisme/paseo",
     };
-    const deps = {
-      ...createResolverHarness(),
-      resolveRefUntrustedSource: async (_repoRoot: string, ref: string) =>
-        ref === "therainisme/main" ? forkSource : undefined,
-    };
 
-    const checkoutIntent = await resolveWorktreeCreationIntent(
-      { action: "checkout", refName: "therainisme/main" },
-      repoRoot,
-      deps,
-    );
-    expect(worktreeUntrustedSource(checkoutIntent)).toEqual(forkSource);
+    expect(
+      worktreeUntrustedSource({
+        kind: "checkout-branch",
+        branchName: "therainisme/main",
+        untrustedSource: forkSource,
+      }),
+    ).toEqual(forkSource);
 
-    const branchOffIntent = await resolveWorktreeCreationIntent(
-      { action: "branch-off", refName: "therainisme/main", worktreeSlug: "followup" },
-      repoRoot,
-      deps,
-    );
-    expect(worktreeUntrustedSource(branchOffIntent)).toEqual(forkSource);
+    expect(
+      worktreeUntrustedSource({
+        kind: "branch-off",
+        baseBranch: "refs/heads/therainisme/main",
+        branchName: "followup",
+        untrustedSource: forkSource,
+      }),
+    ).toEqual(forkSource);
 
-    const trustedIntent = await resolveWorktreeCreationIntent(
-      { action: "checkout", refName: "main" },
-      repoRoot,
-      deps,
-    );
-    expect(worktreeUntrustedSource(trustedIntent)).toBeUndefined();
+    expect(
+      worktreeUntrustedSource({
+        kind: "checkout-branch",
+        branchName: "main",
+      }),
+    ).toBeUndefined();
   });
 });

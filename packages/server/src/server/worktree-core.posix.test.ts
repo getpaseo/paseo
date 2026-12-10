@@ -2775,7 +2775,22 @@ exit 1
       );
       expect(followupConfig ? JSON.parse(followupConfig) : null).toEqual(expectedSource);
 
-      // 3. Branch-off from explicit refs/remotes/paseo-pr-526/fork-feature preserves untrustedSource.
+      // 3. Branch-off with trusted refName: "main" targeting an existing untrusted branchName
+      // still preserves untrustedSource because branch-off starts from the existing local branch.
+      const fromExistingBranchName = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "branch-off",
+          refName: "main",
+          branchName: "therainisme/fork-feature",
+          worktreeSlug: "branch-off-existing-fork-name",
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(fromExistingBranchName.untrustedSource).toEqual(expectedSource);
+
+      // 4. Branch-off from explicit refs/remotes/paseo-pr-526/fork-feature preserves untrustedSource.
       const fromPrRemote = await createCoreWorktree(
         {
           cwd: repoDir,
@@ -2789,7 +2804,7 @@ exit 1
       );
       expect(fromPrRemote.untrustedSource).toEqual(expectedSource);
 
-      // 4. ensureLocalBranch skips paseo-pr-* remotes when resolving an unqualified branch name.
+      // 5. ensureLocalBranch skips paseo-pr-* remotes when resolving an unqualified branch name.
       await expect(
         createCoreWorktree(
           {
@@ -2803,7 +2818,7 @@ exit 1
         ),
       ).rejects.toBeInstanceOf(UnknownBranchError);
 
-      // 5. Ordinary local branches and main-branch branch-offs remain trusted.
+      // 6. Ordinary local branches and main-branch branch-offs remain trusted.
       git(repoDir, "branch", "ordinary-branch", "main");
       const ordinaryCheckout = await createCoreWorktree(
         {
@@ -2818,7 +2833,49 @@ exit 1
       expect(ordinaryCheckout.untrustedSource).toBeUndefined();
       expect(getGitConfigValue(repoDir, "branch.ordinary-branch.paseoUntrustedSource")).toBeNull();
 
-      // 6. Deleting the fork branch automatically cleans up its provenance config, so a newly
+      // 7. Branches tracking an unmarked legacy paseo-pr-* fork remote still carry untrustedSource.
+      git(repoDir, "branch", "legacy-fork-branch", "main");
+      git(repoDir, "config", "--", "branch.legacy-fork-branch.remote", "paseo-pr-526");
+      git(repoDir, "config", "--", "branch.legacy-fork-branch.merge", "refs/heads/fork-feature");
+      git(repoDir, "config", "--unset", "remote.paseo-pr-526.paseoUntrustedSource");
+      const legacyCheckout = await createCoreWorktree(
+        {
+          cwd: repoDir,
+          action: "checkout",
+          refName: "legacy-fork-branch",
+          worktreeSlug: "legacy-fork-checkout",
+          paseoHome,
+        },
+        createCoreDeps({ github }),
+      );
+      expect(legacyCheckout.untrustedSource).toMatchObject({
+        kind: "change_request",
+        number: 526,
+      });
+
+      // 8. Corrupted provenance config fails explicitly instead of silently falling back to trusted.
+      git(repoDir, "branch", "corrupt-provenance-branch", "main");
+      git(
+        repoDir,
+        "config",
+        "--",
+        "branch.corrupt-provenance-branch.paseoUntrustedSource",
+        "{not-valid-json",
+      );
+      await expect(
+        createCoreWorktree(
+          {
+            cwd: repoDir,
+            action: "checkout",
+            refName: "corrupt-provenance-branch",
+            worktreeSlug: "corrupt-provenance-checkout",
+            paseoHome,
+          },
+          createCoreDeps({ github }),
+        ),
+      ).rejects.toThrow("Invalid untrusted source provenance");
+
+      // 9. Deleting the fork branch automatically cleans up its provenance config, so a newly
       // created branch of the same name from main is trusted.
       await deletePaseoWorktree({
         cwd: repoDir,

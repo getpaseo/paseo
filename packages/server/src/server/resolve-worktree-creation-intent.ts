@@ -51,11 +51,6 @@ export interface ResolveWorktreeCreationIntentDeps {
   /** Fetches the first ref a remote serves into a local ref, and returns that remote's name. */
   fetchRef: (input: FetchRefInput) => Promise<string>;
   resolveRemoteBranchBaseRef: (repoRoot: string, branch: RemoteBranch) => Promise<string | null>;
-  /** Reads recorded untrusted source provenance for a branch or ref, if any. */
-  resolveRefUntrustedSource?: (
-    repoRoot: string,
-    ref: string,
-  ) => Promise<UntrustedWorkspaceSource | undefined>;
 }
 
 export interface FetchRefInput {
@@ -103,9 +98,9 @@ export async function resolveWorktreeCreationIntent(
   repoRoot: string,
   deps: ResolveWorktreeCreationIntentDeps,
 ): Promise<WorktreeCreationIntent> {
-  const changeRequest = resolveInputChangeRequest(input);
   if (input.action === "branch-off") {
     const branchName = input.branchName ?? input.worktreeSlug ?? "worktree";
+    const changeRequest = resolveInputChangeRequest(input);
     if (changeRequest) {
       return {
         kind: "branch-off",
@@ -113,15 +108,16 @@ export async function resolveWorktreeCreationIntent(
         branchName,
       };
     }
-    return buildBranchOffIntent({
+    return {
+      kind: "branch-off",
+      // A supplied base, even a blank one, is validated by the caller; only an omitted one defaults.
       baseBranch: input.refName ?? (await resolveDefaultBaseRef(repoRoot, deps)),
       branchName,
-      repoRoot,
-      deps,
-    });
+    };
   }
 
   if (input.action === "checkout") {
+    const changeRequest = resolveInputChangeRequest(input);
     if (changeRequest) {
       assertCheckoutSourceMatchesResolvedForge(changeRequest, deps);
       return resolvePrCheckoutIntent({
@@ -134,17 +130,16 @@ export async function resolveWorktreeCreationIntent(
 
     const branchName = input.refName?.trim();
     if (branchName) {
-      const untrustedSource = await deps.resolveRefUntrustedSource?.(repoRoot, branchName);
       return {
         kind: "checkout-branch",
         branchName,
-        ...(untrustedSource ? { untrustedSource } : {}),
       };
     }
 
     throw new MissingCheckoutTargetError();
   }
 
+  const changeRequest = resolveInputChangeRequest(input);
   if (changeRequest) {
     assertCheckoutSourceMatchesResolvedForge(changeRequest, deps);
     return resolvePrCheckoutIntent({
@@ -155,26 +150,18 @@ export async function resolveWorktreeCreationIntent(
     });
   }
 
-  const branchName = input.branchName ?? input.worktreeSlug ?? "worktree";
-  const baseBranch = input.refName ?? (await resolveDefaultBaseRef(repoRoot, deps));
-  return buildBranchOffIntent({ baseBranch, branchName, repoRoot, deps });
-}
+  if (input.refName !== undefined) {
+    return {
+      kind: "branch-off",
+      baseBranch: input.refName,
+      branchName: input.branchName ?? input.worktreeSlug ?? "worktree",
+    };
+  }
 
-async function buildBranchOffIntent(params: {
-  baseBranch: string;
-  branchName: string;
-  repoRoot: string;
-  deps: ResolveWorktreeCreationIntentDeps;
-}): Promise<Extract<WorktreeCreationIntent, { kind: "branch-off" }>> {
-  const untrustedSource = await params.deps.resolveRefUntrustedSource?.(
-    params.repoRoot,
-    params.baseBranch,
-  );
   return {
     kind: "branch-off",
-    baseBranch: params.baseBranch,
-    branchName: params.branchName,
-    ...(untrustedSource ? { untrustedSource } : {}),
+    baseBranch: await resolveDefaultBaseRef(repoRoot, deps),
+    branchName: input.branchName ?? input.worktreeSlug ?? "worktree",
   };
 }
 

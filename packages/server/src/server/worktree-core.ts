@@ -115,7 +115,6 @@ async function createWorktreeAtRepositoryRoot(
     fetchRef: ({ repoRoot: cwd, sources, destination }) =>
       fetchFirstAvailableRef({ cwd, sources, destination }),
     resolveRemoteBranchBaseRef,
-    resolveRefUntrustedSource: resolveGitRefUntrustedSource,
   });
   intent = await normalizeIntentBase(repoRoot, intent);
   let normalizedSlug: string;
@@ -186,7 +185,11 @@ async function createWorktreeAtRepositoryRoot(
   if (untrustedSource) {
     await setPaseoWorktreeUntrustedSource(createdWorktree.worktreePath, untrustedSource);
     if (createdWorktree.branchName) {
-      await setBranchUntrustedSource(repoRoot, createdWorktree.branchName, untrustedSource);
+      await setBranchUntrustedSource({
+        cwd: repoRoot,
+        branchName: createdWorktree.branchName,
+        untrustedSource,
+      });
     }
   }
   return {
@@ -236,18 +239,9 @@ async function normalizeIntentBase(
   repoRoot: string,
   intent: WorktreeCreationIntent,
 ): Promise<WorktreeCreationIntent> {
-  if (intent.kind !== "branch-off") return intent;
-  const baseBranch = await resolveBaseRefInput(repoRoot, intent.baseBranch);
-  if (intent.startPoint) {
-    return { ...intent, baseBranch };
-  }
-  const untrustedSource = await resolveGitRefUntrustedSource(repoRoot, baseBranch);
-  const { untrustedSource: _previous, ...rest } = intent;
-  return {
-    ...rest,
-    baseBranch,
-    ...(untrustedSource ? { untrustedSource } : {}),
-  };
+  return intent.kind === "branch-off"
+    ? { ...intent, baseBranch: await resolveBaseRefInput(repoRoot, intent.baseBranch) }
+    : intent;
 }
 
 async function resolveIntentRefUntrustedSource(
@@ -255,10 +249,17 @@ async function resolveIntentRefUntrustedSource(
   intent: WorktreeCreationIntent,
 ): Promise<UntrustedWorkspaceSource | undefined> {
   if (intent.kind === "checkout-branch") {
-    return resolveGitRefUntrustedSource(repoRoot, intent.branchName);
+    return resolveGitRefUntrustedSource({ cwd: repoRoot, ref: intent.branchName });
   }
   if (intent.kind === "branch-off") {
-    return resolveGitRefUntrustedSource(repoRoot, intent.baseBranch);
+    const existingBranchSource = await resolveGitRefUntrustedSource({
+      cwd: repoRoot,
+      ref: `refs/heads/${intent.branchName}`,
+    });
+    return (
+      existingBranchSource ??
+      resolveGitRefUntrustedSource({ cwd: repoRoot, ref: intent.baseBranch })
+    );
   }
   return undefined;
 }
