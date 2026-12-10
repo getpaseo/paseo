@@ -5,7 +5,7 @@ export interface WorkspaceRow {
   workspaceId: string;
   project: string;
   name: string;
-  isolation: "local" | "worktree";
+  isolation: "local" | "worktree" | "managed";
   status: WorkspaceDescriptorPayload["status"];
   cwd: string;
   background: boolean;
@@ -32,12 +32,20 @@ export const workspaceWithBackgroundSchema: OutputSchema<WorkspaceRow> = {
   ],
 };
 
+function resolveWorkspaceRowIsolation(
+  workspace: WorkspaceDescriptorPayload,
+): WorkspaceRow["isolation"] {
+  if (workspace.workspaceKind === "worktree") return "worktree";
+  if (workspace.projectId === null && workspace.workspaceKind === "directory") return "managed";
+  return "local";
+}
+
 export function toWorkspaceRow(workspace: WorkspaceDescriptorPayload): WorkspaceRow {
   return {
     workspaceId: workspace.id,
-    project: workspace.projectDisplayName,
+    project: workspace.projectDisplayName ?? "No project",
     name: workspace.name,
-    isolation: workspace.workspaceKind === "worktree" ? "worktree" : "local",
+    isolation: resolveWorkspaceRowIsolation(workspace),
     status: workspace.status,
     cwd: workspace.workspaceDirectory,
     background: workspace.background === true,

@@ -2,7 +2,8 @@ import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-ser
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
-import { basename, resolve } from "node:path";
+import { mkdir, rm } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
 import {
@@ -54,6 +55,19 @@ interface CreateDirectoryWorkspaceContext {
   inheritWorktreeProject?: boolean;
 }
 
+export interface CreateManagedDirectoryWorkspaceInput {
+  workspaceId?: string;
+  title?: string | null;
+  metadata?: Record<string, JsonValue>;
+  expectsInitialAgent?: boolean;
+  background?: boolean;
+  callerWorkspaceId?: string;
+}
+
+export function resolveManagedWorkspaceDirectory(paseoHome: string, workspaceId: string): string {
+  return join(resolve(paseoHome), "workspaces", workspaceId);
+}
+
 export interface CreateWorktreeWorkspaceInput {
   sourceCwd: string;
   projectId?: string;
@@ -85,6 +99,9 @@ export interface WorkspaceProvisioningService {
     projectId?: string,
     context?: CreateDirectoryWorkspaceContext,
   ): Promise<PersistedWorkspaceRecord>;
+  createWorkspaceForManagedDirectory(
+    input?: CreateManagedDirectoryWorkspaceInput,
+  ): Promise<PersistedWorkspaceRecord>;
   createWorkspaceForWorktree(
     input: CreateWorktreeWorkspaceInput,
   ): Promise<PersistedWorkspaceRecord>;
@@ -112,6 +129,7 @@ export class WorkspaceProvisioningError extends Error {
 }
 
 export function createWorkspaceProvisioningService(deps: {
+  paseoHome?: string;
   unarchiveWorkspaceAgents: (request: WorkspaceArchiveRestoreRequest) => Promise<void>;
   serverId?: string;
   workspaceRegistry: WorkspaceRegistry;
@@ -148,8 +166,8 @@ export function createWorkspaceProvisioningService(deps: {
       if (!workspace || workspace.archivedAt) {
         throw new Error(`Workspace not found: ${input.requestedWorkspaceId}`);
       }
-      const project = await projectRegistry.get(workspace.projectId);
-      if (!project || project.archivedAt) {
+      const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
+      if (workspace.projectId && (!project || project.archivedAt)) {
         throw new Error(`Project not found: ${workspace.projectId}`);
       }
       if (!createRealpathAwarePathMatcher(workspace.cwd)(input.cwd)) {
@@ -196,6 +214,9 @@ export function createWorkspaceProvisioningService(deps: {
   ): Promise<void> {
     try {
       await workspaceRegistry.remove(workspace.workspaceId);
+      if (!workspace.projectId) {
+        return;
+      }
       const projectHasActiveWorkspace = (await workspaceRegistry.listActive()).some(
         (candidate) => candidate.projectId === workspace.projectId && !candidate.archivedAt,
       );
@@ -321,6 +342,53 @@ export function createWorkspaceProvisioningService(deps: {
       : create();
   }
 
+  async function createWorkspaceForManagedDirectory(
+    input?: CreateManagedDirectoryWorkspaceInput,
+  ): Promise<PersistedWorkspaceRecord> {
+    if (!deps.paseoHome) {
+      throw new Error("Managed workspace directory root is not configured");
+    }
+    const workspaceId = input?.workspaceId ?? generateWorkspaceId();
+    const cwd = resolveManagedWorkspaceDirectory(deps.paseoHome, workspaceId);
+    const alreadyExists = await deps.isDirectory(cwd).catch(() => false);
+    await mkdir(cwd, { recursive: true });
+    const timestamp = new Date().toISOString();
+    try {
+      const workspace = createPersistedWorkspaceRecord({
+        workspaceId,
+        projectId: null,
+        cwd,
+        kind: "directory",
+        displayName: "New workspace",
+        title: input?.title?.trim() || null,
+        branch: null,
+        worktreeRoot: null,
+        baseBranch: null,
+        isPaseoOwnedWorktree: false,
+        isPaseoOwnedDirectory: true,
+        mainRepoRoot: null,
+        metadata: input?.metadata,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        ...(await resolveCreationMetadata({
+          workspaceId,
+          background: input?.background,
+          callerWorkspaceId: input?.callerWorkspaceId,
+        })),
+      });
+      await workspaceRegistry.upsert(workspace, {
+        expectsInitialAgent: input?.expectsInitialAgent,
+      });
+      emitWorkspaceCreated(workspace);
+      return workspace;
+    } catch (error) {
+      if (!alreadyExists) {
+        await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
   async function createWorkspaceForWorktree(
     input: CreateWorktreeWorkspaceInput,
   ): Promise<PersistedWorkspaceRecord> {
@@ -383,7 +451,7 @@ export function createWorkspaceProvisioningService(deps: {
       workspaces.find(
         (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.repoRoot),
       );
-    if (sourceWorkspace) {
+    if (sourceWorkspace?.projectId) {
       const project = await projectRegistry.get(sourceWorkspace.projectId);
       if (project) return refreshProjectKind(project);
       // COMPAT(worktreeMissingSourceProject): added in v0.1.107, remove after 2027-01-15.
@@ -428,6 +496,7 @@ export function createWorkspaceProvisioningService(deps: {
     if (active) return active;
     const archived = workspaces.find((workspace) => workspace.archivedAt);
     if (!archived) return null;
+    if (!archived.projectId) return archived;
     const project = await projectRegistry.get(archived.projectId);
     return project && !project.archivedAt ? archived : null;
   }
@@ -446,7 +515,7 @@ export function createWorkspaceProvisioningService(deps: {
   async function createWorkspaceBesideDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     const existing = await findWorkspaceForDirectory(normalizedCwd);
-    return createWorkspaceForDirectory(normalizedCwd, null, existing?.projectId, {
+    return createWorkspaceForDirectory(normalizedCwd, null, existing?.projectId ?? undefined, {
       inheritWorktreeProject: true,
     });
   }
@@ -568,11 +637,11 @@ export function createWorkspaceProvisioningService(deps: {
     workspace: PersistedWorkspaceRecord,
     archivedAt = workspace.archivedAt,
   ): Promise<PersistedWorkspaceRecord> {
-    const project = await projectRegistry.get(workspace.projectId);
-    if (!project) throw new Error(`Unknown project: ${workspace.projectId}`);
+    const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
+    if (workspace.projectId && !project) throw new Error(`Unknown project: ${workspace.projectId}`);
     const timestamp = new Date().toISOString();
     const checkout =
-      workspace.archivedAt || project.archivedAt
+      workspace.archivedAt || project?.archivedAt
         ? await observeWorkspaceCheckout(workspace.cwd)
         : null;
     const autoArchivedChangeRequestUrl =
@@ -591,7 +660,7 @@ export function createWorkspaceProvisioningService(deps: {
         updatedAt: timestamp,
       };
     }
-    if (project.archivedAt || workspace.archivedAt) {
+    if (project && (project.archivedAt || workspace.archivedAt)) {
       const projectCheckout =
         checkout && areEquivalentPaths(project.rootPath, workspace.cwd)
           ? checkout
@@ -621,7 +690,7 @@ export function createWorkspaceProvisioningService(deps: {
     workspace: PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord> {
     const checkout = await observeWorkspaceCheckout(workspace.cwd);
-    const project = await projectRegistry.get(workspace.projectId);
+    const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
     if (project && !project.archivedAt) {
       await refreshProjectKind(project, workspace.cwd, checkout ?? undefined);
     }
@@ -668,6 +737,7 @@ export function createWorkspaceProvisioningService(deps: {
     findOrCreateWorkspaceForDirectory,
     resolveOrCreateWorkspaceIdForCreateAgent,
     createWorkspaceForDirectory,
+    createWorkspaceForManagedDirectory,
     createWorkspaceForWorktree,
     findOrCreateProjectForDirectory,
     ensureWorkspaceRecordUnarchived,

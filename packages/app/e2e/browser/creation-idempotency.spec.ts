@@ -221,7 +221,7 @@ test("editing a failed New workspace submission starts without a request key con
     await waitForSidebarHydration(page);
     await openNewWorkspaceComposer(page, {
       projectKey: project.projectKey,
-      projectDisplayName: seeded.workspace.projectDisplayName,
+      projectDisplayName: seeded.workspace.projectDisplayName ?? project.projectDisplayName,
     });
     await selectWorkspaceIsolation(page, "worktree");
     await fillComposerDraft(page, "Start original worktree task.");

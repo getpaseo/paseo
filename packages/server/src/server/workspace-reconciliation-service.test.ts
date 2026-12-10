@@ -1230,6 +1230,7 @@ describe("WorkspaceReconciliationService", () => {
       branch: null,
       worktreeRoot: null,
       baseBranch: null,
+      isPaseoOwnedDirectory: false,
       isPaseoOwnedWorktree: false,
       mainRepoRoot: null,
       metadata: {},
@@ -2107,5 +2108,102 @@ describe("WorkspaceReconciliationService", () => {
       isPaseoOwnedWorktree: true,
       mainRepoRoot: "/tmp/main-repo",
     });
+  });
+
+  test("git init inside an unowned workspace updates placement without registering a project", async () => {
+    const paseoHome = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-unowned-")));
+    tempDirs.push(paseoHome);
+    const workspaceDir = path.join(paseoHome, "workspaces", "wks_1111111111111111");
+    mkdirSync(workspaceDir, { recursive: true });
+    const { projects, workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    const checkouts = new TestCheckouts();
+    checkouts.set(
+      workspaceDir,
+      createCheckout(workspaceDir, {
+        isGit: true,
+        currentBranch: "main",
+        worktreeRoot: workspaceDir,
+      }),
+    );
+    workspaces.set(
+      "wks_1111111111111111",
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_1111111111111111",
+        projectId: null,
+        cwd: workspaceDir,
+        kind: "directory",
+        isPaseoOwnedDirectory: true,
+        displayName: "Standalone",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      workspaceGitService: checkouts,
+      logger: createTestLogger(),
+    });
+
+    const result = await service.runOnce();
+
+    expect(result.changesApplied).toEqual([
+      {
+        kind: "workspace_updated",
+        workspaceId: "wks_1111111111111111",
+        directory: workspaceDir,
+        fields: {
+          kind: "local_checkout",
+          branch: "main",
+          worktreeRoot: workspaceDir,
+        },
+      },
+    ]);
+    expect(workspaces.get("wks_1111111111111111")).toMatchObject({
+      projectId: null,
+      isPaseoOwnedDirectory: true,
+      kind: "local_checkout",
+      branch: "main",
+      worktreeRoot: workspaceDir,
+    });
+    expect(projects.size).toBe(0);
+  });
+
+  test("runOnce archives an unowned workspace whose directory was deleted when workspaces root exists", async () => {
+    const paseoHome = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-unowned-missing-")));
+    tempDirs.push(paseoHome);
+    mkdirSync(path.join(paseoHome, "workspaces"), { recursive: true });
+    const missingDir = path.join(paseoHome, "workspaces", "wks_2222222222222222");
+    const { workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    workspaces.set(
+      "wks_2222222222222222",
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_2222222222222222",
+        projectId: null,
+        cwd: missingDir,
+        kind: "directory",
+        isPaseoOwnedDirectory: true,
+        displayName: "Deleted",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger: createTestLogger(),
+    });
+
+    const result = await service.runOnce();
+
+    expect(result.changesApplied).toEqual([
+      {
+        kind: "workspace_archived",
+        workspaceId: "wks_2222222222222222",
+        directory: missingDir,
+        reason: "directory_missing",
+      },
+    ]);
+    expect(workspaces.get("wks_2222222222222222")?.archivedAt).toEqual(expect.any(String));
   });
 });

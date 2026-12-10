@@ -276,6 +276,62 @@ describe("workspace recovery", () => {
     );
     expect(unarchived).toEqual([]);
   });
+
+  test("restores a projectless managed workspace without a project when its directory exists", async () => {
+    const workspace = createWorkspace({
+      workspaceId: "wks_projectlessrestore1",
+      projectId: null,
+      cwd: "/paseo-home/workspaces/wks_projectlessrestore1",
+      kind: "directory",
+      branch: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: true,
+      mainRepoRoot: null,
+    });
+    const { service, unarchived } = createHarness({
+      workspace,
+      project: null,
+      directories: ["/paseo-home/workspaces/wks_projectlessrestore1"],
+    });
+
+    await expect(service.inspect(workspace.workspaceId)).resolves.toEqual({
+      kind: "recoverable",
+      workspaceId: workspace.workspaceId,
+      workspaceName: "TDD reproduction",
+      action: "unarchive",
+      branch: null,
+    });
+    await service.restore(workspace.workspaceId);
+    expect(unarchived).toEqual([workspace.workspaceId]);
+  });
+
+  test("marks a projectless managed workspace unavailable when its directory is missing", async () => {
+    const workspace = createWorkspace({
+      workspaceId: "wks_projectlessmissing0",
+      projectId: null,
+      cwd: "/paseo-home/workspaces/wks_projectlessmissing0",
+      kind: "directory",
+      branch: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: true,
+      mainRepoRoot: null,
+    });
+    const { service, unarchived } = createHarness({
+      workspace,
+      project: null,
+      directories: [],
+    });
+
+    await expect(service.inspect(workspace.workspaceId)).resolves.toEqual({
+      kind: "unavailable",
+      workspaceId: workspace.workspaceId,
+      reason: "workspace_directory_missing",
+      message: "The archived workspace directory no longer exists and cannot be recreated.",
+    });
+    expect(unarchived).toEqual([]);
+  });
 });
 
 function createGitRepository(): { tempDir: string; repoDir: string } {

@@ -3365,6 +3365,76 @@ describe("create_agent MCP tool", () => {
     expect(listed.structuredContent.workspaces).toEqual([]);
   });
 
+  it("creates a projectless managed workspace with isolation managed and validates forbidden flags", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const managedCalls: Array<{ title?: string | null; metadata?: Record<string, unknown> }> = [];
+    const managedWorkspace = createPersistedWorkspaceRecord({
+      workspaceId: "wks_managed12345678",
+      projectId: null,
+      cwd: "/tmp/paseo-home/workspaces/wks_managed12345678",
+      kind: "directory",
+      isPaseoOwnedDirectory: true,
+      displayName: "Standalone task",
+      title: "Standalone task",
+      createdAt: "2026-07-17T00:00:00.000Z",
+      updatedAt: "2026-07-17T00:00:00.000Z",
+    });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceRegistry: {
+        get: vi.fn(async () => managedWorkspace),
+        listActive: vi.fn(async () => [managedWorkspace]),
+        upsert: vi.fn(async () => undefined),
+      },
+      createManagedDirectoryWorkspace: async (input) => {
+        managedCalls.push({ title: input.title, metadata: input.metadata });
+        return {
+          ...managedWorkspace,
+          metadata: input.metadata ?? {},
+        };
+      },
+      logger,
+    });
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "managed",
+        path: process.cwd(),
+      }),
+    ).rejects.toThrow("path cannot be set when isolation is managed");
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "managed",
+        projectId: "proj-1",
+      }),
+    ).rejects.toThrow("projectId cannot be set when isolation is managed");
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "managed",
+        mode: "branch-off",
+      }),
+    ).rejects.toThrow("Worktree options require isolation worktree");
+
+    const created = await invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+      isolation: "managed",
+      title: "Standalone work",
+      metadata: { notes: "kept" },
+    });
+    expect(managedCalls).toEqual([{ title: "Standalone work", metadata: { notes: "kept" } }]);
+    expect(created.structuredContent).toMatchObject({
+      workspaceId: "wks_managed12345678",
+      projectId: null,
+      cwd: "/tmp/paseo-home/workspaces/wks_managed12345678",
+      isolation: "managed",
+      kind: "directory",
+      metadata: { notes: "kept" },
+    });
+  });
+
   it("accepts custom provider IDs in create_agent input validation", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({

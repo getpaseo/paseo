@@ -134,7 +134,7 @@ export interface WorkspaceDescriptor {
   workspaceDirectory: string;
   worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
   setupStatus?: WorkspaceDescriptorPayload["setupStatus"];
-  projectKind: WorkspaceDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"];
   workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
   background?: boolean;
   name: string;
@@ -158,24 +158,25 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
 }
 
+function parseOptionalIsoDate(raw: string | null | undefined): Date | null {
+  return typeof raw === "string" && raw.length > 0 ? new Date(raw) : null;
+}
+
 export function normalizeWorkspaceDescriptor(
   payload: WorkspaceDescriptorPayload,
 ): WorkspaceDescriptor {
-  const statusEnteredAtRaw = payload.statusEnteredAt;
-  const statusEnteredAt: Date | null =
-    typeof statusEnteredAtRaw === "string" && statusEnteredAtRaw.length > 0
-      ? new Date(statusEnteredAtRaw)
-      : null;
   return {
     // COMPAT(workspaceSortTimes): added in v0.13.0, remove after 2027-04-22.
-    createdAt: payload.createdAt ? new Date(payload.createdAt) : null,
-    lastUserMessageAt: payload.lastUserMessageAt ? new Date(payload.lastUserMessageAt) : null,
+    createdAt: parseOptionalIsoDate(payload.createdAt),
+    lastUserMessageAt: parseOptionalIsoDate(payload.lastUserMessageAt),
     id: normalizeWorkspaceOpaqueId(payload.id) ?? payload.id,
-    projectId: payload.projectId,
-    projectDisplayName: payload.projectDisplayName,
+    // COMPAT(projectlessWorkspaces): Phase 1 app does not opt into projectless workspaces;
+    // Phase 2 widens WorkspaceDescriptor once "No project" sidebar grouping and /new picker land.
+    projectId: payload.projectId ?? "",
+    projectDisplayName: payload.projectDisplayName ?? "",
     projectCustomName: payload.projectCustomName ?? null,
     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
-    projectRootPath: payload.projectRootPath,
+    projectRootPath: payload.projectRootPath ?? "",
     // Canonicalize the workspace directory once, at the store boundary, so every
     // consumer can read workspace.workspaceDirectory directly. Empty means "no
     // usable directory" (older daemons may omit it; the wire field is optional).
@@ -183,7 +184,7 @@ export function normalizeWorkspaceDescriptor(
     worktreeSlug: payload.worktreeSlug,
     // COMPAT(workspaceSetupObservation): added in v0.12.0, old hosts omit metadata; remove after 2027-04-19.
     setupStatus: payload.setupStatus ?? null,
-    projectKind: payload.projectKind,
+    projectKind: payload.projectKind ?? "directory",
     workspaceKind: payload.workspaceKind,
     background: payload.background ?? false,
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
@@ -194,7 +195,7 @@ export function normalizeWorkspaceDescriptor(
     labels: payload.labels ?? [],
     metadata: payload.metadata ?? {},
     status: payload.status,
-    statusEnteredAt,
+    statusEnteredAt: parseOptionalIsoDate(payload.statusEnteredAt),
     waitingOn: payload.waitingOn,
     heartbeatCount: payload.heartbeatCount,
     archivingAt: payload.archivingAt ?? null,
@@ -216,7 +217,7 @@ export interface ProjectDescriptor {
   projectCustomIconRevision?: string | null;
   projectIconRevision?: string;
   projectRootPath: string;
-  projectKind: WorkspaceDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"];
 }
 
 export function normalizeProjectDescriptor(

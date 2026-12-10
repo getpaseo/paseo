@@ -542,32 +542,8 @@ export function createHostResolver(input: {
             return result(toWorkspaceMcpInspectPayload(workspace));
           },
           async createWorkspace(args) {
-            const isolation = z.enum(["local", "worktree"]).parse(args.isolation);
-            const path = z.string().min(1).parse(args.path);
-            if (args.mode === "branch-off" && args.prNumber !== undefined) {
-              // As on the local host: branching off a pull request is the app's, not this tool's.
-              throw new Error("branch, prNumber, and forge require a checkout mode");
-            }
             const response = await client.createWorkspace({
-              source:
-                isolation === "local"
-                  ? { kind: "directory", path, projectId: args.projectId as string | undefined }
-                  : {
-                      kind: "worktree",
-                      cwd: path,
-                      projectId: args.projectId as string | undefined,
-                      // A pull request with no mode is checked out, as it was before a pull request could be branched off.
-                      action:
-                        args.mode === "branch-off" ||
-                        (args.mode === undefined && args.prNumber === undefined)
-                          ? "branch-off"
-                          : "checkout",
-                      baseBranch: args.baseBranch as string | undefined,
-                      branchName: args.branchName as string | undefined,
-                      refName: args.branch as string | undefined,
-                      githubPrNumber: args.prNumber as number | undefined,
-                      worktreeSlug: args.worktreeSlug as string | undefined,
-                    },
+              source: buildRemoteWorkspaceSource(args),
               title: args.title as string | undefined,
               ...(args.metadata !== undefined
                 ? {
@@ -614,12 +590,71 @@ export function createHostResolver(input: {
     },
   };
 }
+function buildRemoteWorkspaceSource(args: Record<string, unknown>) {
+  const isolation = z.enum(["local", "worktree", "managed"]).parse(args.isolation);
+  if (isolation === "managed") {
+    if (args.path !== undefined) {
+      throw new PaseoToolInputError("path cannot be set when isolation is managed");
+    }
+    if (args.projectId !== undefined) {
+      throw new PaseoToolInputError("projectId cannot be set when isolation is managed");
+    }
+    if (
+      args.mode !== undefined ||
+      args.worktreeSlug !== undefined ||
+      args.branchName !== undefined ||
+      args.baseBranch !== undefined ||
+      args.branch !== undefined ||
+      args.prNumber !== undefined ||
+      args.forge !== undefined
+    ) {
+      throw new PaseoToolInputError("Worktree options require isolation worktree");
+    }
+    return { kind: "managed_directory" as const };
+  }
+  const path = z.string().min(1).parse(args.path);
+  if (isolation === "local") {
+    return {
+      kind: "directory" as const,
+      path,
+      projectId: args.projectId as string | undefined,
+    };
+  }
+  if (args.mode === "branch-off" && args.prNumber !== undefined) {
+    // As on the local host: branching off a pull request is the app's, not this tool's.
+    throw new Error("branch, prNumber, and forge require a checkout mode");
+  }
+  return {
+    kind: "worktree" as const,
+    cwd: path,
+    projectId: args.projectId as string | undefined,
+    // A pull request with no mode is checked out, as it was before a pull request could be branched off.
+    action:
+      args.mode === "branch-off" || (args.mode === undefined && args.prNumber === undefined)
+        ? ("branch-off" as const)
+        : ("checkout" as const),
+    baseBranch: args.baseBranch as string | undefined,
+    branchName: args.branchName as string | undefined,
+    refName: args.branch as string | undefined,
+    githubPrNumber: args.prNumber as number | undefined,
+    worktreeSlug: args.worktreeSlug as string | undefined,
+  };
+}
+
+function resolveRemoteWorkspaceIsolation(
+  workspace: FetchWorkspacesEntry,
+): "local" | "worktree" | "managed" {
+  if (workspace.workspaceKind === "worktree") return "worktree";
+  if (workspace.projectId === null && workspace.workspaceKind === "directory") return "managed";
+  return "local";
+}
+
 function workspaceSummary(workspace: FetchWorkspacesEntry) {
   return {
     workspaceId: workspace.id,
     projectId: workspace.projectId,
     cwd: workspace.workspaceDirectory,
-    isolation: workspace.workspaceKind === "worktree" ? "worktree" : "local",
+    isolation: resolveRemoteWorkspaceIsolation(workspace),
     kind: workspace.workspaceKind === "checkout" ? "local_checkout" : workspace.workspaceKind,
     title: workspace.title,
     background: workspace.background,

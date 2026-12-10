@@ -28,4 +28,24 @@ describe("workspace ls", () => {
     expect(output).toMatch(/STATUS/);
     expect(output).toMatch(/waiting/);
   });
+
+  it("prints No project and managed isolation for projectless workspaces", () => {
+    const projectless = {
+      ...descriptor("done"),
+      id: "wks_1234567890abcdef",
+      projectId: null,
+      projectDisplayName: null,
+      projectRootPath: null,
+      projectKind: null,
+      workspaceKind: "directory" as const,
+      workspaceDirectory: "/tmp/paseo-home/workspaces/wks_1234567890abcdef",
+      name: "No project task",
+    } as WorkspaceDescriptorPayload;
+    const output = render(
+      { type: "list", data: [toWorkspaceRow(projectless)], schema: workspaceSchema },
+      { format: "table", noColor: true },
+    );
+    expect(output).toMatch(/No project/);
+    expect(output).toMatch(/managed/);
+  });
 });

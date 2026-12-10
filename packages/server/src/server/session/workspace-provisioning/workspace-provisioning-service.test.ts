@@ -1587,4 +1587,98 @@ describe("checkout approval state on open and unarchive", () => {
     expect(workspaceRegistry.isPublicationDeferred(record.workspaceId)).toBe(false);
     expect(publishedIds).toEqual([record.workspaceId]);
   });
+
+  test("createWorkspaceForManagedDirectory allocates isolated $PASEO_HOME/workspaces directories in parallel without a project", async () => {
+    const managedProvisioning = createWorkspaceProvisioningService({
+      paseoHome: tmpDir,
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+    });
+
+    const [first, second] = await Promise.all([
+      managedProvisioning.createWorkspaceForManagedDirectory({ title: "Task one" }),
+      managedProvisioning.createWorkspaceForManagedDirectory({ title: "Task two" }),
+    ]);
+
+    expect(first.workspaceId).not.toBe(second.workspaceId);
+    expect(first).toMatchObject({
+      projectId: null,
+      kind: "directory",
+      isPaseoOwnedDirectory: true,
+      title: "Task one",
+      cwd: path.join(tmpDir, "workspaces", first.workspaceId),
+    });
+    expect(second).toMatchObject({
+      projectId: null,
+      kind: "directory",
+      isPaseoOwnedDirectory: true,
+      title: "Task two",
+      cwd: path.join(tmpDir, "workspaces", second.workspaceId),
+    });
+    expect(statSync(first.cwd).isDirectory()).toBe(true);
+    expect(statSync(second.cwd).isDirectory()).toBe(true);
+    expect(await projectRegistry.list()).toEqual([]);
+  });
+
+  test("createWorkspaceForManagedDirectory removes the allocated directory if registry write fails", async () => {
+    const failingRegistry: WorkspaceRegistry = {
+      ...workspaceRegistry,
+      get: (id) => workspaceRegistry.get(id),
+      listAll: () => workspaceRegistry.listAll(),
+      listActive: () => workspaceRegistry.listActive(),
+      update: (id, updater, context) => workspaceRegistry.update(id, updater, context),
+      upsert: async () => {
+        throw new Error("disk full");
+      },
+      archive: (id, ts) => workspaceRegistry.archive(id, ts),
+      unarchive: (id) => workspaceRegistry.unarchive(id),
+      subscribeToMutations: (cb) => workspaceRegistry.subscribeToMutations(cb),
+    };
+    const failingProvisioning = createWorkspaceProvisioningService({
+      paseoHome: tmpDir,
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry: failingRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+    });
+
+    const workspaceId = "wks_deadbeefcafebabe";
+    await expect(
+      failingProvisioning.createWorkspaceForManagedDirectory({ workspaceId }),
+    ).rejects.toThrow("disk full");
+    expect(await isDirectory(path.join(tmpDir, "workspaces", workspaceId))).toBe(false);
+  });
+
+  test("ensureWorkspaceRecordUnarchived restores a projectless workspace without touching projects", async () => {
+    const managedProvisioning = createWorkspaceProvisioningService({
+      paseoHome: tmpDir,
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+    });
+    const created = await managedProvisioning.createWorkspaceForManagedDirectory({
+      title: "Standalone",
+    });
+    await workspaceRegistry.archive(created.workspaceId, ARCHIVED_AT);
+    const archived = (await workspaceRegistry.get(created.workspaceId))!;
+
+    const unarchived = await managedProvisioning.ensureWorkspaceRecordUnarchived(archived);
+
+    expect(unarchived).toMatchObject({
+      workspaceId: created.workspaceId,
+      projectId: null,
+      isPaseoOwnedDirectory: true,
+      archivedAt: null,
+    });
+    expect(await projectRegistry.list()).toEqual([]);
+  });
 });
