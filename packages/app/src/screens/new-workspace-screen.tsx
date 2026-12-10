@@ -8,7 +8,8 @@ import type { ReactNode } from "react";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Text, View } from "react-native";
+import { View, type LayoutChangeEvent } from "react-native";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { StyleSheet } from "react-native-unistyles";
 import { createNameId } from "mnemonic-id";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,6 +24,7 @@ import {
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
 import { draftCreationKey } from "@/composer/draft/creation-key";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
@@ -60,7 +62,8 @@ import {
   useWorkspaceDraftSubmissionStore,
   type PendingWorkspaceDraftSetup,
 } from "@/stores/workspace-draft-submission-store";
-import { useActionHandler, useActionScope } from "@/actions";
+import { ActionScope, useActionHandler, useActionScope } from "@/actions";
+import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -126,7 +129,9 @@ import {
   useProjectWorktrees,
   type ExistingWorktree,
 } from "./new-workspace/existing-worktrees";
-import { useNewWorkspaceForm } from "./new-workspace/form";
+import { useNewWorkspaceForm, type NewWorkspaceFormProps } from "./new-workspace/form";
+import { NewWorkspaceShortcuts, type NewWorkspaceShortcutsHandle } from "./new-workspace/shortcuts";
+import type { AgentProfileConfiguration } from "@/agent-profiles";
 import { ImportSessionButton } from "./new-workspace/import-session-button";
 import { useImportSession } from "@/hooks/use-import-session";
 import {
@@ -771,7 +776,6 @@ function useNewWorkspaceHostSelector(input: {
     routeServerId: string;
     serverId: string;
   } | null>(null);
-  const [hostPickerOpen, setHostPickerOpen] = useState(false);
 
   useEffect(() => {
     setAutomaticSelection((current) => {
@@ -820,35 +824,20 @@ function useNewWorkspaceHostSelector(input: {
   const handleSelectHost = useCallback(
     (id: string) => {
       setManualSelection({ routeServerId, serverId: id });
-      setHostPickerOpen(false);
     },
     [routeServerId],
   );
 
-  const handleHostPickerOpenChange = useCallback((open: boolean) => {
-    setHostPickerOpen(open);
-  }, []);
-
-  const openHostPicker = useCallback(() => {
-    setHostPickerOpen(true);
-  }, []);
-
   return {
     selectedServerId,
-    hostPickerOpen,
     handleSelectHost,
-    handleHostPickerOpenChange,
-    openHostPicker,
   };
 }
 
 interface NewWorkspaceInitialContextState {
   allHosts: HostProfile[];
   selectedServerId: string;
-  hostPickerOpen: boolean;
   handleSelectHost: (id: string) => void;
-  handleHostPickerOpenChange: (open: boolean) => void;
-  openHostPicker: () => void;
   projects: HostProjectListItem[];
   routeProject: HostProjectListItem | null;
   routeProjectContextViewKey: string | null;
@@ -904,13 +893,7 @@ function useNewWorkspaceInitialContext({
   );
   const hostConnectionStatusByServerId = useHostRuntimeConnectionStatuses(allServerIds);
   const workspaceMultiplicityByServerId = useHostFeatureMap(allServerIds, "workspaceMultiplicity");
-  const {
-    selectedServerId,
-    hostPickerOpen,
-    handleSelectHost,
-    handleHostPickerOpenChange,
-    openHostPicker,
-  } = useNewWorkspaceHostSelector({
+  const { selectedServerId, handleSelectHost } = useNewWorkspaceHostSelector({
     initialServerId: serverId,
     allServerIds,
     projects,
@@ -922,10 +905,7 @@ function useNewWorkspaceInitialContext({
   return {
     allHosts,
     selectedServerId,
-    hostPickerOpen,
     handleSelectHost,
-    handleHostPickerOpenChange,
-    openHostPicker,
     projects,
     routeProject,
     routeProjectContextViewKey: routePlacement?.viewKey ?? null,
@@ -955,10 +935,7 @@ export function NewWorkspaceScreen({
   const {
     allHosts,
     selectedServerId,
-    hostPickerOpen,
     handleSelectHost,
-    handleHostPickerOpenChange,
-    openHostPicker,
     projects,
     routeProject,
     routeProjectContextViewKey,
@@ -982,15 +959,18 @@ export function NewWorkspaceScreen({
   >({ workspace: null });
   const [pendingAction, setPendingAction] = useState<"chat" | "empty" | "terminal" | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const openAddProjectPicker = useOpenAddProject();
-  const [isolationPickerOpen, setIsolationPickerOpen] = useState(false);
   const [pickerSearchQuery, setPickerSearchQuery] = useState("");
   const [debouncedPickerSearchQuery, setDebouncedPickerSearchQuery] = useState("");
   const pickerAnchorRef = useRef<View>(null);
-  const projectPickerAnchorRef = useRef<View>(null);
-  const isolationPickerAnchorRef = useRef<View>(null);
-  const hostPickerAnchorRef = useRef<View | null>(null);
+  const shortcutsRef = useRef<NewWorkspaceShortcutsHandle>(null);
+  const [setupViewportHeight, setSetupViewportHeight] = useState(0);
+  const handleSetupViewportLayout = useCallback((event: LayoutChangeEvent) => {
+    const height = Math.floor(event.nativeEvent.layout.height);
+    if (height > 0) {
+      setSetupViewportHeight((current) => (current === height ? current : height));
+    }
+  }, []);
   const isDraftHandoffActive = useIsNewWorkspaceDraftHandoffActive({ draftId, selectedServerId });
   const isStillOnCreateScreen = useNewWorkspaceScreenPresence();
   const isScreenFocused = useIsFocused();
@@ -1012,6 +992,7 @@ export function NewWorkspaceScreen({
   // initializer. Both go through `resolveLaunchTarget`, so a profile deleted
   // daemon-side falls back to chat rather than leaving a dead selection.
   const [manualLaunchTarget, setManualLaunchTarget] = useState<LaunchTarget | null>(null);
+  const [composerAutoFocusEnabled, setComposerAutoFocusEnabled] = useState(true);
   const launchTarget = useMemo(
     () => resolveLaunchTarget(manualLaunchTarget ?? formPreferences.launchTarget, terminalProfiles),
     [manualLaunchTarget, formPreferences.launchTarget, terminalProfiles],
@@ -1026,6 +1007,8 @@ export function NewWorkspaceScreen({
     terminalSubmitLabel,
     launchFocusKey,
   } = useTerminalComposerState({ launchTarget, terminalProfiles, terminalPromptText });
+  const isComposerFullscreen = composerEditing.isFullscreen(isTerminalLaunch);
+  const coveredBySettings = useSettingsCoversWorkspace();
   const terminalTextSource = useMemo(
     () => ({
       getSnapshot: () => terminalComposerValue,
@@ -1054,10 +1037,8 @@ export function NewWorkspaceScreen({
   const {
     selectedProject,
     selectedSourceDirectory,
-    projectPickerOptions,
     projectByOptionId,
     selectedProjectOptionId,
-    projectTriggerLabel,
     handleSelectProjectOption: selectProjectOption,
   } = useNewWorkspaceProjectPicker({
     selectedServerId,
@@ -1250,7 +1231,6 @@ export function NewWorkspaceScreen({
       // multiplicity is off, any project when it's on); don't re-gate here on
       // canCreateWorktree or non-git projects become unselectable.
       selectProjectOption(id);
-      setProjectPickerOpen(false);
       clearPickerSelectionForTargetChange(selectedProjectOptionId, id);
     },
     [clearPickerSelectionForTargetChange, selectProjectOption, selectedProjectOptionId],
@@ -1258,14 +1238,21 @@ export function NewWorkspaceScreen({
 
   const handleSelectWorkspaceHost = useCallback(
     (id: string) => {
+      // Keep focus in the Host listbox even when switching hosts changes the launch target
+      // (for example falling back from a host-specific terminal profile to Chat).
+      setComposerAutoFocusEnabled(false);
       handleSelectHost(id);
       clearPickerSelectionForTargetChange(selectedServerId, id);
     },
     [clearPickerSelectionForTargetChange, handleSelectHost, selectedServerId],
   );
 
+  const handleChangeLaunchTarget = useCallback((nextTarget: LaunchTarget) => {
+    setComposerAutoFocusEnabled(true);
+    setManualLaunchTarget(nextTarget);
+  }, []);
+
   const handleAddProject = useCallback(() => {
-    setProjectPickerOpen(false);
     openAddProjectPicker(selectedServerId);
   }, [openAddProjectPicker, selectedServerId]);
 
@@ -1275,26 +1262,22 @@ export function NewWorkspaceScreen({
     setPickerOpen(true);
   }, []);
 
-  const openProjectPicker = useCallback(() => {
-    setProjectPickerOpen(true);
+  const focusProjectFilter = useCallback(() => {
+    shortcutsRef.current?.focusProjectFilter();
   }, []);
 
-  // On this screen, both project-pick and new-workspace open the chooser. The
-  // screen's scope takes them ahead of global new-workspace navigation, which
-  // would drop the draft.
+  // On this screen, both project-pick and new-workspace focus the inline project
+  // filter. The screen's scope takes them ahead of global new-workspace
+  // navigation, which would drop the draft.
   const actionScope = useActionScope("paseo/new-workspace", { active: isScreenFocused });
-  useActionHandler(PROJECT_PICK_ACTIONS, openProjectPicker, {
+  const canFocusProjectFilter = useCallback(
+    () => isStillOnCreateScreen() && !coveredBySettings && !isComposerFullscreen && !isPending,
+    [coveredBySettings, isComposerFullscreen, isPending, isStillOnCreateScreen],
+  );
+  useActionHandler(PROJECT_PICK_ACTIONS, focusProjectFilter, {
     scope: actionScope,
-    enabled: isStillOnCreateScreen,
+    enabled: canFocusProjectFilter,
   });
-
-  const openIsolationPicker = useCallback(() => {
-    setIsolationPickerOpen(true);
-  }, []);
-
-  const handleIsolationPickerOpenChange = useCallback((nextOpen: boolean) => {
-    setIsolationPickerOpen(nextOpen);
-  }, []);
 
   const handleClearDraft = useCallback(() => {
     // No-op: screen navigates away on success, text should stay for retry on error
@@ -1305,10 +1288,6 @@ export function NewWorkspaceScreen({
     if (!nextOpen) {
       setPickerSearchQuery("");
     }
-  }, []);
-
-  const handleProjectPickerOpenChange = useCallback((nextOpen: boolean) => {
-    setProjectPickerOpen(nextOpen);
   }, []);
 
   const ensureWorkspace = useCallback(
@@ -1565,6 +1544,17 @@ export function NewWorkspaceScreen({
         : undefined,
     [composerState, isPending],
   );
+  const agentConfiguration = useMemo<AgentProfileConfiguration | null>(() => {
+    if (!composerState) return null;
+    return {
+      provider: composerState.selectedProvider,
+      modelId: composerState.effectiveModelId,
+      modeId: composerState.effectiveModeId,
+      thinkingOptionId: composerState.effectiveThinkingOptionId,
+      options: composerState.agentControls.options,
+      systemPrompt: composerState.selectedSystemPrompt,
+    };
+  }, [composerState]);
 
   // The prompt is where the user types; when a field's picker closes, focus returns there rather
   // than to whatever had focus when the picker opened. A terminal profile that takes no prompt
@@ -1574,45 +1564,30 @@ export function NewWorkspaceScreen({
     composerFocusRef.current = { focus };
   }, []);
 
-  const formStack = useNewWorkspaceForm({
-    isCompact,
+  const formProps: NewWorkspaceFormProps = {
     isPending,
     restoreFocusRef: terminalTakesPrompt ? composerFocusRef : undefined,
     pluginItems: (
       <PluginNewWorkspaceItems serverId={selectedServerId} screen={pluginScreen} setup={setup} />
     ),
     project: {
-      anchorRef: projectPickerAnchorRef,
-      open: openProjectPicker,
-      openState: projectPickerOpen,
-      onOpenChange: handleProjectPickerOpenChange,
-      options: projectPickerOptions,
       projectByOptionId,
       iconDataByProjectViewKey: projectIconDataByProjectViewKey,
       selectedProject,
       selectedOptionId: selectedProjectOptionId,
-      triggerLabel: projectTriggerLabel,
       selectedServerId,
-      supportsWorkspaceMultiplicity,
       onSelect: handleSelectProjectOption,
       onAddProject: handleAddProject,
     },
     host: {
-      anchorRef: hostPickerAnchorRef,
-      open: openHostPicker,
-      openState: hostPickerOpen,
-      onOpenChange: handleHostPickerOpenChange,
       allHosts,
       selectedServerId,
       onSelect: handleSelectWorkspaceHost,
       onAddHost: handleAddHost,
     },
     isolation: {
-      anchorRef: isolationPickerAnchorRef,
-      open: openIsolationPicker,
-      openState: isolationPickerOpen,
-      onOpenChange: handleIsolationPickerOpenChange,
       choice,
+      supportsMultiplicity: supportsWorkspaceMultiplicity,
       canCreateWorktree,
       onSelect: setIsolation,
       existingWorktrees,
@@ -1645,15 +1620,15 @@ export function NewWorkspaceScreen({
     launch: {
       serverId: selectedServerId,
       target: launchTarget,
-      onChange: setManualLaunchTarget,
+      onChange: handleChangeLaunchTarget,
       profiles: terminalProfiles,
       disabled: isPending,
     },
-  });
+  };
+  const inlineControls = useNewWorkspaceForm(formProps);
 
   const importSession = useImportSession({ serverId: selectedServerId, newWorkspace: true });
 
-  const isComposerFullscreen = composerEditing.isFullscreen(isTerminalLaunch);
   const composer = isTerminalLaunch ? (
     <Composer
       key="terminal"
@@ -1680,8 +1655,9 @@ export function NewWorkspaceScreen({
       cwd={workingDirectory ?? ""}
       getDraftRevision={getTerminalDraftRevision}
       clearDraft={noopClearDraft}
-      autoFocus={terminalTakesPrompt}
+      autoFocus={composerAutoFocusEnabled && terminalTakesPrompt}
       autoFocusKey={launchFocusKey}
+      autoFocusOnServerChange={false}
       onFocusInput={handleComposerFocusInput}
       error={errorMessage}
     />
@@ -1712,8 +1688,9 @@ export function NewWorkspaceScreen({
       cwd={workingDirectory ?? ""}
       getDraftRevision={chatDraft.getRevision}
       clearDraft={handleClearDraft}
-      autoFocus
+      autoFocus={composerAutoFocusEnabled}
       autoFocusKey={launchFocusKey}
+      autoFocusOnServerChange={false}
       onFocusInput={handleComposerFocusInput}
       commandDraft={composerState?.commandDraft}
       agentControls={agentControlsWithDisabled}
@@ -1725,12 +1702,30 @@ export function NewWorkspaceScreen({
       <NewWorkspaceLayout
         isCompact={isCompact}
         fullscreen={isComposerFullscreen}
-        title={t("newWorkspace.title")}
-        formStack={formStack}
         onImportSession={importSession.open}
+        onSetupViewportLayout={handleSetupViewportLayout}
       >
+        <ActionScope activation={actionScope}>
+          <NewWorkspaceShortcuts
+            ref={shortcutsRef}
+            project={formProps.project}
+            host={formProps.host}
+            isolation={formProps.isolation}
+            isPending={isPending}
+            isShortcutsActive={isScreenFocused && !isComposerFullscreen}
+            availableHeight={setupViewportHeight > 0 ? setupViewportHeight : undefined}
+            launchControl={inlineControls.launchControl}
+            isolationDetailControl={inlineControls.isolationDetailControl}
+            pluginItems={inlineControls.pluginItems}
+            onImportSession={isComposerFullscreen ? undefined : importSession.open}
+            agentControls={agentControlsWithDisabled}
+            agentConfiguration={agentConfiguration}
+            profilesDisabled={isTerminalLaunch}
+          />
+        </ActionScope>
         {composer}
       </NewWorkspaceLayout>
+      {inlineControls.pickers}
       {importSession.sheet}
     </FileDropZone>
   );
@@ -1819,53 +1814,40 @@ function useNewWorkspaceComposerEditing() {
 function NewWorkspaceLayout({
   isCompact,
   fullscreen,
-  title,
-  formStack,
   onImportSession,
-  children,
+  onSetupViewportLayout,
+  children: [shortcuts, composer],
 }: {
   isCompact: boolean;
   /** The composer covers the screen; the header leaves and the dock fills the content. */
   fullscreen: boolean;
-  title: string;
-  formStack: ReactNode;
   onImportSession: () => void;
-  children: ReactNode;
+  onSetupViewportLayout: (event: LayoutChangeEvent) => void;
+  children: [ReactNode, ReactNode];
 }) {
-  // In the header on compact layouts, under the composer otherwise.
-  const importSessionButton = <ImportSessionButton compact={isCompact} onPress={onImportSession} />;
-  // Compact has no title: the fields name themselves. The free space above pushes them down onto
-  // the composer, where the thumb is.
-  const setupFields = isCompact ? (
-    <>
-      <View style={styles.compactSetupSpace} pointerEvents="none" />
-      {formStack}
-    </>
-  ) : (
-    <>
-      <View style={styles.composerTitleContainer} pointerEvents="none">
-        <Text style={styles.composerTitle}>{title}</Text>
-      </View>
-      {formStack}
-    </>
+  const compactImportButton = useMemo(
+    () => (isCompact ? <ImportSessionButton compact onPress={onImportSession} /> : undefined),
+    [isCompact, onImportSession],
   );
   return (
     <>
       {fullscreen ? null : (
-        <MenuHeader
-          borderless
-          testID="new-workspace-header"
-          rightContent={isCompact ? importSessionButton : undefined}
-        />
+        <MenuHeader borderless testID="new-workspace-header" rightContent={compactImportButton} />
       )}
       <View style={styles.content}>
         <TitlebarDragRegion />
-        <ComposerDock centered={!isCompact} fullscreen={fullscreen}>
-          {setupFields}
-          <>
-            {children}
-            {isCompact || fullscreen ? null : importSessionButton}
-          </>
+        <ComposerDock fullscreen={fullscreen}>
+          <ScrollView
+            style={styles.setupScroll}
+            contentContainerStyle={styles.setupScrollContent}
+            tabIndex={isWeb ? -1 : undefined}
+            keyboardShouldPersistTaps="handled"
+            onLayout={onSetupViewportLayout}
+            testID="new-workspace-setup-scroll"
+          >
+            {shortcuts}
+          </ScrollView>
+          {composer}
         </ComposerDock>
       </View>
     </>
@@ -1882,18 +1864,16 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     flex: 1,
   },
-  compactSetupSpace: {
+  setupScroll: {
     flex: 1,
+    minHeight: 0,
+    width: "100%",
   },
-  composerTitleContainer: {
-    marginBottom: theme.spacing[8],
-    paddingLeft: theme.spacing[6],
-    paddingRight: theme.spacing[4],
-  },
-  composerTitle: {
-    fontSize: theme.fontSize["2xl"],
-    fontWeight: theme.fontWeight.normal,
-    color: theme.colors.foreground,
+  setupScrollContent: {
+    flexGrow: 1,
+    width: "100%",
+    paddingHorizontal: theme.spacing[4],
+    alignItems: "center",
   },
 }));
 

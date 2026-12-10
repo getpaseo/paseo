@@ -10,6 +10,8 @@ import {
   expectWorkspaceIsolationSelected,
   openNewWorkspaceComposer,
   openProjectViaDaemon,
+  selectNewWorkspaceProject,
+  selectWorkspaceIsolation,
   submitNewWorkspacePrompt,
 } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
@@ -156,8 +158,7 @@ export async function withNewWorkspaceIssuesExample(
     await run({
       chooseWorktree: () =>
         test.step("choose a new worktree", async () => {
-          await page.getByTestId("workspace-create-isolation-trigger").click();
-          await page.getByTestId("workspace-create-isolation-worktree").click();
+          await selectWorkspaceIsolation(page, "worktree");
         }),
       chooseIssue: (label) =>
         test.step(`choose the issue "${label}"`, async () => {
@@ -178,15 +179,7 @@ export async function withNewWorkspaceIssuesExample(
       switchToOtherProject: () =>
         test.step("switch to the other project", async () => {
           if (!other) throw new Error("Open the example with otherProject to switch projects");
-          await page.getByRole("button", { name: "Workspace project" }).click();
-          await page
-            .getByTestId("combobox-desktop-container")
-            .last()
-            .getByText(other.projectDisplayName, { exact: true })
-            .click();
-          await expect(page.getByRole("button", { name: "Workspace project" })).toContainText(
-            other.projectDisplayName,
-          );
+          await selectNewWorkspaceProject(page, other);
           target = other;
         }),
       expectIsolation: (isolation) =>
@@ -200,7 +193,7 @@ export async function withNewWorkspaceIssuesExample(
             .getByTestId(`sidebar-workspace-row-${getServerId()}:${project.workspaceId}`)
             .first()
             .click();
-          await expect(page.getByTestId("workspace-create-isolation-trigger")).toHaveCount(0);
+          await expect(page.getByTestId("new-workspace-isolation-shortcuts")).toHaveCount(0);
           await openNewWorkspaceComposer(page, project);
           await expect(page.getByRole("button", { name: "Mount", exact: true })).toHaveCount(0);
         }),

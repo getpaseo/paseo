@@ -20,18 +20,23 @@ const ThemedChevronDown = withUnistyles(ChevronDown);
 const extraMutedColor = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 
 // Extra-muted: the chevron is an affordance, not information, and sits behind its label.
-function Chevron(): ReactElement {
+function Chevron({ size }: { size: number }): ReactElement {
   return (
     <View style={styles.chevron}>
-      <ThemedChevronDown size={ICON_SIZE.sm} uniProps={extraMutedColor} />
+      <ThemedChevronDown size={size} uniProps={extraMutedColor} />
     </View>
   );
 }
 
-const chevron = <Chevron />;
+const chevronMd = <Chevron size={ICON_SIZE.sm} />;
+const chevronSm = <Chevron size={ICON_SIZE.xs} />;
+
+export type FieldTriggerSize = "sm" | "md";
 
 export interface FieldTriggerContentProps {
   variant: FieldTriggerVariant;
+  /** `sm` matches `size="sm"` pill buttons and labels on dense badge rows. Defaults to `md`. */
+  size?: FieldTriggerSize;
   /** The field's name, shown inside a `field`. */
   label: string;
   icon: ReactNode;
@@ -42,18 +47,26 @@ export interface FieldTriggerContentProps {
   detail?: string;
 }
 
+function resolveValueStyle(variant: FieldTriggerVariant, size: FieldTriggerSize) {
+  if (variant === "field") return styles.fieldValue;
+  return size === "sm" ? styles.valueSm : styles.value;
+}
+
 export function FieldTriggerContent({
   variant,
+  size = "md",
   label,
   icon,
   value,
   qualifier,
   detail,
 }: FieldTriggerContentProps): ReactElement {
+  const isSmallBadge = variant === "badge" && size === "sm";
+  const valueStyle = resolveValueStyle(variant, size);
   const valueLine = (
     <>
-      <View style={styles.iconBox}>{icon}</View>
-      <Text style={variant === "field" ? styles.fieldValue : styles.value} numberOfLines={1}>
+      <View style={isSmallBadge ? styles.iconBoxSm : styles.iconBox}>{icon}</View>
+      <Text style={valueStyle} numberOfLines={1}>
         {qualifier && variant === "badge" ? <Text style={styles.detail}>{qualifier} </Text> : null}
         {value}
         {detail ? <Text style={styles.detail}> {detail}</Text> : null}
@@ -64,7 +77,7 @@ export function FieldTriggerContent({
     return (
       <>
         {valueLine}
-        {chevron}
+        {isSmallBadge ? chevronSm : chevronMd}
       </>
     );
   }
@@ -76,23 +89,28 @@ export function FieldTriggerContent({
         </Text>
         <View style={styles.fieldValueLine}>{valueLine}</View>
       </View>
-      {chevron}
+      {chevronMd}
     </>
   );
 }
 
 /** Pressable style for a field trigger, for triggers that bring their own Pressable. */
-export function useFieldTriggerStyle(variant: FieldTriggerVariant, disabled: boolean) {
+export function useFieldTriggerStyle(
+  variant: FieldTriggerVariant,
+  disabled: boolean,
+  bordered = false,
+) {
   return useCallback(
     (state: PressableStateCallbackType & { hovered?: boolean }) => [
       variant === "field" ? styles.field : styles.badge,
+      variant === "badge" && bordered ? styles.badgeBordered : null,
       !disabled && Boolean(state.hovered) && styles.highlighted,
       !disabled &&
         state.pressed &&
         (variant === "field" ? styles.highlighted : styles.badgePressed),
       disabled && styles.disabled,
     ],
-    [disabled, variant],
+    [bordered, disabled, variant],
   );
 }
 
@@ -214,6 +232,13 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius["2xl"],
     gap: theme.spacing[1],
   },
+  badgeBordered: {
+    borderRadius: theme.borderRadius.full,
+    borderWidth: 1,
+    borderColor: theme.colors.borderAccent,
+    backgroundColor: theme.colors.surface0,
+    paddingHorizontal: theme.spacing[3],
+  },
   field: {
     flexDirection: "row",
     alignItems: "center",
@@ -245,10 +270,24 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     flexShrink: 0,
   },
+  iconBoxSm: {
+    width: theme.iconSize.sm,
+    height: theme.iconSize.sm,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
   value: {
     minWidth: 0,
     flexShrink: 1,
     fontSize: theme.fontSize.base,
+    color: theme.colors.foregroundMuted,
+  },
+  valueSm: {
+    minWidth: 0,
+    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
   },
   fieldBody: {
@@ -272,6 +311,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
   },
   detail: {
+    fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundExtraMuted,
   },
   tooltipRow: {

@@ -122,13 +122,16 @@ test.describe("New workspace: launching a terminal", () => {
     await selectLaunchOption(page, BARE_PROFILE.id);
     await expect(terminalPromptInput(page)).toHaveCount(0);
 
-    // The read-only command preview has nothing to type into, so the picker
-    // hands focus back to the field that opened it.
-    const projectTrigger = page.getByTestId("new-workspace-project-picker-trigger");
-    await projectTrigger.focus();
-    await page.keyboard.press("Enter");
+    // The read-only command preview has nothing to type into, so selecting a project
+    // keeps focus on the chosen project option instead of moving to the preview.
+    const filterInput = page.getByTestId("new-workspace-project-filter-input");
+    await filterInput.focus();
     await chooseProjectWithKeyboard(page, workspace.projectDisplayName);
-    await expect(projectTrigger).toBeFocused();
+    await expect(
+      page
+        .getByTestId("new-workspace-project-shortcuts")
+        .getByRole("option", { name: workspace.projectDisplayName, exact: true }),
+    ).toBeFocused();
   });
 
   test("switching terminal profiles restores the prompt and its fullscreen affordance", async ({
@@ -199,7 +202,7 @@ async function expectNewWorkspaceFullscreen(page: Page, submitLabel: string): Pr
   await expect(frame.getByRole("button")).toHaveCount(2);
   await expect(frame.getByRole("button", { name: submitLabel })).toBeVisible();
   await expectNewWorkspaceHeaderHidden(page);
-  const picker = (await page.getByRole("button", { name: "Workspace project" }).boundingBox())!;
+  const setupCard = (await page.getByTestId("new-workspace-setup-card").boundingBox())!;
   await expect
     .poll(() =>
       frame.evaluate(
@@ -217,7 +220,7 @@ async function expectNewWorkspaceFullscreen(page: Page, submitLabel: string): Pr
             coversForm: element.contains(covering),
           };
         },
-        { x: picker.x + picker.width / 2, y: picker.y + picker.height / 2 },
+        { x: setupCard.x + setupCard.width / 2, y: setupCard.y + setupCard.height / 2 },
       ),
     )
     .toEqual({ fillsHeight: true, reachesRightEdge: true, coversForm: true });
@@ -244,7 +247,7 @@ test.describe("New workspace: fullscreen composer across the compact breakpoint"
       projectKey: workspace.projectKey,
       projectDisplayName: workspace.projectDisplayName,
     });
-    const projectPicker = page.getByRole("button", { name: "Workspace project" });
+    const projectShortcuts = page.getByTestId("new-workspace-project-shortcuts");
 
     await test.step("chat: fullscreen covers the centered form and exits back into it", async () => {
       await resizeComposerViewport(page, "portrait");
@@ -264,7 +267,7 @@ test.describe("New workspace: fullscreen composer across the compact breakpoint"
       await composerLocator(page).pressSequentially(" wide");
       await exitComposerFullscreen(page);
       await expectNewWorkspaceHeaderVisible(page);
-      await expect(projectPicker).toBeVisible();
+      await expect(projectShortcuts).toBeVisible();
       await expect(
         page.getByTestId("new-workspace-import-session").filter({ visible: true }),
       ).toBeVisible();
@@ -287,7 +290,7 @@ test.describe("New workspace: fullscreen composer across the compact breakpoint"
       await expectNewWorkspaceFullscreen(page, "Launch");
       await exitComposerFullscreen(page);
       await expectNewWorkspaceHeaderVisible(page);
-      await expect(projectPicker).toBeVisible();
+      await expect(projectShortcuts).toBeVisible();
       await expect(terminalPromptInput(page)).toHaveValue(prompt);
     });
   });

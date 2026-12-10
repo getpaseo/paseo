@@ -200,10 +200,7 @@ test.describe("Assistant fork menu", () => {
     await selectWorkspaceIsolation(page, "worktree");
     await expectPickerSelected(page, "feature/fork-source");
 
-    await page.getByTestId("host-picker-trigger").click();
-    await page
-      .getByTestId("new-workspace-host-picker-option-secondary-assistant-fork-host")
-      .click();
+    await page.getByTestId("new-workspace-shortcut-host:secondary-assistant-fork-host").click();
     await expectChatHistoryAttachment(page);
   });
 

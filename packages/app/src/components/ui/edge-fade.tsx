@@ -4,10 +4,16 @@ import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "reac
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 
-export type EdgeFadeBackdrop = "surface0" | "surfaceWorkspace" | "surface3" | "surfaceSidebar";
+export type EdgeFadeBackdrop =
+  | "surface0"
+  | "surface1"
+  | "surfaceWorkspace"
+  | "surface3"
+  | "surfaceSidebar";
 
 const backdropColorMappings: Record<EdgeFadeBackdrop, (theme: Theme) => { color: string }> = {
   surface3: (theme) => ({ color: theme.colors.surface3 }),
+  surface1: (theme) => ({ color: theme.colors.surface1 }),
   surface0: (theme) => ({ color: theme.colors.surface0 }),
   surfaceWorkspace: (theme) => ({ color: theme.colors.surfaceWorkspace }),
   surfaceSidebar: (theme) => ({ color: theme.colors.surfaceSidebar }),

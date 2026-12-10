@@ -399,8 +399,7 @@ test("New workspace Add host preserves the prompt after connecting", async ({ pa
 });
 
 async function openNewWorkspaceAddHost(page: import("@playwright/test").Page) {
-  await page.getByTestId("host-picker-trigger").click();
-  await page.getByRole("option", { name: "Add host", exact: true }).click();
+  await page.getByTestId("new-workspace-add-host").click();
 }
 
 async function connectToTestHost(page: import("@playwright/test").Page) {

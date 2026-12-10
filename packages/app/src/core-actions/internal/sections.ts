@@ -45,6 +45,10 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
       { actionId: "paseo/project.open", labelKey: "settings.shortcuts.help.openProject" },
       { actionId: "paseo/workspace.new", labelKey: "settings.shortcuts.help.newWorkspace" },
       {
+        actionId: "paseo/workspace.project.filter",
+        labelKey: "newWorkspace.projectFilter.placeholder",
+      },
+      {
         actionId: "paseo/workspace.switcher.next",
         labelKey: "settings.shortcuts.help.switchRecentWorkspace",
       },

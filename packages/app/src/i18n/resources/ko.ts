@@ -1549,6 +1549,11 @@ export const ko: TranslationResources = {
       baseNotApplicable: "해당 없음",
       host: "호스트",
     },
+    projectFilter: {
+      placeholder: "프로젝트 필터링",
+      clear: "필터 지우기",
+      empty: "일치하는 프로젝트가 없습니다",
+    },
     titlePlaceholder: "제목(선택 사항)",
     errors: {
       hostDisconnected: "호스트가 연결되어 있지 않습니다",

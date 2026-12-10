@@ -109,6 +109,7 @@ const styles = StyleSheet.create((theme) => ({
   surface0: { borderColor: theme.colors.surface0 },
   surface1: { borderColor: theme.colors.surface1 },
   surface2: { borderColor: theme.colors.surface2 },
+  surface3: { borderColor: theme.colors.surface3 },
   surfaceHover: { borderColor: theme.colors.surfaceHover },
   surfaceSelected: { borderColor: theme.colors.surfaceSelected },
   surfaceSidebar: { borderColor: theme.colors.surfaceSidebar },

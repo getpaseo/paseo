@@ -1531,6 +1531,11 @@ export const zhCN: TranslationResources = {
       baseNotApplicable: "不适用",
       host: "主机",
     },
+    projectFilter: {
+      placeholder: "筛选项目",
+      clear: "清除筛选",
+      empty: "没有匹配的项目",
+    },
     titlePlaceholder: "标题（可选）",
     errors: {
       hostDisconnected: "Host 未连接",
