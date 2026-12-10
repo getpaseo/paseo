@@ -2361,6 +2361,41 @@ test("honors explicit getDaemonStatus timeout below the session RPC default", as
   );
 });
 
+test("forwards forceRefresh in getDaemonStatus", async () => {
+  useHeartbeatClock();
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    client: { type: "cli" },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { daemonStatusRpc: true } });
+  await connectPromise;
+
+  const pending = client.getDaemonStatus({
+    requestId: "req-daemon-status-force",
+    forceRefresh: true,
+    includeProviders: true,
+  });
+
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "daemon.get_status.request",
+    requestId: "req-daemon-status-force",
+    forceRefresh: true,
+    includeProviders: true,
+  });
+
+  await client.close();
+  await expect(pending).rejects.toThrow("Daemon client closed");
+});
+
 test("honors explicit getDaemonPairingOffer timeout below the session RPC default", async () => {
   useHeartbeatClock();
   const logger = createMockLogger();

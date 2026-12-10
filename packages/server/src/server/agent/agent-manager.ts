@@ -2087,8 +2087,14 @@ export class AgentManager {
     return probe;
   }
 
-  private async requireProviderAvailableForSession(provider: AgentProvider): Promise<void> {
-    const availability = await this.getProviderAvailability(provider);
+  private async requireProviderAvailableForSession(
+    provider: AgentProvider,
+    options?: { recheckIfUnavailable?: boolean },
+  ): Promise<void> {
+    let availability = await this.getProviderAvailability(provider);
+    if (!availability.available && options?.recheckIfUnavailable) {
+      availability = await this.getProviderAvailability(provider, { forceRefresh: true });
+    }
     if (!availability.available) {
       throw new Error(
         `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
@@ -2587,7 +2593,9 @@ export class AgentManager {
       { purpose, env: launchEnv },
     );
     const client = this.requireClient(handle.provider);
-    await this.requireProviderAvailableForSession(handle.provider);
+    await this.requireProviderAvailableForSession(handle.provider, {
+      recheckIfUnavailable: true,
+    });
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
@@ -9205,7 +9213,10 @@ export class AgentManager {
       );
     }
 
-    const availability = await this.getProviderAvailability(options.provider);
+    let availability = await this.getProviderAvailability(options.provider);
+    if (!availability.available) {
+      availability = await this.getProviderAvailability(options.provider, { forceRefresh: true });
+    }
     if (availability.available) {
       return client;
     }
