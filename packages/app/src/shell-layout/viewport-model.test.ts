@@ -59,6 +59,7 @@ describe("buildViewportSnapshotFromNative", () => {
       verticalBar: null,
       occlusions: [],
       fontScale: 1,
+      windowLayout: null,
     });
   });
 
@@ -104,6 +105,7 @@ describe("buildViewportSnapshotFromNative", () => {
       verticalBar: null,
       occlusions: [{ x: 525, y: 0, width: 144, height: 82 }],
       fontScale: 1.1,
+      windowLayout: nativeEvent,
     });
   });
 

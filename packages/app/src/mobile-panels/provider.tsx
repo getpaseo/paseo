@@ -59,7 +59,6 @@ interface MobilePanelsRuntime {
   beginGesture: (input: BeginGestureInput) => number;
   finishGesture: (input: FinishGestureInput) => MobilePanelCommit | null;
   leftCloseGestureRef: RefObject<GestureType | undefined>;
-  leftPanelWidth: number;
   leftOpenGestureRef: RefObject<GestureType | undefined>;
   motionState: SharedValue<MobilePanelMotionState>;
   openGesturesBlocked: SharedValue<boolean>;
@@ -67,7 +66,6 @@ interface MobilePanelsRuntime {
   rightOpenGestureRef: RefObject<GestureType | undefined>;
   updateGesture: (startedRevision: number, nextPosition: number) => boolean;
   setOpenGestureBlocked: (owner: symbol, blocked: boolean) => void;
-  windowWidth: number;
 }
 
 interface BeginGestureInput {
@@ -86,8 +84,6 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leading = useLeadingRegionLayout();
   const effectiveOverlay = useEffectiveOverlay();
   const viewport = useViewportSnapshot();
-  const windowWidth = viewport.width;
-  const leftPanelWidth = leading.width;
   const leadingDisallowsOverlay = !leading.suspended && leading.placement !== "overlay";
   const prevViewportRef = useRef(viewport);
   const [initialSelection] = useState(() => usePanelStore.getState().mobilePanel);
@@ -282,25 +278,21 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       finishGesture,
       leftCloseGestureRef,
       leftOpenGestureRef,
-      leftPanelWidth,
       motionState,
       openGesturesBlocked,
       position,
       rightOpenGestureRef,
       updateGesture,
       setOpenGestureBlocked,
-      windowWidth,
     }),
     [
       beginGesture,
       finishGesture,
-      leftPanelWidth,
       motionState,
       openGesturesBlocked,
       position,
       setOpenGestureBlocked,
       updateGesture,
-      windowWidth,
     ],
   );
 
@@ -336,7 +328,7 @@ export function useMobilePanelGestureRefs(): readonly RefObject<GestureType | un
 
 /** The resolved left sidebar width shared by the dock, the overlay, and their gestures. */
 export function useLeftPanelWidth(): number {
-  return useMobilePanelsRuntime().leftPanelWidth;
+  return useLeadingRegionLayout().width;
 }
 
 export { useIsMobilePanelActive, useSettledMobilePanel };

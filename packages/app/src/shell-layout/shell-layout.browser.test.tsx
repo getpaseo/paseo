@@ -4,7 +4,7 @@ import React, { act, Profiler, useCallback, useMemo, type ReactNode } from "reac
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text, View } from "react-native";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -17,10 +17,12 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { AddHostProvider } from "@/hosts/add-host";
 import { i18n } from "@/i18n/i18next";
+import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
+import { WindowLayoutSurface } from "@/window-layout/surface";
 import {
   WorkspaceDesktopTabsRow,
   WorkspaceTabMeasurementScope,
@@ -751,6 +753,22 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
     let focusedCommits = 0;
     let retainedCommits = 0;
 
+    function FrozenWorkspaceSample({ id }: { id: "a" | "b" }) {
+      const closeGesture = useMemo(() => Gesture.Pan().enabled(false), []);
+      const compactHeader = useMemo(() => <View testID={`ws-${id}-compact`} />, [id]);
+      const surfaceStyle = useMemo(() => ({ flex: 1 }), []);
+      return (
+        <WindowLayoutSurface compact={false} style={surfaceStyle}>
+          <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
+            <View testID={`ws-${id}-full`} />
+          </AdaptiveWorkspaceChrome>
+          <MobilePanelOverlay panel="file-explorer" closeGesture={closeGesture}>
+            <View testID={`ws-${id}-explorer-overlay`} />
+          </MobilePanelOverlay>
+        </WindowLayoutSurface>
+      );
+    }
+
     function WorkspaceDeckFreezeHarness({ activeId }: { activeId: "a" | "b" }) {
       const intent = useMemo(() => makeIntent({ leadingWantedDocked: true }), []);
       const onWorkspaceARender = useCallback(() => {
@@ -759,45 +777,43 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       const onWorkspaceBRender = useCallback(() => {
         retainedCommits += 1;
       }, []);
-      const compactHeaderA = useMemo(() => <View testID="ws-a-compact" />, []);
-      const compactHeaderB = useMemo(() => <View testID="ws-b-compact" />, []);
       const paneA = useMemo(
         () => (
           <View>
             <Profiler id="workspace-a" onRender={onWorkspaceARender}>
-              <AdaptiveWorkspaceChrome compactHeader={compactHeaderA}>
-                <View testID="ws-a-full" />
-              </AdaptiveWorkspaceChrome>
+              <FrozenWorkspaceSample id="a" />
             </Profiler>
           </View>
         ),
-        [compactHeaderA, onWorkspaceARender],
+        [onWorkspaceARender],
       );
       const paneB = useMemo(
         () => (
           <View>
             <Profiler id="workspace-b" onRender={onWorkspaceBRender}>
-              <AdaptiveWorkspaceChrome compactHeader={compactHeaderB}>
-                <View testID="ws-b-full" />
-              </AdaptiveWorkspaceChrome>
+              <FrozenWorkspaceSample id="b" />
             </Profiler>
           </View>
         ),
-        [compactHeaderB, onWorkspaceBRender],
+        [onWorkspaceBRender],
       );
       return (
-        <SafeAreaInsetsContext.Provider value={ZERO_SAFE_AREA_INSETS}>
-          <ViewportProvider>
-            <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
-              <ShellLayoutFreezeBoundary frozen={activeId !== "a"}>
-                {paneA}
-              </ShellLayoutFreezeBoundary>
-              <ShellLayoutFreezeBoundary frozen={activeId !== "b"}>
-                {paneB}
-              </ShellLayoutFreezeBoundary>
-            </ShellLayoutProvider>
-          </ViewportProvider>
-        </SafeAreaInsetsContext.Provider>
+        <GestureHandlerRootView>
+          <SafeAreaInsetsContext.Provider value={ZERO_SAFE_AREA_INSETS}>
+            <ViewportProvider>
+              <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+                <MobilePanelsProvider>
+                  <ShellLayoutFreezeBoundary frozen={activeId !== "a"}>
+                    {paneA}
+                  </ShellLayoutFreezeBoundary>
+                  <ShellLayoutFreezeBoundary frozen={activeId !== "b"}>
+                    {paneB}
+                  </ShellLayoutFreezeBoundary>
+                </MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </ViewportProvider>
+          </SafeAreaInsetsContext.Provider>
+        </GestureHandlerRootView>
       );
     }
 

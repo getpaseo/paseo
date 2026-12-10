@@ -3,6 +3,8 @@ import { Pressable, StyleSheet } from "react-native";
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
+import { useLeadingRegionLayout } from "@/shell-layout/provider";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { useWindowChromeCorners, WindowChromeRootRegion } from "@/utils/desktop-window";
 import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
 import { getMobilePanelFrame } from "./model";
@@ -29,7 +31,9 @@ export function MobilePanelOverlay({
   dockVisible = false,
   frameStyle,
 }: MobilePanelOverlayProps) {
-  const { leftPanelWidth, position, windowWidth } = useMobilePanelsRuntime();
+  const { position } = useMobilePanelsRuntime();
+  const { width: leftPanelWidth } = useLeadingRegionLayout();
+  const { width: windowWidth } = useViewportSnapshot();
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
   const overlayOpen = useIsMobilePanelActive(panel);
   const inheritedCorners = useWindowChromeCorners();

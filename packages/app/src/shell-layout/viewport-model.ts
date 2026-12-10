@@ -64,6 +64,7 @@ export function buildViewportSnapshotFromNative(input: {
         verticalBar: null,
         occlusions: EMPTY_RECTS,
         fontScale: fallbackWindow.fontScale,
+        windowLayout: null,
       },
     };
   }
@@ -88,6 +89,7 @@ export function buildViewportSnapshotFromNative(input: {
       verticalBar: nativeEvent.verticalBar,
       occlusions: nativeEvent.occlusions ?? EMPTY_RECTS,
       fontScale,
+      windowLayout: nativeEvent,
     },
   };
 }

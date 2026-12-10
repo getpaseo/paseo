@@ -18,6 +18,7 @@ export interface ViewportSnapshot {
   readonly verticalBar: WindowLayoutRect | null;
   readonly occlusions: readonly WindowLayoutRect[];
   readonly fontScale: number;
+  readonly windowLayout?: WindowLayout | null;
 }
 
 /** Atomic geometry payload emitted by native `PaseoWindowLayout` (iOS and Android). */
