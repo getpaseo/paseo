@@ -8,9 +8,10 @@ const REPORT = `<button id="tab" type="button">Switch tab</button><p id="status"
 <script>
   const saved = localStorage.getItem("theme");
   sessionStorage.setItem("seen", "1");
+  localStorage.tab = "B";
   document.getElementById("tab").addEventListener("click", () => {
     document.getElementById("status").textContent =
-      "Tab B " + String(saved) + " " + sessionStorage.getItem("seen");
+      "Tab " + localStorage.getItem("tab") + " " + String(saved) + " " + sessionStorage.seen;
   });
 </script>
 <script>
@@ -42,19 +43,24 @@ it("keeps page buttons working when the page script reads storage", async () => 
   const frame = container.querySelector("iframe");
   if (!frame) throw new Error("preview frame missing");
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  const frameWindow = frame.contentWindow;
 
   // The opaque-origin frame can't be read from here, so ask it over postMessage.
   const status = await vi.waitFor(
     () =>
       new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("no reply")), 500);
-        window.addEventListener("message", function onMessage(event) {
-          if (event.source !== frame.contentWindow) return;
+        const timer = setTimeout(() => {
+          window.removeEventListener("message", onMessage);
+          reject(new Error("no reply"));
+        }, 500);
+        function onMessage(event: MessageEvent) {
+          if (event.source !== frameWindow) return;
           window.removeEventListener("message", onMessage);
           clearTimeout(timer);
           resolve(String(event.data));
-        });
-        frame.contentWindow?.postMessage("click", "*");
+        }
+        window.addEventListener("message", onMessage);
+        frameWindow?.postMessage("click", "*");
       }),
     { timeout: 5000 },
   );
