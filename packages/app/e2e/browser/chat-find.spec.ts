@@ -20,7 +20,9 @@ import {
 } from "../support/helpers/composer";
 
 import { openCommandCenter, closeCommandCenter } from "../support/helpers/command-center";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
+  PROMPT_PLUGIN_ID,
   expectPromptsDrawnByPlugin,
   withPromptTimelinePlugin,
 } from "../support/helpers/plugin-timeline";
@@ -279,6 +281,7 @@ test("finds text in a prompt a timeline plugin draws", async ({ page }, testInfo
     await agent.client.waitForFinish(agent.agentId, 15_000);
     await withPromptTimelinePlugin(async () => {
       await openAgentRoute(page, agent);
+      await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
       await expectPromptsDrawnByPlugin(page);
       await openChatFind(page);
       await query(page).fill("scope-needle");
@@ -484,7 +487,7 @@ test("finds text beyond the normal render cap and restores the cap when Find clo
   }
 });
 
-async function findFromComposer(page: Page, shortcut: string, testInfo: TestInfo) {
+async function withFindComposer(page: Page, run: () => Promise<void>) {
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "chat-find-composer-",
     title: "Chat Find from composer",
@@ -494,16 +497,34 @@ async function findFromComposer(page: Page, shortcut: string, testInfo: TestInfo
   try {
     await agent.client.waitForFinish(agent.agentId, 15_000);
     await openAgentRoute(page, agent);
-    await searchFromComposerWithoutLosingDraft(page, shortcut);
-    await refocusFindAndReplaceQuery(page, shortcut);
-    await page.screenshot({ path: testInfo.outputPath("find-from-composer.png") });
-    await closeFind(page);
-    await expectCommandCenterOwnsFindShortcut(page, shortcut);
-    await fillComposerDraft(page, "Draft after closing Find");
-    await expectComposerDraft(page, "Draft after closing Find");
+    await run();
   } finally {
     await agent.cleanup();
   }
+}
+
+async function findFromComposer(page: Page, shortcut: string, testInfo: TestInfo) {
+  await searchFromComposerWithoutLosingDraft(page, shortcut);
+  await refocusFindAndReplaceQuery(page, shortcut);
+  await page.screenshot({ path: testInfo.outputPath("find-from-composer.png") });
+  await closeFind(page);
+  await expectCommandCenterOwnsFindShortcut(page, shortcut);
+  await fillComposerDraft(page, "Draft after closing Find");
+  await expectComposerDraft(page, "Draft after closing Find");
+}
+
+async function expectControlFStaysInComposer(page: Page) {
+  // Control+F moves the caret forward on macOS, so chat Find must leave it alone.
+  await fillComposerDraft(page, "Keep this draft");
+  await expectComposerFocused(page);
+  await recordComposerKeydown(page);
+  await page.keyboard.press("Control+f");
+  await expect
+    .poll(() => recordedComposerFindKeydown(page))
+    .toEqual([{ key: "f", defaultPrevented: false }]);
+  await expect(query(page)).toHaveCount(0);
+  await expectComposerFocused(page);
+  await expectComposerDraft(page, "Keep this draft");
 }
 
 test("opens and refocuses Find with Control+f from the composer on Linux", async ({
@@ -516,40 +537,17 @@ test("opens and refocuses Find with Control+f from the composer on Linux", async
       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
     platform: "Linux x86_64",
   });
-  await findFromComposer(page, "Control+f", testInfo);
+  await withFindComposer(page, () => findFromComposer(page, "Control+f", testInfo));
 });
 
 test.describe("macOS", () => {
   test.use({ userAgent: MAC_USER_AGENT });
 
-  test("opens and refocuses Find with Meta+f from the composer", async ({ page }, testInfo) => {
-    await findFromComposer(page, "Meta+f", testInfo);
-  });
-
-  // Control+F moves the caret forward on macOS, so chat Find must leave it alone.
-  test("leaves Control+f to the composer", async ({ page }) => {
-    const agent = await seedMockAgentWorkspace({
-      repoPrefix: "chat-find-mac-control-f-",
-      title: "Chat Find macOS Control+f",
-      initialPrompt: "Render the response",
-      featureValues: { mockAssistantResponse: RESPONSE },
+  test("keeps Control+f in the composer and opens Find with Meta+f", async ({ page }, testInfo) => {
+    await withFindComposer(page, async () => {
+      await expectControlFStaysInComposer(page);
+      await findFromComposer(page, "Meta+f", testInfo);
     });
-    try {
-      await agent.client.waitForFinish(agent.agentId, 15_000);
-      await openAgentRoute(page, agent);
-      await fillComposerDraft(page, "Keep this draft");
-      await expectComposerFocused(page);
-      await recordComposerKeydown(page);
-      await page.keyboard.press("Control+f");
-      await expect
-        .poll(() => recordedComposerFindKeydown(page))
-        .toEqual([{ key: "f", defaultPrevented: false }]);
-      await expect(query(page)).toHaveCount(0);
-      await expectComposerFocused(page);
-      await expectComposerDraft(page, "Keep this draft");
-    } finally {
-      await agent.cleanup();
-    }
   });
 });
 
@@ -606,6 +604,35 @@ async function refocusFindAndReplaceQuery(page: Page, shortcut: string) {
   await page.keyboard.type("a.b");
   await expect(query(page)).toHaveValue("a.b");
   await expectHighlight(page, "a.b");
+  await typeInTheSameTaskAsShortcut(page, shortcut, "x");
+  await page.keyboard.type(".y");
+  await expect(query(page)).toHaveValue("x.y");
+}
+
+/**
+ * A fast typist's first key can land before the browser runs any timer queued
+ * by the shortcut. Pressing the shortcut and typing in one task makes that
+ * ordering certain instead of left to CI speed.
+ */
+async function typeInTheSameTaskAsShortcut(page: Page, shortcut: string, text: string) {
+  await composerLocator(page).click();
+  await expectComposerFocused(page);
+  await composerLocator(page).evaluate(
+    (element, { metaKey, typed }) => {
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "f",
+          metaKey,
+          ctrlKey: !metaKey,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      document.execCommand("insertText", false, typed);
+    },
+    { metaKey: shortcut.startsWith("Meta"), typed: text },
+  );
+  await expect(query(page)).toBeFocused();
 }
 
 async function expectCommandCenterOwnsFindShortcut(page: Page, shortcut: string) {

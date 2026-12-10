@@ -1,4 +1,6 @@
 export { KeyboardShiftProvider, useKeyboardShiftStyle } from "./internal/provider";
-export { useKeyboardShift, useSettledKeyboardShift } from "./internal/context";
+export { useKeyboardShift } from "./internal/context";
 export { KeyboardTranslateView } from "./internal/translate";
-export { useKeyboardStreamInset } from "./internal/stream";
+export { KeyboardLiftReservation, KeyboardReservation } from "./internal/reservation";
+export { useKeyboardAnchor } from "./internal/anchor";
+export { useSettledKeyboardHeight } from "./internal/settled-height";

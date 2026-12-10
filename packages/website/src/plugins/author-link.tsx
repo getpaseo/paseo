@@ -1,5 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useMemo } from "react";
+import type { ReactNode } from "react";
+import { useLocalizePath } from "~/i18n";
+import { pluginOwnerHref } from "./links";
 import { type Author, authorAvatarUrl } from "./registry";
 
 const SIZE_CLASS = {
@@ -10,7 +12,7 @@ const SIZE_CLASS = {
 
 export function AuthorAvatar({ author, size }: { author: Author; size: keyof typeof SIZE_CLASS }) {
   const url = authorAvatarUrl(author);
-  const className = `flex flex-shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/10 bg-white/[0.06] font-medium text-white/60 ${SIZE_CLASS[size]}`;
+  const className = `flex flex-shrink-0 items-center justify-center overflow-hidden rounded-full border border-hairline bg-surface-hover font-medium text-muted-foreground ${SIZE_CLASS[size]}`;
   if (url) {
     return (
       <span className={className}>
@@ -38,9 +40,9 @@ export function AuthorLink({
   className?: string;
   children?: ReactNode;
 }) {
-  const params = useMemo(() => ({ owner: author.username }), [author.username]);
+  const localize = useLocalizePath();
   return (
-    <Link to="/plugins/$owner" params={params} className={className}>
+    <Link to={localize(pluginOwnerHref(author.username))} className={className}>
       {children ?? (
         <>
           <AuthorAvatar author={author} size="sm" />

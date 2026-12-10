@@ -8,15 +8,25 @@
  * See docs/menus.md.
  */
 
-export { MenuRoot, MenuTrigger, type MenuTriggerProps, type MenuTriggerState } from "./menu-root";
+export {
+  MenuRoot,
+  MenuTrigger,
+  useMenuTrigger,
+  type MenuTriggerBinding,
+  type MenuTriggerProps,
+  type MenuTriggerState,
+} from "./menu-root";
 export {
   MenuSurface,
   useMenuSurface,
+  type MenuFillPageDefinition,
+  type MenuListPageDefinition,
   type MenuPageDefinition,
   type MenuSurfaceProps,
 } from "./menu-surface";
-export { MenuSubTrigger } from "./menu-sub";
+export { MenuSubTrigger, useMenuSubTrigger, type MenuSubTriggerBinding } from "./menu-sub";
 export {
+  MenuCheckboxItem,
   MenuHint,
   MenuItem,
   MenuLabel,
@@ -24,6 +34,7 @@ export {
   MenuTextField,
   menuRowContentInset,
   type ActionStatus,
+  type MenuCheckboxItemProps,
   type MenuItemProps,
 } from "./menu-item";
 export { MENU_ITEM_HEIGHT } from "./menu-geometry";

@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { getServerId } from "./server-id";
+import { projectEquivalenceViewKey } from "./project-view-key";
 
 interface ContextMenuAnchor {
   x: number;
@@ -30,10 +31,13 @@ async function expectContextMenuAtPointer(
   menuTestID: string,
   anchor: ContextMenuAnchor,
 ): Promise<void> {
-  const bounds = await page.getByTestId(menuTestID).boundingBox();
-  if (!bounds) throw new Error(`Could not measure ${menuTestID}`);
-  expect(Math.abs(bounds.x - anchor.x)).toBeLessThanOrEqual(2);
-  expect(Math.abs(bounds.y - (anchor.y + 4))).toBeLessThanOrEqual(2);
+  // The visible measuring surface is replaced when layout places the menu at its anchor.
+  await expect(async () => {
+    const bounds = await page.getByTestId(menuTestID).boundingBox();
+    if (!bounds) throw new Error(`Could not measure ${menuTestID}`);
+    expect(Math.abs(bounds.x - anchor.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(bounds.y - (anchor.y + 4))).toBeLessThanOrEqual(2);
+  }).toPass({ timeout: 10_000 });
 }
 
 export async function openWorkspaceContextMenu(page: Page, workspaceId: string): Promise<void> {
@@ -70,14 +74,58 @@ export async function focusWorkspaceRowWithKeyboard(
   await expect(row).toBeFocused();
 }
 
+export async function scrollWorkspaceList(page: Page): Promise<void> {
+  const list = page.getByTestId("sidebar-project-workspace-list-scroll");
+  const before = await list.evaluate((element) => element.scrollTop);
+  await list.evaluate((element) =>
+    element.scrollBy({ top: element.scrollTop > 0 ? -40 : 40, behavior: "instant" }),
+  );
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).not.toBe(before);
+}
+
 export async function expectWorkspaceHoverCardOpen(page: Page): Promise<void> {
-  await expect(page.getByTestId("workspace-hover-card")).toBeVisible();
+  const cards = page.getByTestId("workspace-hover-card");
+  // Keyboard navigation can leave the previous card closing while the next opens.
+  // Retry both checks together: another card may mount between count and visibility.
+  await expect(async () => {
+    expect(await cards.count()).toBe(1);
+    expect(await cards.isVisible()).toBe(true);
+  }).toPass({ timeout: 10_000 });
 }
 
 export async function expectWorkspaceHoverCardStaysOpen(page: Page): Promise<void> {
   // Longer than the hover card's close grace period.
   await page.waitForTimeout(300);
   await expectWorkspaceHoverCardOpen(page);
+}
+
+/** Scans the rows in the given order at about a user's pace, then rests on the last one. */
+export async function sweepPointerAcrossWorkspaceRows(
+  page: Page,
+  workspaceIds: string[],
+): Promise<void> {
+  const centers: Array<{ x: number; y: number }> = [];
+  for (const workspaceId of workspaceIds) {
+    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    const bounds = await row.boundingBox();
+    if (!bounds) throw new Error(`Could not measure the row of ${workspaceId}`);
+    centers.push({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
+  }
+  const [first, ...rest] = centers;
+  await page.mouse.move(first!.x, first!.y);
+  for (const center of rest) {
+    await page.mouse.move(center.x, center.y, { steps: 3 });
+  }
+}
+
+export async function expectOnlyWorkspaceHoverCardFor(
+  page: Page,
+  workspaceName: string,
+): Promise<void> {
+  const cards = page.getByTestId("workspace-hover-card");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.getByTestId("hover-card-workspace-name")).toHaveText(workspaceName);
 }
 
 export async function expectWorkspaceHoverCardClosed(page: Page): Promise<void> {
@@ -142,14 +190,25 @@ export async function selectWorkspaceInSidebar(page: Page, workspaceId: string):
   await row.click();
 }
 
-async function openWorkspaceSidebarKebab(page: Page, workspaceId: string) {
+/**
+ * Opens a workspace row's kebab menu the way a pointer does: enter the row, then press the kebab
+ * it reveals.
+ *
+ * The kebab only mounts while the row holds hover, and hover only arrives on pointerenter. A row
+ * that re-renders or shifts under a parked pointer drops that hover with no new pointerenter to
+ * restore it, so each attempt leaves the row and enters it again instead of waiting on a kebab
+ * that a still pointer cannot bring back.
+ */
+export async function openWorkspaceSidebarKebab(page: Page, workspaceId: string) {
   const serverId = getServerId();
   const row = page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`);
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  await row.hover();
-
   const kebab = page.getByTestId(`sidebar-workspace-kebab-${serverId}:${workspaceId}`);
-  await expect(kebab).toBeVisible({ timeout: 10_000 });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await expect(async () => {
+    await page.mouse.move(0, 0);
+    await row.hover();
+    await expect(kebab).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
   await kebab.click();
 
   return serverId;
@@ -231,6 +290,38 @@ export async function selectSidebarStatusGrouping(page: Page): Promise<void> {
   await page.getByTestId("sidebar-grouping-status").click();
 }
 
+export type SidebarGrouping = "project" | "status" | "none";
+export type SidebarSortChoice = "manual" | "created" | "lastPrompt" | "status" | "statusChange";
+
+export async function selectSidebarGrouping(page: Page, grouping: SidebarGrouping): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-grouping");
+  await page.getByTestId(`sidebar-grouping-${grouping}`).click();
+}
+
+export async function selectSidebarSort(page: Page, sort: SidebarSortChoice): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-sort");
+  await page.getByTestId(`sidebar-sort-${sort}`).click();
+}
+
+/** The sorts the Sort page offers, in the order it lists them. */
+export async function listOfferedSidebarSorts(page: Page): Promise<string[]> {
+  await openSidebarDisplayPage(page, "sidebar-display-sort");
+  const ids = await page
+    .locator('[data-testid^="sidebar-sort-"]')
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid")));
+  await closeSidebarDisplayPreferences(page);
+  return ids.map((id) => (id ?? "").replace("sidebar-sort-", ""));
+}
+
+/** What the Sort row on the menu's first page currently reads, or null when there is no row. */
+export async function readSidebarSortValue(page: Page): Promise<string | null> {
+  await page.getByTestId("sidebar-display-preferences-menu").click();
+  const row = page.getByTestId("sidebar-display-sort");
+  const text = (await row.count()) === 0 ? null : await row.innerText();
+  await closeSidebarDisplayPreferences(page);
+  return text;
+}
+
 export async function openMobileAgentSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu" }).click();
 }
@@ -244,23 +335,21 @@ export async function closeMobileAgentSidebar(page: Page): Promise<void> {
 // The mobile sidebar panel animates via translateX. Waiting for its header to be fully visible
 // prevents a close click from targeting a button while the panel is still moving.
 export async function expectMobileAgentSidebarVisible(page: Page): Promise<void> {
-  await expect(page.getByTestId("sidebar-sessions")).toBeInViewport({ ratio: 1, timeout: 5_000 });
+  await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1, timeout: 5_000 });
 }
 
+/**
+ * Closed, not closing: the overlay hides once the panel has slid all the way out. A control near
+ * the panel's leading edge leaves the viewport early in the slide, while the panel still holds the
+ * screen's gestures.
+ */
 export async function expectMobileAgentSidebarHidden(page: Page): Promise<void> {
-  await expect(page.getByTestId("sidebar-sessions")).not.toBeInViewport({ timeout: 5_000 });
+  await expect(page.getByTestId("sidebar-search")).toBeHidden({ timeout: 5_000 });
 }
 
-/** Drag from the left edge: the only way to open the list while fullscreen hides the header. */
-export async function swipeOpenMobileAgentSidebar(page: Page): Promise<void> {
-  const viewport = page.viewportSize();
-  if (!viewport) throw new Error("viewport size is required");
-  const y = Math.round(viewport.height / 2);
-  await page.mouse.move(8, y);
-  await page.mouse.down();
-  await page.mouse.move(40, y, { steps: 4 });
-  await page.mouse.move(Math.round(viewport.width * 0.7), y, { steps: 12 });
-  await page.mouse.up();
+/** Opens navigation without moving focus to the header, including over a fullscreen editor. */
+export async function openMobileAgentSidebarWithKeyboard(page: Page): Promise<void> {
+  await page.keyboard.press("ControlOrMeta+b");
 }
 
 /** Drag from the right edge to open the compact Explorer over the agent. */
@@ -294,4 +383,13 @@ export async function expectMobileExplorerHidden(page: Page): Promise<void> {
   await expect(page.getByTestId("workspace-explorer-sidebar")).not.toBeInViewport({
     timeout: 5_000,
   });
+}
+
+export async function revealSidebarProjectWorkspaces(
+  page: Page,
+  projectKey: string,
+): Promise<void> {
+  await page
+    .getByTestId(`sidebar-project-show-more-${projectEquivalenceViewKey(projectKey)}`)
+    .click();
 }

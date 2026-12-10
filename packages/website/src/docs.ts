@@ -1,4 +1,7 @@
 import Slugger from "github-slugger";
+import { DEFAULT_LOCALE, type Locale, splitLocalePath, withLocalePrefix } from "~/i18n";
+import { splitAnchorId } from "~/docs-anchor-ids";
+import { groupTranslations, inLocale, parseFrontmatter } from "~/markdown-content";
 
 interface DocFrontmatter {
   title: string;
@@ -16,11 +19,27 @@ export interface DocHeading {
 
 export interface Doc {
   slug: string;
+  /** The language-neutral page path; localize it for the reader's language. */
   href: string;
+  /** The file this doc's content comes from, such as `public-docs/cli.zh-CN.md`. */
   sourcePath: string;
+  /** The language `content` is written in; English when the requested language has no translation. */
+  locale: Locale;
   frontmatter: DocFrontmatter;
   content: string;
   headings: DocHeading[];
+}
+
+/** The products the docs are split into, in the order the switcher lists them. */
+export const DOCS_PRODUCT_IDS = ["core", "hub", "plugins", "sdk"] as const;
+export type DocsProductId = (typeof DOCS_PRODUCT_IDS)[number];
+
+export interface DocsProduct {
+  id: DocsProductId;
+  /** The page that switching to this product opens: the first one in its sidebar. */
+  href: string;
+  /** The product's sidebar. A `category` is one of its sections. */
+  tree: DocsNavNode[];
 }
 
 export type DocsNavNode =
@@ -47,25 +66,6 @@ export type DocsNavNode =
       order: number;
     };
 
-function parseFrontmatter(raw: string): { data: Record<string, string>; content: string } {
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { data: {}, content: raw };
-
-  const data: Record<string, string> = {};
-  for (const line of match[1].split("\n")) {
-    const colonIdx = line.indexOf(":");
-    if (colonIdx === -1) continue;
-    const key = line.slice(0, colonIdx).trim();
-    const value = line
-      .slice(colonIdx + 1)
-      .trim()
-      .replace(/^["']|["']$/g, "");
-    data[key] = value;
-  }
-
-  return { data, content: match[2] };
-}
-
 function stripInlineMarkdown(text: string): string {
   return text
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -77,7 +77,7 @@ function stripInlineMarkdown(text: string): string {
     .trim();
 }
 
-function parseHeadings(content: string): DocHeading[] {
+export function parseHeadings(content: string): DocHeading[] {
   const slugger = new Slugger();
   const headings: DocHeading[] = [];
   const regex = /^(#{1,6})\s+(.+)$/gm;
@@ -87,13 +87,14 @@ function parseHeadings(content: string): DocHeading[] {
     const depth = match[1].length;
     if (depth < 2 || depth > 4) continue;
 
-    const text = stripInlineMarkdown(match[2].trim());
+    const heading = splitAnchorId(match[2].trim());
+    const text = stripInlineMarkdown(heading.text);
     if (!text) continue;
 
     headings.push({
       depth,
       text,
-      id: slugger.slug(text),
+      id: heading.id ?? slugger.slug(text),
     });
   }
 
@@ -114,28 +115,38 @@ function pathToSlug(path: string): string {
 }
 
 function pathToSourcePath(path: string): string {
-  return path.split("/public-docs/")[1] ?? path;
+  return `public-docs/${path.split("/public-docs/")[1] ?? path}`;
 }
 
-function loadDocs(): Doc[] {
+const docTranslations = groupTranslations(docModules);
+
+function loadDocs(locale: Locale): Doc[] {
   const docs: Doc[] = [];
 
-  for (const [path, raw] of Object.entries(docModules)) {
+  for (const group of docTranslations) {
+    const { raw, locale: contentLocale } = inLocale(group, locale);
     const { data, content } = parseFrontmatter(raw);
-    const slug = pathToSlug(path);
+    // Where a doc sits in the navigation is the English original's decision in every language.
+    const structure = parseFrontmatter(group.sources.en).data;
+    const slug = pathToSlug(group.path);
     const href = slug === "" ? "/docs" : `/docs/${slug}`;
-    const order = Number.parseInt(data.order ?? "999", 10);
+    const order = Number.parseInt(structure.order ?? "999", 10);
+    const sourcePath = pathToSourcePath(group.path);
 
     docs.push({
       slug,
       href,
-      sourcePath: `public-docs/${pathToSourcePath(path)}`,
+      sourcePath:
+        contentLocale === DEFAULT_LOCALE
+          ? sourcePath
+          : sourcePath.replace(/\.md$/, `.${contentLocale}.md`),
+      locale: contentLocale,
       frontmatter: {
         title: data.title ?? "",
         description: data.description ?? "",
         nav: data.nav ?? data.title ?? slug,
         order: Number.isFinite(order) ? order : 999,
-        category: data.category,
+        category: structure.category,
       },
       content,
       headings: parseHeadings(content),
@@ -146,18 +157,35 @@ function loadDocs(): Doc[] {
   return docs;
 }
 
-let cached: Doc[] | undefined;
+const cached = new Map<Locale, Doc[]>();
 
-export function getDocs(): Doc[] {
-  if (!cached) cached = loadDocs();
-  return cached;
+/** Every doc in a language, each in English where it has no translation yet. */
+export function getDocs(locale: Locale): Doc[] {
+  let docs = cached.get(locale);
+  if (!docs) {
+    docs = loadDocs(locale);
+    cached.set(locale, docs);
+  }
+  return docs;
 }
 
-export function getDoc(slug: string): Doc | undefined {
-  return getDocs().find((d) => d.slug === slug);
+export function getDoc(slug: string, locale: Locale): Doc | undefined {
+  return getDocs(locale).find((d) => d.slug === slug);
 }
 
 export function getLegacyDocsRedirect(pathname: string): string | undefined {
+  // These provider pages sat at the top level before they moved under Supported providers.
+  const provider = /^\/docs\/(claude-code|codex|muse-code)(\.md)?\/?$/.exec(pathname);
+  if (provider) return `/docs/supported-providers/${provider[1]}${provider[2] ?? ""}`;
+
+  // Legacy Hub stepped-workflow docs moved to self-contained trigger docs and YAML reference.
+  const hubLegacy = /^\/docs\/hub\/(workflows|configuration\/hub-yml)(\.md)?\/?$/.exec(pathname);
+  if (hubLegacy) {
+    const target =
+      hubLegacy[1] === "workflows" ? "/docs/hub/triggers" : "/docs/hub/configuration/reference";
+    return `${target}${hubLegacy[2] ?? ""}`;
+  }
+
   const match =
     /^\/docs\/plugins\/v0\.[78](?:(\.md)|\/(index|reference|providers|migration)(\.md)?)?\/?$/.exec(
       pathname,
@@ -172,15 +200,25 @@ function formatLabel(segment: string): string {
   return segment.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-function insertDocByPath(nodes: DocsNavNode[], doc: Doc, stripTopDirectory = false): void {
-  const relative = doc.sourcePath.replace(/^public-docs\//, "");
-  const segments = relative.replace(/\.md$/, "").split("/");
+/** A page belongs to the product its top directory names, and otherwise to `core`. */
+export function docsProductId(slug: string): DocsProductId {
+  const directory = slug.split("/", 1)[0];
+  return DOCS_PRODUCT_IDS.find((id) => id === directory) ?? "core";
+}
+
+function insertDocByPath(nodes: DocsNavNode[], doc: Doc): void {
+  const relative = doc.sourcePath
+    .replace(/^public-docs\//, "")
+    .replace(doc.locale === DEFAULT_LOCALE ? ".md" : `.${doc.locale}.md`, "");
+  const segments = relative.split("/");
   const fileName = segments.pop() ?? "";
   const directories = segments;
 
-  // A section's top-level directory and its category name the same thing, so
-  // only directories below it become collapsible groups.
-  if (stripTopDirectory) directories.shift();
+  // The switcher already names the product and the section heading already names
+  // its own directory, so neither becomes a collapsible group.
+  if (directories[0] === docsProductId(doc.slug)) directories.shift();
+  const section = doc.frontmatter.category?.toLowerCase().replaceAll(" ", "-");
+  if (directories[0] && directories[0] === section) directories.shift();
 
   let current = nodes;
   let parent: Extract<DocsNavNode, { type: "group" }> | undefined;
@@ -244,7 +282,7 @@ function sortNodes(nodes: DocsNavNode[]): void {
   }
 }
 
-export function buildDocsNavTree(docs: Doc[]): DocsNavNode[] {
+function buildDocsNavTree(docs: Doc[]): DocsNavNode[] {
   const byCategory = new Map<string, Doc[]>();
   const uncategorized: Doc[] = [];
 
@@ -268,7 +306,7 @@ export function buildDocsNavTree(docs: Doc[]): DocsNavNode[] {
   for (const [label, docsInCategory] of byCategory) {
     const children: DocsNavNode[] = [];
     for (const doc of docsInCategory) {
-      insertDocByPath(children, doc, true);
+      insertDocByPath(children, doc);
     }
     root.push({
       type: "category",
@@ -280,6 +318,43 @@ export function buildDocsNavTree(docs: Doc[]): DocsNavNode[] {
 
   sortNodes(root);
   return root;
+}
+
+function navHrefs(nodes: DocsNavNode[]): string[] {
+  return nodes.flatMap((node) => {
+    if (node.type === "page") return [node.href];
+    const own = node.type === "group" && node.href !== undefined ? [node.href] : [];
+    return [...own, ...navHrefs(node.children)];
+  });
+}
+
+const cachedProducts = new Map<Locale, DocsProduct[]>();
+
+/** Every product in a language, each with the sidebar of its own pages. */
+export function getDocsProducts(locale: Locale): DocsProduct[] {
+  let products = cachedProducts.get(locale);
+  if (!products) {
+    const docs = getDocs(locale);
+    products = DOCS_PRODUCT_IDS.map((id) => {
+      const tree = buildDocsNavTree(docs.filter((doc) => docsProductId(doc.slug) === id));
+      return { id, href: navHrefs(tree)[0], tree };
+    });
+    cachedProducts.set(locale, products);
+  }
+  return products;
+}
+
+export function getDocsProduct(slug: string, locale: Locale): DocsProduct {
+  const id = docsProductId(slug);
+  return getDocsProducts(locale).find((product) => product.id === id)!;
+}
+
+/** Every doc in a language, in the order the sidebars list them, product by product. */
+export function getDocsInSidebarOrder(locale: Locale): Doc[] {
+  const byHref = new Map(getDocs(locale).map((doc) => [doc.href, doc]));
+  return getDocsProducts(locale)
+    .flatMap((product) => navHrefs(product.tree))
+    .flatMap((href) => byHref.get(href) ?? []);
 }
 
 function findNodePath(
@@ -302,12 +377,27 @@ function findNodePath(
   return null;
 }
 
-export function getDocBreadcrumbGroups(doc: Doc, tree: DocsNavNode[]): { label: string }[] {
-  const path = findNodePath(tree, doc.href);
-  if (!path) return [];
+export type DocsNavBranch = Extract<DocsNavNode, { type: "category" | "group" }>;
 
-  return path
-    .slice(0, -1)
-    .filter((node): node is Extract<DocsNavNode, { type: "group" }> => node.type === "group")
-    .map((node) => ({ label: node.label }));
+/** The section and groups a page sits under in its product's sidebar, outermost first. */
+export function getDocAncestors(doc: Doc, locale: Locale): DocsNavBranch[] {
+  const { tree } = getDocsProduct(doc.slug, locale);
+  const path = findNodePath(tree, doc.href) ?? [];
+  return path.slice(0, -1) as DocsNavBranch[];
+}
+
+/** The raw Markdown URL of a doc, in the language its content is written in. */
+export function docMarkdownPath(doc: Doc): string {
+  return withLocalePrefix(doc.slug === "" ? "/docs.md" : `/docs/${doc.slug}.md`, doc.locale);
+}
+
+/**
+ * Resolves a raw Markdown URL such as `/docs/cli.md` or `/zh-CN/docs/cli.md`. Returns null when the
+ * URL is not a docs Markdown URL, and `{ doc: undefined }` when it names no doc.
+ */
+export function resolveDocMarkdownPath(pathname: string): { doc: Doc | undefined } | null {
+  const { locale, path } = splitLocalePath(pathname);
+  if (path === "/docs.md") return { doc: getDoc("", locale) };
+  const match = /^\/docs\/(.+)\.md$/.exec(path);
+  return match ? { doc: getDoc(match[1], locale) } : null;
 }

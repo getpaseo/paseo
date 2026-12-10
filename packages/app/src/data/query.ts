@@ -1,10 +1,14 @@
 import {
   keepPreviousData,
   skipToken,
+  useInfiniteQuery,
   useQueries,
   useQuery,
+  type InfiniteData,
   type QueryKey,
   type QueryClient,
+  type UseInfiniteQueryOptions,
+  type UseInfiniteQueryResult,
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -27,7 +31,7 @@ type ReplicaQueryInput<TQueryFnData, TError, TData, TQueryKey extends QueryKey> 
 
 type FetchQueryInput<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = Omit<
   UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
-  "initialData" | "placeholderData" | "queryFn" | "refetchOnMount" | "staleTime"
+  "initialData" | "placeholderData" | "queryFn" | "staleTime"
 > & {
   dataShape: "list" | "value";
   queryFn: QueryFnOption<TQueryFnData, TError, TData, TQueryKey>;
@@ -41,8 +45,11 @@ export function useReplicaQuery<
   TError = Error,
   TData = TQueryFnData,
   TQueryKey extends QueryKey = QueryKey,
->(input: ReplicaQueryInput<TQueryFnData, TError, TData, TQueryKey>): UseQueryResult<TData, TError> {
-  return useQuery(replicaQueryOptions(input));
+>(
+  input: ReplicaQueryInput<TQueryFnData, TError, TData, TQueryKey>,
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> {
+  return useQuery(replicaQueryOptions(input), queryClient);
 }
 
 export function useFetchQuery<
@@ -63,7 +70,7 @@ export function useFetchQueries<TData>(
   return useQueries({ queries: inputs.map((input) => fetchQueryOptions(input)) });
 }
 
-function replicaQueryOptions<
+export function replicaQueryOptions<
   TQueryFnData,
   TError = Error,
   TData = TQueryFnData,
@@ -83,7 +90,9 @@ function replicaQueryOptions<
       },
     },
     queryFn: options.queryFn ?? skipToken,
-    refetchOnMount: false,
+    // Pushes keep a replica fresh; a mount only refetches what an invalidation marked stale
+    // while nothing observed it.
+    refetchOnMount: (query) => query.state.isInvalidated,
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     staleTime: Infinity,
@@ -113,10 +122,40 @@ export function fetchQueryOptions<
         dataShape,
       },
     },
-    refetchOnMount: immutableWhen ? true : "always",
+    refetchOnMount: options.refetchOnMount ?? (immutableWhen ? true : "always"),
     staleTime: immutableWhen
       ? (query) =>
           query.state.data !== undefined && immutableWhen(query.state.data) ? Infinity : 0
       : staleTimeMs,
   };
+}
+
+type FetchInfiniteQueryInput<TPage, TQueryKey extends QueryKey, TPageParam> = Omit<
+  UseInfiniteQueryOptions<TPage, Error, InfiniteData<TPage, TPageParam>, TQueryKey, TPageParam>,
+  "initialData" | "placeholderData" | "staleTime"
+> & {
+  staleTimeMs: number;
+};
+
+/**
+ * A paged list read on demand. Like a `list` fetch query, the previous key's pages stand in while
+ * the next key loads, so a list does not blank between searches.
+ */
+export function useFetchInfiniteQuery<TPage, TQueryKey extends QueryKey, TPageParam>(
+  input: FetchInfiniteQueryInput<TPage, TQueryKey, TPageParam>,
+): UseInfiniteQueryResult<InfiniteData<TPage, TPageParam>, Error> {
+  if (!Number.isFinite(input.staleTimeMs)) {
+    throw new Error("Fetch queries must declare a finite staleTimeMs.");
+  }
+  const { meta, staleTimeMs, ...options } = input;
+  return useInfiniteQuery({
+    ...options,
+    placeholderData: keepPreviousData,
+    meta: {
+      ...meta,
+      serverDataPolicy: { class: "fetch", dataShape: "list" },
+    },
+    refetchOnMount: options.refetchOnMount ?? "always",
+    staleTime: staleTimeMs,
+  });
 }

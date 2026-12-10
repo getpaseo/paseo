@@ -1,69 +1,75 @@
 import { describe, expect, it } from "vitest";
 import {
-  canDesktopAppSidebarShare,
-  resolveDesktopAppChromeLayout,
-  resolveDesktopAppContentMinimum,
-  resolveDesktopSidebarVisibility,
+  resolveDesktopDivisionLayout,
+  resolveWorkspaceActionPlacement,
+  resolveWorkspaceBarActions,
+  type WindowLayout,
+} from "@/window-layout";
+import {
+  resolveDesktopSidebarInsetLeft,
+  resolveDesktopSidebarInsetTop,
+  resolveSidebarActivity,
   resolveDesktopSidebarWidth,
 } from "@/components/desktop-sidebar-layout";
 
 describe("desktop sidebar layout", () => {
-  it("keeps a retained sidebar hidden while app chrome is suppressed", () => {
-    expect(
-      resolveDesktopSidebarVisibility({
-        chromeEnabled: false,
-        isCompactLayout: false,
-        isMounted: true,
-        isOpen: true,
-        canShare: true,
-      }),
-    ).toBe(false);
+  const geometry: WindowLayout = {
+    bounds: { x: 0, y: 0, width: 951, height: 669 },
+    verticalBarEdge: "trailing",
+    verticalBar: { x: 875, y: 160, width: 44, height: 450 },
+    divisions: [{ x: 465, y: 0, width: 21, height: 669 }],
+  };
+
+  it("places workspace action symbols in the reported trailing bar", () => {
+    expect(resolveWorkspaceActionPlacement(geometry)).toBe("vertical-bar");
+    expect(resolveWorkspaceActionPlacement(null)).toBe("header");
+    expect(resolveWorkspaceActionPlacement({ ...geometry, verticalBarEdge: "none" })).toBe(
+      "header",
+    );
+    expect(resolveWorkspaceActionPlacement({ ...geometry, verticalBar: null })).toBe("header");
+    expect(resolveWorkspaceActionPlacement({ ...geometry, verticalBarEdge: "leading" })).toBe(
+      "header",
+    );
   });
 
-  it("keeps the sidebar toggle window-owned beside left window controls", () => {
-    expect(
-      resolveDesktopAppChromeLayout({
-        desktopSidebarRendered: true,
-        hasTopLeftWindowControls: true,
-        sidebarControlsEnabled: true,
-      }),
-    ).toEqual({
-      sidebarCorners: "top-left",
-      contentCorners: "top-right",
-      sidebarToggleOwner: "window",
-    });
-    expect(
-      resolveDesktopAppChromeLayout({
-        desktopSidebarRendered: true,
-        hasTopLeftWindowControls: false,
-        sidebarControlsEnabled: true,
-      }),
-    ).toEqual({
-      sidebarCorners: "none",
-      contentCorners: "both",
-      sidebarToggleOwner: "content",
-    });
-    expect(
-      resolveDesktopAppChromeLayout({
-        desktopSidebarRendered: false,
-        hasTopLeftWindowControls: true,
-        sidebarControlsEnabled: true,
-      }),
-    ).toEqual({
-      sidebarCorners: "none",
-      contentCorners: "both",
-      sidebarToggleOwner: "window",
-    });
+  it("shows the tab count only for the compact header selection", () => {
+    expect(resolveWorkspaceBarActions("compact")).toEqual(["tab-count", "overflow", "explorer"]);
+    expect(resolveWorkspaceBarActions("full")).toEqual(["overflow", "explorer"]);
   });
 
-  it("hides the window-owned sidebar toggle when app chrome is suppressed", () => {
+  it("allocates both panels around a live division without clamping to saved sidebar widths", () => {
+    const input = {
+      geometry,
+      windowWidth: 951,
+      windowHeight: 669,
+      leftInset: 0,
+      rightInset: 84,
+    };
+    expect(resolveDesktopDivisionLayout(input)).toEqual({
+      sidebarWidth: 465,
+      gap: 21,
+      contentWidth: 381,
+    });
     expect(
-      resolveDesktopAppChromeLayout({
-        desktopSidebarRendered: false,
-        hasTopLeftWindowControls: true,
-        sidebarControlsEnabled: false,
-      }).sidebarToggleOwner,
-    ).toBe("none");
+      resolveDesktopDivisionLayout({ ...input, geometry: { ...geometry, divisions: [] } }),
+    ).toBeNull();
+    expect(
+      resolveDesktopDivisionLayout({ ...input, windowWidth: 669, windowHeight: 951 }),
+    ).toBeNull();
+    expect(resolveDesktopDivisionLayout({ ...input, geometry: null })).toBeNull();
+    expect(
+      resolveDesktopDivisionLayout({
+        ...input,
+        geometry: { ...geometry, divisions: [{ x: 0, y: 325, width: 951, height: 19 }] },
+      }),
+    ).toBeNull();
+  });
+
+  it("activates a revealed folded sidebar while preserving closed desktop intent", () => {
+    expect(resolveSidebarActivity(true, false, false)).toBe(true);
+    expect(resolveSidebarActivity(false, false, false)).toBe(false);
+    expect(resolveSidebarActivity(true, true, false)).toBe(false);
+    expect(resolveSidebarActivity(true, true, true)).toBe(true);
   });
 
   it("clamps a persisted wide sidebar to preserve the center pane", () => {
@@ -77,49 +83,19 @@ describe("desktop sidebar layout", () => {
 
     expect(resolveDesktopSidebarWidth({ requestedWidth: 600, viewportWidth: 1440 })).toBe(600);
   });
-
-  it("yields app navigation when settings needs the shell width", () => {
-    const settingsMinimum = resolveDesktopAppContentMinimum({ isSettingsRoute: true });
-    expect(settingsMinimum).toBe(720);
-    expect(
-      canDesktopAppSidebarShare({
-        contentMinimumWidth: settingsMinimum,
-        requestedSidebarWidth: 320,
-        viewportWidth: 751,
-      }),
-    ).toBe(false);
-  });
-
-  it("imposes no content minimum outside settings", () => {
-    expect(resolveDesktopAppContentMinimum({ isSettingsRoute: false })).toBe(0);
-    expect(
-      canDesktopAppSidebarShare({
-        contentMinimumWidth: resolveDesktopAppContentMinimum({ isSettingsRoute: false }),
-        requestedSidebarWidth: 320,
-        viewportWidth: 751,
-      }),
-    ).toBe(true);
-  });
 });
 
-it("reserves room for Explorer and the workspace before showing app navigation", () => {
-  const contentMinimumWidth = resolveDesktopAppContentMinimum({
-    isSettingsRoute: false,
-    explorerVisible: true,
-  });
-  expect(contentMinimumWidth).toBe(600);
+it("insets an overlay sidebar's content by the left safe area and leaves the dock to app chrome", () => {
+  expect(resolveDesktopSidebarInsetLeft({ overlay: true, safeAreaLeft: 20 })).toBe(20);
+  expect(resolveDesktopSidebarInsetLeft({ overlay: false, safeAreaLeft: 20 })).toBe(0);
+});
+
+it("gives the overlay sidebar the window's top inset, which a wide layout surface spends", () => {
+  // A wide web surface pads the status bar itself and leaves its content a top inset of 0.
   expect(
-    canDesktopAppSidebarShare({
-      contentMinimumWidth,
-      requestedSidebarWidth: 320,
-      viewportWidth: 744,
-    }),
-  ).toBe(false);
+    resolveDesktopSidebarInsetTop({ overlay: true, safeAreaTop: 0, windowSafeAreaTop: 32 }),
+  ).toBe(32);
   expect(
-    canDesktopAppSidebarShare({
-      contentMinimumWidth,
-      requestedSidebarWidth: 320,
-      viewportWidth: 951,
-    }),
-  ).toBe(true);
+    resolveDesktopSidebarInsetTop({ overlay: false, safeAreaTop: 0, windowSafeAreaTop: 32 }),
+  ).toBe(0);
 });

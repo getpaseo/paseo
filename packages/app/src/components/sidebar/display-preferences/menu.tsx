@@ -7,25 +7,26 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { View, type PressableStateCallbackType } from "react-native";
+import type { PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  Captions,
-  Circle,
-  CircleCheck,
-  CircleDashed,
-  Clock,
-  Diff,
-  EyeOff,
-  Folder,
-  GitBranch,
-  GitPullRequest,
-  Globe,
-  Server,
-  Settings2,
-  Tag,
-  Type,
-} from "lucide-react-native";
+import Captions from "lucide-react-native/icons/captions";
+import Circle from "lucide-react-native/icons/circle";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleDashed from "lucide-react-native/icons/circle-dashed";
+import Clock from "lucide-react-native/icons/clock";
+import Diff from "lucide-react-native/icons/diff";
+import EyeOff from "lucide-react-native/icons/eye-off";
+import Folder from "lucide-react-native/icons/folder";
+import List from "lucide-react-native/icons/list";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import Globe from "lucide-react-native/icons/globe";
+import HeartPulse from "lucide-react-native/icons/heart-pulse";
+import Hourglass from "lucide-react-native/icons/hourglass";
+import Server from "lucide-react-native/icons/server";
+import Settings2 from "lucide-react-native/icons/settings-2";
+import Tag from "lucide-react-native/icons/tag";
+import Type from "lucide-react-native/icons/type";
 import {
   MenuItem,
   MenuRoot,
@@ -35,7 +36,7 @@ import {
   MenuTrigger,
   type MenuPageDefinition,
 } from "@/components/ui/menu";
-import { HostStatusDot } from "@/components/host-status-dot";
+import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
@@ -52,12 +53,20 @@ import {
 } from "@/stores/sidebar-view-store";
 import { workspaceLabelKey, type WorkspaceLabelColor } from "@getpaseo/protocol/workspace-labels";
 import type { WorkspaceTitleSource } from "@/hooks/use-settings";
+import {
+  offeredSidebarSorts,
+  resolveSidebarSort,
+  sortNeedsHostSortTimes,
+  type SidebarSort,
+} from "../sidebar-sort";
 import { SIDEBAR_CHECKS_DISPLAYS, type SidebarChecksDisplay } from "./checks-display";
 import { useSidebarDisplayPreferences, type SidebarTrailingChoice } from "./model";
 import { SIDEBAR_ROW_ITEMS, type SidebarRowItem } from "./row-items";
 import { useWorkspaceLabelProjection } from "@/workspace-labels";
 import { WorkspaceLabelDot } from "@/workspace-labels/swatch";
 import { WorkspaceLabelManagerModal } from "@/workspace-labels/manager-modal";
+import { PluginIconView } from "@/plugins/icons";
+import type { PluginWorkspaceRowBadgeItemGroup } from "@/plugins/workspace-row-badge-items";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -65,6 +74,7 @@ const ThemedSettings2 = withUnistyles(Settings2);
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircle = withUnistyles(Circle);
+const ThemedPluginIconView = withUnistyles(PluginIconView);
 
 /** Fits the item's 16pt leading slot with a hair of room, matching the trailing check. */
 const OPTION_ICON_SIZE = 14;
@@ -89,6 +99,7 @@ type OptionIcon = ComponentType<{
 const GROUPING_ICONS: Record<SidebarGroupMode, OptionIcon> = {
   project: withUnistyles(Folder),
   status: withUnistyles(CircleDashed),
+  none: withUnistyles(List),
 };
 
 const TITLE_SOURCE_ICONS: Record<WorkspaceTitleSource, OptionIcon> = {
@@ -105,6 +116,8 @@ const ROW_ITEM_ICONS: Record<SidebarRowItem, OptionIcon> = {
   changeRequest: withUnistyles(GitPullRequest),
   services: withUnistyles(Globe),
   labels: withUnistyles(Tag),
+  waitingCount: withUnistyles(Hourglass),
+  heartbeats: withUnistyles(HeartPulse),
 };
 
 // These mark how much of the row an option spends, not what CI is, so they are the shapes each
@@ -120,13 +133,22 @@ const TRAILING_ICONS: Record<SidebarTrailingChoice, OptionIcon> = {
   timestamp: withUnistyles(Clock),
 };
 
-const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status"];
+const GROUPING_MODES: readonly SidebarGroupMode[] = ["project", "status", "none"];
 const TITLE_SOURCES: readonly WorkspaceTitleSource[] = ["title", "branch"];
 const TRAILING_CHOICES: readonly SidebarTrailingChoice[] = ["diff", "timestamp"];
 
 const GROUPING_LABEL_KEYS: Record<SidebarGroupMode, string> = {
   project: "sidebar.display.grouping.project",
   status: "sidebar.display.grouping.status",
+  none: "sidebar.display.grouping.none",
+};
+
+const SORT_LABEL_KEYS: Record<SidebarSort, string> = {
+  manual: "sidebar.display.sort.manual",
+  created: "sidebar.display.sort.created",
+  lastPrompt: "sidebar.display.sort.lastPrompt",
+  status: "sidebar.display.sort.status",
+  statusChange: "sidebar.display.sort.statusChange",
 };
 
 const TITLE_SOURCE_LABEL_KEYS: Record<WorkspaceTitleSource, string> = {
@@ -141,6 +163,8 @@ const ROW_ITEM_LABEL_KEYS: Record<SidebarRowItem, string> = {
   changeRequest: "sidebar.display.show.changeRequest",
   services: "sidebar.display.show.services",
   labels: "sidebar.display.show.labels",
+  waitingCount: "sidebar.display.show.waitingCount",
+  heartbeats: "sidebar.display.show.heartbeats",
 };
 
 const CHECKS_DISPLAY_LABEL_KEYS: Record<SidebarChecksDisplay, string> = {
@@ -161,13 +185,16 @@ const TRAILING_LABEL_KEYS: Record<SidebarTrailingChoice, string> = {
  * shape is deliberate — every option of every decision on one surface is what this menu used to
  * be, and it grew a row for each host on top of that.
  */
+/** The trigger's square box; the header that holds it centres it on the trailing glyph rail. */
+export const SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE = 28;
+
 export function SidebarDisplayPreferencesMenu(): ReactElement {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
   // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
-  const { allProjects, resolvedProjectFilters } = useSidebarModel();
+  const { allProjects, resolvedProjectFilters, workspaceSortSupported } = useSidebarModel();
   const { labels } = useWorkspaceLabelProjection();
   const [managerOpen, setManagerOpen] = useState(false);
   const openManager = useCallback(() => setManagerOpen(true), []);
@@ -181,6 +208,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
     [],
   );
 
+  const sortChoice = resolveSidebarSort(preferences.grouping, preferences.workspaceSort);
   const showHostFilter = hosts.length > 1;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
   const showProjectFilter = allProjects.length > 1;
@@ -240,6 +268,21 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
       },
     ];
 
+    if (sortChoice !== null) {
+      definitions.push({
+        id: "sort",
+        title: t("sidebar.display.sort.label"),
+        content: (
+          <SortPage
+            grouping={preferences.grouping}
+            selectedSort={sortChoice}
+            onSelect={preferences.setWorkspaceSort}
+            hostSortTimesSupported={workspaceSortSupported}
+          />
+        ),
+      });
+    }
+
     if (showHostFilter) {
       definitions.push({
         id: "hostFilter",
@@ -273,6 +316,8 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
   }, [
     t,
     preferences,
+    sortChoice,
+    workspaceSortSupported,
     hosts,
     showHostFilter,
     showProjectFilter,
@@ -294,9 +339,13 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
         >
           <ThemedSettings2 size={14} uniProps={mutedIconMapping} />
         </MenuTrigger>
+        {/* Host, project, and label pages grow with the host's data, so the popover has to
+            scroll once they outgrow the window. A sheet already scrolls; without this the wide
+            presentation clipped every row past the bottom edge. */}
         <MenuSurface
           align="end"
           width={MENU_WIDTH}
+          scrollable
           pages={pages}
           sheetTitle={t("sidebar.display.heading")}
           testID="sidebar-display-preferences-content"
@@ -308,6 +357,19 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
           >
             {t("sidebar.display.grouping.label")}
           </MenuSubTrigger>
+          {sortChoice !== null ? (
+            <MenuSubTrigger
+              id="sort"
+              value={
+                workspaceSortSupported || !sortNeedsHostSortTimes(sortChoice)
+                  ? t(SORT_LABEL_KEYS[sortChoice])
+                  : undefined
+              }
+              testID="sidebar-display-sort"
+            >
+              {t("sidebar.display.sort.label")}
+            </MenuSubTrigger>
+          ) : null}
           <MenuSubTrigger
             id="titleSource"
             value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}
@@ -371,6 +433,65 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
       </MenuRoot>
       <WorkspaceLabelManagerModal visible={managerOpen} onClose={closeManager} />
     </>
+  );
+}
+
+function SortPage({
+  grouping,
+  selectedSort,
+  onSelect,
+  hostSortTimesSupported,
+}: {
+  grouping: SidebarGroupMode;
+  selectedSort: SidebarSort;
+  onSelect: (sort: SidebarSort) => void;
+  hostSortTimesSupported: boolean;
+}): ReactNode {
+  const { t } = useTranslation();
+  const items: ReactElement[] = [];
+  let updateHostShown = false;
+  for (const sort of offeredSidebarSorts(grouping)) {
+    if (sortNeedsHostSortTimes(sort) && !hostSortTimesSupported) {
+      // One row stands in for every sort this host cannot do.
+      if (!updateHostShown) {
+        items.push(
+          <MenuItem key="updateHost" disabled>
+            {t("sidebar.display.sort.updateHost")}
+          </MenuItem>,
+        );
+        updateHostShown = true;
+      }
+      continue;
+    }
+    items.push(
+      <SortOption
+        key={sort}
+        sort={sort}
+        selected={sort === selectedSort}
+        onSelect={onSelect}
+        label={t(SORT_LABEL_KEYS[sort])}
+      />,
+    );
+  }
+  return items;
+}
+
+function SortOption({
+  sort,
+  selected,
+  onSelect,
+  label,
+}: {
+  sort: SidebarSort;
+  selected: boolean;
+  onSelect: (sort: SidebarSort) => void;
+  label: string;
+}): ReactElement {
+  const handleSelect = useCallback(() => onSelect(sort), [onSelect, sort]);
+  return (
+    <MenuItem selected={selected} onSelect={handleSelect} testID={`sidebar-sort-${sort}`}>
+      {label}
+    </MenuItem>
   );
 }
 
@@ -548,9 +669,9 @@ function OptionList<Value extends string>({
 }
 
 /**
- * Two groups, split by the separator. Above it, what a row may say about a workspace — each one
- * independent. Below it, the one thing the slot to the right of the title holds, so picking the
- * one already showing empties the slot and gives the width back to the title.
+ * Three groups: Paseo's own row items, plugin badge items, then the one thing the slot to the
+ * right of the title holds. Picking the trailing choice already showing empties the slot and
+ * gives the width back to the title.
  *
  * CI is the one item above the separator with three answers rather than two, so it opens a page
  * instead of ticking, and it goes last: a row that navigates does not belong in the middle of a
@@ -573,6 +694,12 @@ function ShowPage({ preferences }: { preferences: Preferences }): ReactElement {
         />
       ))}
       <ChecksSubTrigger />
+      {preferences.pluginRowBadgeItems.length > 0 ? (
+        <MenuSeparator testID="sidebar-plugin-row-badge-items-separator" />
+      ) : null}
+      {preferences.pluginRowBadgeItems.map((item) => (
+        <PluginRowBadgeItemOption key={item.key} item={item} preferences={preferences} />
+      ))}
       <MenuSeparator />
       {TRAILING_CHOICES.map((choice) => (
         <OptionItem
@@ -587,6 +714,37 @@ function ShowPage({ preferences }: { preferences: Preferences }): ReactElement {
         />
       ))}
     </>
+  );
+}
+
+/** A plugin's workspace row badge item, toggled like the row's own. */
+function PluginRowBadgeItemOption({
+  item,
+  preferences,
+}: {
+  item: PluginWorkspaceRowBadgeItemGroup;
+  preferences: Preferences;
+}): ReactElement {
+  const handleSelect = useCallback(
+    () => preferences.togglePluginRowBadgeItem(item.key),
+    [item.key, preferences],
+  );
+  const leading = useMemo(
+    () => (
+      <ThemedPluginIconView icon={item.icon} size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />
+    ),
+    [item.icon],
+  );
+  return (
+    <MenuItem
+      selected={preferences.isPluginRowBadgeItemVisible(item.key)}
+      leading={leading}
+      closeOnSelect={false}
+      onSelect={handleSelect}
+      testID={`sidebar-row-badge-item-plugin-${item.pluginId}-${item.itemId}`}
+    >
+      {item.title}
+    </MenuItem>
   );
 }
 
@@ -714,57 +872,25 @@ function HostFilterPage({
         {t("sidebar.display.hostFilter.all")}
       </MenuItem>
       {hosts.map((host) => (
-        <HostFilterItem
+        <HostMenuItem
           key={host.serverId}
           serverId={host.serverId}
           label={host.label?.trim() || host.serverId}
           selected={preferences.hostFilters.includes(host.serverId)}
-          onToggle={preferences.toggleHostFilter}
+          onSelect={preferences.toggleHostFilter}
+          closeOnSelect={false}
+          testID={`sidebar-host-filter-${host.serverId}`}
+          statusTestID={`sidebar-host-filter-status-${host.serverId}`}
         />
       ))}
     </>
   );
 }
 
-/** The one option row whose mark is live state rather than an icon. */
-function HostFilterItem({
-  serverId,
-  label,
-  selected,
-  onToggle,
-}: {
-  serverId: string;
-  label: string;
-  selected: boolean;
-  onToggle: (serverId: string) => void;
-}): ReactElement {
-  const handleSelect = useCallback(() => onToggle(serverId), [onToggle, serverId]);
-  const leading = useMemo(
-    () => (
-      <View testID={`sidebar-host-filter-status-${serverId}`}>
-        <HostStatusDot serverId={serverId} />
-      </View>
-    ),
-    [serverId],
-  );
-
-  return (
-    <MenuItem
-      selected={selected}
-      closeOnSelect={false}
-      leading={leading}
-      onSelect={handleSelect}
-      testID={`sidebar-host-filter-${serverId}`}
-    >
-      {label}
-    </MenuItem>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
   trigger: {
-    width: 28,
-    height: 28,
+    width: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
+    height: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.md,

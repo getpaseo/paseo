@@ -1,33 +1,33 @@
+import { hostname } from "node:os";
+import {
+  createLeanHostClient,
+  parseHostTarget,
+  type DaemonClientCore,
+} from "@getpaseo/client/node/lean";
+import type { HelloClientInfo, HelloClientPlatform } from "@getpaseo/protocol/daemon-clients";
 import {
   waitForDaemonReady,
   resolvePaseoHome,
   type DaemonInstance,
   readLocalCredentialForTarget,
-} from "@getpaseo/server/daemon-control";
+} from "@getpaseo/server/daemon-files";
 import { describeDaemonTarget, type DaemonTarget } from "./daemon-target.js";
 export type { DaemonTarget } from "./daemon-target.js";
 import {
   buildDaemonWebSocketUrl,
-  buildRelayWebSocketUrl,
   normalizeHostPort,
   parseConnectionUri,
-  shouldUseTlsForDefaultHostedRelay,
 } from "@getpaseo/protocol/daemon-endpoints";
-import {
-  parseConnectionOfferFromUrl,
-  type ConnectionOffer,
-} from "@getpaseo/protocol/connection-offer";
-import { parseSshTransportUri } from "@getpaseo/protocol/ssh-transport";
-import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
-import { WebSocket } from "ws";
 import { getOrCreateCliClientId } from "./client-id.js";
 import { resolveCliVersion } from "../version.js";
-import { createSshTunnel } from "../ssh/ssh-tunnel.js";
+
+type DaemonClient = DaemonClientCore;
 
 export interface ConnectOptions {
   target: DaemonTarget;
   timeout?: number;
   instance?: DaemonInstance;
+  preferLocalCredential?: boolean;
 }
 export function resolveClientPaseoHome(
   target: DaemonTarget,
@@ -35,7 +35,13 @@ export function resolveClientPaseoHome(
 ): string {
   return target.kind === "instance" ? target.home : resolvePaseoHome(env);
 }
-const DEFAULT_TIMEOUT = 15000;
+export function defaultConnectTimeout(target: DaemonTarget, directTimeout = 15_000): number {
+  if (target.kind === "endpoint") {
+    const host = parseHostTarget(target.host);
+    if (host.kind === "socket" && host.offer) return 90_000;
+  }
+  return directTimeout;
+}
 type TransportTarget =
   | { type: "tcp"; url: string }
   | { type: "ipc"; url: string; socketPath: string };
@@ -50,27 +56,46 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   if (error && typeof error === "object" && "message" in error) message = String(error.message);
   if (options.target.kind === "endpoint")
     message = message.replaceAll(options.target.host, describeDaemonTarget(options.target));
-  if (message.startsWith("Cannot connect to daemon at "))
-    return error as { code: string; message: string; details: string };
   let code = "DAEMON_UNREACHABLE";
   if (typeof error === "object" && error !== null && "code" in error) code = String(error.code);
   else if (message === "Password required") code = "AUTH_REQUIRED";
   else if (message === "Incorrect password") code = "AUTH_FAILED";
   return {
     code,
-    message: `Cannot connect to daemon at ${describeDaemonTarget(options.target)}: ${message}`,
-    details: describeConnectionRemedy(code, options.target),
+    message: message.startsWith("Cannot connect to daemon at ")
+      ? message
+      : `Cannot connect to daemon at ${describeDaemonTarget(options.target)}: ${message}`,
+    details: describeConnectionRemedy(code, options.target, message),
   };
 }
 
-function describeConnectionRemedy(code: string, target: DaemonTarget): string {
+function describeConnectionRemedy(code: string, target: DaemonTarget, message: string): string {
   if (code === "AUTH_REQUIRED")
     return "The daemon requires a password. Set PASEO_PASSWORD and retry.";
   if (code === "AUTH_FAILED")
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
   if (target.kind === "instance")
     return `Start with: paseo daemon start --home ${JSON.stringify(target.home)}`;
+  const tlsUrl =
+    message === "Unexpected server response: 400" ? tlsUrlForBareHost(target.host.trim()) : null;
+  if (tlsUrl)
+    return `The endpoint returned HTTP 400 to a plaintext WebSocket request. If this endpoint uses TLS, use ${tlsUrl}.`;
   return "Check the selected endpoint and credentials. SSH transport does not install or start the daemon.";
+}
+
+function tlsUrlForBareHost(host: string): string | null {
+  if (host.includes("://")) return null;
+  try {
+    const parsed = parseHostTarget(host);
+    if (parsed.kind !== "socket" || parsed.offer || parsed.socketPath) return null;
+    const url = new URL(parsed.url);
+    const port = url.port || "80";
+    url.protocol = "wss:";
+    url.port = port;
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function normalizeDaemonHost(raw: string): string | null {
@@ -170,11 +195,8 @@ export function resolveDaemonTarget(host: string): TransportTarget {
 }
 
 export function resolveDaemonPassword(host: string): string | undefined {
-  const trimmed = host.trim();
-  if (trimmed.startsWith("tcp://")) {
-    const fromUri = parseConnectionUri(trimmed).password;
-    if (fromUri) return fromUri;
-  }
+  const fromUri = parseHostTarget(host).password;
+  if (fromUri) return fromUri;
   const fromEnv = process.env.PASEO_PASSWORD;
   return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
 }
@@ -182,124 +204,51 @@ export function resolveDaemonPassword(host: string): string | undefined {
 export function resolveDaemonCredential(
   host: string,
   home: string,
+  options?: { preferLocalCredential?: boolean },
 ): { kind: "password"; password: string } | { kind: "localCredential"; token: string } | null {
+  if (options?.preferLocalCredential) {
+    const token = readLocalCredentialForTarget(home, host);
+    if (token) return { kind: "localCredential", token };
+    const password = resolveDaemonPassword(host);
+    return password ? { kind: "password", password } : null;
+  }
   const password = resolveDaemonPassword(host);
   if (password) return { kind: "password", password };
   const token = readLocalCredentialForTarget(home, host);
   return token ? { kind: "localCredential", token } : null;
 }
 
-/**
- * Create a WebSocket factory that works in Node.js
- */
-function createNodeWebSocketFactory() {
-  return (
-    url: string,
-    options?: { headers?: Record<string, string>; protocols?: string[]; socketPath?: string },
-  ): WebSocketLike => {
-    return new WebSocket(url, options?.protocols, {
-      headers: options?.headers,
-      ...(options?.socketPath ? { socketPath: options.socketPath } : {}),
-    }) as unknown as WebSocketLike;
+function mapNodePlatform(platform: NodeJS.Platform): HelloClientPlatform {
+  if (platform === "darwin") return "macos";
+  if (platform === "linux") return "linux";
+  if (platform === "win32") return "windows";
+  return "unknown";
+}
+
+function mapNodeOsName(platform: NodeJS.Platform): string | undefined {
+  if (platform === "darwin") return "macOS";
+  if (platform === "linux") return "Linux";
+  if (platform === "win32") return "Windows";
+  return undefined;
+}
+
+function resolveCliClientInfo(): HelloClientInfo {
+  const name = hostname()
+    .replace(/\.local$/i, "")
+    .trim()
+    .slice(0, 128);
+  const osName = mapNodeOsName(process.platform);
+  return {
+    appKind: "cli",
+    platform: mapNodePlatform(process.platform),
+    ...(name ? { name } : {}),
+    ...(osName ? { osName } : {}),
   };
 }
 
-/**
- * Create and connect a daemon client
- * Returns the connected client or throws if connection fails
- */
-async function tryConnectHost(
-  host: string,
-  credential: ReturnType<typeof resolveDaemonCredential>,
-  home: string,
-  clientId: string,
-  timeout: number,
-  nodeWebSocketFactory: ReturnType<typeof createNodeWebSocketFactory>,
-): Promise<{ client: DaemonClient } | { error: unknown }> {
-  const target = resolveDaemonTarget(host);
-  const client = new DaemonClient({
-    url: target.url,
-    clientId,
-    clientType: "cli",
-    appVersion: resolveCliVersion(),
-    ...(credential?.kind === "password" ? { password: credential.password } : {}),
-    ...(credential?.kind === "localCredential"
-      ? { localCredential: () => readLocalCredentialForTarget(home, host) ?? undefined }
-      : {}),
-    connectTimeoutMs: timeout,
-    webSocketFactory: (
-      url: string,
-      config?: { headers?: Record<string, string>; protocols?: string[] },
-    ) =>
-      nodeWebSocketFactory(url, {
-        headers: config?.headers,
-        protocols: config?.protocols,
-        ...(target.type === "ipc" ? { socketPath: target.socketPath } : {}),
-      }),
-    reconnect: { enabled: false },
-  });
-
-  try {
-    await client.connect();
-    return { client };
-  } catch (error) {
-    await client.close().catch(() => {});
-    return { error };
-  }
-}
-
-async function connectViaRelayOffer(
-  offer: ConnectionOffer,
-  clientId: string,
-  timeout: number,
-  nodeWebSocketFactory: ReturnType<typeof createNodeWebSocketFactory>,
-): Promise<DaemonClient> {
-  const url = buildRelayWebSocketUrl({
-    endpoint: offer.relay.endpoint,
-    serverId: offer.serverId,
-    role: "client",
-    useTls: offer.relay.useTls ?? shouldUseTlsForDefaultHostedRelay(offer.relay.endpoint),
-  });
-
-  const client = new DaemonClient({
-    url,
-    clientId,
-    clientType: "cli",
-    appVersion: resolveCliVersion(),
-    connectTimeoutMs: timeout,
-    webSocketFactory: (
-      target: string,
-      config?: { headers?: Record<string, string>; protocols?: string[] },
-    ) => nodeWebSocketFactory(target, { headers: config?.headers, protocols: config?.protocols }),
-    e2ee: { enabled: true, daemonPublicKeyB64: offer.daemonPublicKeyB64 },
-    reconnect: { enabled: false },
-  });
-
-  try {
-    await client.connect();
-    return client;
-  } catch (error) {
-    await client.close().catch(() => {});
-    const message = error instanceof Error ? error.message : String(error);
-    const lastError = client.lastError ? ` (${client.lastError})` : "";
-    throw new Error(`Failed to connect via relay offer: ${message}${lastError}`, { cause: error });
-  }
-}
-
-function parseHostOfferOrNull(host: string | undefined): ConnectionOffer | null {
-  if (!host) return null;
-  try {
-    return parseConnectionOfferFromUrl(host);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid pairing offer URL: ${message}`, { cause: error });
-  }
-}
-
 async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonClient> {
-  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
-  const deadline = Date.now() + timeout;
-  const explicitHost =
+  const timeout = options.timeout ?? defaultConnectTimeout(options.target);
+  const host =
     options.target.kind === "endpoint"
       ? options.target.host
       : (
@@ -309,58 +258,28 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
           })
         ).listen;
   const home = resolveClientPaseoHome(options.target);
-  const clientId = await getOrCreateCliClientId(home);
-  const nodeWebSocketFactory = createNodeWebSocketFactory();
-
-  if (explicitHost?.trim().startsWith("ssh://")) {
-    const target = parseSshTransportUri(explicitHost.trim());
-    const tunnel = await createSshTunnel(target);
-    const password = resolveDaemonPassword(explicitHost);
-    const result = await tryConnectHost(
-      tunnel.endpoint,
-      password ? { kind: "password", password } : null,
-      home,
-      clientId,
-      Math.max(1, deadline - Date.now()),
-      nodeWebSocketFactory,
-    );
-    if ("client" in result) {
-      const close = result.client.close.bind(result.client);
-      result.client.close = async () => {
-        try {
-          await close();
-        } finally {
-          tunnel.close();
-        }
-      };
-      return result.client;
-    }
-
-    const failure = tunnel.failureDetail();
-    tunnel.close();
-    if (failure) throw new Error(`SSH connection failed: ${failure}`, { cause: result.error });
-    throw result.error;
+  const credential = resolveDaemonCredential(host, home, {
+    preferLocalCredential: options.preferLocalCredential,
+  });
+  const client = createLeanHostClient(host, {
+    clientId: await getOrCreateCliClientId(home),
+    clientType: "cli",
+    clientInfo: resolveCliClientInfo(),
+    appVersion: resolveCliVersion(),
+    ...(credential?.kind === "password" ? { password: credential.password } : {}),
+    ...(credential?.kind === "localCredential"
+      ? { localCredential: () => readLocalCredentialForTarget(home, host) ?? undefined }
+      : {}),
+    connectTimeoutMs: timeout,
+    reconnect: { enabled: false },
+  });
+  try {
+    await client.connect();
+    return client;
+  } catch (error) {
+    await client.close();
+    throw error;
   }
-  const offer = parseHostOfferOrNull(explicitHost);
-  if (offer) {
-    return connectViaRelayOffer(
-      offer,
-      clientId,
-      Math.max(1, deadline - Date.now()),
-      nodeWebSocketFactory,
-    );
-  }
-
-  const result = await tryConnectHost(
-    explicitHost,
-    resolveDaemonCredential(explicitHost, home),
-    home,
-    clientId,
-    Math.max(1, deadline - Date.now()),
-    nodeWebSocketFactory,
-  );
-  if ("client" in result) return result.client;
-  throw result.error;
 }
 
 export async function connectToDaemon(options: ConnectOptions): Promise<DaemonClient> {
@@ -388,6 +307,8 @@ interface AgentLike {
   title?: string | null;
 }
 
+const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /**
  * Resolve an agent ID from a partial ID or name.
  * Supports:
@@ -403,6 +324,11 @@ export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | 
   }
 
   const query = idOrName.toLowerCase();
+
+  // A complete agent UUID is an exact identity, never a name search fallback.
+  if (FULL_AGENT_UUID_PATTERN.test(idOrName)) {
+    return agents.find((a) => a.id.toLowerCase() === query)?.id ?? null;
+  }
 
   // Try exact ID match first
   const exactMatch = agents.find((a) => a.id === idOrName);

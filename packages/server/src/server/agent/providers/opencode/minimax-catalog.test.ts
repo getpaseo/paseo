@@ -22,15 +22,16 @@ function model(providerId: string, modelId: string): AgentModelDefinition {
   };
 }
 
-test.each(["minimax", "minimax-cn"])(
-  "shows the native M4 route when supplied by %s",
-  (provider) => {
-    const listed = applyOpenCodeMiniMaxCatalog([model(provider, "MiniMax-M4")], {});
-    expect(filterPickerAgentModels(listed).map((entry) => entry.id)).toEqual([
-      `${provider}/MiniMax-M4`,
-    ]);
-  },
-);
+test.each([
+  ["minimax", "MiniMax-M4"],
+  ["minimax-cn", "MiniMax-M4"],
+  ["openrouter", "minimax/minimax-m4"],
+])("shows the native M4 route when supplied by %s", (provider, modelId) => {
+  const listed = applyOpenCodeMiniMaxCatalog([model(provider, modelId)], {});
+  expect(filterPickerAgentModels(listed).map((entry) => entry.id)).toEqual([
+    `${provider}/${modelId}`,
+  ]);
+});
 
 const routes = [
   ["minimax", "MiniMax-M2.7", "MiniMax-M3", "MiniMax-M3.1-Flash"],

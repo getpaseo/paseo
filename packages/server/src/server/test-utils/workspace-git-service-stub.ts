@@ -38,7 +38,7 @@ export function createNoopWorkspaceGitService(
     onSnapshotUpdated: () => ({
       unsubscribe: () => {},
     }),
-    peekSnapshot: () => null,
+
     getCheckout: async (cwd: string) => ({
       cwd,
       isGit: false,
@@ -62,7 +62,6 @@ export function createNoopWorkspaceGitService(
     },
     resolveForge: async () => null,
     resolveRepoRoot: async (cwd: string) => cwd,
-    resolveDefaultBranch: async () => "main",
     resolveRepoRemoteUrl: async () => null,
     refresh: async () => {},
     requestWorkingTreeWatch: async () => ({

@@ -1,3 +1,10 @@
+import { measureMainThreadWork } from "../../test-utils/main-thread-work.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import pino from "pino";
+import { createPaseoDaemon } from "../bootstrap.js";
+import { BuiltinPluginLoader } from "./builtin/index.js";
+import { loadConfig } from "../config.js";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
@@ -107,11 +114,24 @@ const append = defineRpc({
   output: z.object({ seq: z.number(), epoch: z.string() }),
 });
 
+const patchWorkspaceMetadata = defineRpc({
+  name: "patch-workspace-metadata",
+  input: z.object({ workspaceId: z.string() }),
+  output: z.object({
+    before: z.record(z.string(), z.unknown()).nullable(),
+    after: z.record(z.string(), z.unknown()).nullable(),
+  }),
+});
+
 export default function contribute(server: PluginServerContext) {
   server.handle(create, async ({ path }, { paseo }) => {
     const workspace = await paseo.workspaces.create({
       source: { kind: "directory", path },
       title: "Plugin workspace",
+      metadata: {
+        issues: ["https://github.com/getpaseo/paseo/issues/1"],
+        draft: true,
+      },
     });
     const agent = await workspace.agents.create({
       config: { provider: "pi/test" },
@@ -132,6 +152,20 @@ export default function contribute(server: PluginServerContext) {
       data: { status },
     }),
   );
+  server.handle(patchWorkspaceMetadata, async ({ workspaceId }, { paseo }) => {
+    const handle = paseo.workspaces.ref(workspaceId);
+    await handle.refresh();
+    const before = handle.metadata;
+    await handle.setMetadata({
+      issues: [
+        "https://github.com/getpaseo/paseo/issues/1",
+        "https://github.com/getpaseo/paseo/issues/2",
+      ],
+      body: "Updated via plugin handle",
+      draft: null,
+    });
+    return { before, after: handle.metadata };
+  });
   return () => undefined;
 }`,
   );
@@ -183,11 +217,36 @@ export default function contribute(server: PluginServerContext) {
         }),
       }),
     ]);
+    const workspaceId = Reflect.get(created, "workspaceId");
+    await expect(
+      client.invokePluginRpc("paseo-api", "patch-workspace-metadata", { workspaceId }),
+    ).resolves.toEqual({
+      before: {
+        issues: ["https://github.com/getpaseo/paseo/issues/1"],
+        draft: true,
+      },
+      after: {
+        issues: [
+          "https://github.com/getpaseo/paseo/issues/1",
+          "https://github.com/getpaseo/paseo/issues/2",
+        ],
+        body: "Updated via plugin handle",
+      },
+    });
     await client.removePlugin("paseo-api");
     const workspaces = await client.fetchWorkspaces();
     const agents = await client.fetchAgents();
-    expect(workspaces.entries.map((workspace) => workspace.id)).toContain(
-      Reflect.get(created, "workspaceId"),
+    expect(workspaces.entries).toContainEqual(
+      expect.objectContaining({
+        id: workspaceId,
+        metadata: {
+          issues: [
+            "https://github.com/getpaseo/paseo/issues/1",
+            "https://github.com/getpaseo/paseo/issues/2",
+          ],
+          body: "Updated via plugin handle",
+        },
+      }),
     );
     expect(agents.entries.map((entry) => entry.agent.id)).toContain(
       Reflect.get(created, "agentId"),
@@ -195,6 +254,55 @@ export default function contribute(server: PluginServerContext) {
   } finally {
     await client.close().catch(() => undefined);
     await daemon.close();
+  }
+}, 60_000);
+
+test("password-protected config reload preserves startup auth and session construction does not read config", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-protected-config-reload-"));
+  roots.push(home);
+  const password = "synthetic-audit-password";
+  const config = loadConfig(home, { env: { PASEO_PASSWORD: password, PASEO_RELAY_ENABLED: "0" } });
+  const daemon = await createPaseoDaemon(
+    {
+      ...config,
+      listen: "127.0.0.1:0",
+      mcpEnabled: false,
+      agentClients: createTestAgentClients(),
+      staticDir: home,
+    },
+    pino({ level: "silent" }),
+    {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
+    },
+  );
+  await daemon.start();
+  const target = daemon.getListenTarget();
+  if (target?.type !== "tcp") throw new Error("Expected TCP daemon");
+  const connect = () =>
+    new DaemonClient({ url: `ws://127.0.0.1:${target.port}/ws`, password, appVersion: "0.4.0" });
+  const client = connect();
+  const replacement = connect();
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const configPath = path.join(home, "config.json");
+    await writeFile(configPath, JSON.stringify({ daemon: { browserTools: { enabled: true } } }));
+    const { result: reloaded, blockingMs } = await measureMainThreadWork(
+      "daemon config reload main-thread work",
+      () => client.reloadDaemonConfig(),
+    );
+    expect(reloaded.appliedPaths).toContain("daemon.browserTools.enabled");
+    expect(blockingMs).toBeLessThan(50);
+    expect((await client.getDaemonConfig()).config.browserTools.enabled).toBe(true);
+    // A new physical session uses ready daemon state; corrupt config is reported only by an explicit read.
+    await writeFile(configPath, "invalid JSON");
+    await replacement.connect();
+    await replacement.fetchAgents({ subscribe: {} });
+    await expect(replacement.reloadDaemonConfig()).rejects.toThrow("Invalid JSON");
+  } finally {
+    await Promise.all([client.close(), replacement.close()]);
+    await daemon.stop();
   }
 }, 60_000);
 
@@ -465,3 +573,24 @@ export default function contribute(server: PluginServerContext) {
     await daemon.close();
   }
 }, 60_000);
+
+test("keeps reload and enable responsive while compiling a real plugin", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-responsive-plugin-"));
+  roots.push(directory);
+  const { stdout, stderr } = await promisify(execFile)(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      fileURLToPath(new URL("./test-fixtures/compile-responsiveness.e2e.ts", import.meta.url)),
+      directory,
+    ],
+    { timeout: 20_000 },
+  );
+  process.stderr.write(stderr);
+  const results = z
+    .array(z.object({ blockingMs: z.number() }))
+    .length(2)
+    .parse(JSON.parse(stdout));
+  for (const result of results) expect(result.blockingMs).toBeLessThan(20);
+});

@@ -33,7 +33,7 @@ async function loadBridge(source: string, directory: string) {
 }
 
 const textModels = (provider = "minimax", prefix = ""): PiModel[] =>
-  ["MiniMax-M2.7", "MiniMax-M3", "MiniMax-M3.1-Flash"].map((id) => ({
+  ["MiniMax-M2.7", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M4"].map((id) => ({
     provider,
     id: prefix ? prefix + id.toLowerCase() + (id.endsWith("Flash") ? ":free" : "") : id,
     name: id,
@@ -56,6 +56,20 @@ describe("Pi MiniMax native catalog bridge", () => {
     "registry-error",
   ])("preserves registry and requests with %s provenance", async (scenario) => {
     const directory = mkdtempSync(join(process.cwd(), ".pi-catalog-test-"));
+    const sessionFile = join(directory, "saved.jsonl");
+    const savedMessage = {
+      role: "assistant",
+      provider: "minimax",
+      model: "MiniMax-M2.7",
+      content: [{ type: "text", text: "saved answer" }],
+    };
+    writeFileSync(
+      sessionFile,
+      [
+        JSON.stringify({ type: "session", version: 3, id: "saved", cwd: directory }),
+        JSON.stringify({ type: "message", id: "answer", parentId: null, message: savedMessage }),
+      ].join("\n"),
+    );
     const models = [
       ...textModels(),
       ...textModels("minimax-cn"),
@@ -140,7 +154,7 @@ describe("Pi MiniMax native catalog bridge", () => {
               data = {
                 model: selected,
                 sessionId: "saved",
-                sessionFile: "/saved/pi.jsonl",
+                sessionFile,
                 thinkingLevel: "high",
                 isStreaming: false,
                 isCompacting: false,
@@ -151,18 +165,6 @@ describe("Pi MiniMax native catalog bridge", () => {
             case "set_model":
               selected = { provider: command.provider, id: command.modelId, input: ["text"] };
               data = selected;
-              break;
-            case "get_messages":
-              data = {
-                messages: [
-                  {
-                    role: "assistant",
-                    provider: "minimax",
-                    model: "MiniMax-M2.7",
-                    content: [{ type: "text", text: "saved answer" }],
-                  },
-                ],
-              };
               break;
             case "prompt": {
               const handler = commands.get(command.message.slice(1));
@@ -232,6 +234,9 @@ describe("Pi MiniMax native catalog bridge", () => {
       }
       expect(visible).toEqual(
         expect.arrayContaining([
+          "minimax/MiniMax-M4",
+          "minimax-cn/MiniMax-M4",
+          "openrouter/minimax/minimax-m4",
           "custom/MiniMax-M2.7",
           "minimax/MiniMax-M3-image",
           "minimax/MiniMax-M2.1",
@@ -260,6 +265,9 @@ describe("Pi MiniMax native catalog bridge", () => {
       // saved history and multimodal prompts without provider inference.
       for (const model of [
         "minimax/MiniMax-M3.1-Flash",
+        "minimax/MiniMax-M4",
+        "minimax-cn/MiniMax-M4",
+        "openrouter/minimax/minimax-m4",
         "minimax/MiniMax-M3",
         "minimax/MiniMax-M2.7",
         "custom/MiniMax-M2.7",
@@ -279,11 +287,11 @@ describe("Pi MiniMax native catalog bridge", () => {
       const resumed = await client.resumeSession({
         provider: "pi",
         sessionId: "saved",
-        nativeHandle: "/saved/pi.jsonl",
+        nativeHandle: sessionFile,
         metadata: { cwd: directory, model: "minimax/MiniMax-M2.7", thinkingOptionId: "high" },
       });
       try {
-        expect(launches.at(-1)).toEqual(expect.arrayContaining(["--session", "/saved/pi.jsonl"]));
+        expect(launches.at(-1)).toEqual(expect.arrayContaining(["--session", sessionFile]));
         expect(frames.filter((frame) => frame.type === "set_model")).toHaveLength(switchCount);
         expect(await resumed.getRuntimeInfo()).toMatchObject({ model: "minimax/MiniMax-M2.7" });
       } finally {
@@ -291,21 +299,14 @@ describe("Pi MiniMax native catalog bridge", () => {
       }
       const nativeSession = await runtime.startSession({
         cwd: directory,
-        session: "/saved/pi.jsonl",
+        session: sessionFile,
       });
       try {
         await nativeSession.setModel("custom", "MiniMax-M2.7");
         await nativeSession.prompt("inspect", [
           { type: "image", mimeType: "image/png", data: "aGVsbG8=" },
         ]);
-        expect(await nativeSession.getMessages()).toEqual([
-          {
-            role: "assistant",
-            provider: "minimax",
-            model: "MiniMax-M2.7",
-            content: [{ type: "text", text: "saved answer" }],
-          },
-        ]);
+        expect((await nativeSession.getHistory()).messages).toEqual([savedMessage]);
         expect(frames).toContainEqual(
           expect.objectContaining({
             type: "set_model",

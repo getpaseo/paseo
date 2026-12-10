@@ -3,6 +3,7 @@ import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import type pino from "pino";
 import { z } from "zod";
+import { daemonKeyFingerprint, isDaemonKeyFingerprint } from "../daemon-keypair.js";
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
 import type { WebSocketLike } from "../websocket-server.js";
 import {
@@ -68,7 +69,7 @@ const PendingSchema = z.object({
   relationship: RelationshipSchema,
   credential: CredentialSchema,
   enrollment: z.object({ token: z.string().min(1) }),
-  identity: z.object({ serverId: z.string().min(1), daemonPublicKey: z.string().min(1) }),
+  identity: z.object({ serverId: z.string().min(1), daemonKeyFingerprint: z.string().min(1) }),
 });
 const ActiveSchema = z.object({
   version: z.literal(2),
@@ -162,7 +163,7 @@ export interface HubRelationshipControllerOptions {
   paseoHome: string;
   hostname: string;
   serverId: string;
-  daemonPublicKey: string;
+  daemonKeyFingerprint: string;
   logger: pino.Logger;
   remote: HubRelationshipRemote;
   clock?: HubRelationshipClock;
@@ -246,7 +247,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
   }
 
   async start(): Promise<void> {
-    if (this.record?.state === "active") this.openSocket(this.record, false);
+    if (this.record?.state === "active") this.openSocket(false);
     if (this.record?.state === "pending") {
       const enrollmentGeneration = this.beginEnrollmentAttempt();
       try {
@@ -313,7 +314,10 @@ export class HubRelationshipController implements HubRelationshipManagement {
       },
       credential: { secret: randomBytes(32).toString("base64url") },
       enrollment: { token: input.token },
-      identity: { serverId: this.options.serverId, daemonPublicKey: this.options.daemonPublicKey },
+      identity: {
+        serverId: this.options.serverId,
+        daemonKeyFingerprint: this.options.daemonKeyFingerprint,
+      },
     };
     this.persist(pending);
     this.record = pending;
@@ -412,7 +416,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
       token: pending.enrollment.token,
       hostname: this.options.hostname,
       serverId: pending.identity.serverId,
-      daemonPublicKey: pending.identity.daemonPublicKey,
+      daemonPublicKey: pending.identity.daemonKeyFingerprint,
       credentialVerifier: verifier,
       permissions: pending.relationship.permissions,
     });
@@ -441,7 +445,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
       this.record = active;
       this.retry = null;
       this.retryAttempt = 0;
-      this.openSocket(active, false);
+      this.openSocket(false);
     } catch (error) {
       if (enrollmentGeneration !== this.enrollmentGeneration) return;
       if (error instanceof HubEnrollmentRejectedError) {
@@ -455,15 +459,17 @@ export class HubRelationshipController implements HubRelationshipManagement {
     }
   }
 
-  private openSocket(record: ActiveRecord, reconnecting: boolean): void {
+  private openSocket(reconnecting: boolean): void {
+    const record = this.record;
+    if (record?.state !== "active") return;
     const generation = ++this.generation;
     this.state = reconnecting ? "reconnecting" : "connecting";
     const events: HubSocketEvents = {
       connected: (socket, sessionProtocol) =>
-        this.socketConnected(generation, record, socket, sessionProtocol),
+        this.socketConnected(generation, socket, sessionProtocol),
       rejected: (statusCode) => this.socketRejected(generation, statusCode),
-      closed: (code) => this.socketClosed(generation, record, code),
-      failed: (error) => this.socketFailed(generation, record, error),
+      closed: (code, reason) => this.socketClosed(generation, code, reason),
+      failed: (error) => this.socketFailed(generation, error),
     };
     this.socket = this.options.remote.openSocket(
       {
@@ -477,15 +483,14 @@ export class HubRelationshipController implements HubRelationshipManagement {
 
   private socketConnected(
     generation: number,
-    record: ActiveRecord,
     socket: WebSocketLike,
     sessionProtocol: "legacy" | "session-v1",
   ): void {
-    if (generation !== this.generation) {
+    const record = this.record;
+    if (generation !== this.generation || record?.state !== "active") {
       socket.close();
       return;
     }
-    this.retryAttempt = 0;
     this.state = "connected";
     this.connectedAt = this.clock.now().toISOString();
     this.lastError = null;
@@ -516,24 +521,31 @@ export class HubRelationshipController implements HubRelationshipManagement {
     this.revoke(`Hub rejected socket authentication (${statusCode})`);
   }
 
-  private socketClosed(generation: number, record: ActiveRecord, code: number): void {
+  private socketClosed(generation: number, code: number, reason?: string): void {
     if (generation !== this.generation) return;
+    if (code === 4403 && reason === "daemon session permissions do not match enrollment") {
+      this.lastError =
+        "Hub and daemon permissions differ. Run `paseo hub permissions grant <permission>` or `paseo hub permissions revoke <permission>` on this daemon to reapply your intended permissions.";
+      this.scheduleSocket(true);
+      return;
+    }
     if (code === 4403) {
       this.revoke("Hub revoked this relationship");
       return;
     }
-    if (this.record?.state === "active") this.scheduleSocket(record);
+    if (this.record?.state === "active") this.scheduleSocket();
   }
 
-  private socketFailed(generation: number, record: ActiveRecord, error: Error): void {
+  private socketFailed(generation: number, error: Error): void {
     if (generation !== this.generation) return;
     this.lastError = error.message;
-    if (this.record?.state === "active") this.scheduleSocket(record);
+    if (this.record?.state === "active") this.scheduleSocket();
   }
 
-  private scheduleSocket(record: ActiveRecord): void {
+  private scheduleSocket(permissionMismatch = false): void {
+    if (this.state === "connected" && !permissionMismatch) this.retryAttempt = 0;
     this.state = "reconnecting";
-    this.schedule(() => this.openSocket(record, true));
+    this.schedule(() => this.openSocket(true));
   }
 
   private scheduleEnrollment(record: PendingRecord, enrollmentGeneration: number): void {
@@ -612,10 +624,11 @@ export class HubRelationshipController implements HubRelationshipManagement {
   private load(): HubRelationshipRecord | null {
     if (!existsSync(this.filePath)) return null;
     let record: HubRelationshipRecord;
+    let shouldPersistMigrated = false;
     try {
       const raw = JSON.parse(readFileSync(this.filePath, "utf8"));
       record = RecordSchema.parse(raw);
-      if (isLegacyRecord(raw)) this.persist(record);
+      shouldPersistMigrated = isLegacyRecord(raw) || hasLegacyPendingIdentity(raw);
     } catch (error) {
       const quarantinePath = path.join(
         path.dirname(this.filePath),
@@ -628,6 +641,16 @@ export class HubRelationshipController implements HubRelationshipManagement {
         "Quarantined invalid Hub relationship authority",
       );
       return null;
+    }
+    if (shouldPersistMigrated) {
+      try {
+        this.persist(record);
+      } catch (error) {
+        this.options.logger.warn(
+          { err: error, daemonId: record.relationship.daemonId },
+          "Failed to persist migrated Hub relationship authority",
+        );
+      }
     }
     ensurePrivateFile(this.filePath);
     return record;
@@ -649,22 +672,52 @@ function isLegacyRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && Reflect.get(value, "version") === 1;
 }
 
-function migrateLegacyRecord(value: unknown): unknown {
-  if (!isLegacyRecord(value)) return value;
-  const relationship = Reflect.get(value, "relationship");
-  if (typeof relationship !== "object" || relationship === null) return value;
-  const scopes = Reflect.get(relationship, "scopes");
-  if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === "string")) return value;
-  const { scopes: _legacyScopes, ...relationshipWithoutScopes } = relationship as Record<
-    string,
-    unknown
-  >;
+function hasLegacyPendingIdentity(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  if (Reflect.get(value, "state") !== "pending") return false;
+  const identity = Reflect.get(value, "identity");
+  if (typeof identity !== "object" || identity === null) return false;
+  return (
+    typeof Reflect.get(identity, "daemonPublicKey") === "string" &&
+    Reflect.get(identity, "daemonKeyFingerprint") === undefined
+  );
+}
+
+// COMPAT(hubPendingIdentityFingerprint): added after v0.20.3, remove after 2027-06-10 once legacy pending records have aged out.
+function migrateLegacyPendingIdentity(value: Record<string, unknown>): Record<string, unknown> {
+  if (!hasLegacyPendingIdentity(value)) return value;
+  const identity = Reflect.get(value, "identity") as Record<string, unknown>;
+  const { daemonPublicKey, ...identityRest } = identity;
+  const rawKey = daemonPublicKey as string;
   return {
-    ...(value as Record<string, unknown>),
-    version: 2,
-    relationship: {
-      ...relationshipWithoutScopes,
-      permissions: permissionsForLegacyHubScopes(scopes),
+    ...value,
+    identity: {
+      ...identityRest,
+      daemonKeyFingerprint: isDaemonKeyFingerprint(rawKey) ? rawKey : daemonKeyFingerprint(rawKey),
     },
   };
+}
+
+function migrateLegacyRecord(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  let migrated = value as Record<string, unknown>;
+  if (isLegacyRecord(migrated)) {
+    const relationship = Reflect.get(migrated, "relationship");
+    if (typeof relationship !== "object" || relationship === null) return value;
+    const scopes = Reflect.get(relationship, "scopes");
+    if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === "string")) return value;
+    const { scopes: _legacyScopes, ...relationshipWithoutScopes } = relationship as Record<
+      string,
+      unknown
+    >;
+    migrated = {
+      ...migrated,
+      version: 2,
+      relationship: {
+        ...relationshipWithoutScopes,
+        permissions: permissionsForLegacyHubScopes(scopes),
+      },
+    };
+  }
+  return migrateLegacyPendingIdentity(migrated);
 }

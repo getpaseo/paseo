@@ -32,8 +32,10 @@ export type ImportSessionAgentManager = AgentLoaderManager &
     | "archiveSnapshot"
     | "closeAgent"
     | "getTimeline"
+    | "hasStoredHistory"
     | "importProviderSession"
     | "notifyAgentState"
+    | "reconcileProviderHistory"
     | "unarchiveSnapshot"
   >;
 
@@ -47,6 +49,7 @@ export interface NormalizedImportAgentRequest {
   providerHandleId: string;
   cwd?: string;
   workspaceId?: string;
+  newWorkspace?: boolean;
   labels?: Record<string, string>;
   requestId: string;
 }
@@ -64,7 +67,7 @@ export class ImportSessionsRequestError extends Error {
 export interface ListImportableProviderSessionsInput {
   request: FetchRecentProviderSessionsRequestMessage;
   agentManager: Pick<AgentManager, "listAgents" | "listImportableSessions">;
-  agentStorage: Pick<AgentStorage, "list">;
+  agentStorage: Pick<AgentStorage, "listAll">;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "getProviderLabel">;
 }
 
@@ -106,11 +109,15 @@ export function normalizeImportAgentRequest(
   if (!provider || !providerHandleId) {
     return { error: "Import requires providerId and providerHandleId" };
   }
+  if (msg.workspaceId && msg.newWorkspace) {
+    return { error: "Import targets either workspaceId or a new workspace, not both" };
+  }
   return {
     provider: provider as AgentProvider,
     providerHandleId,
     cwd: msg.cwd,
     workspaceId: msg.workspaceId,
+    newWorkspace: msg.newWorkspace,
     labels: msg.labels,
     requestId: msg.requestId,
   };
@@ -192,7 +199,11 @@ export async function importProviderSession(
   const key = await resolveProviderSessionImportMutationKey(input);
   return serializeProviderSessionImport(input.agentManager, key, async () => {
     const placement = await input.workspaceProvisioning.runInImportWorkspace(
-      { cwd, requestedWorkspaceId: input.request.workspaceId },
+      {
+        cwd,
+        requestedWorkspaceId: input.request.workspaceId,
+        newWorkspace: input.request.newWorkspace,
+      },
       (workspace) => importProviderSessionNow(input, cwd, workspace.workspaceId),
     );
     return { ...placement.value, createdWorkspace: placement.createdWorkspace };
@@ -206,15 +217,17 @@ async function importProviderSessionNow(
 ): Promise<ImportedProviderSession> {
   const { provider, providerHandleId, labels } = input.request;
 
-  const matchingRecords = await input.agentStorage.listByProviderSession(
+  const currentRecords = await input.agentStorage.listByProviderSession(provider, providerHandleId);
+  const allMatchingRecords = await input.agentStorage.listByProviderSession(
     provider,
     providerHandleId,
+    { includePreviousSessions: true },
   );
-  const activeRecord = matchingRecords.find((record) => !record.archivedAt);
+  const activeRecord = allMatchingRecords.find((record) => !record.archivedAt);
   if (activeRecord) {
     throw new Error(`Provider session is already imported: ${providerHandleId}`);
   }
-  const archivedRecord = matchingRecords.find((record) => record.archivedAt);
+  const archivedRecord = currentRecords.find((record) => record.archivedAt);
   if (archivedRecord?.persistence && archivedRecord.archivedAt) {
     if (!createRealpathAwarePathMatcher(cwd)(archivedRecord.cwd)) {
       throw new Error(`Provider session cwd does not match import cwd: ${providerHandleId}`);
@@ -227,6 +240,10 @@ async function importProviderSessionNow(
     ) {
       labelPatch[PARENT_AGENT_ID_LABEL] = requestedParentAgentId;
     }
+    // Capture whether Paseo already owns a timeline before loading; when true,
+    // ensureAgentLoaded keeps that history without reading the provider, so
+    // reconcileProviderHistory appends any turns added externally on disk.
+    const historyPresent = await input.agentManager.hasStoredHistory(archivedRecord.id);
     await unarchiveAgentState(input.agentStorage, input.agentManager, archivedRecord.id, {
       workspaceId,
       labels: Object.keys(labelPatch).length > 0 ? labelPatch : undefined,
@@ -237,9 +254,12 @@ async function importProviderSessionNow(
         agentStorage: input.agentStorage,
         logger: input.logger,
       });
+      if (historyPresent) {
+        await input.agentManager.reconcileProviderHistory(archivedRecord.id);
+      }
       return {
-        snapshot,
-        timelineSize: input.agentManager.getTimeline(snapshot.id).length,
+        snapshot: input.agentManager.getAgent(archivedRecord.id) ?? snapshot,
+        timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
       };
     } catch (error) {
       await rollbackArchivedImport(input, archivedRecord, archivedRecord.archivedAt);
@@ -258,7 +278,7 @@ async function importProviderSessionNow(
 
   return {
     snapshot,
-    timelineSize: input.agentManager.getTimeline(snapshot.id).length,
+    timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
   };
 }
 
@@ -292,6 +312,7 @@ async function resolveProviderSessionImportMutationKey(
     await input.agentStorage.listByProviderSession(
       input.request.provider,
       input.request.providerHandleId,
+      { includePreviousSessions: true },
     )
   ).at(0);
   return matchingRecord
@@ -342,12 +363,15 @@ function parseRecentProviderSessionsSince(since: string | undefined): number | n
 
 async function collectImportedProviderSessions(
   agentManager: Pick<AgentManager, "listAgents">,
-  agentStorage: Pick<AgentStorage, "list">,
+  agentStorage: Pick<AgentStorage, "listAll">,
   providerFilter: Set<string> | undefined,
 ): Promise<{ handles: Set<string>; count: number }> {
   const handles = new Set<string>();
   const sessions = new Set<string>();
-  const records = await agentStorage.list();
+  // Keep active sessions deduplicated while allowing archived foreground agents
+  // to be restored through the import picker. Archived background/internal agents
+  // remain excluded so hidden plugin or internal sessions never leak into import results.
+  const records = await agentStorage.listAll();
   const storedRecordsById = new Map(records.map((record) => [record.id, record]));
 
   const collect = (
@@ -360,17 +384,27 @@ async function collectImportedProviderSessions(
   };
 
   for (const agent of agentManager.listAgents()) {
-    if (storedRecordsById.get(agent.id)?.archivedAt) {
+    const storedRecord = storedRecordsById.get(agent.id);
+    if (
+      storedRecord?.archivedAt &&
+      !storedRecord.background &&
+      !storedRecord.internal &&
+      !agent.background &&
+      !agent.internal
+    ) {
       continue;
     }
     collect(agent.provider, agent.persistence);
   }
 
   for (const record of records) {
-    if (record.archivedAt) {
+    if (record.archivedAt && !record.background && !record.internal) {
       continue;
     }
     collect(record.provider, record.persistence);
+    for (const previous of record.previousSessions ?? []) {
+      collect(previous.provider, previous);
+    }
   }
 
   return { handles, count: sessions.size };
@@ -380,7 +414,7 @@ function toProviderSessionHandleKey(provider: string, providerHandleId: string):
   return `${provider}\0${providerHandleId}`;
 }
 
-function isMetadataGenerationSession(input: { firstPromptPreview: string | null }): boolean {
+export function isMetadataGenerationSession(input: { firstPromptPreview: string | null }): boolean {
   return (
     input.firstPromptPreview?.trimStart().startsWith(METADATA_GENERATION_PROMPT_PREFIX) ?? false
   );

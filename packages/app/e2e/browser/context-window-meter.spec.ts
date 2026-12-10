@@ -21,6 +21,9 @@ import {
   openAgent,
   pressContextWindowMeter,
   qaScreenshot,
+  recordContextWindowFrames,
+  recordTabSwitchFrames,
+  frameShowsUsage,
   refreshUsageCard,
   reloadAgent,
   scriptAgentUsage,
@@ -41,6 +44,14 @@ const test = base.extend<{ agent: MockAgentSession }>({
     }
   },
 });
+
+// The outer meter owns the accessible usage label; its SVG is decorative.
+async function expectDecorativeContextRing(meter: Locator): Promise<void> {
+  const ring = meter.locator("svg");
+  await expect(ring).toHaveAttribute("aria-hidden", "true");
+  await expect(ring).not.toHaveAttribute("accessibilityElementsHidden");
+  await expect(ring).not.toHaveAttribute("importantForAccessibility");
+}
 
 // Where the progress arc is painted, as its centroid relative to the ring's centre in pixels.
 // Reads the rendered pixels, so any rotation that does not reach the screen counts as none.
@@ -100,6 +111,7 @@ test.describe("context window meter", () => {
       const meter = page.getByTestId("context-window-meter");
       await expect(meter).toHaveAccessibleName(/25%/, { timeout: 30_000 });
 
+      await expectDecorativeContextRing(meter);
       const centroid = await progressArcCentroid(meter);
       expect(centroid.x).toBeGreaterThan(1);
       expect(centroid.y).toBeLessThan(-1);
@@ -290,9 +302,10 @@ for (const theme of ["light", "dark"] as const) {
       const slowSource = gate();
       usage.answerNext({ stream: [slowSource.promise, onWorkLogin(claude!)] });
       const closedEarly = await hoverContextWindowMeter(page);
-      await expect(closedEarly.getByText("Loading usage...", { exact: true })).toBeVisible();
+      await expect(usageCard(closedEarly, "claude:work").getByText(LOGIN_EXPIRED)).toBeVisible();
       await leaveContextWindowMeter(page);
 
+      await usage.resumeAgent(agent);
       const resumed = gate();
       const finished = gate();
       usage.answerNext({
@@ -376,6 +389,58 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+test("an open with loaded usage paints it in its first frame and never moves", async ({
+  page,
+  agent,
+}) => {
+  const [claude] = claudeAndCodexReports();
+  const usage = await scriptAgentUsage(page);
+  await page.setViewportSize(DESKTOP);
+  await openAgent(page, agent);
+  usage.answerNext([onWorkLogin(claude!)]);
+  const loaded = await hoverContextWindowMeter(page);
+  await expect(usageCard(loaded, "claude:work")).toBeVisible();
+  await leaveContextWindowMeter(page);
+
+  // The reopen's own request stays unanswered until the card has been on screen a while.
+  const refetch = gate();
+  usage.answerNext({ stream: [refetch.promise, onWorkLogin(claude!)] });
+  const recording = await recordContextWindowFrames(page);
+  const reopened = await hoverContextWindowMeter(page);
+  await page.waitForTimeout(300);
+  refetch.open();
+  await page.waitForTimeout(300);
+  await expect(usageCard(reopened, "claude:work")).toBeVisible();
+  const frames = (await recording.stop()).filter((frame) => frame.mounted);
+  await leaveContextWindowMeter(page);
+
+  expect(frames.filter((frame) => frame.loading)).toEqual([]);
+  expect(frames.filter((frame) => frame.usageCards !== 1)).toEqual([]);
+  expect(new Set(frames.map((frame) => frame.bottom)).size).toBe(1);
+});
+
+test("usage arriving after the card opens never moves its bottom edge", async ({ page, agent }) => {
+  const [claude] = claudeAndCodexReports();
+  const usage = await scriptAgentUsage(page);
+  await page.setViewportSize(DESKTOP);
+  await openAgent(page, agent);
+
+  const arrival = gate();
+  usage.answerNext({ stream: [arrival.promise, onWorkLogin(claude!)] });
+  const recording = await recordContextWindowFrames(page);
+  const card = await hoverContextWindowMeter(page);
+  await expect(card.getByText("Loading usage...", { exact: true })).toBeVisible();
+  arrival.open();
+  await expect(usageCard(card, "claude:work")).toBeVisible();
+  await page.waitForTimeout(300);
+  const frames = (await recording.stop()).filter((frame) => frame.mounted);
+  await leaveContextWindowMeter(page);
+
+  expect(frames.some((frame) => frame.loading)).toBe(true);
+  expect(frames.at(-1)?.usageCards).toBe(1);
+  expect(new Set(frames.map((frame) => frame.bottom)).size).toBe(1);
+});
+
 test("context details support keyboard entry and dismiss when the viewport moves", async ({
   page,
   agent,
@@ -420,6 +485,32 @@ test("context details support keyboard entry and dismiss when the viewport moves
   await expect(details).toHaveCount(0);
 });
 
+test("context details stay open while the chat streams", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize(DESKTOP);
+  const session = await seedMockAgentWorkspace({
+    repoPrefix: "context-window-streaming-",
+    title: "Context details while streaming",
+    model: "ten-second-stream",
+  });
+  try {
+    await openAgentRoute(page, session);
+    await expectComposerVisible(page);
+    await submitMessageWithButton(page, "Stream while the context details are open.");
+    const stop = page.getByRole("button", { name: /stop|cancel/i }).first();
+    await expect(stop).toBeVisible();
+    const details = await pressContextWindowMeter(page, /^Context window/);
+    await expect(stop).toBeVisible();
+    await qaScreenshot(page, "context-details-while-streaming");
+
+    await expect(stop).toHaveCount(0, { timeout: 30_000 });
+    await expect(details).toBeVisible();
+    await qaScreenshot(page, "context-details-after-streaming");
+  } finally {
+    await session.cleanup();
+  }
+});
+
 test("pointer hovering context details preserves composer focus", async ({ page, agent }) => {
   const usage = await scriptAgentUsage(page);
   await page.setViewportSize(DESKTOP);
@@ -452,4 +543,186 @@ test("Find remains available after dismissing context details", async ({ page, a
   await expect(trigger).toBeFocused();
   await page.keyboard.press("ControlOrMeta+f");
   await expect(page.getByRole("textbox", { name: "Find in pane", exact: true })).toBeFocused();
+});
+
+test("switching agent tabs closes an open context window hover card", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(DESKTOP);
+  const first = await seedMockAgentWorkspace({
+    repoPrefix: "context-window-tabs-",
+    title: "First agent",
+    initialPrompt: "emit 32000 byte file agent stream payload",
+  });
+  try {
+    const second = await first.client.createAgent({
+      provider: "mock",
+      cwd: first.cwd,
+      workspaceId: first.workspaceId,
+      title: "Second agent",
+      modeId: "load-test",
+      model: "e2e-fast-stream",
+      initialPrompt: "emit 64000 byte file agent stream payload",
+    });
+    await openAgent(page, first);
+    const firstTabTestId = `workspace-tab-agent_${first.agentId}`;
+    const secondTabTestId = `workspace-tab-agent_${second.id}`;
+    const firstTab = page.getByTestId(firstTabTestId).first();
+    const secondTab = page.getByTestId(secondTabTestId).first();
+    await expect(firstTab).toHaveAttribute("aria-selected", "true");
+    await expect(secondTab).toBeVisible();
+    await expect(
+      page.getByRole("img", { name: "Context window 25% used", exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+
+    // Warm the second tab so both agent chats remain mounted in the retained tab deck.
+    await page.keyboard.press("Alt+Shift+BracketRight");
+    await expect(secondTab).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.getByRole("img", { name: "Context window 50% used", exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+    await page.keyboard.press("Alt+Shift+BracketLeft");
+    await expect(firstTab).toHaveAttribute("aria-selected", "true");
+
+    await test.step("switching away while pointing at the open card closes it before the next tab paints", async () => {
+      const recording = await recordTabSwitchFrames(page, { firstTabTestId, secondTabTestId });
+      const firstCard = await hoverContextWindowMeter(page, "Context window 25% used");
+      await expect(firstCard.getByText("25% used", { exact: true })).toBeVisible();
+      await moveOntoContextWindowDetails(page, firstCard);
+      await recording.waitForUsage("first", "25% used");
+
+      await page.keyboard.press("Alt+Shift+BracketRight");
+      await expect(secondTab).toHaveAttribute("aria-selected", "true");
+      await expect(contextWindowDetails(page)).toHaveCount(0);
+
+      const secondCard = await hoverContextWindowMeter(page, "Context window 50% used");
+      await expect(contextWindowDetails(page)).toHaveCount(1);
+      await expect(secondCard.getByText("50% used", { exact: true })).toBeVisible();
+      await expect(secondCard.getByText("25% used", { exact: true })).toHaveCount(0);
+      await recording.waitForUsage("second", "50% used");
+      await qaScreenshot(page, "hover-card-switched-tabs");
+      const frames = await recording.stop();
+
+      expect(frames.some((frame) => frameShowsUsage(frame, "first", "25% used"))).toBe(true);
+      expect(frames.some((frame) => frameShowsUsage(frame, "second", "50% used"))).toBe(true);
+      expect(frames.filter((frame) => frame.cards.length > 1)).toEqual([]);
+      expect(frames.filter((frame) => frameShowsUsage(frame, "second", "25% used"))).toEqual([]);
+      await leaveContextWindowMeter(page);
+    });
+
+    await test.step("switching tabs with the pointer kept over the meter replaces the card without overlap", async () => {
+      await page.keyboard.press("Alt+Shift+BracketLeft");
+      await expect(firstTab).toHaveAttribute("aria-selected", "true");
+      const recording = await recordTabSwitchFrames(page, { firstTabTestId, secondTabTestId });
+      const firstCard = await hoverContextWindowMeter(page, "Context window 25% used");
+      await expect(firstCard.getByText("25% used", { exact: true })).toBeVisible();
+      await recording.waitForUsage("first", "25% used");
+
+      await page.keyboard.press("Alt+Shift+BracketRight");
+      await expect(secondTab).toHaveAttribute("aria-selected", "true");
+      await expect(contextWindowDetails(page)).toHaveCount(1);
+      await expect(contextWindowDetails(page).getByText("50% used", { exact: true })).toBeVisible();
+      await expect(contextWindowDetails(page).getByText("25% used", { exact: true })).toHaveCount(
+        0,
+      );
+      await recording.waitForUsage("second", "50% used");
+      const frames = await recording.stop();
+      await leaveContextWindowMeter(page);
+
+      expect(frames.some((frame) => frameShowsUsage(frame, "first", "25% used"))).toBe(true);
+      expect(frames.some((frame) => frameShowsUsage(frame, "second", "50% used"))).toBe(true);
+      expect(frames.filter((frame) => frame.cards.length > 1)).toEqual([]);
+      expect(frames.filter((frame) => frameShowsUsage(frame, "second", "25% used"))).toEqual([]);
+    });
+
+    await test.step("keyboard-focused details close on tab switch, stay closed on return, and reopen with Enter", async () => {
+      await page.keyboard.press("Alt+Shift+BracketLeft");
+      await expect(firstTab).toHaveAttribute("aria-selected", "true");
+      const firstTrigger = page.getByRole("button", {
+        name: "Context window 25% used",
+        exact: true,
+      });
+      await firstTrigger.focus();
+      await expect(contextWindowDetails(page)).toHaveCount(1);
+      await expect(contextWindowDetails(page).getByText("25% used", { exact: true })).toBeVisible();
+
+      await page.keyboard.press("Alt+Shift+BracketRight");
+      await expect(secondTab).toHaveAttribute("aria-selected", "true");
+      await expect(contextWindowDetails(page)).toHaveCount(0);
+
+      await page.keyboard.press("Alt+Shift+BracketLeft");
+      await expect(firstTab).toHaveAttribute("aria-selected", "true");
+      await expect(contextWindowDetails(page)).toHaveCount(0);
+
+      await firstTrigger.focus();
+      await expect(contextWindowDetails(page)).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(contextWindowDetails(page)).toHaveCount(0);
+      await expect(firstTrigger).toBeFocused();
+
+      await firstTrigger.press("Enter");
+      await expect(contextWindowDetails(page)).toHaveCount(1);
+      await expect(contextWindowDetails(page).getByText("25% used", { exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(contextWindowDetails(page)).toHaveCount(0);
+      await expect(firstTrigger).toBeFocused();
+    });
+  } finally {
+    await first.cleanup();
+  }
+});
+
+test("switching agent tabs during the 100 ms close grace period closes the hover card and keeps it closed on return", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize(DESKTOP);
+  await page.clock.install({ time: Date.now() });
+  const first = await seedMockAgentWorkspace({
+    repoPrefix: "context-window-grace-",
+    title: "First agent",
+    initialPrompt: "emit 32000 byte file agent stream payload",
+  });
+  try {
+    const second = await first.client.createAgent({
+      provider: "mock",
+      cwd: first.cwd,
+      workspaceId: first.workspaceId,
+      title: "Second agent",
+      modeId: "load-test",
+      model: "e2e-fast-stream",
+      initialPrompt: "emit 64000 byte file agent stream payload",
+    });
+    await openAgent(page, first);
+    const firstTab = page.getByTestId(`workspace-tab-agent_${first.agentId}`).first();
+    const secondTab = page.getByTestId(`workspace-tab-agent_${second.id}`).first();
+    await expect(firstTab).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Alt+Shift+BracketRight");
+    await expect(secondTab).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.getByRole("img", { name: "Context window 50% used", exact: true }),
+    ).toBeVisible({ timeout: 30_000 });
+
+    const secondCard = await hoverContextWindowMeter(page, "Context window 50% used");
+    await expect(secondCard.getByText("50% used", { exact: true })).toBeVisible();
+
+    // The installed clock advances between protocol calls; pause well ahead of round-trip latency.
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(now + 60_000);
+    await page.mouse.move(0, 0);
+    await page.clock.runFor(50);
+    await expect(contextWindowDetails(page)).toHaveCount(1);
+
+    await page.keyboard.press("Alt+Shift+BracketLeft");
+    await expect(firstTab).toHaveAttribute("aria-selected", "true");
+    await expect(contextWindowDetails(page)).toHaveCount(0);
+
+    await page.clock.runFor(150);
+    await expect(contextWindowDetails(page)).toHaveCount(0);
+
+    await page.keyboard.press("Alt+Shift+BracketRight");
+    await expect(secondTab).toHaveAttribute("aria-selected", "true");
+    await expect(contextWindowDetails(page)).toHaveCount(0);
+  } finally {
+    await first.cleanup();
+  }
 });

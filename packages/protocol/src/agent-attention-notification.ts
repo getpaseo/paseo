@@ -57,10 +57,6 @@ const stripMarkdownToText = (markdown: string): string => {
   text = text.replace(/^\s*```[^\n]*$/gm, "");
   text = text.replace(/^\s*~~~[^\n]*$/gm, "");
 
-  // Markdown links/images.
-  text = text.replace(/!\[([^\]]*)\]\((?:[^()\\]|\\.)*\)/g, "$1");
-  text = text.replace(/\[([^\]]+)\]\((?:[^()\\]|\\.)*\)/g, "$1");
-
   // Structural prefixes.
   text = text.replace(/^\s{0,3}#{1,6}\s+/gm, "");
   text = text.replace(/^\s{0,3}>+\s?/gm, "");
@@ -72,8 +68,16 @@ const stripMarkdownToText = (markdown: string): string => {
   text = text.replace(/\*\*([^*]+)\*\*/g, "$1");
   text = text.replace(/__([^_]+)__/g, "$1");
   text = text.replace(/\*([^*\n]+)\*/g, "$1");
-  text = text.replace(/_([^_\n]+)_/g, "$1");
+  // Keep underscores between word characters, even inside emphasis.
+  text = text.replace(
+    /(?<![\p{L}\p{N}_])_((?:[^_\n]|(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}]))+)_(?![\p{L}\p{N}_])/gu,
+    "$1",
+  );
   text = text.replace(/~~([^~]+)~~/g, "$1");
+
+  // Keep link brackets in place until emphasis inside labels has been removed.
+  text = text.replace(/!\[([^\]]*)\]\((?:[^()\\]|\\.)*\)/g, "$1");
+  text = text.replace(/\[([^\]]+)\]\((?:[^()\\]|\\.)*\)/g, "$1");
 
   // Angle-bracketed URL autolinks.
   text = text.replace(/<([^>\n]+)>/g, "$1");
@@ -115,6 +119,11 @@ const buildPermissionDetails = (
 
   if (title) {
     details.push(title);
+  } else if (description && request.input) {
+    const inputPreview = safeStringify(request.input);
+    if (inputPreview) {
+      details.push(inputPreview);
+    }
   }
   if (description && description !== title) {
     details.push(description);

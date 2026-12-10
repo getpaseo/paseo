@@ -5,15 +5,22 @@ import remarkGfm from "remark-gfm";
 import { createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import type { PluggableList } from "unified";
+import { remarkHeadingIds } from "./docs-anchor-ids.js";
 import { remarkDocsExample } from "./docs-example-directive.js";
 
-export const docsRemarkPlugins: PluggableList = [remarkGfm, remarkDirective, remarkDocsExample];
+export const docsRemarkPlugins: PluggableList = [
+  remarkGfm,
+  remarkDirective,
+  remarkDocsExample,
+  remarkHeadingIds,
+];
 
 let docsHighlighter: Promise<HighlighterCore> | undefined;
 
 export function getDocsHighlighter(): Promise<HighlighterCore> {
   docsHighlighter ??= Promise.all([
     import("shiki/themes/catppuccin-mocha.mjs"),
+    import("shiki/themes/github-light.mjs"),
     import("shiki/langs/bash.mjs"),
     import("shiki/langs/json.mjs"),
     import("shiki/langs/javascript.mjs"),
@@ -21,9 +28,9 @@ export function getDocsHighlighter(): Promise<HighlighterCore> {
     import("shiki/langs/tsx.mjs"),
     import("shiki/langs/yaml.mjs"),
     import("shiki/langs/markdown.mjs"),
-  ]).then(([theme, bash, json, javascript, typescript, tsx, yaml, markdown]) =>
+  ]).then(([darkTheme, lightTheme, bash, json, javascript, typescript, tsx, yaml, markdown]) =>
     createHighlighterCore({
-      themes: [theme.default],
+      themes: [darkTheme.default, lightTheme.default],
       langs: [
         bash.default,
         json.default,
@@ -39,19 +46,22 @@ export function getDocsHighlighter(): Promise<HighlighterCore> {
   return docsHighlighter;
 }
 
-export const docsRehypePlugins: PluggableList = [
-  rehypeSlug,
-  [
-    rehypeAutolinkHeadings,
-    {
-      behavior: "prepend",
-      properties: { className: "heading-anchor", ariaLabel: "Link to this section" },
-      content: {
-        type: "element",
-        tagName: "span",
-        properties: { className: "heading-anchor-icon", ariaHidden: "true" },
-        children: [{ type: "text", value: "#" }],
+/** Rehype plugins for docs, with the heading anchor's accessible name in the page language. */
+export function docsRehypePlugins(anchorLabel: string): PluggableList {
+  return [
+    rehypeSlug,
+    [
+      rehypeAutolinkHeadings,
+      {
+        behavior: "prepend",
+        properties: { className: "heading-anchor", ariaLabel: anchorLabel },
+        content: {
+          type: "element",
+          tagName: "span",
+          properties: { className: "heading-anchor-icon", ariaHidden: "true" },
+          children: [{ type: "text", value: "#" }],
+        },
       },
-    },
-  ],
-];
+    ],
+  ];
+}

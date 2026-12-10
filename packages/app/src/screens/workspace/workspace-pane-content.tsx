@@ -1,6 +1,12 @@
 import { ComposerEditingScope } from "@/composer/editing-session";
 import React, { useMemo, type ComponentType } from "react";
+import { useTranslation } from "react-i18next";
+import { View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
+import { RenderErrorBoundary } from "@/components/render-error-boundary";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import {
   createPaneFocusContextValue,
   PaneFocusProvider,
@@ -9,7 +15,6 @@ import {
 } from "@/panels/pane-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { getPanelRegistration } from "@/panels/panel-registry";
-import { ensurePanelsRegistered } from "@/panels/register-panels";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { RenderProfile } from "@/utils/render-profiler";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
@@ -27,7 +32,7 @@ export interface BuildWorkspacePaneContentModelInput {
   normalizedServerId: string;
   normalizedWorkspaceId: string;
   host: PaneHost;
-  fileNavigationRevision?: number;
+  panelRevision?: number;
   onOpenTab: (target: WorkspaceTabDescriptor["target"]) => void;
   onOpenPreferredTarget: (
     target: WorkspaceTabDescriptor["target"],
@@ -46,7 +51,7 @@ export function buildWorkspacePaneContentModel({
   normalizedServerId,
   normalizedWorkspaceId,
   host,
-  fileNavigationRevision,
+  panelRevision,
   onOpenTab,
   onOpenPreferredTarget,
   onOpenTargetToSide,
@@ -56,7 +61,6 @@ export function buildWorkspacePaneContentModel({
   onOpenWorkspaceFile,
   onOpenImportSheet,
 }: BuildWorkspacePaneContentModelInput): WorkspacePaneContentModel {
-  ensurePanelsRegistered();
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
   return {
@@ -69,7 +73,7 @@ export function buildWorkspacePaneContentModel({
       tabId: tab.tabId,
       target: tab.target,
       state: tab.state,
-      fileNavigationRevision,
+      panelRevision,
       openTab: onOpenTab,
       openPreferredTarget: onOpenPreferredTarget,
       openTargetToSide: onOpenTargetToSide,
@@ -89,6 +93,31 @@ export interface WorkspacePaneContentProps {
   onFocusPane?: () => void;
 }
 
+function logPanelRenderError(error: unknown, componentStack: string | null | undefined): void {
+  console.error("[WorkspacePanel] Render failed", error, componentStack);
+}
+
+function renderPanelError(error: string, retry: () => void) {
+  return <PanelRenderError error={error} onRetry={retry} />;
+}
+
+function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.renderError} testID="panel-render-error">
+      <Alert variant="error" title={t("panels.renderError.title")} description={error}>
+        <Button variant="outline" size="sm" onPress={onRetry} testID="panel-render-error-retry">
+          {t("common.actions.retry")}
+        </Button>
+      </Alert>
+    </View>
+  );
+}
+
+/**
+ * Mounts one panel with its pane context. A render error stays inside the panel, so every host
+ * (explorer, split pane, compact center, sheet) keeps the rest of the app alive.
+ */
 export function WorkspacePaneContent({
   content,
   isWorkspaceFocused,
@@ -112,7 +141,7 @@ export function WorkspacePaneContent({
       tabId: paneContextValue.tabId,
       target: paneContextValue.target,
       state: paneContextValue.state,
-      fileNavigationRevision: paneContextValue.fileNavigationRevision,
+      panelRevision: paneContextValue.panelRevision,
       openTab,
       openPreferredTarget,
       openTargetToSide: paneContextValue.openTargetToSide ? openTargetToSide : undefined,
@@ -130,7 +159,7 @@ export function WorkspacePaneContent({
       openPreferredTarget,
       openTargetToSide,
       paneContextValue.serverId,
-      paneContextValue.fileNavigationRevision,
+      paneContextValue.panelRevision,
       paneContextValue.tabId,
       paneContextValue.target,
       paneContextValue.state,
@@ -161,10 +190,22 @@ export function WorkspacePaneContent({
             tabId={paneContextValue.tabId}
             targetKey={JSON.stringify(paneContextValue.target)}
           >
-            <Component key={key} />
+            <RenderErrorBoundary
+              resetKeys={[key, paneContextValue.target, paneContextValue.state]}
+              onError={logPanelRenderError}
+              renderError={renderPanelError}
+            >
+              <Component key={key} />
+            </RenderErrorBoundary>
           </ComposerEditingScope>
         </PaneFocusProvider>
       </PaneProvider>
     </RenderProfile>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  renderError: {
+    padding: theme.spacing[4],
+  },
+}));

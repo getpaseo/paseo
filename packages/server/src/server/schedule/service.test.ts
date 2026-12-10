@@ -1,7 +1,8 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
 import { createAgentCommand } from "../agent/create-agent/create.js";
@@ -38,7 +39,12 @@ import {
   type ScheduleServiceOptions,
 } from "./service.js";
 import { ScheduleStore } from "./store.js";
-import type { ScheduleExecutionResult, StoredSchedule } from "@getpaseo/protocol/schedule/types";
+import { ForegroundPromptStart } from "../agent/agent-run-state.js";
+import type {
+  CreateScheduleInput,
+  ScheduleExecutionResult,
+  StoredSchedule,
+} from "@getpaseo/protocol/schedule/types";
 
 interface ScheduleServiceInternals {
   executeSchedule(schedule: StoredSchedule, runId: string): Promise<ScheduleExecutionResult>;
@@ -88,7 +94,7 @@ const NO_UNATTENDED_SCHEDULE_POLICY: Pick<ProviderSnapshotManager, "resolveCreat
   async resolveCreateConfig(input) {
     return {
       modeId: input.unattended ? input.requestedMode : "interactive",
-      featureValues: input.featureValues,
+      providerOptions: input.providerOptions,
     };
   },
 };
@@ -169,6 +175,8 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
           markWorkspaceArchiving: () => {},
           clearWorkspaceArchiving: () => {},
           killTerminalsForWorkspace: async () => {},
+          assertWorkspaceAutomationAllowed: async () => {},
+          isCheckoutUntrusted: async () => false,
           sessionLogger: options.logger,
         },
         {
@@ -232,6 +240,7 @@ async function createRegistryBackedScheduleWorkspaceDeps(rootDir: string): Promi
   await projectRegistry.initialize();
   const workspaceGitService = createNoopWorkspaceGitService();
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
     workspaceGitService,
@@ -257,9 +266,9 @@ async function createRegistryBackedScheduleWorkspaceDeps(rootDir: string): Promi
               agentManager,
               agentStorage,
               findWorkspaceIdForCwd: async (cwd) =>
-                resolveWorkspaceIdForPath(cwd, await workspaceRegistry.list()),
+                resolveWorkspaceIdForPath(cwd, await workspaceRegistry.listAll()),
               listActiveWorkspaces: async () =>
-                (await workspaceRegistry.list())
+                (await workspaceRegistry.listAll())
                   .filter((workspace) => !workspace.archivedAt)
                   .map((workspace) => ({
                     workspaceId: workspace.workspaceId,
@@ -273,6 +282,8 @@ async function createRegistryBackedScheduleWorkspaceDeps(rootDir: string): Promi
               markWorkspaceArchiving: () => {},
               clearWorkspaceArchiving: () => {},
               killTerminalsForWorkspace: async () => {},
+              assertWorkspaceAutomationAllowed: async () => {},
+              isCheckoutUntrusted: async () => false,
               sessionLogger: logger,
             },
             {
@@ -455,6 +466,43 @@ describe("ScheduleService", () => {
     await service.tick();
 
     expect((await service.inspect(created.id)).nextRunAt).toBe("2026-01-01T00:03:00.000Z");
+  });
+
+  test("runs a sparse cron slot and the next due schedule on the same tick", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "done" }),
+    });
+    now = new Date("2030-03-31T23:58:00.000Z");
+    const target = { type: "new-agent", config: { provider: "claude", cwd: tempDir } } as const;
+    const sparse = await service.create({
+      prompt: "Run when April 1 falls on Monday",
+      cadence: { type: "cron", expression: "0 0 */31 4 1", timezone: "UTC" },
+      target,
+    });
+    now = new Date("2030-03-31T23:59:00.000Z");
+    const later = await service.create({
+      prompt: "Run every day at midnight",
+      cadence: { type: "cron", expression: "0 0 * * *", timezone: "UTC" },
+      target,
+    });
+
+    now = new Date("2030-04-01T00:00:00.000Z");
+    await service.tick();
+
+    expect(await service.inspect(sparse.id)).toMatchObject({
+      nextRunAt: "2041-04-01T00:00:00.000Z",
+      runs: [{ status: "succeeded", scheduledFor: now.toISOString() }],
+    });
+    expect(await service.inspect(later.id)).toMatchObject({
+      nextRunAt: "2030-04-02T00:00:00.000Z",
+      runs: [{ status: "succeeded", scheduledFor: now.toISOString() }],
+    });
   });
 
   test("runs the final allowed cron slot without requiring another occurrence", async () => {
@@ -647,6 +695,212 @@ describe("ScheduleService", () => {
     expect(resumed.nextRunAt).toBe("2026-01-01T00:04:00.000Z");
   });
 
+  test("lists and stops an active heartbeat while the agent is idle", async () => {
+    const logger = createTestLogger();
+    const manager = new AgentManager({
+      logger,
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const input = {
+      prompt: "Private heartbeat instruction",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+    } as const;
+    const created = await service.create(input);
+
+    expect(
+      deriveAgentStateBucket({
+        status: "idle",
+        backgroundWork: manager.getAgentBackgroundWorkSummary(agent.id),
+      }),
+    ).toBe("done");
+    const items = manager.listAgentBackgroundWork(agent.id);
+    expect(items).toEqual([
+      expect.objectContaining({
+        kind: "heartbeat",
+        description: null,
+        canStop: true,
+        startedAt: created.createdAt,
+      }),
+    ]);
+    expect(JSON.stringify(items)).not.toContain(created.prompt);
+    await service.update({ id: created.id, name: "Status check" });
+    expect(manager.listAgentBackgroundWork(agent.id)).toEqual([
+      expect.objectContaining({ description: "Status check", startedAt: created.createdAt }),
+    ]);
+    const replacement = await service.createOrReplace({ ...input, name: "Status check" });
+    expect(replacement.id).toBe(created.id);
+    expect(manager.listAgentBackgroundWork(agent.id)).toHaveLength(1);
+    await service.pause(created.id);
+    expect(manager.listAgentBackgroundWork(agent.id)).toEqual([]);
+    await service.resume(created.id);
+    const [firstResume] = manager.listAgentBackgroundWork(agent.id);
+    const pausing = service.pause(created.id);
+    const resuming = service.resume(created.id);
+    const staleStop = expect(
+      manager.stopAgentBackgroundWork({
+        agentId: agent.id,
+        itemId: firstResume.id,
+        stopToken: firstResume.stopToken!,
+        canManageAutomation: true,
+      }),
+    ).rejects.toThrow("Background work is no longer available to stop");
+    await Promise.all([pausing, resuming, staleStop]);
+    const [resumed] = manager.listAgentBackgroundWork(agent.id);
+    await manager.stopAgentBackgroundWork({
+      agentId: agent.id,
+      itemId: resumed.id,
+      stopToken: resumed.stopToken!,
+      canManageAutomation: true,
+    });
+    await expect(service.inspect(created.id)).rejects.toThrow(`Schedule not found: ${created.id}`);
+    expect(manager.listAgentBackgroundWork(agent.id)).toEqual([]);
+
+    const deleted = await service.createOrReplace({ ...input, name: "Another check" });
+    expect(manager.listAgentBackgroundWork(agent.id)).toHaveLength(1);
+    await service.delete(deleted.id);
+    expect(manager.listAgentBackgroundWork(agent.id)).toEqual([]);
+  });
+
+  test("removes heartbeats when they expire or finish their last run", async () => {
+    const logger = createTestLogger();
+    const manager = new AgentManager({ logger, clients: createTestAgentClients() });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: agent.id, output: "done" }),
+    });
+    const input = {
+      prompt: "Check",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+    } as const;
+    const expiring = await service.create({
+      ...input,
+      expiresAt: "2026-01-01T00:00:30.000Z",
+      runOnCreate: false,
+    });
+    const finite = await service.create({ ...input, maxRuns: 1 });
+    expect(manager.listAgentBackgroundWork(agent.id)).toHaveLength(2);
+
+    now = new Date("2026-01-01T00:00:30.000Z");
+    await service.tick();
+
+    expect(await service.inspect(expiring.id)).toMatchObject({ status: "completed", runs: [] });
+    expect(await service.inspect(finite.id)).toMatchObject({
+      status: "completed",
+      runs: [{ status: "succeeded" }],
+    });
+    expect(manager.listAgentBackgroundWork(agent.id)).toEqual([]);
+  });
+
+  test("an agent's heartbeat count follows create, pause, resume, delete and expiry, and never makes it wait", async () => {
+    const logger = createTestLogger();
+    const manager = new AgentManager({ logger, clients: createTestAgentClients() });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: agent.id, output: "done" }),
+    });
+    const heartbeatCount = () => manager.getAgentBackgroundWorkSummary(agent.id)?.heartbeatCount;
+    const input = {
+      prompt: "Check",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      runOnCreate: false,
+    } as const;
+
+    const kept = await service.create(input);
+    const expiring = await service.create({ ...input, expiresAt: "2026-01-01T00:00:30.000Z" });
+    expect(heartbeatCount()).toBe(2);
+    expect(manager.getAgentWaitingOn(agent.id)).toBe(0);
+    expect(
+      deriveAgentStateBucket({
+        status: "idle",
+        backgroundWork: manager.getAgentBackgroundWorkSummary(agent.id),
+        waitingOn: manager.getAgentWaitingOn(agent.id),
+      }),
+    ).toBe("done");
+
+    await service.pause(kept.id);
+    expect(heartbeatCount()).toBe(1);
+    await service.resume(kept.id);
+    expect(heartbeatCount()).toBe(2);
+
+    now = new Date("2026-01-01T00:00:30.000Z");
+    await service.tick();
+    expect(await service.inspect(expiring.id)).toMatchObject({ status: "completed" });
+    expect(heartbeatCount()).toBe(1);
+
+    await service.delete(kept.id);
+    expect(heartbeatCount()).toBeUndefined();
+  });
+
+  test("lets an already launched heartbeat turn finish after Stop deletes its schedule", async () => {
+    const logger = createTestLogger();
+    const manager = new AgentManager({ logger, clients: createTestAgentClients() });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const runner = new OverlappingTickRunner();
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: (schedule) => runner.run(schedule),
+    });
+    const created = await service.create({
+      prompt: "block the first tick",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+    });
+    const tick = service.tick();
+    await runner.firstRunStarted;
+    try {
+      const [item] = manager.listAgentBackgroundWork(agent.id);
+      await manager.stopAgentBackgroundWork({
+        agentId: agent.id,
+        itemId: item.id,
+        stopToken: item.stopToken!,
+        canManageAutomation: true,
+      });
+    } finally {
+      runner.unblockFirstRun();
+      await tick;
+    }
+    await expect(service.inspect(created.id)).rejects.toThrow(`Schedule not found: ${created.id}`);
+    expect(manager.listAgentBackgroundWork(agent.id)).toEqual([]);
+  });
+
   test("completes schedules when max runs is reached", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,
@@ -740,6 +994,8 @@ describe("ScheduleService", () => {
       providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
       now: () => now,
     });
+    await service.start();
+    onTestFinished(() => service.stop());
     const schedule = await service.create({
       prompt: "Check scheduled work",
       cadence: { type: "every", everyMs: 60_000 },
@@ -753,6 +1009,7 @@ describe("ScheduleService", () => {
       agent.id,
       expect.stringContaining(`Schedule fired (id=${schedule.id}, run=`),
       undefined,
+      expect.any(ForegroundPromptStart),
     ]);
   });
 
@@ -809,6 +1066,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "server-owned workspace happens at run time",
       cadence: { type: "every", everyMs: 60_000 },
@@ -828,7 +1087,7 @@ describe("ScheduleService", () => {
       model: "test-model",
       cwd: tempDir,
     });
-    expect(await workspaceRegistry.list()).toEqual([]);
+    expect(await workspaceRegistry.listAll()).toEqual([]);
   });
 
   test("archiveOnFinish=false local runs create one active workspace per run", async () => {
@@ -885,7 +1144,7 @@ describe("ScheduleService", () => {
     expect(firstAgent?.workspaceId).not.toBe(secondAgent?.workspaceId);
     expect(firstAgent?.archivedAt ?? null).toBeNull();
     expect(secondAgent?.archivedAt ?? null).toBeNull();
-    expect(await workspaceRegistry.list()).toEqual([
+    expect(await workspaceRegistry.listAll()).toEqual([
       expect.objectContaining({
         workspaceId: firstAgent?.workspaceId,
         cwd: tempDir,
@@ -1012,7 +1271,7 @@ describe("ScheduleService", () => {
       (service as unknown as ScheduleServiceInternals).executeSchedule(created, "run-create-fails"),
     ).rejects.toThrow("provider misconfigured");
 
-    expect(await workspaceRegistry.list()).toEqual([
+    expect(await workspaceRegistry.listAll()).toEqual([
       expect.objectContaining({
         cwd: tempDir,
         archivedAt: expect.any(String),
@@ -1031,6 +1290,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "missing cwd can be configured",
       cadence: { type: "every", everyMs: 60_000 },
@@ -1254,6 +1515,8 @@ describe("ScheduleService", () => {
       now: () => now,
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const finalTextSchedule = await service.create({
       prompt: "final text",
       cadence: { type: "every", everyMs: 60_000 },
@@ -1883,7 +2146,7 @@ describe("ScheduleService", () => {
       agentId: expect.any(String),
       error: expect.stringContaining("start turn exploded"),
     });
-    const storedAgents = await agentStorage.list();
+    const storedAgents = await agentStorage.listAll();
     expect(storedAgents).toHaveLength(1);
     expect(inspected.runs[0]?.agentId).toBe(storedAgents[0]?.id);
     expect(storedAgents[0]).toMatchObject({
@@ -1911,7 +2174,7 @@ describe("ScheduleService", () => {
           });
           return {
             modeId: input.unattended ? "bypassPermissions" : "interactive",
-            featureValues: input.featureValues,
+            providerOptions: input.providerOptions,
           };
         },
       },
@@ -1980,9 +2243,9 @@ describe("ScheduleService", () => {
           });
           return {
             modeId: input.unattended ? "build" : "interactive",
-            featureValues: input.unattended
-              ? { ...input.featureValues, auto_accept: true }
-              : input.featureValues,
+            providerOptions: input.unattended
+              ? { ...input.providerOptions, auto_accept: true }
+              : input.providerOptions,
           };
         },
       },
@@ -2010,7 +2273,7 @@ describe("ScheduleService", () => {
     expect(inspected.runs[0]?.error).toBeNull();
     expect(createdConfigs[0]).toMatchObject({
       modeId: "build",
-      featureValues: { auto_accept: true },
+      providerOptions: { auto_accept: true },
     });
   });
 
@@ -2052,7 +2315,7 @@ describe("ScheduleService", () => {
           });
           return {
             modeId: input.requestedMode,
-            featureValues: { ...input.featureValues, resolved: true },
+            providerOptions: { ...input.providerOptions, resolved: true },
           };
         },
       },
@@ -2099,11 +2362,13 @@ describe("ScheduleService", () => {
       model: "test-model",
       modeId: "stored-mode",
       thinkingOptionId: "think-hard",
+      // Stored schedules written before options carry `featureValues`; launch folds them.
       providerOptions: {
         allowedTools: ["Read"],
         sandbox: { enabled: true, network: { allowLocalBinding: true } },
+        auto_accept: true,
+        resolved: true,
       },
-      featureValues: { auto_accept: true, resolved: true },
       systemPrompt: "Stay concise.",
       mcpServers: {
         docs: {
@@ -2112,6 +2377,81 @@ describe("ScheduleService", () => {
         },
       },
     });
+  });
+
+  test("rejects numeric cron steps when creating or updating a schedule", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const input = {
+      prompt: "Periodic check",
+      cadence: { type: "cron" as const, expression: "*/15 * * * *" },
+      target: {
+        type: "new-agent" as const,
+        config: { provider: "claude" as const, cwd: tempDir },
+      },
+      runOnCreate: false,
+    };
+
+    await expect(
+      service.create({ ...input, cadence: { type: "cron", expression: "0/15 * * * *" } }),
+    ).rejects.toThrow("Invalid cron minute step: use * or a range before /");
+    expect(await service.list()).toEqual([]);
+
+    const created = await service.create(input);
+    await expect(
+      service.update({ id: created.id, cadence: { type: "cron", expression: "0/15 * * * *" } }),
+    ).rejects.toThrow("Invalid cron minute step: use * or a range before /");
+    expect((await service.inspect(created.id)).cadence).toEqual(input.cadence);
+  });
+
+  test("recovers and runs numeric cron steps persisted by an older daemon", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const created = await service.create({
+      prompt: "Periodic check",
+      cadence: { type: "cron", expression: "0 * * * *" },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", cwd: tempDir },
+      },
+      runOnCreate: false,
+    });
+    const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
+    await store.update(created.id, (schedule) => ({
+      ...schedule,
+      cadence: { type: "cron", expression: "0/15 * * * *" },
+    }));
+
+    now = new Date("2026-01-01T03:10:00.000Z");
+    try {
+      await service.start();
+      await service.stop();
+      expect((await service.inspect(created.id)).nextRunAt).toBe("2026-01-01T04:00:00.000Z");
+
+      now = new Date("2026-01-01T04:00:00.000Z");
+      await service.tick();
+      const inspected = await service.inspect(created.id);
+      expect(inspected.cadence).toEqual({ type: "cron", expression: "0/15 * * * *" });
+      expect(inspected.status).toBe("active");
+      expect(inspected.nextRunAt).toBe("2026-01-01T05:00:00.000Z");
+      expect(inspected.runs).toHaveLength(1);
+      expect(inspected.runs[0]).toMatchObject({ status: "succeeded", output: "ok" });
+    } finally {
+      await service.stop();
+    }
   });
 
   test("advances stale nextRunAt on daemon restart", async () => {
@@ -2468,6 +2808,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "every default",
       cadence: { type: "every", everyMs: 60_000 },
@@ -2491,6 +2833,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "wait interval",
       cadence: { type: "every", everyMs: 60_000 },
@@ -2515,6 +2859,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "cron default",
       cadence: { type: "cron", expression: "30 9 * * *" },
@@ -2538,6 +2884,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "cron run-now",
       cadence: { type: "cron", expression: "30 9 * * *" },
@@ -2549,6 +2897,57 @@ describe("ScheduleService", () => {
     });
 
     expect(created.nextRunAt).toBe(now.toISOString());
+  });
+
+  test("stopping during startup releases a waiting manual request without recording a run", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const { id } = await service.create({
+      prompt: "manual",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+    });
+    await service.recover();
+    const waiting = expect(service.runOnce(id)).rejects.toThrow("stopped before dispatch");
+    await service.stop();
+    await waiting;
+    expect((await service.inspect(id)).runs).toEqual([]);
+  });
+
+  test("runOnce waits until start() completes after recover()", async () => {
+    let executed = false;
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => {
+        executed = true;
+        return { agentId: null, output: "ran after start" };
+      },
+    });
+    const { id } = await service.create({
+      prompt: "wait for plugins",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+    });
+    await service.recover();
+    const pending = service.runOnce(id);
+    await Promise.resolve();
+    expect(executed).toBe(false);
+    await service.start();
+    onTestFinished(() => service.stop());
+    const after = await pending;
+    expect(executed).toBe(true);
+    expect(after.runs[0]?.output).toBe("ran after start");
   });
 
   test("runOnce records a run without changing nextRunAt or completing the schedule", async () => {
@@ -2565,6 +2964,8 @@ describe("ScheduleService", () => {
       }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "manual fire",
       cadence: { type: "cron", expression: "30 9 * * *" },
@@ -2598,6 +2999,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       name: "morning",
       prompt: "first prompt",
@@ -2659,6 +3062,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "p",
       cadence: { type: "every", everyMs: 60_000 },
@@ -2692,6 +3097,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "p",
       cadence: {
@@ -2757,6 +3164,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       name: "named",
       prompt: "p",
@@ -2783,6 +3192,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "agent target",
       cadence: { type: "every", everyMs: 60_000 },
@@ -2808,6 +3219,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "p",
       cadence: { type: "every", everyMs: 60_000 },
@@ -2853,6 +3266,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "p",
       cadence: { type: "every", everyMs: 60_000 },
@@ -2888,6 +3303,8 @@ describe("ScheduleService", () => {
       runner: async () => ({ agentId: null, output: "ok" }),
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "one-shot",
       cadence: { type: "every", everyMs: 60_000 },
@@ -3013,12 +3430,19 @@ describe("ScheduleService", () => {
       target: { type: "agent", agentId: liveAgentId },
     });
     await service1.pause(pausedLive.id);
+    const expired = await service1.create({
+      prompt: "Expired check",
+      cadence: { type: "every", everyMs: 60_000 },
+      expiresAt: "2026-01-01T00:01:00.000Z",
+      target: { type: "agent", agentId: liveAgentId },
+    });
 
     now = new Date("2026-01-01T00:10:00.000Z");
+    const replacementManager = new AgentManager({ logger: createTestLogger() });
     const service2 = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
-      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentManager: replacementManager,
       agentStorage,
       providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
       now: () => now,
@@ -3032,6 +3456,12 @@ describe("ScheduleService", () => {
     expect((await service2.inspect(archived.id)).status).toBe("completed");
     expect((await service2.inspect(live.id)).status).toBe("active");
     expect((await service2.inspect(newAgent.id)).status).toBe("active");
+    expect((await service2.inspect(expired.id)).status).toBe("completed");
+    expect(replacementManager.getAgentBackgroundWorkSummary(missingAgentId)).toBeUndefined();
+    expect(replacementManager.getAgentBackgroundWorkSummary(archivedAgentId)).toBeUndefined();
+    expect(replacementManager.listAgentBackgroundWork(liveAgentId)).toEqual([
+      expect.objectContaining({ id: `heartbeat:${live.id}`, startedAt: live.createdAt }),
+    ]);
     // Paused schedules are swept too when their agent is gone, but survive when it lives.
     expect((await service2.inspect(pausedMissing.id)).status).toBe("completed");
     expect((await service2.inspect(pausedLive.id)).status).toBe("paused");
@@ -3307,6 +3737,8 @@ describe("ScheduleService", () => {
       now: () => now,
     });
 
+    await service.start();
+    onTestFinished(() => service.stop());
     const created = await service.create({
       prompt: "manual ping gone target",
       cadence: { type: "every", everyMs: 60_000 },
@@ -3590,6 +4022,103 @@ describe("ScheduleService", () => {
 
     expect(second.id).toBe(first.id);
     expect(await service.list()).toHaveLength(1);
+  });
+
+  test("createOrReplace refreshes archive on finish without duplicating the schedule", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const createNightly = (archiveOnFinish?: boolean) =>
+      service.createOrReplace({
+        name: "nightly",
+        prompt: "audit",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            cwd: tempDir,
+            ...(archiveOnFinish === undefined ? {} : { archiveOnFinish }),
+          },
+        },
+      });
+
+    const omitted = await createNightly();
+    const archived = await createNightly(true);
+    const kept = await createNightly(false);
+
+    expect([archived.id, kept.id]).toEqual([omitted.id, omitted.id]);
+    const schedules = await service.list();
+    expect(schedules).toHaveLength(1);
+    expect(schedules[0]?.target).toMatchObject({ config: { archiveOnFinish: false } });
+  });
+
+  test("createOrReplace keeps a saved archive on finish when the repeated create omits it", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const nightly = {
+      name: "nightly",
+      prompt: "audit",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+    } satisfies CreateScheduleInput;
+
+    const created = await service.createOrReplace(nightly);
+    await service.update({ id: created.id, newAgentConfig: { archiveOnFinish: false } });
+    const repeated = await service.createOrReplace(nightly);
+
+    expect(repeated.id).toBe(created.id);
+    expect(repeated.target).toMatchObject({ config: { archiveOnFinish: false } });
+  });
+
+  test("createOrReplace prefers the schedule whose archive on finish matches exactly", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const nightly = (archiveOnFinish?: boolean) =>
+      ({
+        name: "nightly",
+        prompt: "audit",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            cwd: tempDir,
+            ...(archiveOnFinish === undefined ? {} : { archiveOnFinish }),
+          },
+        },
+      }) satisfies CreateScheduleInput;
+
+    // Hosts can already hold same-named schedules that differ only in this
+    // option, because plain create does not deduplicate by name.
+    const kept = await service.create(nightly(false));
+    const archived = await service.create(nightly(true));
+    const omitted = await service.create(nightly());
+
+    expect((await service.createOrReplace(nightly())).id).toBe(omitted.id);
+    expect((await service.createOrReplace(nightly(true))).id).toBe(archived.id);
+    expect((await service.createOrReplace(nightly(false))).id).toBe(kept.id);
+    expect(await service.list()).toHaveLength(3);
   });
 
   test("completeForAgent skips schedules that are already completed", async () => {

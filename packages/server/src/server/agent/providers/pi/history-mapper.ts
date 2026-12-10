@@ -1,5 +1,17 @@
 import { mapCustomMessageToToolCall } from "../custom-message.js";
-import type { AgentStreamEvent, AgentTimelineItem, ToolCallDetail } from "../../agent-sdk-types.js";
+import type {
+  AgentMetric,
+  AgentStreamEvent,
+  AgentTimelineItem,
+  ToolCallDetail,
+  McpToolIdentity,
+} from "../../agent-sdk-types.js";
+import type { MeasuredStep } from "../turn-metrics.js";
+import { piReplayedTurns } from "./metrics.js";
+import {
+  materializeProviderImage,
+  renderProviderImageOutputAsAssistantMarkdown,
+} from "../provider-image-output.js";
 import {
   createPiExtensionHost,
   type PiExtensionEventOutput,
@@ -11,6 +23,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  splitPiToolResultImages,
   type PiToolResult,
   type PiTrackedToolCall,
 } from "./tool-call-mapper.js";
@@ -71,7 +84,7 @@ export class PiHistoryMapper {
     private readonly extensionHost: PiExtensionHost = createPiExtensionHost(),
   ) {}
 
-  mapMessages(messages: readonly PiAgentMessage[]): AgentStreamEvent[] {
+  async mapMessages(messages: readonly PiAgentMessage[]): Promise<AgentStreamEvent[]> {
     const events: AgentStreamEvent[] = [];
 
     for (const message of messages) {
@@ -86,7 +99,7 @@ export class PiHistoryMapper {
           events.push(...this.mapAssistantMessage(message));
           break;
         case "toolResult": {
-          events.push(...this.mapToolResultMessage(message));
+          events.push(...(await this.mapToolResultMessage(message)));
           break;
         }
         case "bashExecution":
@@ -196,6 +209,7 @@ export class PiHistoryMapper {
             type: "tool_call",
             callId: this.resolveToolCallId(content.id, tracked),
             name: mapping?.name ?? tracked.toolName,
+            ...(mapping?.mcp ? { mcp: mapping.mcp } : {}),
             status: "running",
             detail,
             error: null,
@@ -207,23 +221,34 @@ export class PiHistoryMapper {
     return events;
   }
 
-  private mapToolResultMessage(
+  private async mapToolResultMessage(
     message: Extract<PiAgentMessage, { role: "toolResult" }>,
-  ): AgentStreamEvent[] {
+  ): Promise<AgentStreamEvent[]> {
     const tracked =
       this.pendingToolCalls.get(message.toolCallId) ?? parseToolArgs(message.toolName, null);
     this.pendingToolCalls.delete(message.toolCallId);
     const result = parseToolResult({ content: message.content, details: message.details });
+    // Pull image blocks out of the result so base64 never reaches the tool output, then render
+    // each one as an assistant_message markdown image after the tool_call (mirroring the live
+    // path and the Claude provider, upstream #1717).
+    const { images, result: splitResult } = splitPiToolResultImages(result);
     const mapping = this.extensionHost.mapToolCall({
       callId: message.toolCallId,
       toolName: tracked.toolName,
       args: tracked.args,
       status: message.isError ? "failed" : "completed",
-      result,
+      result: splitResult,
     });
-    const detail = this.mapToolDetail(message.toolCallId, tracked, result, mapping?.detail);
+    const detail = this.mapToolDetail(message.toolCallId, tracked, splitResult, mapping?.detail);
     if (!detail) {
       return [];
+    }
+    const imageEvents: AgentStreamEvent[] = [];
+    for (const image of images) {
+      const item = await renderProviderImageOutputAsAssistantMarkdown(image, {
+        materialize: materializeProviderImage,
+      });
+      if (item) imageEvents.push({ type: "timeline", provider: this.provider, item });
     }
     return [
       {
@@ -232,11 +257,13 @@ export class PiHistoryMapper {
         item: toToolResultTimelineItem({
           callId: this.resolveToolCallId(message.toolCallId, tracked),
           name: mapping?.name ?? tracked.toolName,
+          mcp: mapping?.mcp,
           isError: Boolean(message.isError),
           detail,
-          errorText: extractTextFromToolResult(result) ?? "Tool call failed",
+          errorText: extractTextFromToolResult(splitResult) ?? "Tool call failed",
         }),
       },
+      ...imageEvents,
       ...this.extensionEvents(mapping),
     ];
   }
@@ -295,23 +322,42 @@ export async function* streamPiHistory(
   // At most eight 2 MiB child files per replay; remaining cards keep their summaries.
   extensionHost: PiExtensionHost = createPiExtensionHost(undefined, undefined, 16 * 1024 * 1024),
   signal?: AbortSignal,
-): AsyncGenerator<AgentStreamEvent> {
+): AsyncGenerator<AgentStreamEvent, PiHistoryReplay> {
   const mapper = new PiHistoryMapper(provider, userEntries, hooks, extensionHost);
-  for (const event of mapper.mapMessages(messages)) {
-    if (signal?.aborted) return;
-    if (event) {
+  const turns = piReplayedTurns();
+  const replay: PiHistoryReplay = { lastReply: null };
+  // Each finished turn's metrics follow its rows, as they do live.
+  const turnCompleted = (metrics: AgentMetric[]): AgentStreamEvent[] =>
+    metrics.length ? [{ type: "turn_completed", provider, metrics }] : [];
+  for (const message of messages) {
+    if (signal?.aborted) return replay;
+    const events = [
+      ...turnCompleted(turns.observe(message)),
+      ...(await mapper.mapMessages([message])),
+    ];
+    for (const event of events) {
+      if (signal?.aborted) return replay;
       yield event;
     }
   }
+  yield* turnCompleted(turns.end());
+  replay.lastReply = turns.lastReply;
   for (const event of await mapper.hydrate()) {
-    if (signal?.aborted) return;
+    if (signal?.aborted) return replay;
     yield event;
   }
+  return replay;
+}
+
+export interface PiHistoryReplay {
+  /** The most recent reply replayed, for the session's metrics. */
+  lastReply: MeasuredStep | null;
 }
 
 function toToolResultTimelineItem(input: {
   callId: string;
   name: string;
+  mcp: McpToolIdentity | undefined;
   isError: boolean;
   detail: ToolCallDetail;
   errorText: string;
@@ -321,6 +367,7 @@ function toToolResultTimelineItem(input: {
       type: "tool_call",
       callId: input.callId,
       name: input.name,
+      ...(input.mcp ? { mcp: input.mcp } : {}),
       status: "failed",
       detail: input.detail,
       error: input.errorText,
@@ -330,6 +377,7 @@ function toToolResultTimelineItem(input: {
     type: "tool_call",
     callId: input.callId,
     name: input.name,
+    ...(input.mcp ? { mcp: input.mcp } : {}),
     status: "completed",
     detail: input.detail,
     error: null,

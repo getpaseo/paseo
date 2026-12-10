@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { openWorkspaceFileFromExplorer } from "@/screens/workspace/workspace-file-open-command";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { usePanelStore } from "@/stores/panel-store";
+import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -60,6 +61,10 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   const client = useSessionStore((state) =>
     serverId ? (state.sessions[serverId]?.client ?? null) : null,
   );
+  const hasHydratedWorkspaces = useSessionStore((state) =>
+    serverId ? state.sessions[serverId]?.hasHydratedWorkspaces === true : false,
+  );
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId ?? "");
   const [state, setState] = useState<WorkspaceFileSearchState>(EMPTY_STATE);
   const sourceKey = useMemo(
     () => (serverId && workspaceId && cwd && client ? `${serverId}\0${workspaceId}\0${cwd}` : null),
@@ -68,6 +73,14 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   const requestKey = useMemo(
     () => (input.enabled && sourceKey ? `${sourceKey}\0${input.query}` : null),
     [input.enabled, input.query, sourceKey],
+  );
+  const waitingForDirectory = Boolean(
+    input.enabled &&
+    serverId &&
+    workspaceId &&
+    !cwd &&
+    !hasHydratedWorkspaces &&
+    (connectionStatus === "connecting" || connectionStatus === "online"),
   );
 
   useEffect(() => {
@@ -131,8 +144,6 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
       openWorkspaceFileFromExplorer({
         filePath: path,
         persistenceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
-        closeExplorerAfterOpen: true,
-        showMobileAgent: usePanelStore.getState().showMobileAgent,
         openWorkspaceTabInFocusedPane: (workspaceKey, target, placement) =>
           useWorkspaceLayoutStore.getState().openTab({
             workspaceKey,
@@ -140,15 +151,17 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
             intent: "reveal",
             placement,
           }),
-        focusWorkspaceTab: useWorkspaceLayoutStore.getState().focusTab,
+        revealWorkspaceTab,
       });
     },
     [serverId, workspaceId],
   );
 
   return {
-    entries: requestKey && state.sourceKey === sourceKey ? state.entries : [],
-    loading: Boolean(requestKey) && (state.requestKey !== requestKey || state.loading),
+    entries: requestKey && state.sourceKey === sourceKey ? state.entries : EMPTY_STATE.entries,
+    loading:
+      waitingForDirectory ||
+      (Boolean(requestKey) && (state.requestKey !== requestKey || state.loading)),
     error: state.requestKey === requestKey ? state.error : null,
     openFile,
   };

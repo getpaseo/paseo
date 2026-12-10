@@ -1,5 +1,14 @@
-import { Platform } from "react-native";
+import { Platform, type ViewStyle } from "react-native";
+import { isWeb } from "@/constants/platform";
+import { paintHexOver } from "@/utils/color";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
+import {
+  deriveBorder,
+  deriveBorderFocus,
+  derivePageSurfaceStates,
+  deriveSurfaceStates,
+  deriveTreeGuide,
+} from "./derive-colors";
 
 export const baseColors = {
   // Base colors
@@ -223,12 +232,17 @@ export interface LightThemeConfig {
   surface2: string;
   surface3: string;
   surface4: string;
-  surfaceDiffEmpty: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
+  surfaceSidebarHover?: string;
+  surfaceSidebarSelected?: string;
+  foregroundSidebarHover?: string;
+  foregroundSidebarSelected?: string;
   foreground: string;
   foregroundMuted: string;
   foregroundExtraMuted: string;
-  border: string;
+  border?: string;
   borderAccent: string;
   accent: string;
   accentBright: string;
@@ -238,7 +252,7 @@ export interface LightThemeConfig {
   destructive: string;
   terminalBlack: string;
   terminalBrightBlack: string;
-  ring: string;
+  ring?: string;
 }
 
 const lightTerminalAnsi = {
@@ -259,25 +273,43 @@ const lightTerminalAnsi = {
 } as const;
 
 export function buildLightSemanticColors(tint: LightThemeConfig) {
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground: tint.foreground,
+    scheme: "light",
+  });
+  const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, tint.foreground, "light");
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
-    surfaceDiffEmpty: tint.surfaceDiffEmpty,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
-    surfaceSidebarHover: tint.surface3,
-    surfaceSidebarSelected: tint.surface4,
+    surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
+    surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
+    foregroundSidebarHover: tint.foregroundSidebarHover ?? tint.foregroundExtraMuted,
+    foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
+    treeGuide: deriveTreeGuide(tint.surfaceSidebar, tint.foreground, "light"),
     surfaceWorkspace: tint.surface0,
+    surfaceSegmentThumb: tint.surface0,
+    borderSegmentThumb: "transparent",
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
     foreground: tint.foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
-    border: tint.border,
+    border: tint.border ?? deriveBorder(tint.surface0, tint.foreground, "light"),
     borderAccent: tint.borderAccent,
+    borderFocus: deriveBorderFocus(
+      tint.borderAccent,
+      tint.foreground,
+      paintHexOver(tint.surface0, tint.surface1),
+      paintHexOver(tint.surface0, tint.surface2),
+    ),
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -286,20 +318,14 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     destructive: tint.destructive,
     destructiveForeground: tint.surface0,
     success: tint.accent,
-    successForeground: tint.surface0,
 
     background: tint.surface0,
     popover: tint.surface0,
     popoverForeground: tint.foreground,
     primary: tint.primary,
     primaryForeground: tint.primaryForeground,
-    secondary: tint.surface2,
-    secondaryForeground: tint.foreground,
-    muted: tint.surface2,
     mutedForeground: tint.foregroundMuted,
-    accentBorder: tint.borderAccent,
-    input: tint.surface2,
-    ring: tint.ring,
+    ring: tint.ring ?? tint.accent,
 
     ...lightDiffColors,
     ...lightStatusColors,
@@ -326,12 +352,10 @@ const lightSemanticColors = buildLightSemanticColors({
   surface2: "#f4f4f5",
   surface3: "#e4e4e7",
   surface4: "#d4d4d8",
-  surfaceDiffEmpty: "#f6f6f6",
   surfaceSidebar: "#f4f4f5",
   foreground: "#1a1a1e",
   foregroundMuted: "#71717a",
   foregroundExtraMuted: "#a1a1aa",
-  border: "#e4e4e7",
   borderAccent: "#ececf1",
   accent: "#20744A",
   accentBright: "#239956",
@@ -341,7 +365,6 @@ const lightSemanticColors = buildLightSemanticColors({
   destructive: "#b04138",
   terminalBlack: "#1a1a1e",
   terminalBrightBlack: "#3f3f46",
-  ring: "#18181b",
 });
 
 // ---------------------------------------------------------------------------
@@ -354,11 +377,16 @@ export interface DarkThemeConfig {
   surface2: string;
   surface3: string;
   surface4: string;
-  surfaceDiffEmpty: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
+  surfaceSidebarHover?: string;
+  surfaceSidebarSelected?: string;
+  foregroundSidebarHover?: string;
+  foregroundSidebarSelected?: string;
   foregroundMuted: string;
   foregroundExtraMuted: string;
-  border: string;
+  border?: string;
   borderAccent: string;
   accent: string;
   accentBright: string;
@@ -389,26 +417,44 @@ const darkTerminalAnsi = {
 
 export function buildDarkSemanticColors(tint: DarkThemeConfig) {
   const foreground = tint.foreground ?? "#fafafa";
-  const ring = tint.ring ?? "#d4d4d8";
+  const ring = tint.ring ?? tint.accent;
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground,
+    scheme: "dark",
+  });
+  const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, foreground, "dark");
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
-    surfaceDiffEmpty: tint.surfaceDiffEmpty,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
-    surfaceSidebarHover: tint.surface1,
-    surfaceSidebarSelected: tint.surface2,
+    surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
+    surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
+    foregroundSidebarHover: tint.foregroundSidebarHover ?? tint.foregroundExtraMuted,
+    foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
+    treeGuide: deriveTreeGuide(tint.surfaceSidebar, foreground, "dark"),
     surfaceWorkspace: tint.surface1,
+    surfaceSegmentThumb: tint.surface3,
+    borderSegmentThumb: "rgba(255, 255, 255, 0.08)",
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
     foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
-    border: tint.border,
+    border: tint.border ?? deriveBorder(tint.surface0, foreground, "dark"),
     borderAccent: tint.borderAccent,
+    borderFocus: deriveBorderFocus(
+      tint.borderAccent,
+      foreground,
+      paintHexOver(tint.surface0, tint.surface1),
+      paintHexOver(tint.surface0, tint.surface2),
+    ),
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -417,7 +463,6 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     destructive: tint.destructive,
     destructiveForeground: "#ffffff",
     success: tint.accent,
-    successForeground: "#ffffff",
 
     // Legacy aliases (for gradual migration)
     background: tint.surface0,
@@ -425,12 +470,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     popoverForeground: foreground,
     primary: foreground,
     primaryForeground: tint.surface0,
-    secondary: tint.surface2,
-    secondaryForeground: foreground,
-    muted: tint.surface2,
     mutedForeground: tint.foregroundMuted,
-    accentBorder: tint.borderAccent,
-    input: tint.surface2,
     ring,
 
     ...darkDiffColors,
@@ -463,11 +503,9 @@ const paseoDarkColors = buildDarkSemanticColors({
   surface2: "#272A29",
   surface3: "#434645",
   surface4: "#595B5B",
-  surfaceDiffEmpty: "#252827",
   surfaceSidebar: "#141716",
   foregroundMuted: "#A1A5A4",
   foregroundExtraMuted: "#717574",
-  border: "#252B2A",
   borderAccent: "#2F3534",
   accent: "#20744A",
   accentBright: "#7ccba0",
@@ -483,11 +521,9 @@ const zincDarkColors = buildDarkSemanticColors({
   surface2: "#27272a",
   surface3: "#3f3f46",
   surface4: "#52525b",
-  surfaceDiffEmpty: "#242427",
   surfaceSidebar: "#131316",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  border: "#27272a",
   borderAccent: "#303036",
   accent: "#e4e4e7",
   accentBright: "#fafafa",
@@ -504,11 +540,9 @@ const midnightDarkColors = buildDarkSemanticColors({
   surface2: "#252731",
   surface3: "#3c3e4c",
   surface4: "#535564",
-  surfaceDiffEmpty: "#222430",
   surfaceSidebar: "#121420",
   foregroundMuted: "#9a9db0",
   foregroundExtraMuted: "#6b6e82",
-  border: "#242636",
   borderAccent: "#2e3040",
   accent: "#3b6fcf",
   accentBright: "#7eaaeb",
@@ -524,11 +558,9 @@ const claudeDarkColors = buildDarkSemanticColors({
   surface2: "#2f2d2b",
   surface3: "#4a4745",
   surface4: "#605d5b",
-  surfaceDiffEmpty: "#2a2826",
   surfaceSidebar: "#1a1918",
   foregroundMuted: "#ada9a5",
   foregroundExtraMuted: "#78746f",
-  border: "#2c2a27",
   borderAccent: "#36332f",
   accent: "#d97757",
   accentBright: "#e89a7f",
@@ -544,13 +576,11 @@ const ghosttyDarkColors = buildDarkSemanticColors({
   surface2: "#383c48",
   surface3: "#4a4f5e",
   surface4: "#5b6175",
-  surfaceDiffEmpty: "#323643",
   surfaceSidebar: "#21252d",
   foregroundMuted: "#c8ccd8",
   foregroundExtraMuted: "#a0a4b2",
-  border: "#353a47",
   borderAccent: "#3f4454",
-  accent: "#89b4fa",
+  accent: "#3570e0", // dark enough to carry white text on filled buttons
   accentBright: "#b4d0fc",
   destructive: "#c44a55", // red with slight cool lean against the slate-blue surfaces
   terminalBlack: "#21252d",
@@ -564,8 +594,10 @@ export const SPACING = {
   1.5: 6,
   2: 8,
   3: 12,
+  3.5: 14,
   4: 16,
   6: 24,
+  7: 28,
   8: 32,
   12: 48,
   16: 64,
@@ -632,8 +664,13 @@ export const OPACITY = {
 // Platform default font stacks — copied verbatim from constants/theme.ts `Fonts`
 // (sans -> ui, mono -> mono). These seed the dynamic `fontFamily` theme token and
 // are the fallback an empty user-supplied family resolves to at apply time.
+//
+// The macOS app runs on GPUI, which looks families up by name. "normal" matches
+// no macOS family and falls back to Helvetica. gpui::font_name_with_fallbacks
+// maps ".SystemUIFont" to ".AppleSystemUIFont" (San Francisco).
 export const DEFAULT_UI_FONT_STACK: string = Platform.select({
   ios: "system-ui",
+  macos: ".SystemUIFont",
   default: "normal",
   web: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
 });
@@ -647,6 +684,17 @@ export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 
+// On web Unistyles puts string tokens in CSS variables, so mounted content
+// receives width changes without regenerating its classes. The px string is
+// emitted as CSS by Unistyles. Native always receives a number or percentage.
+export function themeContentMaxWidth(
+  width: number | undefined,
+): NonNullable<ViewStyle["maxWidth"]> {
+  return isWeb && width !== undefined
+    ? (`${width}px` as NonNullable<ViewStyle["maxWidth"]>)
+    : (width ?? "100%");
+}
+
 // `fontSize`, `fontFamily`, `lineHeight`, and `contentMaxWidth` are deliberately widened to plain
 // `number`/`string` (not narrowed by `as const`) so the appearance updater can patch
 // them at runtime via `UnistylesRuntime.updateTheme`. The remaining tokens keep their
@@ -656,7 +704,7 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string };
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
-  contentMaxWidth: number;
+  contentMaxWidth: ReturnType<typeof themeContentMaxWidth>;
   iconSize: typeof ICON_SIZE;
   fontWeight: typeof FONT_WEIGHT;
   borderRadius: typeof BORDER_RADIUS;
@@ -669,7 +717,7 @@ const commonTheme: CommonTheme = {
   fontSize: FONT_SIZE,
   fontFamily: { ui: DEFAULT_UI_FONT_STACK, mono: DEFAULT_MONO_FONT_STACK },
   lineHeight: LINE_HEIGHT,
-  contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+  contentMaxWidth: themeContentMaxWidth(DEFAULT_CONTENT_MAX_WIDTH),
   iconSize: ICON_SIZE,
   fontWeight: FONT_WEIGHT,
   borderRadius: BORDER_RADIUS,
@@ -717,18 +765,18 @@ export const darkMidnightTheme = buildDarkTheme(midnightDarkColors);
 export const darkClaudeTheme = buildDarkTheme(claudeDarkColors);
 export const darkGhosttyTheme = buildDarkTheme(ghosttyDarkColors);
 
-// Pure black — zero-luminance background with high-contrast surfaces.
+// Pure black — zero-luminance background with high-contrast surfaces. A control over the
+// workspace surface (`surface2` on `surface1`) steps by a contrast ratio of 1.12, the step Paseo
+// dark has there; the old `#111111` gave half of it.
 const pureBlackDarkColors = buildDarkSemanticColors({
   surface0: "#000000",
   surface1: "#0a0a0a",
-  surface2: "#111111",
-  surface3: "#202020",
-  surface4: "#2d2d2d",
-  surfaceDiffEmpty: "#0c0c0c",
+  surface2: "#181818",
+  surface3: "#303030",
+  surface4: "#454545",
   surfaceSidebar: "#000000",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  border: "#1c1c1c",
   borderAccent: "#242424",
   accent: "#20744A",
   accentBright: "#7ccba0",

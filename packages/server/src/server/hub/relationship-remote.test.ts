@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo, Socket } from "node:net";
@@ -6,6 +8,8 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type { HubExecutionAgents } from "./daemon-executions.js";
 import {
   HubRelationshipController,
@@ -330,6 +334,27 @@ test.each([401, 403] as const)(
   },
 );
 
+test("repeated permission mismatch closes back off until the Hub accepts the permissions", async () => {
+  const mismatch = {
+    closeCode: 4403,
+    reason: "daemon session permissions do not match enrollment",
+  };
+  const hub = await UpgradeRejectingHub.start([
+    mismatch,
+    mismatch,
+    { closeCode: 1001, reason: "shutdown" },
+  ]);
+  const clock = new ManualRelationshipClock();
+  const controller = await connectController(hub, clock);
+  await expect.poll(() => clock.scheduledAttempts()).toEqual([0]);
+  clock.runNext();
+  await expect.poll(() => clock.scheduledAttempts()).toEqual([0, 1]);
+  expect(controller.status().state).toBe("reconnecting");
+  clock.runNext();
+  await expect.poll(() => clock.scheduledAttempts()).toEqual([0, 1, 0]);
+  await controller.stop();
+});
+
 test("controller redials after a transient socket response and releases both failed upgrades", async () => {
   const hub = await UpgradeRejectingHub.start([503, 401]);
   const clock = new ManualRelationshipClock();
@@ -475,6 +500,8 @@ class SocketOutcomes {
   }
 }
 
+type UpgradeOutcome = number | "stall" | { closeCode: number; reason: string };
+
 class UpgradeRejectingHub {
   private readonly server = createServer(async (request, response) => {
     let body = "";
@@ -493,8 +520,8 @@ class UpgradeRejectingHub {
   private attemptObserved = deferred<void>();
   private attempts = 0;
 
-  private constructor(private readonly statuses: Array<number | "stall">) {
-    this.server.on("upgrade", (_request, socket) => {
+  private constructor(private readonly statuses: UpgradeOutcome[]) {
+    this.server.on("upgrade", (request, socket, head) => {
       const attempt = ++this.attempts;
       this.attemptObserved.resolve();
       this.attemptObserved = deferred<void>();
@@ -506,6 +533,14 @@ class UpgradeRejectingHub {
         released.resolve();
       });
       const status = this.statuses[attempt - 1] ?? this.statuses.at(-1) ?? 503;
+      if (typeof status === "object") {
+        const ws = new WebSocketServer({ noServer: true });
+        ws.handleUpgrade(request, socket, head, (peer) =>
+          peer.close(status.closeCode, status.reason),
+        );
+        ws.close();
+        return;
+      }
       if (status === "stall") {
         socket.resume();
         return;
@@ -520,7 +555,7 @@ class UpgradeRejectingHub {
     });
   }
 
-  static async start(statuses: Array<number | "stall">): Promise<UpgradeRejectingHub> {
+  static async start(statuses: UpgradeOutcome[]): Promise<UpgradeRejectingHub> {
     const hub = new UpgradeRejectingHub(statuses);
     openUpgradeHubs.push(hub);
     openServers.push(hub.server);
@@ -619,7 +654,7 @@ async function connectController(
     paseoHome,
     hostname: "test-daemon.local",
     serverId: "server-1",
-    daemonPublicKey: "daemon-public-key",
+    daemonKeyFingerprint: `sha256:${createHash("sha256").update("daemon-public-key").digest("hex")}`,
     logger: pino({ level: "silent" }),
     remote: new DirectHubRelationshipRemote(),
     clock,
@@ -649,3 +684,62 @@ async function withDeadline<T>(promise: Promise<T>, message: string): Promise<T>
     if (timer) clearTimeout(timer);
   }
 }
+
+test("daemon Hub enrollment HTTP POST payload and persisted state omit the raw pairing public key", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const keypair = JSON.parse(
+    readFileSync(path.join(daemon.paseoHome, "daemon-keypair.json"), "utf8"),
+  ) as { publicKeyB64: string };
+  const expectedFingerprint = `sha256:${createHash("sha256").update(keypair.publicKeyB64).digest("hex")}`;
+
+  let postedBody: Record<string, unknown> | undefined;
+  let pendingFileWhileEnrolling: string | undefined;
+  const server = createServer(async (request, response) => {
+    let rawBody = "";
+    for await (const chunk of request) rawBody += chunk;
+    if (request.url !== "/api/daemons/enroll") {
+      response.writeHead(404).end();
+      return;
+    }
+    postedBody = JSON.parse(rawBody) as Record<string, unknown>;
+    const relationshipPath = path.join(daemon.paseoHome, "hub-relationship.json");
+    if (existsSync(relationshipPath)) {
+      pendingFileWhileEnrolling = readFileSync(relationshipPath, "utf8");
+    }
+    const address = server.address() as AddressInfo;
+    response.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        daemonId: postedBody.daemonId,
+        permissions: postedBody.permissions,
+        webSocketUrl: `ws://127.0.0.1:${address.port}/daemon`,
+      }),
+    );
+  });
+  const webSockets = new WebSocketServer({ server });
+  webSockets.on("headers", (headers) => headers.push("x-paseo-session-protocol: 1"));
+  openServers.push(server);
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address() as AddressInfo;
+    await admin.connect();
+    await admin.connectHub(`http://127.0.0.1:${address.port}`, "enrollment-token", ["hub.execute"]);
+
+    expect(postedBody).toBeDefined();
+    expect(postedBody?.daemonPublicKey).toBe(expectedFingerprint);
+    expect(postedBody?.daemonPublicKey).not.toBe(keypair.publicKeyB64);
+    expect(pendingFileWhileEnrolling).toBeDefined();
+    expect(pendingFileWhileEnrolling).not.toContain(keypair.publicKeyB64);
+    expect(pendingFileWhileEnrolling).toContain(expectedFingerprint);
+    const activeFile = readFileSync(path.join(daemon.paseoHome, "hub-relationship.json"), "utf8");
+    expect(activeFile).not.toContain(keypair.publicKeyB64);
+  } finally {
+    webSockets.close();
+    await admin.close();
+    await daemon.close();
+  }
+});

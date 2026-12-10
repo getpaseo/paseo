@@ -2,9 +2,10 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { router } from "expo-router";
-import { ArrowLeft } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import {
@@ -12,8 +13,14 @@ import {
   iconButtonChromeGlyphSize,
   mutedIconColorMapping,
 } from "@/components/ui/icon-button-chrome";
-import { HEADER_INNER_HEIGHT_MOBILE, HEADER_TOP_PADDING_MOBILE } from "@/constants/layout";
+import {
+  HEADER_INNER_HEIGHT,
+  HEADER_INNER_HEIGHT_MOBILE,
+  HEADER_TOP_PADDING_MOBILE,
+} from "@/constants/layout";
+import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
+import { useTopBand } from "@/window-layout";
 
 const ThemedArrowLeft = withUnistyles(ArrowLeft);
 
@@ -22,6 +29,7 @@ const NO_SHORTCUT: ShortcutKey[] = [];
 interface CompactHeaderProps {
   /** The leading island: the sidebar menu, or a back button. */
   navigation: "menu" | "back";
+  inDesktopTitlebar?: boolean;
   /** Back button action. Defaults to navigating back. */
   onBack?: () => void;
   title?: string;
@@ -32,6 +40,7 @@ interface CompactHeaderProps {
   loading?: boolean;
   /** Icon actions inherit the island chrome through the shared button primitives. */
   actions?: ReactNode;
+  testID?: string;
 }
 
 /**
@@ -39,48 +48,62 @@ interface CompactHeaderProps {
  * left-aligned between them. Neither the header nor its islands draw a background, so it reads the
  * same in flow and floating over content (see `FloatingHeaderLayout`, whose fade gives the icons
  * contrast). Its height matches the old flat header, so anything
- * offset by the header height still lines up.
+ * offset by the header height still lines up. In a window's top band it takes the top bar's
+ * place, like the full header. The column hosting it reserves any window-chrome corner it owns.
  */
 export function CompactHeader({
   navigation,
+  inDesktopTitlebar = false,
   onBack,
   title,
   titleTestID,
   subtitle,
   loading = false,
   actions,
+  testID,
 }: CompactHeaderProps) {
   const insets = useSafeAreaInsets();
+  const inTopBand = useTopBand() !== null;
+  const usesTitlebarHeight = inTopBand || inDesktopTitlebar;
   const rootStyle = useMemo(
     () => [
       styles.root,
       {
-        paddingTop: insets.top + HEADER_TOP_PADDING_MOBILE,
+        paddingTop: insets.top + (usesTitlebarHeight ? 0 : HEADER_TOP_PADDING_MOBILE),
         marginLeft: insets.left,
         marginRight: insets.right,
       },
     ],
-    [insets.top, insets.left, insets.right],
+    [usesTitlebarHeight, insets.top, insets.left, insets.right],
   );
 
   return (
     <IconButtonChromeProvider value="header-island">
-      <View style={rootStyle}>
-        <View style={styles.row}>
-          <View style={styles.island}>
-            {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
+      <TitlebarDragSurface style={styles.chromeContainer}>
+        <WindowChromeSafeArea placement="inline">
+          <View style={rootStyle} testID={testID}>
+            <View
+              style={[
+                usesTitlebarHeight ? styles.titlebarRow : styles.row,
+                inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
+              ]}
+            >
+              <View style={styles.island}>
+                {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
+              </View>
+              <View style={styles.titleGroup}>
+                <CompactHeaderTitle
+                  loading={loading}
+                  title={title}
+                  titleTestID={titleTestID}
+                  subtitle={subtitle}
+                />
+              </View>
+              {actions ? <View style={styles.island}>{actions}</View> : null}
+            </View>
           </View>
-          <View style={styles.titleGroup}>
-            <CompactHeaderTitle
-              loading={loading}
-              title={title}
-              titleTestID={titleTestID}
-              subtitle={subtitle}
-            />
-          </View>
-          {actions ? <View style={styles.island}>{actions}</View> : null}
-        </View>
-      </View>
+        </WindowChromeSafeArea>
+      </TitlebarDragSurface>
     </IconButtonChromeProvider>
   );
 }
@@ -129,16 +152,15 @@ function BackButton({ onBack }: { onBack?: () => void }) {
       accessibilityRole="button"
       accessibilityLabel={t("common.actions.back")}
     >
-      <ThemedArrowLeft
-        size={iconButtonChromeGlyphSize("large")}
-        strokeWidth={1.5}
-        uniProps={mutedIconColorMapping}
-      />
+      <ThemedArrowLeft size={iconButtonChromeGlyphSize("large")} uniProps={mutedIconColorMapping} />
     </HeaderToggleButton>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  chromeContainer: {
+    position: "relative",
+  },
   root: {
     paddingHorizontal: theme.spacing[3],
   },
@@ -147,6 +169,16 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  titlebarRow: {
+    height: HEADER_INNER_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  desktopTitlebarDividerSpace: {
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: "transparent",
   },
   titleGroup: {
     flex: 1,

@@ -6,6 +6,7 @@ import { filterPickerAgentModels, filterSelectableAgentModels } from "./agent-sd
 
 export interface AgentConfigurationValidationInput {
   provider: string;
+  cwd?: string;
   model?: string;
   modeId?: string;
   thinkingOptionId?: string;

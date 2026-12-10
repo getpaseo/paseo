@@ -1,6 +1,6 @@
 import { Image } from "react-native";
 import { isWeb } from "@/constants/platform";
-import { useMemo, useEffect, useId } from "react";
+import { useMemo, useEffect, useId, useRef } from "react";
 import { useFetchQueries } from "@/data/query";
 import { createAssistantImageFileAcquisition } from "@/assistant-image/file-acquisition";
 import {
@@ -14,11 +14,18 @@ import { resolveAssistantImageSource } from "@/utils/assistant-image-source";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { resolveMarkdownPreviewImageSource } from "./image-source";
-import { prepareMarkdownSource } from "./source";
+import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
+import { useMarkdownOccurrenceContext } from "./occurrence-context";
 
-const urls = createAssistantImageAcquisitionCache<{ uri: string; attachment: AttachmentMetadata }>({
-  capacity: 500,
+interface AcquiredMarkdownImage {
+  uri: string;
+  attachment: AttachmentMetadata;
+  preDecoded: boolean;
+}
+
+const urls = createAssistantImageAcquisitionCache<AcquiredMarkdownImage>({
+  capacity: 200,
   onRetain: ({ uri, attachment }) => {
     const release = retainAttachmentForGarbageCollection(attachment.id);
     return () => {
@@ -33,16 +40,40 @@ export interface MarkdownImageContext {
   workspaceRoot?: string;
   serverId?: string;
   filePath?: string;
+  itemTimestampMs?: number;
 }
 
-export function useMarkdownSource(text: string, context: MarkdownImageContext) {
-  const occurrenceKey = useId();
+export function useMarkdownSource(
+  text: string,
+  context: MarkdownImageContext,
+  links: {
+    commandNames?: ReadonlySet<string>;
+    forgeReferencePattern?: string;
+    destinations?: MarkdownDestinations;
+  } = {},
+  /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
+  occurrence?: string,
+) {
+  const ownOccurrence = useId();
+  const occurrenceContext = useMarkdownOccurrenceContext();
+  const occurrenceKey = occurrence ?? occurrenceContext.occurrenceKey ?? ownOccurrence;
+  const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
+  const { commandNames, forgeReferencePattern, destinations = "host" } = links;
+  const httpsOnly = destinations === "https";
+  const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
   const prepared = useMemo(
-    () => prepareMarkdownSource(text, context.workspaceRoot, { supportsSvg: isWeb }),
-    [text, context.workspaceRoot],
+    () =>
+      prepareMarkdownSource(text, workspaceRoot, {
+        supportsSvg: isWeb,
+        commandNames,
+        forgeReferencePattern,
+        destinations,
+      }),
+    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {
+    if (httpsOnly) return null;
     const resolved = resolveMarkdownPreviewImageSource({
       source,
       markdownPath: context.filePath ?? "",
@@ -60,36 +91,50 @@ export function useMarkdownSource(text: string, context: MarkdownImageContext) {
         : null,
       serverId: context.serverId,
       occurrenceKey,
+      itemTimestampMs,
       unavailableMessage: "Image unavailable",
     });
   });
   const results = useFetchQueries(
     acquisitions.map((acquisition, index) => ({
       queryKey: ["markdownImage", acquisition?.key ?? sources[index]],
-      enabled: acquisition !== null,
+      // A host that hasn't connected yet has no client. Its images stay pending until it does: the
+      // key doesn't change when the client arrives, so a read that already failed would not run
+      // again. Markdown with no host has no client to wait for and falls back to its alt text.
+      enabled: acquisition !== null && (context.client != null || !context.serverId),
       immutableWhen: () => true,
       dataShape: "value",
       gcTime: 0,
       queryFn: async () => {
         if (!acquisition) throw new Error("No image acquisition");
         return urls.acquire(acquisition.key, async () => {
-          const attachment = await acquisition.locate();
+          const { attachment, preDecoded } = await acquisition.locate();
           const uri = await resolveAttachmentPreviewUrl(attachment);
-          return { attachment, uri };
+          return { attachment, uri, preDecoded };
         });
       },
     })),
   );
+  const retainedEntries = results.flatMap((result, index) => {
+    const acquisition = acquisitions[index];
+    if (!result.data || !acquisition) return [];
+    return [{ key: acquisition.key, value: result.data }];
+  });
+  const retainedSignature = retainedEntries
+    .map((entry) => `${entry.key}\0${entry.value.uri}`)
+    .join("\u0001");
+  const retainedEntriesRef = useRef(retainedEntries);
+  retainedEntriesRef.current = retainedEntries;
   useEffect(() => {
-    const releases = results.flatMap((result, index) => {
-      const acquisition = acquisitions[index];
-      if (!result.data || !acquisition) return [];
-      const value = result.data;
-      return [urls.acquireRetained(acquisition.key, async () => value).release];
-    });
+    const releases = retainedEntriesRef.current.map(
+      ({ key, value }) => urls.acquireRetained(key, async () => value).release,
+    );
     return () => releases.forEach((release) => release());
-  }, [results, acquisitions]);
+  }, [retainedSignature]);
   const resolved = new Map<string, string>();
+  const preDecodedFlags = sources.map(
+    (_source, index) => results[index]?.data?.preDecoded === true,
+  );
   results.forEach((result, index) => {
     if (result.data) resolved.set(sources[index]!, result.data.uri);
   });
@@ -101,7 +146,7 @@ export function useMarkdownSource(text: string, context: MarkdownImageContext) {
     displayUrls.map((uri, index) => ({
       queryKey: ["markdownImageDecode", occurrenceKey, uri ?? sources[index]],
       refetchOnReconnect: true,
-      enabled: uri !== undefined,
+      enabled: uri !== undefined && !preDecodedFlags[index],
       immutableWhen: () => true,
       dataShape: "value",
       gcTime: 0,
@@ -116,8 +161,8 @@ export function useMarkdownSource(text: string, context: MarkdownImageContext) {
       canAcquire: acquisitions[index] !== null,
       url: displayUrls[index],
       acquisitionFailed: results[index].isError,
-      decodeFailed: decoded[index].isError,
-      decoded: decoded[index].data === true,
+      decodeFailed: !preDecodedFlags[index] && decoded[index].isError,
+      decoded: preDecodedFlags[index] || decoded[index].data === true,
     }),
   );
   const unavailableImages = new Set(

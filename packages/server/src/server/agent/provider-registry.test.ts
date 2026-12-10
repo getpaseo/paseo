@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
   AgentClient,
-  AgentFeature,
+  AgentDraftControls,
   AgentModelDefinition,
   AgentMode,
   AgentSessionConfig,
@@ -392,17 +391,20 @@ vi.mock("./providers/cursor-acp-agent.js", () => ({
       return true;
     }
 
-    async listFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
+    async listControls(config: AgentSessionConfig): Promise<AgentDraftControls> {
       mockState.cursorListFeaturesConfigs.push(config);
-      return [
-        {
-          type: "select",
-          id: "fast",
-          label: "Fast",
-          value: "false",
-          options: [{ id: "false", label: "Off" }],
-        },
-      ];
+      return {
+        options: config.providerOptions ?? {},
+        controls: [
+          {
+            type: "select",
+            key: "fast",
+            label: "Fast",
+            defaultValue: "false",
+            choices: [{ value: "false", label: "Off" }],
+          },
+        ],
+      };
     }
   },
 }));
@@ -642,6 +644,32 @@ test("new provider extending codex archives and unarchives its native sessions",
   ]);
 });
 
+test("launch-wrap support comes from the provider contract and follows extends", () => {
+  const registry = buildProviderRegistry(logger, {
+    isDev: true,
+    providerOverrides: {
+      "my-claude": { extends: "claude", label: "My Claude" },
+      "my-acp": { extends: "acp", label: "My ACP", command: ["my-acp", "--acp"] },
+    },
+  });
+
+  const support = Object.fromEntries(
+    Object.keys(registry).map((id) => [id, registry[id].createClient(logger).supportsLaunchWrap]),
+  );
+  expect(support).toEqual({
+    claude: true,
+    codex: true,
+    copilot: true,
+    opencode: true,
+    pi: true,
+    omp: true,
+    mock: false,
+    "mock-slow": false,
+    "my-claude": true,
+    "my-acp": true,
+  });
+});
+
 test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {
   const omp = new FakeOmp(["custom-omp"]);
   const registry = buildProviderRegistry(logger, {
@@ -705,76 +733,6 @@ test("new provider extending acp uses GenericACPAgentClient", () => {
   ]);
 });
 
-test("Hub E2E ACP provider applies exact grants for its injected MCP server", () => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      "hub-e2e": {
-        extends: "acp",
-        label: "Hub E2E",
-        command: ["hub-e2e-agent"],
-      },
-    },
-  });
-  const config = {
-    provider: "hub-e2e",
-    cwd: "/tmp/hub-e2e",
-    mcpServers: { hub: { type: "http" as const, url: "http://127.0.0.1/execution" } },
-  };
-  const toolPolicy = {
-    preapproved: [
-      { kind: "mcp" as const, server: "hub", tool: "reply" },
-      { kind: "mcp" as const, server: "hub", tool: "finish_execution" },
-    ],
-  };
-
-  expect(registry["hub-e2e"].applyToolPolicy(config, toolPolicy)).toEqual({
-    ...config,
-    toolPolicy,
-  });
-});
-
-test.each([
-  { kind: "mcp", server: "hub", tool: "*" },
-  { kind: "mcp", server: "other", tool: "finish_execution" },
-  { kind: "mcp", server: "hub", tool: "" },
-  { kind: "native", server: "hub", tool: "Bash" },
-])("Hub E2E ACP provider rejects unsupported grant $kind:$server:$tool", (grant) => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      "hub-e2e": {
-        extends: "acp",
-        label: "Hub E2E",
-        command: ["hub-e2e-agent"],
-      },
-    },
-  });
-
-  expect(() =>
-    registry["hub-e2e"].applyToolPolicy({ provider: "hub-e2e", cwd: "/tmp/hub-e2e" }, {
-      preapproved: [grant],
-    } as unknown as ToolPolicy),
-  ).toThrow(/accepts only exact MCP tool grants for the injected 'hub' server/u);
-});
-
-test("ordinary custom ACP providers remain fail-closed for exact MCP grants", () => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      "my-agent": {
-        extends: "acp",
-        label: "My Agent",
-        command: ["my-agent"],
-      },
-    },
-  });
-
-  expect(() =>
-    registry["my-agent"].applyToolPolicy(
-      { provider: "my-agent", cwd: "/tmp/my-agent" },
-      { preapproved: [{ kind: "mcp", server: "hub", tool: "finish_execution" }] },
-    ),
-  ).toThrow(/cannot preapprove exact MCP tools for unattended execution/u);
-});
-
 test("ACP provider configuration retains opaque options", () => {
   const registry = buildProviderRegistry(logger, {
     providerOverrides: {
@@ -788,6 +746,33 @@ test("ACP provider configuration retains opaque options", () => {
   });
   expect(registry["no-mcp-acp"].configuration?.providerOptions).toEqual({
     supportsMcpServers: false,
+  });
+});
+
+test("a saved legacy Codex Fast preference wins over a configured service_tier default", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: { codex: { options: { service_tier: "default", plan_mode: false } } },
+  });
+  const client = registry.codex.createClient(logger);
+
+  // The manager hands the registry a pre-v0.10 record's `fast_mode` already converted.
+  expect(client.effectiveOptions?.({ service_tier: "fast" })).toEqual({
+    service_tier: "fast",
+    plan_mode: false,
+  });
+  expect(client.effectiveOptions?.({})).toEqual({ service_tier: "default", plan_mode: false });
+});
+
+test("a configured legacy Codex Fast default supplies the service_tier default", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: { codex: { options: { fast_mode: true } } },
+  });
+  const client = registry.codex.createClient(logger);
+
+  // Removing an agent's own speed falls back to the configured Fast.
+  expect(client.effectiveOptions?.({})).toEqual({ service_tier: "fast" });
+  expect(client.effectiveOptions?.({ service_tier: "default" })).toEqual({
+    service_tier: "default",
   });
 });
 
@@ -823,7 +808,7 @@ test("cursor provider extending acp uses CursorACPAgentClient", () => {
   expect(mockState.constructorArgs.genericAcp).toEqual([]);
 });
 
-test("wrapped cursor client lists ACP features through the inner provider", async () => {
+test("wrapped cursor client lists ACP controls through the inner provider", async () => {
   const registry = buildProviderRegistry(logger, {
     providerOverrides: {
       cursor: {
@@ -837,19 +822,22 @@ test("wrapped cursor client lists ACP features through the inner provider", asyn
   const client = registry.cursor.createClient(logger);
 
   await expect(
-    client.listFeatures?.({
+    client.listControls?.({
       provider: "cursor",
       cwd: "/tmp/cursor",
     }),
-  ).resolves.toEqual([
-    {
-      type: "select",
-      id: "fast",
-      label: "Fast",
-      value: "false",
-      options: [{ id: "false", label: "Off" }],
-    },
-  ]);
+  ).resolves.toEqual({
+    controls: [
+      {
+        type: "select",
+        key: "fast",
+        label: "Fast",
+        defaultValue: "false",
+        choices: [{ value: "false", label: "Off" }],
+      },
+    ],
+    options: {},
+  });
   expect(mockState.cursorListFeaturesConfigs).toEqual([
     {
       provider: "acp",
@@ -1515,7 +1503,7 @@ describe("model merging", () => {
       models
         .find((model) => model.id === "claude-sonnet-5")
         ?.thinkingOptions?.map((option) => option.id),
-    ).toEqual(["off", "low", "medium", "high", "xhigh", "max", "ultracode"]);
+    ).toEqual(["off", "low", "medium", "high", "xhigh", "max"]);
     expect(models.find((model) => model.id === "claude-opus-5")?.thinkingOptions).toEqual([]);
     expect(models.find((model) => model.id === "custom-explicit")).toMatchObject({
       thinkingOptions: [{ id: "bespoke", label: "Bespoke", isDefault: true }],
@@ -1821,5 +1809,50 @@ describe("fetchCatalog", () => {
     expect(injectedClient.fetchCatalog).toHaveBeenCalledTimes(1);
     expect(catalog.models.map((model) => model.id)).toEqual(["catalog-model"]);
     expect(catalog.modes.map((mode) => mode.id)).toEqual(["ask"]);
+  });
+
+  test("preserves OpenCode runtime hex colorTier while inheriting static permissionTier", async () => {
+    const injectedClient = {
+      provider: "opencode",
+      capabilities: {},
+      fetchCatalog: vi.fn(async () => ({
+        models: [{ provider: "opencode", id: "model-1", label: "Model 1" }],
+        modes: [
+          { id: "plan", label: "Plan", icon: "Bot", colorTier: "#ff6b6b" },
+          { id: "build", label: "Build", icon: "Bot", colorTier: "#4ecdc4" },
+          { id: "review", label: "Review", icon: "Bot", colorTier: "#ffd166" },
+        ],
+      })),
+      isAvailable: vi.fn(async () => true),
+    } satisfies Partial<AgentClient> as AgentClient;
+
+    const registry = buildProviderRegistry(logger);
+    const catalog = await registry.opencode.fetchCatalog(
+      { cwd: "/tmp/catalog", force: false },
+      injectedClient,
+    );
+
+    expect(catalog.modes).toEqual([
+      {
+        id: "plan",
+        label: "Plan",
+        icon: "Bot",
+        colorTier: "#ff6b6b",
+        permissionTier: "planning",
+      },
+      {
+        id: "build",
+        label: "Build",
+        icon: "Bot",
+        colorTier: "#4ecdc4",
+        permissionTier: "moderate",
+      },
+      {
+        id: "review",
+        label: "Review",
+        icon: "Bot",
+        colorTier: "#ffd166",
+      },
+    ]);
   });
 });

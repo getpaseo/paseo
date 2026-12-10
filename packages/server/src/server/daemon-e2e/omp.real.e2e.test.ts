@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
 import pino from "pino";
+import semver from "semver";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -17,6 +20,7 @@ import {
 } from "../agent/providers/omp/agent.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { readLocalCredential } from "../local-credential.js";
 import { createRealProviderClients, getRealProviderConfig } from "./real-provider-test-config.js";
 
 const execFileAsync = promisify(execFile);
@@ -53,7 +57,10 @@ async function preflight(): Promise<void> {
 
 // OMP exits at startup when no model is usable at all, so the home offers one offline
 // model, and an agent on any other provider's model has no credentials.
-function createOfflineOmpHome(): string {
+function createOfflineOmpHome(
+  options: { baseUrl?: string; askTimeoutSeconds?: number } = {},
+): string {
+  const baseUrl = options.baseUrl ?? "http://127.0.0.1:9/v1";
   const home = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-offline-"));
   roots.add(home);
   const agentDir = path.join(home, ".omp", "agent");
@@ -63,7 +70,7 @@ function createOfflineOmpHome(): string {
     [
       "providers:",
       "  offline:",
-      "    baseUrl: http://127.0.0.1:9/v1",
+      `    baseUrl: ${baseUrl}`,
       "    api: openai-completions",
       "    auth: none",
       "    models:",
@@ -78,6 +85,12 @@ function createOfflineOmpHome(): string {
       "",
     ].join("\n"),
   );
+  if (options.askTimeoutSeconds !== undefined) {
+    writeFileSync(
+      path.join(agentDir, "config.yml"),
+      `ask:\n  timeout: ${options.askTimeoutSeconds}\n`,
+    );
+  }
   return home;
 }
 
@@ -113,6 +126,118 @@ async function createHarness(options: { ompHome?: string } = {}): Promise<Harnes
     subscribe: {},
   });
   return { daemon, client, cwd, paseoHomeRoot, staticDir };
+}
+
+async function installedOmpVersion(): Promise<string | null> {
+  const command = process.env.OMP_COMMAND?.trim() || "omp";
+  const { stdout } = await execFileAsync(command, ["--version"], { timeout: 10_000 });
+  return semver.coerce(stdout)?.version ?? null;
+}
+
+interface ScriptedModel {
+  baseUrl: string;
+  close(): Promise<void>;
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  let body = "";
+  for await (const chunk of request) body += String(chunk);
+  return body;
+}
+
+function sseChunk(delta: Record<string, unknown>, finishReason: string | null): string {
+  const chunk = {
+    id: "chatcmpl-scripted",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "offline-1",
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  };
+  return `data: ${JSON.stringify(chunk)}\n\n`;
+}
+
+/**
+ * An OpenAI-compatible model that calls OMP's `ask` tool once with `html`, then
+ * replies with the tool's result so the test can read what OMP received.
+ */
+async function startScriptedModel(options: {
+  askHtml?: string;
+  onSystemPrompt?: (text: string) => void;
+}): Promise<ScriptedModel> {
+  const server: Server = createServer((request, response) => {
+    void readBody(request).then((body) => {
+      const payload = JSON.parse(body || "{}") as {
+        tools?: Array<{ function?: { name?: string } }>;
+        messages?: Array<{ role?: string; content?: unknown }>;
+      };
+      const systemPrompt = payload.messages
+        ?.filter((message) => message.role === "system")
+        .map((message) => message.content)
+        .join("\n");
+      options.onSystemPrompt?.(systemPrompt ?? "");
+      const toolMessage = payload.messages?.find((message) => message.role === "tool");
+      const offersAsk = payload.tools?.some((tool) => tool.function?.name === "ask") ?? false;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (options.askHtml !== undefined && !toolMessage && offersAsk) {
+        response.write(
+          sseChunk(
+            {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_ask_1",
+                  type: "function",
+                  function: { name: "ask", arguments: JSON.stringify({ html: options.askHtml }) },
+                },
+              ],
+            },
+            null,
+          ),
+        );
+        response.write(sseChunk({}, "tool_calls"));
+      } else {
+        const result = toolMessage ? JSON.stringify(toolMessage.content) : "ok";
+        response.write(sseChunk({ role: "assistant", content: `ASK_RESULT ${result}` }, null));
+        response.write(sseChunk({}, "stop"));
+      }
+      response.end("data: [DONE]\n\n");
+      return undefined;
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+}
+
+const COLOR_FORM =
+  '<form><fieldset><legend>Which color do you prefer?</legend><label><input type="radio" name="color" value="Red" checked> Red</label><label><input type="radio" name="color" value="Blue"> Blue</label></fieldset><label>Why? <input name="why"></label></form>';
+
+async function skipUnlessOmpSendsForms(context: { skip: (note?: string) => void }): Promise<void> {
+  const version = await installedOmpVersion();
+  if (!version || semver.lt(version, "19.1.0")) {
+    context.skip(`OMP ${version ?? "unknown"} sends field-by-field ask requests, not forms`);
+  }
+}
+
+async function askWithForm(harness: Harness) {
+  const agent = await harness.client.createAgent({
+    cwd: harness.cwd,
+    title: "html-ask-form",
+    provider: "omp",
+    model: "offline/offline-1",
+    modeId: "full",
+  });
+  await harness.client.sendMessage(agent.id, "Ask me which color I prefer.");
+  const pending = await harness.client.waitForAgentUpsert(
+    agent.id,
+    (snapshot) => snapshot.pendingPermissions.length > 0,
+    60_000,
+  );
+  return { agentId: agent.id, permission: pending.pendingPermissions[0] };
 }
 
 async function closeHarness(harness: Harness): Promise<void> {
@@ -267,6 +392,41 @@ async function contextWindowUsedTokens(client: DaemonClient, agentId: string) {
 
 describe("daemon E2E (real OMP)", () => {
   test(
+    "appends Paseo instructions to the discovered OMP workspace prompt",
+    async () => {
+      const prompts: string[] = [];
+      const model = await startScriptedModel({ onSystemPrompt: (text) => prompts.push(text) });
+      try {
+        const harness = await createHarness({
+          ompHome: createOfflineOmpHome({ baseUrl: model.baseUrl }),
+        });
+        try {
+          const configDir = path.join(harness.cwd, ".omp");
+          mkdirSync(configDir);
+          writeFileSync(path.join(configDir, "APPEND_SYSTEM.md"), "OMP_WORKSPACE_PROMPT");
+          const agent = await harness.client.createAgent({
+            cwd: harness.cwd,
+            title: "system prompts",
+            provider: "omp",
+            model: "offline/offline-1",
+            systemPrompt: "PASEO_APPEND_PROMPT",
+          });
+          await harness.client.sendMessage(agent.id, "Say hi.");
+          const finish = await harness.client.waitForFinish(agent.id, TIMEOUT_MS);
+          expect(finish.status).toBe("idle");
+          expect(prompts).toEqual([expect.stringContaining("PASEO_APPEND_PROMPT")]);
+          expect(prompts[0]?.includes("OMP_WORKSPACE_PROMPT")).toBe(true);
+        } finally {
+          await closeHarness(harness);
+        }
+      } finally {
+        await model.close();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
     "an idle out-of-band follow-up starts a turn",
     async () => {
       const harness = await createHarness();
@@ -293,11 +453,13 @@ describe("daemon E2E (real OMP)", () => {
       try {
         const parent = await createAgent(harness, "follow-up-parent");
         const child = await createAgent(harness, "follow-up-child");
+        const token = readLocalCredential(harness.daemon.paseoHome)!;
         await mcp.connect(
           new StreamableHTTPClientTransport(
             new URL(
               `http://127.0.0.1:${harness.daemon.port}/mcp/agents?callerAgentId=${parent.id}`,
             ),
+            { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
           ),
         );
         const response = await mcp.callTool({
@@ -320,8 +482,10 @@ describe("daemon E2E (real OMP)", () => {
               for (const item of items) {
                 if (
                   item.type === "tool_call" &&
-                  item.agentMessage?.sender.id === child.id &&
-                  item.agentMessage.event === "finished"
+                  item.name === "agent_finished" &&
+                  item.callId.startsWith("paseo-agent-message:") &&
+                  item.detail.type === "plain_text" &&
+                  item.detail.text?.includes(child.id)
                 )
                   notifications++;
               }
@@ -425,6 +589,72 @@ describe("daemon E2E (real OMP)", () => {
         );
       } finally {
         await closeHarness(harness);
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "an OMP 19.1+ HTML ask form is answered from the question card",
+    async (context) => {
+      await skipUnlessOmpSendsForms(context);
+      const model = await startScriptedModel({ askHtml: COLOR_FORM });
+      const harness = await createHarness({
+        ompHome: createOfflineOmpHome({ baseUrl: model.baseUrl }),
+      });
+      try {
+        const { agentId, permission } = await askWithForm(harness);
+        expect(permission).toMatchObject({
+          kind: "question",
+          input: {
+            questions: [
+              {
+                question: "Which color do you prefer?",
+                header: "color",
+                options: [{ label: "Red", description: "Default" }, { label: "Blue" }],
+              },
+              { question: "Why?", header: "why", options: [] },
+            ],
+          },
+        });
+        await harness.client.respondToPermission(agentId, permission.id, {
+          behavior: "allow",
+          updatedInput: { answers: { color: "Blue", why: "calmer" } },
+        });
+        expect((await harness.client.waitForFinish(agentId, 60_000)).status).toBe("idle");
+        const reply = await readAssistantText(harness, agentId);
+        expect(reply).toContain("ASK_RESULT");
+        expect(reply).toContain("Blue");
+        expect(reply).toContain("calmer");
+      } finally {
+        await closeHarness(harness);
+        await model.close();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
+    "an OMP 19.1+ HTML ask that times out in OMP closes its question card",
+    async (context) => {
+      await skipUnlessOmpSendsForms(context);
+      const model = await startScriptedModel({ askHtml: COLOR_FORM });
+      const harness = await createHarness({
+        ompHome: createOfflineOmpHome({ baseUrl: model.baseUrl, askTimeoutSeconds: 2 }),
+      });
+      try {
+        const { agentId } = await askWithForm(harness);
+        // OMP submits the preselected answers itself and sends `cancel` for the open dialog.
+        const settled = await harness.client.waitForAgentUpsert(
+          agentId,
+          (snapshot) => snapshot.status === "idle" && snapshot.pendingPermissions.length === 0,
+          60_000,
+        );
+        expect(settled.pendingPermissions).toEqual([]);
+        expect(await readAssistantText(harness, agentId)).toContain("Red");
+      } finally {
+        await closeHarness(harness);
+        await model.close();
       }
     },
     TIMEOUT_MS,

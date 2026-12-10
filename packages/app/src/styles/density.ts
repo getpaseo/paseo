@@ -1,46 +1,72 @@
+import {
+  bySizing,
+  iconSizeFor,
+  TOOLBAR_CONTROL_HEIGHT,
+  TOUCH_TARGET,
+  type IconSize,
+  type SizingValue,
+} from "@/components/ui/control-geometry";
 import { isCompactBreakpoint } from "@/constants/layout";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
+import type { Theme } from "@/styles/theme";
 
 /**
- * Density sizes for surfaces that opt into touch sizing: rows and icons grow on compact
- * layouts and keep their desktop sizes from the `md` breakpoint up. Plain theme tokens stay
- * desktop-sized everywhere, so a surface migrates by swapping its sizes for these.
+ * Density sizes for surfaces that opt into touch sizing: rows and icons take their touch sizes
+ * where controls do (see `resolveControlSizing`) and their pointer sizes elsewhere. Plain theme
+ * tokens stay pointer-sized everywhere, so a surface migrates by swapping its sizes for these.
  *
  * Style values are Unistyles breakpoint values, resolved inside `StyleSheet.create`. Icon sizes
  * are props, so icons take them through `DensityIcon` or a `densityIconProps` mapping.
  */
 
-export type DensityIconSize = keyof typeof ICON_SIZE;
+export type DensityIconSize = IconSize;
 
-const COMPACT_ICON_SIZE: Record<DensityIconSize, number> = { xs: 14, sm: 18, md: 20, lg: 24 };
+/** A glyph that takes a different named size per sizing, such as a row icon. */
+export type DensityIconSizes =
+  | DensityIconSize
+  | { touch: DensityIconSize; pointer: DensityIconSize };
 
-// Compact layouts end where `md` begins; see `isCompactBreakpoint`.
-function byLayout<T>(compact: T, desktop: T) {
-  return { xs: compact, md: desktop };
+/** A list row such as a sidebar entry, for code that adds row heights up outside a stylesheet. */
+export const ROW_HEIGHTS = { touch: TOUCH_TARGET, pointer: 36 } satisfies SizingValue;
+/** A row in a tight group, for code that adds row heights up outside a stylesheet. */
+export const TIGHT_ROW_HEIGHTS = { touch: TOUCH_TARGET, pointer: 28 } satisfies SizingValue;
+
+/**
+ * The space between two blocks of rich text, such as Markdown paragraphs, code and images.
+ * Reading rhythm, not a touch target, so it follows the layout alone.
+ */
+export const MARKDOWN_BLOCK_GAP = { compact: 12, wide: 16 } as const;
+
+export function markdownBlockGapForLayout(isCompact: boolean): number {
+  return isCompact ? MARKDOWN_BLOCK_GAP.compact : MARKDOWN_BLOCK_GAP.wide;
 }
 
 export const density = {
   /** A list row such as a sidebar entry. */
-  rowHeight: byLayout(44, 36),
-  /** A row in a tight group, such as the sidebar's navigation rows. */
-  tightRowHeight: byLayout(36, 28),
+  rowHeight: bySizing(ROW_HEIGHTS),
+  /** A row in a tight group, such as the sidebar's navigation rows. Touch-sized it is a full row. */
+  tightRowHeight: bySizing(TIGHT_ROW_HEIGHTS),
   /** A square icon-only button that sits in a row or toolbar. */
-  iconButton: byLayout(44, 28),
-  /** The space between two blocks of rich text, such as Markdown paragraphs, code and images. */
-  blockGap: byLayout(12, 16),
+  iconButton: TOOLBAR_CONTROL_HEIGHT,
 };
 
-/** Resolves a density value for a prop, which Unistyles cannot resolve on its own. */
-export function resolveDensity<T>(rt: { breakpoint?: string }, value: { xs: T; md: T }): T {
-  return isCompactBreakpoint(rt.breakpoint) ? value.xs : value.md;
+/** Resolves a density value for a prop, reading `rt.breakpoint` only when `value` is responsive. */
+export function resolveDensity<T>(rt: { breakpoint?: string }, value: T | { xs: T; md: T }): T {
+  if (typeof value === "object" && value !== null && "xs" in value && "md" in value) {
+    return isCompactBreakpoint(rt.breakpoint) ? value.xs : value.md;
+  }
+  return value;
 }
 
 /** The width or height of a slot that holds an icon of `size`. */
-export function densityIconBox(size: DensityIconSize) {
-  return byLayout(COMPACT_ICON_SIZE[size], ICON_SIZE[size]);
+export function densityIconBox(size: DensityIconSizes) {
+  if (typeof size === "string") return bySizing(iconSizeFor(size));
+  return bySizing({
+    touch: iconSizeFor(size.touch).touch,
+    pointer: iconSizeFor(size.pointer).pointer,
+  });
 }
 
-export function densityIconSize(rt: { breakpoint?: string }, size: DensityIconSize): number {
+export function densityIconSize(rt: { breakpoint?: string }, size: DensityIconSizes): number {
   return resolveDensity(rt, densityIconBox(size));
 }
 

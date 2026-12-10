@@ -1,31 +1,22 @@
-import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-  type PressableStateCallbackType,
-} from "react-native";
-import {
-  EditingTextInput as TextInput,
-  type EditingTextInputHandle,
-} from "@/components/ui/text-input";
-import { router } from "expo-router";
-import { Server } from "lucide-react-native";
+import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { useOpenAddHost } from "@/hosts/add-host";
+import { Modal } from "@/components/ui/modal";
+import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
+import { SearchField } from "@/components/ui/search-field";
+import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { create } from "zustand";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { HostStatusDotSlot } from "@/components/hosts/host-picker";
+import { StyleSheet } from "react-native-unistyles";
+import { HostStatusDot } from "@/components/host-status-dot";
 import { isWeb } from "@/constants/platform";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import {
-  OverlayLayerProvider,
-  useGlobalWebOverlayLayer,
-  useWebOverlayRegistration,
-} from "@/lib/overlay-root";
-import { useHosts } from "@/runtime/host-runtime";
+import { resolveHostIcon } from "@/hosts/appearance";
+import { HostConnectionLine, HostIconGlyph, HostLatencyLabel } from "@/hosts/host-icon";
+import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
+import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { orderHostsLocalFirst, type HostProfile } from "@/types/host-connection";
-import { buildSettingsAddHostRoute } from "@/utils/host-routes";
 
 type HostFilter = (host: HostProfile) => boolean;
 type HostChoiceHandler = (serverId: string) => void | Promise<void>;
@@ -33,7 +24,9 @@ type HostChoiceHandler = (serverId: string) => void | Promise<void>;
 export interface ChooseHostInput {
   title?: string;
   filter?: HostFilter;
+  requireExplicitChoice?: boolean;
   onChooseHost: HostChoiceHandler;
+  onDismiss?: () => void;
   onNoHosts?: () => void;
 }
 
@@ -42,6 +35,7 @@ interface HostChoiceRequest {
   title: string;
   serverIds: string[];
   onChooseHost: HostChoiceHandler;
+  onDismiss?: () => void;
 }
 
 interface HostChooserState {
@@ -70,6 +64,7 @@ function matchesHostQuery(host: HostProfile, query: string): boolean {
 }
 
 export function useHostChooser() {
+  const openAddHost = useOpenAddHost();
   const hosts = useHosts();
   const localServerId = useLocalDaemonServerId();
   const open = useHostChooserStore((state) => state.open);
@@ -81,11 +76,15 @@ export function useHostChooser() {
       );
 
       if (availableHosts.length === 0) {
-        (input.onNoHosts ?? (() => router.push(buildSettingsAddHostRoute(Date.now()))))();
+        if (input.onNoHosts) {
+          input.onNoHosts();
+        } else {
+          openAddHost({ onDismiss: input.onDismiss });
+        }
         return false;
       }
 
-      if (availableHosts.length === 1) {
+      if (availableHosts.length === 1 && !input.requireExplicitChoice) {
         void input.onChooseHost(availableHosts[0].serverId);
         return true;
       }
@@ -94,64 +93,92 @@ export function useHostChooser() {
         title: input.title ?? "Choose host",
         serverIds: availableHosts.map((host) => host.serverId),
         onChooseHost: input.onChooseHost,
+        onDismiss: input.onDismiss,
       });
       return true;
     },
-    [hosts, localServerId, open],
+    [hosts, localServerId, open, openAddHost],
   );
 }
 
 function HostChooserRow({
+  rowId,
   host,
   active,
   onChooseHost,
 }: {
+  rowId: string;
   host: HostProfile;
   active: boolean;
   onChooseHost: (serverId: string) => void;
 }) {
-  const { theme } = useUnistyles();
+  const detectedMachineKind = useSessionStore(
+    (state) => state.sessions[host.serverId]?.serverInfo?.machineKind ?? null,
+  );
+  const resolvedIcon = resolveHostIcon({ appearance: host.appearance, detectedMachineKind });
+  const [hovered, setHovered] = useState(false);
+  const handlePointerEnter = useCallback(() => setHovered(true), []);
+  const handlePointerLeave = useCallback(() => setHovered(false), []);
   const handlePress = useCallback(() => onChooseHost(host.serverId), [host.serverId, onChooseHost]);
   const rowStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+    ({ pressed }: PressableStateCallbackType) => [
       styles.row,
       (active || hovered || pressed) && styles.rowActive,
     ],
-    [active],
+    [active, hovered],
   );
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={handlePress}
-      style={rowStyle}
-      testID={`host-chooser-row-${host.serverId}`}
+    <View
+      role={isWeb ? "none" : undefined}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
     >
-      <View style={styles.rowIconSlot}>
-        <HostStatusDotSlot serverId={host.serverId} />
-      </View>
-      <View style={styles.rowText}>
-        <Text style={styles.rowTitle} numberOfLines={1}>
-          {host.label}
-        </Text>
-        <Text style={styles.rowSubtitle} numberOfLines={1}>
-          {host.serverId}
-        </Text>
-      </View>
-      <Server size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-    </Pressable>
+      <Pressable
+        nativeID={rowId}
+        tabIndex={isWeb ? -1 : undefined}
+        role={isWeb ? "option" : undefined}
+        accessibilityRole={isWeb ? undefined : "button"}
+        aria-selected={active}
+        onPress={handlePress}
+        style={rowStyle}
+        testID={`host-chooser-row-${host.serverId}`}
+      >
+        <View style={styles.rowIconSlot}>
+          <HostStatusDot serverId={host.serverId} />
+        </View>
+        <View style={styles.rowText}>
+          <View style={styles.rowHeader}>
+            <HostIconGlyph
+              icon={resolvedIcon}
+              color={host.appearance.color}
+              size={14}
+              style={styles.rowGlyph}
+            />
+            <Text style={styles.rowTitle} numberOfLines={1}>
+              {host.label}
+            </Text>
+          </View>
+          <HostConnectionLine serverId={host.serverId} />
+        </View>
+        <View style={styles.rowTrailing}>
+          <HostLatencyLabel serverId={host.serverId} />
+        </View>
+      </Pressable>
+    </View>
   );
 }
 
 export function HostChooserModal() {
-  const { theme } = useUnistyles();
   const hosts = useHosts();
   const request = useHostChooserStore((state) => state.request);
   const close = useHostChooserStore((state) => state.close);
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const resultsScrollRef = useRef<ScrollView>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const modalLayer = useGlobalWebOverlayLayer("modal", isWeb && request != null);
+  const modalLayer = useGlobalOverlayLayer("modal", request != null);
+  const rowIdPrefix = useId();
 
   const requestHosts = useMemo(() => {
     if (!request) return [];
@@ -170,6 +197,7 @@ export function HostChooserModal() {
 
   useEffect(() => {
     if (!request) return;
+    getHostRuntimeStore().refreshActiveLatencies(request.serverIds);
     inputRef.current?.replaceText("");
     setQuery("");
     setActiveIndex(0);
@@ -182,6 +210,12 @@ export function HostChooserModal() {
     setActiveIndex(0);
   }, []);
 
+  const dismiss = useCallback(() => {
+    const currentRequest = request;
+    close();
+    currentRequest?.onDismiss?.();
+  }, [close, request]);
+
   const chooseHost = useCallback(
     (serverId: string) => {
       const currentRequest = request;
@@ -192,8 +226,8 @@ export function HostChooserModal() {
     [close, request],
   );
 
-  const handleWebOverlayKeyDown = useCallback(
-    (event: KeyboardEvent) => {
+  const handleOverlayKeyDown = useCallback(
+    (event: KeyboardInputEvent) => {
       if (
         event.key !== "ArrowDown" &&
         event.key !== "ArrowUp" &&
@@ -205,7 +239,7 @@ export function HostChooserModal() {
 
       if (event.key === "Escape") {
         event.preventDefault();
-        close();
+        dismiss();
         return true;
       }
 
@@ -231,53 +265,82 @@ export function HostChooserModal() {
       setActiveIndex(next);
       return true;
     },
-    [activeOptionIndex, chooseHost, close, options],
+    [activeOptionIndex, chooseHost, dismiss, options],
   );
-  const setWebOverlayScope = useWebOverlayRegistration({
-    active: isWeb && request != null,
+  const overlayHandle = useOverlayRegistration({
+    keys: ["Escape", "Enter", "ArrowUp", "ArrowDown"],
+    active: request != null,
     layer: modalLayer,
-    onKeyDown: handleWebOverlayKeyDown,
+    onKeyDown: handleOverlayKeyDown,
   });
+
+  const listboxId = `${rowIdPrefix}-listbox`;
+  const activeRowId = options.length > 0 ? `${rowIdPrefix}-row-${activeOptionIndex}` : undefined;
+  useEffect(() => {
+    if (!request) return;
+    scrollActiveOptionIntoView(resultsScrollRef, activeRowId);
+  }, [activeRowId, request]);
 
   if (!request) return null;
 
+  const optionRows = options.map((host, index) => (
+    <HostChooserRow
+      key={host.serverId}
+      rowId={`${rowIdPrefix}-row-${index}`}
+      host={host}
+      active={index === activeOptionIndex}
+      onChooseHost={chooseHost}
+    />
+  ));
+
+  let renderedOptionRows: React.ReactNode = optionRows;
+  if (isWeb) {
+    renderedOptionRows = createElement(
+      "div",
+      { id: listboxId, role: "listbox", "aria-label": request.title },
+      optionRows,
+    );
+  }
+
   const modal = (
-    <Modal visible transparent animationType="fade" onRequestClose={close} testID="host-chooser">
-      <View style={styles.overlay}>
-        <Pressable style={styles.backdrop} onPress={close} />
-        <View ref={setWebOverlayScope} style={styles.panel}>
-          <View style={styles.header}>
-            <Text style={styles.title}>{request.title}</Text>
-            <TextInput
-              ref={inputRef}
-              initialValue={query}
-              onChangeText={handleQueryChange}
-              placeholder="Search hosts..."
-              placeholderTextColor={theme.colors.foregroundMuted}
-              style={styles.input}
-              autoCapitalize="none"
-              autoCorrect={false}
-              testID="host-chooser-search"
-            />
+    <Modal visible transparent animationType="fade" onRequestClose={dismiss} testID="host-chooser">
+      <OverlayLayerProvider layer={modalLayer}>
+        <View style={styles.overlay}>
+          <Pressable style={styles.backdrop} onPress={dismiss} />
+          <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.panel}>
+            <View style={styles.header}>
+              <Text style={styles.title}>{request.title}</Text>
+              <View style={styles.searchRow}>
+                <SearchField
+                  ref={inputRef}
+                  value={query}
+                  onChangeText={handleQueryChange}
+                  placeholder="Search hosts..."
+                  clearAccessibilityLabel="Clear search"
+                  fullWidth
+                  role={isWeb ? "combobox" : undefined}
+                  aria-expanded={isWeb ? true : undefined}
+                  aria-controls={isWeb ? listboxId : undefined}
+                  aria-activedescendant={isWeb ? activeRowId : undefined}
+                  testID="host-chooser-search"
+                />
+              </View>
+            </View>
+            <ScrollView
+              ref={resultsScrollRef}
+              style={styles.results}
+              contentContainerStyle={styles.resultsContent}
+              keyboardShouldPersistTaps="always"
+              showsVerticalScrollIndicator={false}
+            >
+              {options.length === 0 ? (
+                <Text style={styles.emptyText}>No matching hosts</Text>
+              ) : null}
+              {renderedOptionRows}
+            </ScrollView>
           </View>
-          <ScrollView
-            style={styles.results}
-            contentContainerStyle={styles.resultsContent}
-            keyboardShouldPersistTaps="always"
-            showsVerticalScrollIndicator={false}
-          >
-            {options.length === 0 ? <Text style={styles.emptyText}>No matching hosts</Text> : null}
-            {options.map((host, index) => (
-              <HostChooserRow
-                key={host.serverId}
-                host={host}
-                active={index === activeOptionIndex}
-                onChooseHost={chooseHost}
-              />
-            ))}
-          </ScrollView>
         </View>
-      </View>
+      </OverlayLayerProvider>
     </Modal>
   );
 
@@ -318,12 +381,9 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
   },
-  input: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    padding: 0,
-    outlineStyle: "none",
-  } as object,
+  searchRow: {
+    flexDirection: "row",
+  },
   results: {
     maxHeight: 420,
   },
@@ -332,28 +392,48 @@ const styles = StyleSheet.create((theme) => ({
   },
   row: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: theme.spacing[3],
     minHeight: 56,
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[3],
   },
   rowActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
+  },
+  rowTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 20,
+    flexShrink: 0,
   },
   rowIconSlot: {
-    width: 18,
+    width: 16,
+    height: 20,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   rowText: {
     flex: 1,
     minWidth: 0,
     gap: theme.spacing[1],
   },
+  rowHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minWidth: 0,
+  },
+  rowGlyph: {
+    flexShrink: 0,
+  },
   rowTitle: {
+    flex: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    lineHeight: 20,
   },
   rowSubtitle: {
     color: theme.colors.foregroundMuted,

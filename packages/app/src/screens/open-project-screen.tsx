@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 import { View, Text, Pressable, ScrollView } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useRouter } from "expo-router";
-import { FolderOpen, Inbox, Plug, Smartphone } from "lucide-react-native";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Inbox from "lucide-react-native/icons/inbox";
+import Plug from "lucide-react-native/icons/plug";
+import Smartphone from "lucide-react-native/icons/smartphone";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
 import { CommunityLinks } from "@/components/community-links";
 import { MenuHeader } from "@/components/headers/menu-header";
@@ -19,10 +22,8 @@ import {
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import { PairDeviceModal } from "@/desktop/components/pair-device-modal";
+import { PairDeviceModal } from "@/devices";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
-
-const WINDOW_CONTENT_DATASET = { "window-content": "" };
 
 export function OpenProjectScreen() {
   const { t } = useTranslation();
@@ -62,19 +63,17 @@ export function OpenProjectScreen() {
   return (
     <View style={styles.container}>
       <MenuHeader borderless />
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        dataSet={WINDOW_CONTENT_DATASET}
-      >
-        <View style={styles.content}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        <View
+          style={[styles.content, isCompactLayout ? styles.contentCompact : styles.contentWide]}
+        >
           <View style={styles.logo}>
             <PaseoLogo size={52} />
           </View>
           {hosts.map((host) => (
             <HostError key={host.serverId} serverId={host.serverId} label={host.label} />
           ))}
-          <View style={styles.tiles}>
+          <View style={[styles.tiles, isCompactLayout ? styles.tilesCompact : styles.tilesWide]}>
             <HomeTile
               icon={FolderOpen}
               title={t("openProject.tiles.addProject.title")}
@@ -108,7 +107,12 @@ export function OpenProjectScreen() {
             ) : null}
           </View>
         </View>
-        <View style={styles.communityRow}>
+        <View
+          style={[
+            styles.communityRow,
+            isCompactLayout ? styles.communityRowCompact : styles.communityRowWide,
+          ]}
+        >
           <CommunityLinks />
         </View>
       </ScrollView>
@@ -144,6 +148,7 @@ interface HomeTileProps {
 function HomeTile({ icon: Icon, title, description, onPress, testID, accent }: HomeTileProps) {
   // useUnistyles is acceptable here: leaf component, off the hot path (home screen renders once).
   const { theme } = useUnistyles();
+  const isCompactLayout = useIsCompactFormFactor();
   const [hovered, setHovered] = useState(false);
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
@@ -153,10 +158,11 @@ function HomeTile({ icon: Icon, title, description, onPress, testID, accent }: H
   const pressableStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.tile,
+      isCompactLayout ? styles.tileCompact : styles.tileWide,
       hovered && styles.tileHovered,
       pressed && styles.tilePressed,
     ],
-    [hovered],
+    [hovered, isCompactLayout],
   );
 
   return (
@@ -192,11 +198,17 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     flexGrow: 1,
     flexShrink: 0,
-    justifyContent: { xs: "flex-start", md: "center" },
     alignItems: "center",
     gap: 0,
     padding: theme.spacing[6],
-    paddingTop: { xs: theme.spacing[12], md: theme.spacing[6] },
+  },
+  contentCompact: {
+    justifyContent: "flex-start",
+    paddingTop: theme.spacing[12],
+  },
+  contentWide: {
+    justifyContent: "center",
+    paddingTop: theme.spacing[6],
   },
   logo: {
     marginBottom: theme.spacing[8],
@@ -208,7 +220,6 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: "center",
   },
   tiles: {
-    marginTop: { xs: theme.spacing[6], md: theme.spacing[12] },
     width: "100%",
     maxWidth: 452,
     flexDirection: "row",
@@ -216,15 +227,27 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "flex-start",
     gap: theme.spacing[3],
   },
+  tilesCompact: {
+    marginTop: theme.spacing[6],
+  },
+  tilesWide: {
+    marginTop: theme.spacing[12],
+  },
   tile: {
-    width: { xs: "100%", md: 220 },
-    minHeight: { xs: 0, md: 132 },
     padding: theme.spacing[4],
     backgroundColor: theme.colors.surface1,
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.xl,
     gap: theme.spacing[3],
+  },
+  tileCompact: {
+    width: "100%",
+    minHeight: 0,
+  },
+  tileWide: {
+    width: 220,
+    minHeight: 132,
   },
   tileHovered: {
     backgroundColor: theme.colors.surface2,
@@ -248,13 +271,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   communityRow: {
     flexShrink: 0,
-    paddingBottom: {
-      xs: HEADER_INNER_HEIGHT_MOBILE + HEADER_TOP_PADDING_MOBILE + theme.spacing[2],
-      md: HEADER_INNER_HEIGHT + theme.spacing[2],
-    },
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
     gap: 0,
+  },
+  communityRowCompact: {
+    paddingBottom: HEADER_INNER_HEIGHT_MOBILE + HEADER_TOP_PADDING_MOBILE + theme.spacing[2],
+  },
+  communityRowWide: {
+    paddingBottom: HEADER_INNER_HEIGHT + theme.spacing[2],
   },
 }));

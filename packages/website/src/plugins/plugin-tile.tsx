@@ -1,5 +1,6 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
-import type { Plugin } from "./registry";
+import { useLocale } from "~/i18n";
+import { type Plugin, pluginListing } from "./registry";
 
 const SIZE_CLASS = {
   xs: "h-6 w-6 rounded-md text-xs",
@@ -9,15 +10,16 @@ const SIZE_CLASS = {
 
 /** PNG icon with a letter tile when no icon is published. */
 export function PluginTile({ plugin, size }: { plugin: Plugin; size: keyof typeof SIZE_CLASS }) {
+  const locale = useLocale();
   return (
     <div
       aria-hidden
-      className={`flex flex-shrink-0 items-center justify-center border border-white/10 bg-white/[0.06] font-medium text-white/80 ${SIZE_CLASS[size]}`}
+      className={`flex flex-shrink-0 items-center justify-center border border-hairline bg-surface-hover font-medium text-foreground/85 ${SIZE_CLASS[size]}`}
     >
       {pluginOverviewUrl(plugin.icon) ? (
         <img src={plugin.icon} alt="" className="h-full w-full rounded-[inherit] object-cover" />
       ) : (
-        plugin.name.charAt(0).toUpperCase()
+        pluginListing(plugin, locale).name.charAt(0).toUpperCase()
       )}
     </div>
   );

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
+import { resolveWorkspaceFilePaths } from "@/workspace/file-open";
 import {
   classifyAssistantFileLink,
   normalizeInlinePathTarget,
@@ -167,6 +169,15 @@ describe("classifyAssistantFileLink", () => {
     });
   });
 
+  it("classifies a bare CSV filename as a workspace candidate", () => {
+    expect(
+      classifyAssistantFileLink("report.csv", { workspaceRoot: "/Users/test/project" }),
+    ).toMatchObject({
+      kind: "ambiguousFileCandidate",
+      target: { path: "/Users/test/project/report.csv" },
+    });
+  });
+
   it("does not classify normal bare domains as file candidates", () => {
     expect(
       classifyAssistantFileLink("google.com", {
@@ -295,6 +306,24 @@ describe("parseAssistantFileLink", () => {
       lineStart: 33,
       lineEnd: undefined,
     });
+  });
+
+  it.each(["C:/repo", "\\\\host\\share\\repo"])(
+    "leaves Windows variable paths in inline code unlinked in %s",
+    (workspaceRoot) => {
+      expect(classifyAssistantFileLink("%TEMP%\\debug.md", { workspaceRoot })).toBeNull();
+      expect(classifyAssistantFileLink("%LOCALAPPDATA%/debug.md:3", { workspaceRoot })).toBeNull();
+      expect(classifyAssistantFileLink("C:\\Temp\\debug.md", { workspaceRoot })?.kind).toBe(
+        "directFile",
+      );
+    },
+  );
+
+  it("allows a literal percent-delimited directory in an authored file link", () => {
+    expect(
+      parseAssistantFileLink("%TEMP%/notes.md", { workspaceRoot: "C:/repo", explicitLink: true })
+        ?.path,
+    ).toBe("C:/repo/%TEMP%/notes.md");
   });
 
   it("parses absolute Windows hrefs inside the active workspace", () => {
@@ -610,4 +639,75 @@ describe("encoded filename line markers", () => {
       ).toBeUndefined();
     },
   );
+});
+
+describe("slash-prefixed drive links in Windows workspaces", () => {
+  it.each([
+    ["/E:/demo/repo/tools/tool.vbs", "E:/demo/repo/tools/tool.vbs", undefined],
+    ["/E:/demo/repo/docs/my%20file.md#L12", "E:/demo/repo/docs/my file.md", 12],
+    ["/E:/demo/repo/docs/guide.md:12", "E:/demo/repo/docs/guide.md", 12],
+    ["E:/demo/repo/tools/tool.vbs", "E:/demo/repo/tools/tool.vbs", undefined],
+    ["file:///E:/demo/repo/tools/tool.vbs", "E:/demo/repo/tools/tool.vbs", undefined],
+  ])("resolves %s to the workspace read target", (href, path, lineStart) => {
+    const workspaceRoot = "E:\\demo\\repo";
+    const target = parseAssistantFileLink(href, {
+      workspaceRoot,
+      decodeHref: true,
+      explicitLink: true,
+    });
+    expect(target).toMatchObject({ raw: href, path });
+    expect(target?.lineStart).toBe(lineStart);
+    expect(resolveFilePreviewReadTarget({ path: target!.path, workspaceRoot })).toEqual({
+      cwd: workspaceRoot,
+      path,
+    });
+    expect(resolveWorkspaceFilePaths({ path: target!.path, workspaceRoot })).toEqual({
+      absolutePath: path,
+      relativePath: path.slice("E:/demo/repo/".length),
+    });
+  });
+
+  it.each(["/home/demo/repo", undefined])(
+    "preserves POSIX paths with workspace %s",
+    (workspaceRoot) => {
+      expect(
+        parseAssistantFileLink("/E:/demo/repo/tools/tool.vbs", {
+          workspaceRoot,
+          decodeHref: true,
+          explicitLink: true,
+        })?.path,
+      ).toBe("/E:/demo/repo/tools/tool.vbs");
+    },
+  );
+});
+
+describe("opaque external URI schemes vs file:line references", () => {
+  it.each(["tel:5550100", "sms:5550100", "TEL:5550100", "mailto:support@example.com"])(
+    "classifies %s as an external URL instead of a file:line reference",
+    (href) => {
+      expect(
+        classifyAssistantFileLink(href, {
+          workspaceRoot: "/Users/test/project",
+          explicitLink: true,
+        }),
+      ).toEqual({ kind: "external", raw: href });
+    },
+  );
+
+  it("keeps extensionless workspace file:line references such as Makefile:12 as direct file targets", () => {
+    expect(
+      classifyAssistantFileLink("Makefile:12", {
+        workspaceRoot: "/Users/test/project",
+        explicitLink: true,
+      }),
+    ).toEqual({
+      kind: "directFile",
+      target: {
+        raw: "Makefile:12",
+        path: "/Users/test/project/Makefile",
+        lineStart: 12,
+        lineEnd: undefined,
+      },
+    });
+  });
 });

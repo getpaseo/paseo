@@ -5,6 +5,8 @@ export type MobilePanelView = "agent" | "agent-list" | "file-explorer";
 export interface MobilePanelSelection {
   target: MobilePanelView;
   revision: number;
+  /** True when motion must snap immediately without animating (e.g. uncoordinated back or layout drop). */
+  immediate?: boolean;
 }
 
 export interface DesktopSidebarState {
@@ -25,6 +27,9 @@ export const MAX_TREE_RAIL_WIDTH = 600;
 export interface PanelLayoutInput {
   isCompact: boolean;
 }
+
+/** Sidebar presentation; suspended retains an overlay while Settings covers it. */
+export type LeftSidebarPresentation = "overlay" | "dock" | "hidden" | "suspended";
 
 export interface PanelCoreState {
   mobilePanel: MobilePanelSelection;
@@ -61,11 +66,58 @@ export function selectIsCompactFileExplorerOpen(state: PanelCoreState): boolean 
 export function setMobilePanelTarget(
   selection: MobilePanelSelection,
   target: MobilePanelView,
+  options?: { immediate?: boolean },
 ): MobilePanelSelection {
-  if (selection.target === target) {
+  const immediate = options?.immediate ?? false;
+  if (selection.target === target && !immediate) {
     return selection;
   }
-  return { target, revision: selection.revision + 1 };
+  return {
+    target,
+    revision: selection.revision + 1,
+    ...(immediate ? { immediate: true } : {}),
+  };
+}
+
+/**
+ * Only an overlay or suspended sidebar holds `agent-list`. A docked or hidden sidebar drops it, so
+ * a stale target cannot resurface the overlay on the next collapse. Always invalidate in-flight
+ * gestures, even when an opening swipe has not committed `agent-list` yet.
+ */
+export function dropOverlayAgentList(selection: MobilePanelSelection): MobilePanelSelection {
+  return {
+    target: selection.target === "agent-list" ? "agent" : selection.target,
+    revision: selection.revision + 1,
+    immediate: true,
+  };
+}
+
+/**
+ * Reconciles transient overlay targets against the solved shell placements in one atomic update.
+ * Drops any overlay target whose region no longer presents as an overlay (or suspended behind
+ * compact Settings), and bumps revision with `immediate: true` when leading loses overlay
+ * eligibility so in-flight opening gestures are invalidated immediately.
+ */
+export function reconcileOverlayTarget(
+  selection: MobilePanelSelection,
+  input: {
+    allowLeading: boolean;
+    allowTrailing: boolean;
+    invalidateLeadingGesture: boolean;
+  },
+): MobilePanelSelection {
+  const dropLeading = !input.allowLeading && selection.target === "agent-list";
+  const dropTrailing = !input.allowTrailing && selection.target === "file-explorer";
+  const nextTarget: MobilePanelView = dropLeading || dropTrailing ? "agent" : selection.target;
+  const mustInvalidate = input.invalidateLeadingGesture && !input.allowLeading;
+  if (nextTarget === selection.target && !mustInvalidate) {
+    return selection;
+  }
+  return {
+    target: nextTarget,
+    revision: selection.revision + 1,
+    immediate: true,
+  };
 }
 
 const ExplorerTabSchema = z.enum(["changes", "files", "pr"]);

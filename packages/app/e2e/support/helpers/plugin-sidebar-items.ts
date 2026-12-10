@@ -4,18 +4,41 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { openCommandCenter } from "./command-center";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 export const SHOWCASE_PLUGIN_ID = "sidebar-showcase";
 export const LEGACY_PLUGIN_ID = "legacy-sidebar";
 export const BOTS_PLUGIN_ID = "sidebar-bots";
+
+export async function approveSidebarPluginsInUi(
+  page: Page,
+  extraPluginIds: readonly string[] = [],
+): Promise<void> {
+  await approveClientPluginsInUi(page, [
+    SHOWCASE_PLUGIN_ID,
+    LEGACY_PLUGIN_ID,
+    BOTS_PLUGIN_ID,
+    ...extraPluginIds,
+  ]);
+}
 export const WIDE = { width: 1440, height: 900 };
 export const COMPACT = { width: 390, height: 844 };
 
 /** A plugin written against the current API: a screen, header and footer items, a command. */
 const SHOWCASE_SOURCE = `import React from "react";
 import { Pressable, Text, View } from "react-native";
+import { useWorkspaces } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
+
+function WorkspacesScreen({ theme }) {
+  const workspaces = useWorkspaces();
+  return (
+    <View style={{ flex: 1, padding: 24, gap: 8 }}>
+      {workspaces.map((ref) => <Text key={ref.id} style={{ color: theme.colors.foreground }}>{"Workspace " + ref.id}</Text>)}
+    </View>
+  );
+}
 
 function DeploysScreen({ theme }) {
   return <View style={{ flex: 1, padding: 24 }}><Text style={{ color: theme.colors.foreground }}>Deploys screen body</Text></View>;
@@ -44,7 +67,7 @@ function DeploysItem({ theme, currentScreen, openScreen }) {
 
 function SyncDetails({ theme, layout, close, openScreen }) {
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ padding: 12, gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Sync details</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Presentation: {layout.compact ? "compact" : "wide"}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Open deploys from popover" onPress={() => openScreen({ screenId: "deploys" })}><Text style={{ color: theme.colors.foreground }}>Open deploys</Text></Pressable>
@@ -63,11 +86,13 @@ function Broken() {
 
 export default function contribute(client) {
   client.addScreen({ id: "deploys", title: "Deploys", Component: DeploysScreen });
+  client.addScreen({ id: "workspaces", title: "Workspaces", Component: WorkspacesScreen });
   client.addSidebarHeaderItem({ id: "deploys", title: "Deploys", Component: DeploysItem });
   client.addSidebarHeaderItem({ id: "broken", title: "Broken header", Component: Broken });
   client.addSidebarFooterItem({ id: "sync", title: "Sync", Component: SyncItem });
   client.addSidebarFooterItem({ id: "broken", title: "Broken footer", Component: Broken });
   client.addCommandCenterItem({ id: "open-deploys", title: "Open deploys", icon: "Rocket", context: "global", onSelect: (ctx) => ctx.openScreen({ screenId: "deploys" }) });
+  client.addCommandCenterItem({ id: "open-workspaces", title: "Open plugin workspaces", icon: "List", context: "global", onSelect: (ctx) => ctx.openScreen({ screenId: "workspaces" }) });
   return () => {};
 }
 `;
@@ -85,6 +110,7 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { SidebarRow, SidebarSeparator } from "@getpaseo/plugin/client/ui";
 
 const BOTS = [
+  { id: "bot-0", name: "Bot 0" },
   { id: "bot-1", name: "Bot 1" },
   { id: "bot-2", name: "Bot 2" },
 ];
@@ -107,7 +133,7 @@ const botMenus = {};
 function botMenu(bot) {
   botMenus[bot.id] ??= function BotMenu({ theme, close }) {
     return (
-      <View style={{ gap: 8 }}>
+      <View style={{ padding: 12, gap: 8 }}>
         <Text style={{ color: theme.colors.foreground }}>{bot.name + " options"}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={"Close " + bot.name + " options"} onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
       </View>
@@ -126,7 +152,7 @@ function MoreButton({ theme, bot, onPress }) {
 
 function BotStatus({ theme, close }) {
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ padding: 12, gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Bot status details</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Close bot status" onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
     </View>
@@ -224,6 +250,42 @@ export async function installSidebarPlugins() {
       await Promise.all(
         directories.map((directory) => rm(directory, { recursive: true, force: true })),
       );
+    },
+  };
+}
+
+export async function installExtraHeaderPlugin(id = "extra-sidebar-nav") {
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const directory = await mkdtemp(path.join(tmpdir(), `paseo-${id}-`));
+  const source = `import React from "react";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
+const EXTRA_ROWS = ["Extra 1", "Extra 2", "Extra 3", "Extra 4"];
+function ExtraItems() {
+  return (
+    <>
+      {EXTRA_ROWS.map((title, index) => (
+        <SidebarRow key={title} id={"extra-" + (index + 1)} icon="Blocks" label={title} onPress={() => {}} />
+      ))}
+    </>
+  );
+}
+export default function contribute(client) {
+  client.addSidebarHeaderItem({ id: "extra", title: "Extra nav", Component: ExtraItems });
+  return () => {};
+}
+`;
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id, requirements: pluginRequirements }),
+  );
+  await writeFile(path.join(directory, "index.client.tsx"), source);
+  await client.installDirectoryPlugin(directory);
+  return {
+    id,
+    async cleanup() {
+      await client.removePlugin(id);
+      await client.close();
+      await rm(directory, { recursive: true, force: true });
     },
   };
 }

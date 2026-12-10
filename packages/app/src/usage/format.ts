@@ -1,7 +1,8 @@
 import type { TFunction } from "i18next";
 import { i18n } from "@/i18n/i18next";
+import { formatTimeOfDay, localCalendarDaysBetween } from "@/utils/time";
 import type { UsageDisplayAs } from "./preferences";
-import type { UsageBalanceUnit } from "./types";
+import type { UsageBalanceUnit, UsageReportEntry } from "./types";
 
 const providerUsageLabels = {
   session: { label: "Session", key: "providerUsage.labels.session" },
@@ -11,6 +12,11 @@ const providerUsageLabels = {
   credits: { label: "Credits", key: "providerUsage.labels.credits" },
   monthly_credits: { label: "Monthly credits", key: "providerUsage.labels.monthlyCredits" },
 } as const;
+
+/** The source, with the account when the report names one: "Claude (work)". */
+export function formatUsageAccountName(entry: UsageReportEntry): string {
+  return entry.account.label ? `${entry.sourceLabel} (${entry.account.label})` : entry.sourceLabel;
+}
 
 export function formatProviderUsageLabel(id: string, label: string, t: TFunction = i18n.t): string {
   const reviewPrefix = "Code review · ";
@@ -50,7 +56,17 @@ export function formatDisplayPct(
     : t("providerUsage.values.remaining", { amount: percentage });
 }
 
-type RelativeDuration = { unit: "now" } | { unit: "minutes" | "hours" | "days"; count: number };
+type DurationUnit = "minutes" | "hours" | "days";
+interface DurationPart {
+  unit: DurationUnit;
+  count: number;
+}
+/** Two units, floored, so a countdown keeps moving: "2d 23h", "4h 59m", "37m". */
+type RelativeDuration = { kind: "now" } | { kind: "remaining"; parts: DurationPart[] };
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
 
 function formatCount(value: number): string {
   return new Intl.NumberFormat(i18n.resolvedLanguage).format(value);
@@ -59,35 +75,35 @@ function formatCount(value: number): string {
 function relativeDuration(iso: string, now: number): RelativeDuration | null {
   const diffMs = new Date(iso).getTime() - now;
   if (!Number.isFinite(diffMs)) return null;
-  if (diffMs <= 0) return { unit: "now" };
-  const diffMinutes = Math.floor(diffMs / 60_000);
-  const diffHours = Math.floor(diffMinutes / 60);
-  const diffDays = Math.floor(diffHours / 24);
-  if (diffDays > 0) return { unit: "days", count: diffDays };
-  if (diffHours > 0) return { unit: "hours", count: diffHours };
-  return { unit: "minutes", count: diffMinutes };
+  if (diffMs <= 0) return { kind: "now" };
+  const days = Math.floor(diffMs / DAY_MS);
+  const hours = Math.floor((diffMs % DAY_MS) / HOUR_MS);
+  const minutes = Math.floor((diffMs % HOUR_MS) / MINUTE_MS);
+  if (days === 1 && hours === 0) return remaining({ unit: "hours", count: 24 });
+  if (days > 0) return remaining({ unit: "days", count: days }, { unit: "hours", count: hours });
+  if (hours > 0)
+    return remaining({ unit: "hours", count: hours }, { unit: "minutes", count: minutes });
+  return remaining({ unit: "minutes", count: minutes });
 }
 
-function formatRelativeDuration(duration: RelativeDuration, t: TFunction): string | null {
-  switch (duration.unit) {
-    case "now":
-      return null;
-    case "days":
-      return t("providerUsage.duration.days", {
-        count: duration.count,
-        value: formatCount(duration.count),
-      });
-    case "hours":
-      return t("providerUsage.duration.hours", {
-        count: duration.count,
-        value: formatCount(duration.count),
-      });
-    case "minutes":
-      return t("providerUsage.duration.minutes", {
-        count: duration.count,
-        value: formatCount(duration.count),
-      });
-  }
+/** The major unit, plus the minor one unless it is zero. */
+function remaining(major: DurationPart, minor?: DurationPart): RelativeDuration {
+  return { kind: "remaining", parts: minor && minor.count > 0 ? [major, minor] : [major] };
+}
+
+function formatDurationPart(part: DurationPart, t: TFunction): string {
+  return t(`providerUsage.duration.${part.unit}`, {
+    count: part.count,
+    value: formatCount(part.count),
+  });
+}
+
+function formatRelativeDuration(
+  duration: Extract<RelativeDuration, { kind: "remaining" }>,
+  t: TFunction,
+): string {
+  const [first, second] = duration.parts.map((part) => formatDurationPart(part, t));
+  return second ? t("providerUsage.duration.pair", { first, second }) : first;
 }
 
 export function formatResetLabel(
@@ -99,10 +115,53 @@ export function formatResetLabel(
   if (!iso) return null;
   const rel = relativeDuration(iso, now);
   if (!rel) return null;
-  if (rel.unit === "now" && retained) return t("providerUsage.timing.resetTimePassed");
-  if (rel.unit === "now") return t("providerUsage.timing.resettingNow");
-  const duration = formatRelativeDuration(rel, t);
-  return duration ? t("providerUsage.timing.resetsIn", { duration }) : null;
+  if (rel.kind === "now" && retained) return t("providerUsage.timing.resetTimePassed");
+  if (rel.kind === "now") return t("providerUsage.timing.resettingNow");
+  return t("providerUsage.timing.resetsIn", { duration: formatRelativeDuration(rel, t) });
+}
+
+/** How long until a failed report is retried; nothing once that time has come. */
+export function formatRetryLabel(iso: string, now: number, t: TFunction = i18n.t): string | null {
+  const rel = relativeDuration(iso, now);
+  if (rel?.kind !== "remaining") return null;
+  return t("providerUsage.timing.retryingIn", { duration: formatRelativeDuration(rel, t) });
+}
+
+/** Muted inline notice shown after an explicit Refresh hits a transient deferred cooldown. */
+export function formatDeferredRetryLabel(
+  iso: string,
+  now: number,
+  t: TFunction = i18n.t,
+): string | null {
+  const rel = relativeDuration(iso, now);
+  if (rel?.kind !== "remaining") return null;
+  return t("providerUsage.timing.deferredRetry", { duration: formatRelativeDuration(rel, t) });
+}
+
+/**
+ * A clock time today, a weekday for the next six calendar days, and a weekday plus date after that.
+ * Names follow the app language. The clock uses the device's 12/24h preference.
+ * Nothing for a time that has passed, where the countdown already says so.
+ */
+export function formatResetTime(
+  iso: string | null | undefined,
+  now = Date.now(),
+  t: TFunction = i18n.t,
+): string | null {
+  if (!iso) return null;
+  const at = new Date(iso);
+  const diffMs = at.getTime() - now;
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return null;
+  const time = formatTimeOfDay(at);
+  const locale = i18n.resolvedLanguage;
+  const dayDiff = localCalendarDaysBetween(new Date(now), at);
+  if (dayDiff === 0) return time;
+  if (dayDiff <= 6) {
+    const weekday = at.toLocaleDateString(locale, { weekday: "short" });
+    return t("providerUsage.timing.resetsAtWeekday", { weekday, time });
+  }
+  const date = at.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" });
+  return t("providerUsage.timing.resetsAtDate", { date, time });
 }
 
 export function formatRunsOutLabel(
@@ -110,12 +169,8 @@ export function formatRunsOutLabel(
   now = Date.now(),
   t: TFunction = i18n.t,
 ): string | null {
-  if (!iso) return null;
-  const rel = relativeDuration(iso, now);
-  if (!rel) return null;
-  if (rel.unit === "now") return t("providerUsage.timing.runsOutNow");
-  const duration = formatRelativeDuration(rel, t);
-  return duration ? t("providerUsage.timing.runsOutIn", { duration }) : null;
+  const time = formatResetTime(iso, now, t);
+  return time ? t("providerUsage.timing.runsOutAt", { time }) : null;
 }
 
 export function formatAgo(
@@ -149,10 +204,19 @@ export function formatAgo(
 }
 
 /** A balance amount as the app's language writes it: "$1,234.50", "12,345". */
-export function formatAmount(value: number, unit: UsageBalanceUnit, locale?: string): string {
+export function formatAmount(
+  value: number,
+  unit: UsageBalanceUnit,
+  locale: string | undefined = i18n.resolvedLanguage,
+): string {
   switch (unit) {
     case "usd":
-      return new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(value);
+      return new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+        // A spend under a dollar keeps the cents rounding would erase: "$0.0123".
+        maximumFractionDigits: value !== 0 && Math.abs(value) < 1 ? 4 : 2,
+      }).format(value);
     case "tokens":
       return new Intl.NumberFormat(locale, {
         notation: "compact",
@@ -161,4 +225,30 @@ export function formatAmount(value: number, unit: UsageBalanceUnit, locale?: str
     default:
       return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
   }
+}
+
+/**
+ * A balance amount in a few characters, for the sidebar: "$14", "$12.50", "$1.2K", "420", "12K".
+ * Thousands are abbreviated, and whole dollars drop their cents.
+ */
+export function formatShortAmount(
+  value: number,
+  unit: UsageBalanceUnit,
+  locale: string | undefined = i18n.resolvedLanguage,
+): string {
+  const currency: Intl.NumberFormatOptions =
+    unit === "usd" ? { style: "currency", currency: "USD" } : {};
+  if (unit === "tokens" || Math.abs(value) >= 1000) {
+    return new Intl.NumberFormat(locale, {
+      ...currency,
+      notation: "compact",
+      maximumFractionDigits: 1,
+    }).format(value);
+  }
+  const fractionDigits = Number.isInteger(value) ? 0 : 2;
+  return new Intl.NumberFormat(locale, {
+    ...currency,
+    minimumFractionDigits: unit === "usd" ? fractionDigits : 0,
+    maximumFractionDigits: fractionDigits,
+  }).format(value);
 }

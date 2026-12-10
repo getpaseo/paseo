@@ -1,8 +1,15 @@
 import {
+  shellOverlayToMobilePanelTarget,
+  useEffectiveOverlay,
+  useLeadingRegionLayout,
+} from "@/shell-layout/provider";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import { subscribeMobilePanelSelection } from "./selection";
+
+import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,7 +17,13 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Keyboard, useWindowDimensions } from "react-native";
+import {
+  createSettledPanelStore,
+  SettledPanelContext,
+  useIsMobilePanelActive,
+  useSettledMobilePanel,
+} from "./settled-panel";
+import { Keyboard } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import {
   cancelAnimation,
@@ -21,7 +34,8 @@ import {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
-import { isNative } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
+import { hasSoftwareKeyboard } from "@/keyboard";
 import {
   usePanelStore,
   type MobilePanelSelection,
@@ -52,7 +66,6 @@ interface MobilePanelsRuntime {
   rightOpenGestureRef: RefObject<GestureType | undefined>;
   updateGesture: (startedRevision: number, nextPosition: number) => boolean;
   setOpenGestureBlocked: (owner: symbol, blocked: boolean) => void;
-  windowWidth: number;
 }
 
 interface BeginGestureInput {
@@ -66,11 +79,14 @@ interface FinishGestureInput {
 }
 
 const MobilePanelsContext = createContext<MobilePanelsRuntime | null>(null);
-const MobilePanelActiveContext = createContext<MobilePanelView>("agent");
 
 export function MobilePanelsProvider({ children }: { children: ReactNode }) {
-  const { width: windowWidth } = useWindowDimensions();
-  const initialSelection = useRef(usePanelStore.getState().mobilePanel).current;
+  const leading = useLeadingRegionLayout();
+  const effectiveOverlay = useEffectiveOverlay();
+  const viewport = useViewportSnapshot();
+  const leadingDisallowsOverlay = !leading.suspended && leading.placement !== "overlay";
+  const prevViewportRef = useRef(viewport);
+  const [initialSelection] = useState(() => usePanelStore.getState().mobilePanel);
   const position = useSharedValue(getMobilePanelAnchor(initialSelection.target));
   const motionState = useSharedValue(createMobilePanelMotionState(initialSelection));
   const openGesturesBlocked = useSharedValue(false);
@@ -78,7 +94,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leftOpenGestureRef = useRef<GestureType | undefined>(undefined);
   const leftCloseGestureRef = useRef<GestureType | undefined>(undefined);
   const rightOpenGestureRef = useRef<GestureType | undefined>(undefined);
-  const [activePanel, setActivePanel] = useState(initialSelection.target);
+  const [settledPanel] = useState(() => createSettledPanelStore(initialSelection));
 
   const setOpenGestureBlocked = useCallback(
     (owner: symbol, blocked: boolean) => {
@@ -92,16 +108,19 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [openGesturesBlocked],
   );
 
-  const publishActivePanel = useCallback((panel: MobilePanelView, revision: number) => {
-    const selection = usePanelStore.getState().mobilePanel;
-    if (selection.revision !== revision || selection.target !== panel) {
-      return;
-    }
-    if (isNative && panel !== "agent") {
-      Keyboard.dismiss();
-    }
-    setActivePanel(panel);
-  }, []);
+  const publishActivePanel = useCallback(
+    (panel: MobilePanelView, revision: number) => {
+      const selection = usePanelStore.getState().mobilePanel;
+      if (selection.revision !== revision || selection.target !== panel) {
+        return;
+      }
+      if (hasSoftwareKeyboard && panel !== "agent") {
+        Keyboard.dismiss();
+      }
+      settledPanel.setState({ target: panel, revision });
+    },
+    [settledPanel],
+  );
 
   useAnimatedReaction(
     () => ({ motionState: motionState.value, position: position.value }),
@@ -122,6 +141,11 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const animateTransition = useCallback(
     (transition: MobilePanelTransition) => {
       "worklet";
+      if (transition.snapTarget) {
+        cancelAnimation(position);
+        position.value = getMobilePanelAnchor(transition.snapTarget);
+        return;
+      }
       if (!transition.animationTarget) {
         return;
       }
@@ -151,15 +175,52 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [animateTransition, motionState],
   );
 
-  useEffect(() => {
-    return usePanelStore.subscribe((state, previousState) => {
-      const selection = state.mobilePanel;
-      if (selection === previousState.mobilePanel) {
-        return;
+  const snapToTargetOnUI = useCallback(
+    (target: MobilePanelView, revision: number) => {
+      "worklet";
+      const transition = transitionMobilePanel(motionState.value, {
+        type: "viewport.snap",
+        target,
+        revision,
+      });
+      motionState.value = transition.state;
+      animateTransition(transition);
+    },
+    [animateTransition, motionState],
+  );
+
+  // Whenever ViewportSnapshot changes (rotate, fold, resize) or leading stops presenting as an
+  // overlay (e.g. docking on toggle), synchronously cancel any in-flight animation or mid-swipe
+  // gesture and snap directly to the new settled ShellLayout anchor.
+  useLayoutEffect(() => {
+    const viewportChanged = prevViewportRef.current !== viewport;
+    prevViewportRef.current = viewport;
+    if (!viewportChanged && !leadingDisallowsOverlay) {
+      return;
+    }
+    const selection = usePanelStore.getState().mobilePanel;
+    const settledTarget = shellOverlayToMobilePanelTarget(effectiveOverlay);
+    scheduleOnUI(snapToTargetOnUI, settledTarget, selection.revision);
+    if (
+      settledPanel.getState().target !== settledTarget ||
+      settledPanel.getState().revision !== selection.revision
+    ) {
+      settledPanel.setState({ target: settledTarget, revision: selection.revision });
+    }
+  }, [effectiveOverlay, leadingDisallowsOverlay, settledPanel, snapToTargetOnUI, viewport]);
+
+  useLayoutEffect(() => {
+    return subscribeMobilePanelSelection((selection) => {
+      if (selection.immediate) {
+        publishActivePanel(selection.target, selection.revision);
+        if (isWeb) {
+          applySelection(selection);
+          return;
+        }
       }
       scheduleOnUI(applySelection, selection);
     });
-  }, [applySelection]);
+  }, [applySelection, publishActivePanel]);
 
   const beginGesture = useCallback(
     ({ origin }: BeginGestureInput): number => {
@@ -223,7 +284,6 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       rightOpenGestureRef,
       updateGesture,
       setOpenGestureBlocked,
-      windowWidth,
     }),
     [
       beginGesture,
@@ -233,15 +293,12 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       position,
       setOpenGestureBlocked,
       updateGesture,
-      windowWidth,
     ],
   );
 
   return (
     <MobilePanelsContext.Provider value={value}>
-      <MobilePanelActiveContext.Provider value={activePanel}>
-        {children}
-      </MobilePanelActiveContext.Provider>
+      <SettledPanelContext.Provider value={settledPanel}>{children}</SettledPanelContext.Provider>
     </MobilePanelsContext.Provider>
   );
 }
@@ -255,13 +312,30 @@ export function useMobilePanelsRuntime(): MobilePanelsRuntime {
   return context;
 }
 
-export function useIsMobilePanelActive(panel: MobilePanelView): boolean {
-  return useContext(MobilePanelActiveContext) === panel;
+/**
+ * The panel pans a surface inside the panels can block. A sheet portaled above the panels has none.
+ */
+export function useMobilePanelGestureRefs(): readonly RefObject<GestureType | undefined>[] {
+  const context = useContext(MobilePanelsContext);
+  const leftOpen = context?.leftOpenGestureRef;
+  const leftClose = context?.leftCloseGestureRef;
+  const rightOpen = context?.rightOpenGestureRef;
+  return useMemo(
+    () => (leftOpen && leftClose && rightOpen ? [leftOpen, leftClose, rightOpen] : []),
+    [leftOpen, leftClose, rightOpen],
+  );
 }
+
+/** The resolved left sidebar width shared by the dock, the overlay, and their gestures. */
+export function useLeftPanelWidth(): number {
+  return useLeadingRegionLayout().width;
+}
+
+export { useIsMobilePanelActive, useSettledMobilePanel };
 
 export function useBlockMobilePanelOpenGestures(blocked: boolean): void {
   const { setOpenGestureBlocked } = useMobilePanelsRuntime();
-  const owner = useRef(Symbol("mobile-panel-open-gesture-blocker")).current;
+  const [owner] = useState(() => Symbol("mobile-panel-open-gesture-blocker"));
 
   useLayoutEffect(() => {
     setOpenGestureBlocked(owner, blocked);

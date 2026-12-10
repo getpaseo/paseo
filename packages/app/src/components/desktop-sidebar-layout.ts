@@ -1,40 +1,29 @@
-import { EXPLORER_WORKSPACE_MIN_WIDTH } from "@/components/explorer-sidebar-layout";
-import { SETTINGS_DESKTOP_SPLIT_MIN_WIDTH } from "@/constants/layout";
+import { MIN_DESKTOP_CENTER_WIDTH } from "@/shell-layout/viewport-model";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 
-const MIN_DESKTOP_CENTER_WIDTH = 400;
+export { MIN_DESKTOP_CENTER_WIDTH };
 
-export function resolveDesktopSidebarVisibility(input: {
-  chromeEnabled: boolean;
-  isCompactLayout: boolean;
-  isMounted: boolean;
-  isOpen: boolean;
-  canShare: boolean;
-}): boolean {
-  return (
-    input.chromeEnabled &&
-    !input.isCompactLayout &&
-    input.isMounted &&
-    input.isOpen &&
-    input.canShare
-  );
+/**
+ * The overlay sidebar starts at the window's left edge, over the workspace's safe-area padding, so
+ * its content takes the left inset itself. The dock sits inside app chrome, which already pads it.
+ */
+export function resolveDesktopSidebarInsetLeft(input: {
+  overlay: boolean;
+  safeAreaLeft: number;
+}): number {
+  return input.overlay ? input.safeAreaLeft : 0;
 }
 
-export function resolveDesktopAppChromeLayout(input: {
-  desktopSidebarRendered: boolean;
-  hasTopLeftWindowControls: boolean;
-  sidebarControlsEnabled: boolean;
-}) {
-  const sidebarOwnsTopLeft = input.desktopSidebarRendered && input.hasTopLeftWindowControls;
-  let sidebarToggleOwner: "none" | "window" | "content" = "none";
-  if (input.sidebarControlsEnabled) {
-    sidebarToggleOwner = input.hasTopLeftWindowControls ? "window" : "content";
-  }
-  return {
-    sidebarCorners: sidebarOwnsTopLeft ? ("top-left" as const) : ("none" as const),
-    contentCorners: sidebarOwnsTopLeft ? ("top-right" as const) : ("both" as const),
-    sidebarToggleOwner,
-  };
+/**
+ * The overlay sidebar also starts at the window's top edge, over the layout surface's top padding,
+ * so it takes the window's top inset. The dock reads the inset the surface leaves its content.
+ */
+export function resolveDesktopSidebarInsetTop(input: {
+  overlay: boolean;
+  safeAreaTop: number;
+  windowSafeAreaTop: number;
+}): number {
+  return input.overlay ? input.windowSafeAreaTop : input.safeAreaTop;
 }
 
 function resolveDesktopPanelWidth(input: {
@@ -63,25 +52,10 @@ export function resolveDesktopSidebarWidth(input: {
   });
 }
 
-export function resolveDesktopAppContentMinimum(input: {
-  isSettingsRoute: boolean;
-  explorerVisible?: boolean;
-}): number {
-  if (input.isSettingsRoute) return SETTINGS_DESKTOP_SPLIT_MIN_WIDTH;
-  return input.explorerVisible ? EXPLORER_WORKSPACE_MIN_WIDTH : 0;
-}
-
-export function canDesktopAppSidebarShare(input: {
-  contentMinimumWidth: number;
-  requestedSidebarWidth: number;
-  viewportWidth: number;
-}): boolean {
-  return (
-    input.viewportWidth -
-      resolveDesktopSidebarWidth({
-        requestedWidth: input.requestedSidebarWidth,
-        viewportWidth: input.viewportWidth,
-      }) >=
-    input.contentMinimumWidth
-  );
+export function resolveSidebarActivity(
+  visible: boolean,
+  compact: boolean,
+  mobileActive: boolean,
+): boolean {
+  return visible && (!compact || mobileActive);
 }
