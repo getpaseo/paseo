@@ -195,13 +195,30 @@ const BEFORE_RESULT_KEYS = {
   "command.run.before": new Set(Object.keys(beforeSchemas["command.run.before"].shape)),
 };
 const CAPABILITY_RESULT_KEYS = new Set(Object.keys(sessionOpenCapabilitiesSchema.shape));
+const LAUNCH_CONTROL_HOOK_FIELDS = new Set([
+  "wrap",
+  "env",
+  "mcpServers",
+  "appendSystemPrompt",
+  "tools",
+]);
 
-function warnUnknownKeys(label: string, value: unknown, allowedKeys: ReadonlySet<string>): void {
+function warnUnknownKeys(
+  label: string,
+  value: unknown,
+  allowedKeys: ReadonlySet<string>,
+  rejectLaunchControl = false,
+): void {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
   const unknown = Object.keys(value).filter((key) => !allowedKeys.has(key));
-  if (unknown.length > 0) {
-    console.warn(`[Plugins] ${label} ignored unknown fields: ${unknown.join(", ")}`);
+  if (unknown.length === 0) return;
+  if (rejectLaunchControl) {
+    const unsupportedControl = unknown.filter((key) => LAUNCH_CONTROL_HOOK_FIELDS.has(key));
+    if (unsupportedControl.length > 0) {
+      throw new Error(`${label} does not support ${unsupportedControl.join(", ")}`);
+    }
   }
+  console.warn(`[Plugins] ${label} ignored unknown fields: ${unknown.join(", ")}`);
 }
 
 function warnUnknownBeforeResultKeys(name: keyof PluginWireBeforeRequests, value: unknown): void {
@@ -209,11 +226,11 @@ function warnUnknownBeforeResultKeys(name: keyof PluginWireBeforeRequests, value
   if (name === "worktree.create.before") {
     const kind = Reflect.get(value, "kind");
     if (typeof kind === "string" && Object.hasOwn(WORKTREE_RESULT_KEYS_BY_KIND, kind)) {
-      warnUnknownKeys(`${name} (${kind})`, value, WORKTREE_RESULT_KEYS_BY_KIND[kind]);
+      warnUnknownKeys(`${name} (${kind})`, value, WORKTREE_RESULT_KEYS_BY_KIND[kind], true);
     }
     return;
   }
-  warnUnknownKeys(name, value, BEFORE_RESULT_KEYS[name]);
+  warnUnknownKeys(name, value, BEFORE_RESULT_KEYS[name], true);
   if (name === "agent.open.before") {
     warnUnknownKeys(
       "agent.open.before capabilities",

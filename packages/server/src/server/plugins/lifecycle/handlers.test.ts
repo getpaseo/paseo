@@ -516,6 +516,26 @@ test("before hook results strip and warn on unknown keys across all 6 hooks whil
     expect(cmdRes).toEqual({ ...cmdReq, env: { B: "2" } });
 
     expect(warn.mock.calls.length).toBeGreaterThanOrEqual(5);
+
+    // Launch-control fields on hooks that do not support them must fail closed instead of stripping.
+    await expect(
+      validateBeforeResult("agent.create.before", createReq, {
+        ...createReq,
+        wrap: ["/usr/bin/sandbox"],
+      }),
+    ).rejects.toThrow(/wrap/);
+    await expect(
+      validateBeforeResult("workspace.create.before", wsReq, {
+        ...wsReq,
+        wrap: ["/usr/bin/sandbox"],
+      }),
+    ).rejects.toThrow(/wrap/);
+    await expect(
+      validateBeforeResult("terminal.create.before", termReq, {
+        ...termReq,
+        mcpServers: { extra: { type: "stdio", command: "/bin/server" } },
+      }),
+    ).rejects.toThrow(/mcpServers/);
   } finally {
     warn.mockRestore();
   }
