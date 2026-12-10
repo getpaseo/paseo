@@ -1182,6 +1182,82 @@ export default function contribute(server: PluginServerContext) {
       },
       60_000,
     );
+
+    it("persists Git tracking ref changes through PluginService.applyUpdates including same-commit branch switches", async () => {
+      const refHome = await mkdtemp(path.join(tmpdir(), "paseo-plugin-ref-service-"));
+      roots.push(refHome);
+      const repo = await mkdtemp(path.join(tmpdir(), "paseo-plugin-ref-repo-"));
+      roots.push(repo);
+      await runGitCommand(["init", "-b", "main"], { cwd: repo });
+      await runGitCommand(["config", "user.name", "Paseo Tests"], { cwd: repo });
+      await runGitCommand(["config", "user.email", "paseo@example.test"], { cwd: repo });
+      await writeFile(
+        path.join(repo, "paseo-plugin.json"),
+        JSON.stringify({ id: "ref-plugin", requirements: { paseo: ">=0.8.0" } }),
+      );
+      await writeFile(
+        path.join(repo, "index.server.ts"),
+        "export default function contribute() { return () => {}; }\n",
+      );
+      await runGitCommand(["add", "-A"], { cwd: repo });
+      await runGitCommand(["commit", "-m", "initial"], { cwd: repo });
+      await runGitCommand(["checkout", "-b", "fix/one"], { cwd: repo });
+      await writeFile(path.join(repo, "note.txt"), "fix-one");
+      await runGitCommand(["add", "-A"], { cwd: repo });
+      await runGitCommand(["commit", "-m", "fix-one"], { cwd: repo });
+      const fixCommit = (await runGitCommand(["rev-parse", "HEAD"], { cwd: repo })).stdout.trim();
+      await runGitCommand(["branch", "release/same", fixCommit], { cwd: repo });
+
+      const store = createStore(refHome, {});
+      const openSvc = () =>
+        bindTestSessionHost(
+          new PluginService(pino({ level: "silent" }), store, "0.20.3", {
+            managedSources: new ManagedPluginSources(refHome),
+          }),
+        );
+      let svc = openSvc();
+      try {
+        await svc.start();
+        await svc.installSource({
+          source: `git:${pathToFileURL(repo).href}`,
+          ref: "fix/one",
+          id: "ref-plugin",
+        });
+        const metadataPath = path.join(refHome, "plugins", "sources.json");
+        expect(JSON.parse(await readFile(metadataPath, "utf8"))["ref-plugin"]?.ref).toBe("fix/one");
+
+        // Switch to another branch pointing at the exact same commit through PluginService.applyUpdates.
+        const [switchPreview] = await svc.previewUpdates({
+          pluginId: "ref-plugin",
+          target: { kind: "git", ref: "release/same" },
+        });
+        expect(switchPreview?.outcome).toBe("update");
+        const [switchResult] = await svc.applyUpdates([switchPreview!.proposal!]);
+        expect(switchResult?.outcome).toBe("updated");
+        expect(JSON.parse(await readFile(metadataPath, "utf8"))["ref-plugin"]?.ref).toBe(
+          "release/same",
+        );
+
+        // Restart service and verify future ordinary preview follows release/same (not fix/one).
+        await svc.stopAllPlugins();
+        svc = openSvc();
+        await svc.start();
+        await runGitCommand(["checkout", "release/same"], { cwd: repo });
+        await writeFile(path.join(repo, "note.txt"), "release-next");
+        await runGitCommand(["add", "-A"], { cwd: repo });
+        await runGitCommand(["commit", "-m", "release-next"], { cwd: repo });
+        const releaseNext = (
+          await runGitCommand(["rev-parse", "HEAD"], { cwd: repo })
+        ).stdout.trim();
+        const [nextPreview] = await svc.previewUpdates({ pluginId: "ref-plugin" });
+        expect(nextPreview).toMatchObject({
+          outcome: "update",
+          target: { kind: "git", commit: releaseNext, ref: "release/same" },
+        });
+      } finally {
+        await svc.stopAllPlugins();
+      }
+    }, 60_000);
   });
 
   describe("a Git update whose build command fails", () => {

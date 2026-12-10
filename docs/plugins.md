@@ -189,9 +189,10 @@ paseo plugin install git:owner/monorepo:plugins/review
 paseo plugin install github:owner/repository --ref main
 ```
 
-Append `:relative/path` for a plugin below the repository root. `--ref` chooses the initial
-branch, tag, or commit once. Updates of explicit Git sources resolve the remote's default HEAD
-and ask for approval. `ls` reports the installed commit without contacting the remote.
+Append `:relative/path` for a plugin below the repository root. Passing `--ref` with a branch or
+tag pins future update checks to that ref; commit hashes and default-branch installs resolve the
+remote's default HEAD and ask for approval. `ls` reports the installed commit without contacting
+the remote.
 
 ## Managed source ownership
 
@@ -205,7 +206,9 @@ directory; sources.json stores managed kind and the Git acquisition remote. The 
 because authenticated clones may have a rewritten placeholder origin. Fixed owned directory layout
 provides the selected subdirectory, npm package name and cleanup root. Git HEAD and the installed
 npm package.json checked against package-lock.json provide the current revision. Keep the complete
-npm dependency tree and lockfile after staging activation. No install selector governs updates.
+npm dependency tree and lockfile after staging activation. Explicit Git sources installed or
+updated with a named branch/tag `--ref` persist that tracking ref for later update checks; commit
+hashes and npm installs carry no sticky update selector.
 
 The loader sees only the configured directory and never invokes npm. npm lifecycle scripts are
 disabled during acquisition; manifest preparation owns required commands before validation.

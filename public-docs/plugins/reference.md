@@ -4312,8 +4312,8 @@ links, and asks for approval. Declining leaves the installed content unchanged.
 
 - npm checks the package's `latest` version. It offers only a newer version; an installed version
   newer than latest stays installed. Host npm registry/auth configuration governs resolution.
-- Git checks the remote's current default HEAD, regardless of the branch, tag, or commit selected
-  during installation.
+- Git checks the pinned branch or tag if the plugin was installed or updated with a named `--ref`,
+  or the remote's current default HEAD for default-branch and commit-hash installs.
 - Directory plugins are skipped; edit the directory and use `reload`.
 
 `--check` only previews, including with an explicit target or `--yes`. `--yes` skips the question.
@@ -4321,8 +4321,10 @@ links, and asks for approval. Declining leaves the installed content unchanged.
 others. Neither flag permits ordinary npm downgrades.
 
 `--version <version|tag|range>` or `--ref <branch|tag|commit>` selects one matching plugin's update
-content and applies it without another question. An explicit npm version can be older. The next
-ordinary update checks latest again. Explicit targets cannot be combined with `--all`.
+content and applies it without another question. An explicit npm version can be older; the next
+ordinary npm update checks latest again. An explicit Git branch or tag `--ref` updates the tracked
+ref for future ordinary updates, while an explicit commit hash clears the tracking pin and follows
+default HEAD again. Explicit targets cannot be combined with `--all`.
 JSON and noninteractive ordinary updates require `--yes`.
 
 Approval acquires exactly the reviewed commit or npm artifact. If it is unavailable or the installed

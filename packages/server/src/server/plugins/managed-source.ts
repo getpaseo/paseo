@@ -43,6 +43,8 @@ const ManagedPluginRecordSchema = z.union([
     kind: z.literal("git").default("git"),
     remote: z.string().min(1),
     registry: PluginRegistryIdentitySchema.optional(),
+    // Named ref the install tracks for updates; absent when it tracks the remote default branch.
+    ref: z.string().min(1).optional(),
   }),
   z.object({ kind: z.literal("npm"), registry: PluginRegistryIdentitySchema.optional() }),
 ]);
@@ -191,11 +193,16 @@ export class ManagedPluginSources {
         const remote = normalizeGitSource(input.source);
         sourceRoot = path.join(versionRoot, "checkout");
         await clone(remote, sourceRoot);
-        const commit = await resolveRequestedRef(sourceRoot, input.ref);
-        if (target?.kind === "git" && commit !== target.commit)
+        const resolved = await resolveRequestedRef(sourceRoot, input.ref);
+        if (target?.kind === "git" && resolved.commit !== target.commit)
           throw new Error("Git target changed since review");
-        await checkout({ checkoutRoot: sourceRoot, commit, remote });
-        record = { kind: "git", remote };
+        await checkout({ checkoutRoot: sourceRoot, commit: resolved.commit, remote });
+        record = {
+          kind: "git",
+          remote,
+          // A named ref pins update checks to that ref's head; commit hashes keep tracking the default branch.
+          ...(resolved.trackedRef ? { ref: resolved.trackedRef } : {}),
+        };
       }
       const directory = path.resolve(sourceRoot, pluginPath);
       assertPluginPath(sourceRoot, directory);
@@ -264,15 +271,12 @@ export class ManagedPluginSources {
     } else {
       const record = this.records[pluginId];
       if (record?.kind !== "git") throw new Error("Git source is no longer configured");
-      target = {
-        kind: "git",
-        commit: await resolveRemoteCommit(
-          record.remote,
-          this.root,
-          selection?.kind === "git" ? selection.ref : undefined,
-        ),
-      };
-      outcome = target.commit === current.currentRevision ? "current" : "update";
+      target = await this.resolveGitUpdateTarget(record, selection);
+      outcome =
+        target.commit === current.currentRevision &&
+        (target.ref ?? undefined) === (record.ref ?? undefined)
+          ? "current"
+          : "update";
     }
     const links = reviewLinks(current, target);
     return {
@@ -294,6 +298,20 @@ export class ManagedPluginSources {
             },
           }
         : {}),
+    };
+  }
+
+  private async resolveGitUpdateTarget(
+    record: Extract<ManagedPluginRecord, { kind: "git" }>,
+    selection?: PluginUpdateSelection,
+  ): Promise<Extract<PluginUpdateTarget, { kind: "git" }>> {
+    // An explicit selection re-resolves the tracking ref for one review; otherwise follow the installed ref.
+    const ref = selection?.kind === "git" ? selection.ref : record.ref;
+    const resolved = await resolveRemoteTarget(record.remote, this.root, ref);
+    return {
+      kind: "git",
+      commit: resolved.commit,
+      ...(resolved.trackedRef ? { ref: resolved.trackedRef } : {}),
     };
   }
 
@@ -325,8 +343,10 @@ export class ManagedPluginSources {
       const candidate = await this.prepareInstall(resolved.input, proposal.target);
       return { ...candidate, record: { ...candidate.record, registry: identity.registry } };
     }
-    if (identity.kind === "git" && record?.kind === "git" && proposal.target.kind === "git")
-      return this.prepareInstall(
+    if (identity.kind === "git" && record?.kind === "git" && proposal.target.kind === "git") {
+      // Acquire the exact reviewed commit rather than re-resolving a mutable branch/tag name,
+      // then carry forward only the reviewed tracking ref on the persisted record.
+      const candidate = await this.prepareInstall(
         {
           source: `git:${record.remote}`,
           ref: proposal.target.commit,
@@ -334,6 +354,15 @@ export class ManagedPluginSources {
         },
         proposal.target,
       );
+      return {
+        ...candidate,
+        record: {
+          kind: "git",
+          remote: record.remote,
+          ...(proposal.target.ref ? { ref: proposal.target.ref } : {}),
+        },
+      };
+    }
     if (identity.kind === "npm" && proposal.target.kind === "npm")
       return this.prepareInstall(
         {
@@ -582,28 +611,50 @@ async function checkout({
   }
 }
 
+interface ResolvedGitRef {
+  commit: string;
+  trackedRef?: string;
+}
+
 async function resolveRequestedRef(
   checkoutRoot: string,
   requestedRef: string | undefined,
-): Promise<string> {
-  if (!requestedRef) return revParse(checkoutRoot, "refs/remotes/origin/HEAD^{commit}");
+): Promise<ResolvedGitRef> {
+  if (!requestedRef) {
+    return { commit: await revParse(checkoutRoot, "refs/remotes/origin/HEAD^{commit}") };
+  }
   if (requestedRef.startsWith("-")) throw new Error("Plugin Git ref cannot start with '-'");
-  for (const ref of [
+  const namedCandidates = [
     `refs/remotes/origin/${requestedRef}`,
     `refs/tags/${requestedRef}`,
-    requestedRef,
-  ]) {
-    if (await refExists(checkoutRoot, ref)) return revParse(checkoutRoot, `${ref}^{commit}`);
+    ...(requestedRef.startsWith("refs/") ? [requestedRef] : []),
+  ];
+  for (const ref of namedCandidates) {
+    if (await refExists(checkoutRoot, ref)) {
+      return {
+        commit: await revParse(checkoutRoot, `${ref}^{commit}`),
+        trackedRef: requestedRef,
+      };
+    }
   }
-  return revParse(checkoutRoot, `${requestedRef}^{commit}`);
+  return { commit: await revParse(checkoutRoot, `${requestedRef}^{commit}`) };
 }
-async function resolveRemoteCommit(remote: string, cwd: string, ref?: string): Promise<string> {
+
+async function resolveRemoteTarget(
+  remote: string,
+  cwd: string,
+  ref?: string,
+): Promise<ResolvedGitRef> {
   if (ref?.startsWith("-")) throw new Error("Plugin Git ref cannot start with '-'");
-  if (ref && /^[0-9a-f]{40,64}$/.test(ref)) return ref;
   const { cloneRemote, envOverlay } = gitRemote(remote);
   try {
     const names = ref
-      ? [`refs/heads/${ref}`, `refs/tags/${ref}^{}`, `refs/tags/${ref}`, ref]
+      ? [
+          `refs/heads/${ref}`,
+          `refs/tags/${ref}^{}`,
+          `refs/tags/${ref}`,
+          ...(ref.startsWith("refs/") ? [ref] : []),
+        ]
       : ["HEAD"];
     const { stdout } = await runGitCommand(["ls-remote", "--symref", "--", cloneRemote, ...names], {
       cwd,
@@ -621,9 +672,12 @@ async function resolveRemoteCommit(remote: string, cwd: string, ref?: string): P
     );
     for (const name of names) {
       const commit = entries.get(name);
-      if (commit && /^[0-9a-f]{40,64}$/.test(commit)) return commit;
+      if (commit && /^[0-9a-f]{40,64}$/.test(commit)) {
+        return ref ? { commit, trackedRef: ref } : { commit };
+      }
     }
     if (ref) {
+      if (/^[0-9a-f]{40,64}$/.test(ref)) return { commit: ref };
       // Abbreviated commits and revision expressions are not advertised by ls-remote.
       // Resolve them in a temporary object database without preparing or touching the installed plugin.
       const staging = path.join(cwd, ".staging", randomUUID());
