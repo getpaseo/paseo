@@ -53,11 +53,10 @@ export function readWindowsEnv(env: NodeJS.ProcessEnv, name: string): string | u
   return firstKey === undefined ? undefined : env[firstKey];
 }
 
+// Node's spawn and cmd.exe both drop a leading or trailing quote on its own (measured on Node
+// v24.21.0, Windows 11). They disagree on a quote that spans `;`, so entries split on `;` first.
 export function stripWindowsPathQuotes(entry: string): string {
-  if (entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"')) {
-    return entry.slice(1, -1);
-  }
-  return entry;
+  return entry.replace(/^"|"$/gu, "");
 }
 
 // The cmd.exe metacharacters, as cross-spawn's `lib/util/escape.js` lists them.

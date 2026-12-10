@@ -101,6 +101,18 @@ describe("findWindowsCommand", () => {
     );
   });
 
+  // Node's spawn and cmd.exe both find a program in a PATH entry with one unmatched quote.
+  test("finds a script in a PATH directory with an unmatched leading or trailing quote", async () => {
+    const tools = await mkdtemp(path.join(os.tmpdir(), "windows command tools "));
+    roots.push(tools);
+    const scriptPath = path.join(tools, "provider.CMD");
+    await writeFile(scriptPath, "");
+
+    for (const entry of [`"${tools}`, `${tools}"`]) {
+      expect(findWindowsCommand("provider", { Path: entry, PathExt: ".CMD" })).toBe(scriptPath);
+    }
+  });
+
   test.each([
     { firstKey: "Path", secondKey: "PATH", firstWins: false },
     { firstKey: "PATH", secondKey: "Path", firstWins: true },
