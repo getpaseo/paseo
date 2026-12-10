@@ -37,6 +37,7 @@ export default function contribute(plugin) {
     return <View>
       {hosts.map(host => <View key={host.serverId}>
         <Text>{host.label + ":" + host.status}</Text>
+        <Text>{host.label + " connection:" + JSON.stringify(host.activeConnection)}</Text>
         <Pressable accessibilityRole="button" onPress={() => disposeHost(host.serverId)}><Text>{"Dispose " + host.label}</Text></Pressable>
         <Pressable accessibilityRole="button" onPress={() => read(host.serverId)}><Text>{"Read " + host.label}</Text></Pressable>
       </View>)}
@@ -141,6 +142,15 @@ export async function installHostClientsScenario(page: Page) {
       await expect(
         page.getByText("Secondary:online", { exact: true }).filter({ visible: true }),
       ).toBeVisible({ timeout: 30_000 });
+      const connection = JSON.stringify({
+        type: "directTcp",
+        address: `localhost:${secondary.port}`,
+      });
+      await expect(
+        page
+          .getByText(`Secondary connection:${connection}`, { exact: true })
+          .filter({ visible: true }),
+      ).toBeVisible();
     },
     reloadAndExpectObservationReleased: () =>
       expectObservationReleased(() => primary.reloadPlugin(id)),
@@ -157,6 +167,9 @@ export async function installHostClientsScenario(page: Page) {
       await secondary.close();
       await expect(
         page.getByText(/^Secondary:(offline|error|connecting)$/).filter({ visible: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("Secondary connection:null", { exact: true }).filter({ visible: true }),
       ).toBeVisible();
     },
     useCompactLayout: () => page.setViewportSize({ width: 390, height: 844 }),

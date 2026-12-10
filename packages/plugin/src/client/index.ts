@@ -164,11 +164,20 @@ export declare function useActionHandler(
   options?: PluginActionHandlerOptions,
 ): void;
 
+/** The app's active transport and its address for display. */
+export interface PluginHostConnection {
+  readonly type: "directTcp" | "directSocket" | "directPipe" | "remoteSsh" | "relay" | "routed";
+  /** Host and optional port, or a local socket or pipe path. Routed hosts have no direct address. */
+  readonly address: string | null;
+}
+
 /** Configured app host, including hosts that are currently disconnected. */
 export interface PluginHostSummary {
   readonly serverId: string;
   readonly label: string;
   readonly status: "idle" | "connecting" | "online" | "offline" | "error";
+  /** Null when the host is disconnected. Older app versions omit this field. */
+  readonly activeConnection?: PluginHostConnection | null;
 }
 /** Live configured hosts. Supplied by the app's client bundle loader. */
 export declare function useHosts(): readonly PluginHostSummary[];

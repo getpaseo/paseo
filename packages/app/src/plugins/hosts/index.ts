@@ -1,6 +1,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginHostSummary } from "@getpaseo/plugin/client";
+import type { ActiveConnection } from "../../runtime/host-runtime";
 import { createHostServerChannel, createServerPaseoApi } from "../server-channel";
 
 export interface PluginHostsSource {
@@ -8,6 +9,7 @@ export interface PluginHostsSource {
   getSnapshot(serverId: string): {
     connectionStatus: PluginHostSummary["status"];
     client: DaemonClient | null;
+    activeConnection: ActiveConnection | null;
   } | null;
   subscribeAll(listener: () => void): () => void;
   subscribeHostList(listener: () => void): () => void;
@@ -20,11 +22,22 @@ export function createPluginHosts(source: PluginHostsSource, signal: AbortSignal
   let snapshot: readonly PluginHostSummary[] = [];
 
   function readHosts(): readonly PluginHostSummary[] {
-    return source.getHosts().map(({ serverId, label }) => ({
-      serverId,
-      label,
-      status: source.getSnapshot(serverId)?.connectionStatus ?? "offline",
-    }));
+    return source.getHosts().map(({ serverId, label }) => {
+      const runtime = source.getSnapshot(serverId);
+      const status = runtime?.connectionStatus ?? "offline";
+      const connection = status === "online" ? runtime?.activeConnection : null;
+      return {
+        serverId,
+        label,
+        status,
+        activeConnection: connection
+          ? {
+              type: connection.type,
+              address: connection.type === "routed" ? null : connection.endpoint,
+            }
+          : null,
+      };
+    });
   }
 
   function assertOnlineHost(serverId: string): void {

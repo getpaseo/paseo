@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createPluginHosts, type PluginHostsSource } from "./index";
 
@@ -128,15 +128,15 @@ describe("plugin host access", () => {
   it("publishes credential-free configured hosts and only changes snapshots when summaries change", () => {
     const h = registry();
     expect(h.runtime.getSnapshot()).toEqual([
-      { serverId: "a", label: "Alpha", status: "offline" },
-      { serverId: "b", label: "Beta", status: "offline" },
+      { serverId: "a", label: "Alpha", status: "offline", activeConnection: null },
+      { serverId: "b", label: "Beta", status: "offline", activeConnection: null },
     ]);
     const before = h.runtime.getSnapshot();
     h.publish();
     expect(h.runtime.getSnapshot()).toBe(before);
     let updates = 0;
     h.runtime.subscribe(() => updates++);
-    h.snapshots.set("b", { connectionStatus: "connecting", client: null });
+    h.snapshots.set("b", { connectionStatus: "connecting", client: null, activeConnection: null });
     h.publish();
     expect(updates).toBe(1);
     expect(h.runtime.getSnapshot()[1].status).toBe("connecting");
@@ -147,9 +147,62 @@ describe("plugin host access", () => {
     expect(h.listeners.size).toBe(0);
   });
 
+  it("publishes the active transport when it changes and clears it when the host goes offline", () => {
+    const h = registry();
+    const client = connection("a");
+    const onChange = vi.fn();
+    h.runtime.subscribe(onChange);
+
+    h.snapshots.set("a", {
+      connectionStatus: "online",
+      client,
+      activeConnection: {
+        type: "directTcp",
+        endpoint: "studio.example.com:6767",
+        display: "studio.example.com:6767",
+      },
+    });
+    h.publish();
+    expect(h.runtime.getSnapshot()[0]?.activeConnection).toEqual({
+      type: "directTcp",
+      address: "studio.example.com:6767",
+    });
+
+    h.snapshots.set("a", {
+      connectionStatus: "online",
+      client,
+      activeConnection: { type: "relay", endpoint: "relay.example.com:443", display: "relay" },
+    });
+    h.publish();
+    expect(h.runtime.getSnapshot()[0]?.activeConnection).toEqual({
+      type: "relay",
+      address: "relay.example.com:443",
+    });
+    h.publish();
+    expect(onChange).toHaveBeenCalledTimes(2);
+
+    h.snapshots.set("a", {
+      connectionStatus: "online",
+      client,
+      activeConnection: { type: "routed", endpoint: "origin-id", display: "via origin-id" },
+    });
+    h.publish();
+    expect(h.runtime.getSnapshot()[0]?.activeConnection).toEqual({ type: "routed", address: null });
+
+    h.snapshots.set("a", { ...h.snapshots.get("a")!, connectionStatus: "offline", client: null });
+    h.publish();
+    expect(h.runtime.getSnapshot()[0]?.activeConnection).toBeNull();
+    expect(onChange).toHaveBeenCalledTimes(4);
+    h.lifetime.abort();
+  });
+
   it("rejects unknown and disconnected targets without falling through to another host", () => {
     const h = registry();
-    h.snapshots.set("a", { connectionStatus: "online", client: connection("a") });
+    h.snapshots.set("a", {
+      connectionStatus: "online",
+      client: connection("a"),
+      activeConnection: null,
+    });
     expect(() => h.runtime.getPaseoClient("missing")).toThrow("Unknown Paseo host: missing");
     expect(() => h.runtime.getPaseoClient("b")).toThrow("Paseo host is disconnected: b");
     h.lifetime.abort();
@@ -158,7 +211,11 @@ describe("plugin host access", () => {
   it("isolates installation lifetimes, survives C1 -> null -> C2 and C1 -> C2 swaps, and disposes on host removal", async () => {
     const h = registry();
     const firstClient = connection("b-1");
-    h.snapshots.set("b", { connectionStatus: "online", client: firstClient });
+    h.snapshots.set("b", {
+      connectionStatus: "online",
+      client: firstClient,
+      activeConnection: null,
+    });
     h.publish();
     const otherLifetime = new AbortController();
     const other = createPluginHosts(h.source, otherLifetime.signal);
@@ -177,7 +234,7 @@ describe("plugin host access", () => {
     await expect(api.config.get()).resolves.toMatchObject({ requestId: "cfg-b-1" });
 
     // Transient disconnect (offline with null client) rejects calls without disposing api.
-    h.snapshots.set("b", { connectionStatus: "offline", client: null });
+    h.snapshots.set("b", { connectionStatus: "offline", client: null, activeConnection: null });
     h.publish();
     expect(() => h.runtime.getPaseoClient("b")).toThrow("disconnected");
     expect(() => api.config.get()).toThrow("Paseo host is disconnected: b");
@@ -185,7 +242,11 @@ describe("plugin host access", () => {
 
     // Reconnect with a new DaemonClient C2 preserves the same API and routes calls & subscriptions to C2.
     const secondClient = connection("b-2");
-    h.snapshots.set("b", { connectionStatus: "online", client: secondClient });
+    h.snapshots.set("b", {
+      connectionStatus: "online",
+      client: secondClient,
+      activeConnection: null,
+    });
     h.publish();
     expect(h.runtime.getPaseoClient("b")).toBe(api);
     await expect(api.config.get()).resolves.toMatchObject({ requestId: "cfg-b-2" });
@@ -198,7 +259,11 @@ describe("plugin host access", () => {
 
     // Make-before-break C2 -> C3 directly also preserves the same API without throwing "Paseo connection changed".
     const thirdClient = connection("b-3");
-    h.snapshots.set("b", { connectionStatus: "online", client: thirdClient });
+    h.snapshots.set("b", {
+      connectionStatus: "online",
+      client: thirdClient,
+      activeConnection: null,
+    });
     h.publish();
     expect(h.runtime.getPaseoClient("b")).toBe(api);
     await expect(api.config.get()).resolves.toMatchObject({ requestId: "cfg-b-3" });
@@ -222,7 +287,11 @@ describe("plugin host access", () => {
 
 it("reacquires a fresh API after explicit disposal without affecting a later borrower", async () => {
   const h = registry();
-  h.snapshots.set("b", { connectionStatus: "online", client: connection("b") });
+  h.snapshots.set("b", {
+    connectionStatus: "online",
+    client: connection("b"),
+    activeConnection: null,
+  });
   const first = h.runtime.getPaseoClient("b");
   await first.dispose();
   const second = h.runtime.getPaseoClient("b");
@@ -239,7 +308,7 @@ it("emits subscription_restored on timeline subscriptions before delivering upda
   const h = registry();
   const c1 = connection("b-1");
   const c2 = connection("b-2");
-  h.snapshots.set("b", { connectionStatus: "online", client: c1 });
+  h.snapshots.set("b", { connectionStatus: "online", client: c1, activeConnection: null });
   h.publish();
 
   const api = h.runtime.getPaseoClient("b");
@@ -256,12 +325,12 @@ it("emits subscription_restored on timeline subscriptions before delivering upda
   expect(events).toEqual([]);
 
   // Failover C1 -> null -> C2 emits subscription_restored before C2's live updates.
-  h.snapshots.set("b", { connectionStatus: "offline", client: null });
+  h.snapshots.set("b", { connectionStatus: "offline", client: null, activeConnection: null });
   h.publish();
   await expect.poll(() => c1.activeTimelines()).toBe(0);
   expect(events).toEqual([]);
 
-  h.snapshots.set("b", { connectionStatus: "online", client: c2 });
+  h.snapshots.set("b", { connectionStatus: "online", client: c2, activeConnection: null });
   h.publish();
   expect(c2.activeTimelines()).toBe(1);
   c2.emitTimeline({
