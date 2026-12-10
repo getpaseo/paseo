@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -183,5 +183,25 @@ describe("worktree setup commit status", () => {
       }),
     ).toBe(true);
     expect(stopGitCommandMetrics().commands.length).toBeLessThanOrEqual(1);
+  });
+
+  test("handles symlinked .git directories without losing setup status", async () => {
+    const repo = makeGitRepo({ worktree: { setup: "npm ci" } });
+    const symlinkRepo = mkdtempSync(join(tmpdir(), "paseo-wt-setup-symgit-"));
+    tempDirs.push(symlinkRepo);
+    symlinkSync(join(repo, ".git"), join(symlinkRepo, ".git"));
+
+    expect(
+      await hasUncommittedWorktreeSetupChanges({
+        repoRoot: symlinkRepo,
+        currentConfig: { worktree: { setup: "npm ci" } },
+      }),
+    ).toBe(false);
+    expect(
+      await hasUncommittedWorktreeSetupChanges({
+        repoRoot: symlinkRepo,
+        currentConfig: { worktree: { setup: "npm test" } },
+      }),
+    ).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-import { lstat, readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   PaseoConfigRawSchema,
@@ -9,8 +9,8 @@ import { READ_ONLY_GIT_ENV } from "../../checkout-git-utils.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
 
 const HEX_OID_PATTERN = /^[0-9a-f]{40,64}$/i;
-const MISSING_IN_HEAD_PATTERN =
-  /does not exist in ['"]?HEAD['"]?|exists on disk, but not in ['"]?HEAD['"]?/i;
+const MISSING_IN_REV_PATTERN =
+  /does not exist in ['"]?(?:HEAD|[0-9a-f]{40,64})['"]?|exists on disk, but not in ['"]?(?:HEAD|[0-9a-f]{40,64})['"]?/i;
 const COMMITTED_SETUP_CACHE_MAX = 256;
 const GIT_SHOW_ENV = { ...READ_ONLY_GIT_ENV, LC_ALL: "C" };
 
@@ -59,7 +59,7 @@ async function resolveGitDirsFromAncestors(
   while (true) {
     const dotGitPath = join(current, ".git");
     try {
-      const stats = await lstat(dotGitPath);
+      const stats = await stat(dotGitPath);
       if (stats.isDirectory()) {
         return { gitDir: dotGitPath, commonDir: await resolveCommonDir(dotGitPath) };
       }
@@ -144,9 +144,12 @@ async function readHeadOidFromGitDir(gitDir: string, commonDir: string): Promise
   return null;
 }
 
-async function readCommittedSetupFromGit(repoRoot: string): Promise<readonly string[]> {
+async function readCommittedSetupFromGit(
+  repoRoot: string,
+  revision: string,
+): Promise<readonly string[]> {
   try {
-    const { stdout } = await runGitCommand(["show", "HEAD:./paseo.json"], {
+    const { stdout } = await runGitCommand(["show", `${revision}:./paseo.json`], {
       cwd: repoRoot,
       envOverlay: GIT_SHOW_ENV,
     });
@@ -154,7 +157,7 @@ async function readCommittedSetupFromGit(repoRoot: string): Promise<readonly str
     return normalizeLifecycleCommands(parsed.worktree?.setup);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (MISSING_IN_HEAD_PATTERN.test(message)) {
+    if (MISSING_IN_REV_PATTERN.test(message)) {
       return [];
     }
     throw error;
@@ -182,7 +185,7 @@ async function resolveCommittedWorktreeSetup(repoRoot: string): Promise<readonly
     return existing;
   }
 
-  const pending = readCommittedSetupFromGit(normalizedRoot)
+  const pending = readCommittedSetupFromGit(normalizedRoot, headOid ?? "HEAD")
     .then((committedSetup) => {
       if (headOid !== null) {
         setCachedCommittedSetup(normalizedRoot, headOid, committedSetup);

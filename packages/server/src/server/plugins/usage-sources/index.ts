@@ -182,8 +182,12 @@ export class UsageSourceRegistry {
     string,
     { expiresAtMs: number; epoch: number; accounts: DiscoveredAccount[] }
   >();
-  private readonly discoveryInFlight = new Map<string, Promise<DiscoveredAccount[]>>();
+  private readonly discoveryInFlight = new Map<
+    string,
+    { epoch: number; keyEpoch: number; promise: Promise<DiscoveredAccount[]> }
+  >();
   private readonly discoveryEpochBySource = new Map<string, number>();
+  private readonly discoveryKeyEpoch = new Map<string, number>();
   private readonly cache = new Map<
     string,
     { at: number; staleAt: number; entry: UsageReportEntry }
@@ -253,8 +257,13 @@ export class UsageSourceRegistry {
         }
       }
       for (const key of this.discoveryInFlight.keys()) {
-        if (key.includes(`\0${keyPrefix}`)) {
+        if (key.startsWith(keyPrefix)) {
           this.discoveryInFlight.delete(key);
+        }
+      }
+      for (const key of this.discoveryKeyEpoch.keys()) {
+        if (key.startsWith(keyPrefix)) {
+          this.discoveryKeyEpoch.delete(key);
         }
       }
       return;
@@ -269,6 +278,7 @@ export class UsageSourceRegistry {
     }
     this.discoveryCache.clear();
     this.discoveryInFlight.clear();
+    this.discoveryKeyEpoch.clear();
   }
 
   /** Called with each report the registry updates on its own, outside any list request. */
@@ -1152,31 +1162,39 @@ export class UsageSourceRegistry {
     sourceScope: UsageScope,
     forceRefresh: boolean,
   ): Promise<DiscoveredAccount[]> {
-    const epoch = this.discoveryEpochBySource.get(source.id) ?? 0;
-    const cacheKey = `${source.id}\0${epoch}\0${stableJsonStringify(sourceScope)}`;
+    const sourceEpoch = this.discoveryEpochBySource.get(source.id) ?? 0;
+    const baseKey = `${source.id}\0${stableJsonStringify(sourceScope)}`;
+    const cacheKey = `${baseKey}\0${sourceEpoch}`;
     const now = this.now();
 
     if (!forceRefresh && this.discoveryTtlMs > 0) {
       const cached = this.discoveryCache.get(cacheKey);
-      if (cached && cached.epoch === epoch && now < cached.expiresAtMs) {
+      if (cached && cached.epoch === sourceEpoch && now < cached.expiresAtMs) {
         return cached.accounts;
+      }
+      const existing = this.discoveryInFlight.get(baseKey);
+      if (existing && existing.epoch === sourceEpoch) {
+        return existing.promise;
       }
     } else if (forceRefresh) {
       this.discoveryCache.delete(cacheKey);
+      this.discoveryKeyEpoch.set(baseKey, (this.discoveryKeyEpoch.get(baseKey) ?? 0) + 1);
+      this.discoveryInFlight.delete(baseKey);
+    } else {
+      const existing = this.discoveryInFlight.get(baseKey);
+      if (existing && existing.epoch === sourceEpoch) {
+        return existing.promise;
+      }
     }
 
-    const inFlightKey = `${forceRefresh ? "F" : "C"}\0${cacheKey}`;
-    const existing = this.discoveryInFlight.get(inFlightKey);
-    if (existing) {
-      return existing;
-    }
-
+    const keyEpoch = this.discoveryKeyEpoch.get(baseKey) ?? 0;
     const pending = Promise.resolve(source.discover(sourceScope))
       .then((rawAccounts) => {
         const accounts = DiscoveredAccountsSchema.parse(rawAccounts);
         if (
           this.discoveryTtlMs > 0 &&
-          (this.discoveryEpochBySource.get(source.id) ?? 0) === epoch &&
+          (this.discoveryEpochBySource.get(source.id) ?? 0) === sourceEpoch &&
+          (this.discoveryKeyEpoch.get(baseKey) ?? 0) === keyEpoch &&
           this.sources.get(source.id) === source
         ) {
           if (this.discoveryCache.size >= DISCOVERY_CACHE_MAX) {
@@ -1187,19 +1205,20 @@ export class UsageSourceRegistry {
           }
           this.discoveryCache.set(cacheKey, {
             expiresAtMs: this.now() + this.discoveryTtlMs,
-            epoch,
+            epoch: sourceEpoch,
             accounts,
           });
         }
         return accounts;
       })
       .finally(() => {
-        if (this.discoveryInFlight.get(inFlightKey) === pending) {
-          this.discoveryInFlight.delete(inFlightKey);
+        const current = this.discoveryInFlight.get(baseKey);
+        if (current && current.promise === pending) {
+          this.discoveryInFlight.delete(baseKey);
         }
       });
 
-    this.discoveryInFlight.set(inFlightKey, pending);
+    this.discoveryInFlight.set(baseKey, { epoch: sourceEpoch, keyEpoch, promise: pending });
     return pending;
   }
 

@@ -3654,3 +3654,48 @@ test("deduplicates concurrent shared-scope discovery and respects discoveryTtlMs
   await registry.listReports();
   expect(discoverCount).toBe(4);
 });
+
+test("in-flight normal discovery cannot overwrite a newer forceRefresh result", async () => {
+  let now = 10_000;
+  let releaseOld!: () => void;
+  let callIndex = 0;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          await new Promise<void>((resolve) => {
+            releaseOld = resolve;
+          });
+          return [{ key: "stale", input: { id: "stale" } }];
+        }
+        return [{ key: "fresh", input: { id: "fresh" } }];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  const staleRequest = registry.listReports();
+  const forcedReports = await registry.listReports({ forceRefresh: true });
+  expect(forcedReports.map((entry) => entry.id)).toEqual(["omp:fresh"]);
+
+  releaseOld();
+  const staleReports = await staleRequest;
+  expect(staleReports.map((entry) => entry.id)).toEqual(["omp:stale"]);
+
+  // Cache must still hold the forced result, not the late-resolving stale result.
+  const cachedReports = await registry.listReports();
+  expect(cachedReports.map((entry) => entry.id)).toEqual(["omp:fresh"]);
+  expect(callIndex).toBe(2);
+});

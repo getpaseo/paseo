@@ -4,6 +4,7 @@ import type {
   AgentCapabilityFlags,
   AgentPromptInput,
   AgentSession,
+  AgentSessionConfig,
   AgentStreamEvent,
   AgentRuntimeInfo,
   SteerActiveTurnOptions,
