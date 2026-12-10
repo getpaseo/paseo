@@ -319,6 +319,20 @@ test("Windows duplicate PATH keys resolve like the child env and skip the comman
   );
 });
 
+test("Windows command cache keys and lookups read the same env keys", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "plugin-inherited-"));
+  roots.push(dir);
+  await writeFile(path.join(dir, "inherited-tool.EXE"), "");
+
+  const inheritedPath: NodeJS.ProcessEnv = Object.create({ PATH: dir });
+  inheritedPath.ComSpec = windowsEnv.ComSpec;
+  for (const env of [inheritedPath, windowsEnv]) {
+    expect(() => resolveSpawnInvocation("inherited-tool", [], false, "win32", env)).toThrow(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+  }
+});
+
 test.runIf(process.platform === "win32")(
   "a bare Windows program in a quoted PATH directory starts directly with a multiline argument",
   async () => {

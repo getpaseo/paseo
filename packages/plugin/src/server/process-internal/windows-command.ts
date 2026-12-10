@@ -41,11 +41,12 @@ export function windowsCommandShell(env: NodeJS.ProcessEnv): string {
   return readWindowsEnv(env, "ComSpec") || readWindowsEnv(process.env, "ComSpec") || "cmd.exe";
 }
 
-// Node's child_process keeps the lexicographically first spelling of a Windows env key.
+// Node's child_process keeps the lexicographically first spelling of a Windows env key. Own keys
+// only, like the command cache key in `process.ts`, so a cache hit matches a fresh lookup.
 export function readWindowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const normalizedName = name.toUpperCase();
   let firstKey: string | undefined;
-  for (const key in env) {
+  for (const key of Object.keys(env)) {
     if (key.toUpperCase() !== normalizedName) continue;
     if (firstKey === undefined || key < firstKey) firstKey = key;
   }
