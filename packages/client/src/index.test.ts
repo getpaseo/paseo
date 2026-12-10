@@ -2214,7 +2214,9 @@ test("agent handles follow only their own background work", async () => {
 });
 
 test("background work subscriptions list the current work again after a reconnect", async () => {
-  const { client, ws } = await connectClient(BACKGROUND_WORK_FEATURES);
+  const { client, ws } = await connectClient(BACKGROUND_WORK_FEATURES, {
+    reconnect: { enabled: true },
+  });
   const received: unknown[] = [];
 
   client.agents.ref("agent-a").backgroundWork.subscribe((items) => received.push(items));
@@ -2482,7 +2484,9 @@ test("agent queue subscriptions report a failed read that is being retried", asy
 });
 
 test("agent queue subscriptions sync with cursor, drop stale updates, and resync on reconnect", async () => {
-  const { client, ws } = await connectClient(AGENT_QUEUE_FEATURES);
+  const { client, ws } = await connectClient(AGENT_QUEUE_FEATURES, {
+    reconnect: { enabled: true },
+  });
   const received: unknown[] = [];
 
   const unsubscribe = client.agents.ref("agent-a").queue.subscribe((state) => received.push(state));
@@ -3603,7 +3607,9 @@ test("agent handle delivers live events for its own provider subagents", async (
 });
 
 test("provider subagent subscriptions report when live delivery is restored", async () => {
-  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES, {
+    reconnect: { enabled: true },
+  });
   const events: unknown[] = [];
 
   client.agents.ref("agent_sdk").providerSubagents.subscribe((event) => events.push(event));
@@ -3969,7 +3975,9 @@ test.each(["unsubscribe", "release", "dispose"])(
 );
 
 test("a workspace label subscription delivers the fresh catalog after a reconnect", async () => {
-  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES, {
+    reconnect: { enabled: true },
+  });
   const updates: PaseoWorkspaceLabelUpdate[] = [];
   const subscription = client.workspaces.labels.subscribe((update) => updates.push(update));
   answerLabelSubscription(ws, "labels-first");
@@ -4028,8 +4036,8 @@ function sendAttention(ws: FakeWebSocket, subscriptionId: string): void {
   );
 }
 
-async function subscribeAttention() {
-  const { client, ws } = await connectClient(ATTENTION_FEATURES);
+async function subscribeAttention(config?: Partial<PaseoClientConfig>) {
+  const { client, ws } = await connectClient(ATTENTION_FEATURES, config);
   const events: PaseoAgentAttentionEvent[] = [];
   const subscription = client.agents.subscribeAttention((event) => events.push(event));
   const request = lastSent(ws);
@@ -4072,7 +4080,7 @@ test.each(["unsubscribe", "release", "dispose"])(
 );
 
 test("an attention subscription keeps delivering after a reconnect", async () => {
-  const { client, ws, events } = await subscribeAttention();
+  const { client, ws, events } = await subscribeAttention({ reconnect: { enabled: true } });
 
   const next = await reconnect(client, ws, ATTENTION_FEATURES);
   acknowledgeObservation(next, "attention-2");
@@ -4085,7 +4093,10 @@ test("an attention subscription keeps delivering after a reconnect", async () =>
 test.each(["setup", "reconnect"])(
   "an attention subscription the host refuses at %s delivers an error event",
   async (phase) => {
-    const { client, ws } = await connectClient(ATTENTION_FEATURES);
+    const { client, ws } = await connectClient(
+      ATTENTION_FEATURES,
+      phase === "reconnect" ? { reconnect: { enabled: true } } : {},
+    );
     const events: PaseoAgentAttentionEvent[] = [];
     const subscription = client.agents.subscribeAttention((event) => events.push(event));
     let host = ws;
@@ -4267,8 +4278,11 @@ function sendTerminalExit(ws: FakeWebSocket, subscriptionId: string, error?: str
   );
 }
 
-async function subscribeTerminal(options?: { signal?: AbortSignal }) {
-  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+async function subscribeTerminal(
+  options?: { signal?: AbortSignal },
+  config?: Partial<PaseoClientConfig>,
+) {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES, config);
   const events: PaseoTerminalStreamEvent[] = [];
   const subscription = client.terminals
     .ref(TERMINAL_SNAPSHOT.id)
@@ -4425,7 +4439,9 @@ test.each(["release", "exit", "abort"])(
 );
 
 test("a terminal subscription gets a fresh stream after a reconnect", async () => {
-  const { client, ws, events } = await subscribeTerminal();
+  const { client, ws, events } = await subscribeTerminal(undefined, {
+    reconnect: { enabled: true },
+  });
 
   const next = await reconnect(client, ws, WORKSPACE_FEATURES, "subscribe_terminal_request");
   answerTerminalSubscription(next, "stream-2", 9);

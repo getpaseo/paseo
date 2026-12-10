@@ -2326,6 +2326,7 @@ export class DaemonClientCore {
       1001,
       trigger === "STALE_CONNECT_ON_FOREGROUND" ? "Stale connection attempt" : "Reconnecting",
     );
+    this.owned.connecting();
     this.lastServerInfoMessage = null;
     this.helloRejectionValue = null;
     this.helloDeviceKey = null;
@@ -10361,35 +10362,35 @@ export class DaemonClientCore {
     }
     const wasDisposed = this.connectionState.status === "disposed";
     const reason = input?.reason;
+    const failure = input?.failure;
 
     if (typeof reason === "string" && reason.trim().length > 0) {
       this.lastErrorValue = reason.trim();
     }
 
-    this.owned.disconnected();
-    this.syncStores.disconnected();
-    this.diffStreams.disconnected();
-    this.providerSnapshotUpdates.clear();
-
-    // Clear all pending waiters and queued sends since the connection was lost
-    // and responses from the previous connection will never arrive.
     const connectionError = new DaemonConnectionError(
       reason ?? "Connection lost",
       "DAEMON_CONNECTION_LOST",
       {
         serverId: this.destinationServerId,
-        cause: input?.failure,
+        cause: failure,
       },
     );
-    this.connectionFailure = input?.failure;
+    if (this.helloRejectionValue) this.setReconnectEnabled(false);
+    const terminal = wasDisposed || !this.willReconnect();
+    this.owned.disconnected(terminal ? connectionError : undefined);
+    this.syncStores.disconnected();
+    this.diffStreams.disconnected();
+    this.providerSnapshotUpdates.clear();
+
+    // Responses from the previous connection will never arrive.
+    this.connectionFailure = failure;
     this.clearWaiters(connectionError, true);
     this.rejectPendingSendQueue(connectionError);
     this.rejectPingProbe(connectionError);
     this.rejectPongWaiters(connectionError);
     this.terminalStreams.clearSlots();
     this.lastServerInfoMessage = null;
-
-    if (this.helloRejectionValue) this.setReconnectEnabled(false);
 
     if (wasDisposed) {
       this.rejectConnect(new Error(reason ?? "Daemon client is disposed"));
@@ -10400,10 +10401,11 @@ export class DaemonClientCore {
     this.emitDisconnectedStateForReconnect(reason, input, retryDelayMs);
     // A listener may have disabled reconnect while hearing about the disconnect.
     if (!this.willReconnect()) {
+      if (!terminal) this.owned.disconnected(connectionError);
       this.rejectConnect(
         this.helloRejectionValue
           ? createHelloRejectedError(this.helloRejectionValue)
-          : (input?.failure ?? new Error(reason ?? "Transport disconnected before connect")),
+          : (failure ?? new Error(reason ?? "Transport disconnected before connect")),
       );
       return;
     }
