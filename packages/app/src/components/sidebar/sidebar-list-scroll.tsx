@@ -12,6 +12,7 @@ import { ScrollView, View, type CellRendererProps, type ViewStyle } from "react-
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
+import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { isNative } from "@/constants/platform";
 
@@ -53,6 +54,7 @@ export interface SidebarListBottomInsets {
 
 const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
 const BottomInsetsContext = createContext<SidebarListBottomInsets>(NO_BOTTOM_INSETS);
+const TopScrimHeightContext = createContext<number>(0);
 
 /** Declares controls floating over the sidebar list's bottom edge. */
 export function SidebarListBottomInsetsProvider({
@@ -63,6 +65,17 @@ export function SidebarListBottomInsetsProvider({
   children: ReactNode;
 }) {
   return <BottomInsetsContext.Provider value={insets}>{children}</BottomInsetsContext.Provider>;
+}
+
+/** Declares the height of the top dissolve scrim over the sidebar scroll viewport. */
+export function SidebarListTopScrimProvider({
+  height,
+  children,
+}: {
+  height: number;
+  children: ReactNode;
+}) {
+  return <TopScrimHeightContext.Provider value={height}>{children}</TopScrimHeightContext.Provider>;
 }
 
 export function useSidebarListBottomInsets(): SidebarListBottomInsets {
@@ -87,7 +100,12 @@ export function SidebarListScroll({
   const contentRef = useRef<View>(null);
   const scrollRef = useRef<ScrollView>(null);
   const bottomInsets = useSidebarListBottomInsets();
+  const topScrimHeight = useContext(TopScrimHeightContext);
   const endClearanceStyle = useMemo(() => ({ height: bottomInsets.list }), [bottomInsets.list]);
+  const topScrimStyle = useMemo(
+    () => (topScrimHeight > 0 ? [styles.topScrim, { height: topScrimHeight }] : null),
+    [topScrimHeight],
+  );
 
   const reveal = useCallback(async (block: View) => {
     const [viewport, content, group] = await Promise.all([
@@ -144,6 +162,15 @@ export function SidebarListScroll({
           {content}
         </ScrollView>
       )}
+      {topScrimStyle ? (
+        <EdgeFade
+          edge="top"
+          solidFraction={0}
+          backdrop="surfaceSidebar"
+          style={topScrimStyle}
+          testID="sidebar-top-scrim"
+        />
+      ) : null}
     </View>
   );
 }
@@ -180,5 +207,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   rows: {
     paddingHorizontal: theme.spacing[2],
+  },
+  topScrim: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
   },
 }));
