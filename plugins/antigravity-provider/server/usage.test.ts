@@ -17,6 +17,7 @@ it("discovers the resolved account and maps the CLI's quota buckets", async () =
     cli,
     `
     if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['-p', '/usage', '--output-format', 'json'])) process.exit(2);
+    if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== '1') process.exit(3);
     console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
       { name: 'Gemini Models', buckets: [
         { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.25, reset_time: '2026-11-19T14:25:08Z' },
