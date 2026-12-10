@@ -165,6 +165,41 @@ export interface PluginSidebarViewContribution<Text extends PluginText = string>
   Component: ComponentType<PluginSidebarViewProps>;
 }
 
+/** Scoped to this plugin's own registered sidebar view IDs plus `"default"`. */
+export interface PluginSidebarViewController {
+  isActive(viewId: string): boolean;
+  select(viewId: string): Promise<void>;
+  selectDefault(): Promise<void>;
+  toggle(viewId: string): Promise<void>;
+  subscribe(listener: () => void): PluginCleanup;
+}
+
+export type PluginChangesEndpoint =
+  | { kind: "rev"; rev: string }
+  | { kind: "empty" }
+  | { kind: "worktree" };
+
+export interface PluginChangesComparison {
+  readonly mode: string;
+  readonly base: Exclude<PluginChangesEndpoint, { kind: "worktree" }>;
+  readonly head: Exclude<PluginChangesEndpoint, { kind: "empty" }>;
+  readonly mergeBase: boolean;
+}
+
+export interface PluginChangesMenuContext {
+  readonly workspaceId: string;
+  readonly cwd: string;
+  readonly comparison: PluginChangesComparison;
+}
+
+export interface PluginChangesMenuItemContribution<Text extends PluginText = string> {
+  id: string;
+  title: Text;
+  icon?: PluginSerializableIcon;
+  when?(context: PluginChangesMenuContext): boolean;
+  onPress(context: PluginChangesMenuContext): void | Promise<void>;
+}
+
 export interface PluginWorkspaceRowBadgeItemProps extends PluginHostProps {
   workspaceId: string;
 }
@@ -325,11 +360,16 @@ interface PluginClientContextAliases {
 
 export interface PluginClientContext extends PluginCommandCapabilities, PluginClientContextAliases {
   readonly i18n: import("./translations.js").PluginI18n;
+  /** Controller for this plugin's registered sidebar views and `"default"`. */
+  readonly sidebarView: PluginSidebarViewController;
   /** Play a base64-encoded audio file on this client; resolves when playback ends. */
   playAudio(source: { base64: string; mimeType: string }): Promise<void>;
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
   addScreen(contribution: PluginScreenContribution<PluginText>): PluginCleanup;
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;
+  addChangesMenuItem<Text extends PluginText = string>(
+    contribution: PluginChangesMenuItemContribution<Text>,
+  ): PluginCleanup;
   addSidebarHeaderItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
   addSidebarFooterItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
   /**

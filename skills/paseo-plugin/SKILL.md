@@ -53,6 +53,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | `addAction`, `addKeybinding`                    | A named action the user can run with a key, rebind in Settings > Shortcuts, and find in the Command Center                   | Reference > Actions and keyboard shortcuts   | `shortcuts`                         |
 | `addSlashCommand`                               | A `/name args` command that runs plugin code and sends nothing to the agent                                                  | Reference > Slash commands                   | `translations`                      |
 | `addHeaderButton`                               | An action, menu, or popover in the workspace header                                                                          | Reference > Header buttons                   | `buttons`                           |
+| `addChangesMenuItem`                            | A conditional action in the Changes pane options menu, receiving the active diff comparison                                  | Reference > Changes menu items               |                                     |
 | `addComposerPillItem`                           | Declarative pills above the composer of visible agent tabs, drawn with `ComposerPill`                                        | Reference > Composer pills                   |                                     |
 | `addComposerPill`                               | An imperative button above the composer of one agent, beside Tasks and Subagents                                             | Reference > Composer pills                   | `local-plugin`                      |
 | `addComposerItem`                               | Composer controls that change the prompt, model, mode, provider options, or agent metadata through `useComposer()`           | Reference > Composer items                   | `composer-controls`                 |
@@ -65,7 +66,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 
 Examples live in [`plugin-examples/`](https://github.com/getpaseo/paseo/tree/main/plugin-examples).
 
-The client context also has `paseo`, `rpc`, `subscribe`, `openScreen`, `workspaceLayout`, `openSettings`, `composers`, `playAudio`, and `i18n`. Import hooks such as `usePaseo`, `useRpc`, `useSubscription`, `useSettings`, `useWorkspace`, `useAgent`, `useTabState`, `useActionScope`, and `useActionHandler` from `@getpaseo/plugin/client`.
+The client context also has `paseo`, `rpc`, `subscribe`, `openScreen`, `workspaceLayout`, `sidebarView`, `openSettings`, `composers`, `playAudio`, and `i18n`. Import hooks such as `usePaseo`, `useRpc`, `useSubscription`, `useSettings`, `useWorkspace`, `useAgent`, `useTabState`, `useActionScope`, and `useActionHandler` from `@getpaseo/plugin/client`.
 
 An action with no `run` does nothing until a mounted component handles it. Call `useActionScope(name)` in a screen, panel, or popover, and `useActionHandler(actionId, handler, { scope })` inside it. A binding with `scope` fires only while that scope is active, and the innermost active scope wins. Show the current keys with `<Shortcut action="id" />` from `/client/ui`. Set `requirements.app` to `">0.19.2"` when you use these.
 
@@ -469,6 +470,61 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     stopFooter();
     stopScreen();
+  };
+}
+```
+
+### Add a Changes menu item
+
+`addChangesMenuItem` appends an item behind a separator in the Changes pane options menu on the plugin's host. `when` and `onPress` receive `{ workspaceId, cwd, comparison }`.
+
+```ts
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+
+export default function contribute(client: PluginClientContext) {
+  return client.addChangesMenuItem({
+    id: "open-diff-review",
+    title: "Open diff review",
+    icon: "GitCompare",
+    when: ({ comparison }) => comparison.head.kind === "worktree",
+    onPress({ workspaceId, cwd, comparison }) {
+      void [workspaceId, cwd, comparison.mode];
+    },
+  });
+}
+```
+
+### Control a plugin sidebar view
+
+`client.sidebarView` scopes `isActive`, `select`, `selectDefault`, `toggle`, and `subscribe` strictly to the views registered by this plugin plus `"default"`. Registering a view with `addSidebarView` never activates it automatically.
+
+```ts
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+
+export default function contribute(client: PluginClientContext) {
+  const stopView = client.addSidebarView({
+    id: "agents",
+    title: "Agents",
+    Component: () => null,
+  });
+  const stopSub = client.sidebarView.subscribe(() => {
+    void client.sidebarView.isActive("agents");
+  });
+  const stopCommand = client.addCommandCenterItem({
+    id: "toggle-agents-view",
+    title: "Toggle agents view",
+    icon: "PanelLeft",
+    context: "global",
+    async onSelect() {
+      await client.sidebarView.toggle("agents");
+    },
+  });
+  return () => {
+    stopCommand();
+    stopSub();
+    stopView();
   };
 }
 ```

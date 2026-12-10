@@ -76,6 +76,7 @@ function installation(invoked: string[]): InstalledPlugin {
     timelineRenderers: [],
     notificationOpenHandlers: [],
     chatFooterItems: [],
+    changesMenuItems: [],
   };
 }
 

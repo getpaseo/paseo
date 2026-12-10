@@ -18,7 +18,7 @@ nav: API 参考
 - 用于查看或编辑匹配文件的[文件面板](#file-panels)；
 - Command Center 中的全局、工作区和 Agent 操作，以及它们的[键盘快捷键](#actions)；
 - 消息 Composer 中的斜杠命令、[控件](#composer-items)、胶囊和可搜索的外部资源；
-- 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
+- 工作区标题栏中的[按钮](#header-buttons)、变更面板中的[菜单项](#changes-menu-items)，以及新建工作区界面上的[字段](#new-workspace-items)；
 - [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
 - 经过转换的、以及由 daemon 推送的 Agent 时间线行，以及随对话滚动的[聊天底部栏项](#chat-footer-items)；
 - 面向活跃客户端或移动推送的[通知](#notifications)以及自定义点击处理函数；
@@ -194,7 +194,7 @@ client.addScreen({
 });
 ```
 
-`PluginText` 为 `string | PluginMessage`。消息引用支持界面标题（包括标题函数）、设置与侧边栏标题、工作区与文件面板标题、Command Center 标题、斜杠命令描述与参数提示、按钮标题与标签、嵌套菜单标题、附件来源标题/选择器标题/搜索占位文本，以及主题名称。现有的字符串仍然有效。保持 ID、斜杠命令名称、图标、URL 和命令搜索关键词不变。
+`PluginText` 为 `string | PluginMessage`。消息引用支持界面标题（包括标题函数）、设置与侧边栏标题、工作区与文件面板标题、Command Center 标题、斜杠命令描述与参数提示、按钮标题与标签、嵌套菜单标题、变更菜单项标题、附件来源标题/选择器标题/搜索占位文本，以及主题名称。现有的字符串仍然有效。保持 ID、斜杠命令名称、图标、URL 和命令搜索关键词不变。
 
 描述符类型保留现有的字符串默认值。为翻译描述符显式标注类型时，传入文本类型参数，例如 `PluginScreenContribution<PluginText>`。内联注册会自动推导类型。
 
@@ -869,6 +869,30 @@ export default function contribute(client: PluginClientContext) {
 ## 侧边栏视图 {#sidebar-views}
 
 `addSidebarView({ id, title, description?, Component })` 注册可替换侧边栏内容区域的视图，并返回清理函数。用户在设置的侧边栏页面中选择视图；注册不会激活它。视图属性、基于引用的查询与操作、设备状态和主题令牌见[构建侧边栏视图](sidebar-views.md)。
+
+`client.sidebarView`（`PluginSidebarViewController`）允许插件检查并切换自己已注册的侧边栏视图以及 `"default"`：
+
+- `isActive(viewId)`：当该视图（或 `"default"`）当前处于激活状态时返回 `true`；不属于当前插件安装的视图 ID 始终返回 `false`。
+- `select(viewId)`：切换到当前插件已注册的 `viewId`（或 `"default"`）。传入未归属当前插件的视图 ID 会拒绝并保持当前视图不变。
+- `selectDefault()`：恢复为 `"default"`。
+- `toggle(viewId)`：若 `viewId` 未激活则激活它，若已激活则切回 `"default"`。
+- `subscribe(listener)`：在激活的侧边栏视图选择变化时通知回调并返回清理函数；插件停止时 Paseo 也会自动清理订阅。
+
+```ts
+const stop = client.addSidebarView({
+  id: "agents",
+  title: "Agents",
+  Component: AgentsView,
+});
+
+const unsub = client.sidebarView.subscribe(() => {
+  if (client.sidebarView.isActive("agents")) {
+    // 响应视图激活。
+  }
+});
+
+await client.sidebarView.toggle("agents");
+```
 
 ## 界面和侧边栏项 {#screens-and-sidebar-items}
 
@@ -2574,6 +2598,36 @@ review.remove();
 省略 `label` 即为只有图标的标题栏按钮。在宽布局中，菜单和弹出框会显示一个 V 形箭头。Paseo 会把多出来的
 贡献移入一个共享的溢出菜单。在手机和较窄的窗口中，标题栏没有空间放置插件按钮，因此每个按钮都会成为工作区
 菜单（`···`）中的一行，显示它的图标和标题；它的菜单和弹出框以该底部面板中的页面打开。位置和溢出由宿主决定。
+
+## 变更菜单项 {#changes-menu-items}
+
+`client.addChangesMenuItem({ id, title, icon?, when?, onPress })` 在当前插件所属主机（`serverId`）工作区的变更面板选项菜单分隔线之后追加操作项，并返回清理函数。
+
+```ts
+const stop = client.addChangesMenuItem({
+  id: "open-diff-review",
+  title: "Open diff review",
+  icon: "GitCompare",
+  when: ({ comparison }) => comparison.head.kind === "worktree",
+  onPress({ workspaceId, cwd, comparison }) {
+    void [workspaceId, cwd, comparison.mode];
+  },
+});
+```
+
+| 字段      | 是否必填 | 行为                                                                                             |
+| --------- | -------- | ------------------------------------------------------------------------------------------------ |
+| `id`      | 是       | 当前插件内唯一的 kebab-case 项 ID。                                                              |
+| `title`   | 是       | 菜单项标签（`string` 或 `PluginMessage`）。                                                      |
+| `icon`    | 否       | 可序列化图标（`PluginSerializableIcon`：Lucide 图标名称或 `{ svg }`）。                          |
+| `when`    | 否       | 接收 `PluginChangesMenuContext` 的条件函数；返回 `false` 时隐藏该项。抛出异常时会安全隐藏该项。  |
+| `onPress` | 是       | 接收 `PluginChangesMenuContext` 的同步或异步处理函数。异常会被隔离并提示，不会破坏内置变更菜单。 |
+
+`PluginChangesMenuContext` 为只读对象，包含：
+
+- `workspaceId`：当前工作区 ID。
+- `cwd`：工作区检出目录路径。
+- `comparison`：`{ mode, base, head, mergeBase }`，对应当前激活的对比（`mode` 为 `"all"`、`"uncommitted"` 或 `"base"`；`base` 为 `{ kind: "rev", rev } | { kind: "empty" }`；`head` 为 `{ kind: "rev", rev } | { kind: "worktree" }`；`mergeBase` 为 `boolean`）。
 
 ## Composer 项 {#composer-items}
 

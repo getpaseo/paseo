@@ -1604,3 +1604,108 @@ describe("plugin chat footer item SDK boundary", () => {
     ).toEqual([]);
   });
 });
+
+describe("sidebarView controller and changes menu item SDK boundary", () => {
+  it("types scoped client.sidebarView controller methods and cleanup", () => {
+    expect(
+      typeErrors(`
+      import type { PluginCleanup } from "@getpaseo/plugin";
+      import type {
+        PluginClientContext,
+        PluginSidebarViewController,
+      } from "@getpaseo/plugin/client";
+
+      export default function contribute(client: PluginClientContext) {
+        const controller: PluginSidebarViewController = client.sidebarView;
+        const active: boolean = controller.isActive("agents");
+        const selected: Promise<void> = controller.select("agents");
+        const restored: Promise<void> = controller.selectDefault();
+        const toggled: Promise<void> = controller.toggle("agents");
+        const unsubscribe: PluginCleanup = controller.subscribe(() => {});
+        void [active, selected, restored, toggled];
+        // @ts-expect-error sidebarView is readonly
+        client.sidebarView = controller;
+        // @ts-expect-error selectDefault takes no arguments
+        void controller.selectDefault("agents");
+        return () => {
+          unsubscribe();
+        };
+      }
+    `),
+    ).toEqual([]);
+  });
+
+  it("types addChangesMenuItem with comparison endpoints, icon, when, and onPress", () => {
+    expect(
+      typeErrors(`
+      import {
+        defineTranslations,
+        type PluginChangesComparison,
+        type PluginChangesEndpoint,
+        type PluginChangesMenuContext,
+        type PluginChangesMenuItemContribution,
+        type PluginClientContext,
+        type PluginText,
+      } from "@getpaseo/plugin/client";
+
+      const messages = defineTranslations({ resources: { en: { title: "Review diff" } } });
+
+      export default function contribute(client: PluginClientContext) {
+        const baseRev: PluginChangesEndpoint = { kind: "rev", rev: "origin/main" };
+        const emptyBase: PluginChangesEndpoint = { kind: "empty" };
+        const worktreeHead: PluginChangesEndpoint = { kind: "worktree" };
+        void [baseRev, emptyBase, worktreeHead];
+
+        const comparison: PluginChangesComparison = {
+          mode: "all",
+          base: { kind: "rev", rev: "origin/main" },
+          head: { kind: "worktree" },
+          mergeBase: true,
+        };
+        void comparison;
+
+        const item: PluginChangesMenuItemContribution = {
+          id: "open-review",
+          title: "Open review",
+          icon: "GitCompare",
+          when: (ctx: PluginChangesMenuContext) => {
+            const ws: string = ctx.workspaceId;
+            const cwd: string = ctx.cwd;
+            const mergeBase: boolean = ctx.comparison.mergeBase;
+            if (ctx.comparison.base.kind === "rev") {
+              void ctx.comparison.base.rev;
+            }
+            if (ctx.comparison.head.kind === "worktree") {
+              void ctx.comparison.head.kind;
+            }
+            // @ts-expect-error base cannot be worktree
+            ctx.comparison.base.kind === "worktree";
+            // @ts-expect-error head cannot be empty
+            ctx.comparison.head.kind === "empty";
+            // @ts-expect-error context fields are readonly
+            ctx.workspaceId = "other";
+            return Boolean(ws && cwd && !mergeBase);
+          },
+          async onPress(ctx) {
+            void ctx.comparison.mode;
+          },
+        };
+        const translated: PluginChangesMenuItemContribution<PluginText> = {
+          id: "translated-review",
+          title: messages.message("title"),
+          icon: { svg: '<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>' },
+          onPress() {},
+        };
+        const removeFirst = client.addChangesMenuItem(item);
+        const removeSecond = client.addChangesMenuItem(translated);
+        // @ts-expect-error icon must be serializable (Lucide name or { svg }), not a component
+        client.addChangesMenuItem({ id: "bad-icon", title: "Bad", icon: () => null, onPress() {} });
+        return () => {
+          removeFirst();
+          removeSecond();
+        };
+      }
+    `),
+    ).toEqual([]);
+  });
+});

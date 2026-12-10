@@ -29,6 +29,7 @@ import {
   type PluginButtonRegistration,
   type PluginActionContribution,
   type PluginKeybindingContribution,
+  type PluginSerializableIcon,
 } from "@getpaseo/plugin/client";
 import type {
   EvaluatedPlugin,
@@ -50,6 +51,11 @@ import { parsePluginThemeContribution } from "./themes";
 import { evaluatePluginSource } from "./uncaught-errors";
 import { createPluginShortcutRuntime, requireBareId } from "./shortcuts";
 import { parseChordString } from "@/keyboard/shortcut-string";
+import {
+  createPluginSidebarViewController,
+  defaultSidebarViewSelectionStore,
+  type SidebarViewSelectionStore,
+} from "./sidebar-view/selection";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
@@ -133,7 +139,11 @@ export type PluginClientRuntime = Pick<
   | "subscribe"
   | "addComposerPill"
   | "addHeaderButton"
-> & { hosts: ReturnType<typeof createPluginHosts> };
+> & {
+  hosts: ReturnType<typeof createPluginHosts>;
+  sidebarViewStore?: SidebarViewSelectionStore;
+  lifetimeSignal?: AbortSignal;
+};
 
 // COMPAT(pluginReactNativeEntrypoint): added in v0.13.0, remove after 2027-04-20
 // The 0.12 entry exposed the reveal hook as well as UI components.
@@ -191,6 +201,7 @@ export function runPluginClientBundle(
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    changesMenuItems: [],
   };
   const surfaceIds = new Set<string>();
   const sidebarViewIds = new Set<string>();
@@ -214,9 +225,23 @@ export function runPluginClientBundle(
   const chatFooterItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
+  const changesMenuItemIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
   let setupComplete = false;
   let stopped = false;
+  function trackCleanup(cleanup: PluginCleanup): PluginCleanup {
+    let active = true;
+    const remove = () => {
+      if (!active) return;
+      active = false;
+      removals.delete(remove);
+      void Promise.resolve(cleanup()).catch((error) => {
+        console.warn(`[Plugins] Cleanup failed for ${id}`, error);
+      });
+    };
+    removals.add(remove);
+    return remove;
+  }
   function trackButton(
     registration: PluginButtonRegistration<PluginText>,
   ): PluginButtonRegistration<PluginText> {
@@ -360,8 +385,17 @@ export function runPluginClientBundle(
       workspacePanelIds.delete(normalizedId),
     );
   }
+  const sidebarView = createPluginSidebarViewController({
+    pluginId: id,
+    isOwnedViewId: (viewId) => sidebarViewIds.has(viewId),
+    isStopped: () => stopped,
+    signal: runtime.lifetimeSignal,
+    store: runtime.sidebarViewStore ?? defaultSidebarViewSelectionStore,
+    trackCleanup,
+  });
   const pluginContext: PluginClientContext = {
     ...runtime,
+    sidebarView,
     addSettingsScreen(contribution) {
       const screenId = requireId(contribution.id, "settings screen id");
       if (settingsScreenIds.has(screenId))
@@ -445,6 +479,81 @@ export function runPluginClientBundle(
       sidebarViewIds.add(normalizedId);
       return register(collector.sidebarViews, { ...contribution, id: normalizedId, title }, () =>
         sidebarViewIds.delete(normalizedId),
+      );
+    },
+    addChangesMenuItem(contribution) {
+      const noop = () => {};
+      if (stopped) {
+        console.warn(`[Plugins] Ignoring addChangesMenuItem after stop for ${id}`);
+        return noop;
+      }
+      if (typeof contribution !== "object" || contribution === null) {
+        console.warn(`[Plugins] Invalid changes menu item in ${id}: expected object`);
+        return noop;
+      }
+      let normalizedId: string;
+      try {
+        if (typeof contribution.id !== "string") {
+          throw new Error("missing id");
+        }
+        normalizedId = requireId(contribution.id, "changes menu item id");
+      } catch (error) {
+        console.warn(`[Plugins] Skipping invalid changes menu item in ${id}`, error);
+        return noop;
+      }
+      if (changesMenuItemIds.has(normalizedId)) {
+        console.warn(`[Plugins] Skipping duplicate changes menu item ${normalizedId} in ${id}`);
+        return noop;
+      }
+      let title: PluginText;
+      try {
+        title = normalizePluginText(contribution.title);
+        if (!title) throw new Error("empty title");
+      } catch (error) {
+        console.warn(
+          `[Plugins] Skipping changes menu item ${normalizedId} in ${id}: invalid title`,
+          error,
+        );
+        return noop;
+      }
+      let icon: PluginSerializableIcon | undefined;
+      if (contribution.icon !== undefined) {
+        try {
+          icon = parseSerializablePluginIcon(
+            `Changes menu item ${normalizedId}`,
+            contribution.icon,
+          );
+        } catch (error) {
+          console.warn(
+            `[Plugins] Skipping changes menu item ${normalizedId} in ${id}: invalid icon`,
+            error,
+          );
+          return noop;
+        }
+      }
+      if (contribution.when !== undefined && typeof contribution.when !== "function") {
+        console.warn(
+          `[Plugins] Skipping changes menu item ${normalizedId} in ${id}: when must be a function`,
+        );
+        return noop;
+      }
+      if (typeof contribution.onPress !== "function") {
+        console.warn(
+          `[Plugins] Skipping changes menu item ${normalizedId} in ${id}: onPress must be a function`,
+        );
+        return noop;
+      }
+      changesMenuItemIds.add(normalizedId);
+      return register(
+        collector.changesMenuItems,
+        {
+          id: normalizedId,
+          title,
+          ...(icon !== undefined ? { icon } : {}),
+          ...(contribution.when ? { when: contribution.when } : {}),
+          onPress: contribution.onPress,
+        },
+        () => changesMenuItemIds.delete(normalizedId),
       );
     },
     addSidebarHeaderItem(contribution: PluginSidebarItemContribution) {
@@ -903,5 +1012,6 @@ export function runPluginClientBundle(
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,
+    changesMenuItems: collector.changesMenuItems,
   };
 }
