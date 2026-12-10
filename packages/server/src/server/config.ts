@@ -623,6 +623,8 @@ export type ResolvedDaemonSettings = Pick<
   | "relayRequireProtectedSecurity"
   | "appBaseUrl"
   | "idleRuntimeCleanup"
+  | "idleRuntimeCleanupMinutes"
+  | "childIdleRuntimeCleanupMinutes"
   | "resumeOnStartup"
   | "resumePrompt"
   | "providerCatalogRefreshTimeoutMs"
@@ -693,6 +695,7 @@ export function resolveReloadableConfig(
 ): ResolvedDaemonSettings & { overrideControlledPaths: string[] } {
   const env = configurationEnvironment(options?.env ?? process.env);
   const cli = options?.cli;
+  const agents = persisted.agents ?? {};
   const relay = resolveRelayConfig({
     env,
     persisted,
@@ -706,17 +709,19 @@ export function resolveReloadableConfig(
     corsAllowedOrigins: resolveCorsAllowedOrigins(env, persisted),
     git: resolveGitProcessConfig(env, persisted),
     enableTerminalAgentHooks: persisted.daemon?.enableTerminalAgentHooks ?? false,
-    skillSelection: persisted.agents?.skills?.selection,
+    skillSelection: agents.skills?.selection,
     pluginsEnabled: persisted.pluginsEnabled ?? false,
     plugins: persisted.plugins,
     relayEnabled: relay.enabled,
     relayRequireProtectedSecurity: relay.requireProtectedSecurity,
-    idleRuntimeCleanup: persisted.agents?.idleRuntimeCleanup ?? true,
-    ...resolveRestartRecoveryConfig(persisted.agents),
-    providerCatalogRefreshTimeoutMs: persisted.agents?.catalogRefreshTimeoutMs,
-    metadataGeneration: persisted.agents?.metadataGeneration,
+    idleRuntimeCleanup: agents.idleRuntimeCleanup ?? true,
+    idleRuntimeCleanupMinutes: agents.idleRuntimeCleanupMinutes ?? 60,
+    childIdleRuntimeCleanupMinutes: agents.childIdleRuntimeCleanupMinutes ?? 60,
+    ...resolveRestartRecoveryConfig(agents),
+    providerCatalogRefreshTimeoutMs: agents.catalogRefreshTimeoutMs,
+    metadataGeneration: agents.metadataGeneration,
     providerOverrides: extractProviderOverrides(
-      persisted.agents?.providers as Record<string, unknown> | undefined,
+      agents.providers as Record<string, unknown> | undefined,
     ),
     overrideControlledPaths: resolveOverrideControlledPaths(env, cli, persisted),
   };

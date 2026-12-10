@@ -95,6 +95,33 @@ describe("server config", () => {
     expect(config.providerCatalogRefreshTimeoutMs).toBe(180_000);
   });
 
+  test("idle cleanup periods default independently and load configured minutes", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-idle-periods-"));
+    roots.push(paseoHome);
+    expect(loadConfig(paseoHome, { env: {} })).toMatchObject({
+      idleRuntimeCleanupMinutes: 60,
+      childIdleRuntimeCleanupMinutes: 60,
+    });
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        agents: { idleRuntimeCleanupMinutes: 30, childIdleRuntimeCleanupMinutes: 20 },
+      }),
+    );
+    expect(loadConfig(paseoHome, { env: {} })).toMatchObject({
+      idleRuntimeCleanupMinutes: 30,
+      childIdleRuntimeCleanupMinutes: 20,
+    });
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ agents: { idleRuntimeCleanupMinutes: 30 } }),
+    );
+    expect(loadConfig(paseoHome, { env: {} })).toMatchObject({
+      idleRuntimeCleanupMinutes: 30,
+      childIdleRuntimeCleanupMinutes: 60,
+    });
+  });
+
   test("resolves reload state from the supplied validated snapshot", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-snapshot-"));
     roots.push(paseoHome);

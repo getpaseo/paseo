@@ -427,6 +427,8 @@ export interface PaseoDaemonConfig {
   downloadTokenTtlMs?: number;
   agentProviderSettings?: AgentProviderRuntimeSettingsMap;
   idleRuntimeCleanup?: boolean;
+  idleRuntimeCleanupMinutes?: number;
+  childIdleRuntimeCleanupMinutes?: number;
   resumeOnStartup?: boolean;
   resumePrompt?: string;
   providerCatalogRefreshTimeoutMs?: number;
@@ -589,6 +591,8 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
     enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
+    idleRuntimeCleanupMinutes: config.idleRuntimeCleanupMinutes ?? 60,
+    childIdleRuntimeCleanupMinutes: config.childIdleRuntimeCleanupMinutes ?? 60,
     resumeOnStartup: config.resumeOnStartup === true,
     resumePrompt: config.resumePrompt ?? "Resume working.",
     appendSystemPrompt: config.appendSystemPrompt ?? "",
@@ -2396,8 +2400,23 @@ async function closeAllAgents(logger: Logger, agentManager: AgentManager): Promi
 
 export function connectIdleRuntimeCleanupConfig(
   store: DaemonConfigStore,
-  cleanup: Pick<ReturnType<typeof createIdleRuntimeCleanup>, "setEnabled">,
+  cleanup: Pick<ReturnType<typeof createIdleRuntimeCleanup>, "setEnabled" | "setIdlePeriods">,
 ): () => void {
-  cleanup.setEnabled(store.get().idleRuntimeCleanup !== false);
-  return store.onFieldChange("idleRuntimeCleanup", (value) => cleanup.setEnabled(value !== false));
+  function apply() {
+    const config = store.get();
+    cleanup.setEnabled(config.idleRuntimeCleanup !== false);
+    cleanup.setIdlePeriods({
+      idleMinutes: config.idleRuntimeCleanupMinutes,
+      childIdleMinutes: config.childIdleRuntimeCleanupMinutes,
+    });
+  }
+  apply();
+  const unsubscribe = [
+    "idleRuntimeCleanup",
+    "idleRuntimeCleanupMinutes",
+    "childIdleRuntimeCleanupMinutes",
+  ].map((field) => store.onFieldChange(field, apply));
+  return () => {
+    for (const dispose of unsubscribe) dispose();
+  };
 }

@@ -24,6 +24,8 @@ test("editors accept the daemon's browser, profile, plugin and metadata configur
     pluginsEnabled: true,
     plugins: {},
     agents: {
+      idleRuntimeCleanupMinutes: 30,
+      childIdleRuntimeCleanupMinutes: 20,
       metadataGeneration: {
         providers: [{ provider: "claude", model: "claude-opus-5" }],
         instructions: "Write in Simplified Chinese. Do not use em dashes.",
@@ -77,6 +79,9 @@ test.each([
   { plugins: [] },
   { agents: { metadataGeneration: { providers: [{ provider: "" }] } } },
   { agents: { metadataGeneration: { instructions: 42 } } },
+  ...["idleRuntimeCleanupMinutes", "childIdleRuntimeCleanupMinutes"].flatMap((field) =>
+    [4, 1441, 30.5, "30", null].map((value) => ({ agents: { [field]: value } })),
+  ),
   { unknownSetting: true },
 ])("editors still reject invalid configuration: %j", (config) => {
   expect(PersistedConfigSchema.safeParse(config).success).toBe(false);

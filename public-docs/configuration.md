@@ -70,11 +70,11 @@ The daemon validates the complete file before applying anything. It applies runt
 paseo daemon restart
 ```
 
-Runtime-safe settings include relay enablement, MCP settings, browser tools, hostnames, CORS origins, trusted proxies, Git process limits, agent and terminal profiles, provider definitions, metadata generation, the app base URL, provider catalog timeout, and the global plugin switch. Removing one of these settings applies its omitted-field behavior; removing a provider removes it from future launches.
+Runtime-safe settings include relay enablement, MCP settings, browser tools, hostnames, CORS origins, trusted proxies, Git process limits, agent and terminal profiles, provider definitions, metadata generation, idle runtime cleanup and its periods, the app base URL, provider catalog timeout, and the global plugin switch. Removing one of these settings applies its omitted-field behavior; removing a provider removes it from future launches.
 
 New homes keep relay disabled when you remove `daemon.relay.enabled`. A daemon whose config already omitted this field when it started keeps the legacy relay-enabled behavior for compatibility. Set `daemon.relay.enabled` explicitly when editing an older config.
 
-Idle runtime cleanup, the main listen address, authentication, relay endpoints and TLS, worktree allocation, the bundled web UI, logging, speech, voice, credentials, and local model settings require a restart. Reload applies other valid edits in the same file before reporting those paths.
+The main listen address, authentication, relay endpoints and TLS, worktree allocation, the bundled web UI, logging, speech, voice, credentials, and local model settings require a restart. Reload applies other valid edits in the same file before reporting those paths.
 
 Deployment environment variables and legacy supervisor flags remain authoritative. Reload reports a changed file setting under `overrideControlledPaths` when a launch override prevents it from taking effect. This includes startup settings such as listen addresses, passwords, relay endpoints and TLS, web UI settings, logging, speech, and voice configuration. List settings such as hostnames and CORS origins still append across sources, so values from `config.json` continue to apply. Stop and relaunch the deployment without the override to make the file value authoritative.
 
@@ -99,7 +99,7 @@ See [Providers](/docs/providers) for the mental model and [Supported providers](
 
 ## Idle runtimes
 
-Paseo releases resumable idle agent processes after one hour when its daemon baseline allows
+Paseo releases resumable idle agent processes after one hour by default when its daemon baseline allows
 cleanup and any implemented provider check agrees. Your next prompt resumes the same conversation. Disable this
 for the entire host by turning off **Release idle agents** in **Settings → Host → Daemon**, or with:
 
@@ -108,7 +108,27 @@ for the entire host by turning off **Release idle agents** in **Settings → Hos
 ```
 
 This setting defaults to `true`. Changes in Settings apply immediately; config-file edits apply
-on config reload. Re-enabling keeps existing idle timestamps. There is no per-agent setting. Providers without a runtime safety check use the same daemon baseline and one-hour idle
+on config reload. Re-enabling keeps existing idle timestamps. There is no per-agent setting.
+
+Set separate idle periods for main agents and child agents in `config.json`. Both accept whole
+minutes from 5 to 1440 and independently default to 60 when omitted. For example:
+
+```json
+{
+  "agents": {
+    "idleRuntimeCleanupMinutes": 30,
+    "childIdleRuntimeCleanupMinutes": 20
+  }
+}
+```
+
+Child agents are agents with a parent agent, including nested children. Run `paseo reload` after
+editing these periods. The new values apply to existing idle timestamps on the next cleanup
+sweep, which runs once a minute. Shorter periods can release an already-idle runtime on that sweep;
+longer periods retain it until the new period expires. Removing a period restores its 60-minute
+default. These values have no effect while `idleRuntimeCleanup` is `false`.
+
+Providers without a runtime safety check use the same daemon baseline and configured idle
 period. Active work, descendants and pending finish notifications prevent cleanup. ACP adapters
 also retain runtimes with running ACP terminals, including silent ones; exited terminals do not
 prevent cleanup. This check does not inspect processes launched internally by the provider.

@@ -19,6 +19,38 @@ import {
   WorkspaceBaseBranchSetResponseSchema,
 } from "./messages.js";
 
+test("idle cleanup minutes remain optional in daemon config and patches", () => {
+  const base = { relay: { enabled: true }, mcp: { injectIntoAgents: false } };
+  expect(MutableDaemonConfigSchema.parse(base).idleRuntimeCleanupMinutes).toBeUndefined();
+  expect(MutableDaemonConfigSchema.parse(base).childIdleRuntimeCleanupMinutes).toBeUndefined();
+  expect(MutableDaemonConfigPatchSchema.parse({})).toEqual({});
+  const periods = { idleRuntimeCleanupMinutes: 5, childIdleRuntimeCleanupMinutes: 1440 };
+  expect(MutableDaemonConfigSchema.parse({ ...base, ...periods })).toMatchObject(periods);
+  expect(MutableDaemonConfigPatchSchema.parse(periods)).toEqual(periods);
+  const oldRead = MutableDaemonConfigSchema.omit({
+    idleRuntimeCleanupMinutes: true,
+    childIdleRuntimeCleanupMinutes: true,
+  });
+  expect(oldRead.parse({ ...base, ...periods })).toMatchObject(periods);
+});
+
+test.each([4, 1441, 30.5, "30", null])(
+  "idle cleanup minutes reject invalid values: %j",
+  (value) => {
+    for (const field of ["idleRuntimeCleanupMinutes", "childIdleRuntimeCleanupMinutes"]) {
+      const periods = { [field]: value };
+      expect(
+        MutableDaemonConfigSchema.safeParse({
+          relay: { enabled: true },
+          mcp: { injectIntoAgents: false },
+          ...periods,
+        }).success,
+      ).toBe(false);
+      expect(MutableDaemonConfigPatchSchema.safeParse(periods).success).toBe(false);
+    }
+  },
+);
+
 test("base selection RPCs are correlated while older checkout and branch messages remain valid", () => {
   const payload = {
     cwd: "/repo",

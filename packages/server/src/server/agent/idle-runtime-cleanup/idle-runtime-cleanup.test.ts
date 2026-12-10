@@ -41,7 +41,13 @@ class Runtime {
     };
   }
 }
-function scenario(enabled = true) {
+function scenario(
+  enabled = true,
+  periods: Pick<
+    Parameters<typeof createIdleRuntimeCleanup>[0],
+    "idleMinutes" | "childIdleMinutes"
+  > = {},
+) {
   const runtime = new Runtime();
   const runtimes = [runtime];
   let time = 0;
@@ -49,6 +55,7 @@ function scenario(enabled = true) {
   let tick!: () => void;
   const cleanup = createIdleRuntimeCleanup({
     enabled,
+    ...periods,
     logger: createTestLogger(),
     now: () => time,
     runtimes: () => runtimes.filter((item) => !item.closed).map((item) => item.capture()),
@@ -75,6 +82,21 @@ function scenario(enabled = true) {
   };
 }
 
+test("main and child runtimes use their independently configured idle periods", async () => {
+  const s = scenario(true, { idleMinutes: 30, childIdleMinutes: 20 });
+  const child = new Runtime("child");
+  child.parentAgentId = s.runtime.id;
+  s.runtimes.push(child);
+  expect((await s.sweep(19)).collected).toEqual([]);
+  expect((await s.sweep(20)).collected).toEqual([
+    { agentId: "child", provider: "test", sessionId: "child" },
+  ]);
+  expect((await s.sweep(29)).collected).toEqual([]);
+  expect((await s.sweep(30)).collected).toEqual([
+    { agentId: "agent", provider: "test", sessionId: "agent" },
+  ]);
+});
+
 test("a runtime without a provider check is collected at exactly one hour", async () => {
   const s = scenario();
   expect((await s.sweep(59)).collected).toEqual([]);
@@ -82,6 +104,80 @@ test("a runtime without a provider check is collected at exactly one hour", asyn
     { agentId: "agent", provider: "test", sessionId: "agent" },
   ]);
 });
+
+test.each([
+  { periods: {}, main: 60, child: 60 },
+  { periods: { idleMinutes: 30 }, main: 30, child: 60 },
+  { periods: { childIdleMinutes: 20 }, main: 60, child: 20 },
+])("omitted periods keep their independent defaults: %j", async ({ periods, main, child }) => {
+  const s = scenario(true, periods);
+  const childRuntime = new Runtime("child");
+  childRuntime.parentAgentId = "absent-parent";
+  s.runtimes.push(childRuntime);
+  expect((await s.sweep(Math.min(main, child) - 1)).collected).toEqual([]);
+  await s.sweep(main);
+  expect(s.runtime.closed).toBe(true);
+  expect(childRuntime.closed).toBe(main >= child);
+  await s.sweep(Math.max(main, child));
+  expect(childRuntime.closed).toBe(true);
+});
+
+test("live periods shorten and lengthen existing idle clocks", async () => {
+  const s = scenario(true, { idleMinutes: 30, childIdleMinutes: 20 });
+  const child = new Runtime("child");
+  child.parentAgentId = s.runtime.id;
+  s.runtimes.push(child);
+  expect((await s.sweep(19)).collected).toEqual([]);
+  s.cleanup.setIdlePeriods({ idleMinutes: 60, childIdleMinutes: 40 });
+  expect((await s.sweep(30)).collected).toEqual([]);
+  s.cleanup.setIdlePeriods({ idleMinutes: 30, childIdleMinutes: 20 });
+  expect((await s.sweep(30)).collected).toHaveLength(2);
+});
+
+test("configured periods retain a working child and restart the family's idle clocks", async () => {
+  const s = scenario(true, { idleMinutes: 30, childIdleMinutes: 20 });
+  const child = new Runtime("child");
+  child.parentAgentId = s.runtime.id;
+  child.busy = true;
+  s.runtimes.push(child);
+  expect((await s.sweep(31)).collected).toEqual([]);
+  child.busy = false;
+  expect((await s.sweep(32)).collected).toEqual([]);
+  expect((await s.sweep(51)).collected).toEqual([]);
+  expect((await s.sweep(52)).collected).toEqual([
+    { agentId: "child", provider: "test", sessionId: "child" },
+  ]);
+  expect((await s.sweep(61)).collected).toEqual([]);
+  expect((await s.sweep(62)).collected).toEqual([
+    { agentId: "agent", provider: "test", sessionId: "agent" },
+  ]);
+});
+
+test.each(["probe", "admission"])(
+  "changing a period during %s invalidates the pending close",
+  async (stage) => {
+    const s = scenario(true, { idleMinutes: 20 });
+    const waiting = deferred<void>();
+    const resume = deferred<void>();
+    const pause = async () => {
+      waiting.resolve();
+      await resume.promise;
+      return true;
+    };
+    if (stage === "probe") s.runtime.probe = pause;
+    else
+      s.runtime.admitClose = async () => {
+        await pause();
+      };
+    const collecting = s.sweep(20);
+    await waiting.promise;
+    s.cleanup.setIdlePeriods({ idleMinutes: 60 });
+    resume.resolve();
+    expect((await collecting).collected).toEqual([]);
+    expect((await s.sweep(59)).collected).toEqual([]);
+    expect((await s.sweep(60)).collected).toHaveLength(1);
+  },
+);
 
 test("activity restarts the single one-hour idle period", async () => {
   const s = scenario();
@@ -170,7 +266,7 @@ test("a supported provider timeout retains ownership even if it later returns tr
 }, 15_000);
 
 test("the host opt-out disables explicit sweeps and scheduled ticks", async () => {
-  const s = scenario(false);
+  const s = scenario(false, { idleMinutes: 30, childIdleMinutes: 20 });
   let calls = 0;
   s.runtime.probe = async () => {
     calls++;

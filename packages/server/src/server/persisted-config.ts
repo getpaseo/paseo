@@ -397,6 +397,8 @@ export const PersistedConfigSchema = z
       .object({
         providers: z.preprocess(normalizeAgentProviders, ProviderOverridesSchema).optional(),
         idleRuntimeCleanup: z.boolean().optional(),
+        idleRuntimeCleanupMinutes: z.number().int().min(5).max(1440).optional(),
+        childIdleRuntimeCleanupMinutes: z.number().int().min(5).max(1440).optional(),
         resumeOnStartup: z.boolean().optional(),
         resumePrompt: z.string().optional(),
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),

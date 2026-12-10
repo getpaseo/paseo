@@ -1476,6 +1476,17 @@ describe("DaemonConfigStore", () => {
 
     await store.patch({ idleRuntimeCleanup: true });
     expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(true);
+    await store.patch({ idleRuntimeCleanupMinutes: 30, childIdleRuntimeCleanupMinutes: 20 });
+    expect(loadPersistedConfig(paseoHome).agents).toMatchObject({
+      metadataGeneration: { providers: [{ provider: "claude" }] },
+      idleRuntimeCleanup: true,
+      idleRuntimeCleanupMinutes: 30,
+      childIdleRuntimeCleanupMinutes: 20,
+    });
+    expect(loadConfig(paseoHome, { env: {} })).toMatchObject({
+      idleRuntimeCleanupMinutes: 30,
+      childIdleRuntimeCleanupMinutes: 20,
+    });
     await store.patch({ resumeOnStartup: false, resumePrompt: "Keep going.\n" });
     expect(loadPersistedConfig(paseoHome).agents).toMatchObject({
       resumeOnStartup: false,

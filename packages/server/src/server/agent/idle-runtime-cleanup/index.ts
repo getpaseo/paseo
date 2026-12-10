@@ -15,6 +15,8 @@ export interface RuntimeCleanupCandidate {
 }
 interface Options {
   enabled: boolean;
+  idleMinutes?: number;
+  childIdleMinutes?: number;
   runtimes(): readonly RuntimeCleanupCandidate[];
   isProtected?(agentId: string): boolean;
   logger: Pick<Logger, "debug" | "info" | "warn">;
@@ -30,7 +32,6 @@ interface CollectionResult {
   collected: CollectionEntry[];
   failures: Array<{ agentId: string; error: unknown }>;
 }
-const IDLE_PERIOD_MS = 60 * 60_000;
 
 /** Owns idle clocks, baseline eligibility, optional provider vetoes and the sweep lifetime. */
 export function createIdleRuntimeCleanup(options: Options) {
@@ -38,6 +39,8 @@ export function createIdleRuntimeCleanup(options: Options) {
   let collection: Promise<CollectionResult> | null = null;
   let stopped = false;
   let enabled = options.enabled;
+  let idleMinutes = options.idleMinutes ?? 60;
+  let childIdleMinutes = options.childIdleMinutes ?? 60;
   let generation = 0;
   const isProtected = options.isProtected ?? (() => false);
   const now = options.now ?? Date.now;
@@ -99,7 +102,8 @@ export function createIdleRuntimeCleanup(options: Options) {
           runtime.lastActivityAt,
           protectedAt.get(runtime.identity)?.at ?? 0,
         );
-        if (timestamp - idleSince < IDLE_PERIOD_MS) continue;
+        const periodMinutes = runtime.parentAgentId ? childIdleMinutes : idleMinutes;
+        if (timestamp - idleSince < periodMinutes * 60_000) continue;
         const revalidate = () => {
           const currentFamily = familyOf(runtime, options.runtimes());
           return (
@@ -156,6 +160,14 @@ export function createIdleRuntimeCleanup(options: Options) {
     setEnabled(value: boolean) {
       if (enabled === value) return;
       enabled = value;
+      generation++;
+    },
+    setIdlePeriods(periods: Pick<Options, "idleMinutes" | "childIdleMinutes">) {
+      const nextIdleMinutes = periods.idleMinutes ?? 60;
+      const nextChildIdleMinutes = periods.childIdleMinutes ?? 60;
+      if (idleMinutes === nextIdleMinutes && childIdleMinutes === nextChildIdleMinutes) return;
+      idleMinutes = nextIdleMinutes;
+      childIdleMinutes = nextChildIdleMinutes;
       generation++;
     },
     async close() {

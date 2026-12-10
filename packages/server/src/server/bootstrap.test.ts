@@ -68,7 +68,7 @@ test("reconciliation isolates workspace update failures between sessions", async
 
 // Exercise bootstrap's actual live-config binding with the real collector and store.
 
-function liveCleanupHost() {
+function liveCleanupHost(parentAgentId?: string) {
   const home = mkdtempSync(path.join(tmpdir(), "paseo-live-cleanup-"));
   writeFileSync(path.join(home, "config.json"), JSON.stringify({ version: 1 }));
   const store = new DaemonConfigStore(
@@ -77,6 +77,8 @@ function liveCleanupHost() {
       relay: { enabled: true },
       mcp: { injectIntoAgents: false },
       idleRuntimeCleanup: true,
+      idleRuntimeCleanupMinutes: 60,
+      childIdleRuntimeCleanupMinutes: 60,
     }),
     undefined,
     {
@@ -86,6 +88,8 @@ function liveCleanupHost() {
             relay: { enabled: true },
             mcp: { injectIntoAgents: false },
             idleRuntimeCleanup: persisted.agents?.idleRuntimeCleanup ?? true,
+            idleRuntimeCleanupMinutes: persisted.agents?.idleRuntimeCleanupMinutes ?? 60,
+            childIdleRuntimeCleanupMinutes: persisted.agents?.childIdleRuntimeCleanupMinutes ?? 60,
           }),
           overrideControlledPaths: [],
         }),
@@ -100,7 +104,7 @@ function liveCleanupHost() {
     agentId: "agent",
     provider: "test",
     sessionId: "session",
-    parentAgentId: undefined,
+    parentAgentId,
     lastActivityAt: 0,
     isEligible: () => !closed,
     closeIfEligible: async (eligible) => {
@@ -151,6 +155,56 @@ test("bootstrap's host toggle prevents collection live, persists, and leaves oth
   host.protect(false);
   expect((await host.sweep(62)).collected).toEqual([]);
   expect((await host.sweep(122)).collected).toHaveLength(1);
+});
+
+test.each([
+  { field: "idleRuntimeCleanupMinutes", parent: undefined },
+  { field: "childIdleRuntimeCleanupMinutes", parent: "parent" },
+])("bootstrap applies and persists $field patches live", async ({ field, parent }) => {
+  const host = liveCleanupHost(parent);
+  await host.store.patch({ [field]: 20 });
+  expect(loadPersistedConfig(host.home).agents).toMatchObject({ [field]: 20 });
+  expect((await host.sweep(19)).collected).toEqual([]);
+  expect((await host.sweep(20)).collected).toHaveLength(1);
+});
+
+test.each([
+  { field: "idleRuntimeCleanupMinutes", parent: undefined },
+  { field: "childIdleRuntimeCleanupMinutes", parent: "parent" },
+])("bootstrap reloads $field and restores its default when removed", async ({ field, parent }) => {
+  const host = liveCleanupHost(parent);
+  writeFileSync(
+    path.join(host.home, "config.json"),
+    JSON.stringify({ version: 1, agents: { [field]: 20 } }),
+  );
+  expect(await host.store.reload()).toEqual({
+    appliedPaths: [`agents.${field}`],
+    restartRequiredPaths: [],
+    overrideControlledPaths: [],
+  });
+  expect((await host.sweep(19)).collected).toEqual([]);
+  writeFileSync(path.join(host.home, "config.json"), JSON.stringify({ version: 1 }));
+  expect(await host.store.reload()).toEqual({
+    appliedPaths: [`agents.${field}`],
+    restartRequiredPaths: [],
+    overrideControlledPaths: [],
+  });
+  expect((await host.sweep(59)).collected).toEqual([]);
+  expect((await host.sweep(60)).collected).toHaveLength(1);
+});
+
+test("a failed period patch restores persisted config and the collector's previous period", async () => {
+  const host = liveCleanupHost();
+  const persistedBefore = loadPersistedConfig(host.home);
+  host.store.onApply(() => {
+    throw new Error("Another live owner refused");
+  });
+  await expect(host.store.patch({ idleRuntimeCleanupMinutes: 20 })).rejects.toThrow(
+    "Another live owner refused",
+  );
+  expect(loadPersistedConfig(host.home)).toEqual(persistedBefore);
+  expect((await host.sweep(20)).collected).toEqual([]);
+  expect((await host.sweep(60)).collected).toHaveLength(1);
 });
 
 test("bootstrap's config-file reload binding disables and enables eligible collection live", async () => {
