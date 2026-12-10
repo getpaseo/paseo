@@ -1,70 +1,136 @@
 import {
   SPONSORS,
-  SPONSOR_SPOT_CHECKOUT_URL,
-  SPONSOR_SPOT_COUNT,
+  SPONSOR_CONTACT_HREF,
+  SPONSOR_TIERS,
   openSpotCount,
   sponsorHref,
+  sponsorsInTier,
+  type Sponsor,
   type SponsorSurface,
+  type SponsorTier,
 } from "../src/data/sponsors";
 import contributors from "./contributors.fixture.json" with { type: "json" };
 import { expect, test, type Locator, type Page } from "./fixtures";
 
 const CONTRIBUTORS_URL = "https://github.com/getpaseo/paseo/graphs/contributors";
-const SPOTS_OPEN = `${openSpotCount()} of ${SPONSOR_SPOT_COUNT} spots open`;
+const GOLD = sponsorsInTier("gold");
+const STANDARD = sponsorsInTier("standard");
+const TIERS: ReadonlyArray<SponsorTier> = ["standard", "gold"];
+const CHECKOUT_LABEL: Record<SponsorTier, string> = {
+  standard: "Become a sponsor",
+  gold: "Become a Gold sponsor",
+};
 
-const PAGES: ReadonlyArray<{ path: string; surface: SponsorSurface }> = [
-  { path: "/", surface: "home" },
-  { path: "/docs/server/remote-access", surface: "docs-footer" },
-  { path: "/changelog", surface: "footer" },
-  { path: "/sponsor", surface: "sponsor-page" },
-];
+function sponsorsBand(page: Page): Locator {
+  return page.getByRole("region", { name: "Sponsors", exact: true });
+}
 
-async function expectSponsorLinks(block: Locator, surface: SponsorSurface) {
-  for (const sponsor of SPONSORS) {
+function goldRail(page: Page): Locator {
+  return page.getByRole("group", { name: "Gold sponsors", exact: true });
+}
+
+function tierCard(page: Page, tier: SponsorTier): Locator {
+  return page.locator(`article#${SPONSOR_TIERS[tier].anchor}`);
+}
+
+function spotsOpen(tier: SponsorTier): string {
+  return `${openSpotCount(tier)} of ${SPONSOR_TIERS[tier].spots} spots open`;
+}
+
+async function expectSponsorLinks(
+  block: Locator,
+  sponsors: ReadonlyArray<Sponsor>,
+  surface: SponsorSurface,
+) {
+  for (const sponsor of sponsors) {
     await expect(block.getByRole("link", { name: sponsor.name })).toHaveAttribute(
       "href",
       sponsorHref(sponsor, "website", surface),
     );
+    await expect(block.getByText(sponsor.description, { exact: true })).toBeVisible();
   }
-  await expect(block.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
-    "href",
-    "/sponsor#spot",
-  );
 }
 
-for (const { path, surface } of PAGES) {
-  test(`${path} shows the sponsors and invites the next one`, async ({ page }) => {
+async function expectNoSponsorLinks(block: Locator, sponsors: ReadonlyArray<Sponsor>) {
+  for (const sponsor of sponsors) {
+    await expect(block.getByRole("link", { name: sponsor.name })).toHaveCount(0);
+  }
+}
+
+async function expectInvitation(block: Locator, name: string, href: string) {
+  const invite = block.getByRole("link", { name });
+  await expect(invite).toHaveCount(1);
+  await expect(invite).toHaveAttribute("href", href);
+}
+
+async function expectGoldRail(rail: Locator, surface: SponsorSurface) {
+  await expectSponsorLinks(rail, GOLD, surface);
+  await expectNoSponsorLinks(rail, STANDARD);
+  await expectInvitation(rail, "Become a Gold sponsor", "/sponsor#gold");
+}
+
+test("the homepage shows the Gold band above the standard sponsors", async ({ page }) => {
+  await page.goto("/");
+
+  const gold = page.getByRole("region", { name: "Gold sponsors", exact: true });
+  await expectSponsorLinks(gold, GOLD, "home");
+  await expectNoSponsorLinks(gold, STANDARD);
+  await expectInvitation(gold, "Become a Gold sponsor", "/sponsor#gold");
+
+  const standard = sponsorsBand(page);
+  await expectSponsorLinks(standard, STANDARD, "home");
+  await expectNoSponsorLinks(standard, GOLD);
+  await expectInvitation(standard, "Become a sponsor", "/sponsor#spot");
+
+  await expect(page.getByRole("main")).toMatchAriaSnapshot(`
+    - region "Gold sponsors"
+    - region "Sponsors"
+  `);
+});
+
+for (const { path, surface } of [
+  { path: "/changelog", surface: "footer" },
+  { path: "/sponsor", surface: "sponsor-page" },
+] as const) {
+  test(`${path} lists every sponsor above the footer`, async ({ page }) => {
     await page.goto(path);
 
-    const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
-    await expectSponsorLinks(sponsors, surface);
-    for (const sponsor of SPONSORS) {
-      await expect(sponsors.getByText(sponsor.description, { exact: true })).toBeVisible();
-    }
+    const band = sponsorsBand(page);
+    await expectSponsorLinks(band, SPONSORS, surface);
+    await expectInvitation(band, "Become a sponsor", "/sponsor#spot");
   });
 }
 
 test("the docs sponsors sit in one row", async ({ page }) => {
   await page.goto("/docs/server/remote-access");
 
-  const logos = page.getByRole("region", { name: "Sponsors", exact: true }).getByRole("img");
-  await expect(logos).toHaveCount(SPONSORS.length);
+  const logos = sponsorsBand(page).getByRole("img");
+  await expect(logos).toHaveCount(STANDARD.length);
   const tops = await logos.evaluateAll((images) =>
     images.map((image) => Math.round(image.getBoundingClientRect().top)),
   );
   expect(new Set(tops).size).toBe(1);
 });
 
-test("the docs right rail holds only the page outline", async ({ page }) => {
+test("the docs right rail holds the page outline and the Gold sponsors", async ({ page }) => {
   await page.goto("/docs/reference/plugins");
 
   const outline = page.getByRole("navigation", { name: "On this page" });
   await expect(outline).toBeVisible();
-  const rail = page.getByRole("complementary").filter({ has: outline });
-  for (const sponsor of SPONSORS) {
-    await expect(rail.getByRole("link", { name: sponsor.name })).toHaveCount(0);
-  }
+  const column = page.getByRole("complementary").filter({ has: outline });
+  await expectNoSponsorLinks(column, STANDARD);
   await expect(page.getByRole("group", { name: "Sponsors", exact: true })).toHaveCount(0);
+  const rail = goldRail(page);
+  await expectGoldRail(rail, "docs-toc");
+  await expect(rail).toBeInViewport({ ratio: 1 });
+
+  // A long outline scrolls inside itself, so the Gold sponsors stay on screen.
+  const lastHeading = outline.getByRole("link").last();
+  await expect(lastHeading).not.toBeInViewport();
+  await lastHeading.scrollIntoViewIfNeeded();
+  await expect(lastHeading).toBeInViewport();
+  await expect(rail).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
 test("the docs footer shows each sponsor's logo and tagline below the page", async ({ page }) => {
@@ -72,12 +138,15 @@ test("the docs footer shows each sponsor's logo and tagline below the page", asy
 
   const main = page.getByRole("main");
   const sponsors = main.getByRole("region", { name: "Sponsors", exact: true });
-  await expectSponsorLinks(sponsors, "docs-footer");
-  for (const sponsor of SPONSORS) {
+  await expectSponsorLinks(sponsors, STANDARD, "docs-footer");
+  await expectNoSponsorLinks(sponsors, GOLD);
+  await expectInvitation(sponsors, "Become a sponsor", "/sponsor#spot");
+  for (const sponsor of STANDARD) {
     const logo = sponsors.getByRole("img", { name: sponsor.name }).filter({ visible: true });
     await expect(logo).toHaveCount(1);
-    await expect(sponsors.getByText(sponsor.description, { exact: true })).toBeVisible();
   }
+  // The right rail shows Gold at this width, so the footer does not repeat it.
+  await expect(main.getByRole("group", { name: "Gold sponsors", exact: true })).toHaveCount(0);
   // The source link closes the article, so the sponsors must come after all of its content.
   const articleBottom = await main
     .getByRole("link", { name: "View on GitHub" })
@@ -86,13 +155,40 @@ test("the docs footer shows each sponsor's logo and tagline below the page", asy
   expect(sponsorsTop).toBeGreaterThan(articleBottom);
 });
 
-test("the homepage links its sponsors strip to the open spot", async ({ page }) => {
-  await page.goto("/");
+test("below the rail's breakpoint the docs footer shows the Gold sponsors first", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.goto("/docs/server/remote-access");
 
-  const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
-  const invite = sponsors.getByRole("link", { name: "Become a sponsor" });
-  await expect(invite).toHaveCount(1);
-  await expect(invite).toHaveAttribute("href", "/sponsor#spot");
+  await expect(page.getByRole("navigation", { name: "On this page" })).toBeHidden();
+  const main = page.getByRole("main");
+  await expectGoldRail(goldRail(page), "docs-footer");
+  await expectSponsorLinks(sponsorsBand(page), STANDARD, "docs-footer");
+  await expect(main).toMatchAriaSnapshot(`
+    - group "Gold sponsors"
+    - region "Sponsors"
+  `);
+});
+
+test("the changelog keeps the Gold sponsors beside the releases", async ({ page }) => {
+  await page.goto("/changelog");
+
+  const rail = goldRail(page);
+  await expectGoldRail(rail, "changelog-rail");
+  await expect(rail).toBeInViewport({ ratio: 1 });
+
+  await page.getByRole("article").nth(2).scrollIntoViewIfNeeded();
+  await expect(page.getByRole("heading", { name: "Changelog", level: 1 })).not.toBeInViewport();
+  await expect(rail).toBeInViewport({ ratio: 1 });
+});
+
+test("a phone reads the changelog without the Gold rail", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/changelog");
+
+  await expect(page.getByRole("heading", { name: "Changelog", level: 1 })).toBeInViewport();
+  await expect(goldRail(page)).toBeHidden();
 });
 
 function contributorBand(page: Page) {
@@ -150,10 +246,29 @@ test.describe("on a phone", () => {
   });
 });
 
-test("companies subscribe to a spot from the sponsor page", async ({ page }) => {
-  await page.goto("/sponsor#spot");
+for (const tier of TIERS) {
+  test(`/sponsor#${SPONSOR_TIERS[tier].anchor} opens on the ${tier} tier and its checkout`, async ({
+    page,
+  }) => {
+    const plan = SPONSOR_TIERS[tier];
+    await page.goto(`/sponsor#${plan.anchor}`);
 
-  const offer = page.locator("#spot");
+    const card = tierCard(page, tier);
+    await expect(card).toBeInViewport();
+    await expect(card.getByText(plan.price, { exact: true })).toBeVisible();
+    await expect(card.getByText(`${plan.spots} spots`, { exact: true })).toBeVisible();
+    await expect(card.getByText(spotsOpen(tier), { exact: true })).toBeVisible();
+    await expect(card.getByRole("link", { name: CHECKOUT_LABEL[tier] })).toHaveAttribute(
+      "href",
+      plan.checkoutUrl,
+    );
+  });
+}
+
+test("companies compare the two tiers on the sponsor page", async ({ page }) => {
+  await page.goto("/sponsor#company");
+
+  const offer = page.locator("section#company");
   await expect(offer.getByRole("heading", { name: "Sponsor as a company" })).toBeVisible();
   for (const stat of [
     "monthly visitors on paseo.sh",
@@ -162,18 +277,31 @@ test("companies subscribe to a spot from the sponsor page", async ({ page }) => 
   ]) {
     await expect(offer.getByText(stat, { exact: true })).toBeVisible();
   }
-  await expect(offer.getByText(`${SPONSOR_SPOT_COUNT} spots`, { exact: true })).toBeVisible();
-  await expect(offer.getByText(SPOTS_OPEN, { exact: true })).toBeVisible();
-  await expect(offer.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
-    "href",
-    SPONSOR_SPOT_CHECKOUT_URL,
-  );
+  await expect(offer.getByRole("article")).toHaveCount(TIERS.length);
   await expect(
-    offer.getByText("Logo and tagline in the footer of every docs page", { exact: true }),
+    tierCard(page, "standard").getByText("Logo and tagline in the footer of every docs page", {
+      exact: true,
+    }),
   ).toBeVisible();
-  const perks = offer.getByRole("listitem");
-  await expect(perks).toHaveCount(4);
-  await expect(perks.filter({ hasText: /sidebar|announcement|social|discord/i })).toHaveCount(0);
+  await expect(
+    tierCard(page, "gold").getByText(
+      "Persistent sidebar card on every docs page and the changelog",
+      {
+        exact: true,
+      },
+    ),
+  ).toBeVisible();
+  for (const tier of TIERS) {
+    const perks = tierCard(page, tier).getByRole("listitem");
+    await expect(perks).toHaveCount(4);
+    await expect(perks.filter({ hasText: /announcement|social|discord/i })).toHaveCount(0);
+  }
+  // Only Gold buys a place in a sidebar.
+  await expect(
+    tierCard(page, "standard")
+      .getByRole("listitem")
+      .filter({ hasText: /sidebar/i }),
+  ).toHaveCount(0);
   await expect(
     offer.getByText(
       "Sponsorship covers site and README placement only, not social or Discord announcements.",
@@ -181,6 +309,6 @@ test("companies subscribe to a spot from the sponsor page", async ({ page }) => 
   ).toBeVisible();
   await expect(offer.getByRole("link", { name: "mo@paseo.sh" })).toHaveAttribute(
     "href",
-    "mailto:mo@paseo.sh?subject=Paseo%20sponsorship",
+    SPONSOR_CONTACT_HREF,
   );
 });

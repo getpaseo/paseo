@@ -616,13 +616,33 @@
       "spotsOpen": "{{open}} of {{count}} spots open",
       "allFilled": "All spots filled",
       "allFilledNote": "Email me to hear when one opens",
+      "note": "Sponsorship covers site and README placement only, not social or Discord announcements. Subscribe directly above. I review each sponsor before publishing and issue a full refund if it is not a fit. Questions first? Email <email>{{email}}</email>."
+    },
+    "standard": {
+      "name": "Sponsor",
+      "description": "Logo and tagline across paseo.sh and the GitHub README.",
+      "checkout": "Become a sponsor",
       "perks": {
         "homepage": "Logo and tagline on the paseo.sh homepage",
         "docs": "Logo and tagline in the footer of every docs page",
         "readme": "Logo and tagline in the GitHub README",
         "listing": "Listing on this page"
+      }
+    },
+    "gold": {
+      "name": "Gold",
+      "heading": "Gold sponsors",
+      "description": "Top placement across paseo.sh, docs, changelog, and the GitHub README.",
+      "checkout": "Become a Gold sponsor",
+      "perks": {
+        "homepage": "Top-row card with logo and tagline on the paseo.sh homepage",
+        "rail": "Persistent sidebar card on every docs page and the changelog",
+        "readme": "Top placement in the GitHub README",
+        "listing": "Listing on this page"
       },
-      "note": "Sponsorship covers site and README placement only, not social or Discord announcements. Subscribe directly above. I review each sponsor before publishing and issue a full refund if it is not a fit. Questions first? Email <email>{{email}}</email>."
+      "inviteTitle": "Reserve a Gold spot",
+      "invite": "Top-row placement on paseo.sh, a sidebar card on every docs page and the changelog, and top placement in the GitHub README.",
+      "railInvite": "Your logo and tagline on every docs page and the changelog."
     },
     "contributors": {
       "count": "{{count}} contributors.",
