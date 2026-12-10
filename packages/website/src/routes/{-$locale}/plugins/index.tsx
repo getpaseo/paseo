@@ -23,6 +23,7 @@ import {
   addedAgo,
   categoryLabel,
   featuredPlugins,
+  getCategory,
   getPluginsInCategory,
   getRegistry,
   type InstallWindow,
@@ -77,15 +78,18 @@ export const Route = createFileRoute("/{-$locale}/plugins/")({
     const window = parseWindow(search.window);
     return window ? { window } : {};
   },
-  beforeLoad: ({ location, params }) => {
+  beforeLoad: async ({ location, params }) => {
     // Keep links from before browse pages existed: /plugins?q=<term>&category=<slug>&sort=new.
     const search = new URLSearchParams(location.searchStr);
     const rawCategory = search.get("category")?.trim();
-    const category =
-      rawCategory && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(rawCategory) ? rawCategory : undefined;
     const sort = parseSort(search.get("sort")) ?? "installs";
     const window = parseWindow(search.get("window")) ?? DEFAULT_WINDOW;
     const q = parseSearchTerm(search.get("q"));
+    let category: string | undefined;
+    if (rawCategory) {
+      const registry = await getRegistry();
+      category = getCategory(rawCategory, registry.categories) ?? undefined;
+    }
     if (category || sort !== "installs" || q)
       throw redirect({
         href: localizePath(browseHref({ category, sort, window, q }), routeLocale(params)),
