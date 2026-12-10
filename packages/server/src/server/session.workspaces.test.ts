@@ -12683,3 +12683,119 @@ test("legacy clients still receive fetch_agent_response when an agent's project 
     rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test("legacy clients exclude projectless rows before pagination limits and counts across workspace, agent, and history requests", async () => {
+  const {
+    tempHome,
+    ownedWorkspace,
+    workspaces,
+    createdAgents,
+    emittedBySource,
+    session,
+    capableSource,
+    legacySource,
+  } = setupProjectlessSessionHarness();
+
+  try {
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: "req-create-managed",
+        source: { kind: "managed_directory" },
+      },
+      capableSource,
+    );
+    const createdWorkspace = findByType(
+      emittedBySource.get(capableSource) ?? [],
+      "workspace.create.response",
+    )!.payload.workspace!;
+
+    const projectlessPersisted = workspaces.get(createdWorkspace.id)!;
+    workspaces.set(createdWorkspace.id, {
+      ...projectlessPersisted,
+      updatedAt: "2026-07-02T00:00:00.000Z",
+    });
+
+    const ownedAgent = makeAgent({
+      id: "ag-owned-1",
+      cwd: ownedWorkspace.cwd,
+      workspaceId: ownedWorkspace.workspaceId,
+      status: "idle",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+    });
+    const projectlessAgent = makeAgent({
+      id: "ag-projectless-1",
+      cwd: projectlessPersisted.cwd,
+      workspaceId: projectlessPersisted.workspaceId,
+      status: "idle",
+      updatedAt: "2026-07-02T00:00:00.000Z",
+    });
+    createdAgents.push(projectlessAgent, ownedAgent);
+
+    emittedBySource.set(legacySource, []);
+
+    await session.handleMessage(
+      { type: "fetch_workspaces_request", requestId: "req-ws-page", page: { limit: 1 } },
+      legacySource,
+    );
+    await session.handleMessage(
+      {
+        type: "fetch_agents_request",
+        requestId: "req-ag-page",
+        scope: "active",
+        page: { limit: 1 },
+      },
+      legacySource,
+    );
+    await session.handleMessage(
+      {
+        type: "fetch_agent_history_request",
+        requestId: "req-hist-page",
+        page: { limit: 1 },
+      },
+      legacySource,
+    );
+
+    const wsResponse = findByType(
+      emittedBySource.get(legacySource) ?? [],
+      "fetch_workspaces_response",
+    );
+    expect(wsResponse?.payload.entries.map((entry) => entry.id)).toEqual([
+      ownedWorkspace.workspaceId,
+    ]);
+    expect(wsResponse?.payload.pageInfo).toEqual({
+      nextCursor: null,
+      prevCursor: null,
+      hasMore: false,
+      totalCount: 1,
+    });
+
+    const agentsResponse = findByType(
+      emittedBySource.get(legacySource) ?? [],
+      "fetch_agents_response",
+    );
+    expect(agentsResponse?.payload.entries.map((entry) => entry.agent.id)).toEqual([ownedAgent.id]);
+    expect(agentsResponse?.payload.pageInfo).toEqual({
+      nextCursor: null,
+      prevCursor: null,
+      hasMore: false,
+      totalCount: 1,
+    });
+
+    const historyResponse = findByType(
+      emittedBySource.get(legacySource) ?? [],
+      "fetch_agent_history_response",
+    );
+    expect(historyResponse?.payload.entries.map((entry) => entry.agent.id)).toEqual([
+      ownedAgent.id,
+    ]);
+    expect(historyResponse?.payload.pageInfo).toEqual({
+      nextCursor: null,
+      prevCursor: null,
+      hasMore: false,
+    });
+  } finally {
+    await session.cleanup();
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});

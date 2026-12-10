@@ -6592,9 +6592,9 @@ export class Session {
     }
   }
 
-  private async buildActiveProjectPlacementsByWorkspaceId(): Promise<
-    Map<string, ProjectPlacementPayload | null>
-  > {
+  private async buildActiveProjectPlacementsByWorkspaceId(
+    includeProjectless = true,
+  ): Promise<Map<string, ProjectPlacementPayload | null>> {
     const [persistedWorkspaces, persistedProjects] = await Promise.all([
       this.workspaceRegistry.listActive(),
       this.projectRegistry.list(),
@@ -6609,7 +6609,9 @@ export class Session {
     const pairs = persistedWorkspaces.flatMap((workspace) => {
       if (workspace.archivedAt) return [];
       if (workspace.projectId === null) {
-        placementsByWorkspaceId.set(workspace.workspaceId, null);
+        if (includeProjectless) {
+          placementsByWorkspaceId.set(workspace.workspaceId, null);
+        }
         return [];
       }
       const project = activeProjects.get(workspace.projectId);
@@ -6636,9 +6638,10 @@ export class Session {
       workspace: PersistedWorkspaceRecord | null;
     } | null>;
     filter: AgentUpdatesFilter | undefined;
+    includeProjectless: boolean;
     search?: string;
   }): Promise<FetchAgentsResponseEntry[]> {
-    const { candidates, limit, getPlacement, filter, search } = params;
+    const { candidates, limit, getPlacement, filter, includeProjectless, search } = params;
     const matchedEntries: FetchAgentsResponseEntry[] = [];
     const batchSize = 25;
     for (
@@ -6650,7 +6653,8 @@ export class Session {
       const batchEntries = await Promise.all(
         batch.map(async (agent) => {
           const resolved = await getPlacement(agent.workspaceId);
-          return resolved ? { agent, project: resolved.project } : null;
+          if (!resolved || (!includeProjectless && !resolved.project)) return null;
+          return { agent, project: resolved.project };
         }),
       );
       for (const entry of batchEntries) {
@@ -6696,18 +6700,23 @@ export class Session {
   private async listFetchAgentsEntries(
     request: AgentDirectoryRequestMessage,
     backgroundVisibility: BackgroundVisibility,
+    options?: { includeProjectless?: boolean },
   ): Promise<{
     entries: FetchAgentsResponseEntry[];
     pageInfo: FetchAgentsResponsePageInfo;
     searchTruncated?: boolean;
   }> {
+    const includeProjectless =
+      options?.includeProjectless ?? this.supports(CLIENT_CAPS.projectlessWorkspaces);
     const filter = this.resolveFetchAgentsFilter(request);
     const scope = request.type === "fetch_agents_request" ? request.scope : undefined;
     const sort = this.agentsPager.normalizeSort(request.sort);
     const limit = request.page?.limit ?? 200;
     const cursorToken = request.page?.cursor;
     const activePlacementsByWorkspaceId =
-      scope === "active" ? await this.buildActiveProjectPlacementsByWorkspaceId() : null;
+      scope === "active"
+        ? await this.buildActiveProjectPlacementsByWorkspaceId(includeProjectless)
+        : null;
 
     if (request.type === "fetch_agents_request" && !request.sort?.length) {
       return this.queryFetchAgents({
@@ -6715,6 +6724,7 @@ export class Session {
         order: request.order,
         backgroundVisibility,
         activePlacementsByWorkspaceId,
+        includeProjectless,
         limit,
         cursorToken,
       });
@@ -6725,6 +6735,7 @@ export class Session {
       filter,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
+      includeProjectless,
       sort,
       limit,
       cursorToken,
@@ -6751,6 +6762,7 @@ export class Session {
     order?: "updated_at" | "attention";
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
+    includeProjectless: boolean;
     limit: number;
     cursorToken: string | undefined;
   }): Promise<{ entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo }> {
@@ -6759,6 +6771,7 @@ export class Session {
       order,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
+      includeProjectless,
       limit,
       cursorToken,
     } = input;
@@ -6780,6 +6793,7 @@ export class Session {
           includeBackground: backgroundVisibility,
           activePlacementsByWorkspaceId,
           requireProjectPlacement: true,
+          includeProjectless,
           limit,
           cursor: cursorToken,
         },
@@ -6838,12 +6852,14 @@ export class Session {
     candidates: AgentSnapshotPayload[];
     filter: AgentUpdatesFilter | undefined;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
+    includeProjectless: boolean;
     getPlacement: (workspaceId: string | undefined) => Promise<{
       project: ProjectPlacementPayload | null;
       workspace: PersistedWorkspaceRecord | null;
     } | null>;
   }): Promise<AgentSnapshotPayload[]> {
-    const { candidates, filter, activePlacementsByWorkspaceId, getPlacement } = input;
+    const { candidates, filter, activePlacementsByWorkspaceId, includeProjectless, getPlacement } =
+      input;
     const prefiltered = filter
       ? candidates.filter((agent) => matchesAgentSnapshotFilters(agent, filter))
       : candidates;
@@ -6865,7 +6881,10 @@ export class Session {
       ];
       const placements = await Promise.all(uniqueWorkspaceIds.map((id) => getPlacement(id)));
       const validWorkspaceIds = new Set(
-        uniqueWorkspaceIds.filter((_, index) => placements[index] !== null),
+        uniqueWorkspaceIds.filter((_, index) => {
+          const placement = placements[index];
+          return placement !== null && (includeProjectless || placement.project !== null);
+        }),
       );
       return prefiltered.filter(
         (agent) => agent.workspaceId !== undefined && validWorkspaceIds.has(agent.workspaceId),
@@ -6879,6 +6898,7 @@ export class Session {
           agent,
           projectKeys,
           queryText,
+          includeProjectless,
           getPlacement,
         })
       ) {
@@ -6892,14 +6912,16 @@ export class Session {
     agent: AgentSnapshotPayload;
     projectKeys: ReadonlySet<string> | null;
     queryText: string;
+    includeProjectless: boolean;
     getPlacement: (workspaceId: string | undefined) => Promise<{
       project: ProjectPlacementPayload | null;
       workspace: PersistedWorkspaceRecord | null;
     } | null>;
   }): Promise<boolean> {
-    const { agent, projectKeys, queryText, getPlacement } = input;
+    const { agent, projectKeys, queryText, includeProjectless, getPlacement } = input;
     const resolved = await getPlacement(agent.workspaceId);
     if (!resolved) return false;
+    if (!includeProjectless && !resolved.project) return false;
     if (projectKeys?.size && (!resolved.project || !projectKeys.has(resolved.project.projectKey))) {
       return false;
     }
@@ -6949,6 +6971,7 @@ export class Session {
     filter: AgentUpdatesFilter | undefined;
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
+    includeProjectless: boolean;
     sort: SortSpec<FetchAgentsRequestSort["key"]>[];
     limit: number;
     cursorToken: string | undefined;
@@ -6958,6 +6981,7 @@ export class Session {
       filter,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
+      includeProjectless,
       sort,
       limit,
       cursorToken,
@@ -6978,9 +7002,18 @@ export class Session {
         candidates,
         filter,
         activePlacementsByWorkspaceId,
+        includeProjectless,
         getPlacement,
       });
       totalCount = candidates.length;
+    } else if (!includeProjectless && !activePlacementsByWorkspaceId) {
+      candidates = await this.filterSortedAgentCandidates({
+        candidates,
+        filter,
+        activePlacementsByWorkspaceId,
+        includeProjectless,
+        getPlacement,
+      });
     }
 
     if (decodedCursor) {
@@ -6994,6 +7027,7 @@ export class Session {
       limit,
       getPlacement,
       filter,
+      includeProjectless,
       search: agentDirectorySearchQuery(request),
     });
     const pagedEntries = matchedEntries.slice(0, limit);
@@ -7179,19 +7213,26 @@ export class Session {
 
   private async listFetchWorkspacesEntries(
     request: Extract<SessionInboundMessage, { type: "fetch_workspaces_request" }>,
+    options?: { includeProjectless?: boolean },
   ): Promise<{
     entries: FetchWorkspacesResponseEntry[];
     emptyProjects: WorkspaceProjectDescriptorPayload[];
     pageInfo: FetchWorkspacesResponsePageInfo;
   }> {
     try {
-      return await this.workspaceDirectory.listFetchEntries({
-        ...request,
-        filter: {
-          ...request.filter,
-          ...(request.includeBackground ? { includeBackground: true } : {}),
+      return await this.workspaceDirectory.listFetchEntries(
+        {
+          ...request,
+          filter: {
+            ...request.filter,
+            ...(request.includeBackground ? { includeBackground: true } : {}),
+          },
         },
-      });
+        {
+          includeProjectless:
+            options?.includeProjectless ?? this.supports(CLIENT_CAPS.projectlessWorkspaces),
+        },
+      );
     } catch (error) {
       if (error instanceof CursorError) {
         throw new SessionRequestError("invalid_cursor", error.message);
@@ -8328,6 +8369,7 @@ export class Session {
     const snapshot = await this.listFetchAgentsEntries(
       { ...request, page: { limit: Number.MAX_SAFE_INTEGER } },
       true,
+      { includeProjectless: true },
     );
     const result = this.directorySync.synchronizeAgents(
       snapshot.entries,

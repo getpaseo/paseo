@@ -96,6 +96,7 @@ export interface QueryAgentsInput {
   includeUnavailablePersisted?: boolean;
   activePlacementsByWorkspaceId?: ReadonlyMap<string, ProjectPlacementPayload | null> | null;
   requireProjectPlacement?: boolean;
+  includeProjectless?: boolean;
   limit?: number;
   cursor?: string;
 }
@@ -536,6 +537,7 @@ export class AgentDirectory {
       activePlacements,
       projectKeys,
       requireProjectPlacement: input.requireProjectPlacement === true,
+      includeProjectless: input.includeProjectless !== false,
       getPlacement,
     });
 
@@ -577,18 +579,27 @@ export class AgentDirectory {
     activePlacements: ReadonlyMap<string, ProjectPlacementPayload | null> | null;
     projectKeys: ReadonlySet<string> | null;
     requireProjectPlacement: boolean;
+    includeProjectless: boolean;
     getPlacement: (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null>;
   }): Promise<AgentSnapshotPayload[]> {
-    const { candidates, activePlacements, projectKeys, requireProjectPlacement, getPlacement } =
-      input;
+    const {
+      candidates,
+      activePlacements,
+      projectKeys,
+      requireProjectPlacement,
+      includeProjectless,
+      getPlacement,
+    } = input;
     if (activePlacements) {
-      if (!projectKeys?.size) return candidates;
+      if (!projectKeys?.size && includeProjectless) return candidates;
       return candidates.filter((agent) => {
-        const placement = agent.workspaceId ? activePlacements.get(agent.workspaceId) : undefined;
-        return Boolean(placement && projectKeys.has(placement.projectKey));
+        if (!agent.workspaceId) return false;
+        const placement = activePlacements.get(agent.workspaceId);
+        if (!includeProjectless && !placement) return false;
+        return !projectKeys?.size || Boolean(placement && projectKeys.has(placement.projectKey));
       });
     }
-    if (!requireProjectPlacement && !projectKeys?.size) {
+    if (!requireProjectPlacement && includeProjectless && !projectKeys?.size) {
       return candidates;
     }
     if (this.deps.listWorkspaceProjectKeys) {
@@ -603,7 +614,7 @@ export class AgentDirectory {
       return candidates.filter((agent) => {
         if (!agent.workspaceId || !projectKeysByWorkspaceId.has(agent.workspaceId)) return false;
         const projectKey = projectKeysByWorkspaceId.get(agent.workspaceId) ?? null;
-        if (!projectKeys?.size) return true;
+        if (!projectKeys?.size) return includeProjectless || projectKey !== null;
         return projectKey !== null && projectKeys.has(projectKey);
       });
     }
@@ -659,6 +670,7 @@ export class AgentDirectory {
     );
     const getWorkspaceRecord = this.createCachedWorkspaceLoader();
 
+    const includeProjectless = input.includeProjectless !== false;
     const hydrated = await Promise.all(
       candidates.map(async (agent) => {
         const project = await getPlacement(agent.workspaceId);
@@ -666,9 +678,9 @@ export class AgentDirectory {
         const workspace =
           !project && agent.workspaceId ? await getWorkspaceRecord(agent.workspaceId) : null;
         if (
-          input.requireProjectPlacement &&
+          (input.requireProjectPlacement || !includeProjectless) &&
           !project &&
-          (!workspace || workspace.projectId !== null)
+          (!includeProjectless || !workspace || workspace.projectId !== null)
         ) {
           return null;
         }
