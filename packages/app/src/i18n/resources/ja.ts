@@ -3171,10 +3171,6 @@ export const ja: TranslationResources = {
           description:
             "サイドバー下部に表示する行とその順序を選択します。プロジェクトを追加とアイコンの行は常に表示されます",
         },
-        listTop: {
-          title: "リストの先頭",
-          description: "オフにすると、使用状況は「その他」メニューに移動します",
-        },
         plugins: {
           title: "プラグイン",
         },

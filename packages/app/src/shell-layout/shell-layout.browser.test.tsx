@@ -653,9 +653,21 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       const listScroll = container.querySelector<HTMLElement>(
         '[data-testid="sidebar-project-workspace-list-scroll"]',
       );
+      const topScrim = container.querySelector<HTMLElement>('[data-testid="sidebar-top-scrim"]');
+      const firstHeaderTitle = container.querySelector<HTMLElement>(
+        '[data-testid="sidebar-workspaces-section-header-title"]',
+      );
       expect(slot).not.toBeNull();
       expect(footer).not.toBeNull();
       expect(listScroll).not.toBeNull();
+      expect(topScrim).not.toBeNull();
+      expect(firstHeaderTitle).not.toBeNull();
+      expect(topScrim!.getBoundingClientRect().height).toBe(16);
+      expect(getComputedStyle(topScrim!).pointerEvents).toBe("none");
+      // Resting section header sits completely clear of the top dissolve scrim at scroll y = 0.
+      expect(firstHeaderTitle!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        topScrim!.getBoundingClientRect().bottom,
+      );
       expect(getComputedStyle(slot!).position).toBe("relative");
       expect(slot!.getBoundingClientRect().height).toBe(600);
       expect(footer!.getBoundingClientRect().height).toBeGreaterThan(0);
@@ -671,6 +683,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
         listScroll,
       );
+      expect(container.querySelector('[data-testid="sidebar-top-scrim"]')).not.toBeNull();
 
       // Fold across 600px to 480px compact -> workspace list stays mounted in exact same RegionSlot
       // while phone chrome swaps the desktop footer for floating controls.
@@ -682,6 +695,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
         listScroll,
       );
+      expect(container.querySelector('[data-testid="sidebar-top-scrim"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="sidebar-footer"]')).toBeNull();
       expect(getComputedStyle(slot!).position).toBe("absolute");
@@ -692,6 +706,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       expect(container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
       expect(container.querySelector('[data-testid="sidebar-footer"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="sidebar-top-scrim"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="leading-region-slot"]')).toBe(slot);
       expect(container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]')).toBe(
         listScroll,

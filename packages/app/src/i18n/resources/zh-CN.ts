@@ -3108,10 +3108,6 @@ export const zhCN: TranslationResources = {
           title: "底部",
           description: "选择侧边栏底部显示的行及其顺序。添加项目和图标行始终显示",
         },
-        listTop: {
-          title: "列表顶部",
-          description: "关闭后，使用情况移到“更多”菜单",
-        },
         plugins: {
           title: "插件",
         },

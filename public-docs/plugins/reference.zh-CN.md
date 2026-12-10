@@ -870,6 +870,30 @@ export default function contribute(client: PluginClientContext) {
 
 `addSidebarView({ id, title, description?, Component })` 注册可替换侧边栏内容区域的视图，并返回清理函数。用户在设置的侧边栏页面中选择视图；注册不会激活它。视图属性、基于引用的查询与操作、设备状态和主题令牌见[构建侧边栏视图](sidebar-views.md)。
 
+`client.sidebarView`（`PluginSidebarViewController`）允许插件检查并切换自己已注册的侧边栏视图以及 `"default"`：
+
+- `isActive(viewId)`：当该视图（或 `"default"`）当前处于激活状态时返回 `true`；不属于当前插件安装的视图 ID 始终返回 `false`。
+- `select(viewId)`：切换到当前插件已注册的 `viewId`（或 `"default"`）。传入未归属当前插件的视图 ID 会拒绝并保持当前视图不变。
+- `selectDefault()`：恢复为 `"default"`。
+- `toggle(viewId)`：若 `viewId` 未激活则激活它，若已激活则切回 `"default"`。
+- `subscribe(listener)`：在激活的侧边栏视图选择变化时通知回调并返回清理函数；插件停止时 Paseo 也会自动清理订阅。
+
+```ts
+const stop = client.addSidebarView({
+  id: "agents",
+  title: "Agents",
+  Component: AgentsView,
+});
+
+const unsub = client.sidebarView.subscribe(() => {
+  if (client.sidebarView.isActive("agents")) {
+    // 响应视图激活。
+  }
+});
+
+await client.sidebarView.toggle("agents");
+```
+
 ## 界面和侧边栏项 {#screens-and-sidebar-items}
 
 界面是一整页的插件 UI。侧边栏项是 Paseo 在侧边栏顶部或底部渲染的组件；按下它时做什么由它决定。先注册界面，再注册一个打开它的项：

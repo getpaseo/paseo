@@ -3193,10 +3193,6 @@ export const ptBR: TranslationResources = {
           description:
             "Escolha quais linhas aparecem na parte inferior da barra lateral e em que ordem. Adicionar projeto e a linha de ícones sempre aparecem",
         },
-        listTop: {
-          title: "Topo da lista",
-          description: "Desativado, Uso vai para o menu Mais",
-        },
         plugins: {
           title: "Plugins",
         },

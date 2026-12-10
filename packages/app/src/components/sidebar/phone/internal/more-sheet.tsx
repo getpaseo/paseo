@@ -35,7 +35,7 @@ import {
   type SidebarPlace,
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { useOpenSidebarUsage, useUsageInSidebar } from "@/usage";
+import { UsageMoreMenuItem, useOpenSidebarUsage, useUsageInSidebar } from "@/usage";
 import { buildSchedulesRoute } from "@/utils/host-routes";
 
 /** What the More sheet's rows do. The sidebar owns these. */
@@ -64,10 +64,10 @@ const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMu
 const HELP_PAGE_ID = "help";
 
 /**
- * The More button and the sheet it opens: Archived and Schedules, Usage while the list top does
- * not show it, the footer plugin items its place shows, then what the desktop footer's icon line
- * holds. Hosts closes the sheet and opens the footer's host picker, with each host's connection
- * and latency.
+ * The More button and the sheet it opens: live Usage summary (or plain Usage row when summary is
+ * off) at the top, followed by Archived and Schedules, the footer plugin items its place shows,
+ * then what the desktop footer's icon line holds. Hosts closes the sheet and opens the footer's
+ * host picker, with each host's connection and latency.
  */
 export function PhoneMoreSheet({
   place,
@@ -133,6 +133,14 @@ export function PhoneMoreSheet({
         scrollable
         testID="sidebar-more-sheet"
       >
+        {usageInList ? (
+          <UsageMoreMenuItem onSelect={openUsage} />
+        ) : (
+          <DropdownMenuItem testID="sidebar-usage-icon" leading={usageLeading} onSelect={openUsage}>
+            {t(builtinSidebarNavLabelKey("usage"))}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
         <DropdownMenuItem
           testID="sidebar-more-archived"
           leading={archivedLeading}
@@ -147,11 +155,6 @@ export function PhoneMoreSheet({
         >
           {t(builtinSidebarNavLabelKey("schedules"))}
         </DropdownMenuItem>
-        {usageInList ? null : (
-          <DropdownMenuItem testID="sidebar-usage-icon" leading={usageLeading} onSelect={openUsage}>
-            {t(builtinSidebarNavLabelKey("usage"))}
-          </DropdownMenuItem>
-        )}
         {pluginItems.length > 0 ? (
           <>
             <DropdownMenuSeparator />

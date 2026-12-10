@@ -1146,6 +1146,34 @@ sidebar content region. It returns cleanup. The user selects one view in Setting
 registration does not activate it. See [Build a sidebar view](sidebar-views.md) for the props,
 ref-based queries and actions, device state and theme tokens.
 
+`client.sidebarView` (`PluginSidebarViewController`) lets a plugin inspect and switch among its
+own registered sidebar views plus `"default"`:
+
+- `isActive(viewId)` returns `true` when that view (or `"default"`) is currently active; views
+  not owned by this plugin installation always return `false`.
+- `select(viewId)` switches to one of this plugin's registered `viewId`s (or `"default"`). Calling
+  it with an unowned view ID rejects without changing the active view.
+- `selectDefault()` restores `"default"`.
+- `toggle(viewId)` activates `viewId` when inactive, or switches back to `"default"` when active.
+- `subscribe(listener)` notifies when the active sidebar view selection changes and returns a
+  cleanup function; Paseo also releases active subscriptions when the plugin stops.
+
+```ts
+const stop = client.addSidebarView({
+  id: "agents",
+  title: "Agents",
+  Component: AgentsView,
+});
+
+const unsub = client.sidebarView.subscribe(() => {
+  if (client.sidebarView.isActive("agents")) {
+    // React to activation.
+  }
+});
+
+await client.sidebarView.toggle("agents");
+```
+
 ## Screens and sidebar items
 
 A screen is a full page of plugin UI. A sidebar item is a component Paseo renders in the sidebar

@@ -34,7 +34,7 @@ export const Route = createFileRoute("/{-$locale}/plugins/all")({
 });
 
 function AllPluginsPage() {
-  const { plugins, installs, now } = Route.useLoaderData();
+  const { plugins, categories, installs, now } = Route.useLoaderData();
   const search = Route.useSearch();
   const query = useMemo<BrowseQuery>(
     () => ({
@@ -44,5 +44,13 @@ function AllPluginsPage() {
     }),
     [search.sort, search.window, search.q],
   );
-  return <BrowsePage plugins={plugins} installs={installs} now={now} query={query} />;
+  return (
+    <BrowsePage
+      plugins={plugins}
+      categories={categories}
+      installs={installs}
+      now={now}
+      query={query}
+    />
+  );
 }
