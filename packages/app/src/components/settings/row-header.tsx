@@ -1,7 +1,8 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, View, type AccessibilityState } from "react-native";
+import { View, type AccessibilityState } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";

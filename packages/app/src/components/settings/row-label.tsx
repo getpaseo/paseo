@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import { useSettingsRowLayout } from "./row-density";
 
 /**

@@ -7,8 +7,9 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import type {
   SettingsRowProps,
   SettingsSwitchProps,
