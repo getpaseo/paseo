@@ -351,6 +351,29 @@ test.describe("Projects settings — compact navigation", () => {
     await expect(page).toHaveURL(buildSettingsRoute());
     await expect(page.getByTestId("settings-sidebar")).toBeVisible();
   });
+
+  test("remove project deletes the project from Paseo and returns to Projects", async ({
+    page,
+    editableProject,
+  }) => {
+    await gotoAppShell(page);
+    await openCompactSettings(page, buildOpenProjectRoute());
+    await page.getByRole("button", { name: "Projects", exact: true }).click();
+    await expect(page).toHaveURL(buildProjectsSettingsRoute(getServerId()));
+
+    await openProjectSettings(page, editableProject.name);
+    const removeButton = page.getByTestId("project-settings-remove-button");
+    await removeButton.scrollIntoViewIfNeeded();
+    await expect(removeButton).toBeVisible();
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await removeButton.click();
+
+    await expect(page).toHaveURL(buildProjectsSettingsRoute(getServerId()));
+    await expect(
+      page.getByRole("button", { name: `Edit ${editableProject.name}`, exact: true }),
+    ).toHaveCount(0);
+  });
 });
 
 test.describe("Projects settings — error UX", () => {

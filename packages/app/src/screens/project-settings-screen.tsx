@@ -138,45 +138,49 @@ export default function ProjectSettingsScreen({
         : null,
     [canEdit, client, project, selectedHost, targetKey],
   );
-  // Keep the project mounted while removal finishes or unwinds navigation so a live
-  // project-list update does not flash the "not editable" empty state.
-  const [retainedTarget, setRetainedTarget] = useState<ActiveProjectTarget | null>(liveTarget);
-  const [removedKey, setRemovedKey] = useState<string | null>(null);
-  useEffect(() => {
-    if (liveTarget) {
-      setRetainedTarget(liveTarget);
-    }
-  }, [liveTarget]);
-
-  const fallbackTarget = retainedTarget?.key === targetKey ? retainedTarget : null;
-  const actionTarget = liveTarget ?? fallbackTarget;
+  // Snapshot the target only while a removal is active or unwinding so live project-list
+  // updates never flash NoProject before navigation settles, without double-rendering on updates.
+  const [removalHold, setRemovalHold] = useState<{
+    target: ActiveProjectTarget;
+    done: boolean;
+  } | null>(null);
+  const heldTarget = removalHold?.target.key === targetKey ? removalHold : null;
+  const shownTarget = liveTarget ?? heldTarget?.target ?? null;
   const activeHosts = useMemo(
     () =>
-      actionTarget
+      shownTarget
         ? [
             {
-              serverId: actionTarget.selectedHost.serverId,
-              projectId: actionTarget.selectedHost.projectId,
+              serverId: shownTarget.selectedHost.serverId,
+              projectId: shownTarget.selectedHost.projectId,
             },
           ]
         : [],
-    [actionTarget],
+    [shownTarget],
   );
-  const activeDisplayName = actionTarget?.selectedHost.projectName ?? "";
-  const handleProjectRemoved = useCallback(() => {
-    setRemovedKey(targetKey);
-    onBackToProjects();
-  }, [onBackToProjects, targetKey]);
+  const activeDisplayName = shownTarget?.selectedHost.projectName ?? "";
   const { isRemoving, removeProject } = useRemoveProject({
     displayName: activeDisplayName,
     hosts: activeHosts,
-    onRemoved: handleProjectRemoved,
+    targetKey,
+    onRemoved: onBackToProjects,
   });
-
-  const isRemovingOrRemoved = isRemoving || removedKey === targetKey;
-  const shownTarget =
-    liveTarget ??
-    (isRemovingOrRemoved && retainedTarget?.key === targetKey ? retainedTarget : null);
+  const handlePressRemove = useCallback(() => {
+    const captured = liveTarget;
+    if (captured) {
+      setRemovalHold({ target: captured, done: false });
+    }
+    void (async () => {
+      const outcome = await removeProject();
+      if (outcome === "canceled" || outcome === "failed") {
+        setRemovalHold((current) => (current?.target.key === captured?.key ? null : current));
+      } else if (outcome === "removed" && captured) {
+        setRemovalHold((current) =>
+          current?.target.key === captured.key ? { target: captured, done: true } : current,
+        );
+      }
+    })();
+  }, [liveTarget, removeProject]);
 
   if (!shownTarget) {
     return <NoProject onBackToProjects={onBackToProjects} />;
@@ -188,8 +192,8 @@ export default function ProjectSettingsScreen({
       selectedHost={shownTarget.selectedHost}
       client={shownTarget.client}
       isHostGone={isHostGone}
-      isRemoving={isRemovingOrRemoved}
-      onRemoveProject={removeProject}
+      isRemoving={isRemoving || Boolean(heldTarget?.done)}
+      onRemoveProject={handlePressRemove}
       onBackToProjects={onBackToProjects}
     />
   );

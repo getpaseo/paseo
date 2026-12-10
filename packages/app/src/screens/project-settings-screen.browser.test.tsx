@@ -200,7 +200,27 @@ async function mountProjectSettings(options?: {
   await expect
     .poll(() => container.querySelector('[data-testid="project-settings-remove-button"]'))
     .not.toBeNull();
-  return { container, removeProject, onBackToProjects };
+  return {
+    container,
+    removeProject,
+    onBackToProjects,
+    unmount: () => {
+      act(() => root.unmount());
+    },
+    renderWithProject: (nextProjectId: string) => {
+      act(() => {
+        root.render(
+          <Providers queryClient={queryClient}>
+            <ProjectSettingsScreen
+              serverId={SERVER_ID}
+              projectId={nextProjectId}
+              onBackToProjects={onBackToProjects}
+            />
+          </Providers>,
+        );
+      });
+    },
+  };
 }
 
 describe("ProjectSettingsScreen remove project", () => {
@@ -294,5 +314,58 @@ describe("ProjectSettingsScreen remove project", () => {
     await expect
       .poll(() => document.body.textContent)
       .toContain("Failed to remove some workspaces");
+  });
+
+  it("skips navigation when the user leaves Project Settings before removal completes", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let resolveRemove!: (value: { removedWorkspaceIds: string[] }) => void;
+    const { container, removeProject, onBackToProjects, unmount } = await mountProjectSettings({
+      removeProjectImpl: () =>
+        new Promise((resolve) => {
+          resolveRemove = resolve;
+        }),
+    });
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+    expect(removeProject).toHaveBeenCalledWith(PROJECT_ID);
+
+    unmount();
+    await act(async () => {
+      resolveRemove({ removedWorkspaceIds: [] });
+    });
+
+    expect(onBackToProjects).not.toHaveBeenCalled();
+  });
+
+  it("skips navigation when switching to another project before removal completes", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let resolveRemove!: (value: { removedWorkspaceIds: string[] }) => void;
+    const { container, removeProject, onBackToProjects, renderWithProject } =
+      await mountProjectSettings({
+        removeProjectImpl: () =>
+          new Promise((resolve) => {
+            resolveRemove = resolve;
+          }),
+      });
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+    expect(removeProject).toHaveBeenCalledWith(PROJECT_ID);
+
+    renderWithProject("prj-other");
+    await act(async () => {
+      resolveRemove({ removedWorkspaceIds: [] });
+    });
+
+    expect(onBackToProjects).not.toHaveBeenCalled();
   });
 });
