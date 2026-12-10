@@ -298,4 +298,89 @@ describe("ChatOutlineRail", () => {
     await new Promise((resolve) => setTimeout(resolve, 220));
     await expect.element(page.getByTestId("chat-outline-list")).not.toBeInTheDocument();
   });
+
+  it("opens the outline list when tapped with touch and dismisses on outside tap", async () => {
+    const onJumpToPrompt = vi.fn();
+    const { prompts } = mountRail({ count: 150, activePromptIndex: 122, onJumpToPrompt });
+    await page.getByTestId("outside-transcript").hover();
+
+    const tick5Button = page.getByTestId("chat-outline-range-tick-5").element();
+    const railEl = page.getByTestId("chat-outline-rail").element();
+    railEl.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", isPrimary: true }),
+    );
+    tick5Button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    const list = page.getByTestId("chat-outline-list");
+    await expect.element(list).toBeVisible();
+    expect(onJumpToPrompt).not.toHaveBeenCalled();
+    await expect
+      .element(page.getByTestId(`chat-outline-list-row-${prompts[33]!.seq}`))
+      .toBeVisible();
+
+    page
+      .getByTestId("outside-transcript")
+      .element()
+      .dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", isPrimary: true }),
+      );
+    await expect.element(list).not.toBeInTheDocument();
+  });
+
+  it("normalizes line-mode and page-mode wheel events over the rail", async () => {
+    mountRail({ count: 150, activePromptIndex: 122 });
+
+    await page.getByTestId("chat-outline-range-tick-5").hover();
+    const list = page.getByTestId("chat-outline-list");
+    await expect.element(list).toBeVisible();
+
+    const railEl = page.getByTestId("chat-outline-rail").element();
+    const scroller = page.getByTestId("chat-outline-list-scroll").element() as HTMLElement;
+    const initialScrollTop = scroller.scrollTop;
+
+    railEl.dispatchEvent(
+      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 3, deltaMode: 1 }),
+    );
+    expect(scroller.scrollTop).toBe(initialScrollTop + 3 * 28);
+
+    railEl.dispatchEvent(
+      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 1, deltaMode: 2 }),
+    );
+    expect(scroller.scrollTop).toBe(initialScrollTop + 3 * 28 + scroller.clientHeight);
+  });
+
+  it("keeps the last prompt visible when hovering the final tick in a short pane", async () => {
+    const { prompts } = mountRail({ count: 150, activePromptIndex: 10, paneHeight: 240 });
+
+    await page.getByTestId("chat-outline-range-tick-23").hover();
+    const list = page.getByTestId("chat-outline-list");
+    await expect.element(list).toBeVisible();
+
+    const lastRow = page.getByTestId(`chat-outline-list-row-${prompts[149]!.seq}`);
+    await expect.element(lastRow).toBeVisible();
+    await expect
+      .poll(() => {
+        const listRect = list.element().getBoundingClientRect();
+        const rowRect = lastRow.element().getBoundingClientRect();
+        return rowRect.bottom <= listRect.bottom;
+      })
+      .toBe(true);
+  });
+
+  it("shows a visible focus marker when a prompt row receives keyboard focus", async () => {
+    const { prompts } = mountRail({ count: 150, activePromptIndex: 122 });
+
+    await page.getByTestId("chat-outline-range-tick-5").hover();
+    const list = page.getByTestId("chat-outline-list");
+    await expect.element(list).toBeVisible();
+    await list.hover();
+
+    const row = page.getByTestId(`chat-outline-list-row-${prompts[33]!.seq}`);
+    const rowEl = row.element() as HTMLElement;
+    rowEl.focus();
+    await userEvent.keyboard("{Tab}");
+    const focused = document.activeElement as HTMLElement | null;
+    expect(focused?.getAttribute("role")).toBe("option");
+    expect(getComputedStyle(focused!).borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+  });
 });

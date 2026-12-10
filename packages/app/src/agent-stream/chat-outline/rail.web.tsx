@@ -15,6 +15,7 @@ import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
   CHAT_OUTLINE_CAPPED_RAIL_HEIGHT,
+  CHAT_OUTLINE_LIST_HEIGHT,
   CHAT_OUTLINE_MAX_TICKS,
   CHAT_OUTLINE_POPOVER_GAP,
   CHAT_OUTLINE_RAIL_LEFT,
@@ -30,6 +31,7 @@ import {
   resolveChatOutlineTickRange,
   resolveOutlineListCenterIndex,
   resolveTickRepresentativePromptIndex,
+  resolveWheelScrollDeltaY,
 } from "./model";
 import { OutlineListPopover } from "./outline-list.web";
 import type { ChatOutlineRailProps } from "./rail";
@@ -61,6 +63,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   const [hoveredTickIndex, setHoveredTickIndex] = useState<number | null>(null);
   const [focusedTickIndex, setFocusedTickIndex] = useState<number | null>(null);
   const [scrubRevision, setScrubRevision] = useState(0);
+  const [measuredListHeight, setMeasuredListHeight] = useState(CHAT_OUTLINE_LIST_HEIGHT);
 
   const activeSeq = useSyncExternalStore(activePrompt.subscribe, activePrompt.getActiveSeq);
   const prefersReducedMotion = useReducedMotion();
@@ -72,6 +75,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   const listScrollRef = useRef<HTMLDivElement>(null);
   const closeTimerRef = useRef<number | null>(null);
   const pointerDownRef = useRef(false);
+  const lastPointerTypeRef = useRef<string>("mouse");
   const isLongRef = useRef(isLong);
   const isListOpenRef = useRef(isListOpen);
   isLongRef.current = isLong;
@@ -161,13 +165,18 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
       clearCloseTimer();
       setIsFollowing(false);
       setHoveredTickIndex(null);
-      scroller.scrollTop += event.deltaY;
+      scroller.scrollTop += resolveWheelScrollDeltaY({
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+        viewportHeight: scroller.clientHeight || measuredListHeight,
+      });
     };
     railElement.addEventListener("wheel", handleWheel, { passive: false });
     return () => railElement.removeEventListener("wheel", handleWheel);
-  }, [clearCloseTimer, isListOpen, isLong]);
+  }, [clearCloseTimer, isListOpen, isLong, measuredListHeight]);
 
-  const handlePointerDownRail = useCallback(() => {
+  const handlePointerDownRail = useCallback((event: RNPointerEvent) => {
+    lastPointerTypeRef.current = event.nativeEvent.pointerType || "mouse";
     pointerDownRef.current = true;
     window.requestAnimationFrame(() => {
       pointerDownRef.current = false;
@@ -176,6 +185,9 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   const handlePointerEnterRail = useCallback(
     (event: RNPointerEvent) => {
+      const pointerType = event.nativeEvent.pointerType || "mouse";
+      lastPointerTypeRef.current = pointerType;
+      if (pointerType === "touch") return;
       if (isLong) {
         clearCloseTimer();
         if (isListOpenRef.current) return;
@@ -187,6 +199,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   const handlePointerMoveRail = useCallback(
     (event: RNPointerEvent) => {
+      if (event.nativeEvent.pointerType === "touch") return;
       if (isLong && isListOpenRef.current) return;
       hoverIntent.move({ x: event.nativeEvent.clientX, y: event.nativeEvent.clientY });
     },
@@ -207,7 +220,8 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   }, [hoverIntent, isLong, scheduleClose]);
 
   const handlePointerEnterTick = useCallback(
-    (index: number) => {
+    (index: number, pointerType?: string) => {
+      if (pointerType === "touch" || lastPointerTypeRef.current === "touch") return;
       if (isLong && isListOpenRef.current) {
         clearCloseTimer();
         setIsFollowing(true);
@@ -255,6 +269,15 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   const handlePressRangeTick = useCallback(
     (tickIndex: number) => {
+      if (lastPointerTypeRef.current === "touch") {
+        hoverIntent.dispose();
+        clearCloseTimer();
+        setIsListOpen(true);
+        setIsFollowing(true);
+        setHoveredTickIndex(tickIndex);
+        setScrubRevision((revision) => revision + 1);
+        return;
+      }
       const representativeIndex = resolveTickRepresentativePromptIndex(tickIndex, prompts.length);
       if (representativeIndex !== null) {
         const prompt = prompts[representativeIndex];
@@ -263,7 +286,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
       hoverIntent.dispose();
       dismissLongOutline();
     },
-    [dismissLongOutline, hoverIntent, onJumpToPrompt, prompts],
+    [clearCloseTimer, dismissLongOutline, hoverIntent, onJumpToPrompt, prompts],
   );
 
   const handlePointerEnterList = useCallback(() => {
@@ -333,8 +356,17 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
     return computeOutlineListScrollTop({
       targetPromptIndex: centerIndex,
       promptCount: prompts.length,
+      listHeight: measuredListHeight,
     });
-  }, [activePromptIndex, hoveredRange, isFollowing, isListOpen, isLong, prompts.length]);
+  }, [
+    activePromptIndex,
+    hoveredRange,
+    isFollowing,
+    isListOpen,
+    isLong,
+    measuredListHeight,
+    prompts.length,
+  ]);
 
   const initialScrollTop = useMemo(() => {
     if (!isLong) return 0;
@@ -345,8 +377,9 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
     return computeOutlineListScrollTop({
       targetPromptIndex: centerIndex,
       promptCount: prompts.length,
+      listHeight: measuredListHeight,
     });
-  }, [activePromptIndex, hoveredRange, isLong, prompts.length]);
+  }, [activePromptIndex, hoveredRange, isLong, measuredListHeight, prompts.length]);
 
   return (
     <>
@@ -422,6 +455,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
           prefersReducedMotion={prefersReducedMotion}
           onPointerEnter={handlePointerEnterList}
           onPointerLeave={handlePointerLeaveList}
+          onMeasuredHeight={setMeasuredListHeight}
           onSelectPrompt={handleSelectListPrompt}
           onDismiss={handleDismissList}
         />
@@ -439,7 +473,7 @@ interface ChatOutlineSlotProps {
   isActive: boolean;
   hasAttention: boolean;
   magnification: number;
-  onHover: (index: number) => void;
+  onHover: (index: number, pointerType?: string) => void;
   onFocusChange: (index: number, focused: boolean) => void;
   onPress: (index: number) => void;
 }
@@ -458,7 +492,10 @@ const ChatOutlineSlot = memo(function ChatOutlineSlot({
   onPress,
 }: ChatOutlineSlotProps) {
   const handlePress = useCallback(() => onPress(index), [index, onPress]);
-  const handlePointerEnter = useCallback(() => onHover(index), [index, onHover]);
+  const handlePointerEnter = useCallback(
+    (event: RNPointerEvent) => onHover(index, event.nativeEvent.pointerType),
+    [index, onHover],
+  );
   const handleFocus = useCallback(() => onFocusChange(index, true), [index, onFocusChange]);
   const handleBlur = useCallback(() => onFocusChange(index, false), [index, onFocusChange]);
 

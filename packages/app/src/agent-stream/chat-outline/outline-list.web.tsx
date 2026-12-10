@@ -12,7 +12,7 @@ import {
   type UIEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type NativeSyntheticEvent, type TargetedEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ActionScope } from "@/actions";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -59,6 +59,7 @@ export interface OutlineListPopoverProps {
   prefersReducedMotion: boolean;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
+  onMeasuredHeight?: (height: number) => void;
   onSelectPrompt: (seq: number) => void;
   onDismiss: () => void;
 }
@@ -77,6 +78,7 @@ export const OutlineListPopover = memo(function OutlineListPopover({
   prefersReducedMotion,
   onPointerEnter,
   onPointerLeave,
+  onMeasuredHeight,
   onSelectPrompt,
   onDismiss,
 }: OutlineListPopoverProps) {
@@ -128,18 +130,50 @@ export const OutlineListPopover = memo(function OutlineListPopover({
       ? viewportElement.getBoundingClientRect()
       : { top: 0, bottom: window.innerHeight, right: window.innerWidth };
     const next = computeOutlineListPopoverPosition({ railRect, viewportRect });
-    setPosition((current) =>
-      current.left === next.left && current.top === next.top && current.height === next.height
-        ? current
-        : next,
-    );
-  }, [anchorRailRef]);
+    setPosition((current) => {
+      if (
+        current.left === next.left &&
+        current.top === next.top &&
+        current.height === next.height
+      ) {
+        return current;
+      }
+      return next;
+    });
+    onMeasuredHeight?.(next.height);
+  }, [anchorRailRef, onMeasuredHeight]);
 
   useLayoutEffect(() => {
     measurePosition();
     window.addEventListener("resize", measurePosition);
-    return () => window.removeEventListener("resize", measurePosition);
-  }, [measurePosition, prompts.length]);
+    const railElement = anchorRailRef.current as unknown as HTMLElement | null;
+    const viewportElement = railElement?.parentElement ?? null;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && (railElement || viewportElement)) {
+      observer = new ResizeObserver(measurePosition);
+      if (railElement) observer.observe(railElement);
+      if (viewportElement) observer.observe(viewportElement);
+    }
+    return () => {
+      window.removeEventListener("resize", measurePosition);
+      observer?.disconnect();
+    };
+  }, [anchorRailRef, measurePosition, prompts.length]);
+
+  useEffect(() => {
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      const listElement = listRef.current as unknown as HTMLElement | null;
+      const railElement = anchorRailRef.current as unknown as HTMLElement | null;
+      if (listElement?.contains(target) || railElement?.contains(target)) {
+        return;
+      }
+      onDismiss();
+    };
+    document.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () => document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+  }, [anchorRailRef, listRef, onDismiss]);
 
   useLayoutEffect(() => {
     const scroller = scrollContainerRef.current;
@@ -276,6 +310,10 @@ interface OutlineListRowProps {
   onSelect: (seq: number) => void;
 }
 
+interface RowVisualState {
+  hovered?: boolean;
+}
+
 const OutlineListRow = memo(function OutlineListRow({
   prompt,
   index,
@@ -285,37 +323,56 @@ const OutlineListRow = memo(function OutlineListRow({
   isInHoveredRange,
   onSelect,
 }: OutlineListRowProps) {
+  const [isFocused, setIsFocused] = useState(false);
+
   const handlePress = useCallback(() => {
     onSelect(prompt.seq);
   }, [onSelect, prompt.seq]);
+
+  const handleFocus = useCallback((event: NativeSyntheticEvent<TargetedEvent>) => {
+    const target = event.target as unknown as Element | null;
+    const focusVisible = target?.matches?.(":focus-visible") ?? true;
+    setIsFocused(focusVisible);
+  }, []);
+
+  const handleBlur = useCallback(() => {
+    setIsFocused(false);
+  }, []);
 
   const titleStyle = useCallback(
     (hovered: boolean) => {
       if (isFollowing) {
         return [
           styles.rowTitle,
-          isInHoveredRange || isActive || hovered
+          isInHoveredRange || isActive || hovered || isFocused
             ? styles.rowTitleHighlighted
             : styles.rowTitleDimmed,
         ];
       }
-      return [styles.rowTitle, isActive || hovered ? styles.rowTitleHighlighted : null];
+      return [
+        styles.rowTitle,
+        isActive || hovered || isFocused ? styles.rowTitleHighlighted : null,
+      ];
     },
-    [isActive, isFollowing, isInHoveredRange],
+    [isActive, isFocused, isFollowing, isInHoveredRange],
   );
 
   const rowStyle = useCallback(
-    ({ hovered }: PressableStateCallbackType) => [styles.row, hovered && styles.rowHovered],
-    [],
+    ({ hovered }: RowVisualState) => [
+      styles.row,
+      Boolean(hovered) && styles.rowHovered,
+      isFocused && styles.rowFocused,
+    ],
+    [isFocused],
   );
 
   const renderContent = useCallback(
-    ({ hovered }: PressableStateCallbackType) => (
+    ({ hovered }: RowVisualState) => (
       <>
         <View style={styles.markerSlot}>
           {isActive ? <View style={styles.markerActivePill} /> : null}
         </View>
-        <Text style={titleStyle(hovered)} numberOfLines={1} ellipsizeMode="tail">
+        <Text style={titleStyle(Boolean(hovered))} numberOfLines={1} ellipsizeMode="tail">
           {prompt.preview}
         </Text>
         <Text style={styles.rowIndex}>{index + 1}</Text>
@@ -327,6 +384,8 @@ const OutlineListRow = memo(function OutlineListRow({
   return (
     <PressHighlight
       onPress={handlePress}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
       role="option"
       aria-selected={isActive}
       accessibilityLabel={`${index + 1} of ${totalPrompts}: ${prompt.preview}`}
@@ -358,12 +417,18 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
+    borderWidth: theme.borderWidth[1],
+    borderColor: "transparent",
     borderRadius: theme.borderRadius.md,
     outlineWidth: 0,
     outlineColor: "transparent",
   },
   rowHovered: {
     backgroundColor: theme.colors.surface2,
+  },
+  rowFocused: {
+    backgroundColor: theme.colors.surface2,
+    borderColor: theme.colors.borderFocus,
   },
   markerSlot: {
     width: 10,

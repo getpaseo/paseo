@@ -13,6 +13,7 @@ import {
   resolveChatOutlineTickRange,
   resolveOutlineListCenterIndex,
   resolveTickRepresentativePromptIndex,
+  resolveWheelScrollDeltaY,
   shouldAcceptPromptIndexEpoch,
   type ChatOutlinePrompt,
 } from "./model";
@@ -168,6 +169,21 @@ describe("outline list centering, clamping, and windowing", () => {
         promptCount: 150,
       }),
     ).toBe((150 - 11) * 28);
+
+    // Short pane (listHeight = 224): maxScrollTop keeps the final prompt completely in view.
+    expect(
+      computeOutlineListScrollTop({
+        targetPromptIndex: 149,
+        promptCount: 150,
+        listHeight: 224,
+      }),
+    ).toBe(150 * 28 + 8 - 224);
+  });
+
+  it("normalizes wheel deltaY across pixel, line, and page deltaModes", () => {
+    expect(resolveWheelScrollDeltaY({ deltaY: 42, deltaMode: 0 })).toBe(42);
+    expect(resolveWheelScrollDeltaY({ deltaY: 3, deltaMode: 1 })).toBe(3 * 28);
+    expect(resolveWheelScrollDeltaY({ deltaY: 1, deltaMode: 2, viewportHeight: 224 })).toBe(224);
   });
 
   it("positions the popover 4px past the rail and clamps 8px inside the chat viewport", () => {

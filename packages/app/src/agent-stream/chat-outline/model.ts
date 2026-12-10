@@ -100,16 +100,48 @@ export function resolveOutlineListCenterIndex(range: ChatOutlineTickRange): numb
   return (range.start + range.end - 1) / 2;
 }
 
+const WHEEL_DELTA_MODE_LINE = 1;
+const WHEEL_DELTA_MODE_PAGE = 2;
+
+export function resolveWheelScrollDeltaY(input: {
+  deltaY: number;
+  deltaMode: number;
+  rowHeight?: number;
+  viewportHeight?: number;
+}): number {
+  const rowHeight = input.rowHeight ?? CHAT_OUTLINE_LIST_ROW_HEIGHT;
+  const viewportHeight = input.viewportHeight ?? CHAT_OUTLINE_LIST_HEIGHT;
+  if (input.deltaMode === WHEEL_DELTA_MODE_LINE) {
+    return input.deltaY * rowHeight;
+  }
+  if (input.deltaMode === WHEEL_DELTA_MODE_PAGE) {
+    return input.deltaY * viewportHeight;
+  }
+  return input.deltaY;
+}
+
 export function computeOutlineListScrollTop(input: {
   targetPromptIndex: number;
   promptCount: number;
   rowHeight?: number;
   visibleRows?: number;
+  listHeight?: number;
+  paddingY?: number;
 }): number {
   const rowHeight = input.rowHeight ?? CHAT_OUTLINE_LIST_ROW_HEIGHT;
   const visibleRows = input.visibleRows ?? CHAT_OUTLINE_LIST_VISIBLE_ROWS;
-  const maxScrollTop = Math.max(0, input.promptCount - visibleRows) * rowHeight;
-  const rawScrollTop = Math.round(input.targetPromptIndex - (visibleRows - 1) / 2) * rowHeight;
+  const paddingY = input.paddingY ?? CHAT_OUTLINE_LIST_PADDING_Y;
+  const listHeight = input.listHeight ?? visibleRows * rowHeight + paddingY * 2;
+  const fullListHeight = visibleRows * rowHeight + paddingY * 2;
+  const contentHeight = input.promptCount * rowHeight + paddingY * 2;
+  const maxScrollTop = Math.max(0, contentHeight - listHeight);
+  if (listHeight >= fullListHeight) {
+    const rawScrollTop = Math.round(input.targetPromptIndex - (visibleRows - 1) / 2) * rowHeight;
+    return Math.max(0, Math.min(maxScrollTop, rawScrollTop));
+  }
+  const rawScrollTop = Math.round(
+    paddingY + (input.targetPromptIndex + 0.5) * rowHeight - listHeight / 2,
+  );
   return Math.max(0, Math.min(maxScrollTop, rawScrollTop));
 }
 
