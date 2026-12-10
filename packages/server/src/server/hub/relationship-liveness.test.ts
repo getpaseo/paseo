@@ -64,7 +64,7 @@ test("a silently lost Hub connection leaves connected state and reconnects when 
     paseoHome: home,
     hostname: "test-daemon",
     serverId: "server-1",
-    daemonPublicKey: "public-key",
+    daemonKeyFingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
     logger: pino({ level: "silent" }),
     remote: new DirectHubRelationshipRemote(),
     clock: {

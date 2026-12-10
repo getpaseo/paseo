@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { platform } from "node:os";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { platform, tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { getHostName } from "../host-name.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
@@ -78,7 +80,10 @@ describe("Hub relationship", () => {
         },
         credential: { secret: expect.any(String) },
         enrollment: { token: "one-time-token" },
-        identity: { serverId: expect.any(String), daemonPublicKey: expect.any(String) },
+        identity: {
+          serverId: expect.any(String),
+          daemonKeyFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+        },
       },
     });
     expect(pending.mode).toBe(privateFileMode);
@@ -960,5 +965,127 @@ describe("Hub relationship", () => {
     await relationship.restartDaemon();
 
     expect(await relationship.storedOwnedStatus(created.payload.agentId!)).toBe("closed");
+  });
+
+  test("migrates a legacy persisted pending identity so the raw key is scrubbed before retrying enrollment", async () => {
+    relationship = await HubRelationshipHarness.start();
+    const rawPublicKey = relationship.daemonPublicKeyB64();
+    const expectedFingerprint = `sha256:${createHash("sha256").update(rawPublicKey).digest("hex")}`;
+    await relationship.corruptRelationshipFile(
+      JSON.stringify({
+        version: 2,
+        state: "pending",
+        relationship: {
+          daemonId: "daemon-legacy-pending",
+          idempotencyKey: "ceremony-legacy-pending",
+          hubOrigin: "https://hub.test",
+          createdAt: "2026-07-13T00:00:00.000Z",
+          permissions: ["hub.execute"],
+        },
+        credential: { secret: "credential" },
+        enrollment: { token: "enrollment-token" },
+        identity: { serverId: "server-1", daemonPublicKey: rawPublicKey },
+      }),
+    );
+
+    relationship.holdEnrollment();
+    const startup = relationship.startStoppedDaemon();
+    const enrollment = await relationship.enrollmentBegins();
+    const pending = relationship.enrollmentInvocation();
+
+    expect(enrollment.daemonPublicKey).toBe(expectedFingerprint);
+    expect(JSON.stringify(pending.record)).not.toContain(rawPublicKey);
+    expect(pending.record.identity).toEqual({
+      serverId: "server-1",
+      daemonKeyFingerprint: expectedFingerprint,
+    });
+
+    relationship.completeEnrollment();
+    await startup;
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "preserves a valid migrated pending relationship when rewriting the file fails",
+    async () => {
+      relationship = await HubRelationshipHarness.start();
+      const rawPublicKey = relationship.daemonPublicKeyB64();
+      const expectedFingerprint = `sha256:${createHash("sha256").update(rawPublicKey).digest("hex")}`;
+      await relationship.shutdownDaemon();
+
+      const readonlyDir = path.join(tmpdir(), `paseo-readonly-hub-${Date.now()}`);
+      mkdirSync(readonlyDir, { recursive: true });
+      const targetFile = path.join(readonlyDir, "hub-relationship.json");
+      writeFileSync(
+        targetFile,
+        JSON.stringify({
+          version: 2,
+          state: "pending",
+          relationship: {
+            daemonId: "daemon-readonly-pending",
+            idempotencyKey: "ceremony-readonly-pending",
+            hubOrigin: "https://hub.test",
+            createdAt: "2026-07-13T00:00:00.000Z",
+            permissions: ["hub.execute"],
+          },
+          credential: { secret: "credential" },
+          enrollment: { token: "enrollment-token" },
+          identity: { serverId: "server-1", daemonPublicKey: rawPublicKey },
+        }),
+        { mode: 0o600 },
+      );
+      chmodSync(readonlyDir, 0o500);
+
+      try {
+        const relationshipPath = path.join(relationship.homePath(), "hub-relationship.json");
+        rmSync(relationshipPath, { force: true });
+        symlinkSync(targetFile, relationshipPath);
+
+        relationship.holdEnrollment();
+        const startup = relationship.startStoppedDaemon();
+        const enrollment = await Promise.race([
+          relationship.enrollmentBegins(),
+          startup.then(() => {
+            throw new Error("Expected pending enrollment to start instead of being discarded");
+          }),
+        ]);
+
+        expect(enrollment.daemonPublicKey).toBe(expectedFingerprint);
+        expect(await relationship.quarantinedRelationshipFiles()).toEqual([]);
+
+        chmodSync(readonlyDir, 0o700);
+        relationship.completeEnrollment();
+        await startup;
+        await relationship.socketDialed();
+        relationship.connectLatestSocket();
+        expect(await relationship.status()).toMatchObject({ state: "connected" });
+      } finally {
+        chmodSync(readonlyDir, 0o700);
+        rmSync(readonlyDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("Hub enrollment and persisted state carry a SHA-256 fingerprint instead of the raw pairing public key", async () => {
+    relationship = await HubRelationshipHarness.start();
+    const rawPublicKey = relationship.daemonPublicKeyB64();
+    const expectedFingerprint = `sha256:${createHash("sha256").update(rawPublicKey).digest("hex")}`;
+    relationship.holdEnrollment();
+    const connecting = relationship.beginConnect("one-time-token");
+
+    const enrollment = await relationship.enrollmentBegins();
+    const pending = relationship.enrollmentInvocation();
+
+    expect(enrollment.daemonPublicKey).toBe(expectedFingerprint);
+    expect(enrollment.daemonPublicKey).not.toBe(rawPublicKey);
+    expect(JSON.stringify(pending.record)).not.toContain(rawPublicKey);
+    expect(pending.record.identity).toEqual({
+      serverId: expect.any(String),
+      daemonKeyFingerprint: expectedFingerprint,
+    });
+
+    relationship.completeEnrollment();
+    await connecting.result;
+    await relationship.socketDialed();
+    expect(JSON.stringify(relationship.relationshipFile())).not.toContain(rawPublicKey);
   });
 });
