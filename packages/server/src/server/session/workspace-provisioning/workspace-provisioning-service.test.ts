@@ -1744,5 +1744,37 @@ describe("checkout approval state on open and unarchive", () => {
       "Cannot add a Paseo-managed workspace directory as a project",
     );
     expect(await projectRegistry.list()).toEqual([]);
+
+    const nestedSubdir = path.join(managed.cwd, "packages", "nested");
+    mkdirSync(nestedSubdir, { recursive: true });
+    const nestedWorkspace = await managedProvisioning.createWorkspaceForDirectory(
+      nestedSubdir,
+      "Nested subdir",
+      undefined,
+      { inheritWorktreeProject: true },
+    );
+    expect(nestedWorkspace).toMatchObject({
+      projectId: null,
+      cwd: nestedSubdir,
+      isPaseoOwnedDirectory: false,
+    });
+    expect(await projectRegistry.list()).toEqual([]);
+
+    await expect(managedProvisioning.findOrCreateProjectForDirectory(nestedSubdir)).rejects.toThrow(
+      "Cannot add a Paseo-managed workspace directory as a project",
+    );
+
+    await expect(
+      managedProvisioning.createWorkspaceForWorktree({
+        sourceCwd: managed.cwd,
+        repoRoot: managed.cwd,
+        cwd: path.join(tmpDir, "worktrees", "wt-1"),
+        worktreeRoot: path.join(tmpDir, "worktrees", "wt-1"),
+        branch: "feature",
+        baseBranch: "main",
+        title: "Worktree from managed",
+      }),
+    ).rejects.toThrow("Cannot create a worktree from a projectless managed workspace directory");
+    expect(await projectRegistry.list()).toEqual([]);
   });
 });

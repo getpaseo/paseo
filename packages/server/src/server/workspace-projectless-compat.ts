@@ -162,6 +162,10 @@ function legacyResponsePayloadForClient(message: SessionOutboundMessage): Sessio
         ? message
         : { ...message, payload: { ...message.payload, entries } };
     }
+    case "fetch_agent_response":
+      return message.payload.agent?.workspaceId && message.payload.project === null
+        ? { ...message, payload: { ...message.payload, agent: null, project: null } }
+        : message;
     default:
       return message;
   }

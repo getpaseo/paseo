@@ -388,5 +388,28 @@ describe("workspaceProjectlessForClient", () => {
         error: null,
       },
     });
+
+    expect(
+      workspaceProjectlessForClient(
+        {
+          type: "fetch_agent_response",
+          payload: {
+            requestId: "req-agent",
+            agent: AGENT_SNAPSHOT,
+            project: null,
+            error: null,
+          },
+        },
+        false,
+      ),
+    ).toEqual({
+      type: "fetch_agent_response",
+      payload: {
+        requestId: "req-agent",
+        agent: null,
+        project: null,
+        error: null,
+      },
+    });
   });
 });

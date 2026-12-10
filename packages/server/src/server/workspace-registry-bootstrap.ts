@@ -16,6 +16,7 @@ import {
   type WorkspaceRegistry,
 } from "./workspace-registry.js";
 import { pinPaseoWorktreeBranchIdentityIfMissing } from "../utils/worktree-metadata.js";
+import { resolveManagedWorkspaceScope } from "../utils/managed-workspace.js";
 
 function minIsoDate(left: string | null, right: string | null): string | null {
   if (!left) {
@@ -88,12 +89,13 @@ export async function bootstrapWorkspaceRegistries(options: {
     return;
   }
 
+  const allWorkspaces = await options.workspaceRegistry.listAll();
+  const existingWorkspacesById = new Map(
+    allWorkspaces.map((workspace) => [workspace.workspaceId, workspace]),
+  );
   const existingWorkspaceIdsByCwd = new Map(
     // Startup backfill resolves workspace ownership across archived records too.
-    (await options.workspaceRegistry.listAll()).map((workspace) => [
-      path.resolve(workspace.cwd),
-      workspace.workspaceId,
-    ]),
+    allWorkspaces.map((workspace) => [path.resolve(workspace.cwd), workspace.workspaceId]),
   );
   // Startup backfill repairs agents without workspace membership, including archived history.
   const records = await options.agentStorage.listAll();
@@ -102,12 +104,33 @@ export async function bootstrapWorkspaceRegistries(options: {
   // do the same before materializing its first workspace record.
   const activeRecords = records.filter((record) => {
     if (record.archivedAt) return false;
+    if (record.workspaceId && existingWorkspacesById.has(record.workspaceId)) {
+      return false;
+    }
+    const normalizedCwd = path.resolve(record.cwd);
+    if (resolveManagedWorkspaceScope(normalizedCwd, options.paseoHome)) {
+      return false;
+    }
+    const existingWorkspaceId = existingWorkspaceIdsByCwd.get(normalizedCwd);
+    const existingWorkspace = existingWorkspaceId
+      ? existingWorkspacesById.get(existingWorkspaceId)
+      : undefined;
+    if (
+      existingWorkspace &&
+      (existingWorkspace.projectId === null || existingWorkspace.isPaseoOwnedDirectory)
+    ) {
+      return false;
+    }
     try {
       return statSync(record.cwd).isDirectory();
     } catch {
       return false;
     }
   });
+  if (activeRecords.length === 0) {
+    await backfillWorkspaceIdForLegacyAgents(options);
+    return;
+  }
   const recordsByDirectoryKey = new Map<
     string,
     {

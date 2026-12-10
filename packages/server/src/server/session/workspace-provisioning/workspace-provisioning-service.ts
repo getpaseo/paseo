@@ -524,6 +524,13 @@ export function createWorkspaceProvisioningService(deps: {
       return refreshProjectKind(await requireActiveProject(input.projectId));
     }
 
+    if (
+      resolveManagedWorkspaceScope(input.sourceCwd, deps.paseoHome) ||
+      resolveManagedWorkspaceScope(input.repoRoot, deps.paseoHome)
+    ) {
+      throw new Error("Cannot create a worktree from a projectless managed workspace directory");
+    }
+
     const workspaces = await workspaceRegistry.listActive();
     const sourceWorkspace =
       workspaces.find(
@@ -532,6 +539,11 @@ export function createWorkspaceProvisioningService(deps: {
       workspaces.find(
         (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.repoRoot),
       );
+    if (sourceWorkspace?.projectId === null) {
+      throw new Error(
+        "Cannot create a worktree from a projectless workspace without an explicit projectId",
+      );
+    }
     if (sourceWorkspace?.projectId) {
       const project = await projectRegistry.get(sourceWorkspace.projectId);
       if (project) return refreshProjectKind(project);

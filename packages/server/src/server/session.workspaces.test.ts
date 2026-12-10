@@ -12203,7 +12203,7 @@ test("fetch_agents_request supports query, workspaceId, cwd, and accurate totalC
   }
 });
 
-test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches initial agent with empty cwd, and filters legacy clients", async () => {
+function setupProjectlessSessionHarness() {
   const tempHome = realpathSync(mkdtempSync(path.join(tmpdir(), "session-managed-dir-")));
   const ownedRepo = path.join(tempHome, "owned-repo");
   mkdirSync(ownedRepo, { recursive: true });
@@ -12313,6 +12313,33 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
   );
   session.updateClientCapabilities({ [CLIENT_CAPS.ownedSubscriptions]: true }, legacySource);
 
+  return {
+    tempHome,
+    ownedRepo,
+    projects,
+    ownedWorkspace,
+    createdAgents,
+    emittedBySource,
+    generateWorkspaceName,
+    session,
+    capableSource,
+    legacySource,
+  };
+}
+
+test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches initial agent with empty cwd, and filters legacy clients", async () => {
+  const {
+    tempHome,
+    projects,
+    ownedWorkspace,
+    createdAgents,
+    emittedBySource,
+    generateWorkspaceName,
+    session,
+    capableSource,
+    legacySource,
+  } = setupProjectlessSessionHarness();
+
   try {
     await session.handleMessage(
       {
@@ -12410,8 +12437,39 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
     expect(
       findByType(emittedBySource.get(legacySource) ?? [], "fetch_agents_response")?.payload.entries,
     ).toEqual([]);
+  } finally {
+    await session.cleanup();
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
 
-    // P2-1: open_project_request on a managed directory withholds projectless descriptor from legacy clients.
+test("legacy clients do not receive open_project descriptors, subscribed agent events, or fetch_agent details for projectless workspaces", async () => {
+  const {
+    tempHome,
+    ownedRepo,
+    projects,
+    ownedWorkspace,
+    emittedBySource,
+    session,
+    capableSource,
+    legacySource,
+  } = setupProjectlessSessionHarness();
+
+  try {
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: "req-create-managed",
+        source: { kind: "managed_directory" },
+      },
+      capableSource,
+    );
+    const createdWorkspace = findByType(
+      emittedBySource.get(capableSource) ?? [],
+      "workspace.create.response",
+    )!.payload.workspace!;
+    const expectedDir = path.join(tempHome, "workspaces", createdWorkspace.id);
+
     emittedBySource.set(legacySource, []);
     await session.handleMessage(
       {
@@ -12429,7 +12487,6 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
     expect(legacyOpenProject?.payload.error).toContain("newer client");
     expect(projects.size).toBe(1);
 
-    // P2-2: legacy/Phase-1 clients must not receive subscribed agent events for hidden projectless agents.
     const ownedAgent = makeManagedAgent({
       id: "ag-owned-1",
       cwd: ownedRepo,
@@ -12444,11 +12501,11 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
       lifecycle: "idle",
       updatedAt: "2026-07-01T00:01:00.000Z",
     });
-    session.agentManager.getAgent = (agentId: string) => {
-      if (agentId === managedAgent.id) return managedAgent;
-      if (agentId === ownedAgent.id) return ownedAgent;
-      return null;
-    };
+    const agentsById = new Map([
+      [ownedAgent.id, ownedAgent],
+      [managedAgent.id, managedAgent],
+    ]);
+    session.agentManager.getAgent = (agentId: string) => agentsById.get(agentId) ?? null;
 
     const subscribedEvents = [
       "agent_attention_required",
@@ -12518,16 +12575,18 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
       });
     }
 
-    const capableAgentIds = (emittedBySource.get(capableSource) ?? [])
-      .filter(
-        (m) =>
-          m.type === "agent_attention_required" ||
-          m.type === "agent_permission_request" ||
-          m.type === "agent_permission_resolved" ||
-          m.type === "agent.background_work.update",
-      )
-      .map((m) => `${m.type}:${m.payload.agentId}`);
-    expect(capableAgentIds).toEqual([
+    const collectAgentEventKeys = (messages: readonly SessionOutboundMessage[]) => {
+      const eventTypes = new Set([
+        "agent_attention_required",
+        "agent_permission_request",
+        "agent_permission_resolved",
+        "agent.background_work.update",
+      ]);
+      return messages.flatMap((m) =>
+        eventTypes.has(m.type) && "agentId" in m.payload ? [`${m.type}:${m.payload.agentId}`] : [],
+      );
+    };
+    expect(collectAgentEventKeys(emittedBySource.get(capableSource) ?? [])).toEqual([
       "agent_attention_required:ag-managed-1",
       "agent_permission_request:ag-managed-1",
       "agent_permission_resolved:ag-managed-1",
@@ -12537,22 +12596,38 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
       "agent_permission_resolved:ag-owned-1",
       "agent.background_work.update:ag-owned-1",
     ]);
-
-    const legacyAgentEvents = (emittedBySource.get(legacySource) ?? [])
-      .filter(
-        (m) =>
-          m.type === "agent_attention_required" ||
-          m.type === "agent_permission_request" ||
-          m.type === "agent_permission_resolved" ||
-          m.type === "agent.background_work.update",
-      )
-      .map((m) => `${m.type}:${m.payload.agentId}`);
-    expect(legacyAgentEvents).toEqual([
+    expect(collectAgentEventKeys(emittedBySource.get(legacySource) ?? [])).toEqual([
       "agent_attention_required:ag-owned-1",
       "agent_permission_request:ag-owned-1",
       "agent_permission_resolved:ag-owned-1",
       "agent.background_work.update:ag-owned-1",
     ]);
+
+    emittedBySource.set(capableSource, []);
+    emittedBySource.set(legacySource, []);
+    await session.handleMessage(
+      { type: "fetch_agent_request", requestId: "req-single-cap", agentId: managedAgent.id },
+      capableSource,
+    );
+    await session.handleMessage(
+      { type: "fetch_agent_request", requestId: "req-single-leg", agentId: managedAgent.id },
+      legacySource,
+    );
+    expect(
+      findByType(emittedBySource.get(capableSource) ?? [], "fetch_agent_response")?.payload,
+    ).toMatchObject({
+      agent: { id: managedAgent.id, workspaceId: createdWorkspace.id },
+      project: null,
+      error: null,
+    });
+    expect(
+      findByType(emittedBySource.get(legacySource) ?? [], "fetch_agent_response")?.payload,
+    ).toEqual({
+      requestId: "req-single-leg",
+      agent: null,
+      project: null,
+      error: null,
+    });
   } finally {
     await session.cleanup();
     rmSync(tempHome, { recursive: true, force: true });

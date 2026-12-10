@@ -577,4 +577,113 @@ describe("bootstrapWorkspaceRegistries", () => {
     expect(projects).toHaveLength(1);
     expect(projects[0]?.projectId).toBe(NON_GIT_PROJECT);
   });
+
+  test("preserves projectless managed workspaces and creates zero projects across daemon restarts when projects.json does not exist", async () => {
+    const managedId = "wks_1111111111111111";
+    const managedCwd = path.join(paseoHome, "workspaces", managedId);
+    mkdirSync(managedCwd, { recursive: true });
+
+    await workspaceRegistry.initialize();
+    await workspaceRegistry.upsert({
+      workspaceId: managedId,
+      projectId: null,
+      cwd: managedCwd,
+      kind: "directory",
+      displayName: "New workspace",
+      title: "Standalone task",
+      metadata: { notes: "keep-me" },
+      isPaseoOwnedDirectory: true,
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+      archivedAt: null,
+    });
+
+    await agentStorage.initialize();
+    await agentStorage.upsert({
+      id: "agent-projectless",
+      provider: "codex",
+      cwd: managedCwd,
+      workspaceId: managedId,
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+      lastActivityAt: "2026-07-01T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: null,
+      labels: {},
+      lastStatus: "idle",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: null,
+    });
+
+    // Simulate a fresh daemon boot reloading from disk with no projects.json.
+    const rebootProjects = new FileBackedProjectRegistry(
+      path.join(paseoHome, "projects", "projects.json"),
+      logger,
+    );
+    const rebootWorkspaces = new FileBackedWorkspaceRegistry(
+      path.join(paseoHome, "projects", "workspaces.json"),
+      logger,
+    );
+    const rebootAgents = new AgentStorage(path.join(paseoHome, "agents"), logger);
+    await rebootAgents.initialize();
+
+    await bootstrapWorkspaceRegistries({
+      paseoHome,
+      agentStorage: rebootAgents,
+      projectRegistry: rebootProjects,
+      workspaceRegistry: rebootWorkspaces,
+      workspaceGitService,
+      logger,
+    });
+
+    expect(await rebootProjects.list()).toEqual([]);
+    expect(await rebootProjects.existsOnDisk()).toBe(false);
+    expect(await rebootWorkspaces.get(managedId)).toMatchObject({
+      workspaceId: managedId,
+      projectId: null,
+      cwd: managedCwd,
+      isPaseoOwnedDirectory: true,
+      title: "Standalone task",
+      metadata: { notes: "keep-me" },
+    });
+  });
+
+  test("never fabricates a project or overwrites managed workspaces for unstamped agents inside PASEO_HOME/workspaces", async () => {
+    const managedId = "wks_2222222222222222";
+    const managedCwd = path.join(paseoHome, "workspaces", managedId);
+    mkdirSync(managedCwd, { recursive: true });
+    await agentStorage.initialize();
+    await agentStorage.upsert({
+      id: "agent-unstamped-managed",
+      provider: "codex",
+      cwd: managedCwd,
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+      lastActivityAt: "2026-07-01T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: null,
+      labels: {},
+      lastStatus: "idle",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: null,
+    });
+
+    await bootstrapWorkspaceRegistries({
+      paseoHome,
+      agentStorage,
+      projectRegistry,
+      workspaceRegistry,
+      workspaceGitService,
+      logger,
+    });
+
+    expect(await projectRegistry.list()).toEqual([]);
+    expect(await workspaceRegistry.listAll()).toEqual([]);
+  });
 });
