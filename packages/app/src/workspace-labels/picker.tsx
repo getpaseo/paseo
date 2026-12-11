@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -168,7 +169,7 @@ function WorkspaceLabelPickerPage({
   );
 }
 
-function WorkspaceLabelAssignRow({
+const WorkspaceLabelAssignRow = memo(function WorkspaceLabelAssignRow({
   row,
   offline,
   pending,
@@ -197,7 +198,7 @@ function WorkspaceLabelAssignRow({
       {row.name}
     </MenuItem>
   );
-}
+});
 
 /**
  * Naming a new label and giving it a colour, in place of the list rather than under it.
