@@ -2186,8 +2186,7 @@ export const useSessionStore = create<SessionStore>()(
           if (!session || nextEntries.length === 0) {
             return prev;
           }
-          const next = new Map(session.workspaces);
-          let changed = false;
+          let next: Map<string, WorkspaceDescriptor> | undefined;
           // A descriptor arriving is the success signal for a pending restore:
           // clear it at the source so every entry point converges to "ready".
           let nextRestoring: Map<string, WorkspaceRestoreStatus> | null = null;
@@ -2195,17 +2194,15 @@ export const useSessionStore = create<SessionStore>()(
             if (session.restoringWorkspaces.has(workspace.id)) {
               nextRestoring ??= new Map(session.restoringWorkspaces);
               nextRestoring.delete(workspace.id);
-              changed = true;
             }
-            const existing = next.get(workspace.id);
+            const existing = (next ?? session.workspaces).get(workspace.id);
             const nextWorkspace = preserveWorkspaceDescriptorIdentity(workspace, existing);
             if (existing === nextWorkspace) {
               continue;
             }
-            next.set(workspace.id, nextWorkspace);
-            changed = true;
+            (next ??= new Map(session.workspaces)).set(workspace.id, nextWorkspace);
           }
-          if (!changed) {
+          if (!next && !nextRestoring) {
             return prev;
           }
           return {
@@ -2214,7 +2211,7 @@ export const useSessionStore = create<SessionStore>()(
               ...prev.sessions,
               [serverId]: {
                 ...session,
-                workspaces: next,
+                workspaces: next ?? session.workspaces,
                 restoringWorkspaces: nextRestoring ?? session.restoringWorkspaces,
               },
             },
