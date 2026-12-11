@@ -85,8 +85,10 @@ function listed(
     sublist?: CommandCenterSublist | null;
     extraContributions?: readonly CommandCenterContribution[];
     extraWorkspaces?: readonly CommandCenterWorkspaceResult[];
+    warmArchivedWorkspaces?: readonly CommandCenterWorkspaceResult[];
     archivedWorkspaces?: readonly CommandCenterWorkspaceResult[];
     archivedFootnote?: string;
+    farSearchSources?: Parameters<typeof buildCommandCenterSections>[0]["farSearchSources"];
   } = {},
 ) {
   const sections = buildCommandCenterSections({
@@ -95,6 +97,7 @@ function listed(
     query,
     rankWorkspaces: createWorkspaceRanker(),
     workspaces: options.extraWorkspaces ? [...workspaces, ...options.extraWorkspaces] : workspaces,
+    warmArchivedWorkspaces: options.warmArchivedWorkspaces ?? [],
     archivedWorkspaces: options.archivedWorkspaces ?? (query ? archived : []),
     archivedFootnote: options.archivedFootnote,
     archivedMatchedByHost: options.archivedMatchedByHost ?? true,
@@ -104,7 +107,13 @@ function listed(
       ? [...contributions, ...options.extraContributions]
       : contributions,
     files: [file],
-    titles: { recentWorkspaces: "Recent workspaces", workspaces: "Workspaces", files: "Files" },
+    farSearchSources: options.farSearchSources,
+    titles: {
+      recentWorkspaces: "Recent workspaces",
+      workspaces: "Workspaces",
+      archived: "Archived",
+      files: "Files",
+    },
   });
   return projectCommandCenterRows(sections, COMMAND_CENTER_LIST_METRICS.desktop).rows.map((row) =>
     row.kind === "section" ? `# ${row.title ?? ""}` : row.key,
@@ -157,10 +166,11 @@ describe("command center tabs", () => {
     ]);
   });
 
-  it("Workspaces finds a workspace through its agent and appends archived matches", () => {
+  it("Workspaces finds a workspace through its agent and appends archived matches in Archived section", () => {
     expect(listed("workspaces", "receipts")).toEqual([
       "# Workspaces",
       "workspace:server:onboarding",
+      "# Archived",
       "workspace:server:billing",
     ]);
   });
@@ -172,8 +182,113 @@ describe("command center tabs", () => {
       "workspace:server:onboarding",
     ]);
     expect(listed("workspaces", "billing", { archivedMatchedByHost: false })).toEqual([
-      "# Workspaces",
+      "# Archived",
       "workspace:server:billing",
+    ]);
+  });
+
+  it("serves warm-200 archived matches immediately and deduplicates appended #201+ tail hits", () => {
+    const warmHit = workspace("warm-billing", {
+      daysAgo: 5,
+      title: "Billing warm",
+      archived: true,
+    });
+    const warmTypo = workspace("warm-typo", {
+      daysAgo: 10,
+      title: "Billing archive",
+      archived: true,
+    });
+    const deepTailHit = workspace("deep-billing", {
+      daysAgo: 200,
+      title: "Billing deep tail",
+      archived: true,
+    });
+
+    // Near band alone (before server replies): warm slice hits appear synchronously with typo parity.
+    expect(
+      listed("workspaces", "billign", {
+        warmArchivedWorkspaces: [warmHit, warmTypo],
+        archivedWorkspaces: [],
+      }),
+    ).toEqual(["# Archived", "workspace:server:warm-billing", "workspace:server:warm-typo"]);
+
+    // When server returns overlapping warm rows + new #201+ tail hits, warm order stays locked
+    // (0px shift) and only newly discovered tail hits append at the end of Archived.
+    expect(
+      listed("workspaces", "billign", {
+        warmArchivedWorkspaces: [warmHit, warmTypo],
+        archivedWorkspaces: [warmTypo, warmHit, deepTailHit],
+      }),
+    ).toEqual([
+      "# Archived",
+      "workspace:server:warm-billing",
+      "workspace:server:warm-typo",
+      "workspace:server:deep-billing",
+    ]);
+  });
+
+  it("keeps far-band SearchSources strictly below local Workspaces and Archived in deterministic order", () => {
+    expect(
+      listed("all", "billing", {
+        extraWorkspaces: [workspace("billing-active", { title: "Billing active" })],
+        warmArchivedWorkspaces: [archived[0]],
+        archivedWorkspaces: [],
+        farSearchSources: [
+          {
+            id: "plugins",
+            band: "far",
+            order: 20,
+            pending: false,
+            error: null,
+            sections: [
+              {
+                id: "plugins",
+                band: 0, // Even if a source tries to claim band 0, it stays below local sections.
+                rank: 0,
+                title: "Plugins",
+                results: [
+                  {
+                    kind: "contribution",
+                    id: "plugin:billing",
+                    contribution: action("plugin:billing", "plugins"),
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: "transcripts",
+            band: "far",
+            order: 10,
+            pending: false,
+            error: null,
+            sections: [
+              {
+                id: "transcripts",
+                band: 0,
+                rank: 0,
+                title: "Transcripts",
+                results: [
+                  {
+                    kind: "contribution",
+                    id: "transcript:billing",
+                    contribution: action("transcript:billing", "transcripts"),
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([
+      "# Workspaces",
+      "workspace:server:billing-active",
+      "# Archived",
+      "workspace:server:billing",
+      "# Transcripts",
+      "transcript:billing",
+      "# Plugins",
+      "plugin:billing",
     ]);
   });
 

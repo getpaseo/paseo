@@ -97,14 +97,19 @@ describe("Command Center interaction", () => {
   });
 
   it("auto-selects a late async match when no synchronous row matched the query", () => {
-    const { model, publish } = setup();
+    const { model, confirmed, onConfirm, publish } = setup();
     model.setQuery("archived-only");
     publish([], true, { followWhileLoading: false });
     expect(model.getSnapshot().activeId).toBeNull();
+    // Pressing Enter while 0 near-band matches exist and remote search is pending is a safe no-op.
+    expect(model.confirm(onConfirm)).toBe(false);
+    expect(confirmed).toEqual([]);
     publish(["archived-1", "archived-2"], false, { followWhileLoading: false });
     expect(model.getSnapshot().activeId).toBe("archived-1");
     publish(["archived-0", "archived-1", "archived-2"], false, { followWhileLoading: false });
     expect(model.getSnapshot().activeId).toBe("archived-1");
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(confirmed).toEqual(["archived-1"]);
   });
 
   it("keeps the selected row when settled results reorder", () => {

@@ -98,6 +98,7 @@ export const zhCN: TranslationResources = {
       workspacePlaceholder: "搜索工作区...",
       actionPlaceholder: "搜索操作...",
       searchingFiles: "正在搜索文件...",
+      searchingArchived: "正在搜索归档…",
       clearSearch: "清除搜索",
       noMatches: "没有匹配项",
       actions: "操作",
