@@ -27,6 +27,11 @@ import {
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { defaultHostAppearance } from "@/hosts/appearance";
+import {
+  createPointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+  type PointerCapabilitiesSource,
+} from "@/hooks/pointer-capabilities";
 import type { HostProfile } from "@/types/host-connection";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
 import { RegionSlot } from "@/shell-layout/region-slot";
@@ -38,78 +43,53 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 
-const { setPointerMode } = vi.hoisted(() => {
-  const FINE_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
-  const COARSE_ANY_QUERY = "(any-pointer: coarse)";
-  const COARSE_PRIMARY_QUERY = "(pointer: coarse)";
+class FakeMediaQueryList {
+  private readonly listeners = new Set<() => void>();
 
-  interface MutableMediaQueryList {
-    media: string;
-    matches: boolean;
-    setMatches: (value: boolean) => void;
-    addEventListener: (type: string, listener: () => void) => void;
-    removeEventListener: (type: string, listener: () => void) => void;
-    onchange: null;
-    addListener: (listener: () => void) => void;
-    removeListener: (listener: () => void) => void;
-    dispatchEvent: () => boolean;
+  constructor(
+    readonly media: string,
+    public matches: boolean,
+  ) {}
+
+  addEventListener(_type: "change", listener: () => void) {
+    this.listeners.add(listener);
   }
 
-  function createMutableQuery(media: string, initial: boolean): MutableMediaQueryList {
-    const listeners = new Set<() => void>();
-    return {
-      media,
-      matches: initial,
-      onchange: null,
-      setMatches(value: boolean) {
-        this.matches = value;
-        for (const listener of listeners) listener();
-      },
-      addEventListener(type: string, listener: () => void) {
-        if (type === "change") listeners.add(listener);
-      },
-      removeEventListener(type: string, listener: () => void) {
-        if (type === "change") listeners.delete(listener);
-      },
-      addListener(listener: () => void) {
-        listeners.add(listener);
-      },
-      removeListener(listener: () => void) {
-        listeners.delete(listener);
-      },
-      dispatchEvent: () => true,
-    };
+  removeEventListener(_type: "change", listener: () => void) {
+    this.listeners.delete(listener);
   }
 
-  const originalMatchMedia = window.matchMedia.bind(window);
-  const pointerQueries = {
-    fine: createMutableQuery(FINE_POINTER_QUERY, true),
-    anyCoarse: createMutableQuery(COARSE_ANY_QUERY, false),
-    primaryCoarse: createMutableQuery(COARSE_PRIMARY_QUERY, false),
-  };
+  setMatches(matches: boolean) {
+    this.matches = matches;
+    for (const listener of this.listeners) listener();
+  }
+}
 
-  window.matchMedia = (query: string): MediaQueryList => {
-    if (query === FINE_POINTER_QUERY) return pointerQueries.fine as unknown as MediaQueryList;
-    if (query === COARSE_ANY_QUERY) return pointerQueries.anyCoarse as unknown as MediaQueryList;
-    if (query === COARSE_PRIMARY_QUERY)
-      return pointerQueries.primaryCoarse as unknown as MediaQueryList;
-    return originalMatchMedia(query);
-  };
-
+function createControllablePointerSource() {
+  const fine = new FakeMediaQueryList("(hover: hover) and (pointer: fine)", true);
+  const anyCoarse = new FakeMediaQueryList("(any-pointer: coarse)", false);
+  const primaryCoarse = new FakeMediaQueryList("(pointer: coarse)", false);
+  const queries = [fine, anyCoarse, primaryCoarse];
+  const source = createPointerCapabilitiesSource(
+    (query) => queries.find((entry) => entry.media === query) as unknown as MediaQueryList,
+  );
   return {
+    source,
     setPointerMode(mode: "pointer" | "touch") {
       const isTouch = mode === "touch";
-      pointerQueries.fine.setMatches(!isTouch);
-      pointerQueries.anyCoarse.setMatches(isTouch);
-      pointerQueries.primaryCoarse.setMatches(isTouch);
+      fine.setMatches(!isTouch);
+      anyCoarse.setMatches(isTouch);
+      primaryCoarse.setMatches(isTouch);
     },
   };
-});
+}
+
+let pointerControl = createControllablePointerSource();
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  setPointerMode("pointer");
+  pointerControl = createControllablePointerSource();
 });
 
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -237,23 +217,27 @@ function installPluginSidebarView() {
 
 function AppProviders({
   queryClient,
+  pointerSource,
   children,
 }: {
   queryClient: QueryClient;
+  pointerSource: PointerCapabilitiesSource;
   children: ReactNode;
 }) {
   return (
-    <GestureHandlerRootView style={FILL}>
-      <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
-        <QueryClientProvider client={queryClient}>
-          <I18nextProvider i18n={i18n}>
-            <CoreActionsProvider>
-              <ToastProvider>{children}</ToastProvider>
-            </CoreActionsProvider>
-          </I18nextProvider>
-        </QueryClientProvider>
-      </SafeAreaInsetsContext.Provider>
-    </GestureHandlerRootView>
+    <PointerCapabilitiesProvider value={pointerSource}>
+      <GestureHandlerRootView style={FILL}>
+        <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <CoreActionsProvider>
+                <ToastProvider>{children}</ToastProvider>
+              </CoreActionsProvider>
+            </I18nextProvider>
+          </QueryClientProvider>
+        </SafeAreaInsetsContext.Provider>
+      </GestureHandlerRootView>
+    </PointerCapabilitiesProvider>
   );
 }
 
@@ -287,7 +271,7 @@ async function mountCompactSidebar(): Promise<HTMLDivElement> {
   const root = createRoot(container);
   act(() => {
     root.render(
-      <AppProviders queryClient={queryClient}>
+      <AppProviders queryClient={queryClient} pointerSource={pointerControl.source}>
         <LayoutProviders>
           <MobilePanelsProvider>
             <HarnessShell>
@@ -384,7 +368,7 @@ describe("Phone sidebar top line", () => {
 
     // 2. Switching to touch mode removes the close button completely without shifting Workspaces.
     act(() => {
-      setPointerMode("touch");
+      pointerControl.setPointerMode("touch");
     });
 
     await expect.poll(() => container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
@@ -440,7 +424,7 @@ describe("Phone sidebar top line", () => {
 
     // Switch to touch: × disappears too, collapsing cleanly to [Server] (48x48pt circle).
     act(() => {
-      setPointerMode("touch");
+      pointerControl.setPointerMode("touch");
     });
     await expect.poll(() => container.querySelector('[data-testid="sidebar-close"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-display-preferences-menu"]')).toBeNull();
@@ -464,7 +448,7 @@ describe("Phone sidebar top line", () => {
   });
 
   it("shrinks the logo slot instead of pushing the top capsule past the edge in narrow drawers", async () => {
-    setPointerMode("touch");
+    pointerControl.setPointerMode("touch");
     await page.viewport(180, 360);
     await expect.poll(() => Dimensions.get("window").width).toBe(180);
     usePanelStore.getState().showMobileAgentList();
@@ -478,7 +462,7 @@ describe("Phone sidebar top line", () => {
     const root = createRoot(container);
     act(() => {
       root.render(
-        <AppProviders queryClient={queryClient}>
+        <AppProviders queryClient={queryClient} pointerSource={pointerControl.source}>
           <LayoutProviders>
             <MobilePanelsProvider>
               <HarnessShell>
