@@ -34,3 +34,7 @@ export function useFileTabMenu({
     />
   );
 }
+
+export function FileTabMenu(props: Parameters<typeof useFileTabMenu>[0]) {
+  return useFileTabMenu(props);
+}
