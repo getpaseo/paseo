@@ -3,8 +3,12 @@ import { describe, expect, test } from "vitest";
 
 import type { AgentTimelineRow } from "./agent-manager.js";
 import {
+  TimelineProjection,
   projectTimelineRows,
+  selectProjectedEntriesAfter,
   selectTimelineWindowByProjectedLimit,
+  type TimelineProjectionEntry,
+  type TimelineSeqRange,
 } from "./timeline-projection.js";
 
 describe("projectTimelineRows", () => {
@@ -988,5 +992,322 @@ describe("selectProjectedTimelinePage", () => {
 
     expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(true);
     expect(page.endSeq).toBe(501);
+  });
+});
+
+describe("selectProjectedEntriesAfter", () => {
+  function makeEntry(id: number, sourceSeqRanges: TimelineSeqRange[]): TimelineProjectionEntry {
+    const seqStart = sourceSeqRanges[0]?.startSeq ?? 0;
+    const seqEnd = sourceSeqRanges.at(-1)?.endSeq ?? seqStart;
+    return {
+      item: { type: "user_message", text: `entry-${id}` },
+      timestamp: new Date(1000 + id).toISOString(),
+      seqStart,
+      seqEnd,
+      sourceSeqRanges,
+      collapsed: [],
+    };
+  }
+
+  function baselineSelectProjectedEntriesAfter(input: {
+    entries: readonly TimelineProjectionEntry[];
+    covered?: readonly TimelineSeqRange[];
+    startSeq: number;
+    maxSeq: number;
+    limit: number;
+  }): { entries: TimelineProjectionEntry[]; endSeq: number | null } {
+    const firstInRange = (entry: TimelineProjectionEntry): number | null => {
+      for (const range of entry.sourceSeqRanges) {
+        const firstSeq = Math.max(range.startSeq, input.startSeq);
+        if (firstSeq <= Math.min(range.endSeq, input.maxSeq)) return firstSeq;
+      }
+      return null;
+    };
+    const eligible = input.entries
+      .map((entry, index) => ({
+        entry,
+        index,
+        firstSourceSeq: firstInRange(entry),
+      }))
+      .filter(
+        (
+          candidate,
+        ): candidate is {
+          entry: TimelineProjectionEntry;
+          index: number;
+          firstSourceSeq: number;
+        } => candidate.firstSourceSeq !== null,
+      )
+      .sort(
+        (left, right) => left.firstSourceSeq - right.firstSourceSeq || left.index - right.index,
+      );
+    const selected = input.limit === 0 ? eligible : eligible.slice(0, input.limit);
+    const selectedEntries = selected
+      .sort((left, right) => left.index - right.index)
+      .map((candidate) => candidate.entry);
+    const covered = input.covered ?? [];
+    if (selectedEntries.length === 0 && covered.length === 0) return { entries: [], endSeq: null };
+
+    const selectedRanges = [
+      ...selectedEntries.flatMap((entry) => entry.sourceSeqRanges),
+      ...covered,
+    ].sort((left, right) => left.startSeq - right.startSeq || left.endSeq - right.endSeq);
+    let endSeq = input.startSeq - 1;
+    for (const range of selectedRanges) {
+      if (range.endSeq <= endSeq) continue;
+      if (range.startSeq > endSeq + 1) break;
+      endSeq = Math.min(range.endSeq, input.maxSeq);
+    }
+
+    return {
+      entries: selectedEntries,
+      endSeq: endSeq >= input.startSeq ? endSeq : null,
+    };
+  }
+
+  test("handles ordered append-only entries for limit = 0 and limit > 0", () => {
+    const entries = Array.from({ length: 20 }, (_, i) =>
+      makeEntry(i, [{ startSeq: i * 2 + 1, endSeq: i * 2 + 2 }]),
+    );
+
+    const unlimited = selectProjectedEntriesAfter({
+      entries,
+      startSeq: 5,
+      maxSeq: 40,
+      limit: 0,
+    });
+    expect(unlimited).toEqual(
+      baselineSelectProjectedEntriesAfter({ entries, startSeq: 5, maxSeq: 40, limit: 0 }),
+    );
+    expect(unlimited.entries).toHaveLength(18);
+    expect(unlimited.endSeq).toBe(40);
+
+    const limited = selectProjectedEntriesAfter({
+      entries,
+      startSeq: 5,
+      maxSeq: 40,
+      limit: 4,
+    });
+    expect(limited).toEqual(
+      baselineSelectProjectedEntriesAfter({ entries, startSeq: 5, maxSeq: 40, limit: 4 }),
+    );
+    expect(limited.entries).toHaveLength(4);
+    expect(limited.endSeq).toBe(12);
+  });
+
+  test("handles unsorted and interleaved entries with bounded top-K selection", () => {
+    const entries: TimelineProjectionEntry[] = [
+      makeEntry(0, [
+        { startSeq: 1, endSeq: 1 },
+        { startSeq: 50, endSeq: 50 },
+      ]),
+      makeEntry(1, [{ startSeq: 10, endSeq: 12 }]),
+      makeEntry(2, [{ startSeq: 5, endSeq: 6 }]),
+      makeEntry(3, [
+        { startSeq: 2, endSeq: 2 },
+        { startSeq: 7, endSeq: 9 },
+      ]),
+      makeEntry(4, [{ startSeq: 3, endSeq: 4 }]),
+    ];
+
+    for (const limit of [0, 1, 2, 3, 4, 5, 10]) {
+      for (const startSeq of [1, 3, 5, 8, 50]) {
+        const input = { entries, startSeq, maxSeq: 60, limit };
+        expect(selectProjectedEntriesAfter(input)).toEqual(
+          baselineSelectProjectedEntriesAfter(input),
+        );
+      }
+    }
+  });
+
+  test("breaks ties on equal firstSourceSeq by smaller input index", () => {
+    // Entries 0..4 all have firstSourceSeq = 10; entry 5 has firstSourceSeq = 5
+    // to force top-K heap eviction of the highest-index tie first.
+    const entries: TimelineProjectionEntry[] = [
+      makeEntry(0, [{ startSeq: 10, endSeq: 10 }]),
+      makeEntry(1, [{ startSeq: 10, endSeq: 11 }]),
+      makeEntry(2, [{ startSeq: 10, endSeq: 12 }]),
+      makeEntry(3, [{ startSeq: 5, endSeq: 9 }]),
+      makeEntry(4, [{ startSeq: 10, endSeq: 13 }]),
+      makeEntry(5, [{ startSeq: 5, endSeq: 5 }]),
+    ];
+
+    for (const limit of [0, 1, 2, 3, 4, 5]) {
+      const input = { entries, startSeq: 5, maxSeq: 20, limit };
+      const actual = selectProjectedEntriesAfter(input);
+      const expected = baselineSelectProjectedEntriesAfter(input);
+      expect(actual).toEqual(expected);
+    }
+
+    // Specifically verify limit = 3 keeps both seq=5 entries (indices 3, 5) plus index 0 (seq=10).
+    const top3 = selectProjectedEntriesAfter({ entries, startSeq: 5, maxSeq: 20, limit: 3 });
+    expect(top3.entries).toEqual([entries[0], entries[3], entries[5]]);
+  });
+
+  test("handles boundary conditions and covered ranges including gap bridging", () => {
+    const entries = [
+      makeEntry(0, [{ startSeq: 1, endSeq: 3 }]),
+      makeEntry(1, [{ startSeq: 6, endSeq: 8 }]),
+      makeEntry(2, [{ startSeq: 9, endSeq: 12 }]),
+    ];
+
+    // startSeq > maxSeq returns empty even when covered ranges exist
+    expect(
+      selectProjectedEntriesAfter({
+        entries,
+        covered: [{ startSeq: 1, endSeq: 20 }],
+        startSeq: 15,
+        maxSeq: 10,
+        limit: 5,
+      }),
+    ).toEqual({ entries: [], endSeq: null });
+
+    // startSeq === maxSeq inside an existing range
+    expect(
+      selectProjectedEntriesAfter({
+        entries,
+        startSeq: 2,
+        maxSeq: 2,
+        limit: 5,
+      }),
+    ).toEqual({ entries: [entries[0]], endSeq: 2 });
+
+    // Interleaved covered range bridges the [4, 5] gap after selectedEntries
+    expect(
+      selectProjectedEntriesAfter({
+        entries,
+        covered: [{ startSeq: 4, endSeq: 5 }],
+        startSeq: 1,
+        maxSeq: 10,
+        limit: 0,
+      }),
+    ).toEqual({ entries, endSeq: 10 });
+
+    // Covered-only (no active entries)
+    expect(
+      selectProjectedEntriesAfter({
+        entries: [],
+        covered: [
+          { startSeq: 10, endSeq: 12 },
+          { startSeq: 5, endSeq: 9 },
+        ],
+        startSeq: 5,
+        maxSeq: 15,
+        limit: 10,
+      }),
+    ).toEqual({ entries: [], endSeq: 12 });
+  });
+
+  test("matches baseline across randomized permutations, multi-range entries, and limits", () => {
+    let seed = 0x1234_5678;
+    const nextRand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x1_0000_0000;
+    };
+
+    for (let trial = 0; trial < 40; trial++) {
+      const count = 1 + Math.floor(nextRand() * 35);
+      const entries: TimelineProjectionEntry[] = [];
+      for (let i = 0; i < count; i++) {
+        const rangeCount = 1 + Math.floor(nextRand() * 3);
+        const ranges: TimelineSeqRange[] = [];
+        let base = 1 + Math.floor(nextRand() * 30);
+        for (let r = 0; r < rangeCount; r++) {
+          const len = Math.floor(nextRand() * 4);
+          ranges.push({ startSeq: base, endSeq: base + len });
+          base += len + 2 + Math.floor(nextRand() * 10);
+        }
+        entries.push(makeEntry(i, ranges));
+      }
+
+      const coveredCount = Math.floor(nextRand() * 4);
+      const covered: TimelineSeqRange[] = [];
+      for (let c = 0; c < coveredCount; c++) {
+        const start = 1 + Math.floor(nextRand() * 35);
+        covered.push({ startSeq: start, endSeq: start + Math.floor(nextRand() * 4) });
+      }
+
+      const startSeq = 1 + Math.floor(nextRand() * 25);
+      const maxSeq = startSeq - 2 + Math.floor(nextRand() * 40);
+
+      for (const limit of [0, 1, 2, 5, 12, count + 5]) {
+        const input = { entries, covered, startSeq, maxSeq, limit };
+        const actual = selectProjectedEntriesAfter(input);
+        const expected = baselineSelectProjectedEntriesAfter(input);
+        expect(actual.endSeq).toBe(expected.endSeq);
+        expect(actual.entries).toEqual(expected.entries);
+      }
+    }
+  });
+});
+
+describe("TimelineProjection constructor sourceRanges ordering", () => {
+  test("produces identical paging for ordered append-only and interleaved tool-lifecycle rows", () => {
+    const orderedRows: AgentTimelineRow[] = Array.from({ length: 100 }, (_, i) => ({
+      seq: i + 1,
+      timestamp: new Date(1000 + i).toISOString(),
+      item: { type: "user_message", text: `msg-${i + 1}` },
+    }));
+
+    const orderedProjection = new TimelineProjection(orderedRows);
+    const orderedPage = orderedProjection.selectPage({
+      bounds: { minSeq: 1, maxSeq: 100 },
+      direction: "after",
+      cursorSeq: 10,
+      limit: 20,
+    });
+    expect(orderedPage.entries).toHaveLength(20);
+    expect(orderedPage.startSeq).toBe(11);
+    expect(orderedPage.endSeq).toBe(30);
+    expect(orderedProjection.getLastItem(100)).toEqual({ type: "user_message", text: "msg-100" });
+
+    // Interleaved tool_call creates non-monotonic sourceRanges across rows before sorting.
+    const interleavedRows: AgentTimelineRow[] = [
+      {
+        seq: 1,
+        timestamp: new Date(1001).toISOString(),
+        item: {
+          type: "tool_call",
+          callId: "wide-tool",
+          name: "shell",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        },
+      },
+      {
+        seq: 2,
+        timestamp: new Date(1002).toISOString(),
+        item: { type: "user_message", text: "middle-1" },
+      },
+      {
+        seq: 3,
+        timestamp: new Date(1003).toISOString(),
+        item: { type: "user_message", text: "middle-2" },
+      },
+      {
+        seq: 4,
+        timestamp: new Date(1004).toISOString(),
+        item: {
+          type: "tool_call",
+          callId: "wide-tool",
+          name: "shell",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: { ok: true } },
+        },
+      },
+    ];
+
+    const interleavedProjection = new TimelineProjection(interleavedRows);
+    const afterMiddle = interleavedProjection.selectPage({
+      bounds: { minSeq: 1, maxSeq: 4 },
+      direction: "after",
+      cursorSeq: 2,
+      limit: 2,
+    });
+    expect(afterMiddle.entries.map((e) => e.seqStart)).toEqual([1, 3]);
+    expect(afterMiddle.endSeq).toBe(4);
+    expect(interleavedProjection.getLastItem(4)?.type).toBe("tool_call");
   });
 });
