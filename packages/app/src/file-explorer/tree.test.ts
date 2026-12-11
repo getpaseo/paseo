@@ -126,6 +126,24 @@ describe("file explorer tree", () => {
     expect(expandedPaths).toEqual([".", ...paths.slice(0, 5)]);
   });
 
+  it("does not inspect the root listing if only the root is expanded", async () => {
+    const rootDirectory = {
+      path: ".",
+      get entries(): ExplorerEntry[] {
+        throw new Error("Root entries should not be read");
+      },
+    };
+
+    await expect(
+      restoreExpandedDirectories({
+        rootDirectory,
+        persistedExpandedPaths: new Set(["."]),
+        showHiddenFiles: false,
+        requestDirectoryListing: async () => null,
+      }),
+    ).resolves.toEqual(["."]);
+  });
+
   it("does not restore persisted descendants beneath a collapsed rendered directory", async () => {
     const rootDirectory = {
       path: ".",
