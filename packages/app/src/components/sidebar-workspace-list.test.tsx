@@ -45,6 +45,9 @@ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { defaultHostAppearance } from "@/hosts/appearance";
+import { Platform } from "react-native";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { IOS_TEARDOWN_GRACE_MS, useMenuState } from "@/components/ui/menu/menu-context";
 
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
@@ -436,6 +439,102 @@ describe("sidebar workspace render isolation", () => {
       "b-one": 1,
       "b-two": 1,
     });
+  });
+});
+
+describe("sidebar sorting from an iOS menu action", () => {
+  const originalPlatform = Platform.OS;
+  const originalPreferences = useSidebarViewStore.getState();
+  const originalOrder = useSidebarOrderStore.getState();
+
+  beforeEach(() => {
+    Object.assign(Platform, { OS: "ios" });
+    vi.useFakeTimers();
+    useSidebarViewStore.setState({
+      groupMode: "project",
+      workspaceSort: "created",
+      hostFilters: [],
+    });
+    const older = {
+      ...createWorkspaces()[1],
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      lastUserMessageAt: new Date("2026-03-01T00:00:00.000Z"),
+    };
+    const newer = {
+      ...createWorkspaces()[2],
+      createdAt: new Date("2026-02-01T00:00:00.000Z"),
+    };
+    initializeSidebarState([older, newer]);
+  });
+
+  afterEach(() => {
+    act(() => {
+      setHostProfiles([]);
+      useSessionStore.getState().clearSession(SERVER_ID);
+      useSidebarOrderStore.setState(originalOrder);
+      useSidebarViewStore.setState(originalPreferences);
+    });
+    vi.useRealTimers();
+    Object.assign(Platform, { OS: originalPlatform });
+  });
+
+  it("applies delayed time-sort actions before the cached host sends server info", () => {
+    const { result } = renderHook(() => ({
+      list: useSidebarWorkspacesList(),
+      menu: useMenuState({ defaultOpen: true }),
+    }));
+    const order = () => result.current.list.projects[0].workspaces.map((item) => item.workspaceId);
+
+    expect(result.current.list.workspaceSortSupported).toBe(true);
+    expect(order()).toEqual(["a-two", "a-one"]);
+
+    const selectLastPrompt = () => {
+      useSidebarViewStore.getState().setWorkspaceSort("lastPrompt");
+    };
+    act(() => result.current.menu.selectItem(selectLastPrompt, true));
+    expect(result.current.menu.open).toBe(false);
+    act(() => vi.advanceTimersByTime(IOS_TEARDOWN_GRACE_MS - 1));
+    expect(order()).toEqual(["a-two", "a-one"]);
+    act(() => vi.advanceTimersByTime(1));
+    expect(order()).toEqual(["a-one", "a-two"]);
+
+    act(() => result.current.menu.setOpen(true));
+    const selectCreated = () => {
+      useSidebarViewStore.getState().setWorkspaceSort("created");
+    };
+    act(() => result.current.menu.selectItem(selectCreated, true));
+    act(() => vi.advanceTimersByTime(IOS_TEARDOWN_GRACE_MS));
+    expect(order()).toEqual(["a-two", "a-one"]);
+  });
+
+  it("disables automatic sorting only after a host confirms missing timestamp support", () => {
+    const { result } = renderHook(() => useSidebarWorkspacesList());
+    expect(result.current.workspaceSortSupported).toBe(true);
+
+    act(() =>
+      useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
+        serverId: SERVER_ID,
+        hostname: "Older host",
+        version: "0.8.0",
+        features: {},
+      }),
+    );
+    expect(result.current.workspaceSortSupported).toBe(false);
+    expect(result.current.projects[0].workspaces.map((item) => item.workspaceId)).toEqual([
+      "a-one",
+      "a-two",
+    ]);
+
+    act(() => {
+      useSidebarOrderStore
+        .getState()
+        .setWorkspaceOrder("project-a", [`${SERVER_ID}:a-two`, `${SERVER_ID}:a-one`]);
+      useSidebarViewStore.getState().setWorkspaceSort("manual");
+    });
+    expect(result.current.projects[0].workspaces.map((item) => item.workspaceId)).toEqual([
+      "a-two",
+      "a-one",
+    ]);
   });
 });
 
