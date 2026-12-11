@@ -2722,6 +2722,33 @@ describe("indexed hook and worktree manager dispatch", () => {
     }
   });
 
+  it("honors a later plugin subscribing during an awaited hook", async () => {
+    const later = createIndexedChild("b-later", {
+      hooks: [],
+      onHook: (_name, input) => ({
+        output: { ...(input as typeof sampleCommandBefore), env: { RESULT: "changed" } },
+      }),
+    });
+    const earlier = createIndexedChild("a-earlier", {
+      hooks: ["command.run.before"],
+      onHook: (_name, input) => {
+        later.emitMessage({ type: "hooks.changed", hooks: ["command.run.before"] });
+        return { output: input };
+      },
+    });
+    const children = [earlier, later];
+    const runtime = createTestRuntime({ spawnChild: () => children.shift()! as never });
+    try {
+      await runtime.startPlugin("a-earlier", await createPlugin("a-earlier", "export default {}"));
+      await runtime.startPlugin("b-later", await createPlugin("b-later", "export default {}"));
+      await expect(
+        runtime.before("command.run.before", sampleCommandBefore),
+      ).resolves.toMatchObject({ env: { RESULT: "changed" } });
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
   it("short-circuits before and wait when an earlier plugin fails", async () => {
     const calls: string[] = [];
     const first = createIndexedChild("a-first", {

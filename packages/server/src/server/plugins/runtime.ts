@@ -395,6 +395,7 @@ function send(child: PluginChild, message: PluginProcessRequest): Promise<void> 
 export class PluginRuntime {
   private readonly plugins = new Map<string, LoadedPlugin>();
   private readonly hooksByName = new Map<string, LoadedPlugin[]>();
+  private sortedPlugins: LoadedPlugin[] = [];
   private worktreeManagers: LoadedPlugin[] = [];
   private worktreeRemoveCount = 0;
   private worktreeRestoreCount = 0;
@@ -877,9 +878,7 @@ export class PluginRuntime {
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
   ): Promise<void> {
-    const subscribers = this.hooksByName.get(name);
-    if (!subscribers) return;
-    for (const loaded of subscribers) {
+    for (const loaded of this.awaitedHookSubscribers(name)) {
       if (!loaded.hooks.includes(name)) continue;
       try {
         await this.request(loaded, { type: "hook", requestId: randomUUID(), name, input: payload });
@@ -896,9 +895,7 @@ export class PluginRuntime {
     input: PluginWireBeforeRequests[Name],
   ): Promise<PluginWireBeforeRequests[Name]> {
     let request = validateBeforeRequest(name, input);
-    const subscribers = this.hooksByName.get(name);
-    if (!subscribers) return request;
-    for (const loaded of subscribers) {
+    for (const loaded of this.awaitedHookSubscribers(name)) {
       if (!loaded.hooks.includes(name)) continue;
       try {
         const output = await this.request(loaded, {
@@ -1186,6 +1183,7 @@ export class PluginRuntime {
     const loaded = [...this.plugins.values()];
     this.plugins.clear();
     this.hooksByName.clear();
+    this.sortedPlugins = [];
     this.worktreeManagers = [];
     this.worktreeRemoveCount = 0;
     this.worktreeRestoreCount = 0;
@@ -1842,12 +1840,31 @@ export class PluginRuntime {
     }
   }
 
+  private *awaitedHookSubscribers(name: string): Iterable<LoadedPlugin> {
+    const subscribers = this.hooksByName.get(name);
+    if (!subscribers) return;
+    const plugins = this.sortedPlugins;
+    for (const loaded of subscribers) {
+      yield loaded;
+      if (this.hooksByName.get(name) !== subscribers) {
+        // Hooks can change while an earlier plugin is running. Keep the original
+        // plugin snapshot and check current subscriptions in the calling loop.
+        const start = plugins.indexOf(loaded) + 1;
+        for (let index = start; index < plugins.length; index += 1) {
+          yield plugins[index]!;
+        }
+        return;
+      }
+    }
+  }
+
   private registerPlugin(loaded: LoadedPlugin): void {
     const existing = this.plugins.get(loaded.id);
     if (existing) {
       this.unregisterPlugin(existing);
     }
     this.plugins.set(loaded.id, loaded);
+    this.sortedPlugins = insertSortedPlugin(this.sortedPlugins, loaded);
     for (const hook of new Set(loaded.hooks)) {
       this.addHookSubscriber(hook, loaded);
     }
@@ -1858,6 +1875,7 @@ export class PluginRuntime {
 
   private unregisterPlugin(loaded: LoadedPlugin): void {
     this.plugins.delete(loaded.id);
+    this.sortedPlugins = removeSortedPlugin(this.sortedPlugins, loaded) ?? this.sortedPlugins;
     for (const hook of new Set(loaded.hooks)) {
       this.removeHookSubscriber(hook, loaded);
     }
