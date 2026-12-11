@@ -1094,6 +1094,42 @@ const CodexModelListResponseSchema = z.object({
     .optional(),
 });
 
+const CODEX_HOOKS_LIST_TIMEOUT_MS = 10_000;
+
+const CodexHooksListResponseSchema = z.object({
+  data: z.array(
+    z.object({
+      hooks: z.array(
+        z.object({
+          enabled: z.boolean().optional(),
+          trustStatus: z.string().optional(),
+        }),
+      ),
+    }),
+  ),
+});
+
+// Codex skips enabled hooks that were never trusted or changed since, without emitting anything.
+function countCodexHooksNeedingReview(response: unknown): number {
+  const parsed = CodexHooksListResponseSchema.safeParse(response);
+  if (!parsed.success) return 0;
+  return parsed.data.data
+    .flatMap((entry) => entry.hooks)
+    .filter(
+      (hook) =>
+        hook.enabled === true &&
+        (hook.trustStatus === "untrusted" || hook.trustStatus === "modified"),
+    ).length;
+}
+
+function codexHooksNeedReviewMessage(count: number): string {
+  const summary =
+    count === 1
+      ? "1 Codex hook is new or changed and was skipped"
+      : `${count} Codex hooks are new or changed and were skipped`;
+  return `${summary}. Codex runs them only after you trust them: run \`codex\` in a terminal in this project and use /hooks to review them.`;
+}
+
 /**
  * Read the newest `window.limit` threads Codex knows about.
  *
@@ -4042,12 +4078,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.requestedServiceTier = readCodexServiceTier(this.providerOptions);
     this.planModeEnabled = this.providerOptions.plan_mode === true;
 
+    // Hold events until the first subscriber: the agent manager subscribes only after it has
+    // read runtime info, which starts the thread, and resuming can start a goal before the
+    // caller receives the session. Codex reports startup warnings in that window.
+    if (this.initialResumePurpose === "interactive") this.startupEvents = [];
     if (this.resumeHandle?.sessionId) {
       this.currentThreadId = this.resumeHandle.sessionId;
       this.savedThreadId = this.resumeHandle.sessionId;
       this.historyIndexed = false;
-      // Resuming can start a goal before the caller receives the session.
-      if (this.initialResumePurpose === "interactive") this.startupEvents = [];
     }
   }
 
@@ -4738,10 +4776,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           params.modelProvider = provider;
           codexConfig.model_provider = provider;
         }
-        const response = await this.client.request("thread/resume", params);
-        this.rememberResolvedSandboxPolicy(response);
-        this.rememberRestoredCollaborationMode(response);
-        this.applyImportedThreadSettings(response);
+        await this.resumeThread(this.currentThreadId, params);
       }
     } catch (error) {
       const threadId = this.currentThreadId;
@@ -4754,10 +4789,7 @@ export class CodexAppServerAgentSession implements AgentSession {
             throw unarchiveError;
           }
         }
-        const response = await this.client.request("thread/resume", params);
-        this.rememberResolvedSandboxPolicy(response);
-        this.rememberRestoredCollaborationMode(response);
-        this.applyImportedThreadSettings(response);
+        await this.resumeThread(threadId, params);
         this.logger.info({ threadId }, "Unarchived Codex thread to restore active Paseo agent");
       } else {
         this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
@@ -4769,6 +4801,15 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.client.request.bind(this.client),
       this.supportsInstructionSnapshots,
     );
+  }
+
+  private async resumeThread(threadId: string, params: Record<string, unknown>): Promise<void> {
+    if (!this.client) return;
+    const response = await this.client.request("thread/resume", params);
+    this.rememberResolvedSandboxPolicy(response);
+    this.rememberRestoredCollaborationMode(response);
+    this.applyImportedThreadSettings(response);
+    await this.warnAboutHooksNeedingReview(threadId);
   }
 
   private rememberRestoredCollaborationMode(response: unknown): void {
@@ -6551,6 +6592,35 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.currentThreadId = threadId;
     this.instructionSnapshot.recordNewThread(threadId);
+    await this.warnAboutHooksNeedingReview(threadId);
+  }
+
+  // Codex app-server skips untrusted hooks without a notification; the Codex TUI finds them
+  // by asking `hooks/list` at startup, so do the same for the thread Paseo just loaded.
+  private async warnAboutHooksNeedingReview(threadId: string): Promise<void> {
+    if (!this.client) return;
+    let count: number;
+    try {
+      const response = await this.client.request(
+        "hooks/list",
+        { threadId },
+        CODEX_HOOKS_LIST_TIMEOUT_MS,
+      );
+      count = countCodexHooksNeedingReview(response);
+    } catch (error) {
+      // Codex versions without `hooks/list` reject it; the session works without the warning.
+      this.logger.trace(
+        { agentId: this.agentId, provider: CODEX_PROVIDER, sessionId: threadId, error },
+        "provider.codex.metadata.hooks_failed",
+      );
+      return;
+    }
+    if (count === 0) return;
+    this.handleWarningNotification({
+      kind: "warning",
+      message: codexHooksNeedReviewMessage(count),
+      threadId,
+    });
   }
 
   private buildThreadStartRequest(model: string): {

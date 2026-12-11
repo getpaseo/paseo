@@ -193,6 +193,9 @@ export function createFakeCodexAppServer(
       ],
     }),
     "skills/list": () => ({ data: [] }),
+    "hooks/list": () => ({
+      data: [{ cwd: "/workspace/project", hooks: [], warnings: [], errors: [] }],
+    }),
     "thread/start": () => ({ thread: { id: "thread-1" } }),
     "thread/loaded/list": () => ({ data: [] }),
     "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
