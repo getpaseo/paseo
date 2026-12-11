@@ -3759,7 +3759,7 @@ describe("ForgeService", () => {
     expect(runner.calls.slice(0, 5).map((call) => call.args)).toEqual([
       ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
       ["repo", "view", "--json", "owner,name,parent,defaultBranchRef"],
-      ["api", `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`],
+      ["api", `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`, "-i"],
       ["pr", "view", "41", "--repo", "parentOwner/parentRepo", "--json", CURRENT_PR_STATUS_FIELDS],
       ["pr", "view", "42", "--repo", "parentOwner/parentRepo", "--json", CURRENT_PR_STATUS_FIELDS],
     ]);
@@ -3991,7 +3991,7 @@ describe("ForgeService", () => {
     expect(runner.calls.slice(0, 5).map((call) => call.args)).toEqual([
       ["pr", "view", "--json", CURRENT_PR_STATUS_FIELDS],
       ["repo", "view", "--json", "owner,name,parent,defaultBranchRef"],
-      ["api", `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`],
+      ["api", `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`, "-i"],
       ["pr", "view", "42", "--repo", "parentOwner/parentRepo", "--json", CURRENT_PR_STATUS_FIELDS],
       [
         "pr",
@@ -4178,7 +4178,11 @@ describe("ForgeService", () => {
       repoName: "repo",
       headRefName: "feature/fork",
     });
-    expect(runner.calls[2]?.args).toEqual(["api", `repos/parentOwner/repo/pulls?${FORK_PR_QUERY}`]);
+    expect(runner.calls[2]?.args).toEqual([
+      "api",
+      `repos/parentOwner/repo/pulls?${FORK_PR_QUERY}`,
+      "-i",
+    ]);
   });
 
   it("propagates DNS errors while resolving the current PR view", async () => {
@@ -5913,5 +5917,921 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
     await service.getReferenceRepository?.({ cwd: "/repo-1" });
     expect(repoViewCalls).toBe(CWD_CAP + 5);
     expect(slugCalls).toBe(0);
+  });
+});
+
+describe("GitHub REST quota hygiene for fork PR lookups", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reuses cached fork PR refs on HTTP 304 Not Modified (gh exit 1) via If-None-Match", async () => {
+    let now = 1_000;
+    let restCallCount = 0;
+    const restCalls: string[][] = [];
+    const runner: GitHubCommandRunner = async (args) => {
+      if (args[0] === "repo" && args[1] === "view") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.startsWith("repos/parentOwner/parentRepo/pulls?")) {
+        restCallCount += 1;
+        restCalls.push(args);
+        if (restCallCount === 1) {
+          return {
+            stdout: [
+              "HTTP/2.0 200 OK",
+              'ETag: W/"etag-v1"',
+              "X-RateLimit-Resource: core",
+              "X-RateLimit-Limit: 5000",
+              "X-RateLimit-Remaining: 4500",
+              "X-RateLimit-Reset: 1800000000",
+              "",
+              JSON.stringify([{ number: 42, head: { sha: "a".repeat(40) } }]),
+            ].join("\r\n"),
+            stderr: "",
+          };
+        }
+        if (restCallCount === 2) {
+          throw new GitHubCommandError({
+            args,
+            cwd: "/repo",
+            exitCode: 1,
+            stdout: [
+              "HTTP/2.0 304 Not Modified",
+              'ETag: W/"etag-v1"',
+              "X-RateLimit-Resource: core",
+              "X-RateLimit-Limit: 5000",
+              "X-RateLimit-Remaining: 4500",
+              "X-RateLimit-Reset: 1800000000",
+              "",
+              "",
+            ].join("\r\n"),
+            stderr: "gh: HTTP 304",
+          });
+        }
+        return {
+          stdout: [
+            "HTTP/2.0 200 OK",
+            'ETag: W/"etag-v2"',
+            "X-RateLimit-Resource: core",
+            "X-RateLimit-Limit: 5000",
+            "X-RateLimit-Remaining: 4499",
+            "X-RateLimit-Reset: 1800000000",
+            "",
+            JSON.stringify([{ number: 43, head: { sha: "b".repeat(40) } }]),
+          ].join("\r\n"),
+          stderr: "",
+        };
+      }
+      if (args[0] === "pr" && args[1] === "view" && (args[2] === "42" || args[2] === "43")) {
+        const number = Number(args[2]);
+        return {
+          stdout: currentPullRequestJson({
+            number,
+            url: `https://github.com/parentOwner/parentRepo/pull/${number}`,
+            state: "OPEN",
+            headRefName: "feature/fork",
+            headRepositoryOwner: { login: "forkOwner" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1] === "graphql") {
+        return { stdout: githubFactsGraphqlJson(), stderr: "" };
+      }
+      throw noPullRequestError(args);
+    };
+    const service = createGitHubService({
+      ttlMs: 30_000,
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "forkOwner/parentRepo",
+      now: () => now,
+    });
+
+    const first = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feature/fork",
+    });
+    expect(first?.number).toBe(42);
+    expect(restCalls[0]).toEqual([
+      "api",
+      `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`,
+      "-i",
+    ]);
+
+    // After cache TTL expires, sends If-None-Match and reuses cached PR #42 on HTTP 304.
+    now += 31_000;
+    const second = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feature/fork",
+    });
+    expect(second?.number).toBe(42);
+    expect(restCalls[1]).toEqual([
+      "api",
+      `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`,
+      "-i",
+      "-H",
+      'If-None-Match: W/"etag-v1"',
+    ]);
+
+    // When upstream changes and returns 200 with a new ETag, updates the cache to PR #43.
+    now += 31_000;
+    const third = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feature/fork",
+    });
+    expect(third?.number).toBe(43);
+    expect(restCalls[2]).toEqual([
+      "api",
+      `repos/parentOwner/parentRepo/pulls?${FORK_PR_QUERY}`,
+      "-i",
+      "-H",
+      'If-None-Match: W/"etag-v1"',
+    ]);
+  });
+
+  it("queries only open fork PRs when the checkout is on its default branch", async () => {
+    const restCalls: string[][] = [];
+    const runner: GitHubCommandRunner = async (args) => {
+      if (args[0] === "repo" && args[1] === "view") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.startsWith("repos/parentOwner/parentRepo/pulls?")) {
+        restCalls.push(args);
+        return { stdout: "[]", stderr: "" };
+      }
+      throw noPullRequestError(args);
+    };
+    const service = createGitHubService({
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "forkOwner/parentRepo",
+      now: () => 1_000,
+    });
+
+    const status = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "main",
+      currentBranch: "main",
+    });
+
+    expect(status).toBeNull();
+    expect(restCalls).toEqual([
+      [
+        "api",
+        "repos/parentOwner/parentRepo/pulls?state=open&per_page=100&head=forkOwner%3Amain",
+        "-i",
+      ],
+    ]);
+  });
+
+  it("pauses background REST fallbacks at the 40% core reserve without pausing GraphQL batch polls or foreground reads", async () => {
+    vi.useFakeTimers();
+    const baseNow = 1_700_000_000_000;
+    vi.setSystemTime(baseNow);
+    const coreResetSec = Math.floor((baseNow + 600_000) / 1_000);
+    let restListCalls = 0;
+    let graphqlNormalCalls = 0;
+    const forkErrors: unknown[] = [];
+    const normalStatuses: Array<CurrentPullRequestStatus | null> = [];
+
+    const crowdedNodes = Array.from({ length: 10 }, (_, idx) =>
+      batchPollPrNodeJson({
+        number: 100 + idx,
+        headRefName: "main",
+        headRepositoryOwner: { login: `other-fork-${idx}` },
+      }),
+    );
+
+    const runner: GitHubCommandRunner = async (args) => {
+      if (args[0] === "api" && args[1] === "graphql") {
+        const queryArg = args.find((arg) => arg.startsWith("query=")) ?? "";
+        if (queryArg.includes("PaseoBatchPullRequestStatus")) {
+          const data: Record<string, unknown> = {
+            rateLimit: {
+              limit: 5000,
+              remaining: 4950,
+              resetAt: new Date(baseNow + 3_600_000).toISOString(),
+            },
+          };
+          const matches = [
+            ...queryArg.matchAll(
+              /(t\d+):\s*repository\(owner:\s*"([^"]+)",\s*name:\s*"([^"]+)"\)/g,
+            ),
+          ];
+          for (const match of matches) {
+            const [, alias, owner, name] = match;
+            if (owner === "forkOwner" && name === "parentRepo") {
+              data[alias!] = batchPollRepositoryJson([], {
+                owner: { login: "forkOwner" },
+                isFork: true,
+                parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+                defaultBranchRef: { name: "main" },
+              });
+            } else if (owner === "parentOwner" && name === "parentRepo") {
+              data[alias!] = batchPollRepositoryJson(crowdedNodes, {
+                owner: { login: "parentOwner" },
+                defaultBranchRef: { name: "main" },
+              });
+            } else if (owner === "org" && name === "normalRepo") {
+              graphqlNormalCalls += 1;
+              data[alias!] = batchPollRepositoryJson([], {
+                owner: { login: "org" },
+                defaultBranchRef: { name: "main" },
+              });
+            }
+          }
+          return { stdout: JSON.stringify({ data }), stderr: "" };
+        }
+        return { stdout: githubFactsGraphqlJson(), stderr: "" };
+      }
+      if (args[0] === "repo" && args[1] === "view") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.startsWith("repos/parentOwner/parentRepo/pulls?")) {
+        restListCalls += 1;
+        return {
+          stdout: [
+            "HTTP/2.0 200 OK",
+            "X-RateLimit-Resource: core",
+            "X-RateLimit-Limit: 5000",
+            "X-RateLimit-Remaining: 2000",
+            `X-RateLimit-Reset: ${coreResetSec}`,
+            "",
+            "[]",
+          ].join("\r\n"),
+          stderr: "",
+        };
+      }
+      throw noPullRequestError(args);
+    };
+
+    const service = createGitHubService({
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async (cwd) => (cwd === "/fork" ? "forkOwner/parentRepo" : "org/normalRepo"),
+      now: () => Date.now(),
+    });
+
+    const subFork = service.retainCurrentPullRequestStatusPoll!({
+      cwd: "/fork",
+      headRef: "main",
+      currentBranch: "main",
+      onStatus: () => {},
+      onError: (err) => forkErrors.push(err),
+    });
+    const subNormal = service.retainCurrentPullRequestStatusPoll!({
+      cwd: "/normal",
+      headRef: "feat",
+      onStatus: (status) => normalStatuses.push(status),
+      onError: () => {},
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(restListCalls).toBe(1);
+    expect(graphqlNormalCalls).toBe(1);
+
+    // Next slow poll (120s): GraphQL batch for /normal still runs, while /fork REST fallback is paused!
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(graphqlNormalCalls).toBeGreaterThanOrEqual(2);
+    expect(restListCalls).toBe(1);
+    expect(
+      forkErrors.some((err) => err instanceof Error && err.name === "GitHubRestPollPausedError"),
+    ).toBe(true);
+
+    // Foreground user-initiated read is NOT blocked by background REST reserve pause.
+    const direct = await service.getCurrentPullRequestStatus({
+      cwd: "/fork",
+      headRef: "main",
+      currentBranch: "main",
+      force: true,
+      reason: "user-refresh",
+    });
+    expect(direct).toBeNull();
+    expect(restListCalls).toBe(2);
+
+    subFork.unsubscribe();
+    subNormal.unsubscribe();
+    service.dispose();
+  });
+
+  it("uses resources.core.reset (not graphql.reset) when a REST fallback hits HTTP 403 rate limit", async () => {
+    vi.useFakeTimers();
+    const baseNow = 1_700_000_000_000;
+    vi.setSystemTime(baseNow);
+    const coreResetSec = Math.floor((baseNow + 300_000) / 1_000);
+    const graphqlResetSec = Math.floor((baseNow + 3_000_000) / 1_000);
+    let restListCalls = 0;
+    let rateLimitCalls = 0;
+    let graphqlNormalCalls = 0;
+
+    const crowdedNodes = Array.from({ length: 10 }, (_, idx) =>
+      batchPollPrNodeJson({
+        number: 200 + idx,
+        headRefName: "main",
+        headRepositoryOwner: { login: `other-fork-${idx}` },
+      }),
+    );
+
+    const runner: GitHubCommandRunner = async (args) => {
+      if (args[0] === "api" && args[1] === "rate_limit") {
+        rateLimitCalls += 1;
+        return {
+          stdout: JSON.stringify({
+            resources: {
+              core: { limit: 5000, remaining: 0, reset: coreResetSec },
+              graphql: { limit: 5000, remaining: 4973, reset: graphqlResetSec },
+            },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1] === "graphql") {
+        const queryArg = args.find((arg) => arg.startsWith("query=")) ?? "";
+        const data: Record<string, unknown> = {
+          rateLimit: {
+            limit: 5000,
+            remaining: 4973,
+            resetAt: new Date(graphqlResetSec * 1_000).toISOString(),
+          },
+        };
+        const matches = [
+          ...queryArg.matchAll(/(t\d+):\s*repository\(owner:\s*"([^"]+)",\s*name:\s*"([^"]+)"\)/g),
+        ];
+        for (const match of matches) {
+          const [, alias, owner, name] = match;
+          if (owner === "forkOwner" && name === "parentRepo") {
+            data[alias!] = batchPollRepositoryJson([], {
+              owner: { login: "forkOwner" },
+              isFork: true,
+              parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+              defaultBranchRef: { name: "main" },
+            });
+          } else if (owner === "parentOwner" && name === "parentRepo") {
+            data[alias!] = batchPollRepositoryJson(crowdedNodes, {
+              owner: { login: "parentOwner" },
+              defaultBranchRef: { name: "main" },
+            });
+          } else if (owner === "org" && name === "normalRepo") {
+            graphqlNormalCalls += 1;
+            data[alias!] = batchPollRepositoryJson([], {
+              owner: { login: "org" },
+              defaultBranchRef: { name: "main" },
+            });
+          }
+        }
+        return { stdout: JSON.stringify({ data }), stderr: "" };
+      }
+      if (args[0] === "repo" && args[1] === "view") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.startsWith("repos/parentOwner/parentRepo/pulls?")) {
+        restListCalls += 1;
+        if (restListCalls === 1) {
+          throw new GitHubCommandError({
+            args,
+            cwd: "/fork",
+            exitCode: 1,
+            stderr: "gh: API rate limit exceeded for user ID 131936 (HTTP 403)",
+          });
+        }
+        return { stdout: "[]", stderr: "" };
+      }
+      throw noPullRequestError(args);
+    };
+
+    const service = createGitHubService({
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async (cwd) => (cwd === "/fork" ? "forkOwner/parentRepo" : "org/normalRepo"),
+      now: () => Date.now(),
+    });
+
+    const subFork = service.retainCurrentPullRequestStatusPoll!({
+      cwd: "/fork",
+      headRef: "main",
+      currentBranch: "main",
+      onStatus: () => {},
+      onError: () => {},
+    });
+    const subNormal = service.retainCurrentPullRequestStatusPoll!({
+      cwd: "/normal",
+      headRef: "feat",
+      onStatus: () => {},
+      onError: () => {},
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(restListCalls).toBe(1);
+    expect(rateLimitCalls).toBe(1);
+    expect(graphqlNormalCalls).toBe(1);
+
+    // At 130s (still before coreResetSec = 300s): GraphQL /normal keeps polling; /fork REST stays paused!
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(graphqlNormalCalls).toBeGreaterThanOrEqual(2);
+    expect(restListCalls).toBe(1);
+
+    // After coreResetSec (300s + 1s grace) — long before graphqlResetSec (3000s) — /fork REST resumes!
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(restListCalls).toBe(2);
+
+    subFork.unsubscribe();
+    subNormal.unsubscribe();
+    service.dispose();
+  });
+
+  it("does not coalesce a non-forced foreground read onto an in-flight background poll that rejects with REST pause", async () => {
+    let now = 1_700_000_000_000;
+    const coreResetSec = Math.floor((now + 600_000) / 1_000);
+    let releaseBgPrView!: () => void;
+    let notifyBgEnteredPrView!: () => void;
+    const bgEnteredPrView = new Promise<void>((resolve) => {
+      notifyBgEnteredPrView = resolve;
+    });
+    const holdBgPrView = new Promise<void>((resolve) => {
+      releaseBgPrView = resolve;
+    });
+    let restCalls = 0;
+    let heldOnce = false;
+
+    const runner: GitHubCommandRunner = async (args) => {
+      if (args[0] === "pr" && args[1] === "view") {
+        if (restCalls === 1 && !heldOnce) {
+          heldOnce = true;
+          notifyBgEnteredPrView();
+          await holdBgPrView;
+        }
+        throw noPullRequestError(args);
+      }
+      if (args[0] === "repo" && args[1] === "view") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.startsWith("repos/parentOwner/parentRepo/pulls?")) {
+        restCalls += 1;
+        return {
+          stdout: [
+            "HTTP/2.0 200 OK",
+            "X-RateLimit-Resource: core",
+            "X-RateLimit-Limit: 5000",
+            "X-RateLimit-Remaining: 1000",
+            `X-RateLimit-Reset: ${coreResetSec}`,
+            "",
+            "[]",
+          ].join("\r\n"),
+          stderr: "",
+        };
+      }
+      throw noPullRequestError(args);
+    };
+
+    const service = createGitHubService({
+      ttlMs: 30_000,
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "forkOwner/parentRepo",
+      now: () => now,
+    });
+
+    // First foreground call primes the REST reserve pause.
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/fork", headRef: "main", currentBranch: "main" }),
+    ).resolves.toBeNull();
+    expect(restCalls).toBe(1);
+
+    // Expire cache so both calls hit load(). Start background poll and wait until it is in flight.
+    now += 31_000;
+    const bgPromise = service
+      .getCurrentPullRequestStatus({
+        cwd: "/fork",
+        headRef: "main",
+        currentBranch: "main",
+        reason: "self-heal-github",
+      })
+      .catch((error: unknown) => error);
+
+    await bgEnteredPrView;
+
+    // Non-forced foreground read must NOT coalesce onto the background poll or reject with pause error.
+    const fgPromise = service.getCurrentPullRequestStatus({
+      cwd: "/fork",
+      headRef: "main",
+      currentBranch: "main",
+    });
+
+    releaseBgPrView();
+    const [bgResult, fgResult] = await Promise.all([bgPromise, fgPromise]);
+    expect(bgResult).toBeInstanceOf(Error);
+    expect((bgResult as Error).name).toBe("GitHubRestPollPausedError");
+    expect(fgResult).toBeNull();
+    expect(restCalls).toBe(2);
+  });
+
+  it("rejects non-304 errors mentioning HTTP 304 in stderr and unexpected non-200 exit-0 REST responses", async () => {
+    let now = 1_000;
+    let call = 0;
+    const runner: GitHubCommandRunner = async (args) => {
+      if (args[0] === "repo" && args[1] === "view") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.startsWith("repos/parentOwner/parentRepo/pulls?")) {
+        call += 1;
+        if (call === 1) {
+          return {
+            stdout: [
+              "HTTP/2.0 200 OK",
+              'ETag: W/"etag-1"',
+              "",
+              JSON.stringify([{ number: 42, head: { sha: "a".repeat(40) } }]),
+            ].join("\r\n"),
+            stderr: "",
+          };
+        }
+        if (call === 2) {
+          throw new GitHubCommandError({
+            args,
+            cwd: "/repo",
+            exitCode: 1,
+            stdout:
+              "HTTP/2.0 502 Bad Gateway\r\nX-GitHub-Request-Id: test-502\r\n\r\nupstream error",
+            stderr: "gh: proxy failed after HTTP 304 check (HTTP 502)",
+          });
+        }
+        return {
+          stdout: "HTTP/2.0 204 No Content\r\nX-GitHub-Request-Id: test-204\r\n\r\n",
+          stderr: "",
+        };
+      }
+      if (args[0] === "pr" && args[1] === "view" && args[2] === "42") {
+        return {
+          stdout: currentPullRequestJson({
+            number: 42,
+            url: "https://github.com/parentOwner/parentRepo/pull/42",
+            state: "OPEN",
+            headRefName: "feature/fork",
+            headRepositoryOwner: { login: "forkOwner" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1] === "graphql") {
+        return { stdout: githubFactsGraphqlJson(), stderr: "" };
+      }
+      throw noPullRequestError(args);
+    };
+
+    const service = createGitHubService({
+      ttlMs: 30_000,
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "forkOwner/parentRepo",
+      now: () => now,
+    });
+
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: "feature/fork" }),
+    ).resolves.toMatchObject({ number: 42 });
+
+    // Parsed HTTP 502 must NOT be swallowed as a 304 even when stderr mentions "HTTP 304".
+    now += 31_000;
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: "feature/fork" }),
+    ).rejects.toBeInstanceOf(GitHubCommandError);
+
+    // Unexpected exit-0 HTTP 204 must NOT silently resolve to [] ("no PRs").
+    now += 31_000;
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: "feature/fork" }),
+    ).rejects.toMatchObject({ stderr: "Unexpected GitHub API HTTP 204 response" });
+  });
+
+  it("ignores GHES limit:0 / empty rate-limit headers and preserves shorter Retry-After pauses on secondary limits", async () => {
+    vi.useFakeTimers();
+    const baseNow = 1_700_000_000_000;
+    vi.setSystemTime(baseNow);
+    const coreResetSec = Math.floor((baseNow + 3_600_000) / 1_000);
+    let restListCalls = 0;
+
+    const crowdedNodes = Array.from({ length: 10 }, (_, idx) =>
+      batchPollPrNodeJson({
+        number: 300 + idx,
+        headRefName: "main",
+        headRepositoryOwner: { login: `other-fork-${idx}` },
+      }),
+    );
+
+    const runner: GitHubCommandRunner = async (args) => {
+      if (args[0] === "api" && args[1] === "rate_limit") {
+        return {
+          stdout: JSON.stringify({
+            resources: {
+              core: { limit: 5000, remaining: 4800, reset: coreResetSec },
+              graphql: { limit: 5000, remaining: 4950, reset: coreResetSec },
+            },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1] === "graphql") {
+        const queryArg = args.find((arg) => arg.startsWith("query=")) ?? "";
+        const data: Record<string, unknown> = {
+          rateLimit: {
+            limit: 5000,
+            remaining: 4950,
+            resetAt: new Date(coreResetSec * 1_000).toISOString(),
+          },
+        };
+        const matches = [
+          ...queryArg.matchAll(/(t\d+):\s*repository\(owner:\s*"([^"]+)",\s*name:\s*"([^"]+)"\)/g),
+        ];
+        for (const match of matches) {
+          const [, alias, owner, name] = match;
+          if (owner === "forkOwner" && name === "parentRepo") {
+            data[alias!] = batchPollRepositoryJson([], {
+              owner: { login: "forkOwner" },
+              isFork: true,
+              parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+              defaultBranchRef: { name: "main" },
+            });
+          } else if (owner === "parentOwner" && name === "parentRepo") {
+            data[alias!] = batchPollRepositoryJson(crowdedNodes, {
+              owner: { login: "parentOwner" },
+              defaultBranchRef: { name: "main" },
+            });
+          }
+        }
+        return { stdout: JSON.stringify({ data }), stderr: "" };
+      }
+      if (args[0] === "repo" && args[1] === "view") {
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "api" && args[1]?.startsWith("repos/parentOwner/parentRepo/pulls?")) {
+        restListCalls += 1;
+        if (restListCalls === 1) {
+          // GHES with rate limiting disabled sends limit=0, remaining=0: must NOT pause.
+          return {
+            stdout: [
+              "HTTP/2.0 200 OK",
+              "X-RateLimit-Limit: 0",
+              "X-RateLimit-Remaining: 0",
+              `X-RateLimit-Reset: ${coreResetSec}`,
+              "",
+              "[]",
+            ].join("\r\n"),
+            stderr: "",
+          };
+        }
+        if (restListCalls === 2) {
+          // Secondary rate limit: Retry-After 60s with healthy core.remaining (4800/5000).
+          throw new GitHubCommandError({
+            args,
+            cwd: "/fork",
+            exitCode: 1,
+            stdout: [
+              "HTTP/2.0 403 Forbidden",
+              "Retry-After: 60",
+              "X-RateLimit-Resource: core",
+              "X-RateLimit-Limit: 5000",
+              "X-RateLimit-Remaining: 4800",
+              `X-RateLimit-Reset: ${coreResetSec}`,
+              "",
+              '{"message":"You have exceeded a secondary rate limit."}',
+            ].join("\r\n"),
+            stderr: "gh: You have exceeded a secondary rate limit (HTTP 403)",
+          });
+        }
+        return { stdout: "[]", stderr: "" };
+      }
+      throw noPullRequestError(args);
+    };
+
+    const service = createGitHubService({
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "forkOwner/parentRepo",
+      now: () => Date.now(),
+    });
+
+    const sub = service.retainCurrentPullRequestStatusPoll!({
+      cwd: "/fork",
+      headRef: "main",
+      currentBranch: "main",
+      onStatus: () => {},
+      onError: () => {},
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(restListCalls).toBe(1);
+
+    // Next poll (120s) runs cleanly because limit=0 did not trigger a pause; hits 60s Retry-After.
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(restListCalls).toBe(2);
+
+    // After 65s (Retry-After expired, long before 3600s coreResetSec), REST fallback resumes!
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(restListCalls).toBe(3);
+
+    sub.unsubscribe();
+    service.dispose();
+  });
+
+  it("keeps non-fork GraphQL legacyFallback targets running while fork REST fallbacks are paused", async () => {
+    vi.useFakeTimers();
+    const baseNow = 1_700_000_000_000;
+    vi.setSystemTime(baseNow);
+    const coreResetSec = Math.floor((baseNow + 600_000) / 1_000);
+    let forkRestCalls = 0;
+    let nonForkFallbackPrListCalls = 0;
+    const nonForkErrors: unknown[] = [];
+
+    const crowdedNodes = Array.from({ length: 10 }, (_, idx) =>
+      batchPollPrNodeJson({
+        number: 400 + idx,
+        headRefName: "main",
+        headRepositoryOwner: { login: `other-fork-${idx}` },
+      }),
+    );
+
+    const runner: GitHubCommandRunner = async (args, options) => {
+      if (args[0] === "api" && args[1] === "graphql") {
+        const queryArg = args.find((arg) => arg.startsWith("query=")) ?? "";
+        const data: Record<string, unknown> = {
+          rateLimit: {
+            limit: 5000,
+            remaining: 4950,
+            resetAt: new Date(baseNow + 3_600_000).toISOString(),
+          },
+        };
+        const matches = [
+          ...queryArg.matchAll(/(t\d+):\s*repository\(owner:\s*"([^"]+)",\s*name:\s*"([^"]+)"\)/g),
+        ];
+        for (const match of matches) {
+          const [, alias, owner, name] = match;
+          if (owner === "forkOwner" && name === "parentRepo") {
+            data[alias!] = batchPollRepositoryJson([], {
+              owner: { login: "forkOwner" },
+              isFork: true,
+              parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+              defaultBranchRef: { name: "main" },
+            });
+          } else if (owner === "parentOwner" && name === "parentRepo") {
+            data[alias!] = batchPollRepositoryJson(crowdedNodes, {
+              owner: { login: "parentOwner" },
+              defaultBranchRef: { name: "main" },
+            });
+          } else if (owner === "org" && name === "crowdedUpstream") {
+            data[alias!] = batchPollRepositoryJson(crowdedNodes, {
+              owner: { login: "org" },
+              isFork: false,
+              defaultBranchRef: { name: "main" },
+            });
+          }
+        }
+        return { stdout: JSON.stringify({ data }), stderr: "" };
+      }
+      if (args[0] === "repo" && args[1] === "view") {
+        if (options.cwd === "/upstream") {
+          return {
+            stdout: JSON.stringify({
+              owner: { login: "org" },
+              name: "crowdedUpstream",
+              parent: null,
+              defaultBranchRef: { name: "main" },
+            }),
+            stderr: "",
+          };
+        }
+        return {
+          stdout: JSON.stringify({
+            owner: { login: "forkOwner" },
+            name: "parentRepo",
+            parent: { owner: { login: "parentOwner" }, name: "parentRepo" },
+            defaultBranchRef: { name: "main" },
+          }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "pr" && args[1] === "list") {
+        nonForkFallbackPrListCalls += 1;
+        return { stdout: "[]", stderr: "" };
+      }
+      if (args[0] === "api" && args[1]?.startsWith("repos/parentOwner/parentRepo/pulls?")) {
+        forkRestCalls += 1;
+        return {
+          stdout: [
+            "HTTP/2.0 200 OK",
+            "X-RateLimit-Resource: core",
+            "X-RateLimit-Limit: 5000",
+            "X-RateLimit-Remaining: 1000",
+            `X-RateLimit-Reset: ${coreResetSec}`,
+            "",
+            "[]",
+          ].join("\r\n"),
+          stderr: "",
+        };
+      }
+      throw noPullRequestError(args);
+    };
+
+    const service = createGitHubService({
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async (cwd) =>
+        cwd === "/fork" ? "forkOwner/parentRepo" : "org/crowdedUpstream",
+      now: () => Date.now(),
+    });
+
+    const subFork = service.retainCurrentPullRequestStatusPoll!({
+      cwd: "/fork",
+      headRef: "main",
+      currentBranch: "main",
+      onStatus: () => {},
+      onError: () => {},
+    });
+    const subUpstream = service.retainCurrentPullRequestStatusPoll!({
+      cwd: "/upstream",
+      headRef: "main",
+      currentBranch: "main",
+      onStatus: () => {},
+      onError: (err) => nonForkErrors.push(err),
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(forkRestCalls).toBe(1);
+    expect(nonForkFallbackPrListCalls).toBe(1);
+
+    // Next slow poll (120s): fork REST stays paused, while non-fork GraphQL legacyFallback still runs!
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(forkRestCalls).toBe(1);
+    expect(nonForkFallbackPrListCalls).toBeGreaterThanOrEqual(2);
+    expect(nonForkErrors).toEqual([]);
+
+    subFork.unsubscribe();
+    subUpstream.unsubscribe();
+    service.dispose();
   });
 });
