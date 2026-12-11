@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionOutboundMessage, WSOutboundMessage } from "../messages.js";
 import { wrapSessionMessage } from "../messages.js";
 import { getTopCounts, WebSocketRuntimeMetricsWindow } from "./runtime-metrics.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 function createMetricsWindow(): {
   metrics: WebSocketRuntimeMetricsWindow;
@@ -240,7 +242,28 @@ describe("WebSocketRuntimeMetricsWindow", () => {
     ]);
   });
 
+  it("samples repeated high-volume windows independently", () => {
+    vi.spyOn(Math, "random")
+      .mockReturnValueOnce(0.2)
+      .mockReturnValueOnce(0.7)
+      .mockReturnValueOnce(0.8);
+    const { metrics } = createMetricsWindow();
+    const runWindow = () => {
+      for (let value = 1; value <= 100_000; value += 1) {
+        metrics.recordOutboundBinaryFrame(value);
+        metrics.recordRequestLatency("rpc", value);
+      }
+      return metrics.snapshotAndReset();
+    };
+
+    const first = runWindow();
+    const second = runWindow();
+    expect(first.bufferedAmount.p95).not.toBe(second.bufferedAmount.p95);
+    expect(first.latency[0]?.p50Ms).not.toBe(second.latency[0]?.p50Ms);
+  });
+
   it("tracks exact aggregates and accurate quantiles under high volume above reservoir cap", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0x9e3779b9 / 0x1_0000_0000);
     const { metrics } = createMetricsWindow();
     const totalSamples = 200_000;
 

@@ -75,7 +75,7 @@ export interface WebSocketRuntimeDiagnosticSnapshot<
 
 type Clock = () => number;
 
-const DEFAULT_RNG_SEED = 0x9e3779b9;
+const RNG_RANGE = 0x1_0000_0000;
 const MAX_SAMPLE_RESERVOIR_CAPACITY = 4096;
 const INITIAL_BUFFERED_RESERVOIR_CAPACITY = 64;
 const INITIAL_LATENCY_RESERVOIR_CAPACITY = 16;
@@ -97,7 +97,7 @@ class BoundedSampleReservoir {
 
   private samples: Float64Array;
   private readonly maxCapacity: number;
-  private rngState = DEFAULT_RNG_SEED;
+  private rngState = Math.floor(Math.random() * RNG_RANGE) || 1;
   private skipW = 0;
   private nextSampleAt = 0;
 
@@ -164,7 +164,6 @@ class BoundedSampleReservoir {
     this.min = Number.POSITIVE_INFINITY;
     this.max = Number.NEGATIVE_INFINITY;
     this.total = 0;
-    this.rngState = DEFAULT_RNG_SEED;
     this.skipW = 0;
     this.nextSampleAt = 0;
   }
@@ -175,7 +174,7 @@ class BoundedSampleReservoir {
     x ^= x >>> 17;
     x ^= x << 5;
     this.rngState = x;
-    return ((x >>> 0) + 0.5) / 4294967296;
+    return ((x >>> 0) + 0.5) / RNG_RANGE;
   }
 
   private initSkipState(): void {
