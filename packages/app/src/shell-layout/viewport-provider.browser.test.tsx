@@ -33,8 +33,6 @@ const DIVISION_INTENT: ShellIntent = {
   trailingMinWidth: 240,
   centerMinWidth: 0,
   activeOverlay: "none",
-  leadingSuspended: false,
-  leadingSuspendedVisible: false,
   floatingHeaderEligible: false,
   hasTopLeftWindowControls: false,
   leadingUsageItemShown: false,

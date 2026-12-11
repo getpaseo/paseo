@@ -5,7 +5,7 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { settingsStyles } from "@/styles/settings";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import Copy from "lucide-react-native/icons/copy";
 import FileText from "lucide-react-native/icons/file-text";
 import Activity from "lucide-react-native/icons/activity";
@@ -145,7 +145,7 @@ function DaemonLogsModal({ visible, onClose, daemonLogs }: DaemonLogsModalProps)
       snapPoints={LOGS_MODAL_SNAP_POINTS}
     >
       <View style={styles.modalBody}>
-        <Text style={settingsStyles.rowHint}>
+        <Text style={styles.modalLogPath}>
           {daemonLogs?.logPath ?? t("desktop.daemon.logs.unavailable")}
         </Text>
         <Text style={styles.logOutput} selectable dataSet={CODE_SURFACE_DATASET}>
@@ -239,48 +239,42 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
   } = props;
 
   return (
-    <View style={settingsStyles.card}>
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.status.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.status.builtInOnly")}</Text>
-        </View>
+    <SettingsCard>
+      <SettingsRow
+        label={t("desktop.daemon.status.title")}
+        hint={t("desktop.daemon.status.builtInOnly")}
+      >
         <View style={styles.statusValueGroup}>
           <Text style={styles.valueText}>{daemonStatusStateText}</Text>
           <Text style={styles.valueSubtext}>{daemonStatusDetailText}</Text>
         </View>
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.management.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.management.hint")}</Text>
-        </View>
+      </SettingsRow>
+      <SettingsRow
+        label={t("desktop.daemon.management.title")}
+        hint={t("desktop.daemon.management.hint")}
+      >
         <Switch
           value={!isDaemonManagementPaused}
           onValueChange={handleToggleDaemonManagement}
           disabled={isUpdatingDaemonManagement}
           accessibilityLabel={t("desktop.daemon.management.title")}
         />
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.keepRunning.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.keepRunning.hint")}</Text>
-        </View>
+      </SettingsRow>
+      <SettingsRow
+        label={t("desktop.daemon.keepRunning.title")}
+        hint={t("desktop.daemon.keepRunning.hint")}
+      >
         <Switch
           value={keepRunningAfterQuit}
           onValueChange={handleToggleKeepRunningAfterQuit}
           disabled={isUpdatingKeepRunningAfterQuit}
           accessibilityLabel={t("desktop.daemon.keepRunning.title")}
         />
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.logs.title")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {daemonLogs?.logPath ?? t("desktop.daemon.logs.unavailable")}
-          </Text>
-        </View>
+      </SettingsRow>
+      <SettingsRow
+        label={t("desktop.daemon.logs.title")}
+        hint={daemonLogs?.logPath ?? t("desktop.daemon.logs.unavailable")}
+      >
         <View style={styles.actionGroup}>
           {daemonLogs?.logPath ? (
             <Button variant="outline" leftIcon={copyIcon} onPress={handleCopyLogPath}>
@@ -296,12 +290,11 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
             {t("desktop.daemon.logs.open")}
           </Button>
         </View>
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.fullStatus.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.fullStatus.hint")}</Text>
-        </View>
+      </SettingsRow>
+      <SettingsRow
+        label={t("desktop.daemon.fullStatus.title")}
+        hint={t("desktop.daemon.fullStatus.hint")}
+      >
         <Button
           variant="outline"
           leftIcon={activityIcon}
@@ -310,8 +303,8 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
         >
           {isLoadingCliStatus ? t("common.states.loading") : t("desktop.daemon.fullStatus.view")}
         </Button>
-      </View>
-    </View>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
@@ -441,22 +434,23 @@ export function LocalDaemonSection() {
           />
 
           {daemonStatus?.pid ? (
-            <View style={settingsStyles.card}>
-              <View style={settingsStyles.row}>
-                <View style={settingsStyles.rowContent}>
-                  <Text style={settingsStyles.rowTitle}>
-                    {daemonStatus.ownedByDesktop
+            <View style={styles.lifecycleCard}>
+              <SettingsCard>
+                <SettingsRow
+                  label={
+                    daemonStatus.ownedByDesktop
                       ? t("desktop.daemon.lifecycle.owned")
-                      : t("desktop.daemon.lifecycle.attached")}
-                  </Text>
-                  <Text style={settingsStyles.rowHint}>{daemonStatus.home}</Text>
-                </View>
-                <Button variant="outline" onPress={handleStop} disabled={isStopping}>
-                  {isStopping
-                    ? t("desktop.daemon.lifecycle.stopping")
-                    : t("desktop.daemon.lifecycle.stop")}
-                </Button>
-              </View>
+                      : t("desktop.daemon.lifecycle.attached")
+                  }
+                  hint={daemonStatus.home}
+                >
+                  <Button variant="outline" onPress={handleStop} disabled={isStopping}>
+                    {isStopping
+                      ? t("desktop.daemon.lifecycle.stopping")
+                      : t("desktop.daemon.lifecycle.stop")}
+                  </Button>
+                </SettingsRow>
+              </SettingsCard>
             </View>
           ) : null}
 
@@ -526,6 +520,13 @@ const styles = StyleSheet.create((theme) => ({
   modalBody: {
     gap: theme.spacing[3],
     paddingBottom: theme.spacing[2],
+  },
+  modalLogPath: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  lifecycleCard: {
+    marginTop: theme.spacing[3],
   },
   logOutput: {
     color: theme.colors.foregroundMuted,

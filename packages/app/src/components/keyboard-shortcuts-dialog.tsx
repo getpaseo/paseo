@@ -115,7 +115,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   rows: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.surface2,
+    borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.lg,
     overflow: "hidden",
   },
@@ -127,7 +127,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[3],
     borderBottomWidth: theme.borderWidth[1],
-    borderBottomColor: theme.colors.surface2,
+    borderBottomColor: theme.colors.border,
   },
   rowText: {
     flex: 1,

@@ -2,11 +2,12 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { type Animated, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { SettingsCard, SettingsRow } from "@/components/settings";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import { projectIconRadius } from "@/components/project-icon-view";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE } from "@/styles/theme";
 import { FolderProjectIcon } from "./folder-project-icon";
 import type { ProjectSuggestion } from "./suggestions";
@@ -44,22 +45,22 @@ export function ProjectSuggestionList({
 
   return (
     <View
-      style={settingsStyles.card}
       accessibilityLabel={
         list.isReading ? t("onboarding.setup.steps.projects.suggestions.loading") : undefined
       }
     >
-      {list.rows.map((row, index) => (
-        <SuggestionRow
-          key={row.suggestion.rootPath}
-          serverId={serverId}
-          row={row}
-          first={index === 0}
-          disabled={list.isAdding}
-          onToggle={list.toggle}
-        />
-      ))}
-      {list.isReading ? <SkeletonRows afterRows={list.rows.length > 0} /> : null}
+      <SettingsCard>
+        {list.rows.map((row) => (
+          <SuggestionRow
+            key={row.suggestion.rootPath}
+            serverId={serverId}
+            row={row}
+            disabled={list.isAdding}
+            onToggle={list.toggle}
+          />
+        ))}
+        {list.isReading ? <SkeletonRows afterRows={list.rows.length > 0} /> : null}
+      </SettingsCard>
     </View>
   );
 }
@@ -67,13 +68,11 @@ export function ProjectSuggestionList({
 function SuggestionRow({
   serverId,
   row,
-  first,
   disabled,
   onToggle,
 }: {
   serverId: string;
   row: SuggestionRowModel;
-  first: boolean;
   disabled: boolean;
   onToggle: (suggestion: ProjectSuggestion) => void;
 }) {
@@ -81,43 +80,49 @@ function SuggestionRow({
   const { suggestion, checked, addFailure } = row;
   const handleValueChange = useCallback(() => onToggle(suggestion), [onToggle, suggestion]);
   const lastActivity = useTimeAgo(useMemo(() => new Date(suggestion.lastActivityAt), [suggestion]));
+  const leading = useMemo(
+    () => (
+      <FolderProjectIcon
+        serverId={serverId}
+        rootPath={suggestion.rootPath}
+        name={suggestion.displayName}
+      />
+    ),
+    [serverId, suggestion.displayName, suggestion.rootPath],
+  );
+  const hint = useMemo(
+    () => (
+      <>
+        <Text style={styles.hint} numberOfLines={1}>
+          {suggestion.rootPath}
+        </Text>
+        <Text style={[styles.hint, styles.lastUsed]} numberOfLines={1}>
+          {t("onboarding.setup.steps.projects.suggestions.lastUsed", { time: lastActivity })}
+        </Text>
+      </>
+    ),
+    [lastActivity, suggestion.rootPath, t],
+  );
+  const errorMessage =
+    addFailure === undefined
+      ? undefined
+      : (addFailure ?? t("onboarding.setup.steps.projects.suggestions.addFailed"));
+
   return (
-    <View
-      style={[settingsStyles.row, !first && settingsStyles.rowBorder]}
+    <SettingsRow
+      leading={leading}
+      label={suggestion.displayName}
+      hint={hint}
+      error={errorMessage}
       testID="project-suggestion"
     >
-      <View style={settingsStyles.rowContent}>
-        <View style={styles.titleLine}>
-          <FolderProjectIcon
-            serverId={serverId}
-            rootPath={suggestion.rootPath}
-            name={suggestion.displayName}
-          />
-          <Text style={[settingsStyles.rowTitle, styles.title]} numberOfLines={1}>
-            {suggestion.displayName}
-          </Text>
-        </View>
-        <View style={styles.underTitle}>
-          <Text style={settingsStyles.rowHint} numberOfLines={1}>
-            {suggestion.rootPath}
-          </Text>
-          <Text style={[settingsStyles.rowHint, styles.lastUsed]} numberOfLines={1}>
-            {t("onboarding.setup.steps.projects.suggestions.lastUsed", { time: lastActivity })}
-          </Text>
-          {addFailure === undefined ? null : (
-            <Text style={settingsStyles.rowError}>
-              {addFailure ?? t("onboarding.setup.steps.projects.suggestions.addFailed")}
-            </Text>
-          )}
-        </View>
-      </View>
       <Switch
         value={checked}
         onValueChange={handleValueChange}
         disabled={disabled}
         accessibilityLabel={suggestion.displayName}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -125,16 +130,16 @@ function SuggestionRow({
 function SkeletonRows({ afterRows }: { afterRows: boolean }) {
   const pulse = useSkeletonPulse();
   const rows = afterRows ? TRAILING_SKELETON_ROWS : INITIAL_SKELETON_ROWS;
-  return rows.map((row) => <SkeletonRow key={row} pulse={pulse} bordered={afterRows || row > 0} />);
+  return rows.map((row, index) => <SkeletonRow key={row} pulse={pulse} bordered={index > 0} />);
 }
 
 function SkeletonRow({ pulse, bordered }: { pulse: Animated.Value; bordered: boolean }) {
   return (
     <View
-      style={[settingsStyles.row, bordered && settingsStyles.rowBorder]}
+      style={[styles.skeletonRow, bordered && styles.skeletonRowBorder]}
       testID="project-suggestions-skeleton"
     >
-      <View style={settingsStyles.rowContent}>
+      <View style={styles.skeletonContent}>
         <View style={styles.titleLine}>
           <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
           <SkeletonPulse pulse={pulse} style={styles.skeletonTitle} />
@@ -150,13 +155,15 @@ function SkeletonRow({ pulse, bordered }: { pulse: Animated.Value; bordered: boo
 }
 
 const styles = StyleSheet.create((theme) => ({
+  hint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginTop: theme.spacing[1],
+  },
   titleLine: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-  },
-  title: {
-    flexShrink: 1,
   },
   // Path and last use line up under the name, past the icon.
   underTitle: {
@@ -168,6 +175,16 @@ const styles = StyleSheet.create((theme) => ({
   statusText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  skeletonRow: createCardRowGeometry(theme),
+  skeletonRowBorder: {
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+  },
+  skeletonContent: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: theme.spacing[3],
   },
   skeletonSwitch: {
     width: 34,

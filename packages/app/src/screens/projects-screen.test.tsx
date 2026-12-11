@@ -281,8 +281,10 @@ describe("ProjectsScreen", () => {
     render();
 
     const row = findRow(container!, "remote:github.com/acme/app");
+    const button = row.querySelector<HTMLElement>('[role="button"]');
+    expect(button).not.toBeNull();
     act(() => {
-      row.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      button!.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
     });
 
     expect(push).toHaveBeenCalledTimes(1);

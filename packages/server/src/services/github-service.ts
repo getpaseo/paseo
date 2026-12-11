@@ -1,3 +1,4 @@
+import { LRUCache } from "lru-cache";
 import type { ChangeRequestSource } from "./change-request-source.js";
 import {
   GITHUB_POLL_CHECK_CONTEXT_FIELDS,
@@ -140,6 +141,10 @@ const BATCH_PR_CANDIDATE_LIMIT = 10;
 const FORK_PR_VIEW_LIMIT = 3;
 const FORK_PR_PAGE_SIZE = 100;
 const FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES = 512;
+const GITHUB_CACHE_MAX_ENTRIES = 1024;
+const GITHUB_REPO_VIEW_CACHE_MAX_ENTRIES = 512;
+const GITHUB_CWD_CACHE_MAX_ENTRIES = 512;
+const GITHUB_POLL_REDIRECTS_MAX_ENTRIES = 512;
 const GITHUB_ENV = {
   GIT_TERMINAL_PROMPT: "0",
 } as const;
@@ -1162,35 +1167,37 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   // run after the first probe is picked up without a daemon restart. The
   // `resolved` marker survives a TTL refresh so poll batching can keep using
   // the last known host synchronously while the refresh is in flight.
-  const repoHostByCwd = new Map<
+  const repoHostByCwd = new LRUCache<
     string,
     {
       promise: Promise<string | null>;
       expiresAt: number | null;
       resolved?: { value: string | null };
     }
-  >();
+  >({ max: GITHUB_CWD_CACHE_MAX_ENTRIES });
   // owner/name from the origin remote, cached until invalidate() (which fires
   // on remote changes) so batched polls can group targets synchronously. Null
   // resolutions expire like the host cache's so transient git failures don't
   // permanently degrade a cwd to per-target polling.
-  const repoSlugByCwd = new Map<
+  const repoSlugByCwd = new LRUCache<
     string,
     {
       promise: Promise<string | null>;
       expiresAt: number | null;
       resolved?: { value: string | null };
     }
-  >();
-  const lastPollRemoteUrlByCwd = new Map<string, string>();
-  const cache = new Map<string, CacheEntry>();
+  >({ max: GITHUB_CWD_CACHE_MAX_ENTRIES });
+  const lastPollRemoteUrlByCwd = new LRUCache<string, string>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
+  const cache = new LRUCache<string, CacheEntry>({ max: GITHUB_CACHE_MAX_ENTRIES });
   const inFlight = new Map<string, InFlightCacheEntry>();
   const authByHost = new Map<string, { expiresAt: number }>();
   const inFlightAuthByHost = new Map<string, { promise: Promise<boolean>; force: boolean }>();
-  const repoViewByKey = new Map<
+  const repoViewByKey = new LRUCache<
     string,
     { value: z.infer<typeof GitHubRepoViewSchema>; expiresAt: number }
-  >();
+  >({ max: GITHUB_REPO_VIEW_CACHE_MAX_ENTRIES });
   const inFlightRepoViewByKey = new Map<
     string,
     { promise: Promise<z.infer<typeof GitHubRepoViewSchema>>; force: boolean }
@@ -1200,10 +1207,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   // Rollup nodes for merged/closed PRs keyed by repo#number@headOid: their
   // checks can no longer change, so each is fetched at most once per daemon run.
   const frozenPullRequestChecksCache = new Map<string, unknown[]>();
-  const pollRepositoryRedirects = new Map<
+  const pollRepositoryRedirects = new LRUCache<
     string,
     { owner: string; name: string; headRepositoryOwner: string }
-  >();
+  >({ max: GITHUB_POLL_REDIRECTS_MAX_ENTRIES });
   const pollPausedUntilByHost = new Map<string, number>();
   const hostQueries = new Map<string, Promise<unknown>>();
   const activePollWaveHosts = new Set<string>();
@@ -3135,10 +3142,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     invalidate(input) {
       // Local checkout mutations that can alter the current PR identity or PR status
       // must call this with the affected cwd before broadcasting fresh git state.
+      const cacheKeysToDelete: string[] = [];
       for (const [key, entry] of cache.entries()) {
         if (entry.cwd === input.cwd) {
-          cache.delete(key);
+          cacheKeysToDelete.push(key);
         }
+      }
+      for (const key of cacheKeysToDelete) {
+        cache.delete(key);
       }
       for (const [key, entry] of inFlight.entries()) {
         if (entry.cwd === input.cwd) {
@@ -3157,10 +3168,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         inFlightRepoViewByKey.delete(defaultRepoKey);
       } else {
         const defaultSuffix = `\ndefault\n${input.cwd}`;
+        const repoViewKeysToDelete: string[] = [];
         for (const key of repoViewByKey.keys()) {
           if (key.endsWith(defaultSuffix)) {
-            repoViewByKey.delete(key);
+            repoViewKeysToDelete.push(key);
           }
+        }
+        for (const key of repoViewKeysToDelete) {
+          repoViewByKey.delete(key);
         }
         for (const key of inFlightRepoViewByKey.keys()) {
           if (key.endsWith(defaultSuffix)) {
@@ -3221,6 +3236,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       pollRepositoryRedirects.clear();
       pollPausedUntilByHost.clear();
       rateLimitResetLoads.clear();
+      cache.clear();
+      repoViewByKey.clear();
+      repoHostByCwd.clear();
+      repoSlugByCwd.clear();
+      lastPollRemoteUrlByCwd.clear();
+      authByHost.clear();
+      checkLogTailCache.clear();
+      frozenPullRequestChecksCache.clear();
     },
   };
 

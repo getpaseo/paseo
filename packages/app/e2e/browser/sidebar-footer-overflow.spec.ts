@@ -21,12 +21,12 @@ import {
 import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { openCompactSidebar } from "../support/helpers/usage-sidebar-item";
 import {
-  chooseFromPhoneMore,
   expectPhoneMoreRows,
+  openPhoneHostsPicker,
   openPhoneMoreSheet,
 } from "../support/helpers/phone-sidebar";
 
-// These lines hold all five actions: the Usage icon is in the line while the Usage item is off.
+// These lines hold all six actions: the Usage icon is in the line while the Usage item is off.
 test.beforeEach(async ({ page }) => {
   await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
 });
@@ -37,10 +37,11 @@ const ALL_INLINE = [
   "sidebar-add-project",
   "sidebar-usage-icon",
   "sidebar-hosts-trigger",
+  "sidebar-schedules",
   "sidebar-help",
   "sidebar-settings",
 ];
-// Five 44pt buttons and the row's padding need 236pt; 200pt holds three and the caret.
+// Six 44pt buttons and the row's padding need 280pt; 200pt holds three and the caret.
 const NARROW_TOUCH_LINE = [
   "sidebar-add-project",
   "sidebar-hosts-trigger",
@@ -62,7 +63,7 @@ test.describe("Sidebar footer on a touch screen", () => {
 
     await test.step("Help opens as a page of the overflow menu", async () => {
       await openFooterOverflow(page);
-      await expectFooterOverflowActions(page, ["Usage", "Help and support"]);
+      await expectFooterOverflowActions(page, ["Usage", "Schedules", "Help and support"]);
       await chooseFooterOverflowAction(page, "Help and support");
       await expect(page.getByRole("menuitem", { name: "What's new" })).toBeVisible();
       await expect(page.getByTestId("sidebar-help-menu")).toHaveCount(0);
@@ -89,7 +90,7 @@ test.describe("Sidebar footer on a touch screen", () => {
     });
   });
 
-  test("the default sidebar width keeps all five actions inline", async ({ page }) => {
+  test("the default sidebar width keeps all six actions inline", async ({ page }) => {
     await gotoAppShell(page);
     await expectFooterLine(page, { testIDs: ALL_INLINE, controlSize: TOUCH_CONTROL });
   });
@@ -104,11 +105,10 @@ test.describe("More sheet on a phone narrower than the footer line", () => {
     await openCompactSidebar(page);
     await openPhoneMoreSheet(page);
     await expectPhoneMoreRows(page, [
+      "Usage",
       "Archived",
       "Schedules",
-      "Usage",
       "Add project",
-      "Hosts",
       "Help and support",
     ]);
     await expectFooterMenusInsideViewport(page);
@@ -128,7 +128,7 @@ test.describe("Hosts from More on a short, narrow phone", () => {
       })),
     );
     await openCompactSidebar(page);
-    await chooseFromPhoneMore(page, "Hosts");
+    await openPhoneHostsPicker(page);
     const addHost = page.getByTestId("sidebar-host-add");
     await addHost.scrollIntoViewIfNeeded();
     await expect(page.getByTestId("sidebar-host-row-overflow-host-9")).toBeVisible();
@@ -139,7 +139,7 @@ test.describe("Hosts from More on a short, narrow phone", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByText("Add connection", { exact: true })).toBeHidden();
 
-    await chooseFromPhoneMore(page, "Hosts");
+    await openPhoneHostsPicker(page);
     await manageHostsButton(page).click();
     await expectHostsSettingsOpen(page);
   });
