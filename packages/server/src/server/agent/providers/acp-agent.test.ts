@@ -32,6 +32,8 @@ import {
   createLoggedNdJsonStream,
   deriveModelDefinitionsFromACP,
   deriveModesFromACP,
+  extractACPTransportRetryableAssistantError,
+  isACPTransportRetryableErrorMessage,
   mapACPUsage,
   resolveACPModeSelection,
   resolveACPModelSelection,
@@ -109,6 +111,7 @@ interface ACPSessionInternals {
   };
   activeForegroundTurnId: string | null;
   configOptions: SessionConfigOption[];
+  transportRetryDelaysMs: number[];
   translateSessionUpdate(update: SessionUpdate): AgentStreamEvent[];
   acpMcpServers(): unknown[];
 }
@@ -6851,5 +6854,240 @@ describe("ACPAgentSession MCP tool identity", () => {
     );
 
     expect(identities(events)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+describe("ACP transport error retry", () => {
+  test.each([
+    "Error: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream",
+    "Error: RetriableError: [unavailable] HTTP 503",
+    "RetriableError: [aborted] Client network socket disconnected before secure TLS connection was established",
+    "Error: RetriableError: [internal] HTTP/2 keepalive ping timed out after 5000ms",
+    "ConnectError: [unavailable] PING timed out",
+    "read ECONNRESET",
+  ])("retries %s", (message) => {
+    expect(isACPTransportRetryableErrorMessage(message)).toBe(true);
+  });
+
+  test.each([
+    "prompt failed",
+    "Authentication failed: Please authenticate to continue. Run `/login` to log in.",
+    "Please sign in to continue",
+    "Rate limit exceeded",
+  ])("does not retry %s", (message) => {
+    expect(isACPTransportRetryableErrorMessage(message)).toBe(false);
+  });
+
+  test("extracts error-only and mid-stream trailing RetriableError assistant text", () => {
+    expect(
+      extractACPTransportRetryableAssistantError("Error: RetriableError: [unavailable] HTTP 503"),
+    ).toEqual({
+      errorLine: "Error: RetriableError: [unavailable] HTTP 503",
+      hasPriorOutput: false,
+    });
+
+    expect(
+      extractACPTransportRetryableAssistantError(
+        "I checked the config file and found the bug.\nError: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream",
+      ),
+    ).toEqual({
+      errorLine:
+        "Error: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream",
+      hasPriorOutput: true,
+    });
+
+    expect(
+      extractACPTransportRetryableAssistantError(
+        "The previous attempt failed with RetriableError after a TLS reset. I will continue from the last file.",
+      ),
+    ).toBeNull();
+  });
+
+  function createRetrySession() {
+    return new ACPAgentSession(
+      {
+        cwd: process.cwd(),
+        agentId: "agent-retry-test",
+      },
+      {
+        provider: "cursor",
+        displayName: "Cursor",
+        defaultCommand: "cursor-agent",
+        defaultArgs: ["acp"],
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: true,
+          supportsMcpServers: false,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+        },
+        logger: createTestLogger(),
+      },
+    );
+  }
+
+  function waitForTurnTerminal(session: ACPAgentSession, turnId: string) {
+    return new Promise<Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" }>>(
+      (resolve) => {
+        const unsubscribe = session.subscribe((event) => {
+          if (
+            (event.type === "turn_completed" || event.type === "turn_failed") &&
+            event.turnId === turnId
+          ) {
+            unsubscribe();
+            resolve(event);
+          }
+        });
+      },
+    );
+  }
+
+  test("retries pre-output transport rejection with the original prompt", async () => {
+    const session = createRetrySession();
+    const events: AgentStreamEvent[] = [];
+    const receivedPrompts: unknown[] = [];
+    const prompt = vi
+      .fn()
+      .mockImplementationOnce(async (req: { prompt: unknown }) => {
+        receivedPrompts.push(req.prompt);
+        throw new Error("Error: RetriableError: [unavailable] HTTP 503");
+      })
+      .mockImplementationOnce(async (req: { prompt: unknown }) => {
+        receivedPrompts.push(req.prompt);
+        return { stopReason: "end_turn" } satisfies PromptResponse;
+      });
+
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    asInternals<ACPSessionInternals>(session).connection = openPromptConnection(prompt);
+    asInternals<ACPSessionInternals>(session).transportRetryDelaysMs = [0];
+    session.subscribe((event) => events.push(event));
+
+    const { turnId } = await session.startTurn("fix the bug");
+    const terminal = await waitForTurnTerminal(session, turnId);
+    expect(terminal.type).toBe("turn_completed");
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(receivedPrompts[1]).toEqual(receivedPrompts[0]);
+    expect(events.filter((e) => e.type === "timeline" && e.item.type === "error")).toEqual([
+      expect.objectContaining({
+        item: {
+          type: "error",
+          message: expect.stringContaining("Retrying after a transport error (attempt 1)"),
+        },
+      }),
+    ]);
+  });
+
+  test("continues mid-stream rejection after partial output without resending original prompt", async () => {
+    const session = createRetrySession();
+    const events: AgentStreamEvent[] = [];
+    const receivedPrompts: Array<Array<{ type: string; text?: string }>> = [];
+    const prompt = vi
+      .fn()
+      .mockImplementationOnce(async (req: { prompt: Array<{ type: string; text?: string }> }) => {
+        receivedPrompts.push(req.prompt);
+        await session.sessionUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Partial answer before drop..." },
+          } as SessionUpdate,
+        });
+        throw new Error(
+          "Error: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream",
+        );
+      })
+      .mockImplementationOnce(async (req: { prompt: Array<{ type: string; text?: string }> }) => {
+        receivedPrompts.push(req.prompt);
+        await session.sessionUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "finished the rest" },
+          } as SessionUpdate,
+        });
+        return { stopReason: "end_turn" } satisfies PromptResponse;
+      });
+
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    asInternals<ACPSessionInternals>(session).connection = openPromptConnection(prompt);
+    asInternals<ACPSessionInternals>(session).transportRetryDelaysMs = [0];
+    session.subscribe((event) => events.push(event));
+
+    const { turnId } = await session.startTurn("refactor module");
+    const terminal = await waitForTurnTerminal(session, turnId);
+    expect(terminal.type).toBe("turn_completed");
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(receivedPrompts[1]?.[0]?.text).toContain("Continue from where you left off");
+    expect(events.filter((e) => e.type === "timeline" && e.item.type === "error")).toEqual([
+      expect.objectContaining({
+        item: {
+          type: "error",
+          message: expect.stringContaining(
+            "Continuing after a mid-stream transport error (attempt 1)",
+          ),
+        },
+      }),
+    ]);
+  });
+
+  test("continues mid-stream Cursor ACP turn that ends with a trailing RetriableError line", async () => {
+    const session = createRetrySession();
+    const receivedPrompts: Array<Array<{ type: string; text?: string }>> = [];
+    const prompt = vi
+      .fn()
+      .mockImplementationOnce(async (req: { prompt: Array<{ type: string; text?: string }> }) => {
+        receivedPrompts.push(req.prompt);
+        await session.sessionUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: "Checked the logs.\nError: RetriableError: [unavailable] HTTP 503",
+            },
+          } as SessionUpdate,
+        });
+        return { stopReason: "end_turn" } satisfies PromptResponse;
+      })
+      .mockImplementationOnce(async (req: { prompt: Array<{ type: string; text?: string }> }) => {
+        receivedPrompts.push(req.prompt);
+        return { stopReason: "end_turn" } satisfies PromptResponse;
+      });
+
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    asInternals<ACPSessionInternals>(session).connection = openPromptConnection(prompt);
+    asInternals<ACPSessionInternals>(session).transportRetryDelaysMs = [0];
+
+    const { turnId } = await session.startTurn("check logs");
+    const terminal = await waitForTurnTerminal(session, turnId);
+    expect(terminal.type).toBe("turn_completed");
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(receivedPrompts[1]?.[0]?.text).toContain("Continue from where you left off");
+  });
+
+  test("does not retry non-transport prompt failures", async () => {
+    const session = createRetrySession();
+    const prompt = vi.fn().mockRejectedValue(new Error("prompt failed"));
+
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    asInternals<ACPSessionInternals>(session).connection = openPromptConnection(prompt);
+    asInternals<ACPSessionInternals>(session).transportRetryDelaysMs = [0, 0];
+
+    const terminalPromise = new Promise<
+      Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" }>
+    >((resolve) => {
+      const unsubscribe = session.subscribe((event) => {
+        if (event.type === "turn_completed" || event.type === "turn_failed") {
+          unsubscribe();
+          resolve(event);
+        }
+      });
+    });
+
+    await session.startTurn("hello");
+    const terminal = await terminalPromise;
+    expect(terminal).toMatchObject({ type: "turn_failed", error: "prompt failed" });
+    expect(prompt).toHaveBeenCalledTimes(1);
   });
 });
