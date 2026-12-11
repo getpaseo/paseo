@@ -11,6 +11,9 @@ import type { Theme } from "@/styles/theme";
 // height so mixed attachment trays line up.
 const ATTACHMENT_CONTENT_HEIGHT = 48;
 
+/** The remove button overhangs the pill's top and left edges by this much. */
+export const ATTACHMENT_REMOVE_OVERHANG = 8;
+
 interface AttachmentPillProps {
   onOpen: () => void;
   onRemove: () => void;
@@ -195,8 +198,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   closeButton: {
     position: "absolute",
-    top: -8,
-    left: -8,
+    top: -ATTACHMENT_REMOVE_OVERHANG,
+    left: -ATTACHMENT_REMOVE_OVERHANG,
     width: 24,
     height: 24,
     borderRadius: 12,
