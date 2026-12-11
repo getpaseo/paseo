@@ -572,14 +572,23 @@ async function checkout({
       envOverlay,
       timeout: GIT_TIMEOUT_MS,
     });
-    await runGitCommand(["submodule", "update", "--init", "--recursive"], {
-      cwd: checkoutRoot,
-      envOverlay,
-      timeout: GIT_TIMEOUT_MS,
-    });
+    // `git submodule` is a shell script: it costs most of a second on Windows with nothing to update.
+    if (await mayHaveSubmodules(checkoutRoot)) {
+      await runGitCommand(["submodule", "update", "--init", "--recursive"], {
+        cwd: checkoutRoot,
+        envOverlay,
+        timeout: GIT_TIMEOUT_MS,
+      });
+    }
   } catch (error) {
     throw redactRemoteError(error, remote);
   }
+}
+
+// Looks for gitlinks, not `.gitmodules`: an undeclared gitlink must still fail the install.
+async function mayHaveSubmodules(checkoutRoot: string): Promise<boolean> {
+  const { stdout, truncated } = await runGitCommand(["ls-files", "--stage"], { cwd: checkoutRoot });
+  return truncated || /^160000 /m.test(stdout);
 }
 
 async function resolveRequestedRef(
