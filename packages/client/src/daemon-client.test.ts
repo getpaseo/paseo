@@ -2361,6 +2361,41 @@ test("honors explicit getDaemonStatus timeout below the session RPC default", as
   );
 });
 
+test("forwards forceRefresh in getDaemonStatus", async () => {
+  useHeartbeatClock();
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    client: { type: "cli" },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { daemonStatusRpc: true } });
+  await connectPromise;
+
+  const pending = client.getDaemonStatus({
+    requestId: "req-daemon-status-force",
+    forceRefresh: true,
+    includeProviders: true,
+  });
+
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "daemon.get_status.request",
+    requestId: "req-daemon-status-force",
+    forceRefresh: true,
+    includeProviders: true,
+  });
+
+  await client.close();
+  await expect(pending).rejects.toThrow("Daemon client closed");
+});
+
 test("honors explicit getDaemonPairingOffer timeout below the session RPC default", async () => {
   useHeartbeatClock();
   const logger = createMockLogger();
@@ -2888,6 +2923,70 @@ test("rejects a pending plugin reload when the connection closes", async () => {
   const reconnecting = client.connect();
   mock.triggerOpen();
   await reconnecting;
+  expect(mock.sent).toEqual([]);
+});
+
+test("toggles plugin required state when host advertises pluginRequired", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { pluginRequired: true } });
+  await connectPromise;
+
+  const pending = client.setPluginRequired("example", true);
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toEqual({
+    type: "plugin.set_required.request",
+    requestId: expect.any(String),
+    pluginId: "example",
+    required: true,
+  });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "plugin.set_required.response",
+      payload: {
+        requestId: request.requestId,
+        plugin: {
+          id: "example",
+          path: "/plugins/example",
+          enabled: true,
+          required: true,
+          status: "running",
+        },
+      },
+    }),
+  );
+
+  await expect(pending).resolves.toMatchObject({ id: "example", required: true });
+});
+
+test("rejects setPluginRequired when host predates pluginRequired", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { pluginManagement: true } });
+  await connectPromise;
+
+  await expect(client.setPluginRequired("example", true)).rejects.toThrow(
+    "Update the host to configure required plugins.",
+  );
   expect(mock.sent).toEqual([]);
 });
 

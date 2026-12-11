@@ -51,6 +51,12 @@ export class SessionPermissions {
       this.permissionOwners.get(requestId) === sessionID
     );
   }
+  hasPendingForSession(sessionID: string): boolean {
+    for (const requestId of this.pending.keys()) {
+      if (this.isOwnedBy(requestId, sessionID)) return true;
+    }
+    return false;
+  }
   async respondToPermission(requestId: string, response: AgentPermissionResponse) {
     this.replying.add(requestId);
     try {

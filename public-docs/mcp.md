@@ -182,7 +182,8 @@ Before delegating, read each profile's `notes` and choose the profile the user n
 | `provider` and optional `model` | `provider` as `provider/model`, using the saved or discovered model ID      |
 | `modeId`                        | `settings.modeId`                                                           |
 | `thinkingOptionId`              | `settings.thinkingOptionId`                                                 |
-| `featureValues`                 | `settings.features`                                                         |
+| `systemPrompt`                  | `settings.systemPrompt`                                                     |
+| `options`                       | `settings.features`                                                         |
 | `notes`                         | Selection guidance for the orchestrator; supply the task in `initialPrompt` |
 
 Omit absent optional settings. If no profile fits, use provider discovery to choose available settings.

@@ -174,7 +174,8 @@ MCP heartbeat 是临时的：只能创建或删除。要修改一个 heartbeat�
 | `provider` 和可选的 `model` | `provider`，格式为 `provider/model`，使用保存的或发现的模型 ID |
 | `modeId`                    | `settings.modeId`                                              |
 | `thinkingOptionId`          | `settings.thinkingOptionId`                                    |
-| `featureValues`             | `settings.features`                                            |
+| `systemPrompt`              | `settings.systemPrompt`                                        |
+| `options`                   | `settings.features`                                            |
 | `notes`                     | 供编排者选择时参考；任务放在 `initialPrompt` 中                |
 
 省略不存在的可选设置。如果没有合适的配置，请用 Provider 发现来选择可用的设置。

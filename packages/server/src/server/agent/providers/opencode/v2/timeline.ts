@@ -27,16 +27,74 @@ function detachedSuffix(text: string, start: number): string {
 // Text and reasoning each number parts from zero, independent of snapshot position.
 export class V2Timeline {
   private readonly content = new Map<string, string>();
-  private readonly streams = new Map<string, string>();
+  private readonly streams = new Map<string, { part: TextPartIdentity; text: string }>();
+  private readonly emittedUsers = new Set<string>();
+  private readonly snapshotAssistants = new Set<string>();
   private readonly settledAssistants = new Set<string>();
   private readonly acceptedStructuredTurns = new Set<string>();
+  private lastUserTurn: { userId: string; structured: boolean } | null = null;
 
   resetStreams() {
     this.streams.clear();
   }
 
   startPart(part: TextPartIdentity) {
-    this.streams.set(textPartKey(part.assistantMessageID, part.type, part.ordinal), "");
+    if (this.settledAssistants.has(part.assistantMessageID)) return;
+    this.streams.set(textPartKey(part.assistantMessageID, part.type, part.ordinal), {
+      part,
+      text: "",
+    });
+  }
+
+  isStreaming(part: TextPartIdentity): boolean {
+    return this.streams.has(textPartKey(part.assistantMessageID, part.type, part.ordinal));
+  }
+
+  hasSnapshotAssistant(assistantMessageID: string): boolean {
+    return this.snapshotAssistants.has(assistantMessageID);
+  }
+
+  hasUnsettledAssistants(): boolean {
+    return this.snapshotAssistants.size > 0;
+  }
+
+  bufferDelta(event: TextPartDelta): boolean {
+    if (this.settledAssistants.has(event.assistantMessageID)) return false;
+    const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
+    const stream = this.streams.get(key);
+    if (!stream) return false;
+    if (event.delta.length > 0) {
+      stream.text += event.delta;
+    }
+    return true;
+  }
+
+  flushStreams(publish: (event: AgentStreamEvent) => void): void {
+    for (const [key, stream] of this.streams) {
+      const { assistantMessageID, type, ordinal } = stream.part;
+      if (this.settledAssistants.has(assistantMessageID)) continue;
+      if (!this.snapshotAssistants.has(assistantMessageID)) continue;
+      if (this.lastUserTurn?.structured && type === "text") continue;
+      const emitted = this.content.get(key) ?? "";
+      if (stream.text.length <= emitted.length) continue;
+      if (!stream.text.startsWith(emitted)) {
+        throw new Error("OpenCode changed previously emitted message content");
+      }
+      this.content.set(key, stream.text);
+      const item = this.textItem({
+        messageID: assistantMessageID,
+        type,
+        ordinal,
+        text: stream.text,
+        previous: emitted,
+      });
+      publish({
+        type: "timeline",
+        provider: "opencode",
+        item,
+        timestamp: new Date().toISOString(),
+      });
+    }
   }
 
   constructor(
@@ -45,13 +103,14 @@ export class V2Timeline {
   ) {}
 
   delta(event: TextPartDelta): AgentStreamEvent | null {
+    if (this.settledAssistants.has(event.assistantMessageID)) return null;
     const key = textPartKey(event.assistantMessageID, event.type, event.ordinal);
-    const streamed = this.streams.get(key);
+    const stream = this.streams.get(key);
     // Deltas are ephemeral and have no offset. After reconnect, only stream
     // parts whose start we observed; snapshots recover any interrupted part.
-    if (streamed === undefined || event.delta.length === 0) return null;
-    const text = streamed + event.delta;
-    this.streams.set(key, text);
+    if (!stream || event.delta.length === 0) return null;
+    const text = stream.text + event.delta;
+    stream.text = text;
     const emitted = this.content.get(key) ?? "";
     if (text.length <= emitted.length) return null;
     if (!text.startsWith(emitted))
@@ -94,14 +153,21 @@ export class V2Timeline {
   ): Promise<void> {
     const startIndex = Math.max(0, Math.min(rawStartIndex, messages.length));
     const state: TimelineState = { structured: false, accepted: false, userId: undefined };
+    let foundPriorUser = false;
     for (let i = startIndex - 1; i >= 0; i--) {
       const prior = messages[i];
       if (prior.type === "user") {
         state.userId = prior.id;
         state.structured = prior.metadata?.paseoOutputSchema !== undefined;
         state.accepted = this.acceptedStructuredTurns.has(prior.id);
+        foundPriorUser = true;
         break;
       }
+    }
+    if (!foundPriorUser && this.lastUserTurn) {
+      state.userId = this.lastUserTurn.userId;
+      state.structured = this.lastUserTurn.structured;
+      state.accepted = this.acceptedStructuredTurns.has(this.lastUserTurn.userId);
     }
     for (let i = startIndex; i < messages.length; i++) {
       const message = messages[i];
@@ -120,11 +186,13 @@ export class V2Timeline {
     state: TimelineState,
     push: (item: AgentTimelineItem) => void,
   ) {
+    const structured = message.metadata?.paseoOutputSchema !== undefined;
     state.userId = message.id;
-    state.structured = message.metadata?.paseoOutputSchema !== undefined;
+    state.structured = structured;
     state.accepted = this.acceptedStructuredTurns.has(message.id);
-    if (this.content.has(message.id)) return;
-    this.content.set(message.id, message.text);
+    this.lastUserTurn = { userId: message.id, structured };
+    if (this.emittedUsers.has(message.id)) return;
+    this.emittedUsers.add(message.id);
     const clientMessageId = message.metadata?.paseoClientMessageId;
     push({
       type: "user_message",
@@ -163,9 +231,45 @@ export class V2Timeline {
     }
     if (isAssistantSettled(message)) {
       this.settledAssistants.add(message.id);
-      for (const [partIndex, part] of message.content.entries()) {
-        if (part.type === "tool") this.content.delete(`${message.id}:${partIndex}`);
+      this.snapshotAssistants.delete(message.id);
+      this.evictMessageContent(message, textOrdinal, reasoningOrdinal);
+    } else {
+      this.snapshotAssistants.add(message.id);
+    }
+  }
+
+  private evictMessageContent(
+    message: Extract<SessionMessageInfo, { type: "assistant" }>,
+    textCount: number,
+    reasoningCount: number,
+  ) {
+    for (let ordinal = 0; ordinal < textCount; ordinal++) {
+      const key = textPartKey(message.id, "text", ordinal);
+      this.content.delete(key);
+      this.streams.delete(key);
+    }
+    for (let ordinal = 0; ordinal < reasoningCount; ordinal++) {
+      const key = textPartKey(message.id, "reasoning", ordinal);
+      this.content.delete(key);
+      this.streams.delete(key);
+    }
+    const prefix = `${message.id}:`;
+    for (const [partIndex, part] of message.content.entries()) {
+      if (part.type !== "tool") continue;
+      const key = `${message.id}:${partIndex}`;
+      this.content.delete(key);
+      if ("content" in part.state && part.state.content) {
+        let imageIndex = 0;
+        for (const item of part.state.content) {
+          if (item.type === "file" && item.uri.startsWith("data:image/")) {
+            this.content.delete(`${key}:image:${imageIndex}`);
+            imageIndex += 1;
+          }
+        }
       }
+    }
+    for (const key of this.streams.keys()) {
+      if (key.startsWith(prefix)) this.streams.delete(key);
     }
   }
 
@@ -287,7 +391,9 @@ interface TimelineState {
   userId: string | undefined;
 }
 
-function isAssistantSettled(message: Extract<SessionMessageInfo, { type: "assistant" }>): boolean {
+export function isAssistantSettled(
+  message: Extract<SessionMessageInfo, { type: "assistant" }>,
+): boolean {
   if (message.time.completed === undefined) return false;
   return message.content.every(
     (part) =>

@@ -1,0 +1,73 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
+import { resolveOpenNewWorkspaceRoute } from "./sidebar-nav-rows";
+
+const SERVER_ID = "srv-nav";
+
+function makeWorkspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceDescriptor {
+  return {
+    id: "ws-1",
+    projectId: "prj-1",
+    projectDisplayName: "Project 1",
+    projectRootPath: "/repo/prj-1",
+    workspaceDirectory: "/repo/prj-1/ws-1",
+    projectKind: "git",
+    workspaceKind: "worktree",
+    name: "ws-1",
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+    createdAt: null,
+    lastUserMessageAt: null,
+    ...overrides,
+  };
+}
+
+describe("resolveOpenNewWorkspaceRoute", () => {
+  beforeEach(() => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+    seedSessionWorkspaces(SERVER_ID, new Map([["ws-1", makeWorkspace()]]));
+  });
+
+  afterEach(() => {
+    useSessionStore.getState().clearSession(SERVER_ID);
+  });
+
+  it("reads the latest active workspace from session state without subscription", () => {
+    seedSessionWorkspaces(
+      SERVER_ID,
+      new Map([
+        [
+          "ws-1",
+          makeWorkspace({
+            status: "running",
+            diffStat: { additions: 10, deletions: 2 },
+            projectId: "prj-updated",
+            projectRootPath: "/repo/prj-updated",
+          }),
+        ],
+      ]),
+    );
+
+    expect(resolveOpenNewWorkspaceRoute(useSessionStore.getState(), SERVER_ID, "ws-1")).toEqual(
+      buildNewWorkspaceRoute({
+        serverId: SERVER_ID,
+        sourceDirectory: "/repo/prj-updated",
+        projectId: "prj-updated",
+      }),
+    );
+
+    expect(resolveOpenNewWorkspaceRoute(useSessionStore.getState(), null, null)).toEqual(
+      buildNewWorkspaceRoute(),
+    );
+
+    expect(resolveOpenNewWorkspaceRoute(useSessionStore.getState(), SERVER_ID, "missing")).toEqual(
+      buildNewWorkspaceRoute({ serverId: SERVER_ID }),
+    );
+  });
+});

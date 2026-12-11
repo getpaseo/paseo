@@ -12,12 +12,16 @@ export async function resolveSessionAdmission(input: {
   credential: WSHelloMessage["auth"];
   passwordHash: string | undefined;
   localCredential: string | null;
+  allowLocalCredential: boolean;
   verifyPassword?: (candidate: string) => Promise<{ ok: boolean; throttled: boolean }>;
 }): Promise<AdmissionResolution> {
-  const { credential, passwordHash, localCredential, verifyPassword } = input;
+  const { credential, passwordHash, localCredential, allowLocalCredential, verifyPassword } = input;
   // Check localCredential before returning early on !passwordHash so local desktop
   // and CLI sessions connected before a password exists carry authMethod: "local_credential".
   if (credential?.kind === "localCredential") {
+    if (!allowLocalCredential) {
+      return { rejection: "incorrect_password" };
+    }
     if (localCredential && matchesLocalCredential(localCredential, credential.token)) {
       return {
         admission: {
