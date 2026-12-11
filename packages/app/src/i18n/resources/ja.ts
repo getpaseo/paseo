@@ -1556,6 +1556,11 @@ export const ja: TranslationResources = {
       baseNotApplicable: "該当なし",
       host: "ホスト",
     },
+    projectFilter: {
+      placeholder: "プロジェクトを絞り込む",
+      clear: "フィルターをクリア",
+      empty: "一致するプロジェクトがありません",
+    },
     titlePlaceholder: "タイトル（任意）",
     errors: {
       hostDisconnected: "ホストが接続されていません",

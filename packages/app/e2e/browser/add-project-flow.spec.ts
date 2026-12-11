@@ -34,6 +34,7 @@ import {
 } from "../support/helpers/isolated-host-daemon";
 import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import { expectOpenedProject } from "../support/helpers/project-picker-ui";
+import { expectNewWorkspaceHostSelected } from "../support/helpers/new-workspace";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { createTempDirectory } from "../support/helpers/workspace";
@@ -196,7 +197,7 @@ test.describe("Add project sheet", () => {
           projectName: directoryName,
           projectPath: directoryPath,
         });
-        await expect(page.getByTestId("host-picker-trigger")).toContainText(SECONDARY_HOST_LABEL);
+        await expectNewWorkspaceHostSelected(page, SECONDARY_HOST_LABEL);
         await expectProjectDirectory(directoryPath);
       } finally {
         await rm(parentDirectory, { recursive: true, force: true });

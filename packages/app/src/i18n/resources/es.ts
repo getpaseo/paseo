@@ -1579,6 +1579,11 @@ export const es: TranslationResources = {
       baseNotApplicable: "No aplicable",
       host: "Host",
     },
+    projectFilter: {
+      placeholder: "Filtrar proyectos",
+      clear: "Limpiar filtro",
+      empty: "No hay proyectos coincidentes",
+    },
     titlePlaceholder: "Título (opcional)",
     errors: {
       hostDisconnected: "Hostno está conectado",

@@ -65,11 +65,11 @@ describe("useNewWorkspaceProjectPicker", () => {
       },
     );
 
-    const manualOption = result.current.projectPickerOptions.find(
-      (option) => option.label === manualProject.projectName,
-    );
-    expect(manualOption).toBeDefined();
-    act(() => result.current.handleSelectProjectOption(manualOption!.id));
+    const manualOptionId = [...result.current.projectByOptionId.entries()].find(
+      ([, candidate]) => candidate.projectName === manualProject.projectName,
+    )?.[0];
+    expect(manualOptionId).toBeDefined();
+    act(() => result.current.handleSelectProjectOption(manualOptionId!));
     expect(result.current.selectedProject).toEqual(manualProject);
 
     rerender({

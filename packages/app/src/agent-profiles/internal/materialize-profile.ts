@@ -1,4 +1,6 @@
 import type { AgentConfigApply, AgentProfile } from "@getpaseo/protocol/messages";
+import equal from "fast-deep-equal";
+import { selectApplicableProfiles } from "./applicable-profiles";
 
 /**
  * A profile with its blank fields resolved away. Storage keeps every field
@@ -15,6 +17,65 @@ export interface MaterializedAgentProfile {
   options: Record<string, unknown>;
   /** Creation-only; empty when unset. Ignored when applying to a running agent. */
   systemPrompt: string;
+}
+
+export interface AgentProfileConfiguration extends Omit<MaterializedAgentProfile, "provider"> {
+  provider: string | null;
+}
+
+function matchesConfiguration(
+  profile: MaterializedAgentProfile,
+  current: AgentProfileConfiguration,
+): boolean {
+  const modelMatches = !profile.modelId || profile.modelId === current.modelId;
+  const modeMatches = !profile.modeId || profile.modeId === current.modeId;
+  const thinkingMatches =
+    !profile.thinkingOptionId || profile.thinkingOptionId === current.thinkingOptionId;
+  const optionsMatch = Object.entries(profile.options).every(([key, value]) =>
+    equal(value, current.options[key]),
+  );
+  return (
+    profile.provider === current.provider &&
+    modelMatches &&
+    modeMatches &&
+    thinkingMatches &&
+    optionsMatch &&
+    profile.systemPrompt === current.systemPrompt
+  );
+}
+
+/** The most specific matching preset wins; equal presets keep their configured order. */
+export function matchingAgentProfileId(
+  profiles: readonly AgentProfile[],
+  current: AgentProfileConfiguration,
+  availableProviders?: readonly string[],
+): string | null {
+  if (!current.provider) return null;
+  // Deduplicate against the same provider set the UI renders so repeated IDs
+  // across providers never highlight a different provider's visible pill.
+  const applicableProfiles = selectApplicableProfiles(
+    profiles,
+    availableProviders ?? [current.provider],
+  );
+  let matchedId: string | null = null;
+  let matchedSpecificity = -1;
+  for (const profile of applicableProfiles) {
+    const resolved = materializeAgentProfile(profile);
+    if (!matchesConfiguration(resolved, current)) continue;
+    const fields = [
+      resolved.modelId,
+      resolved.modeId,
+      resolved.thinkingOptionId,
+      resolved.systemPrompt,
+    ];
+    const specifiedFields = fields.filter(Boolean);
+    const optionKeys = Object.keys(resolved.options);
+    const specificity = specifiedFields.length + optionKeys.length;
+    if (specificity <= matchedSpecificity) continue;
+    matchedId = profile.id;
+    matchedSpecificity = specificity;
+  }
+  return matchedId;
 }
 
 function trimmed(value: string | undefined): string {

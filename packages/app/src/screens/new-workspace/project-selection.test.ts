@@ -1,15 +1,95 @@
 import { describe, expect, it } from "vitest";
 import { filterWorkspaceProjectsForHost, type HostProjectListItem } from "@/projects/host-projects";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
+  buildProjectShortcutLabels,
   createManualProjectSelectionContextKey,
   createProjectSelectionContextKey,
   createProjectSelection,
+  filterWorkspaceShortcutProjects,
   reconcileProjectSelection,
   resolveInitialProjectSelectionSource,
   resolveProjectSelection,
+  selectRecentWorkspaceProjects,
   type ProjectSelection,
   type ProjectSelectionContext,
 } from "./project-selection";
+
+describe("recent project shortcuts", () => {
+  it("orders every project by its newest workspace activity without an eight-project limit", () => {
+    const projects = Array.from({ length: 10 }, (_, index) => project(`project-${index}`));
+    const workspaces: Array<
+      Pick<WorkspaceDescriptor, "projectId" | "createdAt" | "lastUserMessageAt">
+    > = projects.map((item, index) => ({
+      projectId: item.projectKey!,
+      createdAt: new Date(2026, 0, index + 1),
+      lastUserMessageAt: null,
+    }));
+    workspaces.push({
+      projectId: "project-0",
+      createdAt: new Date(2026, 0, 1),
+      lastUserMessageAt: new Date(2026, 1, 1),
+    });
+
+    expect(selectRecentWorkspaceProjects({ projects, serverId: "host", workspaces })).toEqual([
+      projects[0],
+      projects[9],
+      projects[8],
+      projects[7],
+      projects[6],
+      projects[5],
+      projects[4],
+      projects[3],
+      projects[2],
+      projects[1],
+    ]);
+  });
+
+  it("includes unused projects after recent ones and excludes projects on other hosts", () => {
+    const local = project("used");
+    const remote = project("used", "other-host");
+    const unused = project("unused");
+
+    expect(
+      selectRecentWorkspaceProjects({
+        projects: [unused, remote, local],
+        serverId: "host",
+        workspaces: [
+          { projectId: "used", createdAt: new Date(2026, 0, 1), lastUserMessageAt: null },
+        ],
+      }),
+    ).toEqual([local, unused]);
+  });
+
+  it("filters projects by name and path while preserving recency order on ties", () => {
+    const recentBeta = project("beta-app");
+    const olderBeta = project("beta-tools");
+    const pathMatch: HostProjectListItem = {
+      ...project("client"),
+      iconWorkingDir: "/work/beta/client",
+      hosts: [
+        {
+          serverId: "host",
+          projectId: "client",
+          iconWorkingDir: "/work/beta/client",
+          worktreeSupport: "supported",
+        },
+      ],
+    };
+    const other = project("gamma");
+    const ordered = [pathMatch, recentBeta, olderBeta, other];
+
+    expect(
+      filterWorkspaceShortcutProjects({ projects: ordered, serverId: "host", query: "   " }),
+    ).toEqual(ordered);
+    expect(
+      filterWorkspaceShortcutProjects({ projects: ordered, serverId: "host", query: "beta" }),
+    ).toEqual([recentBeta, olderBeta, pathMatch]);
+    expect(
+      filterWorkspaceShortcutProjects({ projects: ordered, serverId: "host", query: "nomatch" }),
+    ).toEqual([]);
+  });
+});
 
 function project(projectKey: string, serverId = "host"): HostProjectListItem {
   return {
@@ -675,5 +755,52 @@ describe("reconcileProjectSelection", () => {
     });
 
     expect(resolveProjectSelection(current, selectionContext)).toEqual(manual);
+  });
+});
+
+describe("buildProjectShortcutLabels", () => {
+  function hostProject(name: string, dir: string, viewKey: string): HostProjectListItem {
+    return {
+      viewKey,
+      projectKey: viewKey,
+      projectName: name,
+      projectKind: "git",
+      iconWorkingDir: dir,
+      hosts: [
+        {
+          serverId: "host",
+          projectId: viewKey,
+          iconWorkingDir: dir,
+          worktreeSupport: "supported",
+        },
+      ],
+      workspaceKeys: [],
+    };
+  }
+
+  it("keeps unique project names bare and appends minimal parent suffixes for duplicates", () => {
+    const unique = hostProject("paseo", "/work/paseo", "paseo");
+    const acmeApp = hostProject("app", "/work/acme/app", "acme-app");
+    const personalApp = hostProject("app", "/work/personal/app", "personal-app");
+    const labels = buildProjectShortcutLabels({
+      projects: [unique, acmeApp, personalApp],
+      serverId: "host",
+    });
+
+    expect(labels.get("paseo")).toBe("paseo");
+    expect(labels.get("acme-app")).toBe("app · acme");
+    expect(labels.get("personal-app")).toBe("app · personal");
+  });
+
+  it("walks higher up the path when immediate parent folders share a name", () => {
+    const first = hostProject("web", "/work/team-a/packages/web", "a");
+    const second = hostProject("web", "/work/team-b/packages/web", "b");
+    const labels = buildProjectShortcutLabels({
+      projects: [first, second],
+      serverId: "host",
+    });
+
+    expect(labels.get("a")).toBe("web · team-a/packages");
+    expect(labels.get("b")).toBe("web · team-b/packages");
   });
 });

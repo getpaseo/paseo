@@ -110,10 +110,11 @@ export function Field({
 export interface FormTextInputProps extends EditingTextInputProps {
   size?: ControlSize;
   /**
-   * `default` draws the surface2 field frame; `flush` embeds seamlessly inside a card
+   * `default` draws the surface2 field frame; `outlined` draws a surface0 frame with a resting
+   * `borderAccent` border for elevated cards (`surface1`); `flush` embeds seamlessly inside a card
    * without a nested border or outer focus ring.
    */
-  appearance?: "default" | "flush";
+  appearance?: "default" | "outlined" | "flush";
   /** A glyph inside the field before the text, such as a search icon. */
   leading?: ReactNode;
   /** An element inside the field after the text (and after any built-in clear/reveal button). */
@@ -124,6 +125,7 @@ export interface FormTextInputProps extends EditingTextInputProps {
   clearable?: boolean;
   clearAccessibilityLabel?: string;
   clearTestID?: string;
+  clearTabIndex?: -1 | 0;
   onClear?: () => void;
   /**
    * Show an inline eye/eye-off visibility toggle for a `secureTextEntry` field.
@@ -228,6 +230,7 @@ interface InlineActionButtonProps {
   onPress: (event: GestureResponderEvent) => void;
   disabled: boolean;
   accessibilityLabel: string;
+  tabIndex?: -1 | 0;
   testID?: string;
   children: ReactNode;
 }
@@ -237,6 +240,7 @@ function InlineActionButton({
   onPress,
   disabled,
   accessibilityLabel,
+  tabIndex,
   testID,
   children,
 }: InlineActionButtonProps) {
@@ -252,6 +256,7 @@ function InlineActionButton({
     <Pressable
       onPress={onPress}
       disabled={disabled}
+      tabIndex={tabIndex}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       style={buttonStyle}
@@ -263,7 +268,7 @@ function InlineActionButton({
 }
 
 function resolveMultilineChromeStyle(
-  appearance: "default" | "flush",
+  appearance: "default" | "outlined" | "flush",
   size: ControlSize,
   lines: number,
 ) {
@@ -276,7 +281,7 @@ function resolveMultilineChromeStyle(
 }
 
 function resolveInteractionChromeStyle(options: {
-  appearance: "default" | "flush";
+  appearance: "default" | "outlined" | "flush";
   hovered: boolean;
   focused: boolean;
   disabled: boolean;
@@ -290,12 +295,19 @@ function resolveInteractionChromeStyle(options: {
   }
   return [
     resolveControlInteractionStyles(
-      {
-        controlRest: formInputStyles.controlRest,
-        controlHover: formInputStyles.controlHover,
-        controlActive: formInputStyles.controlActive,
-        controlDisabled: formInputStyles.controlDisabled,
-      },
+      options.appearance === "outlined"
+        ? {
+            controlRest: formInputStyles.controlRestOutlined,
+            controlHover: formInputStyles.controlHoverOutlined,
+            controlActive: formInputStyles.controlActive,
+            controlDisabled: formInputStyles.controlDisabled,
+          }
+        : {
+            controlRest: formInputStyles.controlRest,
+            controlHover: formInputStyles.controlHover,
+            controlActive: formInputStyles.controlActive,
+            controlDisabled: formInputStyles.controlDisabled,
+          },
       {
         hovered: options.hovered,
         focused: options.focused,
@@ -315,6 +327,7 @@ interface TrailingActionsProps {
   iconSize: number;
   clearAccessibilityLabel: string;
   clearTestID?: string;
+  clearTabIndex?: -1 | 0;
   onClear: (event: GestureResponderEvent) => void;
   revealAccessibilityLabel: string;
   hideAccessibilityLabel: string;
@@ -332,6 +345,7 @@ function FormInputTrailingActions({
   iconSize,
   clearAccessibilityLabel,
   clearTestID,
+  clearTabIndex,
   onClear,
   revealAccessibilityLabel,
   hideAccessibilityLabel,
@@ -346,6 +360,7 @@ function FormInputTrailingActions({
           size={size}
           onPress={onClear}
           disabled={isDisabled}
+          tabIndex={clearTabIndex}
           accessibilityLabel={clearAccessibilityLabel}
           testID={clearTestID}
         >
@@ -381,8 +396,14 @@ function resolveSecureTextEntry(
   return secureTextEntry !== false && !isRevealed;
 }
 
+function resolveAppearanceChromeStyle(appearance: "default" | "outlined" | "flush") {
+  if (appearance === "outlined") return formInputStyles.chromeOutlined;
+  if (appearance === "default") return formInputStyles.chromeDefault;
+  return null;
+}
+
 function buildChromeStyle(options: {
-  appearance: "default" | "flush";
+  appearance: "default" | "outlined" | "flush";
   size: ControlSize;
   multiline: boolean;
   multilineLines: number;
@@ -401,7 +422,7 @@ function buildChromeStyle(options: {
     : null;
   return [
     formInputStyles.chrome,
-    appearance === "default" ? formInputStyles.chromeDefault : null,
+    resolveAppearanceChromeStyle(appearance),
     chromeSizeStyle,
     chromeMultilineStyle,
     multiline ? formInputStyles.chromeMultilineLayout : null,
@@ -422,6 +443,7 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
       clearable = false,
       clearAccessibilityLabel = "Clear",
       clearTestID,
+      clearTabIndex,
       onClear,
       revealable = false,
       revealed: revealedProp,
@@ -622,6 +644,7 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
           iconSize={controlIconSize[size]}
           clearAccessibilityLabel={clearAccessibilityLabel}
           clearTestID={clearTestID}
+          clearTabIndex={clearTabIndex}
           onClear={handleClear}
           revealAccessibilityLabel={revealAccessibilityLabel}
           hideAccessibilityLabel={hideAccessibilityLabel}
@@ -676,6 +699,9 @@ const formInputStyles = StyleSheet.create((theme) => {
     chromeDefault: {
       backgroundColor: theme.colors.surface2,
     },
+    chromeOutlined: {
+      backgroundColor: theme.colors.surface0,
+    },
     chromeFlush: {
       backgroundColor: "transparent",
       borderWidth: 0,
@@ -711,8 +737,15 @@ const formInputStyles = StyleSheet.create((theme) => {
     controlRest: {
       ...geometry.controlRest,
     },
+    controlRestOutlined: {
+      ...geometry.controlRest,
+      borderColor: theme.colors.borderAccent,
+    },
     controlHover: {
       ...geometry.controlHover,
+    },
+    controlHoverOutlined: {
+      borderColor: theme.colors.borderFocus,
     },
     controlActive: {
       ...geometry.controlActive,

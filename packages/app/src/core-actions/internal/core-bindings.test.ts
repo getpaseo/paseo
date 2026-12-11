@@ -1746,6 +1746,42 @@ describe("fast workspace switcher shortcuts", () => {
 });
 
 describe("shipped bindings collisions", () => {
+  it("scopes project filter to the New Workspace action scope", () => {
+    const core = createRecordingCoreRegistries({});
+    try {
+      const macEvent = keyboardInput({ key: "f", code: "KeyF", metaKey: true });
+      const nonMacEvent = keyboardInput({ key: "f", code: "KeyF", ctrlKey: true });
+
+      expect(
+        core.keybindings.dispatchKeyDown(macEvent, shortcutContext({ isMac: true })).preventDefault,
+      ).toBe(false);
+      expect(
+        core.keybindings.dispatchKeyDown(nonMacEvent, shortcutContext({ isMac: false }))
+          .preventDefault,
+      ).toBe(false);
+
+      const activation = core.scopes.activate("paseo/new-workspace");
+      try {
+        expect(
+          core.keybindings.dispatchKeyDown(macEvent, shortcutContext({ isMac: true }))
+            .preventDefault,
+        ).toBe(true);
+        expect(
+          core.keybindings.dispatchKeyDown(nonMacEvent, shortcutContext({ isMac: false }))
+            .preventDefault,
+        ).toBe(true);
+        expect(core.ranIds()).toEqual([
+          "paseo/workspace.project.filter",
+          "paseo/workspace.project.filter",
+        ]);
+      } finally {
+        activation.release();
+      }
+    } finally {
+      core.keybindings.dispose();
+    }
+  });
+
   it("never share a key press with another shipped binding, so Settings warns only about the user's choices", () => {
     const { keybindings } = createRecordingCoreRegistries({});
     for (const mac of [true, false]) {

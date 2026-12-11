@@ -276,20 +276,19 @@ test.describe("New workspace flow", () => {
       await waitForSidebarHydration(page);
       await openGlobalNewWorkspaceComposer(page);
 
-      const projectTrigger = page.getByTestId("new-workspace-project-picker-trigger");
-      await projectTrigger.click();
-      await page.getByPlaceholder("Search projects").fill("no matching project");
-      await expect(page.getByTestId("new-workspace-project-picker-add-project")).toBeVisible();
+      const filterInput = page.getByTestId("new-workspace-project-filter-input");
+      await filterInput.fill("no matching project");
+      await expect(page.getByTestId("new-workspace-project-shortcuts-empty")).toBeVisible();
+      await expect(page.getByTestId("new-workspace-add-project")).toBeVisible();
       await page.keyboard.press("Escape");
 
-      await page.getByTestId("host-picker-trigger").click();
-      await page.getByTestId(`new-workspace-host-picker-option-${emptyServerId}`).click();
-      await expect(projectTrigger).toContainText("Choose project");
-      await projectTrigger.click();
+      await page.getByTestId(`new-workspace-shortcut-host:${emptyServerId}`).click();
+      await expect(
+        page.getByTestId("new-workspace-project-shortcuts").getByRole("option"),
+      ).toHaveCount(0);
 
-      const addProject = page.getByTestId("new-workspace-project-picker-add-project");
+      const addProject = page.getByTestId("new-workspace-add-project");
       await expect(addProject).toContainText("Add project");
-      await expect(addProject).toContainText(/(?:⌘|Ctrl\+)O/);
       await addProject.click();
 
       await expectAddProjectTab(page, "existing");

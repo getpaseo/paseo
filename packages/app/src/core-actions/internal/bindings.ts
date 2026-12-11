@@ -49,6 +49,19 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Ctrl+P",
     when: { mac: false, commandCenter: false, terminal: false },
   },
+  // --- Filter projects (on the New Workspace screen) ---
+  {
+    id: "workspace-project-filter-cmd-f-mac",
+    actionId: "paseo/workspace.project.filter",
+    combo: "Cmd+F",
+    when: { mac: true, commandCenter: false, scope: "paseo/new-workspace" },
+  },
+  {
+    id: "workspace-project-filter-ctrl-f-non-mac",
+    actionId: "paseo/workspace.project.filter",
+    combo: "Ctrl+F",
+    when: { mac: false, commandCenter: false, terminal: false, scope: "paseo/new-workspace" },
+  },
   // --- Archive workspace ---
   // COMPAT(workspaceArchiveShortcutOverride): added in v0.1.106; remove after
   // 2027-01-11 with a stored-override migration. Keeps existing custom chords.

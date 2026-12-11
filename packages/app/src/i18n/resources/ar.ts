@@ -1547,6 +1547,11 @@ export const ar: TranslationResources = {
       baseNotApplicable: "غير قابل للتطبيق",
       host: "المضيف",
     },
+    projectFilter: {
+      placeholder: "تصفية المشاريع",
+      clear: "مسح التصفية",
+      empty: "لا توجد مشاريع مطابقة",
+    },
     titlePlaceholder: "العنوان (اختياري)",
     errors: {
       hostDisconnected: "Host غير متصل",

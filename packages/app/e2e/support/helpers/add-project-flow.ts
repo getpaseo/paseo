@@ -73,10 +73,10 @@ export async function expectNewWorkspaceForAddedProject(
   expect(url.searchParams.get("serverId")).toBe(input.serverId);
   expect(url.searchParams.get("projectId")).toBe(input.projectId);
   expect(url.searchParams.get("dir")).toBe(input.projectPath);
-  await expect(page.getByRole("button", { name: "Workspace project" })).toContainText(
-    input.projectName,
-    { timeout: 30_000 },
-  );
+  const selectedProject = page
+    .getByTestId("new-workspace-project-shortcuts")
+    .locator('[role="option"][aria-selected="true"]');
+  await expect(selectedProject).toContainText(input.projectName, { timeout: 30_000 });
 }
 
 export async function navigateAddProjectResults(

@@ -5,12 +5,14 @@ import {
   chooseProjectWithKeyboard,
   connectNewWorkspaceDaemonClient,
   expectNewWorkspaceControlsEnabled,
+  expectNewWorkspaceHostSelected,
   expectNewWorkspaceProjectSelected,
   expectNewWorkspaceTriggerLabelsAligned,
   openGlobalNewWorkspaceComposer,
   openMissingProjectNewWorkspaceComposer,
   openNewWorkspaceComposer,
   openNewWorkspaceProjectPickerWithShortcut,
+  selectNewWorkspaceProject,
 } from "../support/helpers/new-workspace";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
@@ -84,10 +86,12 @@ test.describe("New workspace entry points", () => {
       await openGlobalNewWorkspaceComposer(page);
       await expect(page.getByTestId("host-chooser")).toHaveCount(0);
 
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toBeVisible({
+      await expect(page.getByTestId("new-workspace-project-shortcuts")).toBeVisible({
         timeout: 30_000,
       });
-      await expect(page.getByTestId("host-picker-trigger")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("new-workspace-host-shortcuts")).toBeVisible({
+        timeout: 30_000,
+      });
       await expectNewWorkspaceTriggerLabelsAligned(page, {
         projectLabel: seeded.projectDisplayName,
         hostLabel: "localhost",
@@ -119,15 +123,13 @@ test.describe("New workspace entry points", () => {
 
       await openGlobalNewWorkspaceComposer(page);
 
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toBeVisible({
+      await expect(page.getByTestId("new-workspace-project-shortcuts")).toBeVisible({
         timeout: 30_000,
       });
-      const hostTrigger = page.getByTestId("host-picker-trigger");
-      await expect(hostTrigger).toContainText("localhost", { timeout: 30_000 });
+      await expectNewWorkspaceHostSelected(page, "localhost");
       const originalUrl = page.url();
-      await hostTrigger.click();
-      await expect(page.getByTestId("new-workspace-host-picker-add-host")).toBeVisible();
-      await page.getByTestId("new-workspace-host-picker-add-host").click();
+      await expect(page.getByTestId("new-workspace-add-host")).toBeVisible();
+      await page.getByTestId("new-workspace-add-host").click();
       await expect(
         page.getByRole("button", { name: "Direct connection", exact: true }),
       ).toBeVisible();
@@ -146,6 +148,7 @@ test.describe("New workspace entry points", () => {
     });
 
     await expectNewWorkspaceControlsEnabled(page);
+    await expectNewWorkspaceProjectSelected(page, "Missing project");
   });
 
   test("Ctrl+P opens the project picker with search focused", async ({ page }) => {
@@ -173,7 +176,9 @@ test.describe("New workspace entry points", () => {
       await openGlobalNewWorkspaceComposer(page);
 
       await runCommandCenterItem(page, "New workspace");
-      await expect(page.getByPlaceholder("Search projects")).toBeVisible();
+      const filterInput = page.getByTestId("new-workspace-project-filter-input");
+      await expect(filterInput).toBeVisible();
+      await expect(filterInput).toBeFocused();
     } finally {
       await seeded.cleanup();
     }
@@ -212,7 +217,7 @@ test.describe("New workspace entry points", () => {
 
       await openGlobalNewWorkspaceComposer(page);
       await openGlobalNewWorkspaceComposer(page);
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toHaveCount(1);
+      await expect(page.getByTestId("new-workspace-project-shortcuts")).toHaveCount(1);
 
       await page.goBack();
       await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
@@ -221,7 +226,7 @@ test.describe("New workspace entry points", () => {
     }
   });
 
-  test("choosing a project returns focus to the composer, even when the picker was opened by clicking it", async ({
+  test("choosing a project from the inline filter selects and focuses that project option", async ({
     page,
   }) => {
     const projectA: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-focus-a-" });
@@ -231,17 +236,23 @@ test.describe("New workspace entry points", () => {
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
       await openGlobalNewWorkspaceComposer(page);
-      const composer = page.getByRole("textbox", { name: "Message agent..." });
+      const filterInput = page.getByTestId("new-workspace-project-filter-input");
 
-      await page.getByTestId("new-workspace-project-picker-trigger").click();
+      await filterInput.click();
       await chooseProjectWithKeyboard(page, projectB.projectDisplayName);
-      await expectNewWorkspaceProjectSelected(page, projectB.projectDisplayName);
-      await expect(composer).toBeFocused();
+      await expect(
+        page
+          .getByTestId("new-workspace-project-shortcuts")
+          .getByRole("option", { name: projectB.projectDisplayName, exact: true }),
+      ).toBeFocused();
 
       await page.keyboard.press("Control+N");
       await chooseProjectWithKeyboard(page, projectA.projectDisplayName);
-      await expectNewWorkspaceProjectSelected(page, projectA.projectDisplayName);
-      await expect(composer).toBeFocused();
+      await expect(
+        page
+          .getByTestId("new-workspace-project-shortcuts")
+          .getByRole("option", { name: projectA.projectDisplayName, exact: true }),
+      ).toBeFocused();
     } finally {
       await projectA.cleanup();
       await projectB.cleanup();
@@ -320,13 +331,10 @@ test.describe("New workspace entry points", () => {
       // Manually override the selection to C from inside A's screen. This stale
       // manualProjectKey is what the reused 'new' screen must reset when the next
       // route-driven navigation targets a different project.
-      await page.getByTestId("new-workspace-project-picker-trigger").click();
-      const optionC = page.getByTestId(
-        `new-workspace-project-picker-option-${projectEquivalenceViewKey(projectC.projectKey)}`,
-      );
-      await expect(optionC).toBeVisible({ timeout: 30_000 });
-      await optionC.click();
-      await expectNewWorkspaceProjectSelected(page, projectC.projectDisplayName);
+      await selectNewWorkspaceProject(page, {
+        projectKey: projectC.projectKey,
+        projectDisplayName: projectC.projectDisplayName,
+      });
 
       // Navigate via B's row icon. B must be preselected — the route project wins
       // because the stale manual choice (C) was reset on the route change. If the
@@ -343,7 +351,7 @@ test.describe("New workspace entry points", () => {
     }
   });
 
-  test("the Isolation control is hidden for a non-git project and shown for a git project", async ({
+  test("New worktree isolation is disabled for a non-git project and enabled for a git project", async ({
     page,
   }) => {
     const gitProject: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-iso-git-" });
@@ -358,35 +366,23 @@ test.describe("New workspace entry points", () => {
       await expect(projectRow(page, gitProject.projectKey)).toBeVisible({ timeout: 30_000 });
       await expect(projectRow(page, nonGitProject.projectKey)).toBeVisible({ timeout: 30_000 });
 
-      // Open New Workspace for the non-git project via the global button, then
-      // select it in the picker (the per-row icon would preselect it too).
+      // Open New Workspace via the global button, then select the non-git project inline.
       await openGlobalNewWorkspaceComposer(page);
-      const trigger = page.getByTestId("new-workspace-project-picker-trigger");
-      await expect(trigger).toBeVisible({ timeout: 30_000 });
-      await trigger.click();
-      const nonGitOption = page.getByTestId(
-        `new-workspace-project-picker-option-${projectEquivalenceViewKey(nonGitProject.projectKey)}`,
-      );
-      await expect(nonGitOption).toBeVisible({ timeout: 30_000 });
-      await nonGitOption.click();
-      await expectNewWorkspaceProjectSelected(page, nonGitProject.projectDisplayName);
-
-      // No git checkout means no worktree isolation choice: the Isolation row is
-      // absent entirely.
-      await expect(page.getByTestId("workspace-create-isolation-trigger")).toHaveCount(0);
-
-      // Switching to the git project on the same screen reveals the Isolation row.
-      await trigger.click();
-      const gitOption = page.getByTestId(
-        `new-workspace-project-picker-option-${projectEquivalenceViewKey(gitProject.projectKey)}`,
-      );
-      await expect(gitOption).toBeVisible({ timeout: 30_000 });
-      await gitOption.click();
-      await expectNewWorkspaceProjectSelected(page, gitProject.projectDisplayName);
-
-      await expect(page.getByTestId("workspace-create-isolation-trigger")).toBeVisible({
-        timeout: 30_000,
+      await selectNewWorkspaceProject(page, {
+        projectKey: nonGitProject.projectKey,
+        projectDisplayName: nonGitProject.projectDisplayName,
       });
+
+      const worktreeOption = page.getByTestId("new-workspace-shortcut-isolation:worktree");
+      await expect(worktreeOption).toBeDisabled({ timeout: 30_000 });
+
+      // Switching to the git project on the same screen enables New worktree.
+      await selectNewWorkspaceProject(page, {
+        projectKey: gitProject.projectKey,
+        projectDisplayName: gitProject.projectDisplayName,
+      });
+
+      await expect(worktreeOption).toBeEnabled({ timeout: 30_000 });
     } finally {
       await gitProject.cleanup();
       await nonGitProject.cleanup();

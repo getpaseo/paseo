@@ -137,11 +137,12 @@ test("customizes a host badge and preserves its appearance after reload", async 
 
     // The New Workspace host selector also shows the host icon with its status dot.
     await page.getByTestId("sidebar-global-new-workspace").click();
-    const newWorkspaceHostTrigger = page.getByTestId("host-picker-trigger");
-    await expect(newWorkspaceHostTrigger).toBeVisible();
-    await newWorkspaceHostTrigger.click();
-    await page.getByTestId(`new-workspace-host-picker-option-${badge.serverId}`).click();
-    await expectHostSelectorStatusIcon(newWorkspaceHostTrigger, { color: "teal" });
+    const newWorkspaceHostOption = page.getByTestId(
+      `new-workspace-shortcut-host:${badge.serverId}`,
+    );
+    await expect(newWorkspaceHostOption).toBeVisible();
+    await newWorkspaceHostOption.click();
+    await expectHostSelectorStatusIcon(newWorkspaceHostOption, { color: "teal" });
 
     await page.getByTestId("sidebar-hosts-trigger").click();
     const hostRow = page.getByTestId(`sidebar-host-row-${badge.serverId}`);
