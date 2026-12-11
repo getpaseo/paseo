@@ -84,7 +84,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leading = useLeadingRegionLayout();
   const effectiveOverlay = useEffectiveOverlay();
   const viewport = useViewportSnapshot();
-  const leadingDisallowsOverlay = !leading.suspended && leading.placement !== "overlay";
+  const leadingDisallowsOverlay = leading.placement !== "overlay";
   const prevViewportRef = useRef(viewport);
   const [initialSelection] = useState(() => usePanelStore.getState().mobilePanel);
   const position = useSharedValue(getMobilePanelAnchor(initialSelection.target));

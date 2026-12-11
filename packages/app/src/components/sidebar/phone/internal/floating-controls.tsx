@@ -1,7 +1,8 @@
 import Settings from "lucide-react-native/icons/settings";
-import { useCallback } from "react";
+import { memo, useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { View, type ViewStyle } from "react-native";
+import Animated, { type AnimatedStyle } from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useOpenNewWorkspace } from "@/components/sidebar/sidebar-nav-rows";
 import type { SidebarListBottomInsets } from "@/components/sidebar/sidebar-list-scroll";
@@ -11,9 +12,10 @@ import {
   floatingBarClearance,
   floatingBarTop,
 } from "@/components/ui/floating-bar";
-import { FloatingButton, FloatingCapsule } from "@/components/ui/floating-action-button";
+import { FloatingCapsule } from "@/components/ui/floating-action-button";
 import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
 import {
+  iconButtonChromeHitSlop,
   useIconButtonChromeGlyphSize,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
@@ -26,6 +28,7 @@ import {
   type SidebarPlace,
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { FloatingPlusLauncher } from "./floating-plus-launcher";
 import { PhoneMoreSheet, type PhoneMoreActions } from "./more-sheet";
 
 export type { PhoneMoreActions };
@@ -45,7 +48,7 @@ const ThemedSettings = withUnistyles(Settings);
  * Search, Settings and More in a capsule on the left, New workspace as a plus button on the right, floating
  * over the list. Rows scroll behind all of it.
  */
-export function PhoneFloatingControls({
+export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   more,
   actions,
   bottomSafeArea,
@@ -60,54 +63,74 @@ export function PhoneFloatingControls({
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const openSearch = useCallback(() => setCommandCenterOpen(true), [setCommandCenterOpen]);
   const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
+  const capsuleHitSlop = iconButtonChromeHitSlop("floating");
   const glyphSize = useIconButtonChromeGlyphSize("floating", true);
-  return (
-    <FloatingBar
-      bottomInset={bottomSafeArea}
-      contentHeight={FLOATING_CONTROL_SIZE}
-      backdrop="surfaceSidebar"
-      testID="sidebar-floating-controls"
-    >
-      <FloatingBarRow>
-        <FloatingCapsule>
-          <ToolbarButton
-            size="floating"
-            compact
-            label={t(builtinSidebarNavLabelKey("search"))}
-            onPress={openSearch}
-            testID="sidebar-search"
-          >
-            <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
-          </ToolbarButton>
-          <ToolbarButton
-            size="floating"
-            compact
-            label={t("sidebar.actions.settings")}
-            onPress={actions.onSettings}
-            testID="sidebar-settings"
-          >
-            <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
-          </ToolbarButton>
-          <PhoneMoreSheet
-            place={more}
-            actions={actions}
-            triggerStyle={capsuleButtonStyle}
-            glyphSize={glyphSize}
-          />
-        </FloatingCapsule>
-        <View style={styles.spacer} />
-        <FloatingButton
-          icon={builtinSidebarNavIcon("new-workspace")}
-          tone="primary"
-          accessibilityLabel={t(builtinSidebarNavLabelKey("new-workspace"))}
-          onPress={openNewWorkspace}
-          testID="sidebar-global-new-workspace"
-        />
-      </FloatingBarRow>
-    </FloatingBar>
+  const renderFloatingBar = useCallback(
+    (plusButton: ReactNode, peerDimStyle: AnimatedStyle<ViewStyle>) => (
+      <FloatingBar
+        bottomInset={bottomSafeArea}
+        contentHeight={FLOATING_CONTROL_SIZE}
+        backdrop="surfaceSidebar"
+      >
+        <FloatingBarRow>
+          <Animated.View style={peerDimStyle}>
+            <FloatingCapsule>
+              <ToolbarButton
+                size="floating"
+                compact
+                label={t(builtinSidebarNavLabelKey("search"))}
+                onPress={openSearch}
+                testID="sidebar-search"
+              >
+                <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
+              </ToolbarButton>
+              <ToolbarButton
+                size="floating"
+                compact
+                label={t("sidebar.actions.settings")}
+                onPress={actions.onSettings}
+                testID="sidebar-settings"
+              >
+                <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
+              </ToolbarButton>
+              <PhoneMoreSheet
+                place={more}
+                actions={actions}
+                triggerStyle={capsuleButtonStyle}
+                triggerHitSlop={capsuleHitSlop}
+                glyphSize={glyphSize}
+              />
+            </FloatingCapsule>
+          </Animated.View>
+          <View style={styles.spacer} />
+          {plusButton}
+        </FloatingBarRow>
+      </FloatingBar>
+    ),
+    [actions, bottomSafeArea, capsuleButtonStyle, capsuleHitSlop, glyphSize, more, openSearch, t],
   );
-}
+
+  return (
+    <View style={styles.overlay} pointerEvents="box-none" testID="sidebar-floating-controls">
+      <FloatingPlusLauncher
+        bottomSafeArea={bottomSafeArea}
+        accessibilityLabel={t(builtinSidebarNavLabelKey("new-workspace"))}
+        onTapNewWorkspace={openNewWorkspace}
+        onBeforeNavigate={actions.closeSidebar}
+      >
+        {renderFloatingBar}
+      </FloatingPlusLauncher>
+    </View>
+  );
+});
 
 const styles = StyleSheet.create({
+  overlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
   spacer: { flex: 1 },
 });

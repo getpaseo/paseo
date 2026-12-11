@@ -5,7 +5,14 @@ import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { Alert, Pressable, ScrollView, View, type PressableStateCallbackType } from "react-native";
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  View,
+  type PressableStateCallbackType,
+  type ViewStyle,
+} from "react-native";
 import { useNavigation, useRouter } from "expo-router";
 import { useFocusEffect, usePreventRemove } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -30,7 +37,6 @@ import Mic from "lucide-react-native/icons/mic";
 import Blocks from "lucide-react-native/icons/blocks";
 import PanelLeft from "lucide-react-native/icons/panel-left";
 import MessageSquare from "lucide-react-native/icons/message-square";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Layers from "lucide-react-native/icons/layers";
 import Laptop from "lucide-react-native/icons/laptop";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -39,7 +45,13 @@ import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
+import {
+  SettingsCard,
+  SettingsDetailRow,
+  SettingsRow,
+  SettingsSection,
+  SettingsSwitch,
+} from "@/components/settings";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -333,11 +345,10 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
   return (
     <SettingsSection title={t("settings.general.title")}>
       <SettingsCard>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.general.language.label")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.general.language.description")}</Text>
-          </View>
+        <SettingsRow
+          label={t("settings.general.language.label")}
+          hint={t("settings.general.language.description")}
+        >
           <DropdownMenu>
             <DropdownTrigger accessibilityRole="button" accessibilityLabel={selectedLanguageLabel}>
               {selectedLanguageLabel}
@@ -354,7 +365,7 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-        </View>
+        </SettingsRow>
         {isNative ? null : <ShowSetupAgainRow />}
         <PluginExecutionBypassRow />
         {getExternalProtocolApprovalsHandle() ? <ExternalAppLinksRow /> : null}
@@ -367,15 +378,14 @@ function ShowSetupAgainRow() {
   const { t } = useTranslation();
   const openOnboarding = useOpenOnboarding();
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.general.setup.label")}</Text>
-        <Text style={settingsStyles.rowHint}>{t("settings.general.setup.description")}</Text>
-      </View>
+    <SettingsRow
+      label={t("settings.general.setup.label")}
+      hint={t("settings.general.setup.description")}
+    >
       <Button variant="secondary" onPress={openOnboarding ?? undefined} disabled={!openOnboarding}>
         {t("settings.general.setup.action")}
       </Button>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -527,23 +537,20 @@ function DiagnosticsSection({
   }, [handlePlaybackTest]);
   return (
     <SettingsSection title={t("settings.diagnostics.title")}>
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row} testID="app-diagnostic-row">
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.diagnostics.app.rowTitle")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.diagnostics.app.rowHint")}</Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.diagnostics.app.rowTitle")}
+          hint={t("settings.diagnostics.app.rowHint")}
+          testID="app-diagnostic-row"
+        >
           <Button variant="secondary" onPress={openAppDiagnostic}>
             {t("settings.diagnostics.app.run")}
           </Button>
-        </View>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.diagnostics.testAudio")}</Text>
-            {playbackTestResult ? (
-              <Text style={settingsStyles.rowHint}>{playbackTestResult}</Text>
-            ) : null}
-          </View>
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.diagnostics.testAudio")}
+          hint={playbackTestResult ?? undefined}
+        >
           <Button
             variant="secondary"
             onPress={handlePlayPress}
@@ -553,8 +560,8 @@ function DiagnosticsSection({
               ? t("settings.diagnostics.playing")
               : t("settings.diagnostics.playTest")}
           </Button>
-        </View>
-      </View>
+        </SettingsRow>
+      </SettingsCard>
     </SettingsSection>
   );
 }
@@ -570,17 +577,13 @@ function AboutSection({ appVersionText, isDesktopApp, diagnostics }: AboutSectio
   return (
     <>
       <SettingsSection title={t("settings.about.title")}>
-        <View style={settingsStyles.card}>
-          <View style={settingsStyles.row}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>{t("settings.about.appVersion")}</Text>
-              <Text style={settingsStyles.rowHint}>{t("settings.about.thisDevice")}</Text>
-            </View>
+        <SettingsCard>
+          <SettingsRow label={t("settings.about.appVersion")} hint={t("settings.about.thisDevice")}>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
-          </View>
+          </SettingsRow>
           <WhatsNewRow />
           {isDesktopApp ? <DesktopAppUpdateRow /> : null}
-        </View>
+        </SettingsCard>
       </SettingsSection>
       <DiagnosticsSection {...diagnostics} />
       <View style={styles.aboutCommunity}>
@@ -592,28 +595,13 @@ function AboutSection({ appVersionText, isDesktopApp, diagnostics }: AboutSectio
 
 function WhatsNewRow() {
   const { t } = useTranslation();
-  const { theme } = useUnistyles();
-
   return (
-    <Pressable
-      style={[settingsStyles.row, settingsStyles.rowBorder]}
+    <SettingsDetailRow
+      label={t("changelog.title")}
+      hint={t("settings.about.whatsNewHint")}
       onPress={openChangelog}
-      accessibilityRole="button"
       testID="settings-whats-new"
-    >
-      {({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
-        <>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("changelog.title")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.about.whatsNewHint")}</Text>
-          </View>
-          <ChevronRight
-            size={theme.iconSize.sm}
-            color={hovered ? theme.colors.foreground : theme.colors.foregroundMuted}
-          />
-        </>
-      )}
-    </Pressable>
+    />
   );
 }
 
@@ -789,73 +777,83 @@ function DesktopAppUpdateRow() {
       });
   }, [installUpdate, isDesktopApp, isUpdateReady, t]);
 
+  const updatesHint = useMemo(
+    () => (
+      <>
+        <Text style={styles.aboutUpdateHint}>{statusText}</Text>
+        {readyUpdateVersion ? (
+          <Text style={styles.aboutUpdateHint}>
+            {t("settings.about.updates.readyToInstall", {
+              version: formatVersionWithPrefix(readyUpdateVersion),
+            })}
+          </Text>
+        ) : null}
+        {downloadPercent !== null ? <DesktopUpdateProgressBar percent={downloadPercent} /> : null}
+      </>
+    ),
+    [downloadPercent, readyUpdateVersion, statusText, t],
+  );
+
   if (!isDesktopApp) {
     return null;
   }
 
   return (
     <>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.releaseChannel.label")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {t("settings.about.releaseChannel.description")}
-          </Text>
-        </View>
+      <SettingsRow
+        label={t("settings.about.releaseChannel.label")}
+        hint={t("settings.about.releaseChannel.description")}
+      >
         <SegmentedControl
           value={settings.releaseChannel}
           onValueChange={handleReleaseChannelChange}
           options={releaseChannelOptions}
         />
+      </SettingsRow>
+      <View style={settingsStyles.rowBorder}>
+        <SettingsRow
+          label={t("settings.about.autoUpdate.label")}
+          hint={getUpdateModeDescription(t, updateMode)}
+        >
+          <SegmentedControl
+            value={updateMode}
+            onValueChange={handleUpdateModeChange}
+            options={updateModeOptions}
+            testID="settings-about-update-mode"
+          />
+        </SettingsRow>
       </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.autoUpdate.label")}</Text>
-          <Text style={settingsStyles.rowHint}>{getUpdateModeDescription(t, updateMode)}</Text>
-        </View>
-        <SegmentedControl
-          value={updateMode}
-          onValueChange={handleUpdateModeChange}
-          options={updateModeOptions}
-          testID="settings-about-update-mode"
-        />
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.updates.label")}</Text>
-          <Text style={settingsStyles.rowHint}>{statusText}</Text>
-          {readyUpdateVersion ? (
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.about.updates.readyToInstall", {
-                version: formatVersionWithPrefix(readyUpdateVersion),
+      <View style={settingsStyles.rowBorder}>
+        <SettingsRow
+          label={t("settings.about.updates.label")}
+          hint={updatesHint}
+          error={errorMessage}
+        >
+          <View style={styles.aboutUpdateActions}>
+            <Button
+              variant="outline"
+              onPress={handleCheckForUpdates}
+              disabled={isChecking || isInstalling}
+            >
+              {isChecking
+                ? t("settings.about.updates.checking")
+                : t("settings.about.updates.check")}
+            </Button>
+            <Button
+              variant="default"
+              onPress={handleInstallUpdate}
+              disabled={isChecking || isInstalling || !isUpdateActionable}
+            >
+              {getUpdateButtonLabel(t, {
+                isInstalling,
+                isDownloading: isInstalling && downloadProgress != null,
+                isActionable: isUpdateActionable,
+                readyToInstall: isUpdateReady,
+                latestVersion: actionableVersion,
               })}
-            </Text>
-          ) : null}
-          {downloadPercent !== null ? <DesktopUpdateProgressBar percent={downloadPercent} /> : null}
-          {errorMessage ? <Text style={styles.aboutErrorText}>{errorMessage}</Text> : null}
-        </View>
-        <View style={styles.aboutUpdateActions}>
-          <Button
-            variant="outline"
-            onPress={handleCheckForUpdates}
-            disabled={isChecking || isInstalling}
-          >
-            {isChecking ? t("settings.about.updates.checking") : t("settings.about.updates.check")}
-          </Button>
-          <Button
-            variant="default"
-            onPress={handleInstallUpdate}
-            disabled={isChecking || isInstalling || !isUpdateActionable}
-          >
-            {getUpdateButtonLabel(t, {
-              isInstalling,
-              isDownloading: isInstalling && downloadProgress != null,
-              isActionable: isUpdateActionable,
-              readyToInstall: isUpdateReady,
-              latestVersion: actionableVersion,
-            })}
-          </Button>
-        </View>
+            </Button>
+          </View>
+        </SettingsRow>
       </View>
     </>
   );
@@ -1613,8 +1611,9 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   }, [guardNavigation, isCompactLayout, router, view]);
 
   const handleBackToWorkspace = useCallback(() => {
-    guardNavigation(() => returnFromSettings({ kind: "root" }));
-  }, [guardNavigation]);
+    const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
+    guardNavigation(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
+  }, [guardNavigation, isCompactLayout, sortedHosts.length]);
 
   // A plugin's page draws its own header; the compact back header names the plugin.
   const pluginPage = useMemo((): { serverId: string; subject: PluginPageSubject } | null => {
@@ -1773,9 +1772,12 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   // Mobile root: full-screen sidebar-as-list.
   if (isCompactLayout && view.kind === "root") {
     return (
-      <View style={styles.container} onLayout={onContentLayout}>
+      <View style={[styles.container, COMPACT_ROOT_TOUCH_STYLE]} onLayout={onContentLayout}>
         <BackHeader title={t("settings.title")} onBack={handleBackToWorkspace} />
-        <ScrollView style={styles.scrollView} contentContainerStyle={insetBottomStyle}>
+        <ScrollView
+          style={[styles.scrollView, COMPACT_ROOT_TOUCH_STYLE]}
+          contentContainerStyle={insetBottomStyle}
+        >
           <SettingsSidebar
             view={view}
             onSelectSection={handleSelectSection}
@@ -1852,8 +1854,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
-  aboutErrorText: {
-    color: theme.colors.palette.red[300],
+  aboutUpdateHint: {
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     marginTop: theme.spacing[1],
   },
@@ -1906,6 +1908,11 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const FLEX_1_STYLE = { flex: 1 } as const;
+// Compact /settings root only scrolls vertically, so allow vertical browser
+// panning while leaving horizontal edge swipes to MobileGestureWrapper on web.
+const COMPACT_ROOT_TOUCH_STYLE = isWeb
+  ? ({ touchAction: "pan-y" } as unknown as ViewStyle)
+  : undefined;
 
 const desktopStyles = StyleSheet.create({
   row: {

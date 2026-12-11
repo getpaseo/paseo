@@ -171,7 +171,7 @@ describe("panel-store wide navigation overlay", () => {
     expect(usePanelStore.getState().mobilePanel.immediate).toBe(true);
   });
 
-  it("publishes panel commands while the sidebar is suspended so settings transitions animate", () => {
+  it("publishes panel commands across overlay open and close transitions", () => {
     const panels = usePanelStore.getState();
     panels.showMobileAgentList();
     const targets: string[] = [];

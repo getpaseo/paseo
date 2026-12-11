@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import { createSettingsPresentation } from "./model";
 import {
   attachSettingsNativeTransitions,
   attachSettingsRootBackGuard,
@@ -72,8 +70,6 @@ function createTestNavigationAdapter() {
 }
 
 describe("settings content presentation", () => {
-  const origin: ActiveWorkspaceSelection = { serverId: "host-a", workspaceId: "ws-origin" };
-
   it("presents web Settings content only when focused", () => {
     let presentCalls = 0;
     presentSettingsWebContent({
@@ -141,82 +137,55 @@ describe("settings content presentation", () => {
     expect(adapter.transitionListenerCount("transitionEnd")).toBe(0);
   });
 
-  it("intercepts compact native root Back/POP during an active sidebar visit", () => {
-    const settings = createSettingsPresentation();
+  it("opens the sidebar over compact native Settings root on Back when closed", () => {
     const adapter = createTestNavigationAdapter();
-    let panel: { target: "agent" | "agent-list"; revision: number } = {
-      target: "agent-list",
-      revision: 1,
-    };
-    settings.syncSettledPanel(panel);
-    settings.beginSidebarVisit(origin);
-    settings.presentContent();
-    panel = { target: "agent", revision: 2 };
-    settings.syncSettledPanel(panel);
-
-    const navigated: ActiveWorkspaceSelection[] = [];
+    let sidebarOpen = false;
+    let openCalls = 0;
     const detachBack = attachSettingsRootBackGuard({
       isWebPlatform: false,
       isRoot: true,
       isCompact: true,
+      canOpenSidebar: true,
       navigation: adapter.navigation,
-      onRequestClose: () =>
-        settings.beginSidebarClose({
-          panel,
-          openSidebar: () => {
-            panel = { target: "agent-list", revision: 3 };
-            return 3;
-          },
-        }),
-      onNavigateToWorkspace: (destination) => navigated.push(destination),
+      isSidebarOpen: () => sidebarOpen,
+      onOpenSidebar: () => {
+        openCalls += 1;
+        sidebarOpen = true;
+      },
     });
 
     expect(adapter.emitBeforeRemove("NAVIGATE")).toBe(false);
+    expect(adapter.emitBeforeRemove("POP_TO")).toBe(false);
+    expect(openCalls).toBe(0);
+
     expect(adapter.emitBeforeRemove("GO_BACK")).toBe(true);
-    expect(settings.store.getState().sidebarReturn?.phase).toBe("closing");
-    expect(navigated).toEqual([]);
+    expect(openCalls).toBe(1);
+    expect(sidebarOpen).toBe(true);
 
+    // When the sidebar is already open, beforeRemove does not block removal.
+    expect(adapter.emitBeforeRemove("POP")).toBe(false);
+    expect(openCalls).toBe(1);
+
+    sidebarOpen = false;
     expect(adapter.emitBeforeRemove("POP")).toBe(true);
-    expect(navigated).toEqual([]);
-
-    // Once settled open, completes immediately on Back and restores normal removal.
-    const completingSettings = createSettingsPresentation();
-    completingSettings.syncSettledPanel({ target: "agent-list", revision: 1 });
-    completingSettings.beginSidebarVisit(origin);
-    const immediateAdapter = createTestNavigationAdapter();
-    const detachImmediate = attachSettingsRootBackGuard({
-      isWebPlatform: false,
-      isRoot: true,
-      isCompact: true,
-      navigation: immediateAdapter.navigation,
-      onRequestClose: () =>
-        completingSettings.beginSidebarClose({
-          panel: { target: "agent-list", revision: 1 },
-          openSidebar: () => 2,
-        }),
-      onNavigateToWorkspace: (destination) => navigated.push(destination),
-    });
-    expect(immediateAdapter.emitBeforeRemove("GO_BACK")).toBe(true);
-    expect(completingSettings.store.getState().sidebarReturn?.phase).toBe("completing");
-    expect(navigated).toEqual([origin]);
-    expect(immediateAdapter.emitBeforeRemove("GO_BACK")).toBe(false);
+    expect(openCalls).toBe(2);
 
     detachBack();
-    detachImmediate();
   });
 
-  it("does not guard detail screens, wide layouts, or web", () => {
+  it("does not guard detail screens, wide layouts, hostless state, or web", () => {
     const adapter = createTestNavigationAdapter();
     for (const input of [
-      { isWebPlatform: true, isRoot: true, isCompact: true },
-      { isWebPlatform: false, isRoot: false, isCompact: true },
-      { isWebPlatform: false, isRoot: true, isCompact: false },
+      { isWebPlatform: true, isRoot: true, isCompact: true, canOpenSidebar: true },
+      { isWebPlatform: false, isRoot: false, isCompact: true, canOpenSidebar: true },
+      { isWebPlatform: false, isRoot: true, isCompact: false, canOpenSidebar: true },
+      { isWebPlatform: false, isRoot: true, isCompact: true, canOpenSidebar: false },
     ]) {
       const detach = attachSettingsRootBackGuard({
         ...input,
         navigation: adapter.navigation,
-        onRequestClose: () => ({ kind: "none" }),
-        onNavigateToWorkspace: () => {},
+        isSidebarOpen: () => false,
+        onOpenSidebar: () => {},
       });
       expect(adapter.beforeRemoveListenerCount()).toBe(0);
       detach();

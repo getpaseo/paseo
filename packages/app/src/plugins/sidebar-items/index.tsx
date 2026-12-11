@@ -17,7 +17,7 @@ import {
 } from "@/components/sidebar/sidebar-popover";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
 import { openPluginScreen } from "../navigation";
@@ -93,21 +93,17 @@ function PluginSidebarItemHost({
   const pathname = usePathname();
   const routeParams = useGlobalSearchParams();
   const { plugin, item } = selectPluginSidebarTarget(group, hostIdFromPathname(pathname));
-  const client = useHostRuntimeClient(plugin.serverId);
   const toast = useToast();
   // The content outlives `open` so the surface can play its exit and native sheet teardown.
   const [popover, setPopover] = useState<PopoverContent | null>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const environment = useMemo<PluginEnvironment | null>(
-    () =>
-      client
-        ? {
-            installation: plugin,
-            toast,
-            state: createPluginClientStateSource(plugin.serverId),
-          }
-        : null,
-    [client, plugin, toast],
+  const environment = useMemo<PluginEnvironment>(
+    () => ({
+      installation: plugin,
+      toast,
+      state: createPluginClientStateSource(plugin.serverId),
+    }),
+    [plugin, toast],
   );
   const showPopover = useCallback((content: PopoverContent | null) => {
     // A function passed to a state setter is an updater, so wrap the component.
@@ -117,7 +113,6 @@ function PluginSidebarItemHost({
   const handleOpenChange = useCallback((open: boolean) => {
     if (!open) setPopoverOpen(false);
   }, []);
-  if (!environment) return null;
   return (
     <SurfaceErrorBoundary
       installation={plugin}
