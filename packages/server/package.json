@@ -176,10 +176,10 @@
     "@types/qrcode": "1.5.6",
     "@types/uuid": "9.0.8",
     "@types/ws": "8.18.1",
-    "@vitest/ui": "4.1.6",
+    "@vitest/ui": "4.1.12",
     "cross-env": "10.1.0",
     "tsx": "4.21.0",
-    "vitest": "4.1.6"
+    "vitest": "4.1.12"
   },
   "overrides": {
     "lightningcss": "1.30.1"

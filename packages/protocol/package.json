@@ -52,7 +52,7 @@
     "@types/node": "20.19.37",
     "@types/semver": "7.8.0",
     "typescript": "5.9.3",
-    "vitest": "4.1.7",
+    "vitest": "4.1.12",
     "zod-aot": "0.20.4"
   }
 }

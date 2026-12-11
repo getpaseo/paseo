@@ -177,7 +177,9 @@
     "react-native-worklets": "0.10.4",
     "tiny-async-pool": {
       "semver@^5": "5.7.2"
-    }
+    },
+    "tinypool": "2.1.2",
+    "vite": "7.3.3"
   },
   "engines": {
     "node": ">=22.16.0"
