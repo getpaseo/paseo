@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { access, readdir, rm } from "node:fs/promises";
+import { access, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -205,11 +205,13 @@ const TRANSIENT_REMOVE_ERRORS = new Set<string>(
 const TRANSIENT_REMOVE_WINDOW_MS = 3_000;
 const TRANSIENT_REMOVE_PAUSE_MS = 100;
 
-async function removeCopy(directory: string): Promise<void> {
-  const deadline = Date.now() + TRANSIENT_REMOVE_WINDOW_MS;
+async function retryTransientRemoveError(
+  deadline: number,
+  attempt: () => Promise<void>,
+): Promise<void> {
   for (;;) {
     try {
-      await rm(directory, { recursive: true, force: true });
+      await attempt();
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -217,6 +219,27 @@ async function removeCopy(directory: string): Promise<void> {
       await delay(TRANSIENT_REMOVE_PAUSE_MS);
     }
   }
+}
+
+// rm deletes the marker in the copy root before it reaches a file that is still locked deeper
+// down, and prune skips a directory with neither the marker nor the temporary prefix. So the copy
+// first gets a temporary name: a delete that then fails partway leaves a directory the next prune
+// deletes. A rename that fails leaves the copy and its marker as they were.
+async function removeCopy(directory: string): Promise<void> {
+  const deadline = Date.now() + TRANSIENT_REMOVE_WINDOW_MS;
+  const name = path.basename(directory);
+  let doomed = directory;
+  if (!name.startsWith(TEMP_PREFIX)) {
+    doomed = path.join(path.dirname(directory), `${TEMP_PREFIX}${name}-${randomUUID()}`);
+    try {
+      await retryTransientRemoveError(deadline, () => rename(directory, doomed));
+    } catch (error) {
+      // Another prune can move the same copy after we read its marker.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+  }
+  await retryTransientRemoveError(deadline, () => rm(doomed, { recursive: true, force: true }));
 }
 
 export interface PruneTerminalWorkerRuntimesResult {
