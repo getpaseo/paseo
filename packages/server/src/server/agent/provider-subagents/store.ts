@@ -232,7 +232,6 @@ export class ProviderSubagentStore {
     const child = await this.timeline.getChild(childScope(parentAgentId, subagentId));
     return child && !child.retired ? child.descriptor : null;
   }
-  }
 
   /**
    * Archives finished children under `parentAgentId` in one timeline commit, skipping any still
