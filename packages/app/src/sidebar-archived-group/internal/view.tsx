@@ -19,8 +19,6 @@ import {
 } from "@/archived-workspaces";
 import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import { SidebarGroupLink } from "@/components/sidebar/sidebar-group-link";
-import { useSidebarListRowsCutOff } from "@/components/sidebar/sidebar-list-scroll";
-import { EdgeFade } from "@/components/ui/edge-fade";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -129,7 +127,6 @@ export function SidebarArchivedGroup({
       <View style={reservedStyle} />
       <View style={styles.overlay} pointerEvents="box-none">
         <View style={styles.aboveDock} pointerEvents="box-none">
-          {group ? <CutOffFade cover={expanded ? travel : 0} /> : null}
           {children}
         </View>
         {group ? (
@@ -179,76 +176,59 @@ function ArchivedDock({
   const hasBody = shown.rows.length > 0 || shown.showMore;
   return (
     <View style={styles.dock} pointerEvents="box-none" testID="sidebar-archived-group">
-      <View style={styles.headerGround}>
+      <View style={[styles.headerGround, !hasBody && styles.dockEdge]}>
         <SidebarSectionHeader
           title={t("sidebar.archived.title")}
           icon={Archive}
           collapsed={!expanded}
           onToggle={onToggle}
-          ruled={!hasBody}
+          ruled={false}
           chevron="trailing"
           opens="up"
           testID="sidebar-archived-section-header"
         />
       </View>
-      {hasBody ? (
-        <View style={revealStyles.clip} pointerEvents="box-none">
-          <RevealSheet
-            phase={sheet.phase}
-            from={sheet.from}
-            travel={sheet.travel}
-            onClosed={sheet.onClosed}
-          >
-            <SidebarSectionBody
-              first={shown.rows.length > 0 ? "row" : "link"}
-              last={shown.showMore ? "link" : "row"}
-              opens="up"
-            >
-              {shown.rows.map((workspace) => (
-                <ArchivedRow
-                  key={workspace.key}
-                  workspace={workspace}
-                  project={projects.get(workspace.key)}
-                  hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
-                  selected={
-                    selection?.serverId === workspace.serverId &&
-                    selection.workspaceId === workspace.workspaceId
-                  }
-                  onNavigate={onNavigate}
-                  onMeasure={onMeasure}
-                />
-              ))}
-              {shown.showMore ? (
-                <SidebarGroupLink
-                  label={t("sidebar.archived.showAll")}
-                  onPress={onShowMore}
-                  testID="sidebar-archived-show-more"
-                />
-              ) : null}
-            </SidebarSectionBody>
-          </RevealSheet>
-        </View>
-      ) : null}
+      <View style={revealStyles.clip} pointerEvents="box-none">
+        <RevealSheet
+          phase={sheet.phase}
+          from={sheet.from}
+          travel={sheet.travel}
+          onClosed={sheet.onClosed}
+        >
+          {hasBody ? (
+            <View style={styles.sheet} testID="sidebar-archived-rows">
+              <SidebarSectionBody
+                first={shown.rows.length > 0 ? "row" : "link"}
+                last={shown.showMore ? "link" : "row"}
+                opens="up"
+              >
+                {shown.rows.map((workspace) => (
+                  <ArchivedRow
+                    key={workspace.key}
+                    workspace={workspace}
+                    project={projects.get(workspace.key)}
+                    hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
+                    selected={
+                      selection?.serverId === workspace.serverId &&
+                      selection.workspaceId === workspace.workspaceId
+                    }
+                    onNavigate={onNavigate}
+                    onMeasure={onMeasure}
+                  />
+                ))}
+                {shown.showMore ? (
+                  <SidebarGroupLink
+                    label={t("sidebar.archived.showAll")}
+                    onPress={onShowMore}
+                    testID="sidebar-archived-show-more"
+                  />
+                ) : null}
+              </SidebarSectionBody>
+            </View>
+          ) : null}
+        </RevealSheet>
+      </View>
     </View>
-  );
-}
-
-/**
- * Dissolves the list's last visible rows into Archived's top edge when rows run on out of sight
- * under it, so a row cut by the edge reads as more to come. `cover` is how far the open group
- * reaches above the list's bottom.
- */
-function CutOffFade({ cover }: { cover: number }) {
-  const cutOff = useSidebarListRowsCutOff(cover);
-  if (!cutOff) return null;
-  return (
-    <EdgeFade
-      edge="bottom"
-      solidFraction={0}
-      backdrop="surfaceSidebar"
-      style={styles.fade}
-      testID="sidebar-list-cut-off-fade"
-    />
   );
 }
 
@@ -345,7 +325,7 @@ function RevealSheet({
       pointerEvents={closing ? "none" : "box-none"}
       aria-hidden={closing}
     >
-      <View style={styles.sheet}>{children}</View>
+      {children}
     </Animated.View>
   );
 }
@@ -388,13 +368,7 @@ const styles = StyleSheet.create((theme) => ({
   aboveDock: {
     flex: 1,
     minHeight: 0,
-  },
-  fade: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: theme.spacing[6],
+    zIndex: 1,
   },
   // It covers the list's bottom while open. A sidebar too short for even one row clips the dock
   // at its space rather than letting it draw over the footer. The dock itself is clear, so the
@@ -408,13 +382,17 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     overflow: "hidden",
   },
-  // The list's horizontal inset, so the rows line up with the ones above; the header reaches back
-  // through it to draw its rule edge to edge.
+  // The list's horizontal inset, so the rows line up with the ones above.
   headerGround: {
     paddingHorizontal: theme.spacing[2],
     backgroundColor: theme.colors.surfaceSidebar,
   },
-  // The rows, with the section rule on their top edge in place of the header's.
+  // The dock's top edge over the list, edge to edge: on the header while no rows are up.
+  dockEdge: {
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+  },
+  // The rows, with the dock's top edge on them while they are up.
   sheet: {
     paddingHorizontal: theme.spacing[2],
     borderTopWidth: 1,

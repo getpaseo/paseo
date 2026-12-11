@@ -183,6 +183,12 @@ describe("thumbnail route", () => {
       "image/webp",
       "webp",
     ],
+    [
+      592,
+      "https://github.com/acme/example/raw/0123456789abcdef0123456789abcdef01234567/assets/preview.png",
+      "image/avif,image/webp",
+      "avif",
+    ],
     [592, source, "image/png,image/*;q=0.8", undefined],
   ] as const)(
     "transforms a registered screenshot at %s from %s for %s",
@@ -251,6 +257,22 @@ describe("thumbnail route", () => {
       "http://cdn.jsdelivr.net/preview.png",
       "https://user:pass@cdn.jsdelivr.net/preview.png",
       "https://cdn.jsdelivr.net:8080/preview.png",
+      "https://github.com/acme/example/blob/main/preview.png",
+      "https://github.com/acme/example/releases/download/v1.0.0/preview.png",
+      "https://github.com/acme/example/raw/main",
+      "https://github.com/acme/example/raw/main/",
+      "https://github.com/acme/example/raw/main//preview.png",
+      "https://github.com/acme/example/raw/main/%2e%2e/releases/preview.png",
+      "https://github.com/acme/example/raw/main/dir%2fpreview.png",
+      "https://github.com/acme/example/raw/main/dir%5cpreview.png",
+      "https://github.com/../acme/example/raw/main/preview.png",
+      "https://github.com/acme/example/blob/%2e%2e/raw/main/preview.png",
+      "https://github.com\\acme\\example\\raw\\main\\preview.png",
+      "https://gist.github.com/acme/12345/raw/abc/preview.png",
+      "https://github.com.evil.test/acme/example/raw/main/preview.png",
+      "http://github.com/acme/example/raw/main/preview.png",
+      "https://user:pass@github.com/acme/example/raw/main/preview.png",
+      "https://github.com:8443/acme/example/raw/main/preview.png",
     ].map(
       (url) =>
         [
@@ -347,5 +369,17 @@ describe("thumbnail route", () => {
       imageFetch().fetchImage,
     );
     expect(badHostResponse.status).toBe(400);
+  });
+
+  it("emits thumbnail srcSet for github.com raw media URLs and rejects non-raw github.com URLs", () => {
+    const rawUrl =
+      "https://github.com/acme/example/raw/0123456789abcdef0123456789abcdef01234567/preview.png";
+    expect(pluginCardScreenshot(plugin.id, rawUrl)).toEqual({
+      src: `/plugins/thumb/592/${encodeURIComponent(rawUrl)}?plugin=acme%2Fexample`,
+      srcSet: `/plugins/thumb/592/${encodeURIComponent(rawUrl)}?plugin=acme%2Fexample 1x, /plugins/thumb/1184/${encodeURIComponent(rawUrl)}?plugin=acme%2Fexample 2x`,
+    });
+
+    const blobUrl = "https://github.com/acme/example/blob/main/preview.png";
+    expect(pluginCardScreenshot(plugin.id, blobUrl)).toEqual({ src: blobUrl });
   });
 });

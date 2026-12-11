@@ -93,13 +93,16 @@ function isRefreshAgentRequestMessage(message: string): boolean {
   }
 }
 
-async function isSidebarFooterHitTestable(page: Page): Promise<boolean> {
+/** The open phone sidebar's More button takes a press at its centre: nothing paints over it. */
+async function isPhoneSidebarMoreHitTestable(page: Page): Promise<boolean> {
   return page.evaluate(() => {
-    const footer = document.querySelector('[data-testid="sidebar-footer"]');
-    if (!(footer instanceof HTMLElement)) return false;
-    const rect = footer.getBoundingClientRect();
+    const more = [...document.querySelectorAll('[data-testid="sidebar-more"]')].find(
+      (element) => element.getBoundingClientRect().width > 0,
+    );
+    if (!(more instanceof HTMLElement)) return false;
+    const rect = more.getBoundingClientRect();
     const topEl = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    return Boolean(topEl && footer.contains(topEl));
+    return Boolean(topEl && more.contains(topEl));
   });
 }
 
@@ -168,12 +171,13 @@ test.describe("Workspace archive undo", () => {
     await archiveFromRowButton(page, worktree.workspaceId);
 
     // The archive brings the Archived group, docked above the footer. The toast is anchored to
-    // the list's bottom edge, which is the group's top.
+    // the list's bottom edge, which is the group's top: its bar, while it is closed and shows no
+    // row.
     await expect(page.getByTestId("sidebar-archived-section-header")).toBeVisible();
     const [toastBox, footerBox, archivedBox] = await Promise.all([
       page.getByTestId("workspace-archived-toast").boundingBox(),
       page.getByTestId("sidebar-footer").boundingBox(),
-      page.getByTestId("sidebar-archived-group").boundingBox(),
+      page.getByTestId("sidebar-archived-section-header").boundingBox(),
     ]);
     if (!toastBox || !footerBox || !archivedBox)
       throw new Error("Toast or its anchor is not laid out");
@@ -540,9 +544,8 @@ test.describe("Workspace archive undo", () => {
       const desktopViewport = page.viewportSize() ?? { width: 1280, height: 720 };
       await page.setViewportSize({ width: 390, height: 720 });
       await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
-      const sidebarFooter = page.getByTestId("sidebar-footer").first();
-      await expect(sidebarFooter).toBeVisible();
-      await expect.poll(() => isSidebarFooterHitTestable(page)).toBe(true);
+      await expect(page.locator('[data-testid="sidebar-more"]:visible')).toBeVisible();
+      await expect.poll(() => isPhoneSidebarMoreHitTestable(page)).toBe(true);
       await page.setViewportSize(desktopViewport);
       await expect(page.getByTestId("workspace-recovery-action")).toBeVisible();
 

@@ -23,10 +23,13 @@ import { ScorecardGlanceCard } from "./plugin-scorecard";
 import {
   authorGitHubUrl,
   authorNpmUrl,
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
   formatPluginDate,
   getAuthor,
-  getCategory,
   npmUrl,
+  type PluginCategory,
   type PluginDetail,
   pluginFundingLinks,
   pluginSafeHttpsUrl,
@@ -212,14 +215,22 @@ function displayHost(url: string): string {
   }
 }
 
-function SidebarDetailsCard({ plugin, now }: { plugin: PluginDetail; now: string }) {
+function SidebarDetailsCard({
+  plugin,
+  categories: registryCategories = FALLBACK_CATEGORIES,
+  now,
+}: {
+  plugin: PluginDetail;
+  categories?: readonly PluginCategory[];
+  now: string;
+}) {
   const { t } = useTranslation();
   const locale = useLocale();
   const localize = useLocalizePath();
   const platforms = formatPlatforms(plugin.review?.platforms, t);
   const categories = plugin.categories
-    .map((slug) => getCategory(slug))
-    .filter((slug): slug is NonNullable<typeof slug> => slug !== null);
+    .map((slug) => findCategory(slug, registryCategories))
+    .filter((entry): entry is PluginCategory => entry !== null);
 
   return (
     <div className="rounded-xl border border-hairline bg-card p-4">
@@ -267,11 +278,11 @@ function SidebarDetailsCard({ plugin, now }: { plugin: PluginDetail; now: string
         <div className="mt-3.5 flex flex-wrap gap-1.5 border-t border-hairline pt-3">
           {categories.map((category) => (
             <a
-              key={category}
-              href={localize(categoryHref(category))}
+              key={category.slug}
+              href={localize(categoryHref(category.slug))}
               className="rounded-full border border-hairline bg-surface-subtle px-2.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:border-hairline-strong hover:text-foreground"
             >
-              {t(`plugins.categories.${category}.label`)}
+              {categoryLabel(category, t)}
             </a>
           ))}
         </div>
@@ -352,12 +363,14 @@ function SidebarAuthorCard({
 
 export function PluginDetailSidebar({
   plugin,
+  categories,
   now,
   authorPluginCount,
   scorecardActive,
   onOpenScorecard,
 }: {
   plugin: PluginDetail;
+  categories?: readonly PluginCategory[];
   now: string;
   authorPluginCount: number;
   scorecardActive: boolean;
@@ -372,7 +385,7 @@ export function PluginDetailSidebar({
           onOpenScorecard={onOpenScorecard}
         />
       </div>
-      <SidebarDetailsCard plugin={plugin} now={now} />
+      <SidebarDetailsCard plugin={plugin} categories={categories} now={now} />
       <SidebarAuthorCard plugin={plugin} authorPluginCount={authorPluginCount} />
     </aside>
   );

@@ -27,12 +27,12 @@ async function openWorkspace(page: Page, workspaceId: string): Promise<void> {
   await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
 }
 
-// Focus mode hides the sidebar, which unmounts every workspace row. That is the state that used to
-// make the sidebar-owned rename dialog unreachable. A collapsed section no longer does it: the open
-// workspace's row stays under the folded header.
+// Focus mode hides the sidebar so every workspace row is off-screen (`RegionSlot` hides it via
+// `display: none` while preserving sidebar state). That is the state where Command Center rename
+// must still work through the global rename host rather than a visible sidebar row.
 async function enterFocusMode(page: Page, workspaceId: string): Promise<void> {
   await runCommand(page, "focus", "Toggle focus mode");
-  await expect(workspaceRow(page, workspaceId)).toHaveCount(0, { timeout: 10_000 });
+  await expect(workspaceRow(page, workspaceId)).toBeHidden({ timeout: 10_000 });
 }
 
 async function leaveFocusMode(page: Page, workspaceId: string): Promise<void> {

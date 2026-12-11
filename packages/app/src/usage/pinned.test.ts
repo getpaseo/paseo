@@ -5,7 +5,6 @@ import {
   choosePinnedUsageLayout,
   resolvePinnedUsage,
   resolveUsageSidebarItem,
-  usageSummaryRowLines,
   type PinnedUsageSource,
   type PinnedUsageValue,
 } from "./pinned";
@@ -136,21 +135,6 @@ describe("resolveUsageSidebarItem", () => {
     expect(
       resolveUsageSidebarItem({ hostPending: false, reportsSettled: true, sources: [] }),
     ).toEqual({ kind: "entry" });
-  });
-});
-
-describe("usageSummaryRowLines", () => {
-  it("reserves the remembered lines until the summary is measured", () => {
-    expect(usageSummaryRowLines({ measured: null, reserved: 2, complete: false })).toBe(2);
-  });
-
-  it("keeps the remembered two lines while a partial summary fits on one", () => {
-    expect(usageSummaryRowLines({ measured: 1, reserved: 2, complete: false })).toBe(2);
-    expect(usageSummaryRowLines({ measured: 2, reserved: 1, complete: false })).toBe(2);
-  });
-
-  it("follows the complete summary", () => {
-    expect(usageSummaryRowLines({ measured: 1, reserved: 2, complete: true })).toBe(1);
   });
 });
 

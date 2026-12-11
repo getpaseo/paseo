@@ -4,6 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
 import type { PluginExecutionApprovals } from "./execution-approval/store";
 import type { PluginRegistry } from "./registry";
+import type { ServerChannel } from "./server-channel";
 import { pluginSettingsKey, pluginSettingsPrefix } from "./settings/query";
 
 type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
@@ -11,6 +12,7 @@ type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[numbe
 interface CatalogSyncInput {
   serverId: string;
   client: DaemonClient;
+  channel?: ServerChannel;
   audio: Pick<AudioEngine, "play">;
   connected: boolean;
   /** `null` while `server_info` has not yet arrived for this host. */
@@ -21,7 +23,7 @@ interface CatalogSyncInput {
     PluginRegistry,
     "installCatalog" | "getSnapshot" | "removeHost" | "setCatalogStatus"
   > &
-    Partial<Pick<PluginRegistry, "isCompatible" | "pruneDisallowed">>;
+    Partial<Pick<PluginRegistry, "getCatalogStatus" | "isCompatible" | "pruneDisallowed">>;
   approvals?: Pick<
     PluginExecutionApprovals,
     "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"
@@ -33,6 +35,7 @@ interface CatalogSyncInput {
 export function syncPluginCatalog({
   serverId,
   client,
+  channel,
   audio,
   connected,
   supported,
@@ -53,18 +56,19 @@ export function syncPluginCatalog({
     registry.setCatalogStatus(serverId, "ready");
     return () => {};
   }
-  // A dropped socket reconnects on the same client, so installations keep rendering offline.
-  // Keep enforcing local block decisions immediately while disconnected.
+  // A dropped socket reconnects or fails over to a new client, so installations and pending
+  // approvals stay intact offline. Keep enforcing local block decisions immediately.
   if (!connected) {
-    approvals?.clearHostPending(serverId);
     return (
       approvals?.subscribe(() => {
         registry.pruneDisallowed?.(serverId);
       }) ?? (() => {})
     );
   }
-  registry.setCatalogStatus(serverId, "loading");
-  const installationOptions = { client, audio };
+  if (registry.getCatalogStatus?.(serverId) !== "ready") {
+    registry.setCatalogStatus(serverId, "loading");
+  }
+  const installationOptions = { client, channel, audio };
   let cancelled = false;
   const abortController = new AbortController();
   let latestCatalog: CatalogPlugin[] | null = null;
@@ -105,7 +109,9 @@ export function syncPluginCatalog({
   function refresh(replacePluginId?: string) {
     refreshQueue = refreshQueue.then(async () => {
       if (cancelled) return undefined;
-      registry.setCatalogStatus(serverId, "loading");
+      if (registry.getCatalogStatus?.(serverId) !== "ready") {
+        registry.setCatalogStatus(serverId, "loading");
+      }
       await prepareProviderIcons();
       if (cancelled) return undefined;
       try {
@@ -136,7 +142,9 @@ export function syncPluginCatalog({
         registry.setCatalogStatus(serverId, "ready");
       } catch (error) {
         if (!cancelled) {
-          registry.setCatalogStatus(serverId, "error");
+          if (registry.getCatalogStatus?.(serverId) !== "ready") {
+            registry.setCatalogStatus(serverId, "error");
+          }
           console.warn(`[Plugins] Failed to load catalog for ${serverId}`, error);
         }
       }
@@ -193,7 +201,6 @@ export function syncPluginCatalog({
     cancelled = true;
     abortController.abort();
     unsubscribeApprovals?.();
-    approvals?.clearHostPending(serverId);
     void observation
       .release()
       .catch((error) => console.warn("[Plugins] Failed to release catalog", error));

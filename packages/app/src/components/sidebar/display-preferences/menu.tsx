@@ -7,8 +7,9 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import type { PressableStateCallbackType } from "react-native";
+import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { bySizing, TOUCH_TARGET, type SizingValue } from "@/components/ui/control-geometry";
 import Captions from "lucide-react-native/icons/captions";
 import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
@@ -18,14 +19,22 @@ import Diff from "lucide-react-native/icons/diff";
 import EyeOff from "lucide-react-native/icons/eye-off";
 import Folder from "lucide-react-native/icons/folder";
 import List from "lucide-react-native/icons/list";
+import ListFilter from "lucide-react-native/icons/list-filter";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
+import HeartPulse from "lucide-react-native/icons/heart-pulse";
 import Hourglass from "lucide-react-native/icons/hourglass";
 import Server from "lucide-react-native/icons/server";
 import Settings2 from "lucide-react-native/icons/settings-2";
 import Tag from "lucide-react-native/icons/tag";
 import Type from "lucide-react-native/icons/type";
+import {
+  iconButtonChromeHitSlop,
+  useIconButtonChromeGlyphSize,
+  useIconButtonChromeStyle,
+} from "@/components/ui/icon-button-chrome";
+import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import {
   MenuItem,
   MenuRoot,
@@ -38,7 +47,7 @@ import {
 import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
-import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useSidebarDisplayModel } from "@/components/sidebar/sidebar-model";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
 import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
@@ -69,6 +78,7 @@ import type { PluginWorkspaceRowBadgeItemGroup } from "@/plugins/workspace-row-b
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
+const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedSettings2 = withUnistyles(Settings2);
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
@@ -116,6 +126,7 @@ const ROW_ITEM_ICONS: Record<SidebarRowItem, OptionIcon> = {
   services: withUnistyles(Globe),
   labels: withUnistyles(Tag),
   waitingCount: withUnistyles(Hourglass),
+  heartbeats: withUnistyles(HeartPulse),
 };
 
 // These mark how much of the row an option spends, not what CI is, so they are the shapes each
@@ -162,6 +173,7 @@ const ROW_ITEM_LABEL_KEYS: Record<SidebarRowItem, string> = {
   services: "sidebar.display.show.services",
   labels: "sidebar.display.show.labels",
   waitingCount: "sidebar.display.show.waitingCount",
+  heartbeats: "sidebar.display.show.heartbeats",
 };
 
 const CHECKS_DISPLAY_LABEL_KEYS: Record<SidebarChecksDisplay, string> = {
@@ -183,27 +195,36 @@ const TRAILING_LABEL_KEYS: Record<SidebarTrailingChoice, string> = {
  * be, and it grew a row for each host on top of that.
  */
 /** The trigger's square box; the header that holds it centres it on the trailing glyph rail. */
-export const SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE = 28;
+export const SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE = {
+  touch: TOUCH_TARGET,
+  pointer: 28,
+} satisfies SizingValue;
 
-export function SidebarDisplayPreferencesMenu(): ReactElement {
+function renderTriggerIcon({ hovered }: { hovered: boolean }) {
+  return (
+    <View style={[styles.triggerVisual, hovered && styles.triggerHovered]}>
+      <ThemedSettings2 size={14} uniProps={mutedIconMapping} />
+    </View>
+  );
+}
+
+export function SidebarDisplayPreferencesMenu({
+  variant = "section",
+}: {
+  variant?: "section" | "capsule";
+} = {}): ReactElement {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
+  const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
+  const capsuleGlyphSize = useIconButtonChromeGlyphSize("floating", true);
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
   // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
-  const { allProjects, resolvedProjectFilters, workspaceSortSupported } = useSidebarModel();
+  const { allProjects, resolvedProjectFilters, workspaceSortSupported } = useSidebarDisplayModel();
   const { labels } = useWorkspaceLabelProjection();
   const [managerOpen, setManagerOpen] = useState(false);
   const openManager = useCallback(() => setManagerOpen(true), []);
   const closeManager = useCallback(() => setManagerOpen(false), []);
-
-  const triggerStyle = useCallback(
-    ({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.trigger,
-      hovered && styles.triggerHovered,
-    ],
-    [],
-  );
 
   const sortChoice = resolveSidebarSort(preferences.grouping, preferences.workspaceSort);
   const showHostFilter = hosts.length > 1;
@@ -328,14 +349,26 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
   return (
     <>
       <MenuRoot compactMode="sheet">
-        <MenuTrigger
-          style={triggerStyle}
-          accessibilityRole={isWeb ? undefined : "button"}
-          accessibilityLabel={t("sidebar.display.trigger")}
-          testID="sidebar-display-preferences-menu"
-        >
-          <ThemedSettings2 size={14} uniProps={mutedIconMapping} />
-        </MenuTrigger>
+        {variant === "capsule" ? (
+          <MenuTrigger
+            style={capsuleButtonStyle}
+            hitSlop={iconButtonChromeHitSlop("floating")}
+            accessibilityRole={isWeb ? undefined : "button"}
+            accessibilityLabel={t("sidebar.display.trigger")}
+            testID="sidebar-display-preferences-menu"
+          >
+            <ThemedListFilter size={capsuleGlyphSize} uniProps={foregroundIconColorMapping} />
+          </MenuTrigger>
+        ) : (
+          <MenuTrigger
+            style={styles.trigger}
+            accessibilityRole={isWeb ? undefined : "button"}
+            accessibilityLabel={t("sidebar.display.trigger")}
+            testID="sidebar-display-preferences-menu"
+          >
+            {renderTriggerIcon}
+          </MenuTrigger>
+        )}
         {/* Host, project, and label pages grow with the host's data, so the popover has to
             scroll once they outgrow the window. A sheet already scrolls; without this the wide
             presentation clipped every row past the bottom edge. */}
@@ -885,9 +918,20 @@ function HostFilterPage({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Touch grows into a 44x40 hit target above and onto the 36pt bar without moving the glyph off
+  // the title midline or overlapping the project row below.
   trigger: {
-    width: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
-    height: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
+    width: bySizing(SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE),
+    height: bySizing({ touch: 40, pointer: 28 }),
+    marginTop: bySizing({ touch: -20, pointer: 0 }),
+    marginBottom: bySizing({ touch: -4, pointer: 0 }),
+    paddingTop: bySizing({ touch: 16, pointer: 0 }),
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  triggerVisual: {
+    width: 28,
+    height: 28,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.md,
