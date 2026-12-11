@@ -7887,7 +7887,11 @@ test("setAgentParent does not deadlock with concurrent parent archive when child
   await childReadEntered;
 
   const archivePromise = manager.archiveAgent(parent.id);
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  // Flush microtasks so archiveAgent acquires parent's lifecycle lane and queues
+  // behind setAgentParent on the hierarchy lock before releasing childReadGate.
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
   releaseChildRead();
 
   const [reattachResult, archiveResult] = await Promise.allSettled([
@@ -8015,23 +8019,72 @@ test("concurrent opposing setAgentParent calls on disjoint endpoints cannot pers
   await manager.setAgentParent(b.id, { parentAgentId: a.id, localServerId: "srv_local" });
   await manager.setAgentParent(d.id, { parentAgentId: c.id, localServerId: "srv_local" });
 
-  // Delay the first ancestor lookup on D so without hierarchy serialization both
-  // A -> D and C -> B would observe acyclic snapshots and persist A -> D -> C -> B -> A.
-  const originalGet = storage.get.bind(storage);
-  let delayedFirstD = false;
-  const getSpy = vi.spyOn(storage, "get").mockImplementation(async (id) => {
-    if (!delayedFirstD && id === d.id) {
-      delayedFirstD = true;
-      await new Promise((resolve) => setTimeout(resolve, 30));
-    }
-    return originalGet(id);
+  // Pause A -> D right before persisting its label update — AFTER it has already
+  // completed its ancestor walk (D -> C -> null). Without hierarchy serialization
+  // covering validation + commit, C -> B starts reading concurrently, finishes its
+  // own ancestor walk (B -> A -> null) against stale A, and both moves commit a
+  // 4-cycle (A -> D -> C -> B -> A). With hierarchy serialization, C -> B cannot
+  // begin reading until A -> D commits and releases the hierarchy lock.
+  let aReachedCommit!: () => void;
+  const aCommitReady = new Promise<void>((resolve) => {
+    aReachedCommit = resolve;
+  });
+  let releaseACommit!: () => void;
+  const aCommitGate = new Promise<void>((resolve) => {
+    releaseACommit = resolve;
+  });
+  let cObservedStaleA!: () => void;
+  const cWalkedToStaleA = new Promise<void>((resolve) => {
+    cObservedStaleA = resolve;
   });
 
-  const results = await Promise.allSettled([
-    manager.setAgentParent(a.id, { parentAgentId: d.id, localServerId: "srv_local" }),
-    manager.setAgentParent(c.id, { parentAgentId: b.id, localServerId: "srv_local" }),
-  ]);
+  let pausedAOnce = false;
+  let aPausedBeforeCommit = false;
+  let cEnteredWhileAPaused = false;
+
+  const originalGet = storage.get.bind(storage);
+  const getSpy = vi.spyOn(storage, "get").mockImplementation(async (id) => {
+    if (aPausedBeforeCommit && id === c.id) {
+      cEnteredWhileAPaused = true;
+    }
+    const record = await originalGet(id);
+    if (aPausedBeforeCommit && cEnteredWhileAPaused && id === a.id) {
+      cObservedStaleA();
+    }
+    return record;
+  });
+
+  const originalUpsert = storage.upsert.bind(storage);
+  const upsertSpy = vi.spyOn(storage, "upsert").mockImplementation(async (record) => {
+    if (!pausedAOnce && record.id === a.id && record.labels[PARENT_AGENT_ID_LABEL] === d.id) {
+      pausedAOnce = true;
+      aPausedBeforeCommit = true;
+      aReachedCommit();
+      await aCommitGate;
+      aPausedBeforeCommit = false;
+    }
+    return originalUpsert(record);
+  });
+
+  const moveAD = manager.setAgentParent(a.id, { parentAgentId: d.id, localServerId: "srv_local" });
+  await aCommitReady;
+
+  const moveCB = manager.setAgentParent(c.id, { parentAgentId: b.id, localServerId: "srv_local" });
+  // Flush microtasks so C -> B either queues behind the hierarchy lock (serialized)
+  // or immediately enters setAgentParentUnlocked and calls storage.get(c.id) (unserialized).
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
+  if (cEnteredWhileAPaused) {
+    // Unserialized (or commit-only locked): let C -> B finish walking B -> A -> null
+    // before A -> D writes so the cycle race is reproduced deterministically.
+    await cWalkedToStaleA;
+  }
+  releaseACommit();
+
+  const results = await Promise.allSettled([moveAD, moveCB]);
   getSpy.mockRestore();
+  upsertSpy.mockRestore();
 
   const fulfilled = results.filter((r) => r.status === "fulfilled");
   const rejected = results.filter((r) => r.status === "rejected");
