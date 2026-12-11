@@ -11,6 +11,7 @@ import {
   computeGithubNextInterval,
   createGitHubService,
   parseStatusCheckRollup,
+  probeGitHubHost,
   type GitHubCommandRunner,
   type GitHubCommandRunnerOptions,
   type CurrentPullRequestStatus,
@@ -118,6 +119,7 @@ function createFakeGitHubCliFixture(input: {
   remoteUrl: string;
   authStatusSucceeds?: boolean;
   authStatusMode?: "success" | "unauthenticated" | "transient-once";
+  hostLogin?: "yes" | "no" | "unsupported";
 }): FakeGitHubCliFixture {
   const previousPath = process.env.PATH;
   const previousLog = process.env.GH_TEST_LOG;
@@ -139,10 +141,25 @@ function createFakeGitHubCliFixture(input: {
     `#!/bin/sh
 AUTH_STATUS_MODE=${JSON.stringify(authStatusMode)}
 AUTH_STATUS_STATE=${JSON.stringify(authStatusStatePath)}
+HOST_LOGIN=${JSON.stringify(input.hostLogin ?? "yes")}
 printf '%s|%s\\n' "$*" "\${GH_HOST:-}" >> "$GH_TEST_LOG"
 if [ "$1" = "--version" ]; then
   echo "gh version test"
   exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  case "$HOST_LOGIN" in
+    yes)
+      echo "gho_test"
+      exit 0
+      ;;
+    unsupported)
+      echo "unknown flag: --hostname" >&2
+      exit 1
+      ;;
+  esac
+  echo "no oauth token found for $4" >&2
+  exit 1
 fi
 if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$5" = "user" ]; then
   case "$AUTH_STATUS_MODE" in
@@ -5153,8 +5170,46 @@ describe("ForgeService", () => {
         const log = readFakeGitHubCliLog(fixture.logPath);
         // Only the host probe ran. No repository command reached GitHub.
         expect(log.filter((line) => !line.startsWith("--version|"))).toEqual([
+          "auth token --hostname github.acme.internal|",
           "api --hostname github.acme.internal --silent user|",
         ]);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "does not treat a host without a gh login as GitHub Enterprise",
+    async () => {
+      vi.useRealTimers();
+      // Some self-hosted servers answer 200 to any path, including an anonymous /api/v3/user.
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://git.example.test/team/demo.git",
+        authStatusSucceeds: true,
+        hostLogin: "no",
+      });
+      try {
+        await expect(probeGitHubHost("git.example.test")).resolves.toBe(false);
+        const log = readFakeGitHubCliLog(fixture.logPath);
+        expect(log.some((line) => line.startsWith("api --hostname "))).toBe(false);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "keeps probing GitHub Enterprise with a gh that has no auth token command",
+    async () => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://github.acme.internal/acme/repo.git",
+        authStatusSucceeds: true,
+        hostLogin: "unsupported",
+      });
+      try {
+        await expect(probeGitHubHost("github.acme.internal")).resolves.toBe(true);
       } finally {
         fixture.dispose();
       }
