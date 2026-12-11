@@ -9,8 +9,6 @@ import {
   type Locator,
 } from "./fixtures";
 import registry from "./registry.fixture.json" with { type: "json" };
-import { CATEGORIES } from "../src/plugins/categories";
-import copy from "../src/i18n/resources/en.json" with { type: "json" };
 
 async function openPlugins(page: Page) {
   await page.goto("/plugins");
@@ -674,8 +672,8 @@ test.describe("registry fixture layout", () => {
       await expect(pluginCards(page, "Featured")).toHaveText([/Dracula/, /Herald/, /launchd Jobs/]);
     });
 
-    const categoriesWithCounts = CATEGORIES.map(
-      (slug) => new RegExp(`^${copy.plugins.categories[slug].label}\\s*\\d+$`),
+    const categoriesWithCounts = registry.categories.map(
+      ({ label }) => new RegExp(`^${label}\\s*\\d+$`),
     );
     await test.step("lists the nine categories in order with counts, and the newest plugins first", async () => {
       const categories = page.getByRole("region", { name: "Categories" });

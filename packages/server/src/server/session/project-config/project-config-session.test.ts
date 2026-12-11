@@ -8,6 +8,7 @@ import { ProjectConfigSession, type ProjectConfigSessionHost } from "./project-c
 import { statPaseoConfigPath } from "../../../utils/paseo-config-file.js";
 import type { PersistedProjectRecord } from "../../workspace-registry.js";
 import type { SessionOutboundMessage } from "../../messages.js";
+import { startGitCommandMetrics, stopGitCommandMetrics } from "../../../utils/run-git-command.js";
 
 const tempDirs: string[] = [];
 
@@ -290,5 +291,49 @@ describe("ProjectConfigSession", () => {
         },
       },
     ]);
+  });
+
+  test("read and write avoid redundant projectRegistry.list calls and repeated git spawns", async () => {
+    const repoRoot = makeRoot();
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot });
+    execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repoRoot });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoRoot });
+    writeFileSync(join(repoRoot, "paseo.json"), JSON.stringify({ worktree: { setup: "npm ci" } }));
+    execFileSync("git", ["add", "paseo.json"], { cwd: repoRoot });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoRoot });
+
+    let listCount = 0;
+    const emitted: SessionOutboundMessage[] = [];
+    const subsystem = new ProjectConfigSession({
+      host: { emit: (msg) => emitted.push(msg) },
+      projectRegistry: {
+        list: async () => {
+          listCount += 1;
+          return [projectRecord(repoRoot)];
+        },
+      },
+      logger: pino({ level: "silent" }),
+    });
+
+    startGitCommandMetrics();
+    await subsystem.handleReadProjectConfigRequest({
+      type: "read_project_config_request",
+      requestId: "r-first",
+      repoRoot,
+    });
+    const firstGitMetrics = stopGitCommandMetrics();
+    expect(listCount).toBe(1);
+    expect(firstGitMetrics.commands.length).toBeLessThanOrEqual(1);
+
+    startGitCommandMetrics();
+    await subsystem.handleReadProjectConfigRequest({
+      type: "read_project_config_request",
+      requestId: "r-second",
+      repoRoot,
+    });
+    const secondGitMetrics = stopGitCommandMetrics();
+    expect(listCount).toBe(2);
+    expect(secondGitMetrics.commands).toHaveLength(0);
+    expect(emitted).toHaveLength(2);
   });
 });
