@@ -3640,6 +3640,52 @@ describe("PiRpcAgentClient", () => {
     ]);
   });
 
+  test.each([
+    { name: "Final session name", expectedTitle: "Final session name" },
+    { name: "  重构登录模块  ", expectedTitle: "重构登录模块" },
+    { name: undefined, expectedTitle: undefined },
+    { name: "   ", expectedTitle: undefined },
+  ])("imports the native Pi session name: $name", async ({ name, expectedTitle }) => {
+    const root = mkdtempSync(path.join(tmpdir(), "paseo-pi-import-name-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const cwd = path.join(root, "workspace");
+    mkdirSync(cwd);
+    const sessionFile = path.join(root, "session.jsonl");
+    const firstPrompt = "The first prompt is not the session name";
+    const transcript = `${[
+      { type: "session", version: 3, id: "named-session", cwd },
+      { type: "session_info", name: "An older name from the import preview" },
+      { type: "message", message: { role: "user", content: firstPrompt } },
+      { type: "custom", customType: "padding", data: "a".repeat(70 * 1024) },
+      { type: "session_info", name: "Final session name" },
+      { type: "custom", customType: "padding", data: "b".repeat(270 * 1024) },
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n")}\n`;
+    writeFileSync(sessionFile, transcript);
+    const pi = new FakePi();
+    pi.queueSessionSetup((session) => {
+      session.state.sessionName = name;
+      session.messages = [{ role: "user", content: firstPrompt }];
+    });
+    const client = new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: pi });
+    const imported = await client.importSession(
+      { providerHandleId: sessionFile, cwd },
+      { config: createConfig({ cwd }), storedConfig: createConfig({ cwd }) },
+    );
+    onTestFinished(() => imported.session.close());
+
+    expect(imported.config.title).toBe(expectedTitle);
+    expect(imported.timeline).toEqual([
+      expect.objectContaining({
+        item: expect.objectContaining({ type: "user_message", text: firstPrompt }),
+      }),
+    ]);
+    expect(pi.recordedLaunches).toHaveLength(1);
+    expect(pi.latestSession().sessionNameRequests).toEqual([]);
+    expect(readFileSync(sessionFile, "utf8")).toBe(transcript);
+  });
+
   test("imports JSONL sessions with the recorded model and thinking level", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "paseo-pi-import-config-"));
     const cwd = path.join(root, "workspace");

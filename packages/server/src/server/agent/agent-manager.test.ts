@@ -6637,6 +6637,61 @@ test("importProviderSession imports the selected session without listing and pub
   expect((await storage.get(imported.id))?.title).toBe("Trace provider imports");
 });
 
+test.each([
+  { nativeName: "Named Pi session", expectedTitle: "Named Pi session" },
+  { nativeName: undefined, expectedTitle: "First prompt fallback" },
+])(
+  "imports a Pi title and retains local renames on reload: $nativeName",
+  async ({ nativeName, expectedTitle }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-pi-import-title-"));
+    const sessionFile = join(workdir, "session.jsonl");
+    writeFileSync(
+      sessionFile,
+      `${JSON.stringify({ type: "session", version: 3, id: "named-pi-session", cwd: workdir })}\n`,
+    );
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const runtime = new FakePi();
+    runtime.queueSessionSetup((session) => {
+      session.state.sessionName = nativeName;
+      session.messages = [{ role: "user", content: "First prompt fallback" }];
+    });
+    const manager = new AgentManager({
+      clients: {
+        pi: new PiRpcAgentClient({
+          runtime,
+          logger,
+          runtimeSettings: { command: { mode: "replace", argv: [process.execPath] } },
+        }),
+      },
+      registry: storage,
+      logger,
+    });
+    let agentId: string | undefined;
+    try {
+      const imported = await manager.importProviderSession({
+        provider: "pi",
+        providerHandleId: sessionFile,
+        cwd: workdir,
+        workspaceId: "ws-pi-import-title",
+      });
+      agentId = imported.id;
+      expect((await storage.get(agentId))?.title).toBe(expectedTitle);
+
+      await manager.setTitle(agentId, "Local Paseo title");
+      runtime.queueSessionSetup((session) => {
+        session.state.sessionName = "Later native rename";
+        session.messages = [{ role: "user", content: "First prompt fallback" }];
+      });
+      await manager.reloadAgentSession(agentId);
+      expect((await storage.get(agentId))?.title).toBe("Local Paseo title");
+      expect(runtime.latestSession().sessionNameRequests).toEqual([]);
+    } finally {
+      if (agentId) await manager.closeAgent(agentId);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("reloadAgentSession passes daemon launch env through the provider launch context", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-context-"));
   const storagePath = join(workdir, "agents");
