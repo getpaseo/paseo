@@ -1306,6 +1306,10 @@ function isEphemeralTab(tab: WorkspaceTab): boolean {
 
 function stripEphemeralTabsFromNode(node: SplitNodeInternal): SplitNodeInternal {
   if (node.kind === "pane") {
+    // Older layouts stored only tab IDs. Normalize those panes before reading tabs.
+    if (!node.pane.tabs) {
+      return normalizePaneNode(node.pane) ?? createPaneNode(node.pane);
+    }
     const nextTabs = node.pane.tabs.filter((tab) => !isEphemeralTab(tab));
     if (nextTabs.length === node.pane.tabs.length) {
       return node;
