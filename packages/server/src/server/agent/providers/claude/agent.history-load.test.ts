@@ -843,6 +843,66 @@ describe("ClaudeAgentSession persisted history load", () => {
     }
   });
 
+  test("reconcile appends a background-task wake-up that Claude wrote without a new prompt", async () => {
+    const database = openTestTimelineDatabase();
+    const client = new ClaudeAgentClient({
+      logger: pino({ level: "silent" }),
+      queryFactory: () => {
+        throw new Error("history load must not start a query");
+      },
+      resolveBinary: async () => process.execPath,
+      resolveVersion: async () => "2.1.220",
+    });
+    const manager = new AgentManager({
+      clients: { claude: client },
+      logger: pino({ level: "silent" }),
+      timeline: createStoredAgentTimeline(database),
+    });
+    const notification =
+      "<task-notification>\n<task-id>bg1</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n" +
+      "<status>completed</status>\n<summary>Background command completed (exit code 0)</summary>\n" +
+      "</task-notification>";
+    const entries = [
+      { type: "user", uuid: "u1", parentUuid: null, message: { content: "start a task" } },
+      { type: "assistant", uuid: "a1", parentUuid: "u1", message: { content: "SPAWNED" } },
+    ];
+    const wakeUp = [
+      { type: "queue-operation", operation: "enqueue", content: notification },
+      { type: "queue-operation", operation: "dequeue" },
+      { type: "user", uuid: "n1", parentUuid: "a1", message: { content: notification } },
+      { type: "assistant", uuid: "a2", parentUuid: "n1", message: { content: "REPORT" } },
+    ];
+    const write = (all: object[]) =>
+      writeFileSync(transcriptPath(), all.map((entry) => JSON.stringify(entry)).join("\n"));
+    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+    write(entries);
+    const agentId = "00000000-0000-4000-8000-000000000002";
+
+    try {
+      await manager.resumeAgentFromPersistence(
+        { provider: "claude", sessionId: SESSION_ID },
+        { cwd },
+        agentId,
+      );
+      // Claude continues the session outside Paseo, then the agent is opened again.
+      await manager.closeAgent(agentId);
+      write([...entries, ...wakeUp]);
+      await manager.resumeAgentFromPersistence(
+        { provider: "claude", sessionId: SESSION_ID },
+        { cwd },
+        agentId,
+      );
+
+      const result = await manager.reconcileProviderHistory(agentId);
+
+      expect(result).toEqual({ kind: "appended" });
+      const items = await manager.getTimeline(agentId);
+      expect(items.at(-1)).toMatchObject({ type: "assistant_message", text: "REPORT" });
+    } finally {
+      await manager.closeAgent(agentId).catch(() => undefined);
+    }
+  });
+
   // chmod does not remove read access on Windows, or for root.
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "propagates EACCES on unreadable transcript without latching empty history, then succeeds on retry",

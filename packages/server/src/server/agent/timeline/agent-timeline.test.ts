@@ -1447,6 +1447,27 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     expect(texts(after.slice(before.length))).toEqual(["c", "C"]);
   });
 
+  it("appends an autonomous turn that follows the last owned prompt", async () => {
+    const { timeline } = await owned([prompt("a"), reply("working")]);
+    const notification: TimelineEntry = {
+      item: {
+        type: "tool_call",
+        callId: "task_notification_done_1",
+        name: "task_notification",
+        status: "completed",
+        error: null,
+        detail: { type: "unknown", input: null, output: null },
+      },
+    };
+    const provider = [prompt("a"), reply("working"), notification, reply("report")];
+
+    const result = await timeline.reconcileProviderHistory(scope, provider);
+
+    expect(result).toMatchObject({ kind: "appended" });
+    expect(texts(await timeline.readRows(scope))).toEqual(["a", "working", "tool_call", "report"]);
+    expect(await timeline.reconcileProviderHistory(scope, provider)).toEqual({ kind: "unchanged" });
+  });
+
   it("appends the turns the provider has after the owned conversation", async () => {
     const { timeline } = await owned([prompt("a"), reply("A")]);
     const published: TimelineCommit[][] = [];
