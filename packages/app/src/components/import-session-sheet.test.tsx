@@ -415,6 +415,9 @@ describe("ImportSessionSheet", () => {
     );
 
     await screen.findByText("No recent sessions to import.");
+    expect(
+      screen.getByText(/Cloud chat history from Claude Desktop and claude\.ai cannot be imported here/),
+    ).toBeTruthy();
   });
 
   it("shows the all-already-imported empty state when filteredAlreadyImportedCount is positive", async () => {

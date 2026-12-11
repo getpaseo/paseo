@@ -514,6 +514,8 @@ export const fr: TranslationResources = {
       noPrompt: "Aucun aperçu du prompt",
     },
     empty: {
+      sourceHint:
+        "Paseo cherche les sessions Claude Code dans les dossiers configurés sur {{host}}. L’historique des conversations en ligne de Claude Desktop et de claude.ai ne peut pas être importé ici.",
       noRecent: "Aucune session récente à importer.",
       noMatches: "Aucune session ne correspond à votre recherche.",
       alreadyImported: "Toutes les sessions récentes sont déjà importées.",

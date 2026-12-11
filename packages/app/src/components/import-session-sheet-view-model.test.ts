@@ -424,6 +424,7 @@ describe("getPromptPreview", () => {
 
 describe("computeEmptyState", () => {
   const baseInputs = {
+    claudeHost: "Test host",
     isLoadingSessions: false,
     allQueriesErrored: false,
     isQueryingProviders: true,
@@ -437,18 +438,30 @@ describe("computeEmptyState", () => {
   };
 
   it("hides the empty state while sessions are still loading", () => {
-    const result = computeEmptyState({ ...baseInputs, isLoadingSessions: true });
+    const result = computeEmptyState({
+      ...baseInputs,
+      isLoadingSessions: true,
+    });
     expect(result.showEmptyState).toBe(false);
+    expect(result.sourceHint).toBeUndefined();
   });
 
   it("hides the empty state when every query errored", () => {
-    const result = computeEmptyState({ ...baseInputs, allQueriesErrored: true });
+    const result = computeEmptyState({
+      ...baseInputs,
+      allQueriesErrored: true,
+    });
     expect(result.showEmptyState).toBe(false);
+    expect(result.sourceHint).toBeUndefined();
   });
 
   it("hides the empty state until every provider query has settled", () => {
-    const result = computeEmptyState({ ...baseInputs, allQueriesSettled: false });
+    const result = computeEmptyState({
+      ...baseInputs,
+      allQueriesSettled: false,
+    });
     expect(result.showEmptyState).toBe(false);
+    expect(result.sourceHint).toBeUndefined();
   });
 
   it("hides the empty state when there are visible entries", () => {
@@ -458,6 +471,7 @@ describe("computeEmptyState", () => {
       visibleCount: 2,
     });
     expect(result.showEmptyState).toBe(false);
+    expect(result.sourceHint).toBeUndefined();
   });
 
   it("shows the default no-sessions message when nothing is loaded and nothing is filtered", () => {
@@ -465,7 +479,12 @@ describe("computeEmptyState", () => {
     expect(result).toEqual({
       showEmptyState: true,
       emptyStateTitle: "No recent sessions to import.",
+      sourceHint: expect.stringContaining("Test host"),
     });
+  });
+
+  it("omits Claude guidance when the host has no available Claude source", () => {
+    expect(computeEmptyState({ ...baseInputs, claudeHost: null }).sourceHint).toBeUndefined();
   });
 
   it("says nothing matched when a query narrowed the list to nothing", () => {
@@ -474,6 +493,7 @@ describe("computeEmptyState", () => {
       hasQuery: true,
       totalAlreadyImportedCount: 4,
     });
+    expect(result.sourceHint).toContain("Test host");
     expect(result.emptyStateTitle).toBe("No sessions match your search.");
   });
 
@@ -482,6 +502,7 @@ describe("computeEmptyState", () => {
       ...baseInputs,
       totalAlreadyImportedCount: 4,
     });
+    expect(result.sourceHint).toBeUndefined();
     expect(result.emptyStateTitle).toBe("All recent sessions are already imported.");
   });
 
@@ -492,6 +513,7 @@ describe("computeEmptyState", () => {
       aggregatedCount: 3,
       providerLabelById: new Map([["claude", "Claude Code"]]),
     });
+    expect(result.sourceHint).toContain("Test host");
     expect(result.emptyStateTitle).toBe("No Claude Code sessions found.");
   });
 
@@ -501,6 +523,7 @@ describe("computeEmptyState", () => {
       selectedProvider: "z-ai",
       aggregatedCount: 1,
     });
+    expect(result.sourceHint).toBeUndefined();
     expect(result.emptyStateTitle).toBe("No z-ai sessions found.");
   });
 });

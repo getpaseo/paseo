@@ -514,6 +514,8 @@ export const es: TranslationResources = {
       noPrompt: "Sin vista previa inmediata",
     },
     empty: {
+      sourceHint:
+        "Paseo busca sesiones de Claude Code en las carpetas configuradas en {{host}}. Aquí no se puede importar el historial de chats en la nube de Claude Desktop ni de claude.ai.",
       noRecent: "No hay sesiones recientes para importar.",
       noMatches: "Ninguna sesión coincide con tu búsqueda.",
       alreadyImported: "Todas las sesiones recientes ya están importadas.",

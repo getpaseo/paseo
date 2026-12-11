@@ -509,6 +509,8 @@ export const ar: TranslationResources = {
       noPrompt: "لا توجد معاينة سريعة",
     },
     empty: {
+      sourceHint:
+        "يبحث Paseo عن جلسات Claude Code في المجلدات المحددة على {{host}}. لا يمكن هنا استيراد سجل محادثات Claude Desktop وclaude.ai المحفوظ في السحابة.",
       noRecent: "لا توجد جلسات حديثة لاستيرادها.",
       noMatches: "لا توجد جلسات تطابق بحثك.",
       alreadyImported: "تم بالفعل استيراد كافة الجلسات الأخيرة.",

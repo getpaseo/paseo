@@ -272,6 +272,7 @@ export function getPromptPreview(entry: FetchRecentProviderSessionEntry): string
 }
 
 export interface EmptyStateInputs {
+  claudeHost: string | null;
   isLoadingSessions: boolean;
   allQueriesErrored: boolean;
   isQueryingProviders: boolean;
@@ -287,6 +288,7 @@ export interface EmptyStateInputs {
 export function computeEmptyState(input: EmptyStateInputs): {
   showEmptyState: boolean;
   emptyStateTitle: string;
+  sourceHint?: string;
 } {
   const showEmptyState =
     !input.isLoadingSessions &&
@@ -297,17 +299,29 @@ export function computeEmptyState(input: EmptyStateInputs): {
   if (!showEmptyState) {
     return { showEmptyState, emptyStateTitle: "" };
   }
+  const sourceHint =
+    input.claudeHost &&
+    (input.selectedProvider === ALL_FILTER_VALUE || input.selectedProvider === "claude")
+      ? i18n.t("importSession.empty.sourceHint", { host: input.claudeHost })
+      : undefined;
   // A query narrowing the list to nothing is a different answer from a host with
   // nothing to import, and the recovery is different too.
   if (input.hasQuery) {
-    return { showEmptyState, emptyStateTitle: i18n.t("importSession.empty.noMatches") };
+    return {
+      showEmptyState,
+      sourceHint,
+      emptyStateTitle: i18n.t("importSession.empty.noMatches"),
+    };
   }
   const isFilteredEmpty = input.selectedProvider !== ALL_FILTER_VALUE && input.aggregatedCount > 0;
   if (isFilteredEmpty) {
     const label = input.providerLabelById.get(input.selectedProvider) ?? input.selectedProvider;
     return {
       showEmptyState,
-      emptyStateTitle: i18n.t("importSession.empty.noProviderSessions", { provider: label }),
+      sourceHint,
+      emptyStateTitle: i18n.t("importSession.empty.noProviderSessions", {
+        provider: label,
+      }),
     };
   }
   if (input.totalAlreadyImportedCount > 0) {
@@ -316,5 +330,9 @@ export function computeEmptyState(input: EmptyStateInputs): {
       emptyStateTitle: i18n.t("importSession.empty.alreadyImported"),
     };
   }
-  return { showEmptyState, emptyStateTitle: i18n.t("importSession.empty.noRecent") };
+  return {
+    showEmptyState,
+    sourceHint,
+    emptyStateTitle: i18n.t("importSession.empty.noRecent"),
+  };
 }

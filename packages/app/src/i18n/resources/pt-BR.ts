@@ -513,6 +513,8 @@ export const ptBR: TranslationResources = {
       noPrompt: "Nenhuma prévia de prompt",
     },
     empty: {
+      sourceHint:
+        "O Paseo procura sessões do Claude Code nas pastas configuradas em {{host}}. O histórico de conversas na nuvem do Claude Desktop e do claude.ai não pode ser importado aqui.",
       noRecent: "Nenhuma sessão recente para importar.",
       noMatches: "Nenhuma sessão corresponde à sua busca.",
       alreadyImported: "Todas as sessões recentes já foram importadas.",

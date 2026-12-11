@@ -514,6 +514,8 @@ export const ja: TranslationResources = {
       noPrompt: "プロンプトのプレビューなし",
     },
     empty: {
+      sourceHint:
+        "Paseo は {{host}} 上の設定済みフォルダから Claude Code のセッションを探します。Claude Desktop や claude.ai のクラウド上のチャット履歴はここにはインポートできません。",
       noRecent: "インポートする最近のセッションがありません。",
       noMatches: "検索に一致するセッションがありません。",
       alreadyImported: "最近のセッションはすでにすべてインポートされています。",

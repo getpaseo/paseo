@@ -509,6 +509,8 @@ export const zhCN: TranslationResources = {
       noPrompt: "没有 prompt 预览",
     },
     empty: {
+      sourceHint:
+        "Paseo 会在 {{host}} 上已配置的文件夹中查找 Claude Code 会话。此处无法导入 Claude Desktop 和 claude.ai 的云端聊天记录。",
       noRecent: "没有可导入的最近会话。",
       noMatches: "没有与搜索匹配的会话。",
       alreadyImported: "所有最近会话都已导入。",

@@ -510,6 +510,8 @@ export const ko: TranslationResources = {
       noPrompt: "프롬프트 미리보기 없음",
     },
     empty: {
+      sourceHint:
+        "Paseo는 {{host}}에 설정된 폴더에서 Claude Code 세션을 찾습니다. Claude Desktop과 claude.ai의 클라우드 채팅 기록은 여기로 가져올 수 없습니다.",
       noRecent: "가져올 최근 세션이 없습니다.",
       noMatches: "검색과 일치하는 세션이 없습니다.",
       alreadyImported: "최근 세션이 모두 이미 가져와졌습니다.",

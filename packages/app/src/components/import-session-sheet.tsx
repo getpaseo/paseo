@@ -300,7 +300,7 @@ function ScopeSubtitle({
   );
 }
 
-function SheetEmptyState({ title }: { title: string }) {
+function SheetEmptyState({ title, hint }: { title: string; hint?: string }) {
   const { theme } = useUnistyles();
   return (
     <View style={styles.emptyState} testID="import-session-empty-state">
@@ -308,6 +308,7 @@ function SheetEmptyState({ title }: { title: string }) {
         <Inbox size={theme.iconSize.lg} color={theme.colors.foregroundMuted} />
       </View>
       <Text style={styles.emptyStateTitle}>{title}</Text>
+      {hint ? <Text style={styles.emptyStateHint}>{hint}</Text> : null}
     </View>
   );
 }
@@ -841,7 +842,12 @@ export function ImportSessionSheet({
   const allQueriesSettled =
     isQueryingProviders &&
     queries.every((providerQuery) => !providerQuery.isLoading && !providerQuery.isPending);
-  const { showEmptyState, emptyStateTitle } = computeEmptyState({
+  const { showEmptyState, emptyStateTitle, sourceHint } = computeEmptyState({
+    claudeHost:
+      providersToFetch?.includes("claude") &&
+      !providerErrorRows.some((row) => row.provider === "claude")
+        ? hostLabel
+        : null,
     isLoadingSessions,
     allQueriesErrored,
     isQueryingProviders,
@@ -954,10 +960,10 @@ export function ImportSessionSheet({
             </Button>
           </View>
         ) : null}
-        {showEmptyState ? <SheetEmptyState title={emptyStateTitle} /> : null}
+        {showEmptyState ? <SheetEmptyState title={emptyStateTitle} hint={sourceHint} /> : null}
       </>
     ),
-    [showLoadMore, handleLoadMore, isRefreshing, t, showEmptyState, emptyStateTitle],
+    [showLoadMore, handleLoadMore, isRefreshing, t, showEmptyState, emptyStateTitle, sourceHint],
   );
   return (
     <SessionRows
@@ -1151,6 +1157,11 @@ const styles = StyleSheet.create((theme) => ({
   emptyStateIcon: {
     opacity: 0.6,
     marginBottom: theme.spacing[1],
+  },
+  emptyStateHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    textAlign: "center",
   },
   emptyStateTitle: {
     color: theme.colors.foreground,

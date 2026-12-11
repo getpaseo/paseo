@@ -508,6 +508,8 @@ export const en = {
       noPrompt: "No prompt preview",
     },
     empty: {
+      sourceHint:
+        "Paseo looks for Claude Code sessions in the configured folders on {{host}}. Cloud chat history from Claude Desktop and claude.ai cannot be imported here.",
       noRecent: "No recent sessions to import.",
       noMatches: "No sessions match your search.",
       alreadyImported: "All recent sessions are already imported.",

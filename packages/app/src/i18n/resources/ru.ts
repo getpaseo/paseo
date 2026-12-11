@@ -513,6 +513,8 @@ export const ru: TranslationResources = {
       noPrompt: "Нет промпта для предварительного просмотра",
     },
     empty: {
+      sourceHint:
+        "Paseo ищет сеансы Claude Code в настроенных папках на хосте {{host}}. Историю облачных чатов из Claude Desktop и claude.ai сюда импортировать нельзя.",
       noRecent: "Нет недавних сессий для импорта.",
       noMatches: "Нет сессий, соответствующих запросу.",
       alreadyImported: "Все недавние сессии уже импортированы.",
