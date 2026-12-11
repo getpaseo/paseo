@@ -1,5 +1,4 @@
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import { parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import { createStore } from "zustand/vanilla";
 
 interface SettingsRouteEntry {
@@ -9,32 +8,50 @@ interface SettingsRouteEntry {
 
 interface SettingsSelectionState {
   selectedServerId: string | null;
-  sidebarReturn: (ActiveWorkspaceSelection & { phase: "opening" | "covered" }) | null;
+  sidebarWorkspace: ActiveWorkspaceSelection | null;
+}
+
+export function selectSettingsSidebarWorkspace(
+  state: SettingsSelectionState,
+): ActiveWorkspaceSelection | null {
+  return state.sidebarWorkspace;
 }
 
 export function createSettingsPresentation() {
   const store = createStore<SettingsSelectionState>(() => ({
     selectedServerId: null,
-    sidebarReturn: null,
+    sidebarWorkspace: null,
   }));
   const enteredRoutes = new Map<string, string>();
   let inSettings = false;
   let sidebarOffset = 0;
   let sidebarOwner: object | null = null;
+  let awaitingContentPresentation = false;
 
-  function beginSidebarVisit(workspace: ActiveWorkspaceSelection) {
-    store.setState({ sidebarReturn: { ...workspace, phase: "opening" } });
+  function beginSidebarVisit(workspace: ActiveWorkspaceSelection | null) {
+    awaitingContentPresentation = true;
+    store.setState({
+      sidebarWorkspace: workspace
+        ? { serverId: workspace.serverId, workspaceId: workspace.workspaceId }
+        : null,
+    });
   }
 
-  function presentContent() {
-    const origin = store.getState().sidebarReturn;
-    if (origin?.phase === "opening") {
-      store.setState({ sidebarReturn: { ...origin, phase: "covered" } });
+  function presentContent(): boolean {
+    if (!awaitingContentPresentation) return false;
+    awaitingContentPresentation = false;
+    return true;
+  }
+
+  function clearSidebarVisit() {
+    awaitingContentPresentation = false;
+    if (store.getState().sidebarWorkspace !== null) {
+      store.setState({ sidebarWorkspace: null });
     }
   }
 
-  function clearSidebarReturn() {
-    if (store.getState().sidebarReturn) store.setState({ sidebarReturn: null });
+  function getSidebarWorkspace(): ActiveWorkspaceSelection | null {
+    return selectSettingsSidebarWorkspace(store.getState());
   }
 
   function attachSidebar() {
@@ -53,27 +70,18 @@ export function createSettingsPresentation() {
     };
   }
 
-  function enterRoute(
-    { key, pathname }: SettingsRouteEntry,
-    workspaceServerId: string | null,
-  ): boolean {
+  function enterRoute({ key, pathname }: SettingsRouteEntry, workspaceServerId: string | null) {
     const isSettings = pathname === "/settings" || pathname.startsWith("/settings/");
     if (!isSettings) {
-      const origin = store.getState().sidebarReturn;
-      const destination = parseHostWorkspaceRouteFromPathname(pathname);
-      const discardSidebar =
-        origin !== null &&
-        (origin.serverId !== destination?.serverId ||
-          origin.workspaceId !== destination?.workspaceId);
-      clearSidebarReturn();
+      clearSidebarVisit();
       sidebarOffset = 0;
       sidebarOwner = null;
       inSettings = false;
       enteredRoutes.clear();
-      return discardSidebar;
+      return;
     }
     // A retained route returning through Back must not replay its old host intent.
-    if (enteredRoutes.get(key) === pathname) return false;
+    if (enteredRoutes.get(key) === pathname) return;
     const isNewVisit = !inSettings;
     inSettings = true;
     enteredRoutes.set(key, pathname);
@@ -84,7 +92,6 @@ export function createSettingsPresentation() {
     } else if (isNewVisit) {
       store.setState({ selectedServerId: workspaceServerId });
     }
-    return false;
   }
 
   function selectHost(serverId: string): void {
@@ -97,7 +104,8 @@ export function createSettingsPresentation() {
     selectHost,
     attachSidebar,
     beginSidebarVisit,
-    clearSidebarReturn,
+    clearSidebarVisit,
+    getSidebarWorkspace,
     presentContent,
   };
 }

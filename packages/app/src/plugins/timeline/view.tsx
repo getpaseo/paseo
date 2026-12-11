@@ -3,8 +3,10 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import React, { type ComponentType, useMemo } from "react";
 import { Text } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { PluginTimelineStreamItem } from "@/types/stream";
 import { useInstalledPlugin } from "../registry";
@@ -51,14 +53,21 @@ function PluginTimelineItemBody({
     (candidate) => candidate.kind === item.itemKind && candidate.version === item.version,
   );
   const parsed = parseRendererData(renderer, item.data);
-  const client = useHostRuntimeClient(serverId);
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
+  const itemTimestampMs = item.timestamp.getTime();
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: createAssistantImageOccurrenceKey({ agentId, itemId: item.id }),
+      itemTimestampMs,
+    }),
+    [agentId, item.id, itemTimestampMs],
+  );
 
-  if (!plugin || !renderer || !parsed || !client) {
+  if (!plugin || !renderer || !parsed) {
     return <TimelineItemUnavailable />;
   }
 
@@ -79,7 +88,9 @@ function PluginTimelineItemBody({
   return (
     <SurfaceErrorBoundary installation={plugin} resetKey={item.data} Surface={Component}>
       <PluginInstallationProvider plugin={plugin}>
-        <Component {...props} />
+        <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+          <Component {...props} />
+        </MarkdownOccurrenceContext.Provider>
       </PluginInstallationProvider>
     </SurfaceErrorBoundary>
   );

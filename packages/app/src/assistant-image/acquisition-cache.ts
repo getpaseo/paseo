@@ -19,21 +19,35 @@ export function createAssistantImageOccurrenceKey(input: {
 
 export function createAssistantImageFilePreviewAttachmentId(input: {
   serverId?: string;
-  occurrenceKey: string;
   mimeType: string;
   path: string;
   size: number;
   modifiedAt?: string | null;
+  revision?: string | null;
+  byteFingerprint?: string | null;
   contentLength: number;
 }): string {
+  const versionParts = [
+    input.serverId ?? "unknown-server",
+    input.revision ?? "",
+    input.byteFingerprint ?? "",
+  ];
   return createPreviewAttachmentId({
     mimeType: input.mimeType,
     path: input.path,
     size: input.size,
     modifiedAt: input.modifiedAt,
     contentLength: input.contentLength,
-    contentKey: `${input.serverId ?? "unknown-server"}:${input.occurrenceKey}`,
+    contentKey: versionParts.join(":"),
   });
+}
+
+export function createAssistantImageFileReadKey(input: {
+  serverId?: string;
+  cwd: string;
+  path: string;
+}): string {
+  return `file-read:${input.serverId ?? "unknown-server"}:${input.cwd}:${input.path}`;
 }
 
 export function createAssistantImageFileAcquisitionKey(input: {

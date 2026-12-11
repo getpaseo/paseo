@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { usePanelStore } from "@/stores/panel-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import type { ArchivedWorkspace } from "./hosts";
 import { refreshArchivedWorkspaces } from "./live-hosts";
@@ -13,9 +14,12 @@ export function openArchivedWorkspace(
   const { serverId, workspaceId } = workspace;
   if (agentId) {
     navigateToAgent({ serverId, agentId, workspaceId, pin: true });
-    return;
+  } else {
+    navigateToWorkspace({ serverId, workspaceId });
   }
-  navigateToWorkspace({ serverId, workspaceId });
+  // The host's workspace list leaves an archived workspace out, so navigation defers its tab and
+  // reveals nothing: on a phone, show it over whatever was opened to choose it.
+  usePanelStore.getState().showMobileAgent();
 }
 
 /** The keys of the workspaces being unarchived, so a row that remounts still shows the restore. */

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  applyWindowsNoDefaultCurrentDirectoryInExePath,
   buildSelfNodeCommand,
   createExternalCommandProcessEnv,
   createExternalProcessEnv,
@@ -120,6 +121,31 @@ describe("paseo env contract", () => {
     });
 
     expect(env[ELECTRON_RUN_AS_NODE]).toBeUndefined();
+  });
+
+  test("sets NoDefaultCurrentDirectoryInExePath=1 on win32 unless explicitly provided", () => {
+    const winDefault: Record<string, string | undefined> = { PATH: "C:\\Windows" };
+    applyWindowsNoDefaultCurrentDirectoryInExePath(winDefault, { platform: "win32" });
+    expect(winDefault.NoDefaultCurrentDirectoryInExePath).toBe("1");
+
+    const winExplicit: Record<string, string | undefined> = {
+      PATH: "C:\\Windows",
+      NoDefaultCurrentDirectoryInExePath: "0",
+    };
+    applyWindowsNoDefaultCurrentDirectoryInExePath(winExplicit, { platform: "win32" });
+    expect(winExplicit.NoDefaultCurrentDirectoryInExePath).toBe("0");
+
+    const winLowercase: Record<string, string | undefined> = {
+      PATH: "C:\\Windows",
+      nodefaultcurrentdirectoryinexepath: "0",
+    };
+    applyWindowsNoDefaultCurrentDirectoryInExePath(winLowercase, { platform: "win32" });
+    expect(winLowercase.nodefaultcurrentdirectoryinexepath).toBe("0");
+    expect(winLowercase.NoDefaultCurrentDirectoryInExePath).toBeUndefined();
+
+    const linuxEnv: Record<string, string | undefined> = { PATH: "/usr/bin" };
+    applyWindowsNoDefaultCurrentDirectoryInExePath(linuxEnv, { platform: "linux" });
+    expect(linuxEnv.NoDefaultCurrentDirectoryInExePath).toBeUndefined();
   });
 
   test("does not use user NODE_ENV as Paseo runtime mode", () => {
