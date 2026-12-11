@@ -290,21 +290,53 @@ function buttonPages(
   });
 }
 
-function resolveButtonLabel(
-  button: { label?: string; title: string },
-  composer: boolean,
-  compact: boolean,
-): string | undefined {
-  if (composer) return button.label ?? button.title;
-  return compact ? undefined : button.label;
+function usePluginButtonOpenState({ key, open: entryOpen }: { key: number; open: boolean }) {
+  const [instanceId] = useState(() => Symbol("plugin-button-instance"));
+  const panelActive = useRetainedPanelActive();
+  const isOpen = panelActive && entryOpen && openButtonInstanceByKey.get(key) === instanceId;
+
+  useEffect(() => {
+    if (openButtonInstanceByKey.get(key) !== instanceId) return;
+    if (!entryOpen) {
+      openButtonInstanceByKey.delete(key);
+      return;
+    }
+    if (!panelActive) {
+      openButtonInstanceByKey.delete(key);
+      pluginButtonStore.setOpen(key, false);
+    }
+  }, [entryOpen, instanceId, key, panelActive]);
+
+  useEffect(
+    () => () => {
+      if (openButtonInstanceByKey.get(key) === instanceId) {
+        openButtonInstanceByKey.delete(key);
+        pluginButtonStore.setOpen(key, false);
+      }
+    },
+    [instanceId, key],
+  );
+
+  const setOpen = useCallback(
+    (open: boolean) => {
+      if (open && !panelActive) return;
+      if (open) {
+        openButtonInstanceByKey.set(key, instanceId);
+      } else if (openButtonInstanceByKey.get(key) === instanceId) {
+        openButtonInstanceByKey.delete(key);
+      }
+      pluginButtonStore.setOpen(key, open);
+    },
+    [instanceId, key, panelActive],
+  );
+
+  return { isOpen, setOpen };
 }
 
 function ButtonControl({ view }: { view: ButtonView }) {
   const { entry, props } = view;
   const { button } = entry;
-  const [instanceId] = useState(() => Symbol("plugin-button-instance"));
-  const panelActive = useRetainedPanelActive();
-  const isOpen = panelActive && entry.open && openButtonInstanceByKey.get(entry.key) === instanceId;
+  const { isOpen, setOpen } = usePluginButtonOpenState({ key: entry.key, open: entry.open });
   const composer = entry.placement === "composer";
   const disabled = button.disabled || entry.pending;
   const expanded = button.behavior.kind !== "action";
@@ -313,33 +345,10 @@ function ButtonControl({ view }: { view: ButtonView }) {
   // the label and the chevron with it.
   const chevron = expanded && (composer || !props.layout.compact);
   const Chevron = composer ? ChevronUp : ChevronDown;
-  const label = resolveButtonLabel(button, composer, props.layout.compact);
+  let label = button.label;
+  if (composer) label = button.label ?? button.title;
+  else if (props.layout.compact) label = undefined;
   const press = useCallback(() => pressButton(view, []), [view]);
-  useEffect(() => {
-    if (!entry.open && openButtonInstanceByKey.get(entry.key) === instanceId) {
-      openButtonInstanceByKey.delete(entry.key);
-    }
-  }, [entry.key, entry.open, instanceId]);
-  useEffect(
-    () => () => {
-      if (openButtonInstanceByKey.get(entry.key) === instanceId) {
-        openButtonInstanceByKey.delete(entry.key);
-        pluginButtonStore.setOpen(entry.key, false);
-      }
-    },
-    [entry.key, instanceId],
-  );
-  const setOpen = useCallback(
-    (open: boolean) => {
-      if (open) {
-        openButtonInstanceByKey.set(entry.key, instanceId);
-      } else if (openButtonInstanceByKey.get(entry.key) === instanceId) {
-        openButtonInstanceByKey.delete(entry.key);
-      }
-      pluginButtonStore.setOpen(entry.key, open);
-    },
-    [entry.key, instanceId],
-  );
   const headerStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) =>
       headerButtonStyle(props.layout.compact, { hovered, pressed, open: isOpen }, disabled),
@@ -452,7 +461,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
           <Text style={styles.tooltipLabel}>{button.title}</Text>
         </TooltipContent>
       </Tooltip>
-      {expanded && panelActive ? (
+      {expanded ? (
         <PluginPopoverSurface
           sheetTitle={button.title}
           side={composer ? "top" : "bottom"}
