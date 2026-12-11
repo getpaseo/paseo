@@ -6,6 +6,7 @@ import { ar } from "./resources/ar";
 import { en } from "./resources/en";
 import { es } from "./resources/es";
 import { fr } from "./resources/fr";
+import { it as italian } from "./resources/it";
 import { ja } from "./resources/ja";
 import { ko } from "./resources/ko";
 import { ptBR } from "./resources/pt-BR";
@@ -175,6 +176,7 @@ describe("translation resources", () => {
     expect(canonicalKeys(ar)).toEqual(englishKeys);
     expect(canonicalKeys(es)).toEqual(englishKeys);
     expect(canonicalKeys(fr)).toEqual(englishKeys);
+    expect(canonicalKeys(italian)).toEqual(englishKeys);
     expect(canonicalKeys(ja)).toEqual(englishKeys);
     expect(canonicalKeys(ko)).toEqual(englishKeys);
     expect(canonicalKeys(ptBR)).toEqual(englishKeys);
@@ -192,7 +194,7 @@ describe("translation resources", () => {
   });
 
   it("says the heartbeat count in the selected language for every count", async () => {
-    const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
+    const locales = { ar, es, fr, it: italian, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
     const i18n = createInstance();
     await i18n.init({
       compatibilityJSON: "v4",
@@ -221,6 +223,7 @@ describe("translation resources", () => {
     expect(countMatchingEnglishStrings(ar)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(es)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(fr)).toBeLessThan(maxFallbackStrings);
+    expect(countMatchingEnglishStrings(italian)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(ja)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(ko)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(ptBR)).toBeLessThan(maxFallbackStrings);
@@ -229,7 +232,7 @@ describe("translation resources", () => {
   });
 
   it("localizes the pull request empty state in every supported language", () => {
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, italian, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.panels.pullRequest.emptyTitle).not.toBe(en.panels.pullRequest.emptyTitle);
       expect(resource.panels.pullRequest.emptyDescription).not.toBe(
         en.panels.pullRequest.emptyDescription,
@@ -241,6 +244,7 @@ describe("translation resources", () => {
     expect(findInterpolationMismatches(ar)).toEqual([]);
     expect(findInterpolationMismatches(es)).toEqual([]);
     expect(findInterpolationMismatches(fr)).toEqual([]);
+    expect(findInterpolationMismatches(italian)).toEqual([]);
     expect(findInterpolationMismatches(ja)).toEqual([]);
     expect(findInterpolationMismatches(ko)).toEqual([]);
     expect(findInterpolationMismatches(ptBR)).toEqual([]);
@@ -353,6 +357,14 @@ describe("translation resources", () => {
         en.sidebar.statusGroupAccessibility,
       );
     }
+  });
+
+  it("keeps Italian check count phrases correct for singular and plural counts", () => {
+    const count = italian.workspace.git.pr.checksOverview.count;
+    expect(count.failure).toBe("{{count}} con esito negativo");
+    expect(count.manual).toBe("{{count}} con esecuzione manuale");
+    expect(count.success).toBe("{{count}} con esito positivo");
+    expect(count.ignored).toBe("{{count}} senza esecuzione");
   });
 
   it("keeps local connection fallback errors translated", () => {
@@ -877,18 +889,18 @@ describe("translation resources", () => {
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
   });
 
-  it("registers the proper-noun Nikus theme label across all 9 locales", () => {
-    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+  it("registers the proper-noun Nikus theme label across all locales", () => {
+    for (const resource of [en, ar, es, fr, italian, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.settings.appearance.theme.options.nikus).toBe("Nikus");
     }
   });
 
-  it("localizes project removal danger zone keys across all 9 locales", () => {
+  it("localizes project removal danger zone keys across all supported non-English locales", () => {
     expect(en.settings.project.dangerZone).toBe("Danger zone");
     expect(en.settings.project.removeHint).toBe(
       "Removes this project from Paseo without deleting files on disk",
     );
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, italian, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
       expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
     }
