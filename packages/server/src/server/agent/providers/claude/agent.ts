@@ -13,11 +13,15 @@ import { LRUCache } from "lru-cache";
 import stripAnsi from "strip-ansi";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { bypassApprovesAsk } from "./bypass-approval.js";
+import { AcpFormElicitation } from "@getpaseo/plugin/internal/form-elicitation";
 import {
   type AgentDefinition,
   type CanUseTool,
+  type ElicitationRequest,
+  type ElicitationResult,
   type HookCallback,
   type McpServerConfig as ClaudeSdkMcpServerConfig,
+  type OnElicitation,
   type PermissionMode,
   type PermissionResult,
   type PermissionUpdate,
@@ -1001,11 +1005,75 @@ export function extractUserMessageText(content: unknown): string | null {
   return combined.length > 0 ? combined : null;
 }
 
-interface PendingPermission {
-  request: AgentPermissionRequest;
-  resolve: (result: PermissionResult) => void;
-  reject: (error: Error) => void;
-  cleanup?: () => void;
+type PendingPermission =
+  | {
+      kind: "tool";
+      request: AgentPermissionRequest;
+      resolve: (result: PermissionResult) => void;
+      reject: (error: Error) => void;
+      cleanup?: () => void;
+    }
+  | {
+      /** An MCP server asking the user mid-task. It settles with an MCP result, never throws. */
+      kind: "elicitation";
+      request: AgentPermissionRequest;
+      answer: (response: AgentPermissionResponse) => ElicitationResult;
+      resolve: (result: ElicitationResult) => void;
+      cleanup?: () => void;
+    };
+
+/** Deny maps to decline, and deny with interrupt to cancel, as for Codex MCP elicitations. */
+function declineElicitation(response: AgentPermissionResponse): ElicitationResult {
+  return { action: response.behavior === "deny" && response.interrupt ? "cancel" : "decline" };
+}
+
+/**
+ * An MCP server's request as a permission card. A form with fields is a question card, mapped by
+ * the form mapper ACP providers use. A form without fields asks for approval, so it is a tool card
+ * whose Accept sends empty content. Null for a link request or a form the mapper cannot show.
+ */
+function buildClaudeElicitationPermission(
+  requestId: string,
+  elicitation: ElicitationRequest,
+): Omit<Extract<PendingPermission, { kind: "elicitation" }>, "resolve"> | null {
+  if (elicitation.mode === "url") return null;
+  const schema = elicitation.requestedSchema;
+  const properties = schema?.properties;
+  const serverLabel = elicitation.displayName ?? elicitation.serverName;
+  if (
+    typeof properties === "object" &&
+    properties !== null &&
+    Object.keys(properties).length === 0
+  ) {
+    return {
+      kind: "elicitation",
+      request: {
+        id: requestId,
+        provider: "claude",
+        name: "MCPElicitation",
+        kind: "tool",
+        title: elicitation.title ?? `MCP approval: ${serverLabel}`,
+        // No input: the message is the whole request, and the card already shows it.
+        description: elicitation.message,
+      },
+      answer: (response) =>
+        response.behavior === "allow"
+          ? { action: "accept", content: {} }
+          : declineElicitation(response),
+    };
+  }
+  const form = AcpFormElicitation.parse(
+    { mode: "form", message: elicitation.message, requestedSchema: schema },
+    { toolName: "MCPElicitation" },
+  );
+  if (!form) return null;
+  return {
+    kind: "elicitation",
+    request: { id: requestId, provider: "claude", ...form.request },
+    // The mapper declines an answer the form cannot use.
+    answer: (response) =>
+      response.behavior === "allow" ? form.answer(response) : declineElicitation(response),
+  };
 }
 
 type ToolUseClassification = "generic" | "command" | "file_change";
@@ -3385,6 +3453,17 @@ class ClaudeAgentSession implements AgentSession {
     for (const [requestId, pending] of this.pendingPermissions) {
       this.pendingPermissions.delete(requestId);
       pending.cleanup?.();
+      if (pending.kind === "elicitation") {
+        this.settleElicitation(
+          pending,
+          { action: "decline" },
+          {
+            behavior: "deny",
+            message: STEER_SUPERSEDED_PERMISSION_MESSAGE,
+          },
+        );
+        continue;
+      }
       pending.resolve(
         this.resolveDeniedPermission(pending.request, {
           behavior: "deny",
@@ -3398,6 +3477,12 @@ class ClaudeAgentSession implements AgentSession {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {
       throw new Error(`No pending permission request with id '${requestId}'`);
+    }
+
+    if (pending.kind === "elicitation") {
+      this.pendingPermissions.delete(requestId);
+      this.settleElicitation(pending, pending.answer(response), response);
+      return;
     }
 
     // Before the delete below, so a rejected answer leaves the request pending
@@ -4314,6 +4399,8 @@ class ClaudeAgentSession implements AgentSession {
       allowDangerouslySkipPermissions: true,
       agents: this.defaults?.agents,
       canUseTool: this.handlePermissionRequest,
+      // Without this the SDK declines every MCP elicitation before the user sees it.
+      onElicitation: this.handleElicitationRequest,
       pathToClaudeCodeExecutable: claudeBinary,
       // Use Claude Code preset system prompt and load CLAUDE.md files
       // Append provider-agnostic system prompts for agents.
@@ -6094,6 +6181,7 @@ class ClaudeAgentSession implements AgentSession {
       }
 
       this.pendingPermissions.set(requestId, {
+        kind: "tool",
         request,
         resolve,
         reject,
@@ -6101,6 +6189,77 @@ class ClaudeAgentSession implements AgentSession {
       });
     });
   };
+
+  /** An MCP server asking the user mid-task, shown as a permission card until answered. */
+  private handleElicitationRequest: OnElicitation = async (elicitation, options) => {
+    // Internal agents have no chat to show a card in.
+    if (this.config.internal === true) {
+      return { action: "decline" };
+    }
+    const requestId = `permission-${randomUUID()}`;
+    const permission = buildClaudeElicitationPermission(requestId, elicitation);
+    if (!permission) {
+      this.logger.info(
+        { serverName: elicitation.serverName, mode: elicitation.mode ?? "form" },
+        "Declining an MCP elicitation Paseo cannot show",
+      );
+      return { action: "decline" };
+    }
+
+    return await new Promise<ElicitationResult>((resolve) => {
+      const pending: Extract<PendingPermission, { kind: "elicitation" }> = {
+        ...permission,
+        resolve,
+      };
+      this.pushEvent({
+        type: "permission_requested",
+        provider: "claude",
+        request: pending.request,
+      });
+      if (this.permissionClearingSteerUuids.size > 0) {
+        this.settleElicitation(
+          pending,
+          { action: "decline" },
+          {
+            behavior: "deny",
+            message: STEER_SUPERSEDED_PERMISSION_MESSAGE,
+          },
+        );
+        return;
+      }
+      if (options.signal.aborted) {
+        this.settleElicitation(pending, { action: "cancel" });
+        return;
+      }
+      const onAbort = () => {
+        if (this.pendingPermissions.get(requestId) !== pending) return;
+        this.pendingPermissions.delete(requestId);
+        this.settleElicitation(pending, { action: "cancel" });
+      };
+      options.signal.addEventListener("abort", onAbort, { once: true });
+      pending.cleanup = () => options.signal.removeEventListener("abort", onAbort);
+      this.pendingPermissions.set(requestId, pending);
+    });
+  };
+
+  /** Answers the MCP server and closes the card. */
+  private settleElicitation(
+    pending: Extract<PendingPermission, { kind: "elicitation" }>,
+    result: ElicitationResult,
+    resolution: AgentPermissionResponse = {
+      behavior: "deny",
+      message: "Permission request canceled",
+    },
+  ): void {
+    pending.cleanup?.();
+    this.pushEvent({
+      type: "permission_resolved",
+      provider: "claude",
+      requestId: pending.request.id,
+      resolution,
+    });
+    pending.resolve(result);
+  }
 
   private enqueueTimeline(item: AgentTimelineItem) {
     this.pushEvent({ type: "timeline", item, provider: "claude" });
@@ -6232,7 +6391,11 @@ class ClaudeAgentSession implements AgentSession {
   private rejectAllPendingPermissions(error: Error) {
     for (const [id, pending] of this.pendingPermissions) {
       pending.cleanup?.();
-      pending.reject(error);
+      if (pending.kind === "elicitation") {
+        pending.resolve({ action: "cancel" });
+      } else {
+        pending.reject(error);
+      }
       this.pendingPermissions.delete(id);
       this.pushEvent({
         type: "permission_resolved",
