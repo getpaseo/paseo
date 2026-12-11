@@ -125,7 +125,12 @@ export type {
   PluginNewWorkspaceItemContribution,
   PluginNewWorkspaceItemProps,
 } from "./new-workspace.js";
-export { useRpc, useSubscription, type PluginSubscriptionState } from "./rpc-context.js";
+export {
+  useHostRpc,
+  useRpc,
+  useSubscription,
+  type PluginSubscriptionState,
+} from "./rpc-context.js";
 export type {
   PluginSubscribeOptions,
   PluginSubscriptionClosed,
