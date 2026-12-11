@@ -1158,20 +1158,23 @@ async function verifyRoutedHostBrowsing({ page, targetServer, targetUrl }) {
   };
 }
 
-async function createMcpClient({ daemonPort, password, callerAgentId }) {
+async function createMcpClient({ daemonPort, password, paseoHome, callerAgentId }) {
   const url = new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`);
   if (callerAgentId) {
     url.searchParams.set("callerAgentId", callerAgentId);
   }
+  const token =
+    password ??
+    (paseoHome ? fs.readFileSync(path.join(paseoHome, "local-credential"), "utf8").trim() : null);
   const transport = new StreamableHTTPClientTransport(
     url,
-    password ? { requestInit: { headers: { Authorization: `Bearer ${password}` } } } : undefined,
+    token ? { requestInit: { headers: { Authorization: `Bearer ${token}` } } } : undefined,
   );
   return await experimental_createMCPClient({ transport });
 }
 
-async function createMcpCallerAgent({ daemonPort, password, workspaceId }) {
-  const client = await createMcpClient({ daemonPort, password });
+async function createMcpCallerAgent({ daemonPort, password, paseoHome, workspaceId }) {
+  const client = await createMcpClient({ daemonPort, password, paseoHome });
   try {
     const response = await client.callTool({
       name: "create_agent",
@@ -1210,6 +1213,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   localDaemonPort,
   localDaemonPassword,
   remoteDaemonPort,
+  remoteHome,
   sharedWorkspaceId,
   targetUrl,
   runtimeDir,
@@ -1224,6 +1228,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   });
   const remoteAgentId = await createMcpCallerAgent({
     daemonPort: remoteDaemonPort,
+    paseoHome: remoteHome,
     workspaceId: sharedWorkspaceId,
   });
 
@@ -1234,6 +1239,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   });
   const remoteClient = await createMcpClient({
     daemonPort: remoteDaemonPort,
+    paseoHome: remoteHome,
     callerAgentId: remoteAgentId,
   });
 
@@ -1876,6 +1882,7 @@ async function main() {
       localDaemonPort,
       localDaemonPassword,
       remoteDaemonPort,
+      remoteHome,
       sharedWorkspaceId,
       targetUrl,
       runtimeDir,

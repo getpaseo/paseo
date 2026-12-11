@@ -10,13 +10,16 @@ import {
   expectHostBadgeName,
   expectHostBadgeTinted,
   expectHostSelectorStatusIcon,
+  expectHostsSettingsOpen,
   expectNoHostBadge,
   leaveHostAppearanceSettings,
+  manageHostsButton,
   openHostAppearanceSettings,
   reloadPreservingHostRegistry,
   renameHostFromSettings,
   waitForConnectedHost,
 } from "../support/helpers/hosts";
+import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import {
   type IsolatedHostDaemon,
   startIsolatedHostDaemon,
@@ -173,7 +176,7 @@ test("customizes a host badge and preserves its appearance after reload", async 
 });
 
 base(
-  "activates Add host from the sidebar host picker via Arrow+Enter and click",
+  "the sidebar host picker adds a host or opens the Hosts settings, by keyboard and click",
   async ({ page }) => {
     await gotoAppShell(page);
     const trigger = page.getByTestId("sidebar-hosts-trigger");
@@ -201,5 +204,33 @@ base(
     await expect(addHostOption).toBeVisible();
     await addHostOption.click();
     await expect(addConnectionDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(addConnectionDialog).toBeHidden();
+
+    await base.step("the list keeps focus on open, and Tab moves to the cog and back", async () => {
+      await trigger.click();
+      await expect(manageHostsButton(page)).toBeVisible();
+      await expect(listbox).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(manageHostsButton(page)).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(listbox).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(manageHostsButton(page)).toBeFocused();
+    });
+
+    await base.step("Enter on the cog opens Hosts, not the highlighted option", async () => {
+      await page.keyboard.press("Enter");
+      await expectHostsSettingsOpen(page);
+      await expect(addConnectionDialog).toHaveCount(0);
+    });
+
+    await base.step("clicking the cog opens Hosts", async () => {
+      await clickSettingsBackToWorkspace(page);
+      await trigger.click();
+      await manageHostsButton(page).click();
+      await expectHostsSettingsOpen(page);
+      await expect(addConnectionDialog).toHaveCount(0);
+    });
   },
 );

@@ -210,4 +210,26 @@ describe("desktop attachment files", () => {
     await Promise.all([w1Sweep, w2QueuedSweep, w2Read]);
     await expect(readFile(preview.path)).resolves.toEqual(Buffer.from([9, 8, 7]));
   });
+
+  it("finds existing managed attachments and returns null when missing", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+
+    await expect(
+      manager.findManagedAttachmentFile({ attachmentId: "att_missing", extension: ".png" }, 1),
+    ).resolves.toBeNull();
+
+    const written = await manager.writeAttachmentBytes(
+      { attachmentId: "att_present", bytes: new Uint8Array([1, 2, 3, 4]), extension: ".png" },
+      1,
+    );
+
+    await expect(
+      manager.findManagedAttachmentFile({ attachmentId: "att_present", extension: ".png" }, 1),
+    ).resolves.toEqual({
+      path: written.path,
+      byteSize: 4,
+    });
+  });
 });

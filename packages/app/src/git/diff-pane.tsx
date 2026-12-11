@@ -34,7 +34,7 @@ import { type ParsedDiffFile } from "@/git/use-diff-query";
 import type { ChangesState } from "@/panels/changes/state";
 import { defaultChangesState } from "@/panels/changes/state";
 import { ReviewCommentSheet, ReviewFeedbackAction } from "@/review";
-import { DiffDocument, type WorkingDiffMode } from "@/git/diff-document";
+import { DiffDocument, useDiffScrollStateRef, type WorkingDiffMode } from "@/git/diff-document";
 import { ChangedFilesTree } from "@/git/changed-files-tree";
 import { JUMP_TO_FILE_CLEARANCE, JumpToFile } from "@/git/jump-to-file";
 import {
@@ -96,6 +96,7 @@ import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
@@ -709,7 +710,7 @@ function ChangesPullRequestLink({ model }: { model: ChangesPullRequestLinkModel 
           return (
             <>
               <ToolbarLabelTriggerIcon>
-                <PullRequestStateIcon state={model.state} size={14} strokeWidth={1.5} />
+                <PullRequestStateIcon state={model.state} size={14} />
               </ToolbarLabelTriggerIcon>
               <Text style={toolbarLabelTriggerTextStyle(highlighted)}>{label}</Text>
             </>
@@ -745,7 +746,6 @@ function ChangesPullRequestExternalLink({
     >
       <ThemedExternalLink
         size={paneContentToolbarIconSize(compact)}
-        strokeWidth={1.5}
         uniProps={extraMutedIconColorMapping}
       />
     </ToolbarButton>
@@ -1083,6 +1083,7 @@ function ChangesDiffOptions({ options }: { options: ChangesToolbarDiffOptions })
 const ThemedRotateCw = withUnistyles(RotateCw);
 
 interface DiffBodyContentProps {
+  active: boolean;
   isStatusLoading: boolean;
   statusErrorMessage: string | null;
   notGit: boolean;
@@ -1092,13 +1093,14 @@ interface DiffBodyContentProps {
   hasChanges: boolean;
   emptyMessage: string;
   emptyAction: ChangesEmptyAction | null;
-  children: ReactElement;
+  children: ReactNode;
   loadingLabel: string;
   checkingRepositoryLabel: string;
   notRepositoryLabel: string;
 }
 
 function DiffBodyContent({
+  active,
   isStatusLoading,
   statusErrorMessage,
   notGit,
@@ -1176,6 +1178,9 @@ function DiffBodyContent({
         ) : null}
       </View>
     );
+  }
+  if (!active) {
+    return null;
   }
   return children;
 }
@@ -1485,6 +1490,56 @@ function useDiffTabNavigation({
   };
 }
 
+function resolveSurfaceActive(panelActive: boolean, enabled: boolean | undefined): boolean {
+  return panelActive && enabled !== false;
+}
+
+function useDiffDocumentFocusState(input: {
+  focusPath?: string;
+  focusRequestId?: number;
+  presentation: ChangesPresentation;
+  onSelectDiffFile?: (path: string) => void;
+}) {
+  const { focusPath, focusRequestId, presentation, onSelectDiffFile } = input;
+  const [localFocusRequest, setLocalFocusRequest] = useState<{
+    path: string;
+    revision: number;
+  } | null>(null);
+  const [consumedFocusKey, setConsumedFocusKey] = useState<string | null>(null);
+  const externalFocusRequest = useMemo(
+    () => (focusPath ? { path: focusPath, revision: focusRequestId ?? 0 } : null),
+    [focusPath, focusRequestId],
+  );
+  const documentFocusRequest =
+    localFocusRequest &&
+    (!externalFocusRequest || localFocusRequest.revision >= externalFocusRequest.revision)
+      ? localFocusRequest
+      : externalFocusRequest;
+  const pendingFocusRequest =
+    documentFocusRequest &&
+    `${documentFocusRequest.revision}:${documentFocusRequest.path}` !== consumedFocusKey
+      ? documentFocusRequest
+      : null;
+  const handleSelectTreeFile = useCallback(
+    (path: string) => {
+      if (presentation === "tree" && onSelectDiffFile) {
+        onSelectDiffFile(path);
+        return;
+      }
+      setLocalFocusRequest((current) => ({
+        path,
+        revision: Math.max(Date.now(), (current?.revision ?? 0) + 1),
+      }));
+    },
+    [onSelectDiffFile, presentation],
+  );
+  return {
+    pendingFocusRequest,
+    handleSelectTreeFile,
+    onFocusConsumed: setConsumedFocusKey,
+  };
+}
+
 export function ChangesSurface({
   serverId,
   workspaceId,
@@ -1502,6 +1557,7 @@ export function ChangesSurface({
 }: ChangesSurfaceProps) {
   const { settings: appSettings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
+  const isActive = resolveSurfaceActive(useRetainedPanelActive(), enabled);
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
   const canUseSplitLayout = isWeb && !isMobile;
@@ -1603,7 +1659,7 @@ export function ChangesSurface({
     workspaceId: workspaceId ?? undefined,
     cwd,
     ignoreWhitespace: preferences.hideWhitespace,
-    enabled: enabled !== false,
+    enabled: isActive,
   });
   usePublishWorkingDiffAttachment({
     serverId,
@@ -1678,38 +1734,22 @@ export function ChangesSurface({
     [client, cwd, t, toast],
   );
   const onRevertPath = useDiscardChangesAction({ serverId, cwd, diffMode });
-  const [localFocusRequest, setLocalFocusRequest] = useState<{
-    path: string;
-    revision: number;
-  } | null>(null);
-  const externalFocusRequest = useMemo(
-    () => (focusPath ? { path: focusPath, revision: focusRequestId ?? 0 } : null),
-    [focusPath, focusRequestId],
-  );
-  const documentFocusRequest =
-    localFocusRequest &&
-    (!externalFocusRequest || localFocusRequest.revision >= externalFocusRequest.revision)
-      ? localFocusRequest
-      : externalFocusRequest;
-  const handleSelectTreeFile = useCallback(
-    (path: string) => {
-      if (presentation === "tree" && onSelectDiffFile) {
-        onSelectDiffFile(path);
-        return;
-      }
-      setLocalFocusRequest((current) => ({
-        path,
-        revision: Math.max(Date.now(), (current?.revision ?? 0) + 1),
-      }));
-    },
-    [onSelectDiffFile, presentation],
+  const { pendingFocusRequest, handleSelectTreeFile, onFocusConsumed } = useDiffDocumentFocusState({
+    focusPath,
+    focusRequestId,
+    presentation,
+    onSelectDiffFile,
+  });
+  const diffScrollStateRef = useDiffScrollStateRef(
+    `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
   );
   const workingMode = useMemo(
     () => ({
       kind: "working" as const,
       reviewActions,
-      focusPath: documentFocusRequest?.path,
-      focusRequestId: documentFocusRequest?.revision,
+      focusPath: pendingFocusRequest?.path,
+      focusRequestId: pendingFocusRequest?.revision,
+      onFocusConsumed,
       workspaceFileDragScope: workspaceId ? { serverId, workspaceId } : undefined,
       onOpenFile,
       onOpenToSide,
@@ -1724,8 +1764,9 @@ export function ChangesSurface({
     }),
     [
       reviewActions,
-      documentFocusRequest?.path,
-      documentFocusRequest?.revision,
+      pendingFocusRequest?.path,
+      pendingFocusRequest?.revision,
+      onFocusConsumed,
       serverId,
       workspaceId,
       onOpenFile,
@@ -1791,6 +1832,7 @@ export function ChangesSurface({
   const diffContent: ReactElement = (
     <View style={styles.diffContainer}>
       <DiffBodyContent
+        active={isActive}
         isStatusLoading={isStatusLoading}
         statusErrorMessage={statusErrorMessage}
         notGit={notGit}
@@ -1806,6 +1848,7 @@ export function ChangesSurface({
       >
         <DiffDocument
           files={files}
+          scrollStateRef={diffScrollStateRef}
           contentInsetBottom={floatingActionsClearance(
             [jumpToFileInset, reviewFeedback.clearance],
             bottomInset,
@@ -1817,7 +1860,7 @@ export function ChangesSurface({
       </DiffBodyContent>
       <ReviewFeedbackAction
         bottomOffset={jumpToFileInset}
-        enabled={enabled}
+        enabled={isActive}
         hasDiff={presentation !== "tree"}
         model={reviewFeedback.model}
         state={reviewFeedback.state}
@@ -1968,7 +2011,7 @@ export function ChangesSurface({
       </View>
 
       <ReviewCommentSheet
-        enabled={enabled}
+        enabled={isActive}
         editor={reviewActions.sheetEditor}
         reviewActions={reviewActions}
         onChangeBody={reviewActions.onChangeEditorBody}

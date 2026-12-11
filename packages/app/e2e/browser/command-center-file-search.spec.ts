@@ -226,13 +226,13 @@ test("root All stays free of file-search failures while Search files reports the
 
     await expect(panel.getByRole("button", { name: "Home", exact: true })).toBeVisible();
     await expect(panel.getByRole("button", { name: /Home failure 08/ })).toBeVisible();
-    await expect(panel.getByTestId("command-center-file-search-error")).toHaveCount(0);
+    await expect(panel.getByTestId("command-center-search-error")).toHaveCount(0);
 
     await enterCommandCenterSublist(panel, "Search files", "Search files...");
-    await expect(panel.getByTestId("command-center-file-search-error")).toHaveText(
+    await expect(panel.getByTestId("command-center-search-error")).toHaveText(
       "Error: Test file search transport failure.",
     );
-    await expect(panel.getByTestId("command-center-file-search-error")).toBeInViewport({
+    await expect(panel.getByTestId("command-center-search-error")).toBeInViewport({
       ratio: 1,
     });
     await expect(panel.getByText("No matches", { exact: true })).toHaveCount(0);

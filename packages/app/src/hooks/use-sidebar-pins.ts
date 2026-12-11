@@ -69,7 +69,13 @@ function arePinnedSidebarKeysEqual(left: PinnedSidebarKeys, right: PinnedSidebar
   return true;
 }
 
-export function usePinnedSidebarKeys(projects: SidebarProjectEntry[]): PinnedSidebarKeys {
+const EMPTY_WORKSPACE_MAPS: Array<ReadonlyMap<string, { pinnedAt?: string | null }> | null> = [];
+
+export function usePinnedSidebarKeys(
+  projects: SidebarProjectEntry[],
+  options?: { enabled?: boolean },
+): PinnedSidebarKeys {
+  const enabled = options?.enabled !== false;
   const previousKeysRef = useRef<PinnedSidebarKeys>({
     pinnedWorkspaceKeys: [],
     pinnedAtByKey: {},
@@ -85,10 +91,16 @@ export function usePinnedSidebarKeys(projects: SidebarProjectEntry[]): PinnedSid
   );
   const workspaceMaps = useStoreWithEqualityFn(
     useSessionStore,
-    (state) => serverIds.map((serverId) => state.sessions[serverId]?.workspaces ?? null),
+    (state) =>
+      enabled
+        ? serverIds.map((serverId) => state.sessions[serverId]?.workspaces ?? null)
+        : EMPTY_WORKSPACE_MAPS,
     shallow,
   );
   return useMemo(() => {
+    if (!enabled) {
+      return previousKeysRef.current;
+    }
     const workspaceMapByServerId = new Map<
       string,
       ReadonlyMap<string, { pinnedAt?: string | null }>
@@ -106,7 +118,7 @@ export function usePinnedSidebarKeys(projects: SidebarProjectEntry[]): PinnedSid
     }
     previousKeysRef.current = nextKeys;
     return nextKeys;
-  }, [projects, serverIds, workspaceMaps]);
+  }, [enabled, projects, serverIds, workspaceMaps]);
 }
 
 // Splits the sidebar into a dedicated Pinned section (chats) and the regular list below.
