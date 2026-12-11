@@ -1,3 +1,4 @@
+import { parseHostTarget } from "@getpaseo/client/node";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -7,6 +8,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
+import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
 import { createTestAgentMessages } from "../test-utils/agent-messages.js";
 import {
@@ -84,7 +86,42 @@ it("waits for registration persistence before reporting or using the credential"
     expect(runtime.outbox.pendingRegistrations()).toEqual([]);
     await runtime.manage(register);
     expect(await runtime.manage(lookup)).toEqual({ hasRegistration: true });
-    expect(await runtime.submit(submission)).toMatchObject({ state: "waiting_for_host" });
+    const queued = await runtime.submit(submission);
+    expect(queued.state).toBe("waiting_for_host");
+    const legacy = await runtime.outbox.submit(id, {
+      target: { kind: "conversation", workspaceId: "workspace", agentId: "agent" },
+      prompt: "Legacy instruction without a receiver pin",
+    });
+    await runtime.close();
+    runtime = await HostInstructionsRuntime.open(options);
+    await runtime.outbox.flush(id);
+    expect(await runtime.outbox.status(legacy.id)).toMatchObject({ state: "outcome_unknown" });
+
+    const original = parseHostTarget(url);
+    const otherPairing = await generateLocalPairingOffer({
+      paseoHome: path.join(root, "different-receiver"),
+      relayRequireProtectedSecurity: true,
+      includeQr: false,
+    });
+    if (!otherPairing.url) throw new Error("Expected a protected pairing offer");
+    const other = parseHostTarget(otherPairing.url);
+    if (original.kind !== "socket" || !original.offer || other.kind !== "socket" || !other.offer) {
+      throw new Error("Expected relay offers");
+    }
+    const replacement = await createConnectionOfferV2({
+      serverId: original.offer.serverId,
+      relay: original.offer.relay,
+      daemonPublicKeyB64: other.offer.daemonPublicKeyB64,
+      minimumSecurityMode: "protected",
+    });
+    await runtime.manage({
+      ...register,
+      offer: encodeOfferToFragmentUrl({ offer: replacement, appBaseUrl: "https://app.paseo.sh" }),
+    });
+    const [queuedRegistration] = runtime.outbox.pendingRegistrations();
+    if (!queuedRegistration) throw new Error("Expected a pending registration");
+    await runtime.outbox.flush(queuedRegistration);
+    expect(await runtime.outbox.status(queued.id)).toMatchObject({ state: "outcome_unknown" });
   } finally {
     await runtime?.close();
     await rm(root, { recursive: true, force: true });

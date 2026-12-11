@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import path from "node:path";
 import { createHostTransportFactory, parseHostTarget } from "@getpaseo/client/node";
 import type {
@@ -90,6 +90,26 @@ function registrationKey(registration: Registration): string {
   return registration.token.slice(0, 36);
 }
 
+// The outbox persists this key before delivery. Relay addresses and credentials
+// can change while the receiving daemon's protected identity stays the same.
+function deliveryKey(registration: Registration): string {
+  const target = parseHostTarget(registration.offer);
+  if (target.kind !== "socket" || target.offer?.minimumSecurityMode !== "protected") {
+    throw new Error("Host instructions require a protected relay offer");
+  }
+  const identity = createHash("sha256")
+    .update(
+      JSON.stringify([
+        registration.destinationId,
+        target.offer.serverId,
+        target.offer.daemonPublicKeyB64,
+        registration.agentId,
+      ]),
+    )
+    .digest("base64url");
+  return `${registrationKey(registration)}:${identity}`;
+}
+
 interface RuntimeOptions {
   paseoHome: string;
   serverId: string;
@@ -166,7 +186,16 @@ export class HostInstructionsRuntime {
     const inbox = await HostInstructionInbox.open(options.paseoHome);
     const writer = new InstructionFileWriter(file);
     const deliver = async (key: string, request: Exclude<Request, { action: "list" }>) => {
-      const registration = await writer.readSettled(() => registrations.get(key));
+      const separator = key.lastIndexOf(":");
+      const registration = await writer.readSettled(() =>
+        separator < 0 ? undefined : registrations.get(key.slice(0, separator)),
+      );
+      // Old outbox rows only recorded the grant ID, so their original receiver
+      // cannot be established after a registration replacement.
+      if (separator < 0 || (registration && deliveryKey(registration) !== key)) {
+        const id = request.action === "status" ? request.id : request.instruction.id;
+        return { id, state: "outcome_unknown" as const };
+      }
       const receipt = await exchange(registration, request);
       if (receipt?.state === "revoked" && registration) {
         await retireRegistration(registrations, writer, registration);
@@ -453,7 +482,7 @@ export class HostInstructionsRuntime {
       throw new Error(
         "Conversation unavailable. List instruction targets first or pass its workspace ID",
       );
-    return this.outbox.submit(registrationKey(entry), {
+    return this.outbox.submit(deliveryKey(entry), {
       target: { kind: "conversation", workspaceId: targetWorkspace, agentId },
       prompt,
     });

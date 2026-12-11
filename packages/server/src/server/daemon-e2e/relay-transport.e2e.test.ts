@@ -615,6 +615,21 @@ async function waitForCapturedLog(
         expect(
           (await sourceClient.manageHostInstructions(registrationStatus)).hasRegistration,
         ).toBe(true);
+        const mcp = new McpClient({ name: "instruction-source", version: "1" });
+        cleanup.push(() => mcp.close());
+        await mcp.connect(instructionMcpTransport(source));
+        const queued = await mcp.callTool({
+          name: "send_host_instruction",
+          arguments: {
+            serverId,
+            agentId: agent.id,
+            workspaceId: workspace.id,
+            prompt: "Run the local check",
+          },
+        });
+        expect(queued.structuredContent?.state).toBe("waiting_for_host");
+        const id = queued.structuredContent?.id;
+        if (typeof id !== "string") throw new Error("No submission receipt");
         await sourceClient.manageHostInstructions({
           action: "register",
           destinationId: serverId,
@@ -624,9 +639,6 @@ async function waitForCapturedLog(
         expect(
           (await sourceClient.manageHostInstructions(registrationStatus)).hasRegistration,
         ).toBe(true);
-        const mcp = new McpClient({ name: "instruction-source", version: "1" });
-        cleanup.push(() => mcp.close());
-        await mcp.connect(instructionMcpTransport(source));
         const directory = await mcp.callTool({ name: "list_hosts", arguments: {} });
         expect(directory.structuredContent?.instructionHint).toContain("list_instruction_targets");
         await expect
@@ -650,13 +662,7 @@ async function waitForCapturedLog(
           agentId: agent.id,
           storage: destination.daemon.agentStorage,
         });
-        const result = await mcp.callTool({
-          name: "send_host_instruction",
-          arguments: { serverId, agentId: agent.id, prompt: "Run the local check" },
-        });
         await removePaginationFixtures();
-        const id = result.structuredContent?.id;
-        if (typeof id !== "string") throw new Error("No submission receipt");
         await expect
           .poll(
             async () =>
