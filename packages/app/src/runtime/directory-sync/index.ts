@@ -195,6 +195,7 @@ export class DirectorySync {
     source: { clientGeneration: 0, connectionEpoch: 0 },
   };
   private agentSubscription: OwnedSubscription<FetchAgentsPayload> | null = null;
+  private workspaceSubscriptionHasBaseline = false;
   private workspaceSubscription: OwnedSubscription<FetchWorkspacesPayload> | null = null;
   private eventSubscription: ReturnType<DaemonClient["observeEvents"]> | null = null;
   private scriptStatusSubscription: ReturnType<DaemonClient["observeEvents"]> | null = null;
@@ -332,6 +333,7 @@ export class DirectorySync {
     }
     this.agentSubscription = null;
     this.workspaceSubscription = null;
+    this.workspaceSubscriptionHasBaseline = false;
     this.eventSubscription = null;
     this.satisfiedDemandSource = null;
     if (!this.wantsScriptStatus()) this.releaseScriptStatusEvents();
@@ -408,7 +410,11 @@ export class DirectorySync {
     if (batch.length === 0) return;
     const mutations = this.workspaces.applyDeltas(batch.map((entry) => entry.delta));
     for (const { source, delta } of batch) {
-      if (delta.kind !== "script_status" && this.extendsRefreshedBaseline(source)) {
+      if (
+        delta.kind !== "script_status" &&
+        this.workspaceSubscriptionHasBaseline &&
+        this.extendsRefreshedBaseline(source)
+      ) {
         this.noteLiveCursor(
           "projectId" in delta || "project" in delta ? "projects" : "workspaces",
           delta,
@@ -760,6 +766,7 @@ export class DirectorySync {
         void this.workspaceSubscription?.release().catch(() => undefined);
         const subscription = client.observeWorkspaces(query);
         this.workspaceSubscription = subscription;
+        this.workspaceSubscriptionHasBaseline = false;
         subscription.subscribe({
           snapshot: () => {},
           update: (message) => {
@@ -1027,6 +1034,7 @@ export class DirectorySync {
     this.revision += 1;
     this.workspaceRevision += 1;
     this.flushPendingWorkspaceDeltas();
+    this.workspaceSubscriptionHasBaseline = this.workspaceSubscription !== null;
     const previous = this.readWorkspaceState();
     const deltaMutations = this.workspaces.commitSnapshot(completion.snapshot, completion.deltas);
     const next = this.workspaces.snapshot();
