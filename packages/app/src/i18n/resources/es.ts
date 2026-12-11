@@ -220,6 +220,7 @@ export const es: TranslationResources = {
       removeAttachment: "Quitar adjunto",
       removeImage: "Quitar imagen adjunta",
       removeFile: "Remove file attachment",
+      fileUploadFailed: "No se pudo subir el archivo. Reintenta o quítalo.",
       openGithub: "Abrir {{kind}} {{number}}",
       removeGithub: "Quitar {{kind}} {{number}}",
       element: "Elemento",
