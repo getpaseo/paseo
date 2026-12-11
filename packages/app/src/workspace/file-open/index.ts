@@ -1,3 +1,4 @@
+import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { isAbsolutePath } from "@/utils/path";
 
 export type OpenFileDisposition = "main" | "preferred" | "side";
@@ -186,4 +187,154 @@ export function resolveWorkspaceFilePaths(input: {
     return null;
   }
   return { absolutePath: pathWithinRoot(workspaceRoot, relativePath), relativePath };
+}
+
+export interface WorktreeCheckoutStatus {
+  isGit: boolean;
+  repoRoot?: string | null;
+  worktreeRelativeCwd?: string | null;
+}
+
+export interface WorktreeFileScope {
+  cwd: string;
+  repoRoot?: string | null;
+  fileRoot?: string;
+  worktreeRelativeCwd?: string | null;
+}
+
+export interface ResolvedWorktreeScope {
+  cwd: string;
+  repoRoot: string | null;
+  /** Root directory on the host for worktree-relative git/diff operations (`repoRoot ?? cwd`). */
+  fileRoot: string;
+  worktreeRelativeCwd: string | null | undefined;
+}
+
+/**
+ * Normalizes a workspace's checkout status (including non-git / unloaded status) into the
+ * single path scope shared by Changes actions and Forge URL planning.
+ */
+export function resolveWorktreeScope(input: {
+  cwd: string;
+  checkoutStatus?: WorktreeCheckoutStatus | null;
+}): ResolvedWorktreeScope {
+  const cwd = input.cwd.trim();
+  const isGit = input.checkoutStatus?.isGit === true;
+  const repoRoot = isGit ? input.checkoutStatus?.repoRoot?.trim() || null : null;
+  return {
+    cwd,
+    repoRoot,
+    fileRoot: repoRoot ?? cwd,
+    worktreeRelativeCwd: isGit ? input.checkoutStatus?.worktreeRelativeCwd : undefined,
+  };
+}
+
+export interface ResolvedWorktreeDiffFilePaths {
+  /** Worktree-relative POSIX path (matching Git, e.g. `"packages/app/src/index.ts"`). */
+  repoRelativePath: string;
+  /**
+   * Relative path to copy in Changes: project-relative (`"src/index.ts"`) inside the workspace,
+   * falling back to `repoRelativePath` (`"README.md"`) for outside-project files.
+   */
+  copyRelativePath: string;
+  /**
+   * Canonical file-tab / chat-attachment target: project-relative path inside the workspace
+   * (reusing the same tab identity as Files even across symlinks), otherwise the real absolute
+   * host path.
+   */
+  workspaceTarget: string;
+}
+
+function normalizePosixSubpath(value: string): string | null {
+  return normalizePathSegments(value.trim().replace(/\\/g, "/").replace(/^\/+/, ""), true);
+}
+
+function resolveEffectiveWorktreeRelativeCwd(input: WorktreeFileScope): string | null {
+  if (input.worktreeRelativeCwd !== undefined) {
+    if (input.worktreeRelativeCwd === null) {
+      return null;
+    }
+    return normalizePosixSubpath(input.worktreeRelativeCwd);
+  }
+  // COMPAT(worktreeRelativeCwd): added after v0.21.1, remove after 2027-06-12 once daemon floor
+  // reports worktreeRelativeCwd. Older daemons omit it, so fall back to lexical comparison and
+  // assume root (`""`) when a symlink prevents lexical classification.
+  const repoRoot = input.repoRoot?.trim();
+  if (!repoRoot || isWorkspaceRootPath({ path: input.cwd, workspaceRoot: repoRoot })) {
+    return "";
+  }
+  return (
+    resolveWorkspaceFilePaths({ path: input.cwd, workspaceRoot: repoRoot })?.relativePath ?? ""
+  );
+}
+
+/**
+ * Translates a worktree-relative diff path into its canonical workspace file-tab/chat target,
+ * Changes copy-relative path, and repo-relative path using `worktreeRelativeCwd`.
+ */
+export function resolveWorktreeDiffFilePaths(
+  input: WorktreeFileScope & { diffPath: string },
+): ResolvedWorktreeDiffFilePaths {
+  const fileRoot = input.fileRoot ?? (input.repoRoot?.trim() || input.cwd.trim());
+  const repoRelativePath =
+    normalizePosixSubpath(input.diffPath) ?? input.diffPath.trim().replace(/\\/g, "/");
+  const relativeCwd = resolveEffectiveWorktreeRelativeCwd(input);
+
+  let workspaceRelativePath: string | null = null;
+  if (relativeCwd === "") {
+    workspaceRelativePath = repoRelativePath || null;
+  } else if (relativeCwd !== null) {
+    const prefix = `${relativeCwd}/`;
+    const compareCaseInsensitive =
+      isWindowsPath(fileRoot.replace(/\\/g, "/")) ||
+      isWindowsPath(input.cwd.trim().replace(/\\/g, "/"));
+    const matchesSubpath = compareCaseInsensitive
+      ? repoRelativePath.toLowerCase().startsWith(prefix.toLowerCase())
+      : repoRelativePath.startsWith(prefix);
+    if (matchesSubpath) {
+      workspaceRelativePath = repoRelativePath.slice(prefix.length) || null;
+    }
+  }
+
+  return {
+    repoRelativePath,
+    copyRelativePath: workspaceRelativePath ?? repoRelativePath,
+    workspaceTarget:
+      workspaceRelativePath ??
+      buildAbsoluteExplorerPath({
+        workspaceRoot: fileRoot,
+        entryPath: repoRelativePath,
+      }),
+  };
+}
+
+/**
+ * Translates an active workspace file path (workspace-relative inside `cwd` or absolute outside it)
+ * into a worktree-relative path for Forge blob URLs.
+ */
+export function resolveWorktreeRepoRelativeFilePath(
+  input: WorktreeFileScope & {
+    path: string;
+    resolvedFile?: ResolvedWorkspaceFilePaths | null;
+  },
+): string | null {
+  const resolvedFile =
+    input.resolvedFile !== undefined
+      ? input.resolvedFile
+      : resolveWorkspaceFilePaths({ path: input.path, workspaceRoot: input.cwd });
+  const relativeCwd = resolveEffectiveWorktreeRelativeCwd(input);
+
+  if (resolvedFile?.relativePath && relativeCwd !== null) {
+    return relativeCwd ? `${relativeCwd}/${resolvedFile.relativePath}` : resolvedFile.relativePath;
+  }
+
+  const repoRoot = input.repoRoot?.trim();
+  if (!repoRoot) {
+    return null;
+  }
+  const candidatePath = resolvedFile?.absolutePath ?? input.path;
+  return (
+    resolveWorkspaceFilePaths({ path: candidatePath, workspaceRoot: repoRoot })?.relativePath ??
+    null
+  );
 }
