@@ -5,6 +5,7 @@ import type {
 } from "../../agent-sdk-types.js";
 import { splitMultiSelectAnswer } from "../question-card-answer.js";
 import { OmpFormQuestion } from "./form-question.js";
+import { parseOmpHtmlForm } from "./html-form.js";
 import type { OmpAgentMessage, OmpExtensionUiResponse, OmpRuntimeEvent } from "./rpc-types.js";
 
 type UiRequest = Extract<OmpRuntimeEvent, { type: "extension_ui_request" }>;
@@ -164,6 +165,23 @@ function readQuestions(args: unknown): AskQuestion[] {
   });
 }
 
+/** COMPAT(omp-html-fallback): OMP 18.x asks with tool-call `{ html }`; remove after 18.x EOL. */
+function readQuestionsFromHtml(args: unknown): AskQuestion[] {
+  const html = string(record(args)?.html);
+  if (!html?.trim()) return [];
+  return parseOmpHtmlForm(html).fields.flatMap((field) => {
+    if (field.kind !== "choice") return [];
+    // A lone checkbox becomes a Yes/No select in the fallback; the prompt is the option label.
+    if (field.control === "checkbox" && field.options.length === 1) return [];
+    const options = field.options
+      .filter((option) => !option.disabled)
+      .map((option) => ({ label: option.label || option.value }));
+    return field.prompt && options.length > 0
+      ? [{ title: field.prompt, multi: field.multi && field.options.length > 1, options }]
+      : [];
+  });
+}
+
 function selectedAnswer(
   answer: string,
   labels: string[],
@@ -191,7 +209,8 @@ export class OmpQuestionUi {
 
   start(toolName: string, args: unknown): void {
     if (toolName === "ask") {
-      this.questions = readQuestions(args);
+      const questions = readQuestions(args);
+      this.questions = questions.length > 0 ? questions : readQuestionsFromHtml(args);
       this.pending = null;
     }
   }
@@ -237,7 +256,11 @@ export class OmpQuestionUi {
     if (event.method !== "select" || typeof event.title !== "string") return null;
     const title = event.title;
     const question = this.questions.find((item) => matchesQuestion(title, item));
-    if (!question || !Array.isArray(event.options) || !event.options.includes(OTHER)) return null;
+    // The html-form fallback only appends the OTHER row to fields that also
+    // accept typed input; a radio-only question's select event has no OTHER
+    // row, and bailing here would drop the question's option descriptions
+    // into the generic card instead.
+    if (!question || !Array.isArray(event.options)) return null;
 
     const descriptions = new Map(
       question.options.map((option) => [option.label, option.description]),
@@ -264,7 +287,7 @@ export class OmpQuestionUi {
             header: ANSWER_HEADER,
             options,
             multiSelect: question.multi,
-            allowOther: true,
+            allowOther: event.options.includes(OTHER),
           },
         ],
       },
