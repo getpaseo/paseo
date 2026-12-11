@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -89,4 +89,26 @@ describe("findWindowsCommand", () => {
     expect(findWindowsCommand("agent.cmd", env)).toBeUndefined();
     expect(findWindowsCommand(path.join(tools, "agent"), env)).toBeUndefined();
   });
+
+  // Windows cannot stat a Microsoft Store app execution alias (EACCES), yet the alias launches.
+  // A symlink into an unreadable directory makes stat fail the same way on POSIX.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "finds a Microsoft Store app execution alias that stat cannot follow",
+    async () => {
+      const apps = await mkdtemp(path.join(os.tmpdir(), "windows-command-apps-"));
+      roots.push(apps);
+      const packageDir = path.join(apps, "package");
+      await mkdir(packageDir);
+      await writeFile(path.join(packageDir, "agent.EXE"), "");
+      await symlink(path.join(packageDir, "agent.EXE"), path.join(apps, "agent.EXE"));
+      await chmod(packageDir, 0o000);
+      try {
+        expect(findWindowsCommand("agent", { PATH: apps, PATHEXT: ".EXE" })).toBe(
+          path.join(apps, "agent.EXE"),
+        );
+      } finally {
+        await chmod(packageDir, 0o755);
+      }
+    },
+  );
 });

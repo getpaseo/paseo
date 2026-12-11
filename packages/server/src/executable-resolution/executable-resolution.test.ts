@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -254,6 +255,55 @@ describe("findExecutable", () => {
       Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
     }
   });
+
+  test("Windows resolution probes a Microsoft Store app execution alias missing from PATH", async () => {
+    const localAppData = "C:\\Users\\me\\AppData\\Local";
+    const alias = path.join(localAppData, "Microsoft", "WindowsApps", "hermes.exe");
+    const probeExecutable = vi.fn(async () => true);
+
+    await expect(
+      windowsExecutableResolution.find("hermes", {
+        enumeratePathCandidates: async () => [],
+        probeExecutable,
+        exists: () => false,
+        localAppData,
+        probeTimeoutMs: 100,
+      }),
+    ).resolves.toBe(alias);
+    expect(probeExecutable).toHaveBeenCalledWith(alias, 100);
+  });
+
+  // Windows cannot stat an app execution alias (EACCES) because it links into a protected
+  // folder. A symlink into an unreadable directory reproduces that on POSIX.
+  test.skipIf(isPlatform("win32") || process.getuid?.() === 0)(
+    "probe: false resolves a Windows app execution alias that stat cannot follow",
+    async () => {
+      const localAppData = makeTempDir();
+      const emptyPathDir = makeTempDir();
+      const packageDir = path.join(localAppData, "WindowsApps", "Hermes");
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(path.join(packageDir, "hermes.exe"), "stub", "utf8");
+      const aliasDir = path.join(localAppData, "Microsoft", "WindowsApps");
+      mkdirSync(aliasDir, { recursive: true });
+      const alias = path.join(aliasDir, "hermes.exe");
+      symlinkSync(path.join(packageDir, "hermes.exe"), alias);
+      chmodSync(packageDir, 0o000);
+
+      const originalPlatform = process.platform;
+      Object.defineProperty(process, "platform", { value: "win32", writable: true });
+      try {
+        await expect(
+          findExecutable("hermes", {
+            env: { PATH: emptyPathDir, LOCALAPPDATA: localAppData },
+            probe: false,
+          }),
+        ).resolves.toBe(alias);
+      } finally {
+        Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
+        chmodSync(packageDir, 0o755);
+      }
+    },
+  );
 });
 
 describe("executableExists", () => {
