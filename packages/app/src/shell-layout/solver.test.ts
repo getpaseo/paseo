@@ -30,8 +30,6 @@ function makeIntent(overrides: Partial<ShellIntent> = {}): ShellIntent {
     trailingMinWidth: 240,
     centerMinWidth: 0,
     activeOverlay: "none",
-    leadingSuspended: false,
-    leadingSuspendedVisible: false,
     floatingHeaderEligible: false,
     hasTopLeftWindowControls: false,
     leadingUsageItemShown: false,
@@ -90,6 +88,7 @@ describe("solveShellLayout", () => {
       "add-project",
       "usage",
       "hosts",
+      "schedules",
       "help",
       "settings",
     ]);
@@ -359,7 +358,7 @@ describe("solveShellLayout", () => {
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
     expect(narrowTouch.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(narrowTouch.leading.footerOverflowActions).toEqual(["usage", "help"]);
+    expect(narrowTouch.leading.footerOverflowActions).toEqual(["usage", "schedules", "help"]);
 
     const withoutUsage = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
@@ -369,13 +368,8 @@ describe("solveShellLayout", () => {
         leadingUsageItemShown: true,
       }),
     );
-    expect(withoutUsage.leading.footerInlineActions).toEqual([
-      "add-project",
-      "hosts",
-      "help",
-      "settings",
-    ]);
-    expect(withoutUsage.leading.footerOverflowActions).toEqual([]);
+    expect(withoutUsage.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
+    expect(withoutUsage.leading.footerOverflowActions).toEqual(["schedules", "help"]);
   });
 
   it("solves chromeCorners, sidebarToggleOwner, and trailing tabRailWidth with window controls", () => {
@@ -436,39 +430,6 @@ describe("solveShellLayout", () => {
     expect(noChromeCompact.leading.placement).toBe("hidden");
     expect(noChromeCompact.leading.visible).toBe(false);
     expect(noChromeCompact.leading.interactive).toBe(false);
-  });
-
-  it("preserves suspended compact leading overlay behind pushed Settings screen", () => {
-    const opening = solveShellLayout(
-      makeViewport({ width: 420, height: 800 }),
-      makeIntent({
-        activeOverlay: "leading",
-        leadingSuspended: true,
-        leadingSuspendedVisible: true,
-      }),
-    );
-    expect(opening.leading.placement).toBe("overlay");
-    expect(opening.leading.suspended).toBe(true);
-    expect(opening.leading.visible).toBe(true);
-    expect(opening.effectiveOverlay).toBe("leading");
-
-    const covered = solveShellLayout(
-      makeViewport({
-        width: 420,
-        height: 800,
-        safeArea: { top: 44, right: 12, bottom: 34, left: 12 },
-      }),
-      makeIntent({
-        chromeEnabled: false,
-        activeOverlay: "leading",
-        leadingSuspended: true,
-        leadingSuspendedVisible: false,
-      }),
-    );
-    expect(covered.leading.suspended).toBe(true);
-    expect(covered.leading.visible).toBe(false);
-    expect(covered.leading.insets).toEqual({ top: 44, right: 12, bottom: 34, left: 12 });
-    expect(covered.effectiveOverlay).toBe("leading");
   });
 
   it("respects custom trailingMinWidth for plugin panels and reflects reduced center width", () => {

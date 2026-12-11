@@ -192,8 +192,6 @@ function intentForSidebarPresentation(presentation: LeftSidebarPresentation): Sh
     trailingMinWidth: 240,
     centerMinWidth: 0,
     activeOverlay: presentation === "overlay" ? "leading" : "none",
-    leadingSuspended: presentation === "suspended",
-    leadingSuspendedVisible: false,
     floatingHeaderEligible: false,
     hasTopLeftWindowControls: false,
     leadingUsageItemShown: false,

@@ -1,4 +1,4 @@
-import type { SessionInfo } from "@opencode/client";
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import { describe, expect, test, vi } from "vitest";
 
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
@@ -261,7 +261,20 @@ describe("OpenCode v2 child presentation", () => {
   test("publishes changed child facts on live events even when its timestamp is unchanged", async () => {
     const { children, child, upserts } = setup();
     try {
-      children.enqueue({ id: "created", created: 1, type: "session.created", data: child });
+      children.enqueue({
+        id: "created",
+        created: 1,
+        type: "session.created",
+        durable: { aggregateID: child.id, seq: 1, version: 1 },
+        data: {
+          sessionID: child.id,
+          projectID: "project",
+          location: child.location,
+          parentID: child.parentID,
+          slug: child.id,
+          version: "2.4.2",
+        },
+      });
       await expect.poll(() => upserts()).toHaveLength(1);
       child.model = { providerID: "test", id: "next-model", variant: "low" };
       child.tokens.output += 1200;
@@ -322,6 +335,12 @@ describe("OpenCode v2 child presentation", () => {
       deltaDebounceMs: 30,
     });
     try {
+      harness.history.push({
+        id: "c-u-0",
+        type: "user",
+        text: "initial prompt",
+        time: { created: 1 },
+      });
       await children.reconcile("session");
       getCalls = 0;
       messageCalls.length = 0;
@@ -438,6 +457,779 @@ describe("OpenCode v2 child presentation", () => {
     } finally {
       children.close();
       vi.useRealTimers();
+    }
+  });
+
+  test("hoists session.active once per reconcile pass and skips unchanged settled historical children", async () => {
+    const harness = new V2Harness();
+    const settledChildren: SessionInfo[] = Array.from({ length: 10 }, (_, i) => ({
+      ...harness.info,
+      id: `settled-${i}`,
+      parentID: "session",
+      title: `Worker ${i}`,
+      outcome: "succeeded",
+      time: { created: i + 1, updated: i + 100, idle: i + 100 },
+    }));
+    const childMessages = new Map(
+      settledChildren.map((child, i) => [
+        child.id,
+        [
+          {
+            id: `${child.id}-u1`,
+            type: "user" as const,
+            text: `Prompt ${i}`,
+            time: { created: i + 1 },
+          },
+          {
+            id: `${child.id}-a1`,
+            type: "assistant" as const,
+            agent: "worker",
+            model: { providerID: "test", id: "model" },
+            time: { created: i + 2, completed: i + 3 },
+            content: [{ type: "text" as const, text: `Done ${i}` }],
+          },
+        ],
+      ]),
+    );
+    let activeCalls = 0;
+    let listCalls = 0;
+    let messageCalls = 0;
+    let permissionCalls = 0;
+    harness.api.session.active = async () => {
+      activeCalls += 1;
+      return {};
+    };
+    harness.api.session.list = async (input) => {
+      listCalls += 1;
+      return {
+        data: input?.parentID === "session" ? settledChildren : [],
+        cursor: {},
+      };
+    };
+    harness.api.message.list = async (input) => {
+      messageCalls += 1;
+      return { data: childMessages.get(input.sessionID) ?? [], cursor: {} };
+    };
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {
+        permissionCalls += 1;
+      },
+    });
+    try {
+      await children.reconcile("session");
+      expect(activeCalls).toBe(1);
+      expect(permissionCalls).toBe(10);
+
+      // Second reconcile with unchanged settled children should not re-fetch permissions,
+      // messages, or leaf child listings, and still call session.active only once.
+      activeCalls = 0;
+      listCalls = 0;
+      messageCalls = 0;
+      permissionCalls = 0;
+      await children.reconcile("session");
+      expect(activeCalls).toBe(1);
+      expect(listCalls).toBe(1);
+      expect(messageCalls).toBe(0);
+      expect(permissionCalls).toBe(0);
+
+      // Creating a new child via SSE should reconcile only the new child without re-listing siblings.
+      const fresh: SessionInfo = {
+        ...harness.info,
+        id: "child-new",
+        parentID: "session",
+        title: "Fresh worker",
+        time: { created: 500, updated: 500 },
+      };
+      settledChildren.push(fresh);
+      harness.api.session.get = async ({ sessionID }) =>
+        settledChildren.find((item) => item.id === sessionID)!;
+      activeCalls = 0;
+      listCalls = 0;
+      messageCalls = 0;
+      permissionCalls = 0;
+      children.enqueue({
+        id: "created-new",
+        created: 500,
+        type: "session.created",
+        durable: { aggregateID: fresh.id, seq: 1, version: 1 },
+        data: {
+          sessionID: fresh.id,
+          projectID: "project",
+          location: fresh.location,
+          parentID: fresh.parentID,
+          slug: fresh.id,
+          version: "2.4.2",
+        },
+      });
+      const hasFreshUpsert = () =>
+        events.some(
+          (event) =>
+            event.type === "provider_subagent" &&
+            event.event.type === "upsert" &&
+            event.event.id === "child-new",
+        );
+      await expect.poll(hasFreshUpsert).toBe(true);
+      expect(listCalls).toBe(0);
+      expect(permissionCalls).toBe(1);
+      expect(activeCalls).toBe(1);
+    } finally {
+      children.close();
+    }
+  });
+
+  test("applies live child text and reasoning deltas locally without polling HTTP", async () => {
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "active-child",
+      parentID: "session",
+      title: "Streaming worker",
+    };
+    let getCalls = 0;
+    let activeCalls = 0;
+    let messageCalls = 0;
+    let permissionCalls = 0;
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => {
+      activeCalls += 1;
+      return { "active-child": { type: "running" } };
+    };
+    harness.api.session.get = async () => {
+      getCalls += 1;
+      return child;
+    };
+    harness.api.message.list = async () => {
+      messageCalls += 1;
+      return {
+        data: [
+          { id: "u1", type: "user", text: "work", time: { created: 1 } },
+          {
+            id: "m1",
+            type: "assistant",
+            agent: "worker",
+            model: { providerID: "test", id: "model" },
+            time: { created: 2 },
+            content: [],
+          },
+        ],
+        cursor: {},
+      };
+    };
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {
+        permissionCalls += 1;
+      },
+      deltaDebounceMs: 20,
+    });
+    try {
+      await children.reconcile("session");
+      getCalls = 0;
+      activeCalls = 0;
+      messageCalls = 0;
+      permissionCalls = 0;
+      events.length = 0;
+
+      children.enqueue({
+        id: "rs",
+        created: 1,
+        type: "session.reasoning.started",
+        data: { sessionID: "active-child", assistantMessageID: "m1", ordinal: 0 },
+      });
+      children.enqueue({
+        id: "r1",
+        created: 2,
+        type: "session.reasoning.delta",
+        data: { sessionID: "active-child", assistantMessageID: "m1", ordinal: 0, delta: "plan" },
+      });
+      children.enqueue({
+        id: "ts",
+        created: 3,
+        type: "session.text.started",
+        data: { sessionID: "active-child", assistantMessageID: "m1", ordinal: 0 },
+      });
+      for (const chunk of ["Hel", "lo ", "world"]) {
+        children.enqueue({
+          id: `t-${chunk}`,
+          created: 4,
+          type: "session.text.delta",
+          data: { sessionID: "active-child", assistantMessageID: "m1", ordinal: 0, delta: chunk },
+        });
+      }
+
+      // Wait longer than deltaDebounceMs to prove no delayed HTTP poll was scheduled.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      expect(getCalls).toBe(0);
+      expect(activeCalls).toBe(0);
+      expect(messageCalls).toBe(0);
+      expect(permissionCalls).toBe(0);
+
+      const timelineItems = events.flatMap((event) =>
+        event.type === "provider_subagent" && event.event.type === "timeline"
+          ? [event.event.item]
+          : [],
+      );
+      expect(timelineItems).toEqual([
+        { type: "reasoning", text: "plan" },
+        { type: "assistant_message", text: "Hel", messageId: "m1" },
+        { type: "assistant_message", text: "lo ", messageId: "m1" },
+        { type: "assistant_message", text: "world", messageId: "m1" },
+      ]);
+    } finally {
+      children.close();
+    }
+  });
+
+  test("skips wasted descending pages when syncing an empty child with more than 200 messages", async () => {
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "large-child",
+      parentID: "session",
+      title: "Large worker",
+      outcome: "succeeded",
+      time: { created: 1, updated: 300, idle: 300 },
+    };
+    const fullMessages = Array.from({ length: 220 }, (_, i) => ({
+      id: `m-${i}`,
+      type: "assistant" as const,
+      agent: "worker",
+      model: { providerID: "test", id: "model" },
+      time: { created: i + 1, completed: i + 1 },
+      content: [{ type: "text" as const, text: `msg ${i}` }],
+    }));
+    const calls: Array<{ order?: string; limit?: number; cursor?: string }> = [];
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.message.list = async (input) => {
+      calls.push({ order: input.order, limit: input.limit, cursor: input.cursor });
+      const offset = input.cursor ? Number(input.cursor) : 0;
+      const ordered = input.order === "desc" ? fullMessages.toReversed() : fullMessages;
+      const slice = ordered.slice(offset, offset + (input.limit ?? 100));
+      const next =
+        offset + slice.length < ordered.length ? String(offset + slice.length) : undefined;
+      return { data: slice, cursor: next ? { next } : {} };
+    };
+    const emitted: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => emitted.push(event),
+      reconcilePermissions: async () => {},
+    });
+    try {
+      await children.reconcile("session");
+      expect(calls.filter((c) => c.order === "desc")).toEqual([]);
+      expect(calls).toHaveLength(3);
+      const timelineCount = emitted.filter(
+        (event) => event.type === "provider_subagent" && event.event.type === "timeline",
+      ).length;
+      expect(timelineCount).toBe(220);
+
+      // Resuming the settled child with one new message must emit only the new message, not replay 220.
+      fullMessages.push({
+        id: "m-220",
+        type: "assistant",
+        agent: "worker",
+        model: { providerID: "test", id: "model" },
+        time: { created: 221, completed: 221 },
+        content: [{ type: "text", text: "msg 220" }],
+      });
+      child.time = { created: 1, updated: 400, idle: 400 };
+      emitted.length = 0;
+      calls.length = 0;
+      await children.reconcile("session");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.order).toBe("desc");
+      expect(
+        emitted.flatMap((event) =>
+          event.type === "provider_subagent" && event.event.type === "timeline"
+            ? [event.event.item]
+            : [],
+        ),
+      ).toEqual([{ type: "assistant_message", text: "msg 220", messageId: "m-220" }]);
+    } finally {
+      children.close();
+    }
+  });
+
+  test("child resumed while a settling reconcile is in flight does not duplicate live-streamed text", async () => {
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 5 },
+    };
+    const u1: SessionMessageInfo = {
+      id: "u1",
+      type: "user",
+      text: "go",
+      time: { created: 1 },
+    };
+    const m1: SessionMessageInfo = {
+      id: "m1",
+      type: "assistant",
+      agent: "w",
+      model: { providerID: "p", id: "m" },
+      time: { created: 2, completed: 3 },
+      content: [{ type: "text", text: "done" }],
+    };
+    const u2: SessionMessageInfo = {
+      id: "u2",
+      type: "user",
+      text: "again",
+      time: { created: 4 },
+    };
+    const m2: SessionMessageInfo = {
+      id: "m2",
+      type: "assistant",
+      agent: "w",
+      model: { providerID: "p", id: "m" },
+      time: { created: 5 },
+      content: [{ type: "text", text: "Hello world" }],
+    };
+    let running = false;
+    let gate: (() => void) | null = null;
+    let snapshot: SessionMessageInfo[] = [u1, m1];
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => (running ? { child: { type: "running" } } : {});
+    harness.api.session.get = async () => child;
+    harness.api.message.list = async (input) => {
+      const data = [...snapshot];
+      if (gate === null && !running) {
+        await new Promise<void>((resolve) => {
+          gate = resolve;
+        });
+      }
+      return { data: input.order === "desc" ? data.toReversed() : data, cursor: {} };
+    };
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      deltaDebounceMs: 5,
+    });
+    try {
+      const pending = children.reconcile("session");
+      await expect.poll(() => gate !== null).toBe(true);
+      // Child resumes while the completed-status reconcile is in flight.
+      children.enqueue({
+        id: "s",
+        created: 1,
+        type: "session.text.started",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0 },
+      });
+      children.enqueue({
+        id: "d",
+        created: 1,
+        type: "session.text.delta",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: "Hello" },
+      });
+      gate!();
+      await pending;
+      running = true;
+      snapshot = [u1, m1, u2, m2];
+      children.enqueue({
+        id: "d2",
+        created: 1,
+        type: "session.text.delta",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: " world" },
+      });
+      const collectM2 = () =>
+        events
+          .flatMap((event) =>
+            event.type === "provider_subagent" &&
+            event.event.type === "timeline" &&
+            event.event.item.type === "assistant_message" &&
+            event.event.item.messageId === "m2"
+              ? [event.event.item.text]
+              : [],
+          )
+          .join("");
+      await expect.poll(collectM2).toBe("Hello world");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(collectM2()).toBe("Hello world");
+    } finally {
+      children.close();
+    }
+  });
+
+  test("stale settling reconcile does not discard an active live-streaming child timeline", async () => {
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 5 },
+    };
+    const u1: SessionMessageInfo = { id: "u1", type: "user", text: "go", time: { created: 1 } };
+    const m1: SessionMessageInfo = {
+      id: "m1",
+      type: "assistant",
+      agent: "w",
+      model: { providerID: "p", id: "m" },
+      time: { created: 2, completed: 3 },
+      content: [{ type: "text", text: "done" }],
+    };
+    const u2: SessionMessageInfo = { id: "u2", type: "user", text: "again", time: { created: 4 } };
+    const m2Empty: SessionMessageInfo = {
+      id: "m2",
+      type: "assistant",
+      agent: "w",
+      model: { providerID: "p", id: "m" },
+      time: { created: 5 },
+      content: [],
+    };
+    const m2Full: SessionMessageInfo = {
+      ...m2Empty,
+      content: [{ type: "text", text: "Hello world" }],
+    };
+
+    let running = true;
+    let snapshot: SessionMessageInfo[] = [u1, m1, u2, m2Empty];
+    let gate: (() => void) | null = null;
+    let blockNextList = false;
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => (running ? { child: { type: "running" } } : {});
+    harness.api.session.get = async () => child;
+    harness.api.message.list = async (input) => {
+      const data = [...snapshot];
+      if (blockNextList) {
+        blockNextList = false;
+        await new Promise<void>((resolve) => {
+          gate = resolve;
+        });
+      }
+      return { data: input.order === "desc" ? data.toReversed() : data, cursor: {} };
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      deltaDebounceMs: 5,
+    });
+    try {
+      // Initial sync establishes upsert, u2, and in-progress m2.
+      await children.reconcile("session");
+
+      // A stale reconcile fetches active={} and a stale [u1, m1] snapshot while m2 starts streaming live.
+      running = false;
+      snapshot = [u1, m1];
+      blockNextList = true;
+      const staleReconcile = children.reconcile("session");
+      await expect.poll(() => gate !== null).toBe(true);
+
+      children.enqueue({
+        id: "s",
+        created: 6,
+        type: "session.text.started",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0 },
+      });
+      children.enqueue({
+        id: "d1",
+        created: 7,
+        type: "session.text.delta",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: "Hello" },
+      });
+
+      gate!();
+      await staleReconcile;
+
+      // Subsequent delta must continue on the preserved V2Timeline without duplicating "Hello".
+      running = true;
+      snapshot = [u1, m1, u2, m2Full];
+      children.enqueue({
+        id: "d2",
+        created: 8,
+        type: "session.text.delta",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: " world" },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      const m2Text = events
+        .flatMap((event) =>
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "assistant_message" &&
+          event.event.item.messageId === "m2"
+            ? [event.event.item.text]
+            : [],
+        )
+        .join("");
+      expect(m2Text).toBe("Hello world");
+    } finally {
+      children.close();
+    }
+  });
+
+  test("new child live deltas wait for upsert and user_message, then stream subsequent deltas without HTTP", async () => {
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 5 },
+    };
+    const u1: SessionMessageInfo = {
+      id: "u1",
+      type: "user",
+      text: "do the task",
+      time: { created: 1 },
+    };
+    const m1: SessionMessageInfo = {
+      id: "m1",
+      type: "assistant",
+      agent: "w",
+      model: { providerID: "p", id: "m" },
+      time: { created: 2 },
+      content: [{ type: "text", text: "Hello" }],
+    };
+    let release: (() => void) | null = null;
+    let activeCalls = 0;
+    let getCalls = 0;
+    let messageCalls = 0;
+    harness.api.session.list = async () => ({ data: [], cursor: {} });
+    harness.api.session.active = async () => {
+      activeCalls += 1;
+      if (activeCalls === 1) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      return { child: { type: "running" } };
+    };
+    harness.api.session.get = async () => {
+      getCalls += 1;
+      return child;
+    };
+    harness.api.message.list = async (input) => {
+      messageCalls += 1;
+      const data = [u1, m1];
+      return { data: input.order === "desc" ? data.toReversed() : data, cursor: {} };
+    };
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      deltaDebounceMs: 10,
+    });
+    try {
+      children.enqueue({
+        id: "c",
+        created: 1,
+        type: "session.created",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: {
+          sessionID: "child",
+          projectID: "project",
+          location: child.location,
+          parentID: "session",
+          slug: "child",
+          version: "2.4.2",
+        },
+      });
+      await expect.poll(() => release !== null).toBe(true);
+      children.enqueue({
+        id: "s",
+        created: 1,
+        type: "session.text.started",
+        data: { sessionID: "child", assistantMessageID: "m1", ordinal: 0 },
+      });
+      children.enqueue({
+        id: "d1",
+        created: 1,
+        type: "session.text.delta",
+        data: { sessionID: "child", assistantMessageID: "m1", ordinal: 0, delta: "Hello" },
+      });
+      // Nothing should be emitted before upsert and user_message arrive.
+      expect(events).toEqual([]);
+
+      release!();
+      const eventOrder = () =>
+        events.flatMap((event) =>
+          event.type === "provider_subagent"
+            ? [event.event.type === "timeline" ? event.event.item.type : event.event.type]
+            : [],
+        );
+      await expect.poll(eventOrder).toEqual(["upsert", "user_message", "assistant_message"]);
+
+      // Wait for any coalesced follow-up drain to settle, then verify further deltas need zero HTTP.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const activeBefore = activeCalls;
+      const getBefore = getCalls;
+      const messageBefore = messageCalls;
+
+      for (const chunk of [" ", "world", "!"]) {
+        children.enqueue({
+          id: `d-${chunk}`,
+          created: 2,
+          type: "session.text.delta",
+          data: { sessionID: "child", assistantMessageID: "m1", ordinal: 0, delta: chunk },
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      expect(activeCalls).toBe(activeBefore);
+      expect(getCalls).toBe(getBefore);
+      expect(messageCalls).toBe(messageBefore);
+      const m1Text = events
+        .flatMap((event) =>
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "assistant_message"
+            ? [event.event.item.text]
+            : [],
+        )
+        .join("");
+      expect(m1Text).toBe("Hello world!");
+    } finally {
+      children.close();
+    }
+  });
+
+  test("resumed child live deltas wait for the new turn's user_message, then stream without HTTP", async () => {
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      time: { created: 1, updated: 3 },
+    };
+    const u1: SessionMessageInfo = { id: "u1", type: "user", text: "turn 1", time: { created: 1 } };
+    const m1: SessionMessageInfo = {
+      id: "m1",
+      type: "assistant",
+      agent: "w",
+      model: { providerID: "p", id: "m" },
+      time: { created: 2, completed: 3 },
+      content: [{ type: "text", text: "first reply" }],
+    };
+    const u2: SessionMessageInfo = { id: "u2", type: "user", text: "turn 2", time: { created: 4 } };
+    const m2: SessionMessageInfo = {
+      id: "m2",
+      type: "assistant",
+      agent: "w",
+      model: { providerID: "p", id: "m" },
+      time: { created: 5 },
+      content: [{ type: "text", text: "Sec" }],
+    };
+
+    let running = false;
+    let snapshot: SessionMessageInfo[] = [u1, m1];
+    let messageCalls = 0;
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.active = async () => (running ? { child: { type: "running" } } : {});
+    harness.api.session.get = async () => child;
+    harness.api.message.list = async (input) => {
+      messageCalls += 1;
+      const data = [...snapshot];
+      return { data: input.order === "desc" ? data.toReversed() : data, cursor: {} };
+    };
+
+    const events: AgentStreamEvent[] = [];
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => events.push(event),
+      reconcilePermissions: async () => {},
+      deltaDebounceMs: 10,
+    });
+    try {
+      // Turn 1 settles completely.
+      await children.reconcile("session");
+      events.length = 0;
+
+      // Turn 2 starts: snapshot lags slightly behind buffered deltas ("Sec" vs "Second").
+      running = true;
+      child.time = { created: 1, updated: 5 };
+      snapshot = [u1, m1, u2, m2];
+      children.enqueue({
+        id: "s2",
+        created: 5,
+        type: "session.text.started",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0 },
+      });
+      children.enqueue({
+        id: "d2a",
+        created: 5,
+        type: "session.text.delta",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: "Sec" },
+      });
+      children.enqueue({
+        id: "d2b",
+        created: 6,
+        type: "session.text.delta",
+        data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: "ond" },
+      });
+
+      // Before the debounced snapshot sync runs, no assistant_message may overtake u2.
+      expect(events).toEqual([]);
+
+      const turn2Text = () =>
+        events
+          .flatMap((event) =>
+            event.type === "provider_subagent" &&
+            event.event.type === "timeline" &&
+            event.event.item.type === "assistant_message"
+              ? [event.event.item.text]
+              : [],
+          )
+          .join("");
+      await expect.poll(turn2Text).toBe("Second");
+
+      const timelineOrder = events.flatMap((event) =>
+        event.type === "provider_subagent" && event.event.type === "timeline"
+          ? [event.event.item.type]
+          : [],
+      );
+      expect(timelineOrder[0]).toBe("user_message");
+      expect(timelineOrder.slice(1).every((type) => type === "assistant_message")).toBe(true);
+
+      // All subsequent deltas for m2 stream locally with zero additional HTTP calls.
+      const callsAfterBootstrap = messageCalls;
+      for (const chunk of [" ", "reply", "!"]) {
+        children.enqueue({
+          id: `d2-${chunk}`,
+          created: 7,
+          type: "session.text.delta",
+          data: { sessionID: "child", assistantMessageID: "m2", ordinal: 0, delta: chunk },
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(messageCalls).toBe(callsAfterBootstrap);
+      expect(turn2Text()).toBe("Second reply!");
+    } finally {
+      children.close();
     }
   });
 });

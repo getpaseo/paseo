@@ -30,6 +30,7 @@ export interface PluginShortcutRuntime {
 export function createPluginShortcutRuntime(input: {
   pluginId: string;
   hasAction(actionId: string): boolean;
+  isSkippedAction?(actionId: string): boolean;
 }): PluginShortcutRuntime {
   const { pluginId } = input;
 
@@ -47,14 +48,16 @@ export function createPluginShortcutRuntime(input: {
       return activation as PluginActionScope | null;
     },
     useActionHandler(action, handler, options = {}) {
-      const actionId = requireActionId(action);
+      const skipped = input.isSkippedAction?.(action) ?? false;
+      const actionId = skipped ? "" : requireActionId(action);
       useActionHandler(actionId, () => handler({ action }), {
-        enabled: options.enabled ?? true,
+        enabled: skipped ? false : (options.enabled ?? true),
         ...(options.scope !== undefined ? { scope: options.scope as ScopeActivation | null } : {}),
       });
     },
     Shortcut({ action }) {
-      const keys = useShortcutKeys(requireActionId(action));
+      const skipped = input.isSkippedAction?.(action) ?? false;
+      const keys = useShortcutKeys(skipped ? "" : requireActionId(action));
       return keys ? <ShortcutBadge chord={keys} /> : null;
     },
   };
