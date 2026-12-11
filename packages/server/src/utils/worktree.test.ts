@@ -27,10 +27,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { createServer, type AddressInfo, type Socket } from "net";
 import { tmpdir } from "os";
 import { createRealpathAwarePathMatcher } from "./path";
+import { writePaseoWorktreeMetadata } from "./worktree-metadata";
 
 interface LegacyCreateWorktreeTestOptions {
   branchName: string;
@@ -616,11 +617,36 @@ process.exitCode = 1;`,
       paseoHome,
     });
     expect(existsSync(created.worktreePath)).toBe(false);
+    expect(existsSync(dirname(created.worktreePath))).toBe(false);
 
     // Second call — nothing left on disk and no admin entry — must not throw.
     await expect(
       deletePaseoWorktree({ cwd: repoDir, worktreePath: created.worktreePath, paseoHome }),
     ).resolves.toBeUndefined();
+  });
+
+  it("keeps the project directory of a plugin-managed checkout after fallback removal", async () => {
+    const created = await createLegacyWorktreeForTest({
+      branchName: "managed-branch",
+      cwd: repoDir,
+      baseBranch: "main",
+      worktreeSlug: "managed",
+      paseoHome,
+    });
+    await writePaseoWorktreeMetadata(created.worktreePath, {
+      baseRefName: "main",
+      worktreeManagerPluginId: "test-manager",
+    });
+
+    await deletePaseoWorktree({
+      cwd: repoDir,
+      worktreePath: created.worktreePath,
+      paseoHome,
+      worktreeManagerPluginId: null,
+    });
+
+    expect(existsSync(created.worktreePath)).toBe(false);
+    expect(existsSync(dirname(created.worktreePath))).toBe(true);
   });
 
   it("deletes a worktree when the parent repo root is not available", async () => {
