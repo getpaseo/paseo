@@ -53,6 +53,7 @@ import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
+  claudeManifestModelSupportsAdaptiveThinking,
   claudeManifestModelSupportsUltracode,
   parseClaudeCodeVersion,
   resolveClaudeDisabledThinkingForModel,
@@ -4236,6 +4237,11 @@ class ClaudeAgentSession implements AgentSession {
         thinking: { type: "adaptive", display: "summarized" },
         effort: thinkingOptionId,
       };
+    }
+    // Without a display, Claude Code returns thinking blocks with empty text, which empties the
+    // progress updates the model writes for the user. The effort stays Claude Code's default.
+    if (claudeManifestModelSupportsAdaptiveThinking(this.config.model)) {
+      return { thinking: { type: "adaptive", display: "summarized" }, effort: undefined };
     }
     return { thinking: undefined, effort: undefined };
   }

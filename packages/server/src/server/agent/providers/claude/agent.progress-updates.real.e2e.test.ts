@@ -37,7 +37,7 @@ function writePlans(cwd: string): void {
   );
 }
 
-async function runPlanComparison(): Promise<{
+async function runPlanComparison(thinkingOptionId: string | undefined): Promise<{
   items: AgentTimelineItem[];
   narration: string[];
 }> {
@@ -69,7 +69,7 @@ async function runPlanComparison(): Promise<{
     provider: "claude",
     cwd,
     model: "claude-opus-5-5",
-    thinkingOptionId: "xhigh",
+    ...(thinkingOptionId ? { thinkingOptionId } : {}),
     modeId: "bypassPermissions",
   });
   handles.push({ cwd, session });
@@ -93,28 +93,37 @@ async function runPlanComparison(): Promise<{
   return { items, narration };
 }
 
-test("the comparison written before AskUserQuestion reaches the timeline as assistant text", async () => {
-  const { items, narration } = await runPlanComparison();
-  const lastReadIndex = items.findLastIndex(
-    (item) => item.type === "tool_call" && item.name !== "AskUserQuestion",
-  );
-  const askIndex = items.findIndex(
-    (item) => item.type === "tool_call" && item.name === "AskUserQuestion",
-  );
-  expect(askIndex).toBeGreaterThan(lastReadIndex);
-  const between = items.slice(lastReadIndex + 1, askIndex);
-  const assistantText = between
-    .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
-    .join("");
-  expect(assistantText).toMatch(/plan/i);
-  // A plain-text model response would not exercise narration classification.
-  expect(narration.length).toBeGreaterThan(0);
-  for (const text of narration) {
-    expect(
-      items.flatMap((item) => (item.type === "assistant_message" ? [item.text] : [])).join(""),
-    ).toContain(text);
-    expect(
-      items.flatMap((item) => (item.type === "reasoning" ? [item.text] : [])).join(""),
-    ).not.toContain(text);
-  }
-}, 280_000);
+// Without a thinking option, Paseo must still ask for summarized thinking, or every
+// progress update arrives with empty text and never reaches the timeline.
+test.each([
+  ["with an explicit effort", "xhigh"],
+  ["without a thinking option", undefined],
+])(
+  "the comparison written before AskUserQuestion reaches the timeline as assistant text %s",
+  async (_label, thinkingOptionId) => {
+    const { items, narration } = await runPlanComparison(thinkingOptionId);
+    const lastReadIndex = items.findLastIndex(
+      (item) => item.type === "tool_call" && item.name !== "AskUserQuestion",
+    );
+    const askIndex = items.findIndex(
+      (item) => item.type === "tool_call" && item.name === "AskUserQuestion",
+    );
+    expect(askIndex).toBeGreaterThan(lastReadIndex);
+    const between = items.slice(lastReadIndex + 1, askIndex);
+    const assistantText = between
+      .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
+      .join("");
+    expect(assistantText).toMatch(/plan/i);
+    // A plain-text model response would not exercise narration classification.
+    expect(narration.length).toBeGreaterThan(0);
+    for (const text of narration) {
+      expect(
+        items.flatMap((item) => (item.type === "assistant_message" ? [item.text] : [])).join(""),
+      ).toContain(text);
+      expect(
+        items.flatMap((item) => (item.type === "reasoning" ? [item.text] : [])).join(""),
+      ).not.toContain(text);
+    }
+  },
+  280_000,
+);
