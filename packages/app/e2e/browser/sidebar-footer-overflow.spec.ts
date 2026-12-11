@@ -20,11 +20,7 @@ import {
 } from "../support/helpers/hosts";
 import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { openCompactSidebar } from "../support/helpers/usage-sidebar-item";
-import {
-  chooseFromPhoneMore,
-  expectPhoneMoreRows,
-  openPhoneMoreSheet,
-} from "../support/helpers/phone-sidebar";
+import { expectPhoneMoreRows, openPhoneMoreSheet } from "../support/helpers/phone-sidebar";
 
 // These lines hold all six actions: the Usage icon is in the line while the Usage item is off.
 test.beforeEach(async ({ page }) => {
@@ -109,7 +105,6 @@ test.describe("More sheet on a phone narrower than the footer line", () => {
       "Archived",
       "Schedules",
       "Add project",
-      "Hosts",
       "Help and support",
     ]);
     await expectFooterMenusInsideViewport(page);
@@ -129,7 +124,7 @@ test.describe("Hosts from More on a short, narrow phone", () => {
       })),
     );
     await openCompactSidebar(page);
-    await chooseFromPhoneMore(page, "Hosts");
+    await page.getByTestId("sidebar-hosts-trigger").click();
     const addHost = page.getByTestId("sidebar-host-add");
     await addHost.scrollIntoViewIfNeeded();
     await expect(page.getByTestId("sidebar-host-row-overflow-host-9")).toBeVisible();
@@ -140,7 +135,7 @@ test.describe("Hosts from More on a short, narrow phone", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByText("Add connection", { exact: true })).toBeHidden();
 
-    await chooseFromPhoneMore(page, "Hosts");
+    await page.getByTestId("sidebar-hosts-trigger").click();
     await manageHostsButton(page).click();
     await expectHostsSettingsOpen(page);
   });

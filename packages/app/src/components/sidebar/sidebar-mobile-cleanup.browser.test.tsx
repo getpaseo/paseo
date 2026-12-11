@@ -273,7 +273,7 @@ describe("mobile sidebar project row cleanup", () => {
       container.querySelector(`[data-testid="sidebar-project-kebab-${PROJECT_ID}"]`),
     ).toBeNull();
 
-    // 2. Workspaces header chevron is inline after title and visible without hover; Sliders is on x=368 rail.
+    // 2. Workspaces header chevron is inline after title and visible without hover; Sliders moved out of Workspaces header on compact.
     const workspacesTitle = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-workspaces-section-header-title"]',
     );
@@ -285,17 +285,11 @@ describe("mobile sidebar project row cleanup", () => {
     );
     expect(workspacesTitle).not.toBeNull();
     expect(workspacesChevron).not.toBeNull();
-    expect(sliders).not.toBeNull();
+    expect(sliders).toBeNull();
 
     const workspacesTitleRect = workspacesTitle!.getBoundingClientRect();
     const workspacesChevronRect = workspacesChevron!.getBoundingClientRect();
-    const slidersRect = sliders!.getBoundingClientRect();
-
     expect(workspacesChevronRect.left).toBeGreaterThanOrEqual(workspacesTitleRect.right);
-    expect(workspacesChevronRect.right).toBeLessThan(slidersRect.left);
-    expect(slidersRect.width).toBeCloseTo(44, 0);
-    expect(slidersRect.height).toBeCloseTo(40, 0);
-    expect(centerX(slidersRect)).toBeCloseTo(368, 1);
 
     // 3. Project header chevron is inline after project name (not on right edge).
     const projectRow = container.querySelector<HTMLElement>(
@@ -335,11 +329,10 @@ describe("mobile sidebar project row cleanup", () => {
     expect(centerX(kebab1Rect)).toBeCloseTo(368, 1);
     expect(centerX(kebab2Rect)).toBeCloseTo(368, 1);
 
-    // 5. Zero vertical overlap across Sliders (44x40), + (44x44), and workspace kebabs (with top:4, bottom:8 hitSlop).
+    // 5. Zero vertical overlap between + (44x44) and workspace kebabs (with top:4, bottom:8 hitSlop).
     const [firstKebabRect, secondKebabRect] = [kebab1Rect, kebab2Rect].sort(
       (a, b) => a.top - b.top,
     );
-    expect(slidersRect.bottom).toBeLessThanOrEqual(plusRect.top + 0.5);
     const firstKebabHitTop = firstKebabRect!.top - 4;
     const firstKebabHitBottom = firstKebabRect!.bottom + 8;
     const secondKebabHitTop = secondKebabRect!.top - 4;
@@ -347,9 +340,12 @@ describe("mobile sidebar project row cleanup", () => {
     expect(firstKebabHitBottom).toBeLessThanOrEqual(secondKebabHitTop + 0.5);
   });
 
-  it("keeps trailing chevron on desktop/pointer project headers", async () => {
+  it("keeps trailing chevron and display preferences menu on desktop/pointer headers", async () => {
     const container = await mountSidebarList(false);
 
+    expect(
+      container.querySelector('[data-testid="sidebar-display-preferences-menu"]'),
+    ).not.toBeNull();
     const projectRow = container.querySelector<HTMLElement>(
       `[data-testid="sidebar-project-row-${PROJECT_ID}"]`,
     )!;
