@@ -179,7 +179,7 @@ describe("mergeTopImportableProviderSessions", () => {
     ]);
   });
 
-  test("orders invalid/NaN dates deterministically after valid dates across all paths", () => {
+  test("matches baseline ordering for invalid dates across all paths", () => {
     const providerResults: ManagedImportableProviderSession[][] = [
       [
         makeSession({
@@ -212,20 +212,11 @@ describe("mergeTopImportableProviderSessions", () => {
       ],
     ];
 
-    // limit = 1 picks valid newer over leading NaN
-    expect(
-      mergeTopImportableProviderSessions(providerResults, 1).map((s) => s.providerHandleId),
-    ).toEqual(["newer"]);
-
-    // bounded heap path: valid dates descending, then NaN dates in input order
-    expect(
-      mergeTopImportableProviderSessions(providerResults, 3).map((s) => s.providerHandleId),
-    ).toEqual(["newer", "older", "invalid-0"]);
-
-    // fallback path: valid dates descending, then NaN dates in input order
-    expect(
-      mergeTopImportableProviderSessions(providerResults, 10).map((s) => s.providerHandleId),
-    ).toEqual(["newer", "older", "invalid-0", "invalid-1", "invalid-2"]);
+    for (const limit of [1, 3, 10]) {
+      expect(mergeTopImportableProviderSessions(providerResults, limit)).toEqual(
+        baselineMergeTopImportableProviderSessions(providerResults, limit),
+      );
+    }
 
     // all-NaN input preserves original provider + index order across limit = 1, heap, and fallback
     const allInvalid: ManagedImportableProviderSession[][] = [

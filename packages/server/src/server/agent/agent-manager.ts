@@ -9142,17 +9142,7 @@ function isWorseImportableSessionCandidate(
   timeB: number,
   indexB: number,
 ): boolean {
-  if (timeA !== timeB) {
-    if (timeA !== timeA) {
-      // NaN timestamps are ordered after all valid timestamps, preserving input order on ties.
-      return timeB === timeB || indexA > indexB;
-    }
-    if (timeB !== timeB) {
-      return false;
-    }
-    return timeA < timeB;
-  }
-  return indexA > indexB;
+  return timeA === timeB ? indexA > indexB : timeA < timeB;
 }
 
 function siftDownImportableSessionMinHeap(
@@ -9235,18 +9225,18 @@ function comparePreExtractedImportableSessions(
   a: { time: number; index: number },
   b: { time: number; index: number },
 ): number {
-  const timeA = a.time;
-  const timeB = b.time;
-  if (timeA !== timeB) {
-    if (timeA !== timeA) {
-      return timeB === timeB ? 1 : a.index - b.index;
-    }
-    if (timeB !== timeB) {
-      return -1;
-    }
-    return timeB - timeA;
-  }
-  return a.index - b.index;
+  return b.time - a.time || a.index - b.index;
+}
+
+function sortImportableSessionsWithInvalidDates(
+  providerResults: readonly (readonly ManagedImportableProviderSession[])[],
+  maxItems: number,
+): ManagedImportableProviderSession[] {
+  // Keep the previous stable sort for invalid timestamps, whose comparisons return NaN.
+  return providerResults
+    .flatMap((list) => list)
+    .sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime())
+    .slice(0, maxItems);
 }
 
 function selectSingleBestImportableProviderSession(
@@ -9259,11 +9249,10 @@ function selectSingleBestImportableProviderSession(
     for (let i = 0; i < list.length; i += 1) {
       const session = list[i]!;
       const time = session.lastActivityAt.getTime();
-      if (
-        bestSession === undefined ||
-        time > bestTime ||
-        (bestTime !== bestTime && time === time)
-      ) {
+      if (Number.isNaN(time)) {
+        return sortImportableSessionsWithInvalidDates(providerResults, 1);
+      }
+      if (bestSession === undefined || time > bestTime) {
         bestSession = session;
         bestTime = time;
       }
@@ -9288,6 +9277,9 @@ function selectTopKImportableProviderSessionsWithHeap(
     for (let i = 0; i < list.length; i += 1) {
       const session = list[i]!;
       const time = session.lastActivityAt.getTime();
+      if (Number.isNaN(time)) {
+        return sortImportableSessionsWithInvalidDates(providerResults, maxItems);
+      }
       if (seen < maxItems) {
         heapSessions[seen] = session;
         heapTimes[seen] = time;
@@ -9299,7 +9291,7 @@ function selectTopKImportableProviderSessionsWithHeap(
         }
         continue;
       }
-      if (time > worstTime || (worstTime !== worstTime && time === time)) {
+      if (time > worstTime) {
         heapSessions[0] = session;
         heapTimes[0] = time;
         heapIndices[0] = seen;
@@ -9329,9 +9321,13 @@ function sortAllImportableProviderSessions(
     const list = providerResults[p]!;
     for (let i = 0; i < list.length; i += 1) {
       const session = list[i]!;
+      const time = session.lastActivityAt.getTime();
+      if (Number.isNaN(time)) {
+        return sortImportableSessionsWithInvalidDates(providerResults, maxItems);
+      }
       collected[index] = {
         session,
-        time: session.lastActivityAt.getTime(),
+        time,
         index,
       };
       index += 1;
@@ -9349,8 +9345,8 @@ function sortAllImportableProviderSessions(
 
 /**
  * Merges importable sessions across provider result arrays and returns the top `limit`
- * ordered by descending `lastActivityAt` (with stable input-order tie-breaking and
- * invalid/`NaN` dates deterministically placed after valid dates).
+ * ordered by descending `lastActivityAt` with stable input-order tie-breaking.
+ * Lists with invalid dates retain the original sort behavior.
  *
  * Uses O(K) bounded min-heap selection when `1 < limit < totalCount` and `limit <= 1024`,
  * avoiding `flatMap` array materialization and O(N log N) full sorting.
