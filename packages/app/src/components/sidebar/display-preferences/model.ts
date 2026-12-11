@@ -1,3 +1,4 @@
+import type { SidebarProjectFilterTarget } from "@/projects/sidebar-project-filter";
 import type { SidebarSort } from "../sidebar-sort";
 import { useCallback, useMemo } from "react";
 import {
@@ -45,9 +46,7 @@ export interface SidebarDisplayPreferences {
   hostFilters: readonly string[];
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
-  /** Raw stored selection. For anything the user sees, use the model's resolved list instead. */
-  projectFilters: readonly string[];
-  toggleProjectFilter: (viewKey: string) => void;
+  toggleProjectFilter: (project: SidebarProjectFilterTarget) => void;
   clearProjectFilters: () => void;
   labelFilter: SidebarLabelFilter;
   toggleLabelFilter: (name: string) => void;
@@ -72,7 +71,6 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const toggleHostFilter = useSidebarViewStore((state) => state.toggleHostFilter);
   const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
-  const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const toggleProjectFilter = useSidebarViewStore((state) => state.toggleProjectFilter);
   const clearProjectFilters = useSidebarViewStore((state) => state.clearProjectFilters);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
@@ -164,7 +162,6 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       hostFilters,
       toggleHostFilter,
       clearHostFilters,
-      projectFilters,
       toggleProjectFilter,
       clearProjectFilters,
       labelFilter,
@@ -192,7 +189,6 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       hostFilters,
       toggleHostFilter,
       clearHostFilters,
-      projectFilters,
       toggleProjectFilter,
       clearProjectFilters,
       labelFilter,

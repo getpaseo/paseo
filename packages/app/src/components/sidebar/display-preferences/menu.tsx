@@ -832,8 +832,7 @@ function ProjectFilterPage({
       {projects.map((project) => (
         <ProjectFilterItem
           key={project.viewKey}
-          viewKey={project.viewKey}
-          label={project.projectName}
+          project={project}
           iconDataUri={iconByProjectViewKey.get(project.viewKey) ?? null}
           selected={resolvedProjectFilters.includes(project.viewKey)}
           onToggle={preferences.toggleProjectFilter}
@@ -844,19 +843,18 @@ function ProjectFilterPage({
 }
 
 function ProjectFilterItem({
-  viewKey,
-  label,
+  project,
   iconDataUri,
   selected,
   onToggle,
 }: {
-  viewKey: string;
-  label: string;
+  project: SidebarProjectEntry;
   iconDataUri: string | null;
   selected: boolean;
-  onToggle: (viewKey: string) => void;
+  onToggle: Preferences["toggleProjectFilter"];
 }): ReactElement {
-  const handleSelect = useCallback(() => onToggle(viewKey), [viewKey, onToggle]);
+  const { viewKey, projectName: label } = project;
+  const handleSelect = useCallback(() => onToggle(project), [project, onToggle]);
   const leading = useMemo(
     () => (
       <ProjectIconView
