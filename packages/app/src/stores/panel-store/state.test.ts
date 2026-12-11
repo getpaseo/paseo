@@ -128,7 +128,6 @@ it("discards obsolete checkout selection while preserving other panel preference
 describe("panel-store wide navigation overlay", () => {
   it("subscribes with the current selection and observes future commands until unsubscribe", () => {
     usePanelStore.getState().showMobileAgent();
-    usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "hidden" });
     const published = usePanelStore.getState().mobilePanel;
     const received: (typeof published)[] = [];
     const unsubscribe = subscribeMobilePanelSelection((selection) => received.push(selection));
@@ -162,87 +161,101 @@ describe("panel-store wide navigation overlay", () => {
       "toggleAgentListForLayout",
       () => usePanelStore.getState().toggleAgentListForLayout({ isCompact: false }),
     ],
-  ])("drops the overlay target when %s docks the sidebar", (_name, dock) => {
+  ])("drops the overlay target immediately when %s docks the sidebar", (_name, dock) => {
     usePanelStore.getState().showMobileAgentList();
 
     dock();
 
     expect(usePanelStore.getState().desktop.agentListOpen).toBe(true);
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(usePanelStore.getState().mobilePanel.immediate).toBe(true);
   });
 
-  it("retains the sidebar through a suspended layout without publishing motion", () => {
-    const panels = usePanelStore.getState();
-    panels.applyPanelLayout({ isCompact: true, leftSidebar: "overlay" });
-    panels.showMobileAgentList();
-    const selection = usePanelStore.getState().mobilePanel;
-    panels.applyPanelLayout({ isCompact: true, leftSidebar: "suspended" });
-    expect(usePanelStore.getState().mobilePanel).toBe(selection);
-    panels.applyPanelLayout({ isCompact: true, leftSidebar: "overlay" });
-    expect(usePanelStore.getState().mobilePanel).toBe(selection);
-  });
-
-  it("publishes an immediate destination when navigation closes a suspended sidebar", () => {
+  it("publishes panel commands across overlay open and close transitions", () => {
     const panels = usePanelStore.getState();
     panels.showMobileAgentList();
-    panels.applyPanelLayout({ isCompact: true, leftSidebar: "suspended" });
-    const commands: boolean[] = [];
-    const unsubscribe = subscribeMobilePanelSelection((_selection, immediate) =>
-      commands.push(immediate),
+    const targets: string[] = [];
+    const unsubscribe = subscribeMobilePanelSelection((selection) =>
+      targets.push(selection.target),
     );
     panels.showMobileAgent();
+    panels.showMobileAgentList();
     unsubscribe();
-    expect(commands).toEqual([true, true]);
+    expect(targets).toEqual(["agent-list", "agent", "agent-list"]);
   });
 
-  it("drops the overlay target once the sidebar is no longer presented as an overlay", () => {
-    usePanelStore.getState().showMobileAgentList();
-    usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "overlay" });
+  it("reconciles leading overlay immediately and invalidates in-flight opening swipes", () => {
+    const panels = usePanelStore.getState();
+    panels.showMobileAgentList();
+    const commands: { target: string; immediate: boolean }[] = [];
+    const unsubscribe = subscribeMobilePanelSelection((selection) => {
+      commands.push({ target: selection.target, immediate: Boolean(selection.immediate) });
+    });
+    panels.reconcileOverlayTarget({
+      allowLeading: false,
+      allowTrailing: false,
+      invalidateLeadingGesture: true,
+    });
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(commands.at(-1)).toEqual({ target: "agent", immediate: true });
+
+    // Even when an opening swipe has not committed agent-list yet, losing leading overlay
+    // eligibility bumps revision so the worklet cancels the in-flight gesture.
+    const startedRevision = usePanelStore.getState().mobilePanel.revision;
+    panels.reconcileOverlayTarget({
+      allowLeading: false,
+      allowTrailing: false,
+      invalidateLeadingGesture: true,
+    });
+    unsubscribe();
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(usePanelStore.getState().mobilePanel.revision).toBeGreaterThan(startedRevision);
+  });
+
+  it("reconciles compact explorer overlay atomically without disturbing retained leading overlay", () => {
+    const panels = usePanelStore.getState();
+    panels.showMobileFileExplorer();
+    const openedRevision = usePanelStore.getState().mobilePanel.revision;
+
+    panels.reconcileOverlayTarget({
+      allowLeading: true,
+      allowTrailing: false,
+      invalidateLeadingGesture: false,
+    });
+
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(usePanelStore.getState().mobilePanel.revision).toBeGreaterThan(openedRevision);
+    expect(usePanelStore.getState().mobilePanel.immediate).toBe(true);
+
+    // Disallowing trailing while leading remains allowed leaves an active leading overlay untouched.
+    panels.showMobileAgentList();
+    const leadingRevision = usePanelStore.getState().mobilePanel.revision;
+    panels.reconcileOverlayTarget({
+      allowLeading: true,
+      allowTrailing: false,
+      invalidateLeadingGesture: false,
+    });
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
-
-    usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "dock" });
-    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
-
-    usePanelStore.getState().showMobileAgentList();
-    usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "hidden" });
-    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(usePanelStore.getState().mobilePanel.revision).toBe(leadingRevision);
   });
 
-  it.each(["dock", "hidden"] as const)(
-    "invalidates an opening swipe when presentation becomes %s before its target commits",
-    (presentation) => {
-      usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "overlay" });
-      const startedRevision = usePanelStore.getState().mobilePanel.revision;
-      expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+  it("publishes an immediate revision when snapping the mobile sidebar open", () => {
+    const panels = usePanelStore.getState();
+    panels.showMobileAgentList();
+    const opening = usePanelStore.getState().mobilePanel;
 
-      usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: presentation });
+    panels.snapMobileAgentList();
+    expect(usePanelStore.getState().mobilePanel).toEqual({
+      target: "agent-list",
+      revision: opening.revision + 1,
+      immediate: true,
+    });
 
-      expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
-      expect(usePanelStore.getState().mobilePanel.revision).toBeGreaterThan(startedRevision);
-    },
-  );
-
-  it.each(["overlay", "hidden"] as const)(
-    "keeps the compact explorer target when the compact sidebar becomes %s",
-    (leftSidebar) => {
-      usePanelStore.getState().showMobileFileExplorer();
-
-      usePanelStore.getState().applyPanelLayout({ isCompact: true, leftSidebar });
-
-      expect(usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
-    },
-  );
-
-  it.each(["overlay", "dock", "hidden"] as const)(
-    "drops the compact explorer target when the layout widens with a %s sidebar",
-    (leftSidebar) => {
-      usePanelStore.getState().showMobileFileExplorer();
-      const openedRevision = usePanelStore.getState().mobilePanel.revision;
-
-      usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar });
-
-      expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
-      expect(usePanelStore.getState().mobilePanel.revision).toBeGreaterThan(openedRevision);
-    },
-  );
+    // A normal selection afterward returns to animated transitions without retaining immediate.
+    panels.showMobileAgent();
+    expect(usePanelStore.getState().mobilePanel).toEqual({
+      target: "agent",
+      revision: opening.revision + 2,
+    });
+  });
 });

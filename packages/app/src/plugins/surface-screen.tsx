@@ -19,11 +19,7 @@ import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  useHostRuntimeClient,
-  useHostRuntimeConnectionStatus,
-  useHosts,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeConnectionStatus, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { usePluginHostNavigation } from "./host-navigation";
@@ -204,7 +200,6 @@ export function PluginSurfaceScreenView({
   const plugin = useInstalledPlugin(serverId, pluginId);
   const installations = usePluginInstallations(pluginId);
   const hosts = useHosts();
-  const client = useHostRuntimeClient(serverId);
   const connectionStatus = useHostRuntimeConnectionStatus(serverId);
   const catalogStatus = usePluginCatalogStatus(serverId);
   const clientDecision = usePluginExecutionDecision(serverId, pluginId);
@@ -297,7 +292,7 @@ export function PluginSurfaceScreenView({
         <ScreenHeader left={headerLeft} right={headerRight} />
       )}
       <BottomSafeAreaInset style={styles.body} testID="plugin-surface-body">
-        {plugin && surface && client ? (
+        {plugin && surface ? (
           <SurfaceErrorBoundary
             key={`${serverId}/${pluginId}/${identity?.kind}/${identity?.id ?? ""}`}
             installation={plugin}

@@ -566,7 +566,7 @@ async function expectCompletedSubmissionClearsAfterMissedRunningTransition(
   const agent = await seedMockAgentWorkspace({
     repoPrefix: `submission-missed-running-${testInfo.workerIndex}-`,
     title: "Submission missed running transition",
-    model: "ten-second-stream",
+    model: "e2e-fast-stream",
   });
   try {
     await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
@@ -603,7 +603,7 @@ async function expectProviderAcknowledgementBeforeRpcAcceptanceSettlesSubmission
   const agent = await seedMockAgentWorkspace({
     repoPrefix: `submission-ack-before-rpc-${testInfo.workerIndex}-`,
     title: "Submission acknowledgement before RPC",
-    model: "ten-second-stream",
+    model: "e2e-fast-stream",
   });
   const prompt = "Settle this provider-acknowledged submission.";
   try {

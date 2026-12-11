@@ -1,16 +1,27 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type {
+import {
   AgentManager,
-  ManagedAgent,
-  ManagedImportableProviderSession,
+  type ManagedAgent,
+  type ManagedImportableProviderSession,
 } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { createStoredAgentTimeline } from "./timeline/index.js";
+import { openTestTimelineDatabase } from "./timeline/testing.js";
 import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import type { AgentTimelineItem } from "./agent-sdk-types.js";
+import type {
+  AgentClient,
+  AgentPersistenceHandle,
+  AgentPromptInput,
+  AgentRunOptions,
+  AgentSession,
+  AgentSessionConfig,
+  AgentStreamEvent,
+  AgentTimelineItem,
+} from "./agent-sdk-types.js";
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -816,7 +827,10 @@ class ProviderImportHarness {
   timeline: AgentTimelineItem[] = [];
   activeAgent: ManagedAgent | null = null;
   resumeError: Error | null = null;
+  reconcileError: Error | null = null;
   resumeAttempts = 0;
+  reconcileAttempts = 0;
+  storedHistory = false;
   private unarchiveWait: Promise<void> | null = null;
   private releaseUnarchive: (() => void) | null = null;
 
@@ -877,6 +891,14 @@ class ProviderImportHarness {
         return this.snapshot;
       },
       getTimeline: async () => this.timeline,
+      hasStoredHistory: async () => this.storedHistory,
+      reconcileProviderHistory: async () => {
+        this.reconcileAttempts += 1;
+        if (this.reconcileError) {
+          throw this.reconcileError;
+        }
+        return { kind: "unchanged" };
+      },
       closeAgent: async (agentId: string) => {
         this.closedAgentIds.push(agentId);
         this.activeAgent = null;
@@ -1065,6 +1087,26 @@ test("importProviderSession restores storage and closes a partial runtime when l
   expect(harness.closedAgentIds).toEqual([harness.snapshot.id]);
 });
 
+test("importProviderSession restores storage and closes the runtime when history reconciliation fails", async () => {
+  const harness = await ProviderImportHarness.create({ sessionId: "thread-reconcile-fails" });
+  const archived = makeStoredProviderSession({
+    id: harness.snapshot.id,
+    cwd: harness.snapshot.cwd,
+    sessionId: "thread-reconcile-fails",
+  });
+  await harness.seed(archived);
+  harness.storedHistory = true;
+  harness.reconcileError = new Error("provider history read failed");
+
+  await expect(
+    harness.import({ providerHandleId: "thread-reconcile-fails", cwd: harness.snapshot.cwd }),
+  ).rejects.toThrow("provider history read failed");
+
+  expect(await harness.storage.get(harness.snapshot.id)).toEqual(archived);
+  expect(harness.activeAgent).toBeNull();
+  expect(harness.closedAgentIds).toEqual([harness.snapshot.id]);
+});
+
 test("importProviderSession serializes legacy and native aliases for one archived session", async () => {
   const harness = await ProviderImportHarness.create({
     sessionId: "legacy-thread",
@@ -1107,4 +1149,448 @@ test("importProviderSession requires cwd from the selected provider row", async 
   await expect(harness.import({ providerHandleId: "thread-imported" })).rejects.toThrow(
     "Import requires cwd from the selected provider session",
   );
+});
+
+interface ReimportTranscriptEntry {
+  item: AgentTimelineItem;
+  timestamp?: string;
+}
+
+class ReimportableDiskSession implements AgentSession {
+  readonly capabilities = { ...TEST_CAPABILITIES, supportsRewindConversation: true };
+  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+  private turnCounter = 0;
+  private streamedOnce = false;
+
+  constructor(
+    private readonly config: AgentSessionConfig,
+    private readonly sessionId: string,
+    private readonly diskTranscript: ReimportTranscriptEntry[],
+    private readonly options: {
+      supportsHistoryReplay?: boolean;
+      oneShotReplay?: boolean;
+      onStreamHistory?: () => void;
+    } = {},
+  ) {}
+
+  async run() {
+    return { sessionId: this.sessionId, finalText: "", timeline: [] };
+  }
+
+  async startTurn(
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): Promise<{ turnId: string }> {
+    const turnIndex = ++this.turnCounter;
+    const turnId = `turn-${turnIndex}`;
+    const text = typeof prompt === "string" ? prompt : prompt.text;
+    const providerMessageId = `provider-user-${turnIndex}`;
+    const assistantMessageId = `provider-assistant-${turnIndex}`;
+    const replyText = `Reply to: ${text}`;
+
+    this.diskTranscript.push(
+      {
+        item: { type: "user_message", text, messageId: providerMessageId },
+        timestamp: "2026-04-30T10:00:00.000Z",
+      },
+      {
+        item: { type: "assistant_message", text: replyText, messageId: assistantMessageId },
+        timestamp: "2026-04-30T10:00:01.000Z",
+      },
+    );
+
+    setTimeout(() => {
+      this.push({ type: "turn_started", provider: this.config.provider, turnId });
+      this.push({
+        type: "timeline",
+        provider: this.config.provider,
+        turnId,
+        item: {
+          type: "user_message",
+          text,
+          messageId: providerMessageId,
+          ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+        },
+      });
+      this.push({
+        type: "timeline",
+        provider: this.config.provider,
+        turnId,
+        item: { type: "assistant_message", text: replyText, messageId: assistantMessageId },
+      });
+      this.push({ type: "turn_completed", provider: this.config.provider, turnId });
+    }, 0);
+
+    return { turnId };
+  }
+
+  private push(event: AgentStreamEvent): void {
+    for (const subscriber of this.subscribers) {
+      subscriber(event);
+    }
+  }
+
+  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
+    this.subscribers.add(callback);
+    return () => {
+      this.subscribers.delete(callback);
+    };
+  }
+
+  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+    this.options.onStreamHistory?.();
+    if (this.options.supportsHistoryReplay === false) {
+      return;
+    }
+    if (this.options.oneShotReplay && this.streamedOnce) {
+      return;
+    }
+    this.streamedOnce = true;
+    for (const entry of this.diskTranscript) {
+      yield {
+        type: "timeline",
+        provider: this.config.provider,
+        item: entry.item,
+        ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
+      };
+    }
+  }
+
+  async getRuntimeInfo() {
+    return {
+      provider: this.config.provider,
+      sessionId: this.sessionId,
+      model: this.config.model ?? null,
+      modeId: this.config.modeId ?? null,
+    };
+  }
+
+  async getAvailableModes() {
+    return [];
+  }
+
+  async getCurrentMode() {
+    return null;
+  }
+
+  async setMode(): Promise<void> {}
+
+  getPendingPermissions() {
+    return [];
+  }
+
+  async respondToPermission(): Promise<void> {}
+
+  describePersistence(): AgentPersistenceHandle {
+    return {
+      provider: this.config.provider,
+      sessionId: this.sessionId,
+      nativeHandle: this.sessionId,
+      metadata: { provider: this.config.provider, cwd: this.config.cwd },
+    };
+  }
+
+  async interrupt(): Promise<void> {}
+
+  async revertConversation(input: { messageId: string }): Promise<{ kind: "at_target" }> {
+    const cutIndex = this.diskTranscript.findIndex(
+      (entry) => entry.item.type === "user_message" && entry.item.messageId === input.messageId,
+    );
+    if (cutIndex >= 0) {
+      this.diskTranscript.length = cutIndex;
+    }
+    return { kind: "at_target" };
+  }
+
+  async close(): Promise<void> {}
+}
+
+class ReimportableDiskClient implements AgentClient {
+  readonly provider = "codex" as const;
+  readonly capabilities = { ...TEST_CAPABILITIES, supportsRewindConversation: true };
+  streamHistoryCalls = 0;
+
+  constructor(
+    private readonly sessionId: string,
+    private readonly diskTranscript: ReimportTranscriptEntry[],
+    private readonly options: {
+      supportsHistoryReplay?: boolean;
+      oneShotReplay?: boolean;
+    } = {},
+  ) {}
+
+  async isAvailable(): Promise<boolean> {
+    return true;
+  }
+
+  async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+    return new ReimportableDiskSession(config, this.sessionId, this.diskTranscript, {
+      ...this.options,
+      onStreamHistory: () => {
+        this.streamHistoryCalls += 1;
+      },
+    });
+  }
+
+  async resumeSession(
+    handle: AgentPersistenceHandle,
+    overrides?: Partial<AgentSessionConfig>,
+  ): Promise<AgentSession> {
+    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+    const config: AgentSessionConfig = {
+      ...metadata,
+      ...overrides,
+      provider: this.provider,
+      cwd: overrides?.cwd ?? metadata.cwd ?? process.cwd(),
+    };
+    return new ReimportableDiskSession(config, handle.sessionId, this.diskTranscript, {
+      ...this.options,
+      onStreamHistory: () => {
+        this.streamHistoryCalls += 1;
+      },
+    });
+  }
+}
+
+async function createRealReimportEnvironment(
+  options: {
+    supportsHistoryReplay?: boolean;
+    oneShotReplay?: boolean;
+  } = {},
+) {
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-reimport-real-"));
+  onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(workdir, "agents"), logger);
+  await storage.initialize();
+  const timeline = createStoredAgentTimeline(openTestTimelineDatabase());
+  const sessionId = "provider-session-1";
+  const diskTranscript: ReimportTranscriptEntry[] = [];
+  const client = new ReimportableDiskClient(sessionId, diskTranscript, options);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    timeline,
+    logger,
+  });
+  onTestFinished(async () => {
+    for (const agent of manager.listAgents()) {
+      await manager.closeAgent(agent.id).catch(() => undefined);
+    }
+    await manager.flush();
+  });
+  return { workdir, logger, storage, timeline, sessionId, diskTranscript, client, manager };
+}
+
+test("importProviderSession reconciles newer external CLI turns when re-importing an archived agent", async () => {
+  const env = await createRealReimportEnvironment({ oneShotReplay: true });
+  const agent = await env.manager.createAgent(
+    { provider: "codex", cwd: env.workdir, title: "Paseo Custom Title" },
+    undefined,
+    {
+      workspaceId: "ws-1",
+      labels: { team: "core" },
+      metadata: { source: "paseo", custom: { kept: true } },
+    },
+  );
+
+  for await (const _event of env.manager.streamAgent(agent.id, "Turn 1 from Paseo", {
+    clientMessageId: "paseo-client-1",
+  })) {
+  }
+  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+    { type: "user_message", text: "Turn 1 from Paseo" },
+    { type: "assistant_message", text: "Reply to: Turn 1 from Paseo" },
+  ]);
+
+  await env.manager.archiveAgent(agent.id);
+  expect((await env.storage.get(agent.id))?.archivedAt).not.toBeNull();
+
+  // Simulate continuing the same provider session externally in the CLI while archived.
+  env.diskTranscript.push(
+    {
+      item: {
+        type: "user_message",
+        text: "Turn 2 from external CLI",
+        messageId: "cli-user-2",
+      },
+      timestamp: "2026-04-30T11:00:00.000Z",
+    },
+    {
+      item: {
+        type: "assistant_message",
+        text: "External CLI reply 2",
+        messageId: "cli-assistant-2",
+      },
+      timestamp: "2026-04-30T11:00:02.000Z",
+    },
+  );
+
+  const result = await importProviderSession({
+    request: {
+      requestId: "reimport-continued",
+      provider: "codex",
+      providerHandleId: env.sessionId,
+      cwd: env.workdir,
+      labels: { reimported: "yes" },
+    },
+    workspaceProvisioning: createImportWorkspace("ws-1"),
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+
+  expect(result.snapshot.id).toBe(agent.id);
+  expect(result.timelineSize).toBe(4);
+  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+    { type: "user_message", text: "Turn 1 from Paseo" },
+    { type: "assistant_message", text: "Reply to: Turn 1 from Paseo" },
+    { type: "user_message", text: "Turn 2 from external CLI", messageId: "cli-user-2" },
+    { type: "assistant_message", text: "External CLI reply 2", messageId: "cli-assistant-2" },
+  ]);
+  expect(env.client.streamHistoryCalls).toBe(1);
+
+  await env.manager.flush();
+  const stored = await env.storage.get(agent.id);
+  expect(stored).toMatchObject({
+    id: agent.id,
+    archivedAt: null,
+    title: "Paseo Custom Title",
+    labels: { team: "core", reimported: "yes" },
+    metadata: { source: "paseo", custom: { kept: true } },
+  });
+});
+
+test("importProviderSession keeps the archived timeline when the provider cannot replay history", async () => {
+  const env = await createRealReimportEnvironment({ supportsHistoryReplay: false });
+  const agent = await env.manager.createAgent(
+    { provider: "codex", cwd: env.workdir, title: "Saved Title" },
+    undefined,
+    {
+      workspaceId: "ws-1",
+      labels: { keep: "label" },
+      metadata: { custom: 42 },
+    },
+  );
+
+  for await (const _event of env.manager.streamAgent(agent.id, "Turn 1 from Paseo", {
+    clientMessageId: "paseo-client-1",
+  })) {
+  }
+  await env.manager.archiveAgent(agent.id);
+
+  const result = await importProviderSession({
+    request: {
+      requestId: "reimport-no-replay",
+      provider: "codex",
+      providerHandleId: env.sessionId,
+      cwd: env.workdir,
+    },
+    workspaceProvisioning: createImportWorkspace("ws-1"),
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+
+  expect(result.snapshot.id).toBe(agent.id);
+  expect(result.timelineSize).toBe(2);
+  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+    { type: "user_message", text: "Turn 1 from Paseo" },
+    { type: "assistant_message", text: "Reply to: Turn 1 from Paseo" },
+  ]);
+  expect(await env.storage.get(agent.id)).toMatchObject({
+    archivedAt: null,
+    title: "Saved Title",
+    labels: { keep: "label" },
+    metadata: { custom: 42 },
+  });
+});
+
+test("importProviderSession preserves a rewound timeline when re-importing an archived agent", async () => {
+  const env = await createRealReimportEnvironment({ oneShotReplay: true });
+  const agent = await env.manager.createAgent({ provider: "codex", cwd: env.workdir }, undefined, {
+    workspaceId: "ws-1",
+  });
+
+  for await (const _event of env.manager.streamAgent(agent.id, "Turn 1", {
+    clientMessageId: "paseo-client-1",
+  })) {
+  }
+  for await (const _event of env.manager.streamAgent(agent.id, "Turn 2", {
+    clientMessageId: "paseo-client-2",
+  })) {
+  }
+  await env.manager.rewind(agent.id, "paseo-client-2", "conversation");
+  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+    { type: "user_message", text: "Turn 1" },
+    { type: "assistant_message", text: "Reply to: Turn 1" },
+  ]);
+
+  await env.manager.archiveAgent(agent.id);
+
+  const result = await importProviderSession({
+    request: {
+      requestId: "reimport-rewound",
+      provider: "codex",
+      providerHandleId: env.sessionId,
+      cwd: env.workdir,
+    },
+    workspaceProvisioning: createImportWorkspace("ws-1"),
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+
+  expect(result.timelineSize).toBe(2);
+  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+    { type: "user_message", text: "Turn 1" },
+    { type: "assistant_message", text: "Reply to: Turn 1" },
+  ]);
+});
+
+test("importProviderSession imports history once for an archived agent without stored timeline history", async () => {
+  const env = await createRealReimportEnvironment({ oneShotReplay: true });
+  const agentId = "00000000-0000-4000-8000-000000000777";
+  env.diskTranscript.push(
+    {
+      item: { type: "user_message", text: "Pre-existing turn", messageId: "disk-user-1" },
+      timestamp: "2026-04-30T09:00:00.000Z",
+    },
+    {
+      item: {
+        type: "assistant_message",
+        text: "Pre-existing reply",
+        messageId: "disk-assistant-1",
+      },
+      timestamp: "2026-04-30T09:00:01.000Z",
+    },
+  );
+  await env.storage.upsert(
+    makeStoredProviderSession({
+      id: agentId,
+      cwd: env.workdir,
+      sessionId: env.sessionId,
+      workspaceId: "ws-1",
+    }),
+  );
+
+  const result = await importProviderSession({
+    request: {
+      requestId: "reimport-no-stored-timeline",
+      provider: "codex",
+      providerHandleId: env.sessionId,
+      cwd: env.workdir,
+    },
+    workspaceProvisioning: createImportWorkspace("ws-1"),
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+
+  expect(env.client.streamHistoryCalls).toBe(1);
+  expect(result.timelineSize).toBe(2);
+  expect(await env.manager.getTimeline(agentId)).toMatchObject([
+    { type: "user_message", text: "Pre-existing turn", messageId: "disk-user-1" },
+    { type: "assistant_message", text: "Pre-existing reply", messageId: "disk-assistant-1" },
+  ]);
 });

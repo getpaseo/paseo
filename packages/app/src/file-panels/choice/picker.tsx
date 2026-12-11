@@ -5,6 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { CheckboxRow } from "@/components/ui/checkbox";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { PluginIconView } from "@/plugins/icons";
 import { settingsStyles } from "@/styles/settings";
@@ -101,7 +102,7 @@ function PickerBody({
         style={styles.checkboxRow}
         testID="file-panel-picker-remember"
       >
-        <Text style={settingsStyles.rowTitle}>{t("panels.file.filePanels.dontAskAgain")}</Text>
+        <Text style={styles.optionLabel}>{t("panels.file.filePanels.dontAskAgain")}</Text>
       </CheckboxRow>
     </>
   );
@@ -123,7 +124,7 @@ function PanelRadioRow({
   const handlePress = useCallback(() => onSelect(panel.id), [onSelect, panel.id]);
   const accessibilityState = useMemo(() => ({ checked: selected }), [selected]);
   const rowStyle = useMemo(
-    () => [settingsStyles.row, withBorder ? settingsStyles.rowBorder : null, styles.optionRow],
+    () => [styles.optionRow, withBorder ? settingsStyles.rowBorder : null],
     [withBorder],
   );
   return (
@@ -139,7 +140,7 @@ function PanelRadioRow({
         {selected ? <View style={styles.radioDot} /> : null}
       </View>
       <ThemedPanelIcon icon={filePanelIcon(panel)} size={16} uniProps={mutedIconMapping} />
-      <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+      <Text style={styles.optionLabel} numberOfLines={1}>
         {label}
       </Text>
     </PressHighlight>
@@ -151,8 +152,14 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
   },
   optionRow: {
+    ...createCardRowGeometry(theme),
     justifyContent: "flex-start",
     gap: theme.spacing[3],
+  },
+  optionLabel: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    flexShrink: 1,
   },
   radio: {
     width: 18,

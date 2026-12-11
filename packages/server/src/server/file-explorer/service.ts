@@ -175,9 +175,12 @@ export async function listDirectoryEntries({
           name: dirent.name,
         });
       } catch (error) {
-        // Directories can contain dangling links (e.g. AGENTS.md -> CLAUDE.md).
-        // Skip entries whose targets disappeared instead of failing the whole listing.
-        if (isMissingEntryError(error) || isOutsideWorkspaceError(error)) {
+        // One unavailable child must not hide the rest of the directory.
+        if (
+          isMissingEntryError(error) ||
+          isEntryPermissionError(error) ||
+          isOutsideWorkspaceError(error)
+        ) {
           return null;
         }
         throw error;
@@ -873,6 +876,11 @@ async function buildEntryPayload({
 function isMissingEntryError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+
+function isEntryPermissionError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "EACCES" || code === "EPERM";
 }
 
 function isOutsideWorkspaceError(error: unknown): boolean {
