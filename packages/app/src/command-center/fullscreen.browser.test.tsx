@@ -1,20 +1,20 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React from "react";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ArchivedWorkspacePayload } from "@getpaseo/protocol/messages";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import X from "lucide-react-native/icons/x";
-import { I18nextProvider, useTranslation } from "react-i18next";
-import { ActivityIndicator, Dimensions, Text, View } from "react-native";
+import { I18nextProvider } from "react-i18next";
+import { Dimensions, View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { type ArchivedWorkspace, useArchivedWorkspaceSearch } from "@/archived-workspaces";
 import { FloatingButton } from "@/components/ui/floating-action-button";
 import { FloatingBar, FloatingBarRow, floatingBarClearance } from "@/components/ui/floating-bar";
 import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "@/components/ui/floating-control";
 import { SearchField } from "@/components/ui/search-field";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
@@ -24,20 +24,14 @@ import {
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { useSessionStore } from "@/stores/session-store";
+import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
-import { CommandCenterResultRow } from "./command-center";
-import { CommandCenterFullscreen, type CommandCenterResultsFrame } from "./fullscreen";
-import { createCommandCenterInteraction } from "./interaction";
+import { CommandCenter } from "./command-center";
 import { CommandCenterPhoneResults } from "./phone-results";
-import {
-  type CommandCenterListRow,
-  type CommandCenterWorkspaceResult,
-  projectCommandCenterRows,
-} from "./results";
-import { CommandCenterRowStateProvider } from "./row-state";
-import { buildCommandCenterSections, type CommandCenterSectionTitles } from "./sections";
-import { createWorkspaceRanker } from "./workspace-search";
+import { CommandCenterProvider } from "./provider";
+import { type CommandCenterListRow, projectCommandCenterRows } from "./results";
 
 const QA_SCREENSHOT_DIR = (import.meta as { env?: Record<string, string | undefined> }).env
   ?.VITE_CC_QA_SCREENSHOT_DIR;
@@ -71,33 +65,6 @@ const LEGACY_ROW_STYLE = {
   paddingHorizontal: 16,
   backgroundColor: "#e9e9e9",
 };
-const SCOPE_BAR_STYLE = {
-  flexDirection: "row" as const,
-  alignItems: "center" as const,
-  paddingHorizontal: 16,
-  gap: 8,
-};
-const SECTION_HEADER_STYLE = {
-  height: 32,
-  justifyContent: "center" as const,
-  paddingHorizontal: 16,
-};
-const STATUS_STYLE = {
-  width: 14,
-  height: 14,
-  alignItems: "center" as const,
-  justifyContent: "center" as const,
-};
-const FOOTER_STYLE = {
-  paddingHorizontal: 16,
-  paddingVertical: 10,
-  fontSize: 12,
-  opacity: 0.7,
-};
-const EMPTY_STYLE = {
-  padding: 24,
-  textAlign: "center" as const,
-};
 const LIST_METRICS = {
   singleLineRow: 44,
   twoLineRow: 58,
@@ -105,18 +72,7 @@ const LIST_METRICS = {
   sectionTitle: 32,
   sectionDivider: 17,
 } as const;
-const EMPTY_CONTRIBUTIONS = [] as const;
-const NO_FILES = [] as const;
-const NO_AGENTS = [] as const;
-const ACTIVE_AT = new Date("2026-12-02T10:00:00.000Z");
 const NOOP = () => {};
-
-const SECTION_TITLES: CommandCenterSectionTitles = {
-  recentWorkspaces: "Recent",
-  workspaces: "Workspaces",
-  archived: "Archived",
-  files: "Files",
-};
 
 function syncTestHosts(serverIds: readonly string[]) {
   const store = getHostRuntimeStore() as unknown as {
@@ -158,6 +114,28 @@ function setHostRuntimeState(
   ).updateSnapshot(patch);
 }
 
+function activeWorkspaceDescriptor(): WorkspaceDescriptor {
+  return {
+    createdAt: null,
+    lastUserMessageAt: null,
+    id: "active-1",
+    projectId: "prj-1",
+    projectDisplayName: "paseo",
+    projectRootPath: "/tmp/paseo",
+    workspaceDirectory: "/tmp/paseo",
+    worktreeSlug: "feat/billing",
+    projectKind: "git",
+    workspaceKind: "local_checkout",
+    name: "Billing dashboard",
+    status: "done",
+    diffStat: null,
+    scripts: [],
+    statusEnteredAt: new Date("2026-12-02T10:00:00.000Z"),
+    archivingAt: null,
+    background: false,
+  };
+}
+
 function createFakeArchiveClient(requests: PendingRequest[]) {
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1/cc-fullscreen",
@@ -168,6 +146,64 @@ function createFakeArchiveClient(requests: PendingRequest[]) {
     observeEvents: () => ({
       subscriptionId: "events-cc-fullscreen",
       ready: Promise.resolve({ subscriptionId: "events-cc-fullscreen" }),
+      subscribe: () => () => undefined,
+      release: async () => undefined,
+    }),
+    listProjects: async () => ({
+      requestId: "projects",
+      projects: [
+        {
+          id: "prj-1",
+          projectKey: "prj-1",
+          name: "paseo",
+          customName: null,
+          rootPath: "/tmp/paseo",
+          kind: "git" as const,
+        },
+      ],
+      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+    }),
+    fetchWorkspaces: async () => ({
+      requestId: "workspaces",
+      entries: [activeWorkspaceDescriptor()],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+    }),
+    observeWorkspaces: () => ({
+      subscriptionId: "workspaces-cc-fullscreen",
+      ready: Promise.resolve({
+        subscriptionId: "workspaces-cc-fullscreen",
+        entries: [activeWorkspaceDescriptor()],
+        emptyProjects: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+      }),
+      subscribe: () => () => undefined,
+      release: async () => undefined,
+    }),
+    fetchAgents: async () => ({
+      requestId: "agents",
+      entries: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      totalCount: 0,
+      hasMore: false,
+      oldestCursor: null,
+      newestCursor: null,
+      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+    }),
+    observeAgents: () => ({
+      subscriptionId: "agents-cc-fullscreen",
+      ready: Promise.resolve({
+        subscriptionId: "agents-cc-fullscreen",
+        entries: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        totalCount: 0,
+        hasMore: false,
+        oldestCursor: null,
+        newestCursor: null,
+        sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+      }),
       subscribe: () => () => undefined,
       release: async () => undefined,
     }),
@@ -204,49 +240,6 @@ function archivedPayload(id: string, name: string, archivedAt: string): Archived
   };
 }
 
-function toArchivedWorkspaceRow(workspace: ArchivedWorkspace): CommandCenterWorkspaceResult {
-  const title = workspace.name ?? workspace.branch ?? workspace.workspaceId;
-  return {
-    kind: "workspace",
-    id: `workspace:${workspace.serverId}:${workspace.workspaceId}`,
-    title,
-    subtitle: `paseo · ${workspace.branch ?? ""}`,
-    serverId: workspace.serverId,
-    workspaceId: workspace.workspaceId,
-    project: { viewKey: "prj-1", name: "paseo", iconDataUri: null },
-    changeRequestNumber: null,
-    activityAt: new Date(workspace.archivedAt),
-    agents: [],
-    matchedAgent: null,
-    archived: true,
-    background: false,
-    run: NOOP,
-    openAgent: NOOP,
-  };
-}
-
-function createActiveWorkspaceRows(): CommandCenterWorkspaceResult[] {
-  return [
-    {
-      kind: "workspace",
-      id: `workspace:${SERVER_ID}:active-1`,
-      title: "Billing dashboard",
-      subtitle: "paseo · feat/billing",
-      serverId: SERVER_ID,
-      workspaceId: "active-1",
-      project: { viewKey: "prj-1", name: "paseo", iconDataUri: null },
-      changeRequestNumber: null,
-      activityAt: ACTIVE_AT,
-      agents: [],
-      matchedAgent: null,
-      archived: false,
-      background: false,
-      run: NOOP,
-      openAgent: NOOP,
-    },
-  ];
-}
-
 function renderLegacyRow(row: CommandCenterListRow) {
   return row.kind === "section" ? (
     <View style={LEGACY_SECTION_STYLE}>
@@ -271,9 +264,7 @@ function EnvironmentProviders({
       <QueryClientProvider client={queryClient}>
         <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
           <ViewportProvider>
-            <KeyboardProvider>
-              <KeyboardShiftProvider>{children}</KeyboardShiftProvider>
-            </KeyboardProvider>
+            <KeyboardProvider>{children}</KeyboardProvider>
           </ViewportProvider>
         </SafeAreaInsetsContext.Provider>
       </QueryClientProvider>
@@ -281,170 +272,21 @@ function EnvironmentProviders({
   );
 }
 
-function ScopeTabsBar() {
-  return (
-    <View style={SCOPE_BAR_STYLE}>
-      <Text>Workspaces</Text>
-    </View>
-  );
-}
-
-function SearchLoadingTrailing({ loading }: { loading: boolean }) {
-  return (
-    <View style={STATUS_STYLE} testID="command-center-file-search-status">
-      {loading ? (
-        <ActivityIndicator size="small" testID="command-center-file-search-loading" />
-      ) : null}
-    </View>
-  );
-}
-
-function FullscreenFieldRow({
-  query,
-  onChangeQuery,
-  loading,
+function FullscreenProviders({
+  queryClient,
+  children,
 }: {
-  query: string;
-  onChangeQuery: (next: string) => void;
-  loading: boolean;
+  queryClient: QueryClient;
+  children: React.ReactNode;
 }) {
-  const { t } = useTranslation();
-  const trailing = useMemo(() => <SearchLoadingTrailing loading={loading} />, [loading]);
   return (
-    <FloatingBarRow>
-      <SearchField
-        testID="command-center-input"
-        variant="floating"
-        fullWidth
-        value={query}
-        onChangeText={onChangeQuery}
-        placeholder={t("common.placeholders.search")}
-        clearAccessibilityLabel={t("shell.commandCenter.clearSearch")}
-        trailing={trailing}
-      />
-      <FloatingButton
-        icon={X}
-        accessibilityLabel={t("common.actions.close")}
-        onPress={NOOP}
-        testID="command-center-close"
-      />
-    </FloatingBarRow>
-  );
-}
-
-function FullscreenSearchHarness() {
-  const { t } = useTranslation();
-  const [query, setQuery] = useState("");
-  const [interaction] = useState(() => createCommandCenterInteraction(NOOP));
-  const [rankWorkspaces] = useState(createWorkspaceRanker);
-  const archived = useArchivedWorkspaceSearch(query, { enabled: true });
-
-  const activeWorkspaces = useMemo(createActiveWorkspaceRows, []);
-  const warmArchivedRows = useMemo(
-    () => archived.warmWorkspaces.map(toArchivedWorkspaceRow),
-    [archived.warmWorkspaces],
-  );
-  const deepArchivedRows = useMemo(
-    () => archived.workspaces.map(toArchivedWorkspaceRow),
-    [archived.workspaces],
-  );
-  const sections = useMemo(
-    () =>
-      buildCommandCenterSections({
-        tab: "workspaces",
-        sublist: null,
-        query,
-        rankWorkspaces,
-        workspaces: activeWorkspaces,
-        warmArchivedWorkspaces: warmArchivedRows,
-        archivedWorkspaces: deepArchivedRows,
-        archivedMatchedByHost: archived.matchedByHost,
-        showBackground: false,
-        currentWorkspaceId: null,
-        contributions: EMPTY_CONTRIBUTIONS,
-        files: NO_FILES,
-        archivedAgents: NO_AGENTS,
-        titles: SECTION_TITLES,
-      }),
-    [
-      activeWorkspaces,
-      archived.matchedByHost,
-      deepArchivedRows,
-      query,
-      rankWorkspaces,
-      warmArchivedRows,
-    ],
-  );
-  const projection = useMemo(
-    () => projectCommandCenterRows(sections, LIST_METRICS, "bottom-up"),
-    [sections],
-  );
-
-  const scopeBar = useMemo(() => <ScopeTabsBar />, []);
-  const fieldRow = useMemo(
-    () => <FullscreenFieldRow query={query} onChangeQuery={setQuery} loading={archived.pending} />,
-    [archived.pending, query],
-  );
-  const empty = useMemo(
-    () =>
-      archived.pending ? null : (
-        <Text style={EMPTY_STYLE} testID="command-center-empty">
-          {t("shell.commandCenter.noMatches")}
-        </Text>
-      ),
-    [archived.pending, t],
-  );
-  const footer = useMemo(
-    () =>
-      archived.pending ? (
-        <Text style={FOOTER_STYLE} testID="command-center-searching-footer">
-          {t("shell.commandCenter.searchingArchived")}
-        </Text>
-      ) : null,
-    [archived.pending, t],
-  );
-  const renderRow = useCallback((row: CommandCenterListRow) => {
-    if (row.kind === "section") {
-      return (
-        <View style={SECTION_HEADER_STYLE}>
-          <Text>{row.title}</Text>
-        </View>
-      );
-    }
-    return <CommandCenterResultRow result={row.result} height={row.height} onSelect={NOOP} />;
-  }, []);
-  const renderResults = useCallback(
-    (frame: CommandCenterResultsFrame) => (
-      <CommandCenterRowStateProvider value={interaction}>
-        <CommandCenterPhoneResults
-          listRef={NOOP}
-          rows={projection.rows}
-          renderRow={renderRow}
-          empty={empty}
-          footer={footer}
-          frame={frame}
-          onViewportLength={NOOP}
-          onTouchStart={NOOP}
-          onEndReached={undefined}
-        />
-      </CommandCenterRowStateProvider>
-    ),
-    [empty, footer, interaction, projection.rows, renderRow],
-  );
-
-  return (
-    <View style={PHONE_FRAME}>
-      <CommandCenterFullscreen
-        panelRef={NOOP}
-        onRequestClose={NOOP}
-        scopeBar={scopeBar}
-        fieldRow={fieldRow}
-        onListScroll={NOOP}
-        onListScrollBeginDrag={NOOP}
-      >
-        {renderResults}
-      </CommandCenterFullscreen>
-    </View>
+    <EnvironmentProviders queryClient={queryClient}>
+      <KeyboardShiftProvider>
+        <CoreRegistriesProvider>
+          <CommandCenterProvider>{children}</CommandCenterProvider>
+        </CoreRegistriesProvider>
+      </KeyboardShiftProvider>
+    </EnvironmentProviders>
   );
 }
 
@@ -455,9 +297,11 @@ async function mountFullscreenCommandCenter() {
     defaultOptions: { queries: { retry: false } },
   });
   return render(
-    <EnvironmentProviders queryClient={queryClient}>
-      <FullscreenSearchHarness />
-    </EnvironmentProviders>,
+    <FullscreenProviders queryClient={queryClient}>
+      <View style={PHONE_FRAME}>
+        <CommandCenter compactBottomSheet />
+      </View>
+    </FullscreenProviders>,
   );
 }
 
@@ -496,9 +340,23 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
       version: "0.20.3",
       features: { workspaceArchiveList: true },
     });
+    seedSessionWorkspaces(SERVER_ID, new Map([["active-1", activeWorkspaceDescriptor()]]));
+    useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+    useSessionStore.getState().setAgents(SERVER_ID, new Map());
+
+    useKeyboardShortcutsStore.setState({
+      commandCenterOpen: true,
+      commandCenterTab: "workspaces",
+      commandCenterSublist: null,
+    });
   });
 
   afterEach(() => {
+    useKeyboardShortcutsStore.setState({
+      commandCenterOpen: false,
+      commandCenterTab: "all",
+      commandCenterSublist: null,
+    });
     syncTestHosts([]);
     useSessionStore.getState().clearSession(SERVER_ID);
     cleanup();

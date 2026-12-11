@@ -1301,7 +1301,11 @@ const TAB_PLACEHOLDER_KEYS = {
   actions: "shell.commandCenter.actionPlaceholder",
 } as const satisfies Record<CommandCenterTab, string>;
 
-export function CommandCenter() {
+export function CommandCenter({
+  compactBottomSheet = usesCompactBottomSheet,
+}: {
+  compactBottomSheet?: boolean;
+} = {}) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   // The phone's LegendList or the panel's FlatList: both scroll by offset.
@@ -1310,7 +1314,7 @@ export function CommandCenter() {
     listRef.current = list;
   }, []);
   const inputRef = useRef<EditingTextInputHandle>(null);
-  const showFullscreen = isCompact && usesCompactBottomSheet;
+  const showFullscreen = isCompact && compactBottomSheet;
   const getInputHandle = useCallback(() => inputRef.current, []);
   const [interaction] = useState(() =>
     createCommandCenterInteraction((offset) => {
