@@ -1,3 +1,4 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { describe, expect, it, vi } from "vitest";
 import {
   applyDictationTranscript,
@@ -537,6 +538,52 @@ describe("resolveMessageInputEnterAction", () => {
 });
 
 describe("stopRealtimeVoice", () => {
+  it("stops local voice when the running agent's host has no client", async () => {
+    const stopVoice = vi.fn().mockResolvedValue(undefined);
+
+    await stopRealtimeVoice({
+      voice: { stopVoice },
+      isRealtimeVoiceForCurrentAgent: true,
+      isAgentRunning: true,
+      client: null,
+      voiceAgentId: "agent-1",
+    });
+
+    expect(stopVoice).toHaveBeenCalledOnce();
+  });
+
+  it("stops local voice without asking a disconnected client to cancel the agent", async () => {
+    const stopVoice = vi.fn().mockResolvedValue(undefined);
+    const cancelAgent = vi.fn();
+
+    await stopRealtimeVoice({
+      voice: { stopVoice },
+      isRealtimeVoiceForCurrentAgent: true,
+      isAgentRunning: true,
+      client: { isConnected: false, cancelAgent },
+      voiceAgentId: "agent-1",
+    });
+
+    expect(cancelAgent).not.toHaveBeenCalled();
+    expect(stopVoice).toHaveBeenCalledOnce();
+  });
+
+  it("stops local voice when the connection drops during cancellation", async () => {
+    const stopVoice = vi.fn().mockResolvedValue(undefined);
+    const cancelAgent = vi.fn().mockRejectedValue(new DaemonConnectionError("Connection lost"));
+
+    await stopRealtimeVoice({
+      voice: { stopVoice },
+      isRealtimeVoiceForCurrentAgent: true,
+      isAgentRunning: true,
+      client: { isConnected: true, cancelAgent },
+      voiceAgentId: "agent-1",
+    });
+
+    expect(cancelAgent).toHaveBeenCalledWith("agent-1");
+    expect(stopVoice).toHaveBeenCalledOnce();
+  });
+
   it("keeps voice mode active when the running agent refuses cancellation", async () => {
     const cancellationError = new Error("active run cancellation was not acknowledged");
     const cancelAgent = vi.fn().mockRejectedValue(cancellationError);
@@ -547,7 +594,7 @@ describe("stopRealtimeVoice", () => {
         voice: { stopVoice },
         isRealtimeVoiceForCurrentAgent: true,
         isAgentRunning: true,
-        client: { cancelAgent },
+        client: { isConnected: true, cancelAgent },
         voiceAgentId: "agent-1",
       }),
     ).rejects.toBe(cancellationError);
@@ -567,6 +614,7 @@ describe("stopRealtimeVoice", () => {
       isRealtimeVoiceForCurrentAgent: true,
       isAgentRunning: true,
       client: {
+        isConnected: true,
         cancelAgent: async () => {
           calls.push("cancel agent");
         },
