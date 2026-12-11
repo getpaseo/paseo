@@ -8788,6 +8788,7 @@ describe("Codex app-server provider", () => {
         turnId: "test-turn",
         item: {
           type: "assistant_message",
+          messageId: "tool-image:image-view-1:0",
           text: "\n\n![Image](file:///tmp/paseo%20image.png)\n\n",
         },
       },
@@ -8820,6 +8821,7 @@ describe("Codex app-server provider", () => {
           turnId: "test-turn",
           item: {
             type: "assistant_message",
+            messageId: `tool-image:image-generation-${_fieldName}:0`,
             text: `\n\n![Image](${expectedPath})\n\n`,
           },
         },

@@ -17,6 +17,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8711,6 +8712,61 @@ test("project.icon.set.request publishes a custom icon that project.icon.get ser
     type: "project.icon.get.request",
     projectId: project.projectId,
     requestId: "req-icon-scan",
+  });
+  expect(findByType(emitted, "project.icon.get.response")?.payload).toMatchObject({
+    icon: null,
+    error: null,
+  });
+
+  rmSync(tempDir, { recursive: true, force: true });
+});
+
+test("project.icon.get.request drops cached daemon-state icons after setPermissions revokes access", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "session-project-icon-perm-")));
+  const paseoHome = path.join(tempDir, "paseo-home");
+  const daemonAssetDir = path.join(paseoHome, "non-secret-dir");
+  mkdirSync(daemonAssetDir, { recursive: true });
+  writeFileSync(path.join(daemonAssetDir, "favicon.png"), ICON_PNG_1X1);
+
+  const projectRoot = path.join(tempDir, "project");
+  mkdirSync(projectRoot, { recursive: true });
+  symlinkSync(path.join(daemonAssetDir, "favicon.png"), path.join(projectRoot, "favicon.png"));
+
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      paseoHome,
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+
+  const project = createPersistedProjectRecord({
+    projectId: "prj_icon_perm",
+    rootPath: projectRoot,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-07-22T12:00:00.000Z",
+    updatedAt: "2026-07-22T12:00:00.000Z",
+  });
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+
+  await session.handleMessage({
+    type: "project.icon.get.request",
+    projectId: project.projectId,
+    requestId: "req-owner",
+  });
+  expect(findByType(emitted, "project.icon.get.response")?.payload).toMatchObject({
+    icon: { data: ICON_PNG_1X1.toString("base64"), mimeType: "image/png" },
+    error: null,
+  });
+
+  emitted.length = 0;
+  session.setPermissions(["workspace.read"]);
+
+  await session.handleMessage({
+    type: "project.icon.get.request",
+    projectId: project.projectId,
+    requestId: "req-revoked",
   });
   expect(findByType(emitted, "project.icon.get.response")?.payload).toMatchObject({
     icon: null,

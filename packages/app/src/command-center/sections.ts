@@ -8,6 +8,7 @@ import {
   type CommandCenterResultSection,
   type CommandCenterWorkspaceResult,
 } from "./results";
+import { buildFarSearchSourceSections, type CommandCenterSearchSource } from "./search-sources";
 import type { CommandCenterTab } from "./tabs";
 import type { WorkspaceRanker } from "./workspace-search";
 
@@ -20,6 +21,7 @@ const RECENT_WORKSPACE_LIMIT = 3;
 export interface CommandCenterSectionTitles {
   recentWorkspaces: string;
   workspaces: string;
+  archived: string;
   files: string;
 }
 
@@ -30,6 +32,8 @@ export interface CommandCenterSectionsInput {
   query: string;
   rankWorkspaces: WorkspaceRanker;
   workspaces: readonly CommandCenterWorkspaceResult[];
+  /** Warm recent archived slice searched synchronously at 0ms in the near band. */
+  warmArchivedWorkspaces?: readonly CommandCenterWorkspaceResult[];
   /**
    * Archived workspaces the hosts found: for the query at root, where there are none without
    * one, and for the archived sub-list, which lists the latest without a query.
@@ -54,6 +58,8 @@ export interface CommandCenterSectionsInput {
   files: readonly CommandCenterFileResult[];
   /** The open workspace's archived agents, as its host matched them for the query. */
   archivedAgents?: readonly CommandCenterResult[];
+  /** Additional far-band remote search sources rendered strictly below local sections. */
+  farSearchSources?: readonly CommandCenterSearchSource[];
   titles: CommandCenterSectionTitles;
 }
 
@@ -71,24 +77,66 @@ function recentWorkspacesSection(input: CommandCenterSectionsInput): CommandCent
   };
 }
 
-/** Active matches first; archived ones are appended, so active rows never move when they land. */
+/** Active workspaces only; archived results live in their own section strictly after them. */
 function workspacesSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
   const listed =
     input.query.trim() || input.showBackground
       ? input.workspaces
       : input.workspaces.filter((workspace) => !workspace.background);
-  const active = input.rankWorkspaces(listed, input.query);
-  const archived = input.query.trim()
-    ? input.rankWorkspaces(input.archivedWorkspaces, input.query, {
-        keepUnmatched: input.archivedMatchedByHost,
-      })
-    : [];
   return {
     id: "workspaces",
     band: PINNED_SECTION_BAND,
     rank: 2,
     title: input.titles.workspaces,
-    results: [...active, ...archived],
+    results: input.rankWorkspaces(listed, input.query),
+  };
+}
+
+/**
+ * Archived workspaces: warm local slice matched synchronously first (0px shift on arrival),
+ * followed by deduplicated deep hits from the host.
+ */
+function archivedSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
+  if (!input.query.trim()) {
+    return {
+      id: "archived",
+      band: PINNED_SECTION_BAND,
+      rank: 3,
+      title: input.titles.archived,
+      results: [],
+    };
+  }
+  const warmMatched = input.rankWorkspaces(input.warmArchivedWorkspaces ?? [], input.query, {
+    typoTolerant: true,
+  });
+  const serverById = new Map(
+    input.archivedWorkspaces.map((workspace) => [workspace.id, workspace]),
+  );
+  const enrichedWarm = warmMatched.map((warmRow) => {
+    const serverSource = serverById.get(warmRow.id);
+    if (!serverSource) return warmRow;
+    // Keep the warm row's position (0px shift) while upgrading to the server's fuller agent list.
+    return (
+      input.rankWorkspaces([serverSource], input.query, {
+        keepUnmatched: input.archivedMatchedByHost,
+        typoTolerant: true,
+      })[0] ?? warmRow
+    );
+  });
+  const warmMatchedIds = new Set(warmMatched.map((workspace) => workspace.id));
+  const tailCandidates = input.archivedWorkspaces.filter(
+    (workspace) => !warmMatchedIds.has(workspace.id),
+  );
+  const tailMatched = input.rankWorkspaces(tailCandidates, input.query, {
+    keepUnmatched: input.archivedMatchedByHost,
+    typoTolerant: true,
+  });
+  return {
+    id: "archived",
+    band: PINNED_SECTION_BAND,
+    rank: 3,
+    title: input.titles.archived,
+    results: [...enrichedWarm, ...tailMatched],
   };
 }
 
@@ -167,10 +215,19 @@ export function buildCommandCenterSections(
     case "all": {
       const actions = buildContributionSections(input.contributions, input.query);
       if (!input.query.trim()) return [recentWorkspacesSection(input), ...actions];
-      return [...actions, workspacesSection(input)];
+      return [
+        ...actions,
+        workspacesSection(input),
+        archivedSection(input),
+        ...buildFarSearchSourceSections(input.farSearchSources ?? []),
+      ];
     }
-    case "workspaces":
-      return [workspacesSection(input)];
+    case "workspaces": {
+      const farSections = input.query.trim()
+        ? buildFarSearchSourceSections(input.farSearchSources ?? [])
+        : [];
+      return [workspacesSection(input), archivedSection(input), ...farSections];
+    }
     case "actions":
       return buildContributionSections(input.contributions, input.query, {
         includeQueryOnly: true,

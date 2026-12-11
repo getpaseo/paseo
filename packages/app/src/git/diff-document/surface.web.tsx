@@ -111,6 +111,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
   const horizontalOffsetsRef = useRef(readInitialHorizontalOffsets(props.scrollStateRef));
   const selectionRef = useRef<DiffSelection | null>(null);
+  const suppressNextTouchEndClickRef = useRef(false);
   const dragRef = useRef<{
     anchor: DiffSelection["anchor"];
     startX: number;
@@ -673,6 +674,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
   const pointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
+      suppressNextTouchEndClickRef.current = false;
       if (event.button !== 0) return;
       const target = event.target;
       if (
@@ -840,13 +842,27 @@ export function DiffSurface(props: DiffSurfaceProps) {
         hit.target &&
         reviewActions
       ) {
+        // Prevent the browser's delayed compatibility click from landing on a review sheet
+        // mounted above the diff before the touch gesture finishes.
+        suppressNextTouchEndClickRef.current = true;
         setSelection(null);
         reviewActions.onStartComment(hit.target);
       }
     },
     [pointHit, reviewActions, setSelection],
   );
+  const touchEnd = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    if (!suppressNextTouchEndClickRef.current) return;
+    suppressNextTouchEndClickRef.current = false;
+    if (event.cancelable) {
+      event.preventDefault();
+    }
+  }, []);
   const cancelPointer = useCallback(() => {
+    dragRef.current = null;
+  }, []);
+  const abortTouch = useCallback(() => {
+    suppressNextTouchEndClickRef.current = false;
     dragRef.current = null;
   }, []);
   const pointerLeave = useCallback(() => updateActiveHeader(null), [updateActiveHeader]);
@@ -956,7 +972,9 @@ export function DiffSurface(props: DiffSurfaceProps) {
         onMouseDown={mouseDown}
         onPointerMove={pointerMove}
         onPointerUp={pointerUp}
-        onPointerCancel={cancelPointer}
+        onTouchEnd={touchEnd}
+        onPointerCancel={abortTouch}
+        onTouchCancel={abortTouch}
         onLostPointerCapture={cancelPointer}
         onPointerLeave={pointerLeave}
         onContextMenu={prepareContextMenu}

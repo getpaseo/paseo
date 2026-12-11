@@ -99,6 +99,8 @@ export const ja: TranslationResources = {
       workspacePlaceholder: "ワークスペースを検索...",
       actionPlaceholder: "アクションを検索...",
       searchingFiles: "ファイルを検索中...",
+      searchingArchived: "アーカイブを検索中…",
+      clearSearch: "検索をクリア",
       noMatches: "一致なし",
       actions: "アクション",
       agent: "エージェント",
@@ -1395,8 +1397,6 @@ export const ja: TranslationResources = {
     },
     filterEmpty: {
       title: "一致するワークスペースがありません",
-      description:
-        "ワークスペースを表示するにはサイドバーのフィルターを変更またはクリアしてください。",
       clear: "フィルターをクリア",
     },
     archived: {
@@ -1407,6 +1407,9 @@ export const ja: TranslationResources = {
     },
     pinned: {
       title: "固定済み",
+    },
+    plugins: {
+      title: "プラグイン",
     },
     host: {
       noHost: "ホストなし",
@@ -1419,6 +1422,7 @@ export const ja: TranslationResources = {
       hosts: "ホスト",
       settings: "設定",
       closeSidebar: "サイドバーを閉じる",
+      more: "その他",
       moreActions: "その他のアクション",
     },
     footer: {
@@ -1470,7 +1474,8 @@ export const ja: TranslationResources = {
       },
       empty: {
         title: "プロジェクトがまだありません",
-        description: "始めるにはプロジェクトを追加してください",
+        addProjectDescription: "フォルダまたはリポジトリを開く",
+        importSessionDescription: "過去のエージェントセッションを続行",
       },
     },
     workspace: {
@@ -1808,26 +1813,6 @@ export const ja: TranslationResources = {
       loading: "デーモンログを読み込み中...",
       unavailable: "利用可能なデーモンログがありません。",
       loadFailed: "デーモンログの読み込みに失敗しました: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "プロジェクトを追加",
-        description: "マシン上のフォルダを開く",
-      },
-      importSession: {
-        title: "セッションをインポート",
-        description: "最近の外部CLIセッションを取り込む",
-      },
-      setupProviders: {
-        title: "プロバイダーをセットアップ",
-        description: "Claude Code、Codexなどを設定",
-      },
-      pairDevice: {
-        title: "デバイスをペアリング",
-        description: "このデーモンにスマートフォンを接続",
-      },
     },
   },
   projectPicker: {
@@ -2558,6 +2543,7 @@ export const ja: TranslationResources = {
   },
   turnSummary: {
     details: "ターンの詳細を表示",
+    working: "作業中",
     sentBy: "{{name}} から送信",
     showMore: "もっと見る",
     showLess: "折りたたむ",
@@ -3141,6 +3127,7 @@ export const ja: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "ピュアブラック",
           auto: "システム",
         },
@@ -3168,6 +3155,12 @@ export const ja: TranslationResources = {
           title: "フッター",
           description:
             "サイドバー下部に表示する行とその順序を選択します。プロジェクトを追加とアイコンの行は常に表示されます",
+        },
+        plugins: {
+          title: "プラグイン",
+        },
+        more: {
+          title: "「その他」メニュー",
         },
         moveUp: "上に移動",
         moveDown: "下に移動",
@@ -3868,6 +3861,8 @@ export const ja: TranslationResources = {
         saving: "保存中...",
         cancel: "キャンセル",
       },
+      dangerZone: "危険な操作",
+      removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
     },
   },
   externalProtocolPrompt: {

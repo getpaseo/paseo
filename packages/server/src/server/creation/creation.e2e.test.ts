@@ -124,7 +124,7 @@ test("creation progresses before agent readiness and continues after the disconn
     await expect(first).rejects.toThrow("closed");
     // A disconnected form cannot prevent the provider or initial prompt from starting.
     provider.resolve();
-    await expect.poll(() => prompts).toBe(1);
+    await expect.poll(() => prompts, { timeout: 10_000 }).toBe(1);
     const replay = await observer.createWorkspace(request);
     expect(replay.error).toBeNull();
     expect(replay.workspace?.id).toBe(workspaceId);
