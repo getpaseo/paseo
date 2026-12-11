@@ -8,6 +8,7 @@ describe("supervisor lifecycle intents", () => {
 
     expect(source).toContain('"paseo:shutdown"');
     expect(source).toContain('"paseo:restart"');
+    expect(source).toContain('"paseo:fatal"');
     expect(source).not.toContain(legacyShutdownReason);
   });
 });

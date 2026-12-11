@@ -1,14 +1,14 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, View, type AccessibilityState } from "react-native";
+import { View, type AccessibilityState } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { SettingsRowTitle } from "./row-label";
@@ -99,10 +99,7 @@ export function SettingsRowHeader({
   // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
   // summary. A label alone keeps its one-line width and the summary truncates in what is left.
   const hinted = Boolean(hint || hintStatus);
-  const contentStyle = useMemo(
-    () => (hinted ? [settingsStyles.rowContent, styles.contentRow] : styles.labelContent),
-    [hinted],
-  );
+  const contentStyle = hinted ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
     () =>
       control ? (
@@ -286,6 +283,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Added to a settings row's content column, which holds the leading icon too.
   contentRow: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: theme.spacing[3],
     flexDirection: "row",
     alignItems: "center",
   },

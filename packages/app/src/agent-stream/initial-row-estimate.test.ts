@@ -27,8 +27,12 @@ describe("estimateInitialStreamItemHeight", () => {
     expect(estimateInitialStreamItemHeight(pluginWithLongSource)).toBe(400);
   });
 
-  it("leaves compact row kinds to LegendList's default", () => {
+  it("uses compact estimates for turn_summary, tool_call, and thought rows", () => {
+    const summary = { kind: "turn_summary", id: "ts1" } as StreamItem;
+    const tool = { kind: "tool_call", id: "tc1" } as StreamItem;
     const thought = { kind: "thought", id: "t1", text: "hmm" } as StreamItem;
-    expect(estimateInitialStreamItemHeight(thought)).toBeUndefined();
+    expect(estimateInitialStreamItemHeight(summary)).toBe(32);
+    expect(estimateInitialStreamItemHeight(tool)).toBe(32);
+    expect(estimateInitialStreamItemHeight(thought)).toBe(32);
   });
 });

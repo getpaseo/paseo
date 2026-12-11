@@ -1374,8 +1374,6 @@ function ComposerContentImpl({
   const messageInputRef = useRef<MessageInputRef>(null);
   const pluginAttachments = usePluginAttachmentPicker({
     serverId,
-    client,
-    connected: isConnected,
     attachments,
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,

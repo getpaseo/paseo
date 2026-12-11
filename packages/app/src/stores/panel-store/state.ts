@@ -28,8 +28,7 @@ export interface PanelLayoutInput {
   isCompact: boolean;
 }
 
-/** Sidebar presentation; suspended retains an overlay while Settings covers it. */
-export type LeftSidebarPresentation = "overlay" | "dock" | "hidden" | "suspended";
+export type LeftSidebarPresentation = "overlay" | "dock" | "hidden";
 
 export interface PanelCoreState {
   mobilePanel: MobilePanelSelection;
@@ -80,7 +79,7 @@ export function setMobilePanelTarget(
 }
 
 /**
- * Only an overlay or suspended sidebar holds `agent-list`. A docked or hidden sidebar drops it, so
+ * Only an overlay sidebar holds `agent-list`. A docked or hidden sidebar drops it, so
  * a stale target cannot resurface the overlay on the next collapse. Always invalidate in-flight
  * gestures, even when an opening swipe has not committed `agent-list` yet.
  */
@@ -94,8 +93,8 @@ export function dropOverlayAgentList(selection: MobilePanelSelection): MobilePan
 
 /**
  * Reconciles transient overlay targets against the solved shell placements in one atomic update.
- * Drops any overlay target whose region no longer presents as an overlay (or suspended behind
- * compact Settings), and bumps revision with `immediate: true` when leading loses overlay
+ * Drops any overlay target whose region no longer presents as an overlay,
+ * and bumps revision with `immediate: true` when leading loses overlay
  * eligibility so in-flight opening gestures are invalidated immediately.
  */
 export function reconcileOverlayTarget(

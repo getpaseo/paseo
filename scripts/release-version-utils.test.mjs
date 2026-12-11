@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
 import {
   compareReleaseVersions,
@@ -8,6 +10,8 @@ import {
   getReleaseInfoFromSourceTag,
   parseReleaseVersion,
 } from "./release-version-utils.mjs";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("computes the next beta patch from a stable version", () => {
   assert.equal(computeNextReleaseVersion("0.1.59", "beta-patch"), "0.1.60-beta.1");
@@ -117,5 +121,201 @@ test("published workspaces agree on each shared dependency version", () => {
     const summary = declared.map(({ workspace, version }) => `${workspace} ${version}`).join(", ");
     assert.equal(new Set(declared.map(({ version }) => version)).size, 1, `${name}: ${summary}`);
     assert.match(declared[0].version, exactVersion, `${name}: ${summary}`);
+  }
+});
+
+const ignoredPackageDirs = new Set([
+  "node_modules",
+  ".git",
+  ".dev",
+  ".artifacts",
+  "dist",
+  "build",
+  ".expo",
+  ".next",
+  "out",
+  "target",
+  ".cache",
+  "release",
+]);
+
+const pinnedReleaseTarballUrl =
+  /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/[^/#?\s]+\/[^/#?\s]+\.tgz$/;
+
+function findPackageManifests(dir, results = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (ignoredPackageDirs.has(entry.name)) continue;
+      findPackageManifests(path.join(dir, entry.name), results);
+    } else if (entry.isFile() && entry.name === "package.json") {
+      results.push(path.join(dir, entry.name));
+    }
+  }
+  return results;
+}
+
+function isAllowedDependencySpec({
+  relativePath,
+  manifest,
+  name,
+  version,
+  workspacePackagesByName,
+}) {
+  if (exactVersion.test(version)) {
+    return true;
+  }
+
+  // Unpublished internal workspaces reference sibling workspace packages via "*".
+  // Published @getpaseo/* packages must keep exact versions for standalone npm install.
+  const isPublished = PUBLISH_WORKSPACES.includes(manifest.name);
+  if (!isPublished && manifest.private === true && workspacePackagesByName.has(name)) {
+    if (version === "*") {
+      return true;
+    }
+    if (relativePath.startsWith("plugin-examples/") && version.startsWith("file:")) {
+      const targetDir = path.resolve(
+        repoRoot,
+        path.dirname(relativePath),
+        version.slice("file:".length),
+      );
+      return targetDir === workspacePackagesByName.get(name);
+    }
+  }
+
+  // packages/app/gpui consumes exact immutable release tarballs for react-native-gpui/reanimated forks.
+  if (relativePath === "packages/app/gpui/package.json" && pinnedReleaseTarballUrl.test(version)) {
+    return true;
+  }
+
+  return false;
+}
+
+function collectOverrideEntries(overrides, prefix = "", results = []) {
+  for (const [key, value] of Object.entries(overrides ?? {})) {
+    const label = prefix ? `${prefix} > ${key}` : key;
+    if (typeof value === "string") {
+      results.push({ label, version: value });
+    } else if (value && typeof value === "object") {
+      collectOverrideEntries(value, label, results);
+    }
+  }
+  return results;
+}
+
+test("repo .npmrc enforces save-exact=true", () => {
+  const npmrcPath = path.join(repoRoot, ".npmrc");
+  assert.equal(existsSync(npmrcPath), true, "root .npmrc must exist");
+  const lines = readFileSync(npmrcPath, "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#") && !line.startsWith(";"));
+  assert.ok(lines.includes("save-exact=true"), ".npmrc must contain save-exact=true");
+});
+
+test("all root, workspace, and package dependencies use exact pinned versions", () => {
+  const rootManifest = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+  const workspaceDirs = Array.isArray(rootManifest.workspaces) ? rootManifest.workspaces : [];
+  const workspacePackagesByName = new Map();
+  for (const workspaceDir of workspaceDirs) {
+    const manifestPath = path.join(repoRoot, workspaceDir, "package.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    workspacePackagesByName.set(manifest.name, path.join(repoRoot, workspaceDir));
+  }
+
+  const manifestPaths = findPackageManifests(repoRoot).sort();
+  const relativePaths = new Set(
+    manifestPaths.map((manifestPath) =>
+      path.relative(repoRoot, manifestPath).split(path.sep).join("/"),
+    ),
+  );
+
+  assert.ok(relativePaths.has("package.json"), "root package.json must be checked");
+  for (const workspaceDir of workspaceDirs) {
+    assert.ok(
+      relativePaths.has(`${workspaceDir}/package.json`),
+      `workspace ${workspaceDir}/package.json must be checked`,
+    );
+  }
+
+  const violations = [];
+  for (const manifestPath of manifestPaths) {
+    const relativePath = path.relative(repoRoot, manifestPath).split(path.sep).join("/");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
+      for (const [name, version] of Object.entries(manifest[section] ?? {})) {
+        if (
+          !isAllowedDependencySpec({
+            relativePath,
+            manifest,
+            name,
+            version,
+            workspacePackagesByName,
+          })
+        ) {
+          violations.push(`${relativePath} ${section}: ${name}@${version}`);
+        }
+      }
+    }
+    for (const { label, version } of collectOverrideEntries(manifest.overrides)) {
+      if (!exactVersion.test(version)) {
+        violations.push(`${relativePath} overrides: ${label}@${version}`);
+      }
+    }
+  }
+
+  assert.deepEqual(violations, []);
+});
+
+test("exact pin policy rejects floating ranges and external wildcards while allowing internal workspace links", () => {
+  const workspacePackagesByName = new Map([
+    ["@getpaseo/plugin", path.join(repoRoot, "packages/plugin")],
+    [
+      "react-native-enriched-markdown",
+      path.join(repoRoot, "packages/react-native-enriched-markdown"),
+    ],
+  ]);
+
+  assert.equal(
+    isAllowedDependencySpec({
+      relativePath: "packages/app/package.json",
+      manifest: { name: "@getpaseo/app", private: true },
+      name: "@getpaseo/plugin",
+      version: "*",
+      workspacePackagesByName,
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedDependencySpec({
+      relativePath: "packages/app/package.json",
+      manifest: { name: "@getpaseo/app", private: true },
+      name: "react-native-enriched-markdown",
+      version: "*",
+      workspacePackagesByName,
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedDependencySpec({
+      relativePath: "packages/server/package.json",
+      manifest: { name: "@getpaseo/server" },
+      name: "@getpaseo/plugin",
+      version: "*",
+      workspacePackagesByName,
+    }),
+    false,
+  );
+  for (const badVersion of ["^1.2.3", "~1.2.3", "*", ">=1.2.3", "latest", "github:foo/bar#main"]) {
+    assert.equal(
+      isAllowedDependencySpec({
+        relativePath: "packages/app/package.json",
+        manifest: { name: "@getpaseo/app", private: true },
+        name: "zod",
+        version: badVersion,
+        workspacePackagesByName,
+      }),
+      false,
+      badVersion,
+    );
   }
 });

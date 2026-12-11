@@ -1,4 +1,5 @@
 import {
+  fuzzyPolicyForToken,
   type MatchClass,
   scoreMatch,
   textFieldsMatchClass,
@@ -13,6 +14,8 @@ export const LEADING_SECTION_BAND = -1;
 export const CONTRIBUTION_SECTION_BAND = 0;
 /** Sections pinned below every contribution section regardless of match quality. */
 export const PINNED_SECTION_BAND = 1;
+/** Remote search sources strictly below all local sections in deterministic source order. */
+export const REMOTE_SECTION_BAND = 2;
 
 /** Every query token matched something the user can read on the row. */
 const VISIBLE_FIELD_RANK = 0;
@@ -167,13 +170,14 @@ export interface CommandCenterSearchFields {
 function scoreTokenInField(
   token: string,
   field: string,
-  options?: { subsequence?: boolean },
+  options?: { subsequence?: boolean; typoTolerant?: boolean },
 ): number | null {
   // Check start-of-field first: `scoreMatch` prefers a later whole word (tier 1) over a leading
   // prefix (tier 2), which would otherwise demote a field starting with the token when the same
   // token also appears as a standalone word later in the field.
   if (field.toLowerCase().startsWith(token)) return FIELD_START_RANK;
-  const score = scoreMatch(token, field, options);
+  const fuzzy = options?.typoTolerant ? fuzzyPolicyForToken(token) : null;
+  const score = scoreMatch(token, field, { subsequence: options?.subsequence, fuzzy });
   if (!score) return null;
   if (score.tier <= 3) return WORD_START_RANK;
   if (score.tier === 4) return INSIDE_WORD_RANK;
@@ -184,7 +188,7 @@ function bestFieldRank(
   token: string,
   fields: readonly string[],
   currentBest: number | null,
-  options?: { subsequence?: boolean },
+  options?: { subsequence?: boolean; typoTolerant?: boolean },
 ): number | null {
   let best = currentBest;
   for (const field of fields) {
@@ -201,14 +205,20 @@ function scoreFieldsLeftEdge(
   tokens: readonly string[],
   visibleFields: readonly string[],
   hiddenFields: readonly string[] = [],
+  options?: { typoTolerant?: boolean },
 ): number | null {
   let total = 0;
   for (const token of tokens) {
-    let best = bestFieldRank(token, visibleFields, null);
+    let best = bestFieldRank(token, visibleFields, null, {
+      typoTolerant: options?.typoTolerant,
+    });
     if (best !== FIELD_START_RANK && hiddenFields.length > 0) {
       // Hidden keywords (such as raw model IDs or action synonyms) are invisible on the row, so
       // require a contiguous substring match rather than scattered character coincidences.
-      best = bestFieldRank(token, hiddenFields, best, { subsequence: false });
+      best = bestFieldRank(token, hiddenFields, best, {
+        subsequence: false,
+        typoTolerant: options?.typoTolerant,
+      });
     }
     if (best === null) return null;
     total += best;
@@ -233,12 +243,13 @@ function scoreFieldsLeftEdge(
 export function scoreSearchFields(
   query: string,
   fields: CommandCenterSearchFields,
+  options?: { typoTolerant?: boolean },
 ): CommandCenterScore | null {
   const tokens = tokenizeQuery(query);
-  const visible = scoreFieldsLeftEdge(tokens, fields.visible);
+  const visible = scoreFieldsLeftEdge(tokens, fields.visible, [], options);
   if (visible !== null) return { fieldRank: VISIBLE_FIELD_RANK, matchRank: visible };
   if (fields.hidden.length === 0) return null;
-  const matchRank = scoreFieldsLeftEdge(tokens, fields.visible, fields.hidden);
+  const matchRank = scoreFieldsLeftEdge(tokens, fields.visible, fields.hidden, options);
   return matchRank !== null ? { fieldRank: KEYWORD_FIELD_RANK, matchRank } : null;
 }
 
@@ -246,8 +257,9 @@ export function scoreSearchFields(
 export function searchFieldsMatchClass(
   query: string,
   fields: CommandCenterSearchFields,
+  options?: { typoTolerant?: boolean },
 ): MatchClass | null {
-  return textFieldsMatchClass(query, [...fields.visible, ...fields.hidden]);
+  return textFieldsMatchClass(query, [...fields.visible, ...fields.hidden], options);
 }
 
 /** Join non-empty subtitle parts with " · ", dropping null/undefined/empty. */
