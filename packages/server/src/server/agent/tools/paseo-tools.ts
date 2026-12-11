@@ -829,17 +829,11 @@ function createToolCatalog(
     resolvedAgentId: string,
     input: Record<string, unknown>,
   ): Promise<FinishRegistration | undefined> {
-    if (
-      name !== "send_agent_prompt" ||
-      destination === options.serverId ||
-      !callerAgentId ||
-      input.notifyOnFinish === false
-    )
+    if (name !== "send_agent_prompt" || destination === options.serverId || !callerAgentId)
       return undefined;
-    return finishSubscriptions().register(
-      { childAgentId: resolvedAgentId, callerAgentId, serverId: destination },
-      true,
-    );
+    const pair = { childAgentId: resolvedAgentId, callerAgentId, serverId: destination };
+    if (input.notifyOnFinish === false) return finishSubscriptions().unsubscribe(pair);
+    return finishSubscriptions().register(pair, true);
   }
   async function registerRemoteCreation(
     name: string,
@@ -1516,7 +1510,7 @@ function createToolCatalog(
       .optional()
       .default(true)
       .describe(
-        "Get notified when the prompted agent finishes, errors, or needs permission. Set false for explicit reporting or no completion callback.",
+        "Get notified when the prompted agent finishes, errors, or needs permission. Set false for explicit reporting or no completion callback; false also stops notices from your earlier prompts to this agent.",
       ),
   };
   const topLevelSendAgentPromptInputSchema = {
@@ -2426,16 +2420,21 @@ function createToolCatalog(
       const notifying = Boolean(callerAgentId && notifyOnFinish);
       // Named before it is queued, so the subscription can follow this message across restarts.
       const messageId = callerAgentId ? randomUUID() : undefined;
-      const notification =
-        notifying && callerAgentId
-          ? await (() => {
-              if (!options.finishSubscriptions)
-                throw new Error("Finish subscriptions are not configured");
-              return options
-                .finishSubscriptions()
-                .register({ childAgentId: agentId, callerAgentId, messageId }, true);
-            })()
-          : undefined;
+      async function prepareNotification(): Promise<FinishRegistration | undefined> {
+        if (!callerAgentId) return undefined;
+        // A prompt sent with notifyOnFinish false also ends the pair's earlier subscriptions once
+        // it is accepted, so a caller can stop hearing from a child it is still following.
+        if (!notifying)
+          return options
+            .finishSubscriptions?.()
+            .unsubscribe({ childAgentId: agentId, callerAgentId });
+        if (!options.finishSubscriptions)
+          throw new Error("Finish subscriptions are not configured");
+        return options
+          .finishSubscriptions()
+          .register({ childAgentId: agentId, callerAgentId, messageId }, true);
+      }
+      const notification = await prepareNotification();
       function confirmDispatch(_disposition: PromptDispatchDisposition): void {
         notification?.accept();
       }

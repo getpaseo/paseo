@@ -5860,6 +5860,35 @@ describe("finish notifications for a child that ends its turn with work pending"
     }
   });
 
+  it("a follow-up with notifyOnFinish false stops a followed child's notices", async () => {
+    const context = await setup();
+    const { workdir, storage, agentManager, server, createChild, parentPrompts } = context;
+    try {
+      const child = await createChild(server, "Orchestrator");
+      child.session.pendingWakeup = true;
+      child.session.publishBackgroundWork([{ id: "workers", description: "workers" }]);
+      child.session.finishTurn("Waiting on my workers");
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
+      expect(parentPrompts()[0]).toContain("It still has background work that will wake it.");
+
+      // The caller now wants the child to message it, not to hear every turn end.
+      await invokeToolWithParsedInput(registeredTool(server, "send_agent_prompt"), {
+        agentId: child.id,
+        prompt: "Message me when the release is out",
+        notifyOnFinish: false,
+      });
+      await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("running"));
+      child.session.pendingWakeup = false;
+      child.session.publishBackgroundWork([]);
+      child.session.finishTurn("All workers done");
+      await vi.waitFor(() => expect(agentManager.getAgent(child.id)?.lifecycle).toBe("idle"));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(parentPrompts()).toHaveLength(1);
+    } finally {
+      await removeAgentStateDir(agentManager, storage, workdir);
+    }
+  });
+
   it("sends the final finish when the background task stops without another turn", async () => {
     const context = await setup();
     const { workdir, storage, agentManager, server, createChild, parentPrompts } = context;

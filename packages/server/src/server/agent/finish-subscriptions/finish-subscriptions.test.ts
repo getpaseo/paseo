@@ -2108,6 +2108,82 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
   });
 });
 
+describe("a prompt sent without notifyOnFinish", () => {
+  async function following(state: Awaited<ReturnType<typeof scenario>>) {
+    await state.service.register(intent);
+    await until(() => state.observation.waits.length === 1);
+    state.observation.work.set("child", ["background work"]);
+    state.observation.waits[0]!.result.resolve(outcome("idle", "child", "Waiting on workers"));
+    await until(() => state.delivery.prompts.length === 1);
+    state.delivery.acknowledgments[0]!.resolve("steered");
+    await until(() => state.observation.waits.length === 2);
+  }
+
+  test("ends the pair's followed subscription once accepted, also after a restart", async () => {
+    const state = await scenario();
+    await following(state);
+    state.service.unsubscribe(intent).accept();
+    expect(state.service.awaitedCount("parent")).toBe(0);
+    expect(state.service.hasPendingForCaller("parent")).toBe(false);
+    expect(state.observation.waits[1]!.signal.aborted).toBe(true);
+    await expect.poll(async () => (await state.store.list()).length).toBe(0);
+    await state.service.close();
+
+    const restarted = await scenario(state.home);
+    expect(restarted.service.awaitedCount("parent")).toBe(0);
+    expect(restarted.observation.waits).toEqual([]);
+    expect(state.delivery.prompts).toHaveLength(1);
+  });
+
+  test("a rejected prompt keeps the earlier subscription", async () => {
+    const state = await scenario();
+    await following(state);
+    await state.service.unsubscribe(intent).reject();
+    expect(state.service.awaitedCount("parent")).toBe(1);
+    state.observation.work.set("child", []);
+    state.observation.waits[1]!.result.resolve(outcome("idle", "child", "FINAL"));
+    await until(() => state.delivery.prompts.length === 2);
+    expect(state.delivery.prompts[1]).toContain("FINAL");
+  });
+
+  test("keeps the report of an earlier prompt that is still queued", async () => {
+    const state = await scenario();
+    await following(state);
+    const queued = await state.service.register(intent, true);
+    state.service.unsubscribe(intent).accept();
+    queued.accept();
+    expect(state.service.awaitedCount("parent")).toBe(1);
+    await until(() => state.observation.waits.length === 3);
+    state.observation.work.set("child", []);
+    state.observation.waits[2]!.result.resolve(outcome("idle", "child", "Queued work done"));
+    await until(() => state.delivery.prompts.length === 2);
+    expect(state.delivery.prompts[1]).toContain("Queued work done");
+  });
+
+  test("ends a subscription on a child on another host", async () => {
+    const state = await scenario();
+    const remote = { ...intent, serverId: "remote" };
+    await state.service.register(intent);
+    await state.service.register(remote);
+    state.service.unsubscribe(remote).accept();
+    expect(state.service.awaitedCount("parent")).toBe(1);
+    await expect.poll(async () => (await state.store.list()).length).toBe(1);
+    expect(await state.store.list()).toEqual([expect.not.objectContaining({ serverId: "remote" })]);
+  });
+
+  test("leaves other callers, other children, and later prompts' subscriptions alone", async () => {
+    const state = await scenario();
+    await state.service.register({ callerAgentId: "other", childAgentId: "child" });
+    await state.service.register({ callerAgentId: "parent", childAgentId: "sibling" });
+    const unsubscribe = state.service.unsubscribe(intent);
+    await state.service.register(intent);
+    unsubscribe.accept();
+    expect(state.service.awaitedCount("parent")).toBe(2);
+    expect(state.service.awaitedCount("other")).toBe(1);
+    expect(await state.store.list()).toHaveLength(3);
+  });
+});
+
 describe("agents a caller awaits", () => {
   test("counts each distinct agent the caller holds an open subscription on, on any host", async () => {
     const state = await scenario();
