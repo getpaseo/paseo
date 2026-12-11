@@ -1286,6 +1286,190 @@ test("uses the saved host password when the desktop bridge has no credential for
   });
 });
 
+test("falls back to password when localCredential is rejected with hello.rejected or 4401", async () => {
+  const attempt1 = createMockTransport();
+  const attempt2 = createMockTransport();
+  const transports = [attempt1, attempt2];
+  const transportFactory = vi.fn(() => {
+    const next = transports.shift();
+    if (!next) throw new Error("unexpected extra transport attempt");
+    return next.transport;
+  });
+  const states: string[] = [];
+  const client = new DaemonClient({
+    url: "ws://192.168.1.50:6767/ws",
+    clientId: "desktop-fallback",
+    password: "user-password",
+    localCredential: async () => "rejected-local-token",
+    reconnect: { enabled: false },
+    transportFactory,
+  });
+  clients.push(client);
+  client.subscribeConnectionStatus((state) => states.push(state.status));
+
+  const connected = client.connect();
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(1));
+  attempt1.triggerOpen({ preserveSent: true, skipServerInfo: true });
+  expect(JSON.parse(assertStr(attempt1.sent[0]))).toMatchObject({
+    type: "hello",
+    auth: { kind: "localCredential", token: "rejected-local-token" },
+  });
+
+  // Server rejects localCredential on non-loopback transport.
+  attempt1.triggerMessage(
+    JSON.stringify({
+      type: "hello.rejected",
+      reason: "incorrect_password",
+      accepts: ["password"],
+    }),
+  );
+  attempt1.triggerClose({ code: 4401, reason: "Incorrect password" });
+
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(2));
+  expect(transportFactory).toHaveBeenNthCalledWith(2, {
+    url: "ws://192.168.1.50:6767/ws",
+    headers: { Authorization: "Bearer user-password" },
+    protocols: ["paseo.bearer.user-password"],
+  });
+  attempt2.triggerOpen({ preserveSent: true });
+  await connected;
+
+  expect(JSON.parse(assertStr(attempt2.sent[0]))).toMatchObject({
+    type: "hello",
+    auth: { kind: "password", password: "user-password" },
+  });
+  expect(states).not.toContain("disconnected");
+  expect(client.helloRejection).toBeNull();
+});
+
+test("falls back to password when localCredential is rejected with legacy 4401 close", async () => {
+  const attempt1 = createMockTransport();
+  const attempt2 = createMockTransport();
+  const transports = [attempt1, attempt2];
+  const transportFactory = vi.fn(() => {
+    const next = transports.shift();
+    if (!next) throw new Error("unexpected extra transport attempt");
+    return next.transport;
+  });
+  const client = new DaemonClient({
+    url: "ws://192.168.1.50:6767/ws",
+    clientId: "legacy-fallback",
+    password: "user-password",
+    localCredential: () => "rejected-local-token",
+    reconnect: { enabled: false },
+    transportFactory,
+  });
+  clients.push(client);
+
+  const connected = client.connect();
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(1));
+  attempt1.triggerOpen({ preserveSent: true, skipServerInfo: true });
+  attempt1.triggerClose({ code: 4401, reason: "Incorrect password" });
+
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(2));
+  attempt2.triggerOpen({ preserveSent: true });
+  await connected;
+
+  expect(JSON.parse(assertStr(attempt2.sent[0]))).toMatchObject({
+    type: "hello",
+    auth: { kind: "password", password: "user-password" },
+  });
+});
+
+test("stops after password fallback is rejected without looping", async () => {
+  const attempt1 = createMockTransport();
+  const attempt2 = createMockTransport();
+  const transports = [attempt1, attempt2];
+  const transportFactory = vi.fn(() => {
+    const next = transports.shift();
+    if (!next) throw new Error("unexpected extra transport attempt");
+    return next.transport;
+  });
+  const client = new DaemonClient({
+    url: "ws://192.168.1.50:6767/ws",
+    clientId: "wrong-password-after-fallback",
+    password: "wrong-password",
+    localCredential: async () => "rejected-local-token",
+    reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    transportFactory,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(1));
+  attempt1.triggerOpen({ preserveSent: true, skipServerInfo: true });
+  attempt1.triggerMessage(
+    JSON.stringify({
+      type: "hello.rejected",
+      reason: "incorrect_password",
+      accepts: ["password"],
+    }),
+  );
+  attempt1.triggerClose({ code: 4401, reason: "Incorrect password" });
+
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(2));
+  attempt2.triggerOpen({ preserveSent: true, skipServerInfo: true });
+  attempt2.triggerMessage(
+    JSON.stringify({
+      type: "hello.rejected",
+      reason: "incorrect_password",
+      accepts: ["password"],
+    }),
+  );
+  attempt2.triggerClose({ code: 4401, reason: "Incorrect password" });
+
+  await expect(connectPromise).rejects.toThrow("Incorrect password");
+  expect(transportFactory).toHaveBeenCalledTimes(2);
+  expect(client.helloRejection).toEqual({ reason: "incorrect_password", accepts: ["password"] });
+});
+
+test("remembers rejected localCredential token across reconnects", async () => {
+  const attempt1 = createMockTransport();
+  const attempt2 = createMockTransport();
+  const attempt3 = createMockTransport();
+  const transports = [attempt1, attempt2, attempt3];
+  const transportFactory = vi.fn(() => {
+    const next = transports.shift();
+    if (!next) throw new Error("unexpected extra transport attempt");
+    return next.transport;
+  });
+  const client = new DaemonClient({
+    url: "ws://192.168.1.50:6767/ws",
+    clientId: "reconnect-fallback",
+    password: "user-password",
+    localCredential: async () => "rejected-local-token",
+    reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    transportFactory,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(1));
+  attempt1.triggerOpen({ preserveSent: true, skipServerInfo: true });
+  attempt1.triggerMessage(
+    JSON.stringify({
+      type: "hello.rejected",
+      reason: "incorrect_password",
+      accepts: ["password"],
+    }),
+  );
+  attempt1.triggerClose({ code: 4401, reason: "Incorrect password" });
+
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(2));
+  attempt2.triggerOpen({ preserveSent: true });
+  await connectPromise;
+
+  // Transient disconnect should reconnect directly with password, skipping the rejected token.
+  attempt2.triggerClose({ code: 1006, reason: "Abnormal closure" });
+  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(3));
+  attempt3.triggerOpen({ preserveSent: true });
+  await vi.waitFor(() => expect(client.isConnected).toBe(true));
+  expect(JSON.parse(assertStr(attempt3.sent[0]))).toMatchObject({
+    type: "hello",
+    auth: { kind: "password", password: "user-password" },
+  });
+});
+
 test("advertises client capabilities in hello", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -4555,6 +4739,101 @@ test("readFile resolves from binary file frames when the daemon supports them", 
     modifiedAt: "2026-05-02T00:00:00.000Z",
   });
   expect(new TextDecoder().decode(result.bytes)).toBe("hello");
+});
+
+test("readFileConditional sends ifRevision and handles notModified without binary bytes", async () => {
+  const { mock, client } = await connectFileClient("clsk_file_cond_hit");
+
+  const responsePromise = client.readFileConditional("/tmp/project", "logo.png", {
+    ifRevision: "1:2:5:100",
+    requestId: "req-cond-hit",
+  });
+
+  expect(JSON.parse(assertStr(mock.sent[0]))).toEqual({
+    type: "session",
+    message: {
+      type: "file_explorer_request",
+      cwd: "/tmp/project",
+      path: "logo.png",
+      mode: "file",
+      acceptBinary: true,
+      ifRevision: "1:2:5:100",
+      requestId: "req-cond-hit",
+    },
+  });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "file_explorer_response",
+      payload: {
+        cwd: "/tmp/project",
+        path: "logo.png",
+        mode: "file",
+        directory: null,
+        file: null,
+        error: null,
+        requestId: "req-cond-hit",
+        notModified: true,
+        revision: "1:2:5:100",
+        modifiedAt: "2026-12-10T00:00:00.000Z",
+        size: 5,
+        mimeType: "image/png",
+        kind: "image",
+      },
+    }),
+  );
+
+  await expect(responsePromise).resolves.toEqual({
+    status: "not_modified",
+    path: "logo.png",
+    mime: "image/png",
+    size: 5,
+    kind: "image",
+    modifiedAt: "2026-12-10T00:00:00.000Z",
+    revision: "1:2:5:100",
+  });
+});
+
+test("readFileConditional resolves modified bytes when changed or when old daemon ignores ifRevision", async () => {
+  const { mock, client } = await connectFileClient("clsk_file_cond_modified");
+
+  const responsePromise = client.readFileConditional("/tmp/project", "logo.png", {
+    ifRevision: "old-rev",
+    requestId: "req-cond-mod",
+  });
+
+  mock.triggerMessage(
+    encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileBegin,
+      requestId: "req-cond-mod",
+      metadata: {
+        mime: "image/png",
+        size: 5,
+        encoding: "binary",
+        modifiedAt: "2026-12-10T01:00:00.000Z",
+        revision: "new-rev",
+      },
+    }),
+  );
+  mock.triggerMessage(
+    encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileChunk,
+      requestId: "req-cond-mod",
+      payload: new TextEncoder().encode("world"),
+    }),
+  );
+  mock.triggerMessage(
+    encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileEnd,
+      requestId: "req-cond-mod",
+    }),
+  );
+
+  const result = await responsePromise;
+  expect(result.status).toBe("modified");
+  if (result.status !== "modified") throw new Error("expected modified");
+  expect(result.revision).toBe("new-rev");
+  expect(new TextDecoder().decode(result.bytes)).toBe("world");
 });
 
 test("readFile drops an old daemon's over-budget binary chunks and reports the refusal", async () => {
@@ -12248,6 +12527,47 @@ describe("agent queue RPCs and observation", () => {
       expect(parseSentFrame(transport.sent.at(-1))).toMatchObject({
         type: "subscription.release.request",
         subscriptionId: "sub-q",
+      }),
+    );
+  });
+
+  test("listArchivedWorkspaces aborts pre-aborted and in-flight requests via AbortSignal", async () => {
+    const { client, transport } = await connectQueueClient({ workspaceArchiveList: true });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      client.listArchivedWorkspaces({ limit: 20, query: "billing", signal: preAborted.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(transport.sent).toHaveLength(0);
+
+    const controller = new AbortController();
+    const pending = client.listArchivedWorkspaces({
+      limit: 20,
+      query: "billing",
+      includeBackground: true,
+      signal: controller.signal,
+    });
+    const sentFrame = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toEqual({
+        type: "workspace.archive.list.request",
+        requestId: expect.any(String),
+        limit: 20,
+        query: "billing",
+        includeBackground: true,
+      });
+      return sent;
+    });
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+
+    // A late wire response after abort is harmlessly ignored.
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "workspace.archive.list.response",
+        payload: { requestId: sentFrame.requestId, workspaces: [], hasMore: false },
       }),
     );
   });

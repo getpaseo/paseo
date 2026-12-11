@@ -19,17 +19,12 @@ import {
   type RefObject,
 } from "react";
 import { BackHandler, Platform, Pressable, ScrollView, Text, View } from "react-native";
-import {
-  Gesture,
-  type GestureType,
-  ScrollView as GHScrollView,
-} from "react-native-gesture-handler";
+import { Gesture, ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
-import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
 import { useLeadingRegionLayout, useSetLeadingResizeActive } from "@/shell-layout/provider";
@@ -66,6 +61,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative as platformIsNative } from "@/constants/platform";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useImportSession } from "@/hooks/use-import-session";
 import { useShortcutKeys } from "@/keyboard";
@@ -334,20 +330,10 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     ],
   );
 
-  const closeButton = useMemo(
-    () => (
-      <SidebarCloseButton
-        label={labels.closeSidebar}
-        onPress={closeSidebar}
-        testID="sidebar-close"
-        nativeID="sidebar-close"
-      />
-    ),
-    [labels.closeSidebar, closeSidebar],
-  );
+  const { finePointer } = usePointerCapabilities();
 
   // In compact mode, the list runs to the screen's bottom edge under the system navigation area;
-  // PhoneSidebarChrome's floating controls and top close slot clear the bottom and right insets.
+  // PhoneSidebarChrome's floating controls and top capsule clear the bottom and right insets.
   const sidebarSurfaceStyle = useMemo(
     () => [
       styles.sidebarSurface(!isCompactLayout && !hasDivision),
@@ -401,12 +387,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       }
       return (
         <>
-          {!isCompactLayout ? (
-            <DesktopSidebarNavRows
-              closeGestureRef={closeGestureRef}
-              onBeforeNavigate={closeSidebar}
-            />
-          ) : null}
+          {!isCompactLayout ? <DesktopSidebarNavRows onBeforeNavigate={closeSidebar} /> : null}
 
           <SidebarListTopScrimProvider height={desktopTopScrimHeight}>
             <SidebarWorkspaceBody
@@ -481,7 +462,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
               <PhoneSidebarChrome
                 enabled={isCompactLayout}
-                closeButton={closeButton}
+                showCloseButton={finePointer}
                 actions={phoneMoreActions}
               >
                 {renderSidebarContent}
@@ -506,17 +487,11 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
 type SidebarWorkspaceListProps = React.ComponentProps<typeof SidebarWorkspaceList>;
 
-function DesktopSidebarNavRows({
-  closeGestureRef,
-  onBeforeNavigate,
-}: {
-  closeGestureRef: RefObject<GestureType | undefined>;
-  onBeforeNavigate: () => void;
-}) {
+function DesktopSidebarNavRows({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
   const hasNavRows = useVisibleSidebarNavItems().length > 0;
   if (!hasNavRows) return null;
   return (
-    <SidebarNavScroll closeGestureRef={closeGestureRef}>
+    <SidebarNavScroll>
       <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={onBeforeNavigate} />
     </SidebarNavScroll>
   );
@@ -985,21 +960,15 @@ function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void
   );
 }
 
-interface SidebarNavScrollProps {
-  closeGestureRef: RefObject<GestureType | undefined>;
-  children: ReactNode;
-}
-
 // The capped, scrolling nav block above the wide list, with the divider below it. The divider is
 // a sibling because Unistyles does not patch the gesture-handler ScrollView.
-function SidebarNavScroll({ closeGestureRef, children }: SidebarNavScrollProps) {
+function SidebarNavScroll({ children }: { children: ReactNode }) {
   return (
     <>
       {platformIsNative ? (
         <GHScrollView
-          // Same contract as the workspace list: vertical drags scroll the nav
-          // block, a clear horizontal intent still activates the close pan.
-          simultaneousHandlers={closeGestureRef}
+          // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
+          // first cancels the other so slow vertical drift during a close drag never scrolls nav rows.
           style={styles.navScroll}
           showsVerticalScrollIndicator={false}
           alwaysBounceVertical={false}

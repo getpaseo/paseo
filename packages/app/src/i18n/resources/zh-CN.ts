@@ -98,6 +98,7 @@ export const zhCN: TranslationResources = {
       workspacePlaceholder: "搜索工作区...",
       actionPlaceholder: "搜索操作...",
       searchingFiles: "正在搜索文件...",
+      searchingArchived: "正在搜索归档…",
       clearSearch: "清除搜索",
       noMatches: "没有匹配项",
       actions: "操作",
@@ -2487,6 +2488,7 @@ export const zhCN: TranslationResources = {
   },
   turnSummary: {
     details: "查看轮次详情",
+    working: "处理中",
     sentBy: "由 {{name}} 发送",
     showMore: "展开",
     showLess: "收起",

@@ -96,6 +96,7 @@ export const en = {
       workspacePlaceholder: "Search workspaces...",
       actionPlaceholder: "Search actions...",
       searchingFiles: "Searching files...",
+      searchingArchived: "Searching archived…",
       clearSearch: "Clear search",
       noMatches: "No matches",
       actions: "Actions",
@@ -2546,6 +2547,7 @@ export const en = {
   },
   turnSummary: {
     details: "View turn details",
+    working: "Working",
     sentBy: "Sent by {{name}}",
     showMore: "Show more",
     showLess: "Show less",

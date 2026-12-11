@@ -3435,6 +3435,7 @@ export const FileExplorerRequestSchema = z.object({
   requestId: z.string(),
   acceptBinary: z.boolean().optional(),
   maxBytes: z.number().int().positive().optional(),
+  ifRevision: z.string().optional(),
 });
 
 export const FileVersionSchema = z.discriminatedUnion("status", [
@@ -7243,6 +7244,12 @@ export const FileExplorerResponseSchema = z.object({
     file: FileExplorerFileSchema.nullable(),
     error: z.string().nullable(),
     requestId: z.string(),
+    notModified: z.boolean().optional(),
+    revision: z.string().optional(),
+    modifiedAt: z.string().optional(),
+    size: z.number().optional(),
+    mimeType: z.string().optional(),
+    kind: z.enum(["text", "image", "binary"]).optional(),
   }),
 });
 

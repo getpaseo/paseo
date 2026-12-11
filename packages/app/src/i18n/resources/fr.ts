@@ -99,6 +99,7 @@ export const fr: TranslationResources = {
       workspacePlaceholder: "Rechercher des espaces de travail…",
       actionPlaceholder: "Rechercher des actions…",
       searchingFiles: "Recherche de fichiers…",
+      searchingArchived: "Recherche dans les archives…",
       clearSearch: "Effacer la recherche",
       noMatches: "Aucun résultat",
       actions: "Actions",
@@ -2570,6 +2571,7 @@ export const fr: TranslationResources = {
   },
   turnSummary: {
     details: "Voir les détails du tour",
+    working: "En cours",
     sentBy: "Envoyé par {{name}}",
     showMore: "Afficher plus",
     showLess: "Afficher moins",

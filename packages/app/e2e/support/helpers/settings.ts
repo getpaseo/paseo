@@ -1083,7 +1083,7 @@ export async function captureCompactSidebarContext(page: Page) {
 }
 
 export async function expectCompactSidebarOpen(page: Page) {
-  await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeInViewport();
+  await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1 });
 }
 
 /**

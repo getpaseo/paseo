@@ -6,6 +6,7 @@ import { router } from "expo-router";
 import { useMemo, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
@@ -59,6 +60,37 @@ function useHasLoadingPluginCatalog(active: boolean): boolean {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+function useResolvedSidebarView() {
+  const { t } = useTranslation();
+  const installed = useInstalledPlugins();
+  const { state, reload, setSelection, pending, error } = useSidebarViewSelection();
+  const restoreDefault = useCallback(() => setSelection("default"), [setSelection]);
+  const entry =
+    state.status === "ready"
+      ? sidebarViews(installed).find((view) => view.id === state.selection)
+      : undefined;
+  const waitingForCatalog = useHasLoadingPluginCatalog(
+    state.status === "ready" && state.selection !== "default" && !entry,
+  );
+  const showingDefault = state.status === "ready" && !entry && !waitingForCatalog;
+  return {
+    t,
+    state,
+    reload,
+    restoreDefault,
+    pending,
+    error,
+    entry,
+    waitingForCatalog,
+    showingDefault,
+  };
+}
+
+/** Whether the sidebar is rendering the default Workspaces list rather than a plugin view or load state. */
+export function useIsDefaultSidebarViewShown(): boolean {
+  return useResolvedSidebarView().showingDefault;
+}
+
 export function SidebarViewSlot({
   children,
   dismiss,
@@ -69,10 +101,8 @@ export function SidebarViewSlot({
   /** Drawn above whatever stands in for the default list: a plugin's view or its load states. */
   aboveReplacement?: ReactNode;
 }) {
-  const { t } = useTranslation();
-  const installed = useInstalledPlugins();
-  const { state, reload, setSelection, pending, error } = useSidebarViewSelection();
-  const restoreDefault = useCallback(() => setSelection("default"), [setSelection]);
+  const { t, state, reload, restoreDefault, pending, error, entry, waitingForCatalog } =
+    useResolvedSidebarView();
   const renderError = useCallback(
     () => (
       <View style={styles.placeholder}>
@@ -84,13 +114,6 @@ export function SidebarViewSlot({
       </View>
     ),
     [restoreDefault, pending, error, t],
-  );
-  const entry =
-    state.status === "ready"
-      ? sidebarViews(installed).find((view) => view.id === state.selection)
-      : undefined;
-  const waitingForCatalog = useHasLoadingPluginCatalog(
-    state.status === "ready" && state.selection !== "default" && !entry,
   );
   const view = entry ? (
     <View style={styles.content} testID="plugin-sidebar-view">
@@ -197,16 +220,25 @@ function SidebarView({
     () => ({ workspace: activeWorkspace, agent: activeAgent }),
     [activeWorkspace, activeAgent],
   );
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-sidebar-view:${entry.plugin.serverId}:${entry.plugin.id}:${entry.view.id}`,
+      ephemeral: true,
+    }),
+    [entry.plugin.id, entry.plugin.serverId, entry.view.id],
+  );
   const Component = entry.view.Component;
   return (
     <PluginEnvironmentProvider environment={environment}>
-      <Component
-        theme={theme}
-        layout={layout}
-        active={active}
-        navigation={navigation}
-        dismiss={dismiss}
-      />
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <Component
+          theme={theme}
+          layout={layout}
+          active={active}
+          navigation={navigation}
+          dismiss={dismiss}
+        />
+      </MarkdownOccurrenceContext.Provider>
     </PluginEnvironmentProvider>
   );
 }

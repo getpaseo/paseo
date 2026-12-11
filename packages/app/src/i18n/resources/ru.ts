@@ -99,6 +99,7 @@ export const ru: TranslationResources = {
       workspacePlaceholder: "Поиск рабочих пространств...",
       actionPlaceholder: "Поиск действий...",
       searchingFiles: "Поиск файлов...",
+      searchingArchived: "Поиск в архиве…",
       clearSearch: "Очистить поиск",
       noMatches: "Нет совпадений",
       actions: "Действия",
@@ -2556,6 +2557,7 @@ export const ru: TranslationResources = {
   },
   turnSummary: {
     details: "Показать подробности хода",
+    working: "В работе",
     sentBy: "Отправлено агентом {{name}}",
     showMore: "Показать больше",
     showLess: "Свернуть",

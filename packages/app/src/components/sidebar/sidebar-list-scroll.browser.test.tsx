@@ -150,7 +150,7 @@ it.each([0, 64])(
   },
 );
 
-it("top-aligns a previously visible row when Archived grows over it", async () => {
+it("keeps the live list still when Archived opens after a completed jump", async () => {
   const store = createSidebarRowRevealStore();
   const list = (overlap: number) => (
     <View style={containerStyle}>
@@ -168,9 +168,75 @@ it("top-aligns a previously visible row when Archived grows over it", async () =
   const scroll = tree.getByTestId("scroll");
   act(() => store.setState({ request: { key: "target", complete: false } }));
   await waitFor(() => expect(store.getState().request?.complete).toBe(true));
-  expect(scroll.scrollTop).toBe(0);
   tree.rerender(list(64));
-  await waitFor(() => expect(scroll.scrollTop).toBe(110));
+  await waitFor(() => expect(scroll.scrollHeight).toBe(beforeRow.height + rowStyle.height + 64));
+  await act(async () => {
+    await new Promise(requestAnimationFrame);
+  });
+  expect(scroll.scrollTop).toBe(0);
+
+  // A new jump still respects the overlay's current occlusion.
+  act(() => store.setState({ request: { key: "target", complete: false } }));
+  await waitFor(() => expect(scroll.scrollTop).toBe(beforeRow.height));
+});
+
+it("holds the live scroll offset on Archived close and reclaims its clearance on return", async () => {
+  const list = (overlap: number) => (
+    <View style={containerStyle}>
+      <SidebarListExtentProvider bottomOverlap={overlap}>
+        <SidebarListScroll testID="scroll">
+          <View style={gapStyle} />
+        </SidebarListScroll>
+      </SidebarListExtentProvider>
+    </View>
+  );
+  const tree = render(list(64));
+  const scroll = tree.getByTestId("scroll");
+  const naturalMax = gapStyle.height - containerStyle.height;
+  scroll.scrollTop = naturalMax + 64;
+  tree.rerender(list(0));
+  await act(async () => {
+    await new Promise(requestAnimationFrame);
+  });
+  expect(scroll.scrollTop).toBe(naturalMax + 64);
+  scroll.scrollTop = naturalMax - 10;
+  await waitFor(() => expect(scroll.scrollHeight - scroll.clientHeight).toBe(naturalMax));
+  expect(scroll.scrollTop).toBe(naturalMax - 10);
+});
+
+it("top-aligns a clipped peek even if expanding remounts it fully inside the viewport", async () => {
+  const store = createSidebarRowRevealStore();
+  const key = "workspace:peek";
+  const list = (expanded: boolean) => (
+    <View style={containerStyle}>
+      <SidebarRowRevealContext.Provider value={store}>
+        <SidebarListScroll testID="scroll">
+          {expanded ? <View style={beforeRow} /> : null}
+          <Row key={expanded ? "expanded" : "peek"} id={key} />
+          <View style={gapStyle} />
+        </SidebarListScroll>
+      </SidebarRowRevealContext.Provider>
+    </View>
+  );
+  const tree = render(list(false));
+  const scroll = tree.getByTestId("scroll");
+  scroll.scrollTop = 60;
+  const expand = vi
+    .fn()
+    .mockImplementationOnce(() => {
+      tree.rerender(list(true));
+      scroll.scrollTop = 60;
+      const row = tree.getByTestId(key).getBoundingClientRect();
+      const viewport = scroll.getBoundingClientRect();
+      expect(row.top).toBeGreaterThan(viewport.top);
+      expect(row.bottom).toBeLessThan(viewport.bottom);
+      return true;
+    })
+    .mockReturnValue(false);
+  act(() => store.setState({ request: { key, complete: false, expandIfClipped: expand } }));
+  await waitFor(() => expect(store.getState().request?.complete).toBe(true));
+  expect(expand).toHaveBeenCalled();
+  expect(scroll.scrollTop).toBe(beforeRow.height);
 });
 
 it.each(["workspace", "project"] as const)(

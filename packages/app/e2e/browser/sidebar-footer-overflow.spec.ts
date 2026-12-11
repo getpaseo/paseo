@@ -21,8 +21,8 @@ import {
 import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { openCompactSidebar } from "../support/helpers/usage-sidebar-item";
 import {
-  chooseFromPhoneMore,
   expectPhoneMoreRows,
+  openPhoneHostsPicker,
   openPhoneMoreSheet,
 } from "../support/helpers/phone-sidebar";
 
@@ -109,7 +109,6 @@ test.describe("More sheet on a phone narrower than the footer line", () => {
       "Archived",
       "Schedules",
       "Add project",
-      "Hosts",
       "Help and support",
     ]);
     await expectFooterMenusInsideViewport(page);
@@ -129,7 +128,7 @@ test.describe("Hosts from More on a short, narrow phone", () => {
       })),
     );
     await openCompactSidebar(page);
-    await chooseFromPhoneMore(page, "Hosts");
+    await openPhoneHostsPicker(page);
     const addHost = page.getByTestId("sidebar-host-add");
     await addHost.scrollIntoViewIfNeeded();
     await expect(page.getByTestId("sidebar-host-row-overflow-host-9")).toBeVisible();
@@ -140,7 +139,7 @@ test.describe("Hosts from More on a short, narrow phone", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByText("Add connection", { exact: true })).toBeHidden();
 
-    await chooseFromPhoneMore(page, "Hosts");
+    await openPhoneHostsPicker(page);
     await manageHostsButton(page).click();
     await expectHostsSettingsOpen(page);
   });

@@ -98,6 +98,7 @@ export const ko: TranslationResources = {
       workspacePlaceholder: "워크스페이스 검색...",
       actionPlaceholder: "작업 검색...",
       searchingFiles: "파일 검색 중...",
+      searchingArchived: "보관함 검색 중…",
       clearSearch: "검색 지우기",
       noMatches: "일치 항목 없음",
       actions: "작업",
@@ -2544,6 +2545,7 @@ export const ko: TranslationResources = {
   },
   turnSummary: {
     details: "턴 세부 정보 보기",
+    working: "작업 중",
     sentBy: "{{name}}이(가) 보냄",
     showMore: "더 보기",
     showLess: "접기",
