@@ -98,7 +98,7 @@ interface Submission<Result> extends Identity {
   request: object;
   onEvent?: (snapshot: CreationSnapshot) => void;
   send: (options: CreationOptions) => Promise<Result>;
-  onAdmitted?: () => Promise<void>;
+  onAdmitted?: (retryAfterFailure: boolean) => Promise<void>;
 }
 
 interface SubmissionProgress {
@@ -554,7 +554,7 @@ export function createDraftCreations(deps: Dependencies) {
           if (prior && prior.outcome !== "failed" && !sameRequest && !firstAgentInReadyWorkspace) {
             throw new DraftCreationOutcomeUnknownError(prior, deps.outcomeUnknownMessage());
           }
-          await input.onAdmitted?.();
+          await input.onAdmitted?.(prior?.outcome === "failed");
           const revision = sameRequest ? prior.revision : 0;
           let rejectedRevision = sameRequest ? prior.rejectedRevision : undefined;
           if (sameRequest && prior.outcome === "failed") rejectedRevision = prior.revision;

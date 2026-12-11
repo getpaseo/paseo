@@ -1208,6 +1208,42 @@ test("reloading a pending handed-off image opens the original agent", async ({
   }
 });
 
+test("a corrected retry from New workspace survives a reload of its handed-off draft", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  const prompt = "Corrected prompt from New workspace";
+  const client = await connectNewWorkspaceDaemonClient();
+  try {
+    await creation.openWorkspaceForm("local");
+    await creation.submitPrompt("Original handed-off prompt", "Create");
+    await creation.expectAgentStillStarting();
+    const tab = page.locator('[data-testid^="workspace-tab-draft_"][aria-selected="true"]:visible');
+    const originalTab = await tab.getAttribute("data-testid");
+    await startup.fail();
+    await creation.expectStartupFailure();
+    await creation.returnToWorkspaceForm();
+    await startup.hold();
+    await creation.submitPrompt(prompt, "Create");
+    await creation.expectAgentStillStarting();
+    expect(await tab.getAttribute("data-testid")).toBe(originalTab);
+    await page.reload();
+    await expect(composerLocator(page)).toHaveValue(prompt);
+    await startup.release();
+    await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
+    await creation.submitPrompt(prompt);
+    await creation.expectPromptVisible(prompt);
+    await expect(
+      page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+    ).toBeVisible();
+    expect((await client.fetchAgents()).entries).toHaveLength(1);
+  } finally {
+    await startup.release();
+    await client.close();
+  }
+});
+
 test("a handed-off retry restores its admitted model after reload", async ({
   creation,
   startup,

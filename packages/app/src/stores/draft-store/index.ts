@@ -197,12 +197,23 @@ async function checkpointDraftState() {
   }
 }
 
+export function handoffDraftRevision(draftKey: string) {
+  useDraftStore.getState().flushDraftText(draftKey);
+  const state = useDraftStore.getState();
+  return {
+    version: state.drafts[draftKey]?.version,
+    updatedAt: state.drafts[draftKey]?.updatedAt,
+    metadataVersion: state.metadataVersionByDraftKey[draftKey],
+  };
+}
+
 export function checkpointHandedOffDraft(input: {
   serverId: string;
   draftKey: string;
   draftId: string;
   draft: DraftInput;
   metadata: Record<string, JsonValue>;
+  retryRevision?: ReturnType<typeof handoffDraftRevision>;
 }): Promise<boolean> {
   return withSharedDraftOwner(input, async (store) => {
     const owner = store.getDraftCreationId(input);
@@ -211,9 +222,14 @@ export function checkpointHandedOffDraft(input: {
       (owner && owner !== input.draftId)
     )
       return false;
-    if (!owner) {
-      store.ensureDraftCreationId({ ...input, proposedId: input.draftId });
+    // A corrected submission replaces the previous checkpoint only while the destination
+    // still contains the revision seen by the submitter. A replay keeps its saved input.
+    const expected = input.retryRevision;
+    if (expected && !equal(expected, handoffDraftRevision(input.draftKey))) return false;
+    if (!owner || expected) {
+      if (!owner) store.ensureDraftCreationId({ ...input, proposedId: input.draftId });
       store.saveDraftInput({ draftKey: input.draftKey, draft: input.draft });
+      if (expected) store.clearDraftMetadata({ draftKey: input.draftKey });
       store.patchDraftMetadata({ draftKey: input.draftKey, patch: input.metadata });
     }
     await checkpointDraftState();

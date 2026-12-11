@@ -5,6 +5,7 @@ import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/da
 import { draftCreations } from "@/composer/draft/creation-attempts";
 import {
   checkpointHandedOffDraft,
+  handoffDraftRevision,
   flushDraftPersistStorage,
   prepareDraftCreation,
   claimDraftCreation,
@@ -376,7 +377,7 @@ async function createMultiplicityWorkspace(input: {
     workspaces: ReturnType<typeof normalizeWorkspaceDescriptor>[],
   ) => void;
   serverId: string;
-  claimIdentity: () => Promise<void>;
+  claimIdentity: (retryAfterFailure?: boolean) => Promise<void>;
   createFailedMessage: string;
 }): Promise<WorkspaceCreationResult> {
   const projectId = getHostProjectId(input.project, input.serverId);
@@ -461,7 +462,7 @@ async function createMultiplicityWorkspace(input: {
     serverId: input.serverId,
     draftId: input.idempotencyKey,
     kind: "workspace",
-    onAdmitted: input.claimIdentity,
+    onAdmitted: () => input.claimIdentity(),
     request: admissionRequest,
     onEvent: input.onEvent,
     send: (options) => input.client.createWorkspace({ ...request, ...options }),
@@ -488,6 +489,7 @@ interface CreateChatAgentInput {
     withInitialAgent: boolean;
     agent?: CreateWorkspaceRequestOptions["agent"];
     onEvent?: (snapshot: CreationSnapshot) => void;
+    checkpointCorrectedDraft: () => Promise<void>;
   }) => Promise<WorkspaceCreationResult>;
   serverId: string;
   draftKey: string;
@@ -585,6 +587,12 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   if (!provider) {
     throw new Error(input.labels.selectModel);
   }
+  const destinationKey = buildDraftStoreKey({
+    serverId,
+    agentId: input.draftId,
+    draftId: input.draftId,
+  });
+  const retryRevision = handoffDraftRevision(destinationKey);
   await useWorkspaceAttachmentsStore.hydrate();
   handOffDraftContext({
     draftId: input.draftId,
@@ -679,6 +687,17 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       attachments: workspaceNamingAttachments,
       withInitialAgent: true,
       agent: initialAgent,
+      checkpointCorrectedDraft: async () => {
+        const saved = await checkpointHandedOffDraft({
+          serverId,
+          draftId: input.draftId,
+          draftKey: destinationKey,
+          retryRevision,
+          draft: { text, attachments: userAttachmentsOnly(attachments) },
+          metadata: composerState.metadata,
+        });
+        if (!saved) throw new Error("The workspace draft changed. Review it before retrying.");
+      },
       onEvent: (snapshot) => {
         if (snapshot.workspace) handOffWorkspace(normalizeWorkspaceDescriptor(snapshot.workspace));
       },
@@ -1485,6 +1504,7 @@ function NewWorkspaceScreenReady({
         withInitialAgent: boolean;
         agent?: CreateWorkspaceRequestOptions["agent"];
         onEvent?: (snapshot: CreationSnapshot) => void;
+        checkpointCorrectedDraft?: () => Promise<void>;
       },
       preparedId?: string,
       composerSetup?: WorkspaceDraftTabSetup,
@@ -1528,7 +1548,7 @@ function NewWorkspaceScreenReady({
       const normalizedWorkspace = await createMultiplicityWorkspace({
         idempotencyKey: creationDraftId,
         launchTarget,
-        claimIdentity: async () => {
+        claimIdentity: async (retryAfterFailure) => {
           await claimDraftCreation({
             serverId: selectedServerId,
             draftKey,
@@ -1558,6 +1578,7 @@ function NewWorkspaceScreenReady({
             await useWorkspaceAttachmentsStore.checkpoint({ scopeKey: draftContextScopeKey });
           }
           await workspaceDraftSetups.checkpoint({ draftId });
+          if (retryAfterFailure) await input.checkpointCorrectedDraft?.();
         },
         worktreeSlug: creationIdentity.worktreeSlug,
         client: connectedClient,

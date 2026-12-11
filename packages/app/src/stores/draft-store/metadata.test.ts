@@ -5,6 +5,8 @@ import {
   prepareDraftCreation,
   retireDraftCreation,
   claimDraftCreation,
+  checkpointHandedOffDraft,
+  handoffDraftRevision,
   applyPersistedDraftStorageUpdate,
 } from "./index";
 import { migratePersistedState, PersistedDraftStoreSchema } from "./migration";
@@ -570,4 +572,45 @@ it("delayed workspace success skips cleanup after another submission acquires th
   expect(await retireDraftCreation({ ...identity, expectedId: first }, consume)).toBe(false);
   expect(consume).not.toHaveBeenCalled();
   expect(useDraftStore.getState().getDraftCreationId(identity)).toBe(successor);
+});
+
+it("replaces a failed handoff checkpoint and preserves edits made during retry preparation", async () => {
+  const destination = { serverId, draftKey: "draft:corrected-handoff", draftId: "handoff" };
+  const original = {
+    ...destination,
+    draft: { text: "original", attachments: [] },
+    metadata: { old: true },
+  };
+  await checkpointHandedOffDraft(original);
+  const corrected = {
+    ...destination,
+    draft: {
+      text: "corrected",
+      attachments: [
+        {
+          kind: "workspace_file" as const,
+          path: "README.md",
+          selection: { kind: "whole_file" as const },
+        },
+      ],
+    },
+    metadata: { tag: "retry" },
+  };
+  expect(
+    await checkpointHandedOffDraft({
+      ...corrected,
+      retryRevision: handoffDraftRevision(destination.draftKey),
+    }),
+  ).toBe(true);
+  expect(useDraftStore.getState().getDraftInput(destination.draftKey)).toEqual(corrected.draft);
+  expect(useDraftStore.getState().metadataByDraftKey[destination.draftKey]).toEqual(
+    corrected.metadata,
+  );
+  const retryRevision = handoffDraftRevision(destination.draftKey);
+  useDraftStore.getState().stageDraftText({ draftKey: destination.draftKey, text: "newer edit" });
+  expect(await checkpointHandedOffDraft({ ...original, retryRevision })).toBe(false);
+  expect(useDraftStore.getState().getDraftInput(destination.draftKey)?.text).toBe("newer edit");
+  expect(useDraftStore.getState().metadataByDraftKey[destination.draftKey]).toEqual(
+    corrected.metadata,
+  );
 });
