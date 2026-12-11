@@ -1256,6 +1256,22 @@ describe("ReplicaCache", () => {
     },
   );
 
+  it("retains a replacement workspace and its cursor when an older read queues a repair", async () => {
+    const { storage, reader, baseline } = await cacheWithoutBackgroundVisibility();
+    storage.onRead = () => {
+      if (!storage.reads.at(-1)?.kinds.includes("checkpoint")) return;
+      storage.onRead = null;
+      reader.replaceDirectoryBaseline(SERVER_ID, baseline);
+      void reader.flush();
+    };
+
+    await reader.readWorkspace(SERVER_ID, "workspace-1");
+    await reader.flush();
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.workspaces.has("workspace-1")).toBe(true);
+    expect(restored.checkpoint).toEqual(baseline.checkpoint);
+  });
+
   it("stores no checkpoint for a host evicted while a malformed row is repaired", async () => {
     const { storage } = await cacheWithoutBackgroundVisibility();
     const reader = createCache(storage, 8_192);
