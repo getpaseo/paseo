@@ -31,6 +31,10 @@ import {
 } from "./index";
 
 import { subscriptionFixture } from "../subscription-fixture";
+import {
+  markWorkspaceArchiveUndoPending,
+  settleWorkspaceArchiveIntent,
+} from "@/contexts/session-workspace-upserts";
 
 type WorkspaceFetchResult = Awaited<ReturnType<DaemonClient["fetchWorkspaces"]>>;
 type ProjectListResult = Awaited<ReturnType<DaemonClient["listProjects"]>>;
@@ -2451,6 +2455,78 @@ it("applies workspace updates the host sent before a reply by the time the reply
     await restored;
 
     expect(useSessionStore.getState().sessions[serverId]?.workspaces.has("ws-restored")).toBe(true);
+  } finally {
+    directory.dispose();
+  }
+});
+
+it("applies a host removal that arrived during an undo once the undo settles without restoring the workspace", async () => {
+  const serverId = "workspace-removal-during-undo";
+  serverIds.add(serverId);
+  const client = new FakeDirectoryClient();
+  const checkpointWrites: Array<{
+    mutations: readonly DirectoryReplicaMutation[];
+    checkpoint: DirectoryCheckpoint | undefined;
+  }> = [];
+  const directory = new DirectorySync(
+    serverId,
+    {
+      markAgentLoading: () => {},
+      markAgentReady: () => {},
+      markAgentError: () => {},
+    },
+    {
+      readAgent: async () => undefined,
+      readWorkspace: async () => undefined,
+      readDirectory: async () => ({
+        agents: new Map(),
+        workspaces: new Map(),
+        projects: new Map(),
+      }),
+      commitDirectoryMutations: (_serverId, mutations, checkpoint) => {
+        checkpointWrites.push({ mutations: [...mutations], checkpoint });
+      },
+    },
+  );
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true, directorySync: true },
+  });
+  directory.connectionChanged({
+    client: client as unknown as DaemonClient,
+    status: "online",
+    source: { clientGeneration: 1, connectionEpoch: 1 },
+  });
+  directory.setDemand({}, true);
+  await directory.refreshDemand();
+
+  const hasRow = () => useSessionStore.getState().sessions[serverId]?.workspaces.has("ws-1");
+  try {
+    client.emit({
+      type: "workspace_update",
+      payload: {
+        kind: "upsert",
+        workspace: createWorkspaceEntry("ws-1"),
+        generation: "g",
+        seq: 1,
+      },
+    });
+    await expect.poll(hasRow).toBe(true);
+
+    const undo = markWorkspaceArchiveUndoPending({ serverId, workspaceId: "ws-1" });
+    client.emit({
+      type: "workspace_update",
+      payload: { kind: "remove", id: "ws-1", generation: "g", seq: 2 },
+    });
+    await expect.poll(() => checkpointWrites.at(-1)?.checkpoint?.workspaces?.afterSeq).toBe(2);
+    settleWorkspaceArchiveIntent(undo);
+
+    // The host never sends removal seq 2 again, and the saved cursor is already past it.
+    expect(hasRow()).toBe(false);
   } finally {
     directory.dispose();
   }
