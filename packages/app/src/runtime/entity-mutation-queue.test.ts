@@ -560,6 +560,50 @@ describe("createEntityMutationQueue", () => {
     await expect(p3).resolves.toEqual({ status: "superseded" });
   });
 
+  it("keeps a pending overlay when clearing another entity restores its base", async () => {
+    const initial = { model: "sonnet", thinking: "low", fast: false, ticks: 0 };
+    const bases = new Map([
+      ["first", initial],
+      ["second", initial],
+    ]);
+    const overlays = new Map<string, ((item: Item) => Item) | null>();
+    const listeners = new Set<() => void>();
+    const queue = createEntityMutationQueue<Item>({
+      getBase: (key) => bases.get(key) ?? null,
+      setOverlay: (key, apply) => {
+        overlays.set(key, apply);
+        if (key === "first" && !apply) bases.set("second", initial);
+      },
+      subscribeBase: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const patch = { slot: "fast", apply: (item: Item) => ({ ...item, fast: true }) };
+    const firstWrite = queue.write({
+      entityKey: "first",
+      patches: [patch],
+      send: () => first.promise,
+    });
+    const secondWrite = queue.write({
+      entityKey: "second",
+      patches: [patch],
+      send: () => second.promise,
+    });
+
+    bases.clear();
+    for (const listener of listeners) listener();
+
+    expect(overlays.get("first")).toBeNull();
+    expect(overlays.get("second")?.(initial)).toEqual({ ...initial, fast: true });
+    first.resolve();
+    second.resolve();
+    await expect(firstWrite).resolves.toEqual({ status: "superseded" });
+    await expect(secondWrite).resolves.toEqual({ status: "applied", result: undefined });
+  });
+
   it("produces exact equivalence with baseline across randomized multi-entity, multi-slot operations", async () => {
     interface TraceState {
       seq: string;

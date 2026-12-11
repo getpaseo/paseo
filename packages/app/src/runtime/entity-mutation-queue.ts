@@ -84,8 +84,6 @@ export function createEntityMutationQueue<TEntity>(
   const entities = new Map<string, EntityQueueState<TEntity>>();
   let nextVersion = 0;
   let stopWatchingBase: (() => void) | null = null;
-  let reconcilePendingKeys: string[] | undefined;
-  let reconcilePendingDrop: boolean[] | undefined;
 
   function clearTimer(slot: SlotState<TEntity> | undefined): void {
     if (slot?.timer !== undefined) {
@@ -180,8 +178,7 @@ export function createEntityMutationQueue<TEntity>(
     const base = adapter.getBase(entityKey);
     const epoch = adapter.getEpoch?.(entityKey);
     if (!base || !Object.is(epoch, entry.epoch)) {
-      (reconcilePendingKeys ??= []).push(entityKey);
-      (reconcilePendingDrop ??= []).push(true);
+      dropEntity(entityKey);
       return;
     }
     if (entry.awaitingSyncCount === 0) return;
@@ -202,36 +199,14 @@ export function createEntityMutationQueue<TEntity>(
     }
     if (changed) {
       slots.length = writeIdx;
-      (reconcilePendingKeys ??= []).push(entityKey);
-      (reconcilePendingDrop ??= []).push(false);
+      publish(entityKey);
     }
-  }
-
-  function resetReconcileBuffers(): void {
-    reconcilePendingKeys = undefined;
-    reconcilePendingDrop = undefined;
   }
 
   function reconcile(): void {
-    if (entities.size === 0) return;
-    const prevKeys = reconcilePendingKeys;
-    const prevDrop = reconcilePendingDrop;
-    resetReconcileBuffers();
-    let pendingKeys: string[] | undefined;
-    let pendingDrop: boolean[] | undefined;
-    try {
-      entities.forEach(reconcileEntry);
-      pendingKeys = reconcilePendingKeys;
-      pendingDrop = reconcilePendingDrop;
-    } finally {
-      reconcilePendingKeys = prevKeys;
-      reconcilePendingDrop = prevDrop;
-    }
-    if (pendingKeys !== undefined && pendingDrop !== undefined) {
-      for (let i = 0; i < pendingKeys.length; i += 1) {
-        if (pendingDrop[i]) dropEntity(pendingKeys[i]);
-        else publish(pendingKeys[i]);
-      }
+    // Publishing can synchronously change another entity's base before its turn.
+    for (const [entityKey, entry] of Array.from(entities.entries())) {
+      reconcileEntry(entry, entityKey);
     }
   }
 
