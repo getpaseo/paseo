@@ -112,6 +112,7 @@ function makePlugin(
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
+    chatFooterItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],

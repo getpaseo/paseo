@@ -14,7 +14,7 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { WorkspaceMetaRow } from "@/components/sidebar/workspace-meta-row";
 import { useToast } from "@/contexts/toast-context";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import {
   HOST_BADGE_DISPLAYS,
   HOST_COLORS,
@@ -31,7 +31,6 @@ import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import { useHostMutations } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { identityColor } from "@/styles/identity-colors";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
 
@@ -154,10 +153,7 @@ function IconRow({
     [color, detectedIcon],
   );
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.host.appearance.icon.label")}</Text>
-      </View>
+    <SettingsRow label={t("settings.host.appearance.icon.label")}>
       <DropdownMenu>
         <DropdownTrigger
           testID="host-appearance-icon"
@@ -189,7 +185,7 @@ function IconRow({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -225,10 +221,7 @@ function ColorRow({ color, onChange }: { color: HostColor; onChange: (color: Hos
   const selectedLabel = colorLabel(t, color);
   const leading = useMemo(() => <ColorSwatch color={color} />, [color]);
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.host.appearance.color.label")}</Text>
-      </View>
+    <SettingsRow label={t("settings.host.appearance.color.label")}>
       <DropdownMenu>
         <DropdownTrigger
           accessibilityRole="button"
@@ -250,7 +243,7 @@ function ColorRow({ color, onChange }: { color: HostColor; onChange: (color: Hos
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -264,10 +257,7 @@ function BadgeDisplayRow({
   const { t } = useTranslation();
   const selectedLabel = badgeDisplayLabel(t, badgeDisplay);
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.host.appearance.badge.label")}</Text>
-      </View>
+    <SettingsRow label={t("settings.host.appearance.badge.label")}>
       <DropdownMenu>
         <DropdownTrigger
           testID="host-appearance-badge-display"
@@ -289,7 +279,7 @@ function BadgeDisplayRow({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -346,7 +336,6 @@ function BadgePreview({
         {t("settings.host.appearance.preview.workspaceName")}
       </Text>
       <WorkspaceMetaRow
-        backdrop="surfaceSidebar"
         currentBranch={null}
         projectName={null}
         hostBadge={hostBadge}
@@ -408,18 +397,15 @@ export function HostAppearanceSection({ host }: { host: HostProfile }) {
 
   return (
     <SettingsSection title={t("settings.host.appearance.title")}>
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.host.appearance.name.label")}</Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow label={t("settings.host.appearance.name.label")}>
           <View style={styles.nameValue}>
             <Text style={styles.nameText} numberOfLines={1}>
               {host.label}
             </Text>
             <HostRenameButton host={host} />
           </View>
-        </View>
+        </SettingsRow>
         <IconRow
           icon={selectedIcon}
           detectedIcon={detectedIcon}
@@ -428,13 +414,13 @@ export function HostAppearanceSection({ host }: { host: HostProfile }) {
           onChange={handleIconChange}
         />
         <ColorRow color={host.appearance.color} onChange={handleColorChange} />
-        {badgeDisplay === null ? null : (
-          <>
-            <BadgeDisplayRow badgeDisplay={badgeDisplay} onChange={handleBadgeDisplayChange} />
-            <BadgePreview host={host} resolvedIcon={resolvedIcon} badgeDisplay={badgeDisplay} />
-          </>
-        )}
-      </View>
+        {badgeDisplay !== null ? (
+          <BadgeDisplayRow badgeDisplay={badgeDisplay} onChange={handleBadgeDisplayChange} />
+        ) : null}
+        {badgeDisplay !== null ? (
+          <BadgePreview host={host} resolvedIcon={resolvedIcon} badgeDisplay={badgeDisplay} />
+        ) : null}
+      </SettingsCard>
     </SettingsSection>
   );
 }
@@ -468,8 +454,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     paddingVertical: theme.spacing[3],
     paddingHorizontal: theme.spacing[4],
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.border,
     backgroundColor: theme.colors.surfaceSidebar,
   },
   previewTitle: {

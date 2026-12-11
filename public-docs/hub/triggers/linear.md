@@ -3,7 +3,7 @@ title: Linear triggers
 description: Start Hub agents from Linear issue comments, assignments, and project scope changes.
 nav: Linear
 order: 66
-category: Hub
+category: Triggers
 ---
 
 # Linear triggers

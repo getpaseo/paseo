@@ -3,7 +3,7 @@ title: Build a provider plugin
 description: Add a coding agent to Paseo directly or adapt an ACP agent.
 nav: Provider plugins
 order: 46
-category: Plugins
+category: Guides
 ---
 
 # Build a provider plugin
@@ -214,6 +214,11 @@ A cancel can arrive after the request finished. Ignore a `requestId` you no long
 `session.open` contains the complete launch configuration: working directory, environment, system
 prompt, MCP servers, tool policy, model, mode, `providerOptions`, and persistence
 preference.
+
+`config.toolPolicy` lists MCP tools to approve without prompting. Paseo sends it only to a
+connection that supports `permission.tool_policy`. Add that capability if your agent blocks tools
+without asking. Otherwise leave it out: Paseo answers your permission requests from the policy
+itself. Set `mcp` on a permission request for an MCP tool so the policy can match it.
 
 For persisted host-scoped plugin settings, use the handle returned by `server.registerSettings()`.
 Read it in catalog and session callbacks, and subscribe when the provider keeps in-memory

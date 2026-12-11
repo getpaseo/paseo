@@ -12,6 +12,7 @@ import {
   useAttachmentPreviewUrl,
 } from "@/attachments/use-attachment-preview-url";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { isWeb } from "@/constants/platform";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
@@ -97,9 +98,10 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
             where the image was opened (inside a sheet tab, the bottom one is already spent). */}
         <WindowSafeArea>
           <WindowChromeRootRegion corners="both">
-            <View ref={overlayHandle.ref} style={styles.root}>
+            <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.root}>
               <Pressable
                 testID="attachment-lightbox-backdrop"
+                tabIndex={isWeb ? -1 : undefined}
                 accessibilityRole="button"
                 accessibilityLabel={t("message.attachments.dismissImage")}
                 onPress={onClose}

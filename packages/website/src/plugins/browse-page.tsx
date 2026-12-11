@@ -12,13 +12,15 @@ import { PluginSearch } from "./plugin-search";
 import { PluginSection } from "./section";
 import {
   addedAgo,
-  CATEGORIES,
+  categoryLabel,
   type CategorySlug,
-  getCategory,
+  FALLBACK_CATEGORIES,
+  findCategory,
   getPluginsInCategory,
   mostInstalled,
   newestFirst,
   type Plugin,
+  type PluginCategory,
   recentlyUpdated,
   searchPlugins,
   updatedAgo,
@@ -27,14 +29,14 @@ import { WindowSwitch } from "./window-switch";
 
 const NAV_BASE =
   "flex items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-sm transition-colors";
-const NAV_ON = `${NAV_BASE} bg-white/[0.06] text-white`;
+const NAV_ON = `${NAV_BASE} bg-surface-hover font-medium text-foreground`;
 const NAV_OFF = `${NAV_BASE} text-muted-foreground hover:text-foreground`;
 const CHIP_BASE =
   "inline-flex flex-shrink-0 items-center rounded-full border px-3 py-1.5 text-xs transition-colors";
-const CHIP_ON = `${CHIP_BASE} border-white/20 bg-white/[0.07] text-white`;
-const CHIP_OFF = `${CHIP_BASE} border-white/10 text-muted-foreground`;
+const CHIP_ON = `${CHIP_BASE} border-hairline-strong bg-surface-active font-medium text-foreground`;
+const CHIP_OFF = `${CHIP_BASE} border-hairline text-muted-foreground`;
 const TAB_BASE = "-mb-px border-b pb-2 text-sm transition-colors";
-const TAB_ON = `${TAB_BASE} border-white text-white`;
+const TAB_ON = `${TAB_BASE} border-foreground font-medium text-foreground`;
 const TAB_OFF = `${TAB_BASE} border-transparent text-muted-foreground hover:text-foreground`;
 const CLEAR_CLASS =
   "text-sm text-extra-muted-foreground transition-colors hover:text-muted-foreground";
@@ -42,11 +44,13 @@ const CLEAR_CLASS =
 /** All plugins or one category: sidebar, Most installed / Newest / Recently updated tabs, and the card grid. */
 export function BrowsePage({
   plugins,
+  categories = FALLBACK_CATEGORIES,
   installs,
   now,
   query,
 }: {
   plugins: Plugin[];
+  categories?: readonly PluginCategory[];
   installs: Record<string, InstallCounts>;
   now: string;
   query: BrowseQuery;
@@ -54,25 +58,30 @@ export function BrowsePage({
   const { t } = useTranslation();
   const locale = useLocale();
   const localize = useLocalizePath();
-  const category = query.category ? getCategory(query.category) : null;
+  const category = query.category ? findCategory(query.category, categories) : null;
   const ordered = sortPlugins(plugins, installs, query);
   // Search ranks by relevance; the tab's order breaks ties.
   const matches = query.q ? searchPlugins(ordered, query.q, locale) : ordered;
-  const results = category ? getPluginsInCategory(matches, category) : matches;
-  const categoryLabel = category ? t(`plugins.categories.${category}.label`) : undefined;
-  const title = categoryLabel ?? t("plugins.allPlugins");
+  const results = category ? getPluginsInCategory(matches, category.slug) : matches;
+  const currentCategoryLabel = category ? categoryLabel(category, t) : undefined;
+  const title = currentCategoryLabel ?? t("plugins.allPlugins");
   const clearHref = localize(browseHref({ ...query, q: undefined }));
   return (
     <SiteShell width="wide">
       <div className="lg:flex lg:gap-12">
         <aside className="mb-8 lg:mb-0 lg:w-48 lg:flex-shrink-0">
           <PluginSearch scope={query} live className="mb-4 lg:mb-6" />
-          <CategoryNav plugins={matches} query={query} />
+          <CategoryNav plugins={matches} categories={categories} query={query} />
         </aside>
         <div className="min-w-0 flex-1">
           <div className="mb-6 flex items-baseline justify-between gap-4">
             <h1 className="text-3xl font-medium tracking-tight">
-              {resultsTitle({ term: query.q, categoryLabel, title, t })}
+              {resultsTitle({
+                term: query.q,
+                selectedCategoryLabel: currentCategoryLabel,
+                title,
+                t,
+              })}
               <span className="ml-3 align-middle text-sm font-normal tabular-nums text-extra-muted-foreground">
                 {results.length}
               </span>
@@ -86,7 +95,7 @@ export function BrowsePage({
           <PluginSection>
             <SortTabs query={query} />
             {results.length === 0 && query.q && (
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] px-4 py-10 text-center">
+              <div className="rounded-xl border border-hairline bg-surface-subtle px-4 py-10 text-center">
                 <p className="text-sm text-muted-foreground">{t("plugins.noMatches")}</p>
                 <a
                   href={clearHref}
@@ -120,18 +129,18 @@ export function BrowsePage({
 /** The heading: the category or all plugins, or the search term and where it searched. */
 function resultsTitle({
   term,
-  categoryLabel,
+  selectedCategoryLabel,
   title,
   t,
 }: {
   term: string | undefined;
-  categoryLabel: string | undefined;
+  selectedCategoryLabel: string | undefined;
   title: string;
   t: TFunction;
 }): string {
   if (!term) return title;
-  return categoryLabel
-    ? t("plugins.resultsInCategory", { term, category: categoryLabel })
+  return selectedCategoryLabel
+    ? t("plugins.resultsInCategory", { term, category: selectedCategoryLabel })
     : t("plugins.results", { term });
 }
 
@@ -173,7 +182,15 @@ interface NavEntry {
 }
 
 /** Category sidebar on wide screens, a row of chips on narrow ones. Counts follow the search. */
-function CategoryNav({ plugins, query }: { plugins: Plugin[]; query: BrowseQuery }) {
+function CategoryNav({
+  plugins,
+  categories,
+  query,
+}: {
+  plugins: Plugin[];
+  categories: readonly PluginCategory[];
+  query: BrowseQuery;
+}) {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   const entries: NavEntry[] = [
@@ -183,13 +200,16 @@ function CategoryNav({ plugins, query }: { plugins: Plugin[]; query: BrowseQuery
       chip: t("plugins.allChip"),
       count: plugins.length,
     },
-    ...CATEGORIES.map((category) => ({
-      href: localize(browseHref({ ...query, category })),
-      label: t(`plugins.categories.${category}.label`),
-      chip: t(`plugins.categories.${category}.label`),
-      slug: category,
-      count: getPluginsInCategory(plugins, category).length,
-    })),
+    ...categories.map((category) => {
+      const label = categoryLabel(category, t);
+      return {
+        href: localize(browseHref({ ...query, category: category.slug })),
+        label,
+        chip: label,
+        slug: category.slug,
+        count: getPluginsInCategory(plugins, category.slug).length,
+      };
+    }),
   ];
   return (
     <>
@@ -206,10 +226,10 @@ function CategoryNav({ plugins, query }: { plugins: Plugin[]; query: BrowseQuery
                 {entry.count}
               </span>
             </a>
-            {index === 0 && <div className="my-3 h-px bg-white/10" />}
+            {index === 0 && <div className="my-3 h-px bg-hairline" />}
           </div>
         ))}
-        <div className="my-3 h-px bg-white/10" />
+        <div className="my-3 h-px bg-hairline" />
         <div className="flex flex-col gap-1.5 px-2.5">
           <ContributeLinks />
         </div>
@@ -249,7 +269,7 @@ function SortTabs({ query }: { query: BrowseQuery }) {
   );
   return (
     <div>
-      <div className="flex items-baseline justify-between gap-6 border-b border-white/10">
+      <div className="flex items-baseline justify-between gap-6 border-b border-hairline">
         <div className="flex gap-6">
           <a
             href={localize(browseHref({ ...query, sort: "installs" }))}

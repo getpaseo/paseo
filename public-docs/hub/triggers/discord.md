@@ -3,7 +3,7 @@ title: Discord triggers
 description: Start Hub agents from Discord mentions and reply in the channel or thread.
 nav: Discord
 order: 68
-category: Hub
+category: Triggers
 ---
 
 # Discord triggers

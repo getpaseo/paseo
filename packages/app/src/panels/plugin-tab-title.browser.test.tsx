@@ -136,11 +136,11 @@ function createFakeClient() {
       subscribe: () => noop,
       release: async () => undefined,
     }),
-    readFile: async (_cwd: string, path: string) => ({
+    readFileConditional: async (_cwd: string, path: string) => ({
+      status: "modified" as const,
       path,
-      content: "hello from file",
-      encoding: "utf-8",
-      kind: "text",
+      bytes: new TextEncoder().encode("hello from file"),
+      kind: "text" as const,
       mime: "text/plain",
       size: 15,
       modifiedAt: "2026-12-04T00:00:00.000Z",

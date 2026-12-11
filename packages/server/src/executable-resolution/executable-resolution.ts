@@ -239,6 +239,36 @@ export async function findExecutable(
   return null;
 }
 
+/** Find a launcher on disk even if it cannot be executed. */
+export async function findInstalledExecutable(name: string): Promise<string | null> {
+  const command = name.trim();
+  if (!command) {
+    return null;
+  }
+
+  if (process.platform === "win32") {
+    return findExecutable(command, { probe: false });
+  }
+
+  const candidates = hasPathSeparator(command)
+    ? [command]
+    : extractAbsolutePathDirs(process.env.PATH).map((directory) => resolve(directory, command));
+
+  for (const candidate of candidates) {
+    try {
+      if ((await stat(candidate)).isFile()) {
+        return candidate;
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw error;
+      }
+    }
+  }
+  return null;
+}
+
 export async function isCommandAvailable(command: string): Promise<boolean> {
   return (await findExecutable(command)) !== null;
 }

@@ -463,6 +463,7 @@ function canonicalToolTimeline(params: {
   error?: unknown;
   metadata?: Record<string, unknown>;
   detail?: ToolCallDetail;
+  mcp?: { server: string; tool: string };
 }): AgentStreamEventPayload {
   const detail: ToolCallDetail = params.detail ?? {
     type: "unknown",
@@ -477,6 +478,7 @@ function canonicalToolTimeline(params: {
     status: params.status,
     detail,
     metadata: params.metadata,
+    ...(params.mcp ? { mcp: params.mcp } : {}),
   };
 
   const item =
@@ -2611,4 +2613,87 @@ it("preserves daemon-uploaded images on canonical user_message events including 
     messageId: "provider-1",
     images: [localMeta],
   });
+});
+
+it("keeps a tool call's MCP identity across its updates", () => {
+  const mcp = { server: "test_mcp", tool: "echo_ping" };
+  const call = { provider: "pi" as const, callId: "mcp-1", name: "test_mcp.echo_ping" };
+  const running = reduceStreamUpdate(
+    [],
+    canonicalToolTimeline({ ...call, status: "running", mcp }),
+    new Date(1),
+  );
+  const completed = reduceStreamUpdate(
+    running,
+    canonicalToolTimeline({ ...call, status: "completed" }),
+    new Date(2),
+  );
+
+  expect(completed).toMatchObject([{ payload: { data: { status: "completed", mcp } } }]);
+});
+
+it("keeps deterministic item.id for tool-result image assistant_messages across live head and canonical hydration", () => {
+  const ts = new Date(20_000);
+  const textBeforeEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "msg-before",
+      text: "Here is the screenshot:",
+    },
+  };
+  const imgEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "tool-image:call-42:0",
+      text: "\n\n![Tool image](shots/tool-output.png)\n\n",
+    },
+  };
+  const textAfterEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "msg-after",
+      text: "Above is the captured view.",
+    },
+  };
+
+  let live = applyStreamEvent({
+    tail: [],
+    head: [],
+    event: textBeforeEvent,
+    timestamp: new Date(19_000),
+  });
+  live = applyStreamEvent({ ...live, event: imgEvent, timestamp: ts });
+  live = applyStreamEvent({ ...live, event: textAfterEvent, timestamp: new Date(21_000) });
+
+  const canonicalEvents = [
+    ...Array.from({ length: 5 }, (_, index) => ({
+      event: {
+        type: "timeline" as const,
+        provider: "claude" as const,
+        item: { type: "user_message" as const, text: `prompt ${index}`, messageId: `u-${index}` },
+      },
+      timestamp: new Date(10_000 + index * 100),
+    })),
+    { event: textBeforeEvent, timestamp: new Date(19_000) },
+    { event: imgEvent, timestamp: ts },
+    { event: textAfterEvent, timestamp: new Date(21_000) },
+  ];
+  const canonical = hydrateStreamState(canonicalEvents, { source: "canonical" });
+
+  expect([...live.tail, ...live.head].map((item) => item.id)).toEqual([
+    "msg-before",
+    "tool-image:call-42:0",
+    "msg-after",
+  ]);
+  expect(canonical.slice(5).map((item) => item.id)).toEqual([
+    "msg-before",
+    "tool-image:call-42:0",
+    "msg-after",
+  ]);
 });

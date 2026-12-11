@@ -6,15 +6,16 @@ import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import Bot from "lucide-react-native/icons/bot";
-import React, { isValidElement, type ReactElement, type ReactNode } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import Svg, { SvgXml } from "react-native-svg";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { runPluginClientBundle, type PluginClientRuntime } from "./evaluate";
 import {
   Icon,
   parsePluginIcon,
   parseSerializablePluginIcon,
+  pluginIconComponent,
   PluginIconView,
   ProviderIcon,
 } from "./icons";
@@ -70,6 +71,7 @@ function makePlugin(serverId: string): InstalledPlugin {
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
+    chatFooterItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
@@ -124,18 +126,29 @@ describe("PluginIconView", () => {
 });
 
 describe("parsePluginIcon", () => {
-  it("normalizes each icon form", () => {
-    expect(parsePluginIcon("Workspace panel files", " Settings ")).toBe("Settings");
-    expect(parsePluginIcon("Workspace panel files", { svg: `\n${SVG}\n` })).toEqual({ svg: SVG });
-    expect(parsePluginIcon("Workspace panel files", BadgeIcon)).toBe(BadgeIcon);
+  it("normalizes each icon form and warns while keeping unknown Lucide icon names", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(parsePluginIcon("Workspace panel files", " Settings ")).toBe("Settings");
+      expect(parsePluginIcon("Workspace panel files", { svg: `\n${SVG}\n` })).toEqual({
+        svg: SVG,
+      });
+      expect(parsePluginIcon("Workspace panel files", BadgeIcon)).toBe(BadgeIcon);
+      expect(parsePluginIcon("Workspace panel files", "NotALucideIcon")).toBe("NotALucideIcon");
+      expect(parseSerializablePluginIcon("Attachment source issues", "NotALucideIcon")).toBe(
+        "NotALucideIcon",
+      );
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(
+        draw(createElement(pluginIconComponent("NotALucideIcon"), { size: 16, color: "#000000" })),
+      ).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each([
     ["", "Workspace panel files has no icon"],
-    [
-      "NotALucideIcon",
-      'Workspace panel files has an invalid icon: unknown Lucide icon "NotALucideIcon"',
-    ],
     [
       { svg: "<svg><script>run()</script></svg>" },
       "Workspace panel files has an invalid icon: script elements are not allowed",

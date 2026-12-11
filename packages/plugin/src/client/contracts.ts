@@ -165,6 +165,15 @@ export interface PluginSidebarViewContribution<Text extends PluginText = string>
   Component: ComponentType<PluginSidebarViewProps>;
 }
 
+/** Scoped to this plugin's own registered sidebar view IDs plus `"default"`. */
+export interface PluginSidebarViewController {
+  isActive(viewId: string): boolean;
+  select(viewId: string): Promise<void>;
+  selectDefault(): Promise<void>;
+  toggle(viewId: string): Promise<void>;
+  subscribe(listener: () => void): PluginCleanup;
+}
+
 export interface PluginWorkspaceRowBadgeItemProps extends PluginHostProps {
   workspaceId: string;
 }
@@ -331,6 +340,8 @@ interface PluginClientContextAliases {
 
 export interface PluginClientContext extends PluginCommandCapabilities, PluginClientContextAliases {
   readonly i18n: import("./translations.js").PluginI18n;
+  /** Controller for this plugin's registered sidebar views and `"default"`. */
+  readonly sidebarView: PluginSidebarViewController;
   /** Play a base64-encoded audio file on this client; resolves when playback ends. */
   playAudio(source: { base64: string; mimeType: string }): Promise<void>;
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
@@ -393,6 +404,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addNewWorkspaceItem(contribution: PluginNewWorkspaceItemContribution): PluginCleanup;
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
+  addChatFooterItem(contribution: PluginChatFooterItemContribution): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,
   ): PluginCleanup;
@@ -523,6 +535,17 @@ export interface PluginSidebarContribution<Text extends PluginText = string> {
   title: Text;
   icon: PluginIcon;
   surface: string;
+}
+
+/** A per-agent surface at the bottom of the scrolling chat, before Paseo's turn status. */
+export interface PluginChatFooterItemProps extends PluginHostProps {
+  agentId: string;
+  openScreen(input: PluginOpenScreenInput): void;
+}
+
+export interface PluginChatFooterItemContribution {
+  id: string;
+  Component: ComponentType<PluginChatFooterItemProps>;
 }
 
 export type PluginTimelineTransformerContribution<
