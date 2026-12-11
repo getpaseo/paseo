@@ -407,4 +407,21 @@ describe("Command Center interaction", () => {
     publish(["archived-1"], false, { followWhileLoading: false });
     expect(confirmed).toEqual([]);
   });
+
+  it("restores the active selection and confirms immediately when query reverts before deferred commit", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("a");
+    publish(["alpha-1", "alpha-2"]);
+    expect(model.getSnapshot().activeId).toBe("alpha-1");
+
+    // Type "b" then Backspace before React commits any deferred projection for "ab".
+    model.setQuery("ab");
+    model.setQuery("a");
+
+    expect(model.getSnapshot().activeId).toBe("alpha-1");
+    expect(model.move("next")).toBe(true);
+    expect(model.getSnapshot().activeId).toBe("alpha-2");
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(confirmed).toEqual(["alpha-2"]);
+  });
 });
