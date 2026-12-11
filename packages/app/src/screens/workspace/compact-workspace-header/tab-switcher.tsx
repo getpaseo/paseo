@@ -7,7 +7,11 @@ import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
-import { useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
+import {
+  iconButtonChromeGlyphSize,
+  useIconButtonChromeStyle,
+} from "@/components/ui/icon-button-chrome";
+import { iconLineWidth, useIconStrokeWidth } from "@/components/ui/icon-stroke";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabOptionRow,
@@ -372,6 +376,15 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
 
   const tabByKey = useMemo(() => new Map(tabs.map((tab) => [tab.key, tab])), [tabs]);
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  // The badge stands in for a header glyph, so it outlines at the line those glyphs draw.
+  const iconStrokeWidth = useIconStrokeWidth();
+  const badgeStyle = useMemo(
+    () => [
+      styles.tabCountBadge,
+      { borderWidth: iconLineWidth(iconButtonChromeGlyphSize("large"), iconStrokeWidth) },
+    ],
+    [iconStrokeWidth],
+  );
   const [isOpen, setIsOpen] = useState(false);
   const anchorRef = useRef<View>(null);
   const tabIndexByKey = useMemo(() => {
@@ -499,7 +512,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
         style={triggerStyle}
         onPress={handleOpenSwitcher}
       >
-        <View style={styles.tabCountBadge}>
+        <View style={badgeStyle}>
           <Text style={styles.tabCountText}>{tabs.length}</Text>
         </View>
       </Pressable>
@@ -532,7 +545,7 @@ const styles = StyleSheet.create((theme) => ({
   tabSwitcherFooterButton: {
     flex: 1,
   },
-  // Sized and stroked like the 16px header glyphs beside it (1.5 stroke on a 24 viewbox = 1px).
+  // Sized like the header glyphs beside it; its outline width comes from their stroke.
   tabCountBadge: {
     minWidth: 16,
     height: 16,
@@ -540,7 +553,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.sm,
-    borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.foregroundMuted,
   },
   // Android pads text above the ascender by default, which pushes the digit below center.

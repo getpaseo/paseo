@@ -6,15 +6,10 @@ import {
   type WindowLayout,
 } from "@/window-layout";
 import {
-  canDesktopAppSidebarShare,
-  resolveDesktopAppChromeLayout,
-  resolveDesktopAppContentMinimum,
   resolveDesktopSidebarInsetLeft,
   resolveDesktopSidebarInsetTop,
-  resolveDesktopSidebarVisibility,
   resolveSidebarActivity,
   resolveDesktopSidebarWidth,
-  resolveLeftSidebarPresentation,
 } from "@/components/desktop-sidebar-layout";
 
 describe("desktop sidebar layout", () => {
@@ -77,116 +72,6 @@ describe("desktop sidebar layout", () => {
     expect(resolveSidebarActivity(true, true, true)).toBe(true);
   });
 
-  it("temporarily reveals navigation for a division without changing the saved closed intent", () => {
-    const visibility = {
-      chromeEnabled: true,
-      isCompactLayout: false,
-      isMounted: true,
-      isOpen: false,
-      canShare: false,
-    };
-    expect(
-      resolveDesktopSidebarVisibility({
-        ...visibility,
-        divisionLayout: { sidebarWidth: 465, gap: 21, contentWidth: 381 },
-      }),
-    ).toBe(true);
-    expect(resolveDesktopSidebarVisibility({ ...visibility, divisionLayout: null })).toBe(false);
-    expect(visibility.isOpen).toBe(false);
-  });
-
-  it("keeps a retained sidebar hidden while app chrome is suppressed", () => {
-    expect(
-      resolveDesktopSidebarVisibility({
-        chromeEnabled: false,
-        isCompactLayout: false,
-        isMounted: true,
-        isOpen: true,
-        canShare: true,
-      }),
-    ).toBe(false);
-  });
-
-  it("offers an overlay only after wide navigation yields its dock", () => {
-    const input = {
-      chromeEnabled: true,
-      isCompactLayout: false,
-      isFocusModeEnabled: false,
-    };
-    expect(resolveLeftSidebarPresentation({ ...input, desktopSidebarVisible: true })).toBe("dock");
-    expect(resolveLeftSidebarPresentation({ ...input, desktopSidebarVisible: false })).toBe(
-      "overlay",
-    );
-  });
-
-  it("does not reveal navigation over a focused workspace or suppressed chrome", () => {
-    const input = {
-      chromeEnabled: true,
-      isCompactLayout: false,
-      isFocusModeEnabled: false,
-      desktopSidebarVisible: false,
-    };
-    expect(resolveLeftSidebarPresentation({ ...input, isFocusModeEnabled: true })).toBe("hidden");
-    expect(resolveLeftSidebarPresentation({ ...input, chromeEnabled: false })).toBe("hidden");
-  });
-
-  it("keeps phone navigation available independently of saved wide focus mode", () => {
-    expect(
-      resolveLeftSidebarPresentation({
-        chromeEnabled: true,
-        isCompactLayout: true,
-        isFocusModeEnabled: true,
-        desktopSidebarVisible: false,
-      }),
-    ).toBe("overlay");
-  });
-
-  it("keeps the sidebar toggle window-owned beside left window controls", () => {
-    expect(
-      resolveDesktopAppChromeLayout({
-        desktopSidebarRendered: true,
-        hasTopLeftWindowControls: true,
-        sidebarControlsEnabled: true,
-      }),
-    ).toEqual({
-      sidebarCorners: "top-left",
-      contentCorners: "top-right",
-      sidebarToggleOwner: "window",
-    });
-    expect(
-      resolveDesktopAppChromeLayout({
-        desktopSidebarRendered: true,
-        hasTopLeftWindowControls: false,
-        sidebarControlsEnabled: true,
-      }),
-    ).toEqual({
-      sidebarCorners: "none",
-      contentCorners: "both",
-      sidebarToggleOwner: "content",
-    });
-    expect(
-      resolveDesktopAppChromeLayout({
-        desktopSidebarRendered: false,
-        hasTopLeftWindowControls: true,
-        sidebarControlsEnabled: true,
-      }),
-    ).toEqual({
-      sidebarCorners: "none",
-      contentCorners: "both",
-      sidebarToggleOwner: "window",
-    });
-  });
-
-  it("hides the window-owned sidebar toggle when app chrome is suppressed", () => {
-    expect(
-      resolveDesktopAppChromeLayout({
-        desktopSidebarRendered: false,
-        hasTopLeftWindowControls: true,
-        sidebarControlsEnabled: false,
-      }).sidebarToggleOwner,
-    ).toBe("none");
-  });
-
   it("clamps a persisted wide sidebar to preserve the center pane", () => {
     const atHalfScreen = resolveDesktopSidebarWidth({ requestedWidth: 600, viewportWidth: 751 });
     expect(atHalfScreen).toBe(351);
@@ -198,51 +83,6 @@ describe("desktop sidebar layout", () => {
 
     expect(resolveDesktopSidebarWidth({ requestedWidth: 600, viewportWidth: 1440 })).toBe(600);
   });
-
-  it("yields app navigation when settings needs the shell width", () => {
-    const settingsMinimum = resolveDesktopAppContentMinimum({ isSettingsRoute: true });
-    expect(settingsMinimum).toBe(720);
-    expect(
-      canDesktopAppSidebarShare({
-        contentMinimumWidth: settingsMinimum,
-        requestedSidebarWidth: 320,
-        viewportWidth: 751,
-      }),
-    ).toBe(false);
-  });
-
-  it("imposes no content minimum outside settings", () => {
-    expect(resolveDesktopAppContentMinimum({ isSettingsRoute: false })).toBe(0);
-    expect(
-      canDesktopAppSidebarShare({
-        contentMinimumWidth: resolveDesktopAppContentMinimum({ isSettingsRoute: false }),
-        requestedSidebarWidth: 320,
-        viewportWidth: 751,
-      }),
-    ).toBe(true);
-  });
-});
-
-it("reserves room for Explorer and the workspace before showing app navigation", () => {
-  const contentMinimumWidth = resolveDesktopAppContentMinimum({
-    isSettingsRoute: false,
-    explorerVisible: true,
-  });
-  expect(contentMinimumWidth).toBe(600);
-  expect(
-    canDesktopAppSidebarShare({
-      contentMinimumWidth,
-      requestedSidebarWidth: 320,
-      viewportWidth: 744,
-    }),
-  ).toBe(false);
-  expect(
-    canDesktopAppSidebarShare({
-      contentMinimumWidth,
-      requestedSidebarWidth: 320,
-      viewportWidth: 951,
-    }),
-  ).toBe(true);
 });
 
 it("insets an overlay sidebar's content by the left safe area and leaves the dock to app chrome", () => {

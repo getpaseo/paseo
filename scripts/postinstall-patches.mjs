@@ -37,6 +37,9 @@ const patchedPackages = [
   // Web stylesheet: backport of https://github.com/jpudysz/react-native-unistyles/pull/1354
   // (3.8.0). Classes are added and removed as CSSOM rules, not by rewriting the style tag, which
   // made the browser restyle the whole document. Remove the web/css hunks at >= 3.8.0.
+  // Breakpoint value unions: distribute ParseNestedObject style-value extraction over unions so
+  // `number | Record<"xs" | "md", number>` (scalar on touch, breakpoint object on pointer)
+  // resolves cleanly to `number` inside StyleSheet.create.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",
@@ -78,6 +81,9 @@ const patchedPackages = [
   // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
   // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
   // on launch. No upstream fix.
+  // A nested list measures its position in that container again when a drag begins: content above
+  // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
+  // autoscroll then worked from the old position. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",

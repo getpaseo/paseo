@@ -44,6 +44,12 @@ time or diff slot (`components/sidebar/workspace-waiting-count.tsx`). It shows w
 is above zero, also while the row is running, and it has the title line's height so it never
 changes the row. The Show menu's "Waiting count" item hides it.
 
+Heartbeats are not waiting: they recur until someone stops them, so they never add to `waitingOn`
+or move a workspace out of Done. The row shows them as their own muted count after the waiting
+count (`components/sidebar/workspace-heartbeat-count.tsx`), read from the descriptor's
+`heartbeatCount`, the sum of each agent's `backgroundWork.heartbeatCount`. The Show menu's
+"Heartbeats" item hides it.
+
 ## Hidden panels
 
 A phone's sidebar slides into view before its panel counts as showing: the panel's active signal

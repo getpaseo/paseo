@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { openSettingsFromCompactSidebar, openSettingsSection } from "../support/helpers/settings";
-import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
@@ -32,7 +31,9 @@ test("workspace grouping and sort are accessible in compact Sidebar settings", a
   await expect(page.getByRole("button", { name: "Workspace sort: Manual" })).toBeEnabled();
 });
 
-test("project and workspace kebabs open action sheets on compact layouts", async ({ page }) => {
+test("display preferences and workspace kebabs open action sheets on compact layouts", async ({
+  page,
+}) => {
   const seeded = await seedWorkspace({ repoPrefix: "sidebar-mobile-menu-sheet-" });
   const secondProject = await seedWorkspace({ repoPrefix: "sidebar-mobile-menu-filter-" });
 
@@ -50,16 +51,6 @@ test("project and workspace kebabs open action sheets on compact layouts", async
       "Project",
       "Show background",
     ]);
-    await closeMenuSheet(page);
-
-    await page
-      .getByTestId(`sidebar-project-kebab-${projectEquivalenceViewKey(seeded.projectKey)}`)
-      .click();
-
-    await expect(page.getByRole("button", { name: "Bottom sheet backdrop" }).first()).toBeVisible({
-      timeout: 10_000,
-    });
-    await expect(page.getByText("Project actions", { exact: true })).toBeVisible();
     await closeMenuSheet(page);
 
     const workspaceRow = page.getByTestId(

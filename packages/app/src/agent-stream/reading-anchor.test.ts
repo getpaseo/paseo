@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createReadingAnchor } from "./reading-anchor";
+import { resolveNativeReplacementIndex } from "./strategy-native";
 
 describe("reading anchor", () => {
   it("pins the folded turn host when a prepend replaces the row being read", () => {
@@ -253,5 +254,45 @@ describe("reading anchor", () => {
     anchor.reconcile(600, rows);
     expect(anchor.reconcile(600, [rows[2]!], false, undefined, new Set(["other"]))).toBe(600);
     expect(anchor.getRowId()).toBe("reading");
+  });
+
+  it("anchors to the replacement row's top edge when scrolled deep inside a collapsed row", () => {
+    const anchor = createReadingAnchor();
+    anchor.reconcile(700, [
+      { id: "u1", top: 100, height: 80 },
+      { id: "tool", top: 420, height: 500 },
+      { id: "final", top: 920, height: 120 },
+    ]);
+    expect(anchor.getRowId()).toBe("tool");
+
+    const replacements = new Map([["tool", "u1"]]);
+    expect(anchor.project(700, { id: "u1", top: 100, height: 80 }, replacements)).toBe(100);
+    expect(
+      anchor.reconcile(
+        700,
+        [
+          { id: "u1", top: 100, height: 80 },
+          { id: "turn-summary:u1", top: 180, height: 32 },
+          { id: "final", top: 212, height: 120 },
+        ],
+        false,
+        replacements,
+      ),
+    ).toBe(100);
+    expect(anchor.getRowId()).toBe("u1");
+  });
+
+  it("resolves replacement row indexes for disappeared native reading anchors", () => {
+    const rowIndexById = new Map([
+      ["u1", 0],
+      ["turn-summary:u1", 1],
+      ["final", 2],
+    ]);
+    const replacements = new Map([["tool-1", "u1"]]);
+
+    expect(resolveNativeReplacementIndex("tool-1", rowIndexById, replacements)).toBe(0);
+    // An anchor still present in the new dataset does not trigger replacement scrolling.
+    expect(resolveNativeReplacementIndex("final", rowIndexById, replacements)).toBeUndefined();
+    expect(resolveNativeReplacementIndex(null, rowIndexById, replacements)).toBeUndefined();
   });
 });

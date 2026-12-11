@@ -236,7 +236,7 @@ async function runCustomProtocolConsentChecks({
     await page.goBack();
     await expect(page).toHaveURL(/\/plugin\/link-check\//);
     await clickPluginLink(page, "Open internal home via window.open");
-    await expect(page).toHaveURL(/\/open-project$/);
+    await expect(page).toHaveURL(/\/new$/);
     expect(await page.evaluate(() => window.location.origin)).toBe(appOrigin);
 
     await page.goBack();

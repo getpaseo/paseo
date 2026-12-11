@@ -195,12 +195,12 @@ export async function withTimelinePlugin(
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "timeline-plugin-",
     title: "Timeline plugin regression",
-    model: "ten-second-stream",
+    model: mode === "assistant" ? "e2e-fast-stream" : "ten-second-stream",
     featureValues:
       mode === "assistant"
         ? {
             mockStreamingAssistantResponse: ASSISTANT_TEXT,
-            mockStreamingAssistantIntervalMs: 300,
+            mockStreamingAssistantIntervalMs: 120,
           }
         : {},
   });

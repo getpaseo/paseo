@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "vitest";
+import http from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import type { Command } from "commander";
+import { WebSocketServer } from "ws";
 import { readPersistedConfig } from "@getpaseo/server/configuration";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { isBearerTokenValidAsync } from "@getpaseo/server/auth";
@@ -19,6 +21,121 @@ function promptSequence(values: string[]): PromptPassword {
       throw new Error("prompt called too many times");
     }
     return value;
+  };
+}
+
+async function startFakeSetPasswordServer(options: { expectedToken: string }) {
+  const seenHellos: Array<{ auth?: { kind?: string; token?: string; password?: string } }> = [];
+  const seenSetRequests: Array<{ password: string | null; currentPassword?: string }> = [];
+  let acceptLocalCredential = false;
+
+  const server = http.createServer();
+  const wss = new WebSocketServer({ server, path: "/ws" });
+  wss.on("connection", (ws) => {
+    let localAuth = false;
+    ws.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString()) as {
+        type: string;
+        auth?: { kind?: string; token?: string; password?: string };
+        message?: {
+          type?: string;
+          requestId?: string;
+          password?: string | null;
+          currentPassword?: string;
+        };
+      };
+      if (frame.type === "hello") {
+        seenHellos.push({ auth: frame.auth });
+        if (frame.auth?.kind === "localCredential") {
+          if (!acceptLocalCredential || frame.auth.token !== options.expectedToken) {
+            ws.send(
+              JSON.stringify({
+                type: "hello.rejected",
+                reason: "incorrect_password",
+                accepts: ["password"],
+              }),
+            );
+            ws.close(4401, "Incorrect password");
+            return;
+          }
+          localAuth = true;
+        } else if (frame.auth?.kind !== "password" || frame.auth.password !== "old-secret") {
+          ws.send(
+            JSON.stringify({
+              type: "hello.rejected",
+              reason: "incorrect_password",
+              accepts: ["password"],
+            }),
+          );
+          ws.close(4401, "Incorrect password");
+          return;
+        }
+        ws.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "status",
+              payload: {
+                status: "server_info",
+                protocolVersion: 1,
+                serverId: "srv_cli_pw_test",
+                hostname: "test-host",
+                version: "0.21.0",
+                permissions: ["workspace.read", "workspace.write"],
+                passwordConfigured: true,
+                passwordManagedByEnv: false,
+                localCredentialAuth: localAuth,
+                features: { daemonPasswordManagement: true },
+              },
+            },
+          }),
+        );
+        return;
+      }
+      if (
+        frame.type === "session" &&
+        frame.message?.type === "daemon.auth.password.set.request" &&
+        typeof frame.message.requestId === "string"
+      ) {
+        seenSetRequests.push({
+          password: frame.message.password ?? null,
+          ...(frame.message.currentPassword !== undefined
+            ? { currentPassword: frame.message.currentPassword }
+            : {}),
+        });
+        ws.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "daemon.auth.password.set.response",
+              payload: {
+                requestId: frame.message.requestId,
+                passwordConfigured: frame.message.password !== null,
+                disconnectedSessionCount: 0,
+              },
+            },
+          }),
+        );
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected TCP address");
+  }
+  return {
+    listen: `127.0.0.1:${address.port}`,
+    seenHellos,
+    seenSetRequests,
+    setAcceptLocalCredential: (value: boolean) => {
+      acceptLocalCredential = value;
+    },
+    close: async () => {
+      wss.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
   };
 }
 
@@ -181,5 +298,80 @@ describe("daemon set-password command", () => {
 
     // Persisted config must NOT have been silently mutated on connection failure.
     expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
+  });
+
+  test("falls back to PASEO_PASSWORD when daemon rejects localCredential on set-password", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-fallback-"));
+    homes.push(home);
+    const previousPassword = process.env.PASEO_PASSWORD;
+    const token = "b".repeat(43);
+    const fakeServer = await startFakeSetPasswordServer({ expectedToken: token });
+    await writeFile(
+      path.join(home, "paseo.pid"),
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        hostname: hostname(),
+        uid: typeof process.getuid === "function" ? process.getuid() : 0,
+        listen: fakeServer.listen,
+      }),
+    );
+    await writeFile(path.join(home, "local-credential"), `${token}\n`);
+
+    try {
+      process.env.PASEO_PASSWORD = "old-secret";
+      const okRes = await runSetPasswordCommand(
+        {
+          home,
+          daemonTarget: { kind: "instance", home },
+          promptPassword: promptSequence(["new-secret", "new-secret"]),
+        },
+        {} as Command,
+      );
+      expect(okRes.data.appliedLive).toBe(true);
+      expect(okRes.data.action).toBe("password_set");
+      expect(fakeServer.seenHellos).toEqual([
+        { auth: { kind: "localCredential", token } },
+        { auth: { kind: "password", password: "old-secret" } },
+      ]);
+      expect(fakeServer.seenSetRequests).toEqual([
+        { password: "new-secret", currentPassword: "old-secret" },
+      ]);
+
+      process.env.PASEO_PASSWORD = "wrong-secret";
+      await expect(
+        runSetPasswordCommand(
+          {
+            home,
+            daemonTarget: { kind: "instance", home },
+            promptPassword: promptSequence(["new-secret", "new-secret"]),
+          },
+          {} as Command,
+        ),
+      ).rejects.toMatchObject({
+        code: "AUTH_FAILED",
+        message: expect.stringContaining("Incorrect password"),
+      });
+
+      // Happy path: when localCredential is accepted, password is not needed or sent.
+      fakeServer.seenHellos.length = 0;
+      fakeServer.seenSetRequests.length = 0;
+      fakeServer.setAcceptLocalCredential(true);
+      const localRes = await runSetPasswordCommand(
+        {
+          home,
+          daemonTarget: { kind: "instance", home },
+          promptPassword: promptSequence(["local-secret", "local-secret"]),
+        },
+        {} as Command,
+      );
+      expect(localRes.data.appliedLive).toBe(true);
+      expect(fakeServer.seenHellos).toEqual([{ auth: { kind: "localCredential", token } }]);
+      expect(fakeServer.seenSetRequests).toEqual([{ password: "local-secret" }]);
+    } finally {
+      if (previousPassword === undefined) delete process.env.PASEO_PASSWORD;
+      else process.env.PASEO_PASSWORD = previousPassword;
+      await fakeServer.close();
+    }
   });
 });
