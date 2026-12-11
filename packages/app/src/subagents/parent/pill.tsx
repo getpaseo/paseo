@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { composerPillStyles } from "@/composer/pill-styles";
+import { pillStyles } from "@/components/ui/pill";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { ComposerTrackMark } from "@/composer/tracks";
 import type { Theme } from "@/styles/theme";
 import { useParentAgent } from "./use-parent-agent";
@@ -26,17 +27,23 @@ export function ParentAgentPill({
   parentAgentId: string;
 }): ReactElement {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const parent = useParentAgent(serverId, parentAgentId);
   const [isHovered, setIsHovered] = useState(false);
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
   const handleHoverOut = useCallback(() => setIsHovered(false), []);
   const bodyStyle = useMemo(
-    () => [composerPillStyles.body, styles.body, isHovered && composerPillStyles.bodyActive],
+    () => [pillStyles.body, styles.body, isHovered && pillStyles.bodyActive],
     [isHovered],
   );
   const labelStyle = useMemo(
-    () => [composerPillStyles.label, styles.label, isHovered && composerPillStyles.labelActive],
-    [isHovered],
+    () => [
+      pillStyles.label,
+      styles.label,
+      isCompact ? styles.labelCompact : styles.labelWide,
+      isHovered && pillStyles.labelActive,
+    ],
+    [isCompact, isHovered],
   );
   const label = parent.label ?? t("subagents.parent.backToParent");
 
@@ -49,7 +56,7 @@ export function ParentAgentPill({
       onHoverIn={handleHoverIn}
       onHoverOut={handleHoverOut}
       style={bodyStyle}
-      highlightStyle={composerPillStyles.bodyActive}
+      highlightStyle={pillStyles.bodyActive}
     >
       <ThemedChevronLeft
         size={14}
@@ -74,6 +81,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   label: {
     flexShrink: 1,
-    maxWidth: { xs: 140, md: 240 },
+  },
+  labelCompact: {
+    maxWidth: 140,
+  },
+  labelWide: {
+    maxWidth: 240,
   },
 }));

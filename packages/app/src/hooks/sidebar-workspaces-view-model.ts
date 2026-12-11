@@ -9,7 +9,10 @@ import type {
   WorkspaceStructureHostPlacement,
   WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
-import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
+import {
+  normalizeCurrentBranch,
+  projectNameForWorkspace,
+} from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 import { shortenPath } from "@/utils/shorten-path";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
@@ -130,22 +133,6 @@ export function areSidebarWorkspaceSessionsEqual(
     }
   }
   return true;
-}
-
-function projectNameForWorkspace(workspace: WorkspaceDescriptor): string {
-  return (
-    workspace.projectCustomName ??
-    workspace.projectDisplayName ??
-    projectDisplayNameFromProjectId(workspace.projectId)
-  );
-}
-
-function normalizeCurrentBranch(currentBranch: string | null | undefined): string | null {
-  if (!currentBranch) {
-    return null;
-  }
-  const trimmed = currentBranch.trim();
-  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
 }
 
 export function createSidebarWorkspaceEntry(input: {
@@ -472,7 +459,9 @@ export function buildSidebarProjectsFromHostProjects(input: {
 // space once the visible sidebar spans more than one host. Counting distinct hosts
 // across the visible projects (not all connected hosts) keeps labels off when a host
 // filter pins the view to a single host.
-export function shouldShowSidebarHostLabels(projects: SidebarProjectEntry[]): boolean {
+export function shouldShowSidebarHostLabels(
+  projects: readonly { hosts: readonly { serverId: string }[] }[],
+): boolean {
   const serverIds = new Set<string>();
   for (const project of projects) {
     for (const host of project.hosts) {

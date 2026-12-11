@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { chooseFromPhoneMore } from "./phone-sidebar";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
 import { waitForSettledPosition } from "./sheet-layout";
@@ -414,6 +415,13 @@ export async function openUsageFromIcon(page: Page): Promise<void> {
   await expect(usageModal(page)).toBeVisible();
 }
 
+/** With the Usage item off, a phone offers Usage as a row of the More sheet. */
+export async function openUsageFromPhoneMore(page: Page): Promise<void> {
+  await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toHaveCount(0);
+  await chooseFromPhoneMore(page, "Usage");
+  await expect(usageModal(page)).toBeVisible();
+}
+
 /**
  * The footer's Usage item, in whichever state it is: loading, the summary, or the Usage row. On a
  * phone the sidebar drawer has to be open.
@@ -421,30 +429,6 @@ export async function openUsageFromIcon(page: Page): Promise<void> {
 export async function openUsageFromItem(page: Page): Promise<void> {
   await usageItem(page).click({ timeout: 30_000 });
   await expect(usageModal(page)).toBeVisible();
-}
-
-/**
- * Taps the Usage item on the first frame a tap at its center would reach it, as a quick thumb does
- * while the compact sidebar slides open. Playwright's own click could land later.
- */
-export async function tapUsageItemOnceReachable(page: Page): Promise<void> {
-  const center = await page.waitForFunction(
-    () => {
-      const items = [...document.querySelectorAll('[data-testid="sidebar-usage"]')];
-      for (const item of items) {
-        const box = item.getBoundingClientRect();
-        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-        const hit = document.elementFromPoint(point.x, point.y);
-        if (hit && item.contains(hit)) return point;
-      }
-      return null;
-    },
-    undefined,
-    { polling: "raf" },
-  );
-  const point = await center.jsonValue();
-  if (point === null) throw new Error("The Usage item never became reachable.");
-  await page.mouse.click(point.x, point.y);
 }
 
 /** Puts a pointer down on the Usage item and keeps it there, as a tap still in progress. */
@@ -455,18 +439,6 @@ export async function pressUsageItem(page: Page): Promise<void> {
 
 /** Lifts the pointer from a press on the Usage item, however the item changed meanwhile. */
 export async function liftPressOpensUsage(page: Page): Promise<void> {
-  await page.mouse.up();
-  await expect(usageModal(page)).toBeVisible();
-}
-
-export async function openUsageFromItemWithPressFeedback(page: Page): Promise<void> {
-  const summary = page.getByRole("button", { name: /^Usage:/ });
-  await summary.hover();
-  const hoveredFill = await summary.evaluate(
-    (element) => getComputedStyle(element).backgroundColor,
-  );
-  await page.mouse.down();
-  await expect(summary).not.toHaveCSS("background-color", hoveredFill);
   await page.mouse.up();
   await expect(usageModal(page)).toBeVisible();
 }
@@ -679,8 +651,11 @@ export async function expectUsageItemHeldItsPlace(
   page: Page,
   settledOn: "summary" | "entry",
 ): Promise<void> {
+  // The DOM can settle before the recorder's next frame: wait for a frame of the settled state.
+  await expect
+    .poll(async () => (await readUsageItemFrames(page)).map(usageItemState).at(-1))
+    .toBe(settledOn);
   const frames = await readUsageItemFrames(page);
-  expect(frames.length).toBeGreaterThan(0);
   const [first] = frames;
   const moved = frames.filter(
     (frame) =>
@@ -701,6 +676,7 @@ export async function expectUsageItemLoading(page: Page): Promise<void> {
   await expect(item).toBeVisible();
   await expect(item).toHaveAccessibleName("Usage");
   await expect(item).toHaveAttribute("aria-busy", "true");
+  await expect(item.getByText("Loading usage...", { exact: true })).toBeVisible();
 }
 
 /** With no pinned value to show, the Usage item is a plain Usage row. */
