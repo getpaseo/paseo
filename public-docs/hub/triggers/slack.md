@@ -60,7 +60,7 @@ Slack filters use IDs, not display names or connection slugs. All filters compos
 @Paseo repo=project investigate the failed sync
 ```
 
-Include `${{ paseo.context }}` in `run.prompt` to pass the Slack thread history and execution-scoped attachment descriptors as JSON.
+Include `${{ paseo.context }}` in `run.prompt` to pass the Slack thread history and execution-scoped attachment descriptors as JSON. Slack context also contains the workspace ID in `slack.team.id` and the sender in `slack.trigger_message.author`. Hub includes names returned under the existing `users:read` scope.
 
 ## Replies and continuation
 
