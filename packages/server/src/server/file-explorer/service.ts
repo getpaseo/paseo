@@ -174,8 +174,20 @@ export async function listDirectoryEntries({
     const results = await Promise.all(
       batch.map(async (dirent) => {
         const targetPath = path.join(directoryPath.requestedPath, dirent.name);
+        const listedPath = listedPrefix + dirent.name;
+        const canResolveDirectly =
+          path.sep === "/" &&
+          listedPath.trim() === listedPath &&
+          listedPath !== "~" &&
+          !listedPath.startsWith("~/");
+        // Use the request resolver when the reported path needs normalization.
+        const entryPath = canResolveDirectly
+          ? listedPath
+          : normalizeRelativePath({ root, targetPath });
         try {
-          const resolvedPath = await fs.realpath(targetPath);
+          const resolvedPath = canResolveDirectly
+            ? await fs.realpath(targetPath)
+            : (await resolveScopedPath({ root, relativePath: entryPath })).resolvedPath;
           if (!resolvedPath.startsWith(canonicalPrefix)) {
             assertWithinWorkspace(directoryPath.canonicalRoot, resolvedPath);
           }
@@ -183,11 +195,7 @@ export async function listDirectoryEntries({
           const kind: ExplorerEntryKind = entryStats.isDirectory() ? "directory" : "file";
           return {
             name: dirent.name,
-            // The legacy path normalizer trims the end of the absolute path.
-            path:
-              path.sep === "/" && dirent.name.trimEnd() === dirent.name
-                ? listedPrefix + dirent.name
-                : normalizeRelativePath({ root, targetPath }),
+            path: entryPath,
             kind,
             size: entryStats.size,
             modifiedAt: entryStats.mtime.toISOString(),
