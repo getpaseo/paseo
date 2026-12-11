@@ -987,6 +987,8 @@ export interface PluginTimelineStreamItem {
   itemKind: string;
   version: number;
   data: JsonValue;
+  /** The plugin asked to keep this row beside a folded turn's summary row; set only by projection. */
+  staysVisibleWhenCollapsed?: true;
 }
 
 /**

@@ -99,6 +99,74 @@ describe("plugin timeline transforms", () => {
     ]);
   });
 
+  it("keeps a row's request to stay visible in a folded turn, and leaves it off otherwise", () => {
+    const transformed = transformTimelineItem({
+      item: toolCall,
+      phase: "complete",
+      sourceId: "agent_tool_call-1",
+      plugins: [
+        plugin({
+          id: "reports",
+          transform: () => ({
+            items: [
+              {
+                type: "plugin" as const,
+                kind: "page",
+                version: 1,
+                data: {},
+                staysVisibleWhenCollapsed: true,
+              },
+              {
+                type: "plugin" as const,
+                kind: "step",
+                version: 1,
+                data: {},
+                staysVisibleWhenCollapsed: false,
+              },
+              { type: "plugin" as const, kind: "note", version: 1, data: {} },
+            ],
+          }),
+        }),
+      ],
+    });
+
+    expect(transformed?.map((item) => [item.kind, item.staysVisibleWhenCollapsed])).toEqual([
+      ["page", true],
+      ["step", undefined],
+      ["note", undefined],
+    ]);
+    expect(transformed?.[1]).not.toHaveProperty("staysVisibleWhenCollapsed");
+  });
+
+  it("rejects a request to stay visible that is not a boolean", () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const transformed = transformTimelineItem({
+      item: toolCall,
+      phase: "complete",
+      sourceId: "agent_tool_call-1",
+      plugins: [
+        plugin({
+          id: "broken",
+          transform: () => ({
+            items: [
+              {
+                type: "plugin" as const,
+                kind: "page",
+                version: 1,
+                data: {},
+                staysVisibleWhenCollapsed: "yes" as unknown as boolean,
+              },
+            ],
+          }),
+        }),
+      ],
+    });
+
+    expect(transformed).toBeUndefined();
+    expect(String(warning.mock.calls[0]?.[1])).toContain("staysVisibleWhenCollapsed");
+    warning.mockRestore();
+  });
+
   it("keeps the source item when no transformer returns a result", () => {
     expect(
       transformTimelineItem({

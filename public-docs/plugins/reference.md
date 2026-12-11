@@ -1979,6 +1979,13 @@ return `undefined` until recognizable if the first text is insufficient to ident
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
+With **Collapse turns** on, Paseo folds a finished turn's work behind one summary row, and your
+rows fold with it. Set `staysVisibleWhenCollapsed: true` on a replacement that is a result the
+reader came for, such as a rendered page or a report, to keep it in the chat beside the summary
+row. It shows under the summary row while the turn is folded and in its own place when the turn
+is expanded. Leave it unset for working steps. A value other than a boolean rejects the whole
+result. Only transformer output carries it; rows appended from the daemon do not.
+
 A tool-call item can carry provider-specific values in `item.metadata`, typed as
 `Record<string, unknown>`. Check that a key exists and has the type you expect before you use it.
 
