@@ -4213,6 +4213,33 @@ describe("workspace-layout-store actions", () => {
     ).toEqual(["agent_archived-agent"]);
   });
 
+  it("prunes only pinned tabs whose ownership lookup places them in another workspace", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    for (const agentId of ["foreign", "unknown"]) {
+      store.openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId },
+        intent: "reveal",
+        pin: true,
+      });
+    }
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: [],
+      autoOpenAgentIds: [],
+      standaloneTerminalIds: [],
+      isForeignAgent: (agentId) => agentId === "foreign",
+    });
+    expect(
+      store
+        .getWorkspaceTabs(workspaceKey)
+        .filter((tab) => tab.target.kind === "agent")
+        .map((tab) => tab.tabId),
+    ).toEqual(["agent_unknown"]);
+  });
+
   it("restores the selected historical agent before any server data or cache is available", async () => {
     const workspaceKey = createWorkspaceKey();
     workspaceLayoutStore.getState().openTab({
@@ -5276,6 +5303,20 @@ describe("compact workspace sheet", () => {
       target: { kind: "agent", agentId: "child" },
       intent: "reveal",
     });
+    const active = new Set(["root", "child"]);
+    const iterate = vi.spyOn(active, Symbol.iterator);
+    store.getState().reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: false,
+      activeAgentIds: active,
+      canonicalActiveAgentIds: active,
+      autoOpenAgentIds: [],
+      standaloneTerminalIds: [],
+    });
+    expect(topSheet(store)).toBeDefined();
+    expect(iterate).not.toHaveBeenCalled();
+    iterate.mockRestore();
+
     const snapshot = {
       terminalsHydrated: false,
       activeAgentIds: ["root"],

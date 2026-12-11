@@ -282,9 +282,12 @@ export interface WorkspaceTabSnapshot {
   agentsHydrated: boolean;
   terminalsHydrated: boolean;
   activeAgentIds: Iterable<string>;
+  /** This set may be reused because the IDs are already trimmed and nonempty. */
+  canonicalActiveAgentIds?: ReadonlySet<string>;
   /** In the order their tabs open: oldest agent first. */
   autoOpenAgentIds: Iterable<string>;
   foreignAgentIds?: Iterable<string>;
+  isForeignAgent?: (agentId: string) => boolean;
   knownTerminalIds?: Iterable<string>;
   standaloneTerminalIds: Iterable<string>;
   hasActivePendingTerminalCreate?: boolean;
@@ -2487,7 +2490,9 @@ function applyPinnedAndHidden(input: {
   hiddenAgentIds: Set<string>;
 }): Set<string> {
   const { baseAgentIds, pinnedAgentIds, hiddenAgentIds } = input;
-  const result = new Set([...baseAgentIds, ...pinnedAgentIds]);
+  if (pinnedAgentIds.size === 0 && hiddenAgentIds.size === 0) return baseAgentIds;
+  const result = new Set(baseAgentIds);
+  for (const agentId of pinnedAgentIds) result.add(agentId);
   for (const agentId of hiddenAgentIds) {
     result.delete(agentId);
   }
@@ -2521,14 +2526,14 @@ function buildEntityTabGroups(initialTabs: WorkspaceTab[]): Map<string, EntityTa
 function collapseStaleEntityTabs(input: {
   layout: WorkspaceLayout;
   snapshot: WorkspaceTabSnapshot;
-  visibleAgentIds: Set<string>;
+  isAgentVisible: (agentId: string) => boolean;
   knownTerminalIds: Set<string>;
   explorerSidebarPaneId: string | null;
 }): WorkspaceLayout {
-  const { snapshot, visibleAgentIds, knownTerminalIds } = input;
+  const { snapshot, isAgentVisible, knownTerminalIds } = input;
   let nextLayout = input.layout;
   for (const tab of collectAllTabs(nextLayout.root)) {
-    if (isAgentTab(tab) && snapshot.agentsHydrated && !visibleAgentIds.has(tab.target.agentId)) {
+    if (isAgentTab(tab) && snapshot.agentsHydrated && !isAgentVisible(tab.target.agentId)) {
       nextLayout =
         closeTabInLayout({
           layout: nextLayout,
@@ -2614,6 +2619,25 @@ function addMissingEntityTabs(input: {
   return nextLayout;
 }
 
+function retainPinnedAgentIds(
+  pinned: WorkspaceTabReconcileState["pinnedAgentIds"],
+  snapshot: WorkspaceTabSnapshot,
+  active: ReadonlySet<string>,
+): Set<string> {
+  if (!pinned?.size) return new Set();
+  if (!snapshot.agentsHydrated) return new Set(pinned);
+
+  // Explicit opens survive absent directory entries, but not known foreign ownership.
+  const foreign = normalizeStringSet(snapshot.foreignAgentIds ?? []);
+  const retained = new Set<string>();
+  for (const agentId of pinned) {
+    if (!active.has(agentId) && !foreign.has(agentId) && !snapshot.isForeignAgent?.(agentId)) {
+      retained.add(agentId);
+    }
+  }
+  return retained;
+}
+
 export function reconcileWorkspaceTabs(
   state: WorkspaceTabReconcileState,
   snapshot: WorkspaceTabSnapshot,
@@ -2623,28 +2647,14 @@ export function reconcileWorkspaceTabs(
     findPaneById(nextLayout.root, nextLayout.focusedPaneId)?.focusedTabId ?? null;
   let reconciledFocusedTabId = originalFocusedTabId;
   const hiddenAgentIds = new Set(state.hiddenAgentIds ?? []);
-  const activeAgentIds = normalizeStringSet(snapshot.activeAgentIds);
+  const activeAgentIds =
+    snapshot.canonicalActiveAgentIds ?? normalizeStringSet(snapshot.activeAgentIds);
   const autoOpenAgentIds = normalizeStringSet(snapshot.autoOpenAgentIds);
-  const foreignAgentIds = normalizeStringSet(snapshot.foreignAgentIds ?? []);
-  // Explicit opens survive absent directory entries, but not known foreign ownership.
-  // Once an agent joins this workspace's active directory, normal archive rules apply.
-  const pinnedAgentIds = new Set(
-    [...(state.pinnedAgentIds ?? [])].filter((agentId) => {
-      if (!snapshot.agentsHydrated) {
-        return true;
-      }
-      return !activeAgentIds.has(agentId) && !foreignAgentIds.has(agentId);
-    }),
-  );
+  const pinnedAgentIds = retainPinnedAgentIds(state.pinnedAgentIds, snapshot, activeAgentIds);
   const standaloneTerminalIds = normalizeStringSet(snapshot.standaloneTerminalIds);
   const knownTerminalIds = snapshot.knownTerminalIds
     ? normalizeStringSet(snapshot.knownTerminalIds)
     : standaloneTerminalIds;
-  const visibleAgentIds = applyPinnedAndHidden({
-    baseAgentIds: activeAgentIds,
-    pinnedAgentIds,
-    hiddenAgentIds,
-  });
   const autoOpenSet = applyPinnedAndHidden({
     baseAgentIds: autoOpenAgentIds,
     pinnedAgentIds,
@@ -2693,7 +2703,8 @@ export function reconcileWorkspaceTabs(
   nextLayout = collapseStaleEntityTabs({
     layout: nextLayout,
     snapshot,
-    visibleAgentIds,
+    isAgentVisible: (agentId) =>
+      !hiddenAgentIds.has(agentId) && (activeAgentIds.has(agentId) || pinnedAgentIds.has(agentId)),
     knownTerminalIds,
     explorerSidebarPaneId: state.explorerSidebarPaneId,
   });

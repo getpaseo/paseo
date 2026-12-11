@@ -1051,10 +1051,10 @@ function openSheetTabInFront(
 function sheetAgentNoLongerFits(
   workspaceKey: string,
   sheet: SheetTab,
-  snapshot: WorkspaceTabSnapshot,
+  hasActiveAgent: (agentId: string) => boolean,
 ): boolean {
-  if (sheet.tab.target.kind !== "agent" || !snapshot.agentsHydrated) return false;
-  if (!new Set(snapshot.activeAgentIds).has(sheet.tab.target.agentId)) return true;
+  if (sheet.tab.target.kind !== "agent") return false;
+  if (!hasActiveAgent(sheet.tab.target.agentId)) return true;
   return resolveCompactSheetPolicy(workspaceKey, sheet.tab.target) === null;
 }
 
@@ -1790,9 +1790,19 @@ export function createWorkspaceLayoutStore(
               rawLayout.focusedPaneId,
             );
             const sheets = getSheets(state, normalizedWorkspaceKey);
-            const fittingSheets = sheets.filter(
-              (sheet) => !sheetAgentNoLongerFits(normalizedWorkspaceKey, sheet, snapshot),
-            );
+            let activeForSheets = snapshot.canonicalActiveAgentIds;
+            const hasActiveAgent = (agentId: string) => {
+              activeForSheets ??=
+                snapshot.activeAgentIds instanceof Set
+                  ? snapshot.activeAgentIds
+                  : new Set(snapshot.activeAgentIds);
+              return activeForSheets.has(agentId);
+            };
+            const fittingSheets = snapshot.agentsHydrated
+              ? sheets.filter(
+                  (sheet) => !sheetAgentNoLongerFits(normalizedWorkspaceKey, sheet, hasActiveAgent),
+                )
+              : sheets;
             const nextState = reconcileWorkspaceTabs(
               {
                 layout: currentLayout,
@@ -1801,7 +1811,7 @@ export function createWorkspaceLayoutStore(
                 hiddenAgentIds: state.hiddenAgentIdsByWorkspace[normalizedWorkspaceKey] ?? null,
                 explorerSidebarPaneId,
               },
-              snapshot,
+              activeForSheets ? { ...snapshot, activeAgentIds: activeForSheets } : snapshot,
             );
             const nextLayout = keepWorkspaceFocusOutOfExplorerSidebar(
               nextState.layout,

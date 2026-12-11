@@ -5,6 +5,7 @@ import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 
 export interface WorkspaceAgentVisibility {
   activeAgentIds: Set<string>;
+  activeAgentIdsAreCanonical?: boolean;
   autoOpenAgentIds: Set<string>;
   foreignAgentIds: Set<string>;
 }
@@ -13,6 +14,7 @@ export function deriveWorkspaceAgentVisibility(input: {
   sessionAgents: Map<string, Agent> | undefined;
   agentDetails?: Map<string, Agent> | undefined;
   workspaceId: string | null | undefined;
+  foreignAgentCandidates?: ReadonlySet<string>;
 }): WorkspaceAgentVisibility {
   const { sessionAgents, agentDetails } = input;
   const workspaceId = normalizeWorkspaceOpaqueId(input.workspaceId);
@@ -27,22 +29,48 @@ export function deriveWorkspaceAgentVisibility(input: {
   const activeAgentIds = new Set<string>();
   const autoOpenAgentIds = new Set<string>();
   const foreignAgentIds = new Set<string>();
-  for (const agent of agentsByCreation(sessionAgents)) {
+  const localAgents: Agent[] = [];
+  let activeAgentIdsAreCanonical = true;
+  for (const agent of sessionAgents?.values() ?? []) {
     const ownerId = normalizeWorkspaceOpaqueId(agent.workspaceId);
     if (ownerId !== workspaceId) {
-      if (ownerId) {
+      if (ownerId && !input.foreignAgentCandidates) {
         foreignAgentIds.add(agent.id);
       }
       continue;
     }
-    if (!agent.archivedAt) {
-      // A background agent stays active so a tab opened by id isn't pruned, but never auto-opens.
-      activeAgentIds.add(agent.id);
-      if (shouldAutoOpenAgent({ agent, sessionAgents, agentDetails })) {
-        autoOpenAgentIds.add(agent.id);
-      }
+    if (!agent.archivedAt) localAgents.push(agent);
+  }
+  // Only local tabs use creation order. Foreign agents are used for membership checks.
+  localAgents.sort(
+    (a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id),
+  );
+  for (const agent of localAgents) {
+    // A background agent stays active so a tab opened by id isn't pruned, but never auto-opens.
+    activeAgentIds.add(agent.id);
+    activeAgentIdsAreCanonical &&= normalizeWorkspaceOpaqueId(agent.id) === agent.id;
+    if (shouldAutoOpenAgent({ agent, sessionAgents, agentDetails })) {
+      autoOpenAgentIds.add(agent.id);
     }
   }
+  if (input.foreignAgentCandidates) {
+    for (const agentId of input.foreignAgentCandidates) {
+      const agent = sessionAgents?.get(agentId) ?? agentDetails?.get(agentId);
+      const ownerId = normalizeWorkspaceOpaqueId(agent?.workspaceId);
+      if (ownerId && ownerId !== workspaceId) foreignAgentIds.add(agentId);
+    }
+    return { activeAgentIds, activeAgentIdsAreCanonical, autoOpenAgentIds, foreignAgentIds };
+  }
+  addForeignAgentDetails(foreignAgentIds, sessionAgents, agentDetails, workspaceId);
+  return { activeAgentIds, activeAgentIdsAreCanonical, autoOpenAgentIds, foreignAgentIds };
+}
+
+function addForeignAgentDetails(
+  foreignAgentIds: Set<string>,
+  sessionAgents: ReadonlyMap<string, Agent> | undefined,
+  agentDetails: ReadonlyMap<string, Agent> | undefined,
+  workspaceId: string,
+): void {
   for (const agent of agentDetails?.values() ?? []) {
     if (sessionAgents?.has(agent.id)) {
       continue;
@@ -52,14 +80,16 @@ export function deriveWorkspaceAgentVisibility(input: {
       foreignAgentIds.add(agent.id);
     }
   }
-  return { activeAgentIds, autoOpenAgentIds, foreignAgentIds };
 }
 
-// Tabs open in the order their agents were created, so a workspace's first agent stays first.
-function agentsByCreation(agents: Map<string, Agent> | undefined): Agent[] {
-  return [...(agents?.values() ?? [])].sort(
-    (a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id),
-  );
+export function hasForeignWorkspaceOwner(
+  session: AgentMapsSnapshot["sessions"][string],
+  workspaceId: string,
+  agentId: string,
+): boolean {
+  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  const ownerId = normalizeWorkspaceOpaqueId(agent?.workspaceId);
+  return ownerId !== null && ownerId !== normalizeWorkspaceOpaqueId(workspaceId);
 }
 
 function shouldAutoOpenAgent(input: {
@@ -90,6 +120,7 @@ interface AgentMapsSnapshot {
 export function createWorkspaceAgentVisibilitySelector(input: {
   serverId: string;
   workspaceId: string | null | undefined;
+  foreignAgentCandidates?: ReadonlySet<string>;
 }): (state: AgentMapsSnapshot) => WorkspaceAgentVisibility {
   let previousAgents: Map<string, Agent> | undefined;
   let previousAgentDetails: Map<string, Agent> | undefined;
@@ -107,6 +138,7 @@ export function createWorkspaceAgentVisibilitySelector(input: {
       sessionAgents: agents,
       agentDetails,
       workspaceId: input.workspaceId,
+      foreignAgentCandidates: input.foreignAgentCandidates,
     });
     previousAgents = agents;
     previousAgentDetails = agentDetails;
@@ -130,6 +162,9 @@ export function buildWorkspaceTabSnapshot(input: {
     agentsHydrated: input.agentsHydrated,
     terminalsHydrated: input.terminalsHydrated,
     activeAgentIds: input.agentVisibility.activeAgentIds,
+    ...(input.agentVisibility.activeAgentIdsAreCanonical
+      ? { canonicalActiveAgentIds: input.agentVisibility.activeAgentIds }
+      : {}),
     autoOpenAgentIds: input.agentVisibility.autoOpenAgentIds,
     foreignAgentIds: input.agentVisibility.foreignAgentIds,
     knownTerminalIds: input.knownTerminalIds,
