@@ -90,12 +90,12 @@
   "devDependencies": {
     "@getpaseo/client": "0.21.0",
     "@getpaseo/protocol": "0.21.0",
-    "@types/node": "^20.9.0",
-    "@types/react": "~19.2.0",
+    "@types/node": "20.19.37",
+    "@types/react": "19.2.14",
     "react": "19.2.3",
     "react-native": "0.86.3",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.6",
+    "typescript": "5.9.3",
+    "vitest": "4.1.7",
     "zod": "4.4.3"
   },
   "peerDependencies": {
