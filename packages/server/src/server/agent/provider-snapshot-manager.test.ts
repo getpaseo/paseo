@@ -1507,6 +1507,46 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("global snapshot reads retry a failed catalogue after the provider recovers", async () => {
+    let unavailable = true;
+    let probes = 0;
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        pi: createExtraClient("pi", {
+          isAvailable: async () => true,
+          async fetchCatalog() {
+            probes += 1;
+            if (unavailable) throw new Error("provider temporarily unavailable");
+            return { models: [], modes: [] };
+          },
+        }),
+      },
+    });
+
+    try {
+      await expect(manager.getProvider({ provider: "pi", wait: true })).resolves.toMatchObject({
+        status: "error",
+        error: "provider temporarily unavailable",
+      });
+      expect(probes).toBe(1);
+
+      unavailable = false;
+      await manager.warmUpSnapshotForCwd({ providers: ["pi"] });
+      expect(probes).toBe(1);
+
+      await expect(manager.getProvider({ provider: "pi", wait: true })).resolves.toMatchObject({
+        provider: "pi",
+        status: "ready",
+      });
+      expect(probes).toBe(2);
+      await manager.warmUpSnapshotForCwd({ providers: ["pi"] });
+      expect(probes).toBe(2);
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("agent creation retries a failed workspace catalogue after the provider recovers", async () => {
     let extensionConflict = true;
     let probes = 0;

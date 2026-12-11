@@ -186,6 +186,7 @@ interface ProviderSnapshotRefreshOptions {
 interface ProviderSnapshotWarmUpOptions {
   cwd?: string | null;
   providers?: AgentProvider[];
+  retryError?: boolean;
 }
 
 interface ProviderSnapshotReadOptions {
@@ -499,7 +500,7 @@ export class ProviderSnapshotManager {
     if (providersToWarm.length === 0) {
       return;
     }
-    await this.warmUp(target, providersToWarm);
+    await this.warmUp(target, providersToWarm, { retryError: options.retryError });
   }
 
   async refresh(options: ProviderSnapshotRefreshOptions): Promise<void> {
@@ -785,9 +786,7 @@ export class ProviderSnapshotManager {
       waited.readers++;
       try {
         const providers = this.resolveRefreshProviders(input.providers);
-        await this.warmUp(target, providers, {
-          retryError: retryError && target.catalogScope.scope === "workspace",
-        });
+        await this.warmUp(target, providers, { retryError });
       } finally {
         waited.readers--;
       }
