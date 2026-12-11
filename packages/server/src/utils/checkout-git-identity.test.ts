@@ -152,4 +152,47 @@ describe("getCheckoutIdentity", () => {
       verbs.filter((verb) => ["status", "ls-files", "rev-list", "diff"].includes(verb)),
     ).toEqual([]);
   });
+
+  it("ignores enclosing repos and Paseo worktrees for managed workspace directories, while detecting git init inside them", async () => {
+    const outerWorktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "outer",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "outer" },
+      paseoHome,
+    });
+    const nestedHome = join(outerWorktree.worktreePath, ".dev", "paseo-home");
+    const firstWorkspace = join(nestedHome, "workspaces", "wks_1111111111111111");
+    const secondWorkspace = join(nestedHome, "workspaces", "wks_2222222222222222");
+    mkdirSync(firstWorkspace, { recursive: true });
+    mkdirSync(secondWorkspace, { recursive: true });
+
+    expect(await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+    expect(await getCheckoutStatus(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+
+    git(firstWorkspace, "init", "-b", "standalone");
+    git(firstWorkspace, "config", "user.email", "test@test.com");
+    git(firstWorkspace, "config", "user.name", "Test");
+    writeFileSync(join(firstWorkspace, "note.txt"), "standalone\n");
+    git(firstWorkspace, "add", ".");
+    git(firstWorkspace, "commit", "-m", "init");
+    const firstIdentity = await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome });
+    expect(firstIdentity).toMatchObject({
+      isGit: true,
+      mainRepoRoot: null,
+      currentBranch: "standalone",
+      remoteUrl: null,
+      isPaseoOwnedWorktree: false,
+    });
+    if (!firstIdentity.isGit) {
+      throw new Error("Expected firstWorkspace to be detected as a git repo");
+    }
+    expect(realpathSync.native(firstIdentity.repoRoot)).toBe(realpathSync.native(firstWorkspace));
+    expect(await getCheckoutIdentity(secondWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+  });
 });

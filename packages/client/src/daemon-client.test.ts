@@ -12252,3 +12252,101 @@ describe("agent queue RPCs and observation", () => {
     );
   });
 });
+
+test("gates managed_directory creation on features.projectlessWorkspaces and keeps capability opt-in", async () => {
+  const mock = createMockTransport();
+  const defaultClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(defaultClient);
+
+  const connectPromise = defaultClient.connect();
+  mock.triggerOpen({ preserveSent: true, features: {} });
+  await connectPromise;
+
+  const helloFrame = JSON.parse(assertStr(mock.sent[0])) as {
+    type: string;
+    capabilities?: Record<string, unknown>;
+  };
+  expect(helloFrame.type).toBe("hello");
+  expect(helloFrame.capabilities?.[CLIENT_CAPS.projectlessWorkspaces]).toBeUndefined();
+
+  await expect(
+    defaultClient.createWorkspace({ source: { kind: "managed_directory" } }),
+  ).rejects.toThrow("Update the host to use projectless workspaces.");
+
+  const capableMock = createMockTransport();
+  const capableClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_capable",
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => capableMock.transport,
+  });
+  clients.push(capableClient);
+
+  const capableConnect = capableClient.connect();
+  capableMock.triggerOpen({ preserveSent: true, features: { projectlessWorkspaces: true } });
+  await capableConnect;
+
+  const capableHello = JSON.parse(assertStr(capableMock.sent[0])) as {
+    capabilities?: Record<string, unknown>;
+  };
+  expect(capableHello.capabilities?.[CLIENT_CAPS.projectlessWorkspaces]).toBe(true);
+
+  const sentBeforeCreate = capableMock.sent.length;
+  const pending = capableClient.createWorkspace({
+    requestId: "req-managed-1",
+    source: { kind: "managed_directory" },
+    title: "Standalone",
+  });
+  expect(parseSentFrame(capableMock.sent[sentBeforeCreate])).toEqual({
+    type: "workspace.create.request",
+    requestId: "req-managed-1",
+    source: { kind: "managed_directory" },
+    title: "Standalone",
+  });
+
+  capableMock.triggerMessage(
+    wrapSessionMessage({
+      type: "workspace.create.response",
+      payload: {
+        requestId: "req-managed-1",
+        error: null,
+        setupTerminalId: null,
+        workspace: {
+          id: "wks_1234567890abcdef",
+          projectId: null,
+          projectDisplayName: null,
+          projectRootPath: null,
+          workspaceDirectory: "/tmp/paseo/workspaces/wks_1234567890abcdef",
+          projectKind: null,
+          workspaceKind: "directory",
+          name: "Standalone",
+          archivingAt: null,
+          status: "done",
+          statusEnteredAt: null,
+          activityAt: null,
+          diffStat: { additions: 0, deletions: 0 },
+          scripts: [],
+          gitRuntime: null,
+          githubRuntime: null,
+        },
+      },
+    }),
+  );
+
+  await expect(pending).resolves.toMatchObject({
+    error: null,
+    workspace: {
+      id: "wks_1234567890abcdef",
+      projectId: null,
+      projectDisplayName: null,
+    },
+  });
+});

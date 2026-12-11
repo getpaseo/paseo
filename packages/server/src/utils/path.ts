@@ -1,6 +1,10 @@
 import os from "node:os";
-import { realpathSync } from "node:fs";
+import { realpath as realpathCb, realpathSync } from "node:fs";
+import { realpath as realpathAsync } from "node:fs/promises";
 import nodePath from "node:path";
+import { promisify } from "node:util";
+
+const realpathNativeAsync = promisify(realpathCb.native);
 
 /**
  * Expand tilde in path to home directory
@@ -148,7 +152,28 @@ export function normalizePathForIdentity(value: string): string {
 export function getRealpathAwareRelativePath(root: string, candidate: string): string | null {
   const rootVariants = collectPathVariants(root);
   const candidateVariants = collectPathVariants(candidate);
+  return findRelativePathInsideVariants(rootVariants, candidateVariants);
+}
 
+/**
+ * Async counterpart to {@link getRealpathAwareRelativePath} that never calls
+ * synchronous filesystem APIs on hot paths monitored with `--trace-sync-io`.
+ */
+export async function getRealpathAwareRelativePathAsync(
+  root: string,
+  candidate: string,
+): Promise<string | null> {
+  const [rootVariants, candidateVariants] = await Promise.all([
+    collectPathVariantsAsync(root),
+    collectPathVariantsAsync(candidate),
+  ]);
+  return findRelativePathInsideVariants(rootVariants, candidateVariants);
+}
+
+function findRelativePathInsideVariants(
+  rootVariants: readonly string[],
+  candidateVariants: readonly string[],
+): string | null {
   for (const rootVariant of rootVariants) {
     for (const candidateVariant of candidateVariants) {
       const relativePath = getRelativePathInsideRoot(rootVariant, candidateVariant);
@@ -161,6 +186,10 @@ export function getRealpathAwareRelativePath(root: string, candidate: string): s
 
 export function isRealpathInsideRoot(root: string, candidate: string): boolean {
   return getRealpathAwareRelativePath(root, candidate) !== null;
+}
+
+export async function isRealpathInsideRootAsync(root: string, candidate: string): Promise<boolean> {
+  return (await getRealpathAwareRelativePathAsync(root, candidate)) !== null;
 }
 
 export function getRelativePathInsideRoot(root: string, candidate: string): string | null {
@@ -200,6 +229,29 @@ function resolveRealpathVariants(value: string): string[] {
   }
   try {
     variants.push(realpathSync(value));
+  } catch {
+    // Keep string-only comparison as the fallback.
+  }
+  return variants;
+}
+
+async function collectPathVariantsAsync(value: string): Promise<string[]> {
+  const variants = new Set<string>([value]);
+  for (const resolved of await resolveRealpathVariantsAsync(value)) {
+    variants.add(resolved);
+  }
+  return Array.from(variants);
+}
+
+async function resolveRealpathVariantsAsync(value: string): Promise<string[]> {
+  const variants: string[] = [];
+  try {
+    variants.push(await realpathNativeAsync(value));
+  } catch {
+    // Path may not exist, or the platform may reject this link flavor.
+  }
+  try {
+    variants.push(await realpathAsync(value));
   } catch {
     // Keep string-only comparison as the fallback.
   }

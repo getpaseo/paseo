@@ -20,7 +20,9 @@ export interface WorkspaceArchiveListDependencies {
 export type WorkspaceArchiveListQuery = Pick<
   WorkspaceArchiveListRequest,
   "limit" | "query" | "workspaceId" | "includeBackground"
->;
+> & {
+  includeProjectless?: boolean;
+};
 
 type ArchivedRecord = PersistedWorkspaceRecord & { archivedAt: string };
 
@@ -74,7 +76,7 @@ function matchArchivedWorkspace(input: {
 
 function toPayload(input: {
   workspace: ArchivedRecord;
-  projectName: string;
+  projectName: string | null;
   agents: readonly StoredAgentRecord[];
   matched: readonly StoredAgentRecord[];
 }): ArchivedWorkspacePayload {
@@ -112,11 +114,14 @@ export async function listArchivedWorkspaces({
       resolveProjectDisplayName(project),
     ]),
   );
+  const includeProjectless = request.includeProjectless ?? true;
   const candidates = (await dependencies.listWorkspaces())
     .filter(isArchived)
     .filter(
       (workspace) =>
-        projectNames.has(workspace.projectId) &&
+        (workspace.projectId === null
+          ? includeProjectless
+          : projectNames.has(workspace.projectId)) &&
         (request.includeBackground || !workspace.background) &&
         (!request.workspaceId || workspace.workspaceId === request.workspaceId),
     )
@@ -125,14 +130,19 @@ export async function listArchivedWorkspaces({
   const query = request.query?.trim();
   const workspaces: ArchivedWorkspacePayload[] = [];
   for (const workspace of candidates) {
-    const projectName = projectNames.get(workspace.projectId)!;
+    const projectName =
+      workspace.projectId === null ? null : (projectNames.get(workspace.projectId) ?? null);
     // Agents are read only for rows that can be returned, or to match a query.
     if (!query && workspaces.length === request.limit) return { workspaces, hasMore: true };
     const agents = await listWorkspaceAgents(dependencies, workspace);
     const match = query
       ? matchArchivedWorkspace({
           query,
-          names: [resolveWorkspaceDisplayName(workspace), projectName, workspace.branch ?? ""],
+          names: [
+            resolveWorkspaceDisplayName(workspace),
+            projectName ?? "",
+            workspace.branch ?? "",
+          ],
           agents,
         })
       : { agents: [] };

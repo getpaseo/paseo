@@ -187,11 +187,13 @@ function createSessionWithActivity(
     appVisibilityChangedAt?: Date;
   } | null,
   subscribed = true,
+  supportsAgentWorkspace = true,
 ) {
   return {
     getClientActivity: vi.fn(() => activity),
     supports: () => false,
     supportsForSource: () => false,
+    supportsAgentWorkspaceForSource: vi.fn(async () => supportsAgentWorkspace),
     subscribesToAgent: vi.fn(async () => subscribed),
   };
 }
@@ -205,7 +207,7 @@ function connectClient(
     appVisible: boolean;
     appVisibilityChangedAt?: Date;
   } | null,
-  options: { subscribed?: boolean } = {},
+  options: { subscribed?: boolean; supportsAgentWorkspace?: boolean } = {},
 ) {
   const ws = createOpenSocket();
   const delivery = new SessionDelivery(() => {});
@@ -213,7 +215,11 @@ function connectClient(
   asInternals<WebSocketServerInternals>(server).sessions.set(ws, {
     kind: "trusted",
     session: {
-      ...createSessionWithActivity(activity, options.subscribed ?? true),
+      ...createSessionWithActivity(
+        activity,
+        options.subscribed ?? true,
+        options.supportsAgentWorkspace ?? true,
+      ),
       delivery,
       wantsSourceNotification: () => true,
     },
@@ -265,6 +271,29 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
 
     expect(unsubscribed.send).not.toHaveBeenCalled();
     expect(pushNotifications.sent).toHaveLength(1);
+  });
+
+  it("does not emit agent_attention_required when session suppresses the agent workspace", async () => {
+    const { server } = createServer();
+    const unsupported = connectClient(
+      server,
+      {
+        deviceType: "web",
+        appVisible: true,
+        focusedAgentId: "agent-1",
+        lastActivityAt: new Date(),
+      },
+      { supportsAgentWorkspace: false },
+    );
+
+    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+      agentId: "agent-1",
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: new Date(),
+    });
+
+    expect(unsupported.send).not.toHaveBeenCalled();
   });
 
   it("uses assistant preview text for push notifications with markdown removed", async () => {

@@ -3,7 +3,7 @@ import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 
 export interface AgentHistorySearchCandidate {
   agent: AgentSnapshotPayload;
-  project: ProjectPlacementPayload;
+  project: ProjectPlacementPayload | null;
 }
 
 export interface AgentHistorySearchScope {
@@ -24,10 +24,10 @@ export function matchesAgentHistoryQuery(
   const fields = scope.oneWorkspace
     ? [title]
     : [
-        project.workspaceName ?? "",
+        project?.workspaceName ?? "",
         title,
-        project.checkout.currentBranch ?? "",
-        project.projectName,
+        project?.checkout.currentBranch ?? "",
+        project?.projectName ?? "",
       ];
   return scoreTextFields(query, fields, { typoTolerant: true }) !== null;
 }

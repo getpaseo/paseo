@@ -367,7 +367,9 @@ export async function openGithubWorkspace(
   await waitForTabBar(page);
   return {
     cleanup: async () => {
-      await client.removeProject(workspace.projectId).catch(() => undefined);
+      if (workspace.projectId) {
+        await client.removeProject(workspace.projectId).catch(() => undefined);
+      }
       await client.close().catch(() => undefined);
     },
   };

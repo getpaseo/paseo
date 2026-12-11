@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import { ensureValidJson } from "../../json-utils.js";
 import { CompactUsageReportSchema, projectCompactUsageReport } from "./usage-projection.js";
 import type { TargetUsageReport } from "../../plugins/usage-sources/index.js";
@@ -195,6 +196,13 @@ export interface PaseoToolHostDependencies {
       metadata?: Record<string, JsonValue>;
     },
   ) => Promise<PersistedWorkspaceRecord>;
+  createManagedDirectoryWorkspace?: (input: {
+    workspaceId?: string;
+    title?: string | null;
+    metadata?: Record<string, JsonValue>;
+    background?: boolean;
+    callerWorkspaceId?: string;
+  }) => Promise<PersistedWorkspaceRecord>;
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
   clearWorkspaceArchiving?: ArchiveDependencies["clearWorkspaceArchiving"];
@@ -254,9 +262,9 @@ function formatAmbiguousAgentMatches(ids: readonly string[]): string {
 const WorkspaceAutomationSummarySchema = z.object({
   parentWorkspaceId: z.string().optional(),
   workspaceId: z.string(),
-  projectId: z.string(),
+  projectId: z.string().nullable(),
   cwd: z.string(),
-  isolation: z.enum(["local", "worktree"]),
+  isolation: z.enum(["local", "worktree", "managed"]),
   kind: z.enum(["directory", "local_checkout", "worktree"]),
   title: z.string().nullable(),
   background: z.boolean().optional(),
@@ -268,7 +276,11 @@ function toWorkspaceAutomationSummary(workspace: PersistedWorkspaceRecord) {
     workspaceId: workspace.workspaceId,
     projectId: workspace.projectId,
     cwd: workspace.cwd,
-    isolation: workspace.kind === "worktree" ? ("worktree" as const) : ("local" as const),
+    isolation: resolveWorkspaceIsolation({
+      workspaceKind: workspace.kind,
+      projectId: workspace.projectId,
+      isPaseoOwnedDirectory: workspace.isPaseoOwnedDirectory,
+    }),
     kind: workspace.kind,
     title: workspace.title,
     background: workspace.background,
@@ -1623,16 +1635,19 @@ function createToolCatalog(
     {
       title: "Create workspace",
       description:
-        "Create a workspace using an existing local checkout or a new Paseo-managed worktree.",
+        "Create a workspace using an existing local checkout, a new Paseo-managed worktree, or a standalone Paseo-managed directory without a project.",
       inputSchema: {
-        isolation: z.enum(["local", "worktree"]),
+        isolation: z.enum(["local", "worktree", "managed"]),
         path: z
           .string()
           .optional()
           .describe(
-            "Local directory or source checkout. Defaults to your current workspace. Local isolation adopts an existing directory and never creates one.",
+            "Local directory or source checkout. Defaults to your current workspace. Local isolation adopts an existing directory and never creates one. Forbidden for managed isolation.",
           ),
-        projectId: z.string().optional().describe("Existing project id to own the workspace."),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Existing project id to own the workspace. Forbidden for managed isolation."),
         title: z.string().trim().min(1).optional(),
         background: z
           .boolean()
@@ -1706,23 +1721,36 @@ function createToolCatalog(
           ? applyRecordPatch<JsonValue>({}, validateWorkspaceMetadataPatch(metadata))
           : undefined;
       let workspace: PersistedWorkspaceRecord;
-      if (isolation === "local") {
+      const worktreeOnlyOptions: Array<[string, unknown]> = [
+        ["mode", mode],
+        ["worktreeSlug", worktreeSlug],
+        ["branchName", branchName],
+        ["baseBranch", baseBranch],
+        ["branch", branch],
+        ["prNumber", prNumber],
+        ["forge", forge],
+      ];
+      if (isolation === "managed") {
+        assertOptionsAbsent([["path", path]], "path cannot be set when isolation is managed");
+        assertOptionsAbsent(
+          [["projectId", projectId]],
+          "projectId cannot be set when isolation is managed",
+        );
+        assertOptionsAbsent(worktreeOnlyOptions, "Worktree options require isolation worktree");
+        if (!options.createManagedDirectoryWorkspace) {
+          throw new Error("Workspace provisioning is not configured");
+        }
+        workspace = await options.createManagedDirectoryWorkspace({
+          ...(title ? { title } : {}),
+          ...workspaceBackgroundIntent(background),
+          ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+        });
+      } else if (isolation === "local") {
         const cwd = resolveScopedCwd(path, { required: true });
         if (!(await isExistingDirectory(cwd))) {
           throw new PaseoToolInputError(`Directory not found: ${cwd}`);
         }
-        assertOptionsAbsent(
-          [
-            ["mode", mode],
-            ["worktreeSlug", worktreeSlug],
-            ["branchName", branchName],
-            ["baseBranch", baseBranch],
-            ["branch", branch],
-            ["prNumber", prNumber],
-            ["forge", forge],
-          ],
-          "Worktree options require isolation worktree",
-        );
+        assertOptionsAbsent(worktreeOnlyOptions, "Worktree options require isolation worktree");
         if (!options.createDirectoryWorkspace) {
           throw new Error("Workspace provisioning is not configured");
         }
@@ -1792,6 +1820,7 @@ function createToolCatalog(
         resolveProjectPlacement: async (workspaceId) => {
           const workspace = await workspaceRegistry.get(workspaceId);
           if (!workspace) return null;
+          if (!workspace.projectId) return null;
           const project = await options.projectRegistry?.get(workspace.projectId);
           if (!project) return null;
           const snapshot = options.workspaceRuntimeStore?.get(workspace.cwd);
@@ -1880,7 +1909,9 @@ function createToolCatalog(
         null,
       buildWorkspaceDescriptor: async ({ workspace, projectRecord, includeGitData }) => {
         const resolvedProjectRecord =
-          projectRecord ?? (await options.projectRegistry?.get(workspace.projectId)) ?? null;
+          projectRecord ??
+          (workspace.projectId ? await options.projectRegistry?.get(workspace.projectId) : null) ??
+          null;
         return projectWorkspaceDescriptorRecord({
           workspace,
           resolvedProjectRecord,

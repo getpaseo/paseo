@@ -2,9 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
-import { createDaemonTestContext, type DaemonTestContext } from "./test-utils/index.js";
+import {
+  createDaemonTestContext,
+  DaemonClient,
+  type DaemonTestContext,
+} from "./test-utils/index.js";
 
 // The archived workspaces a daemon lists, end to end through a real daemon and its client.
 
@@ -200,4 +205,71 @@ test("forgets the archived workspaces of a removed project", async () => {
   await ctx.client.removeProject(workspace.projectId);
 
   expect(await listedNames()).toEqual([]);
+});
+
+test("lists archived projectless workspaces only for capable clients", async () => {
+  const projectlessClient = new DaemonClient({
+    url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+  });
+  await projectlessClient.connect();
+  try {
+    const created = await projectlessClient.createWorkspace({
+      source: { kind: "managed_directory" },
+      title: "Standalone task",
+    });
+    const workspaceId = created.workspace!.id;
+    const archivedAt = await archive(workspaceId);
+
+    const capable = await projectlessClient.listArchivedWorkspaces({ limit: 20 });
+    expect(capable.workspaces).toMatchObject([
+      {
+        workspaceId,
+        projectId: null,
+        projectName: null,
+        name: "Standalone task",
+        archivedAt,
+      },
+    ]);
+
+    const legacy = await ctx.client.listArchivedWorkspaces({ limit: 20 });
+    expect(legacy.workspaces).toEqual([]);
+  } finally {
+    await projectlessClient.close();
+  }
+});
+
+test("hidden projectless archives do not consume legacy client pagination limits or inflate hasMore", async () => {
+  const projectBacked = await createWorkspace("Project-backed archive");
+  await archive(projectBacked.id);
+
+  const projectlessClient = new DaemonClient({
+    url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+  });
+  await projectlessClient.connect();
+  try {
+    for (const title of ["Newer projectless 1", "Newer projectless 2"]) {
+      const created = await projectlessClient.createWorkspace({
+        source: { kind: "managed_directory" },
+        title,
+      });
+      await archive(created.workspace!.id);
+    }
+
+    const capable = await projectlessClient.listArchivedWorkspaces({ limit: 2 });
+    expect(capable.workspaces.map((workspace) => workspace.name)).toEqual([
+      "Newer projectless 2",
+      "Newer projectless 1",
+    ]);
+    expect(capable.hasMore).toBe(true);
+
+    const legacy = await ctx.client.listArchivedWorkspaces({ limit: 2 });
+    expect(legacy.workspaces.map((workspace) => workspace.name)).toEqual([
+      "Project-backed archive",
+    ]);
+    expect(legacy.hasMore).toBe(false);
+  } finally {
+    await projectlessClient.close();
+  }
 });
