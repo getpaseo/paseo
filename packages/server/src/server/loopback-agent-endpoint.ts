@@ -147,12 +147,15 @@ export function createLoopbackAgentEndpoint(
       }
       next();
     });
-    internalApp.use(express.json());
-
-    internalApp.post("/mcp/agents", options.handleAgentMcpRequest);
-    internalApp.get("/mcp/agents", options.handleAgentMcpRequest);
-    internalApp.delete("/mcp/agents", options.handleAgentMcpRequest);
-    internalApp.post("/api/terminal-activity", options.handleTerminalActivityRequest);
+    const parseJson = express.json();
+    internalApp.post("/mcp/agents", parseJson, options.handleAgentMcpRequest);
+    internalApp.get("/mcp/agents", parseJson, options.handleAgentMcpRequest);
+    internalApp.delete("/mcp/agents", parseJson, options.handleAgentMcpRequest);
+    internalApp.post(
+      "/api/terminal-activity",
+      express.json({ inflate: false }),
+      options.handleTerminalActivityRequest,
+    );
 
     const server = createHTTPServer(internalApp);
     const boundPort = await new Promise<number>((resolve, reject) => {

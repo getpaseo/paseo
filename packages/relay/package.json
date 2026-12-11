@@ -46,7 +46,7 @@
     "@noble/hashes": "2.4.0",
     "base64-js": "1.5.1",
     "tweetnacl": "1.0.3",
-    "ws": "8.20.0"
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@types/node": "20.19.37",
