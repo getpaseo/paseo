@@ -955,7 +955,8 @@ test.describe("touch composer tracks", () => {
       await expect(page.getByTestId("workspace-explorer-sidebar")).not.toBeInViewport();
       await page.getByRole("button", { name: "Open menu" }).click();
       await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1 });
-      await page.getByTestId("sidebar-close").click();
+      await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
+      await swipeTouch(touch, 180, 10, 400);
       await expect(page.getByTestId("sidebar-search")).not.toBeInViewport();
       await expect(changes).toBeInViewport();
       await changes.click();

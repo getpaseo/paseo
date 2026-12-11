@@ -96,7 +96,7 @@ import {
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { chooseFromPhoneMore } from "../support/helpers/phone-sidebar";
+import { openPhoneHostsPicker } from "../support/helpers/phone-sidebar";
 
 async function openWorkspace(
   page: import("@playwright/test").Page,
@@ -817,7 +817,7 @@ test.describe("Settings — compact master-detail", () => {
 
     await openWorkspace(page, workspace);
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
-    await chooseFromPhoneMore(page, "Hosts");
+    await openPhoneHostsPicker(page);
     await sidebarHostRowButton(page).click();
 
     await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "daemon"));
@@ -829,7 +829,7 @@ test.describe("Settings — compact master-detail", () => {
     await openCompactSidebarOverSettings(page);
 
     await test.step("the picker's cog opens Hosts and backs through the same way", async () => {
-      await chooseFromPhoneMore(page, "Hosts");
+      await openPhoneHostsPicker(page);
       await manageHostsButton(page).click();
       await expectHostsSettingsOpen(page);
 
@@ -975,17 +975,19 @@ test.describe("Settings — compact touch gestures", () => {
     const workspace = await withWorkspace({ prefix: "settings-edge-swipe-" });
     await openWorkspace(page, workspace);
     await openCompactSettings(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
-    await expect(page.getByTestId("sidebar-close")).toBeHidden();
+    await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-search")).toBeHidden();
 
     // Left-edge swipe drags the sidebar open over /settings without leaving /settings.
     await swipeTouchHorizontal(page, { startX: 8, endX: 300 });
     await expectCompactSidebarOpen(page);
+    await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
     await expect(page.getByTestId("agent-list-backdrop")).toBeVisible();
     await expectAppRoute(page, buildSettingsRoute());
 
     // Swiping the sidebar away reveals /settings again.
     await swipeTouchHorizontal(page, { startX: 240, endX: 20 });
-    await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+    await expect(page.getByTestId("sidebar-search")).toBeHidden();
     await expectCompactSettingsList(page);
   });
 });

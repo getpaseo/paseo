@@ -25,7 +25,6 @@ import { scheduleOnRN } from "react-native-worklets";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
-import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
 import { useLeadingRegionLayout, useSetLeadingResizeActive } from "@/shell-layout/provider";
@@ -62,6 +61,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative as platformIsNative } from "@/constants/platform";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useImportSession } from "@/hooks/use-import-session";
 import { useShortcutKeys } from "@/keyboard";
@@ -330,20 +330,10 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     ],
   );
 
-  const closeButton = useMemo(
-    () => (
-      <SidebarCloseButton
-        label={labels.closeSidebar}
-        onPress={closeSidebar}
-        testID="sidebar-close"
-        nativeID="sidebar-close"
-      />
-    ),
-    [labels.closeSidebar, closeSidebar],
-  );
+  const { finePointer } = usePointerCapabilities();
 
   // In compact mode, the list runs to the screen's bottom edge under the system navigation area;
-  // PhoneSidebarChrome's floating controls and top close slot clear the bottom and right insets.
+  // PhoneSidebarChrome's floating controls and top capsule clear the bottom and right insets.
   const sidebarSurfaceStyle = useMemo(
     () => [
       styles.sidebarSurface(!isCompactLayout && !hasDivision),
@@ -472,7 +462,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
               <PhoneSidebarChrome
                 enabled={isCompactLayout}
-                closeButton={closeButton}
+                showCloseButton={finePointer}
                 actions={phoneMoreActions}
               >
                 {renderSidebarContent}

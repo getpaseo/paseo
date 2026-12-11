@@ -7,6 +7,7 @@ import {
 import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 
 /**
@@ -16,6 +17,7 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
  * `SidebarSectionHeader`.
  */
 export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek: boolean }) {
+  const isCompact = useIsCompactFormFactor();
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
   return (
@@ -27,7 +29,7 @@ export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek:
       showRule={false}
       peek={peek}
       testID="sidebar-workspaces-section-header"
-      actions={displayMenuAction}
+      actions={isCompact ? undefined : displayMenuAction}
     />
   );
 }
