@@ -2634,6 +2634,15 @@ it("keeps a tool call's MCP identity across its updates", () => {
 
 it("keeps deterministic item.id for tool-result image assistant_messages across live head and canonical hydration", () => {
   const ts = new Date(20_000);
+  const textBeforeEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "msg-before",
+      text: "Here is the screenshot:",
+    },
+  };
   const imgEvent = {
     type: "timeline" as const,
     provider: "claude" as const,
@@ -2643,13 +2652,25 @@ it("keeps deterministic item.id for tool-result image assistant_messages across 
       text: "\n\n![Tool image](shots/tool-output.png)\n\n",
     },
   };
+  const textAfterEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "msg-after",
+      text: "Above is the captured view.",
+    },
+  };
 
-  const live = applyStreamEvent({
+  let live = applyStreamEvent({
     tail: [],
     head: [],
-    event: imgEvent,
-    timestamp: ts,
+    event: textBeforeEvent,
+    timestamp: new Date(19_000),
   });
+  live = applyStreamEvent({ ...live, event: imgEvent, timestamp: ts });
+  live = applyStreamEvent({ ...live, event: textAfterEvent, timestamp: new Date(21_000) });
+
   const canonicalEvents = [
     ...Array.from({ length: 5 }, (_, index) => ({
       event: {
@@ -2659,10 +2680,20 @@ it("keeps deterministic item.id for tool-result image assistant_messages across 
       },
       timestamp: new Date(10_000 + index * 100),
     })),
+    { event: textBeforeEvent, timestamp: new Date(19_000) },
     { event: imgEvent, timestamp: ts },
+    { event: textAfterEvent, timestamp: new Date(21_000) },
   ];
   const canonical = hydrateStreamState(canonicalEvents, { source: "canonical" });
 
-  expect(live.head[0]?.id).toBe("tool-image:call-42:0");
-  expect(canonical[5]?.id).toBe("tool-image:call-42:0");
+  expect([...live.tail, ...live.head].map((item) => item.id)).toEqual([
+    "msg-before",
+    "tool-image:call-42:0",
+    "msg-after",
+  ]);
+  expect(canonical.slice(5).map((item) => item.id)).toEqual([
+    "msg-before",
+    "tool-image:call-42:0",
+    "msg-after",
+  ]);
 });

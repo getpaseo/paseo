@@ -99,7 +99,7 @@ export function PluginInstallationProvider({
     () =>
       outerOccurrence.occurrenceKey
         ? outerOccurrence
-        : { occurrenceKey: `plugin:${plugin.serverId}:${plugin.id}` },
+        : { occurrenceKey: `plugin:${plugin.serverId}:${plugin.id}`, ephemeral: true },
     [outerOccurrence, plugin.id, plugin.serverId],
   );
   return (

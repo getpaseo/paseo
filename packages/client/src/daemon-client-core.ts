@@ -6476,21 +6476,6 @@ export class DaemonClientCore {
       timeout?: number;
     },
   ): Promise<ConditionalFileReadResult> {
-    if (
-      this.readFile !== DaemonClientCore.prototype.readFile &&
-      this.readFileConditional === DaemonClientCore.prototype.readFileConditional
-    ) {
-      return {
-        status: "modified",
-        ...(await this.readFile(
-          cwd,
-          path,
-          options?.requestId,
-          options?.maxBytes,
-          options?.timeout,
-        )),
-      };
-    }
     const resolvedRequestId = this.createRequestId(options?.requestId);
     this.pendingBinaryFileReads.set(resolvedRequestId, {
       cwd,

@@ -9,6 +9,7 @@ import {
   persistAttachmentFromFileUri,
 } from "@/attachments/service";
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
+import { buildDaemonUploadAttachmentId } from "@/attachments/utils";
 import { isWorkspaceTabDraftKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
@@ -230,12 +231,6 @@ async function runAttachmentGc(): Promise<void> {
   } catch (error) {
     console.warn("[DraftStore] Attachment garbage collection failed", error);
   }
-}
-
-function buildDaemonUploadAttachmentId(serverId: string, uploadId: string): string {
-  const safeServer = serverId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const safeUpload = uploadId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return `daemon-upload-${safeServer}-${safeUpload}`;
 }
 
 function collectStreamUserImageIds(

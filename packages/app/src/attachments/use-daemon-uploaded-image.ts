@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createAssistantImageAcquisitionCache } from "@/assistant-image/acquisition-cache";
-import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
+import {
+  retainAttachmentForGarbageCollection,
+  retainPinnedUploadAttachmentId,
+} from "@/attachments/gc-retention";
 import { findExistingAttachment, persistAttachmentFromBytes } from "@/attachments/service";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
+import { buildDaemonUploadAttachmentId } from "@/attachments/utils";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import type { DaemonUploadedImageAttachment } from "@/types/stream";
 
@@ -15,12 +18,6 @@ const uploadedImageCache = createAssistantImageAcquisitionCache<AttachmentMetada
 
 function buildCacheKey(serverId: string | undefined, image: DaemonUploadedImageAttachment): string {
   return [serverId ?? "local", image.id, image.path].join("\u0000");
-}
-
-function buildLocalAttachmentId(serverId: string | undefined, uploadId: string): string {
-  const safeServer = (serverId ?? "local").replace(/[^a-zA-Z0-9_-]/g, "_");
-  const safeUpload = uploadId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return `daemon-upload-${safeServer}-${safeUpload}`;
 }
 
 /**
@@ -49,7 +46,7 @@ export function useDaemonUploadedImage(input: {
     }
 
     let cancelled = false;
-    const localId = buildLocalAttachmentId(serverId, image.id);
+    const localId = buildDaemonUploadAttachmentId(serverId, image.id);
     const retained = uploadedImageCache.acquireRetained(cacheKey, async () => {
       const existing = await findExistingAttachment({
         id: localId,
@@ -60,7 +57,7 @@ export function useDaemonUploadedImage(input: {
         existing &&
         (image.size <= 0 || existing.byteSize == null || existing.byteSize === image.size)
       ) {
-        void defaultWorkspaceFileCache.rememberProtectedAttachmentId(existing.id);
+        void retainPinnedUploadAttachmentId(existing.id);
         return existing;
       }
       const file = await client.readFile(target.cwd, target.path);
@@ -70,7 +67,7 @@ export function useDaemonUploadedImage(input: {
         mimeType: image.mimeType || file.mime,
         fileName: image.fileName,
       });
-      void defaultWorkspaceFileCache.rememberProtectedAttachmentId(persisted.id);
+      void retainPinnedUploadAttachmentId(persisted.id);
       return persisted;
     });
 

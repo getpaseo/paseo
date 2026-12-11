@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { FileReadResult } from "@getpaseo/client/internal/daemon-client";
 import { defaultWorkspaceImageReadCoordinator } from "@/assistant-image/file-acquisition";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
@@ -41,10 +40,11 @@ function createHostFiles() {
   const reads: { cwd: string; path: string }[] = [];
   return {
     reads,
-    async readFile(cwd: string, path: string): Promise<FileReadResult> {
+    async readFileConditional(cwd: string, path: string) {
       reads.push({ cwd, path });
       return {
-        kind: "image",
+        status: "modified" as const,
+        kind: "image" as const,
         path,
         mime: "image/png",
         size: 4,
@@ -158,10 +158,11 @@ it("skips Image.getSize when acquired file bytes already have valid raster heade
   const getSizeSpy = vi.spyOn(Image, "getSize");
   const files = {
     reads: [] as Array<{ cwd: string; path: string }>,
-    async readFile(cwd: string, path: string): Promise<FileReadResult> {
+    async readFileConditional(cwd: string, path: string) {
       this.reads.push({ cwd, path });
       return {
-        kind: "image",
+        status: "modified" as const,
+        kind: "image" as const,
         path,
         mime: "image/png",
         size: png.byteLength,

@@ -5,6 +5,8 @@ export interface MarkdownOccurrenceContextValue {
   occurrenceKey?: string;
   /** Timestamp (ms) of the rendered timeline item, used to reuse snapshots for completed history. */
   itemTimestampMs?: number;
+  /** True for mutable surfaces (previews, plugin screens/panels) that retain while mounted and revalidate via ifRevision when reopened. */
+  ephemeral?: boolean;
 }
 
 export const MarkdownOccurrenceContext = createContext<MarkdownOccurrenceContextValue>({});

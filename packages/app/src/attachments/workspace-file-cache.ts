@@ -4,7 +4,6 @@ import type { AttachmentMetadata, AttachmentStorageType } from "@/attachments/ty
 const STORAGE_KEY = "@paseo:workspace-file-cache:v1";
 const CACHE_VERSION = 1;
 const DEFAULT_MAX_ENTRIES = 256;
-const DEFAULT_MAX_UPLOAD_IDS = 128;
 const PERSIST_DELAY_MS = 250;
 
 export interface WorkspaceFileCacheStorage {
@@ -32,8 +31,7 @@ export interface WorkspaceFileCache {
   get(target: WorkspaceFileCacheTarget): Promise<CachedWorkspaceFileEntry | null>;
   set(entry: CachedWorkspaceFileEntry): Promise<void>;
   delete(target: WorkspaceFileCacheTarget): Promise<void>;
-  rememberProtectedAttachmentId(attachmentId: string): Promise<void>;
-  collectProtectedAttachmentIds(): Promise<Set<string>>;
+  collectCachedAttachmentIds(): Promise<Set<string>>;
   flush(): Promise<void>;
   clear(): void;
 }
@@ -111,16 +109,13 @@ function parseEntry(value: unknown): CachedWorkspaceFileEntry | null {
 export function createWorkspaceFileCache(options?: {
   storage?: WorkspaceFileCacheStorage;
   maxEntries?: number;
-  maxUploadIds?: number;
   persistDelayMs?: number;
 }): WorkspaceFileCache {
   const storage = options?.storage ?? AsyncStorage;
   const maxEntries = Math.max(1, options?.maxEntries ?? DEFAULT_MAX_ENTRIES);
-  const maxUploadIds = Math.max(1, options?.maxUploadIds ?? DEFAULT_MAX_UPLOAD_IDS);
   const persistDelayMs = Math.max(0, options?.persistDelayMs ?? PERSIST_DELAY_MS);
 
   const entries = new Map<string, CachedWorkspaceFileEntry>();
-  const uploadIds = new Set<string>();
   let hydratePromise: Promise<void> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   let writeQueue: Promise<void> = Promise.resolve();
@@ -140,7 +135,6 @@ export function createWorkspaceFileCache(options?: {
           const parsed = JSON.parse(raw) as {
             version?: unknown;
             entries?: unknown;
-            uploadIds?: unknown;
           };
           if (parsed.version !== CACHE_VERSION) return;
           if (Array.isArray(parsed.entries)) {
@@ -153,14 +147,6 @@ export function createWorkspaceFileCache(options?: {
               }
             }
             enforceCapacity();
-          }
-          if (Array.isArray(parsed.uploadIds)) {
-            for (const id of parsed.uploadIds) {
-              if (typeof id === "string" && id && !uploadIds.has(id)) {
-                uploadIds.add(id);
-              }
-            }
-            enforceUploadCapacity();
           }
           if (dirtyBeforeHydrate) {
             dirtyBeforeHydrate = false;
@@ -182,14 +168,6 @@ export function createWorkspaceFileCache(options?: {
     }
   }
 
-  function enforceUploadCapacity(): void {
-    while (uploadIds.size > maxUploadIds) {
-      const oldest = uploadIds.values().next().value;
-      if (oldest === undefined) break;
-      uploadIds.delete(oldest);
-    }
-  }
-
   async function flush(): Promise<void> {
     if (persistTimer) {
       clearTimeout(persistTimer);
@@ -198,7 +176,6 @@ export function createWorkspaceFileCache(options?: {
     const payload = JSON.stringify({
       version: CACHE_VERSION,
       entries: Array.from(entries.values()),
-      uploadIds: Array.from(uploadIds),
     });
     const write = writeQueue
       .catch(() => undefined)
@@ -243,18 +220,9 @@ export function createWorkspaceFileCache(options?: {
       }
     },
 
-    async rememberProtectedAttachmentId(attachmentId) {
-      if (!attachmentId) return;
+    async collectCachedAttachmentIds() {
       await hydrate();
-      uploadIds.delete(attachmentId);
-      uploadIds.add(attachmentId);
-      enforceUploadCapacity();
-      schedulePersist();
-    },
-
-    async collectProtectedAttachmentIds() {
-      await hydrate();
-      const ids = new Set<string>(uploadIds);
+      const ids = new Set<string>();
       for (const entry of entries.values()) {
         ids.add(entry.attachment.id);
       }
@@ -269,7 +237,6 @@ export function createWorkspaceFileCache(options?: {
         persistTimer = null;
       }
       entries.clear();
-      uploadIds.clear();
       dirtyBeforeHydrate = false;
       hydratePromise = Promise.resolve();
     },

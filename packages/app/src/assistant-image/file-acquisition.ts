@@ -19,8 +19,7 @@ import {
 import { computeSampledByteFingerprint, parseRasterImageDimensions } from "./raster-dimensions";
 
 export interface AssistantImageFileAcquisitionPort {
-  readFile(cwd: string, path: string): Promise<FileReadResult>;
-  readFileConditional?(
+  readFileConditional(
     cwd: string,
     path: string,
     options?: { ifRevision?: string },
@@ -65,6 +64,8 @@ interface CachedHostFileSnapshot {
   result: LocatedAssistantImage;
   /** Daemon-clock timestamp of the newest completed item that observed this snapshot. */
   newestItemTimestampMs: number;
+  /** Monotonic coordinator read sequence that produced `result`; prevents late completions from restoring older bytes. */
+  readSequence: number;
   release: () => void;
 }
 
@@ -116,13 +117,20 @@ export function createWorkspaceImageReadCoordinator(options?: {
   const inFlight = new Map<string, InFlightHostFileRead>();
   const snapshots = new Map<string, CachedHostFileSnapshot>();
   const hostQueues = new Map<string, HostQueueState>();
+  const readSequenceByResult = new WeakMap<LocatedAssistantImage, number>();
+  let nextReadSequence = 0;
 
   function touchSnapshot(key: string, entry: CachedHostFileSnapshot) {
     snapshots.delete(key);
     snapshots.set(key, entry);
   }
 
-  function setSnapshot(key: string, result: LocatedAssistantImage, newestItemTimestampMs: number) {
+  function setSnapshot(
+    key: string,
+    result: LocatedAssistantImage,
+    newestItemTimestampMs: number,
+    readSequence: number,
+  ) {
     const previous = snapshots.get(key);
     // Retain before releasing previous so replacing with the same attachment id never drops to 0.
     const release = retainAttachment(result.attachment.id);
@@ -130,7 +138,7 @@ export function createWorkspaceImageReadCoordinator(options?: {
       snapshots.delete(key);
       previous.release();
     }
-    snapshots.set(key, { result, newestItemTimestampMs, release });
+    snapshots.set(key, { result, newestItemTimestampMs, readSequence, release });
     while (snapshots.size > snapshotCapacity) {
       const oldest = snapshots.entries().next().value;
       if (!oldest) break;
@@ -204,12 +212,17 @@ export function createWorkspaceImageReadCoordinator(options?: {
         }
       }
 
+      const readSequence = ++nextReadSequence;
       const promise = runWithHostConcurrency(hostKey, async () => {
         const result = await run();
+        readSequenceByResult.set(result, readSequence);
         if (normalizedTimestamp !== undefined) {
           const prev = snapshots.get(readKey);
-          if (!prev || normalizedTimestamp >= prev.newestItemTimestampMs) {
-            setSnapshot(readKey, result, normalizedTimestamp);
+          if (
+            !prev ||
+            (normalizedTimestamp >= prev.newestItemTimestampMs && readSequence >= prev.readSequence)
+          ) {
+            setSnapshot(readKey, result, normalizedTimestamp, readSequence);
           }
         }
         return result;
@@ -226,9 +239,13 @@ export function createWorkspaceImageReadCoordinator(options?: {
       if (typeof itemTimestampMs !== "number" || !Number.isFinite(itemTimestampMs)) {
         return;
       }
+      const readSequence = readSequenceByResult.get(result) ?? 0;
       const prev = snapshots.get(readKey);
-      if (!prev || itemTimestampMs >= prev.newestItemTimestampMs) {
-        setSnapshot(readKey, result, itemTimestampMs);
+      if (
+        !prev ||
+        (itemTimestampMs >= prev.newestItemTimestampMs && readSequence >= prev.readSequence)
+      ) {
+        setSnapshot(readKey, result, itemTimestampMs, readSequence);
       }
     },
     clear() {
@@ -257,63 +274,59 @@ async function readAssistantImageFile(input: {
 }): Promise<LocatedAssistantImage> {
   const { port, hostKey, cwd, path, unavailableMessage, fileCache } = input;
   const target = { serverId: hostKey, cwd, path };
+  const findAttachment = port.findAttachment ?? findExistingAttachment;
+
+  let cached = await fileCache.get(target);
+  let verifiedAttachment: AttachmentMetadata | null = null;
+  if (cached) {
+    const found = await findAttachment({
+      id: cached.attachment.id,
+      mimeType: cached.attachment.mimeType,
+      fileName: cached.attachment.fileName,
+      storageKey: cached.attachment.storageKey,
+    });
+    const localValid =
+      found !== null &&
+      (cached.size <= 0 || found.byteSize == null || found.byteSize === cached.size);
+    if (localValid) {
+      verifiedAttachment = found;
+    } else {
+      await fileCache.delete(target);
+      cached = null;
+    }
+  }
 
   let file: FileReadResult;
-  if (!port.readFileConditional) {
-    file = await port.readFile(cwd, path);
+  const conditional = await port.readFileConditional(
+    cwd,
+    path,
+    cached && verifiedAttachment ? { ifRevision: cached.revision } : undefined,
+  );
+  if (conditional.status === "not_modified") {
+    const stillExists =
+      verifiedAttachment &&
+      (await findAttachment({
+        id: verifiedAttachment.id,
+        mimeType: verifiedAttachment.mimeType,
+        fileName: verifiedAttachment.fileName,
+        storageKey: verifiedAttachment.storageKey,
+      }));
+    if (stillExists && cached) {
+      return {
+        attachment: stillExists,
+        preDecoded: cached.width !== undefined && cached.height !== undefined,
+      };
+    }
+    await fileCache.delete(target);
+    const fullConditional = await port.readFileConditional(cwd, path);
+    if (fullConditional.status !== "modified") {
+      throw new Error(unavailableMessage);
+    }
+    const { status: _status, ...modifiedFile } = fullConditional;
+    file = modifiedFile;
   } else {
-    const findAttachment = port.findAttachment ?? findExistingAttachment;
-    let cached = await fileCache.get(target);
-    let verifiedAttachment: AttachmentMetadata | null = null;
-    if (cached) {
-      const found = await findAttachment({
-        id: cached.attachment.id,
-        mimeType: cached.attachment.mimeType,
-        fileName: cached.attachment.fileName,
-        storageKey: cached.attachment.storageKey,
-      });
-      const localValid =
-        found !== null &&
-        (cached.size <= 0 || found.byteSize == null || found.byteSize === cached.size);
-      if (localValid) {
-        verifiedAttachment = found;
-      } else {
-        await fileCache.delete(target);
-        cached = null;
-      }
-    }
-
-    if (cached && verifiedAttachment) {
-      const conditional = await port.readFileConditional(cwd, path, {
-        ifRevision: cached.revision,
-      });
-      if (conditional.status === "not_modified") {
-        const stillExists = await findAttachment({
-          id: verifiedAttachment.id,
-          mimeType: verifiedAttachment.mimeType,
-          fileName: verifiedAttachment.fileName,
-          storageKey: verifiedAttachment.storageKey,
-        });
-        if (stillExists) {
-          return {
-            attachment: stillExists,
-            preDecoded: cached.width !== undefined && cached.height !== undefined,
-          };
-        }
-        await fileCache.delete(target);
-        file = await port.readFile(cwd, path);
-      } else {
-        const { status: _status, ...modifiedFile } = conditional;
-        file = modifiedFile;
-      }
-    } else {
-      const conditional = await port.readFileConditional(cwd, path);
-      if (conditional.status !== "modified") {
-        throw new Error(unavailableMessage);
-      }
-      const { status: _status, ...modifiedFile } = conditional;
-      file = modifiedFile;
-    }
+    const { status: _status, ...modifiedFile } = conditional;
+    file = modifiedFile;
   }
 
   if (file.kind !== "image") {

@@ -42,7 +42,6 @@ describe("workspace file cache", () => {
       width: 1024,
       height: 768,
     });
-    await first.rememberProtectedAttachmentId("daemon-upload-srv-1-up-1");
     await first.flush();
 
     const restored = createWorkspaceFileCache({ storage, persistDelayMs: 0 });
@@ -54,9 +53,7 @@ describe("workspace file cache", () => {
       width: 1024,
       height: 768,
     });
-    await expect(restored.collectProtectedAttachmentIds()).resolves.toEqual(
-      new Set(["att_1", "daemon-upload-srv-1-up-1"]),
-    );
+    await expect(restored.collectCachedAttachmentIds()).resolves.toEqual(new Set(["att_1"]));
   });
 
   it("evicts least recently used entries past maxEntries", async () => {
@@ -64,7 +61,6 @@ describe("workspace file cache", () => {
     const cache = createWorkspaceFileCache({
       storage,
       maxEntries: 2,
-      maxUploadIds: 2,
       persistDelayMs: 0,
     });
     await cache.set({

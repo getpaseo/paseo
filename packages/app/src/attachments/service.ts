@@ -1,5 +1,6 @@
 import type { UploadedFileAttachment } from "@getpaseo/protocol/messages";
 import {
+  collectPinnedUploadAttachmentIds,
   collectRetainedAttachmentIds,
   retainAttachmentForGarbageCollection,
 } from "@/attachments/gc-retention";
@@ -333,7 +334,10 @@ export async function garbageCollectAttachments(input: {
     for (const id of persistedDuringGarbageCollection) {
       referencedIds.add(id);
     }
-    for (const id of await defaultWorkspaceFileCache.collectProtectedAttachmentIds()) {
+    for (const id of await collectPinnedUploadAttachmentIds()) {
+      referencedIds.add(id);
+    }
+    for (const id of await defaultWorkspaceFileCache.collectCachedAttachmentIds()) {
       referencedIds.add(id);
     }
     const store = await getAttachmentStore();

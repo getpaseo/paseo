@@ -223,6 +223,7 @@ function SidebarView({
   const occurrenceContext = useMemo(
     () => ({
       occurrenceKey: `plugin-sidebar-view:${entry.plugin.serverId}:${entry.plugin.id}:${entry.view.id}`,
+      ephemeral: true,
     }),
     [entry.plugin.id, entry.plugin.serverId, entry.view.id],
   );

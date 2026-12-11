@@ -41,6 +41,7 @@ export function PluginFilePanelHost({
   const occurrenceContext = useMemo(
     () => ({
       occurrenceKey: `plugin-file-panel:${plugin.serverId}:${plugin.id}:${panel.id}:${props.file.path}`,
+      ephemeral: true,
     }),
     [panel.id, plugin.id, plugin.serverId, props.file.path],
   );

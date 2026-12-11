@@ -48,9 +48,7 @@ export function retainEphemeralMarkdownOccurrence(scopeKey: string): () => void 
 }
 
 export interface MarkdownImageContext {
-  client?:
-    | (Pick<DaemonClient, "readFile"> & Partial<Pick<DaemonClient, "readFileConditional">>)
-    | null;
+  client?: Pick<DaemonClient, "readFileConditional"> | null;
   workspaceRoot?: string;
   serverId?: string;
   filePath?: string;
@@ -72,7 +70,10 @@ export function useMarkdownSource(
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
   const explicitOccurrence = occurrence ?? occurrenceContext.occurrenceKey;
-  const isEphemeral = options?.ephemeral === true || explicitOccurrence === undefined;
+  const isEphemeral =
+    options?.ephemeral === true ||
+    explicitOccurrence === undefined ||
+    occurrenceContext.ephemeral === true;
   const occurrenceKey = explicitOccurrence ?? ownOccurrence;
   const targetCache = isEphemeral ? ephemeralUrls : urls;
   const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
@@ -100,13 +101,8 @@ export function useMarkdownSource(
     return createAssistantImageFileAcquisition({
       port: context.client
         ? {
-            readFile: (cwd, path) => context.client!.readFile(cwd, path),
-            ...(typeof context.client.readFileConditional === "function"
-              ? {
-                  readFileConditional: (cwd, path, readOptions) =>
-                    context.client!.readFileConditional!(cwd, path, readOptions),
-                }
-              : {}),
+            readFileConditional: (cwd, path, readOptions) =>
+              context.client!.readFileConditional(cwd, path, readOptions),
             persist: persistAttachmentFromBytes,
           }
         : null,

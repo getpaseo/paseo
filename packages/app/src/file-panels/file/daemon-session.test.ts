@@ -9,6 +9,18 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createDaemonFileSession } from "./daemon-session";
 import { FileHandle } from "./handle";
 
+function makeMinimalPng(width: number, height: number): Uint8Array {
+  const bytes = new Uint8Array(45);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(8, 13, false);
+  bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width, false);
+  view.setUint32(20, height, false);
+  bytes.set([0x49, 0x45, 0x4e, 0x44], 37);
+  return bytes;
+}
+
 describe("createDaemonFileSession conditional file cache", () => {
   it("reuses cached local image bytes on notModified when ImagePanel remounts after disposal", async () => {
     const storageData = new Map<string, string>();
@@ -29,7 +41,7 @@ describe("createDaemonFileSession conditional file cache", () => {
       resolvePreviewUrl: async (attachment) => `file://${attachment.storageKey}`,
     });
 
-    const imageBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const imageBytes = makeMinimalPng(120, 80);
     let currentRevision = "rev-panel-1";
     const conditionalCalls: Array<{ cwd: string; path: string; ifRevision?: string }> = [];
     const fullTransfers: string[] = [];
@@ -109,6 +121,9 @@ describe("createDaemonFileSession conditional file cache", () => {
     const url1 = await handle1.file.url();
     expect(url1).toMatch(/^file:\/\//);
     expect(fullTransfers).toHaveLength(1);
+    await expect(
+      fileCache.get({ serverId: "srv-panel", cwd: "/synthetic/repo", path: "shots/panel.png" }),
+    ).resolves.toMatchObject({ width: 120, height: 80 });
     handle1.dispose();
 
     // User opened >3 tabs and returned to panel.png -> new FileHandle created

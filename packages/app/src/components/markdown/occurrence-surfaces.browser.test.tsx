@@ -1,7 +1,7 @@
 import React, { type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import type { DaemonClient, FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
@@ -42,6 +42,19 @@ function createMemoryAttachmentStore(): AttachmentStore {
     async encodeBase64() {
       return TINY_PNG_BASE64;
     },
+    async find(input) {
+      const entry = bytesById.get(input.storageKey ?? input.id);
+      if (!entry) return null;
+      return {
+        id: input.id,
+        mimeType: entry.mimeType,
+        storageType: "web-indexeddb",
+        storageKey: input.id,
+        fileName: input.fileName,
+        byteSize: entry.bytes.byteLength,
+        createdAt: 1,
+      };
+    },
     async readBytes({ attachment }) {
       return bytesById.get(attachment.id)?.bytes ?? TINY_PNG_BYTES;
     },
@@ -68,21 +81,50 @@ function createMemoryAttachmentStore(): AttachmentStore {
 }
 
 function createTrackingClient() {
-  const reads: Array<{ cwd: string; path: string }> = [];
+  const reads: Array<{ cwd: string; path: string; ifRevision?: string }> = [];
+  const fullTransfers: Array<{ cwd: string; path: string; revision: string }> = [];
+  let currentRevision = "rev-1";
+  let currentBytes: Uint8Array<ArrayBuffer> = new Uint8Array(TINY_PNG_BYTES);
   const client = {
-    async readFile(cwd: string, path: string): Promise<FileReadResult> {
-      reads.push({ cwd, path });
+    async readFileConditional(cwd: string, path: string, options?: { ifRevision?: string }) {
+      reads.push({
+        cwd,
+        path,
+        ...(options?.ifRevision !== undefined ? { ifRevision: options.ifRevision } : {}),
+      });
+      if (options?.ifRevision && options.ifRevision === currentRevision) {
+        return {
+          status: "not_modified" as const,
+          kind: "image" as const,
+          path,
+          mime: "image/png",
+          size: currentBytes.byteLength,
+          modifiedAt: "2026-12-10T00:00:00.000Z",
+          revision: currentRevision,
+        };
+      }
+      fullTransfers.push({ cwd, path, revision: currentRevision });
       return {
-        kind: "image",
+        status: "modified" as const,
+        kind: "image" as const,
         path,
         mime: "image/png",
-        size: TINY_PNG_BYTES.byteLength,
+        size: currentBytes.byteLength,
         modifiedAt: "2026-12-10T00:00:00.000Z",
-        bytes: TINY_PNG_BYTES,
+        revision: currentRevision,
+        bytes: currentBytes,
       };
     },
   } as unknown as DaemonClient;
-  return { reads, client };
+  return {
+    reads,
+    fullTransfers,
+    setVersion(revision: string, bytes: Uint8Array<ArrayBuffer>) {
+      currentRevision = revision;
+      currentBytes = bytes;
+    },
+    client,
+  };
 }
 
 async function expectLoadedImage(root: ParentNode, alt: string): Promise<void> {
@@ -163,10 +205,10 @@ describe("scoped Markdown occurrence surfaces", () => {
     defaultWorkspaceImageReadCoordinator.clear();
   });
 
-  it("FileMarkdownPreview reuses cached images across tab unmount and remount", async () => {
-    const { reads, client } = createTrackingClient();
+  it("FileMarkdownPreview revalidates via ifRevision on reopen (0 bytes unchanged, fresh bytes when edited)", async () => {
+    const tracker = createTrackingClient();
     const element = wrapProviders({
-      client,
+      client: tracker.client,
       serverId: "srv_md_preview",
       workspaceRoot: "/synthetic/repo",
       children: (
@@ -174,7 +216,7 @@ describe("scoped Markdown occurrence surfaces", () => {
           source={"![Diagram](shots/preview-diagram.png)"}
           filePath="docs/README.md"
           workspaceRoot="/synthetic/repo"
-          client={client}
+          client={tracker.client}
           serverId="srv_md_preview"
         />
       ),
@@ -182,14 +224,30 @@ describe("scoped Markdown occurrence surfaces", () => {
 
     const first = render(element);
     await expectLoadedImage(first.container, "Diagram");
-    expect(reads).toEqual([
-      { cwd: "/synthetic/repo", path: "/synthetic/repo/docs/shots/preview-diagram.png" },
+    expect(tracker.fullTransfers).toEqual([
+      {
+        cwd: "/synthetic/repo",
+        path: "/synthetic/repo/docs/shots/preview-diagram.png",
+        revision: "rev-1",
+      },
     ]);
     first.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 20));
 
+    // Unchanged file on reopen -> sends ifRevision, 0 binary transfers.
     const second = render(element);
     await expectLoadedImage(second.container, "Diagram");
-    expect(reads).toHaveLength(1);
+    expect(tracker.fullTransfers).toHaveLength(1);
+    expect(tracker.reads[1]?.ifRevision).toBe("rev-1");
+    second.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Edited image on host -> misses ifRevision and fetches new bytes.
+    tracker.setVersion("rev-2", new Uint8Array(TINY_PNG_BYTES));
+    const third = render(element);
+    await expectLoadedImage(third.container, "Diagram");
+    expect(tracker.fullTransfers).toHaveLength(2);
+    expect(tracker.reads[2]?.ifRevision).toBe("rev-1");
   });
 
   it("PlanCard reuses cached images when collapsed, expanded, and remounted", async () => {

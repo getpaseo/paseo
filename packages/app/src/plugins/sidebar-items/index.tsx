@@ -160,7 +160,7 @@ function SidebarItemPopoverHost({
   section: PluginSidebarSection;
   frame: SidebarItemFrame;
   environment: PluginEnvironment;
-  occurrenceContext: { occurrenceKey: string };
+  occurrenceContext: { occurrenceKey: string; ephemeral?: boolean };
   Popover: PopoverContent;
   hostProps: PluginHostProps;
   close: () => void;
@@ -268,6 +268,7 @@ function SidebarItemContent({
   const occurrenceContext = useMemo(
     () => ({
       occurrenceKey: `plugin-sidebar-item:${plugin.serverId}:${plugin.id}:${item.id}`,
+      ephemeral: true,
     }),
     [item.id, plugin.id, plugin.serverId],
   );

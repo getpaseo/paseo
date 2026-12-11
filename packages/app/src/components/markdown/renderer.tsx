@@ -131,11 +131,11 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
   const stableOccurrence = props.occurrenceKey ?? occurrenceContext.occurrenceKey;
-  const isEphemeral = stableOccurrence === undefined;
+  const isEphemeral = stableOccurrence === undefined || occurrenceContext.ephemeral === true;
   const imageOccurrence = stableOccurrence ?? ownOccurrence;
   useEffect(
-    () => (isEphemeral ? retainEphemeralMarkdownOccurrence(ownOccurrence) : undefined),
-    [isEphemeral, ownOccurrence],
+    () => (isEphemeral ? retainEphemeralMarkdownOccurrence(imageOccurrence) : undefined),
+    [imageOccurrence, isEphemeral],
   );
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
@@ -216,16 +216,9 @@ function resolveHostImageContext(
     !imageContext.serverId || imageContext.serverId === environment.serverId;
   const client =
     imageContext.client ??
-    (environmentMatchesHost && environment.client?.readFile
+    (environmentMatchesHost && environment.client?.readFileConditional
       ? {
-          readFile: environment.client.readFile.bind(environment.client),
-          ...(typeof environment.client.readFileConditional === "function"
-            ? {
-                readFileConditional: environment.client.readFileConditional.bind(
-                  environment.client,
-                ),
-              }
-            : {}),
+          readFileConditional: environment.client.readFileConditional.bind(environment.client),
         }
       : undefined);
   return {

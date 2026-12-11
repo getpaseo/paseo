@@ -132,6 +132,7 @@ function SurfaceRenderer({
   const occurrenceContext = useMemo(
     () => ({
       occurrenceKey: `plugin-surface:${host.id}:${plugin.id}:${surfaceKey}`,
+      ephemeral: true,
     }),
     [host.id, plugin.id, surfaceKey],
   );

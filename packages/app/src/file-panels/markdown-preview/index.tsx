@@ -1,3 +1,4 @@
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { resolveMarkdownFileDirectory } from "@/components/markdown/image-source";
 import {
@@ -28,8 +29,11 @@ export function FileMarkdownPreview({
   const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
   const environment = useAssistantFileLinkEnvironment();
   const relativePathBase = resolveMarkdownFileDirectory({ markdownPath: filePath, workspaceRoot });
-  const occurrenceKey = useMemo(
-    () => `file-preview:${serverId ?? "local"}:${workspaceRoot ?? ""}:${filePath}`,
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `file-preview:${serverId ?? "local"}:${workspaceRoot ?? ""}:${filePath}`,
+      ephemeral: true,
+    }),
     [filePath, serverId, workspaceRoot],
   );
 
@@ -63,14 +67,15 @@ export function FileMarkdownPreview({
           {...environment}
           relativePathBase={relativePathBase ?? undefined}
         >
-          <MarkdownRenderer
-            text={document.body}
-            filePath={filePath}
-            workspaceRoot={workspaceRoot}
-            client={client}
-            serverId={serverId}
-            occurrenceKey={occurrenceKey}
-          />
+          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+            <MarkdownRenderer
+              text={document.body}
+              filePath={filePath}
+              workspaceRoot={workspaceRoot}
+              client={client}
+              serverId={serverId}
+            />
+          </MarkdownOccurrenceContext.Provider>
         </AssistantFileLinkResolverProvider>
       </View>
     </View>

@@ -1,7 +1,10 @@
 import type { DaemonClient, FileReadResult } from "@getpaseo/client/internal/daemon-client";
 import type { FileVersion } from "@getpaseo/protocol/messages";
 import { createAssistantImageFilePreviewAttachmentId } from "@/assistant-image/acquisition-cache";
-import { computeSampledByteFingerprint } from "@/assistant-image/raster-dimensions";
+import {
+  computeSampledByteFingerprint,
+  parseRasterImageDimensions,
+} from "@/assistant-image/raster-dimensions";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import {
   findExistingAttachment,
@@ -80,6 +83,7 @@ async function persistReadImageFileCache(options: {
     return;
   }
   const resolvedPath = file.path || targetPath;
+  const dimensions = parseRasterImageDimensions(file.bytes);
   const attachment = await persistAttachment({
     id: createAssistantImageFilePreviewAttachmentId({
       serverId: cacheTarget.serverId,
@@ -103,6 +107,7 @@ async function persistReadImageFileCache(options: {
     size: file.size,
     mimeType: file.mime,
     modifiedAt: file.modifiedAt,
+    ...(dimensions ? { width: dimensions.width, height: dimensions.height } : {}),
   });
 }
 
@@ -124,22 +129,21 @@ async function readCachedOrRemoteFile(options: {
     readCachedBytes,
     persistedByBytes,
   } = options;
-  const readConditional =
-    typeof client.readFileConditional === "function"
-      ? client.readFileConditional.bind(client)
-      : null;
   const verified = cacheTarget
     ? await loadVerifiedCachedFile({ cacheTarget, fileCache, findAttachment })
     : null;
 
-  if (verified && cacheTarget && readConditional) {
-    const conditional = await readConditional(target.cwd, target.path, {
-      ifRevision: verified.cached.revision,
-    });
-    if (conditional.status === "modified") {
-      const { status: _status, ...modifiedFile } = conditional;
-      return { file: modifiedFile, fromCache: false };
-    }
+  const conditional = await client.readFileConditional(
+    target.cwd,
+    target.path,
+    verified && cacheTarget ? { ifRevision: verified.cached.revision } : undefined,
+  );
+  if (conditional.status === "modified") {
+    const { status: _status, ...modifiedFile } = conditional;
+    return { file: modifiedFile, fromCache: false };
+  }
+
+  if (verified && cacheTarget) {
     try {
       const localBytes = await readCachedBytes(verified.verifiedAttachment);
       if (verified.cached.size <= 0 || localBytes.byteLength === verified.cached.size) {
@@ -161,19 +165,14 @@ async function readCachedOrRemoteFile(options: {
       // Fall back to a full read if local cached bytes vanished or failed to read.
     }
     await fileCache.delete(cacheTarget);
-    return { file: await client.readFile(target.cwd, target.path), fromCache: false };
   }
 
-  if (readConditional) {
-    const conditional = await readConditional(target.cwd, target.path);
-    if (conditional.status !== "modified") {
-      throw new Error("File unavailable.");
-    }
-    const { status: _status, ...modifiedFile } = conditional;
-    return { file: modifiedFile, fromCache: false };
+  const fullConditional = await client.readFileConditional(target.cwd, target.path);
+  if (fullConditional.status !== "modified") {
+    throw new Error("File unavailable.");
   }
-
-  return { file: await client.readFile(target.cwd, target.path), fromCache: false };
+  const { status: _status, ...modifiedFile } = fullConditional;
+  return { file: modifiedFile, fromCache: false };
 }
 
 /** A file session over a daemon connection. */

@@ -187,6 +187,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const occurrenceContext = useMemo(
     () => ({
       occurrenceKey: `plugin-panel:${serverId}:${target.pluginId}:${target.panelId}:${target.context}:${targetIdentity}`,
+      ephemeral: true,
     }),
     [serverId, target.context, target.panelId, target.pluginId, targetIdentity],
   );
