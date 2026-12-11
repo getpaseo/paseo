@@ -292,15 +292,12 @@ export class UsageSourceRegistry {
    * announces each one changed. Windows the observation does not name (per-model weekly limits)
    * keep their fetched values, and the cache keeps its fetch time, so the next refresh still
    * fetches them. An observation carries data only: it never fetches, so an agent's work never
-   * spends the vendor's rate limit. With no successful report to merge into, it changes nothing.
-   * With no app listening, only reports a client already listed take the observation.
+   * spends the vendor's rate limit. Offline discovery can match the agent to a report previously
+   * listed by a client, including when no client is still listening.
    */
   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
     if (!observationHasData(observation) || !this.hasMergeableCache(observation.sourceId)) return;
-    const reports =
-      this.listeners.size > 0 || this.byTarget.size > 0
-        ? await this.observedReports(agentId, observation.sourceId)
-        : (this.byAgent.get(agentId)?.reports ?? new Map<string, KnownReport>());
+    const reports = await this.observedReports(agentId, observation.sourceId);
     for (const [id, report] of reports) {
       if (
         report.source.id === observation.sourceId &&
@@ -1401,12 +1398,13 @@ export class UsageSourceRegistry {
     }
     const request = (async () => {
       const fetchedAt = new Date(this.now()).toISOString();
-      const outcome = await this.fetchWithFallback(known, discoveredReports);
+      const fetched = await this.fetchWithFallback(known, discoveredReports);
       const completedMs = this.now();
       const completedAt = new Date(completedMs).toISOString();
+      const priorSuccessful = this.successful.get(cacheKey);
+      const outcome = carryForwardUnknownWindows(fetched, priorSuccessful, completedMs);
       const scheduled =
         known.source.refresh === "manual" ? null : scheduledBackoff(outcome, completedMs);
-      const priorSuccessful = this.successful.get(cacheKey);
       const priorBackoff = this.backoff.get(cacheKey);
       const backoffStartedAt = scheduled ? (priorBackoff?.startedAt ?? completedMs) : undefined;
       const transient =
@@ -1699,6 +1697,41 @@ function replacePrefixed<T>(
 ): void {
   deletePrefixed(map, prefix);
   for (const [key, value] of entries) map.set(key, value);
+}
+
+/**
+ * A fetched report whose windows the source could not measure (usedPct null) keeps the value the
+ * last successful report had for the same window, while that window has not reset. Sources that
+ * learn usage only from what agents observe (for example a Claude long-lived token, which the
+ * usage API refuses) report such windows on every fetch; without this, each refresh would blank
+ * the values the observations filled in.
+ */
+function carryForwardUnknownWindows(
+  outcome: Pick<UsageReportEntry, "report" | "loginErrors">,
+  prior: { fetchedAt: string; report: UsageReport } | undefined,
+  nowMs: number,
+): Pick<UsageReportEntry, "report" | "loginErrors"> {
+  const { report } = outcome;
+  if (report.status !== "available" || prior?.report.status !== "available") return outcome;
+  const previous = prior.report.windows;
+  let carried = false;
+  const windows = report.windows.map((window) => {
+    if (window.usedPct != null) return window;
+    const last = previous.find((candidate) => candidate.id === window.id);
+    if (!last || last.usedPct == null) return window;
+    if (last.resetsAt && Date.parse(last.resetsAt) <= nowMs) return window;
+    carried = true;
+    return last;
+  });
+  if (!carried) return outcome;
+  return {
+    ...outcome,
+    report: {
+      ...report,
+      windows,
+      observedAt: report.observedAt ?? prior.report.observedAt ?? prior.fetchedAt,
+    },
+  };
 }
 
 /** The report with observed windows/balances/plan merged, or null when nothing matched. */

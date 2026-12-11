@@ -1964,6 +1964,70 @@ test("usage an agent observes moves only its account's cached report, and keeps 
   expect(fetched.filter((input) => input === "work")).toHaveLength(2);
 });
 
+test("a refresh that cannot measure a window keeps the observed value until that window resets", async () => {
+  let now = 1_000;
+  const sessions = new Map([
+    ["agent", { provider: "claude", env: { HOME: "/work" }, sessionKey: "k" }],
+  ]);
+  const registry = new UsageSourceRegistry(() => now, 300_000, undefined, {
+    hasAgent: (id) => sessions.has(id),
+    usageSession: (id) => sessions.get(id) ?? null,
+  });
+  // Like a Claude long-lived token: the usage API cannot be asked, so every fetch reports
+  // unknown windows and only what agents observe fills them.
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async () => [{ key: "token", input: "token" }],
+    fetch: async () => ({
+      status: "available",
+      windows: [
+        { id: "five_hour", label: "Session", usedPct: null, remainingPct: null, resetsAt: null },
+        { id: "weekly", label: "Weekly", usedPct: null, remainingPct: null, resetsAt: null },
+      ],
+    }),
+  });
+  await registry.listReports();
+
+  now = 61_000;
+  await registry.observeUsage("agent", {
+    sourceId: "claude",
+    windows: [
+      {
+        id: "five_hour",
+        label: "Session",
+        usedPct: 40,
+        remainingPct: 60,
+        resetsAt: new Date(400_000).toISOString(),
+      },
+      { id: "weekly", label: "Weekly", usedPct: 12, remainingPct: 88, resetsAt: null },
+    ],
+  });
+
+  // The next scheduled fetch measures nothing, so the observed values stay.
+  now = 362_000;
+  const [kept] = await registry.listReports({ forceRefresh: true });
+  expect(kept?.report).toMatchObject({
+    status: "available",
+    observedAt: new Date(61_000).toISOString(),
+    windows: [
+      { id: "five_hour", usedPct: 40 },
+      { id: "weekly", usedPct: 12 },
+    ],
+  });
+
+  // Once the session window has reset, its old value is no longer true.
+  now = 700_000;
+  const [later] = await registry.listReports({ forceRefresh: true });
+  expect(later?.report).toMatchObject({
+    observedAt: new Date(61_000).toISOString(),
+    windows: [
+      { id: "five_hour", usedPct: null },
+      { id: "weekly", usedPct: 12 },
+    ],
+  });
+});
+
 test("Codex observations update windows, balances, and planLabel on the discovered account's cached report", async () => {
   let now = 1_000;
   const { registry } = observedUsageRegistry(() => now);
