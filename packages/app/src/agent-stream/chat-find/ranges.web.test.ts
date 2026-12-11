@@ -218,6 +218,13 @@ describe("chat-find ranges.web", () => {
     expect(findRenderedMatches(hiddenRoot, "hidden")).toEqual([]);
   });
 
+  it("preserves block boundaries within ignored subtrees", () => {
+    const row = content('left<span aria-hidden="true"><p>ignored</p></span>right');
+
+    expect(findRenderedMatches(row, "leftright")).toEqual([]);
+    expect(findRenderedMatches(row, "ignored")).toEqual([]);
+  });
+
   it("enforces block boundaries including empty nested blocks and block math", () => {
     const row = content(
       [

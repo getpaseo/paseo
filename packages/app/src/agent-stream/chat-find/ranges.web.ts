@@ -96,9 +96,10 @@ function collectContentTextGroups(
     if (node.nodeType === 1) {
       const el = node as Element;
       const block = isBlockElement(el, pluginRow);
-      // Even an empty nested block separates the text before and after it.
-      if (block) group = undefined;
-      if (!isIgnoredElement(el) && el.firstChild) {
+      const ignored = isIgnoredElement(el);
+      // Even blocks inside skipped subtrees separate the surrounding text.
+      if (block || (group && ignored && el.querySelector(blocks))) group = undefined;
+      if (!ignored && el.firstChild) {
         if (block) blockStack.push(el);
         node = el.firstChild;
         continue;
