@@ -3,7 +3,7 @@ title: Hub FAQ
 description: Common questions about triggers, providers, integrations, daemons, and replies in Paseo Hub.
 nav: FAQ
 order: 84
-category: Hub
+category: Reference
 ---
 
 # Hub FAQ

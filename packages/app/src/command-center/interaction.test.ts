@@ -97,14 +97,19 @@ describe("Command Center interaction", () => {
   });
 
   it("auto-selects a late async match when no synchronous row matched the query", () => {
-    const { model, publish } = setup();
+    const { model, confirmed, onConfirm, publish } = setup();
     model.setQuery("archived-only");
     publish([], true, { followWhileLoading: false });
     expect(model.getSnapshot().activeId).toBeNull();
+    // Pressing Enter while 0 near-band matches exist and remote search is pending is a safe no-op.
+    expect(model.confirm(onConfirm)).toBe(false);
+    expect(confirmed).toEqual([]);
     publish(["archived-1", "archived-2"], false, { followWhileLoading: false });
     expect(model.getSnapshot().activeId).toBe("archived-1");
     publish(["archived-0", "archived-1", "archived-2"], false, { followWhileLoading: false });
     expect(model.getSnapshot().activeId).toBe("archived-1");
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(confirmed).toEqual(["archived-1"]);
   });
 
   it("keeps the selected row when settled results reorder", () => {
@@ -368,5 +373,55 @@ describe("Command Center interaction", () => {
     publish();
     expect(model.getSnapshot().activeId).toBe("a");
     expect(offsets).toEqual([]);
+  });
+
+  it("queues Enter pressed while a deferred query projection has not committed yet", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("sched");
+    // Enter fires before useDeferredValue commits the projection (and while archived search is pending).
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(confirmed).toEqual([]);
+    publish(["action:schedules", "workspace:1"], true, { followWhileLoading: false });
+    expect(confirmed).toEqual(["action:schedules"]);
+  });
+
+  it("queues arrow movement and Enter during a deferred query update without losing either", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("item");
+    expect(model.move("next")).toBe(true);
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(confirmed).toEqual([]);
+    publish(["first", "second"]);
+    expect(model.getSnapshot().activeId).toBe("second");
+    expect(confirmed).toEqual(["second"]);
+  });
+
+  it("clears a queued Enter safely when the deferred projection lands with zero near-band hits", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("archived-only");
+    expect(model.confirm(onConfirm)).toBe(true);
+    // Projection lands with 0 near-band hits while remote search is still pending: clear confirm.
+    publish([], true, { followWhileLoading: false });
+    expect(confirmed).toEqual([]);
+    // Late archived hit must not trigger the cleared Enter.
+    publish(["archived-1"], false, { followWhileLoading: false });
+    expect(confirmed).toEqual([]);
+  });
+
+  it("restores the active selection and confirms immediately when query reverts before deferred commit", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("a");
+    publish(["alpha-1", "alpha-2"]);
+    expect(model.getSnapshot().activeId).toBe("alpha-1");
+
+    // Type "b" then Backspace before React commits any deferred projection for "ab".
+    model.setQuery("ab");
+    model.setQuery("a");
+
+    expect(model.getSnapshot().activeId).toBe("alpha-1");
+    expect(model.move("next")).toBe(true);
+    expect(model.getSnapshot().activeId).toBe("alpha-2");
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(confirmed).toEqual(["alpha-2"]);
   });
 });

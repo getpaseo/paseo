@@ -13,7 +13,7 @@ const WindowSchema = ProviderUsageWindowSchema.omit({
   durationSeconds: true,
   tone: true,
 });
-const BalanceSchema = ProviderUsageBalanceSchema.omit({ tone: true });
+const BalanceSchema = ProviderUsageBalanceSchema.omit({ shortLabel: true, tone: true });
 const DetailSchema = ProviderUsageDetailSchema.omit({ tone: true });
 export const CompactUsageReportSchema = z.object({
   sourceId: z.string(),

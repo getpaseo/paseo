@@ -1,4 +1,5 @@
 {
-  "platforms": ["ios"],
+  "platforms": ["android", "ios"],
+  "android": { "modules": ["sh.paseo.windowlayout.PaseoWindowLayoutModule"] },
   "ios": { "modules": ["PaseoWindowLayoutModule"] }
 }

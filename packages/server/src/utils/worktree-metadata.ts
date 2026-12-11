@@ -14,7 +14,7 @@ const ChangeRequestLookupTargetSchema = z.object({
   localBranchName: z.string().min(1).optional(),
 });
 
-const UntrustedWorktreeSourceSchema = z.object({
+export const UntrustedWorktreeSourceSchema = z.object({
   kind: z.literal("change_request"),
   forge: z.string().min(1),
   number: z.number().int().positive(),

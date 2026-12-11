@@ -13,6 +13,7 @@ the daemon. `init` only writes the project files; it does not run the package ma
 
 ```bash
 paseo plugin init /absolute/path/to/my-plugin
+# Or add --server-only for a daemon-only plugin without client UI or React dependencies.
 cd /absolute/path/to/my-plugin
 npm install
 npm run typecheck
@@ -30,17 +31,30 @@ The daemon stores directory sources under the root `plugins` object:
     "my-plugin": {
       "source": "directory",
       "path": "/absolute/path/to/my-plugin",
-      "enabled": true
+      "enabled": true,
+      "required": true
     }
   }
 }
 ```
 
 Installed plugins are disabled unless `pluginsEnabled` is `true`. Built-in plugins remain active.
-Changing that root field is
-runtime-safe: run `paseo reload` after editing `config.json`. Enabling starts every configured,
-enabled plugin; disabling tears them all down without restarting the daemon. Plugin source entries
-remain lifecycle-owned and do not reload from manual config edits.
+Changing that root field is runtime-safe: run `paseo reload` after editing `config.json`. Enabling
+starts every configured, enabled plugin, while disabling tears them down without restarting the
+daemon unless an enabled plugin is marked `required: true`. Plugin source entries remain
+lifecycle-owned and do not reload from manual config edits.
+
+Setting `required: true` on an enabled plugin makes it a hard dependency of the daemon. During
+startup, `scheduleService.recover()` runs before plugins so downtime recovery keeps its cutoff,
+`pluginRuntime.start()` starts plugins before `scheduleService.start()`, `restartRecovery`, and
+client connections, and startup fails closed if `pluginsEnabled` is not `true` or any enabled
+required plugin fails to start. If a running required plugin exits unexpectedly, the daemon sends
+`paseo:fatal` to the supervisor and shuts down with a non-zero exit code without restarting,
+closing active agents and terminals. Reloading a required plugin validates and compiles from disk
+before stopping the running subprocess, and fails closed if restarting still fails. Disabling or
+removing a required plugin clears `required` intentionally without crashing the daemon. Use
+`paseo plugin require <id>` and `paseo plugin unrequire <id>` (with `--offline` when the daemon is
+stopped) or edit `config.json` to change this flag.
 
 The directory contains a manifest declaring identity and Paseo requirements, one optional entry per runtime, runtime-owned
 directories, and local typechecking support. At least one entry is required.
@@ -455,7 +469,8 @@ track is never mounted. The embed publishes itself as a viewer with `useViewedAg
 workspace sheet uses, so the tab and every embed of one agent share the sync's single observation.
 `controls: "none"` is the composer's `message` input mode (`composer/input-mode.ts`). Key focus
 follows the pane rule: the embed the user last pressed owns Escape and send, while its pane or
-screen is in front.
+screen is in front. Cmd+L reaches an embed that has not been pressed yet: `EmbeddedAgentComposer`
+registers a fallback outside the composer's scope that claims focus and focuses its input.
 
 Command Center callbacks use the selected host's existing `PaseoApi` for normal Paseo operations.
 They use typed plugin RPC only for plugin-specific backend work. Surface and panel navigation
@@ -543,7 +558,9 @@ fails. The guarantee does not cover:
 3. Host-side operations run unwrapped: availability and capability probes (the ACP connection's
    initialize probe included), catalog and session listing, version and update commands, usage
    queries, and Codex native archive and unarchive.
-4. Losing the plugin that chose the wrap is not covered: a later open without it runs unwrapped.
+4. Optional plugins can fail or exit while the daemon keeps running, so a later open runs unwrapped
+   unless you mark the wrap plugin as required (`required: true`). Required plugins block startup
+   until they load and stop the daemon if they exit unexpectedly.
 
 Worktree placement is resolved before Git source planning, so a hook can change the branch and base
 without undoing fetched refs. Restores use the recorded destination and bypass creation hooks.
@@ -589,14 +606,23 @@ Server plugins call `server.notifications.send(input)` over the `notification.se
 `packages/server/src/server/plugins/notifications.ts` trims and truncates `title` (<= 160 chars)
 and `body` (<= 500 chars), validates `key` (<= 128 chars), `open` (IDs <= 256 chars, serialized
 <= 1,024 UTF-8 bytes), and `data` (<= 1,024 UTF-8 bytes so APNs and FCM envelopes stay within
-4 KiB), drops duplicate `(pluginId, key)` pairs for 60 seconds, and enforces a per-plugin token
-bucket (burst 10, refill 1 per 6 seconds). Stopping a plugin clears its deduplication and
-rate-limit state.
+4 KiB), drops duplicate keys for 60 seconds, and enforces a token bucket (burst 10, refill 1 per
+6 seconds). A send takes its token before delivery and records its key only when delivered, so a
+focus-suppressed send is rate limited and leaves the key free.
+
+Deduplication and the bucket are scoped to `(pluginId, agent)` when `open.type === "agent"` and to
+the plugin otherwise, so one agent cannot suppress or starve another's notifications. All agent
+sends from a plugin also draw on one ceiling (burst 60, refill 1 per second), because `agentId` is
+not checked against real agents. A send takes a token from both buckets or from neither. A scope
+with no admitted send for 60 seconds is forgotten, which changes no result, and the ceiling keeps
+the number of tracked scopes small. Stopping a plugin clears all of this state.
 
 `WebSocketServer.sendPluginNotification` stamps the runtime `pluginId`, `serverId`, and
 `notificationId`, runs `computeNotificationPlan` (using `open.agentId` as the focus target when
 `open.type === "agent"`), filters Expo pushes per token with `{ kind: "plugin", pluginId }`, and
-publishes `plugin.notification` to sessions subscribed to that event category. Clients gate their
+publishes `plugin.notification` to sessions subscribed to that event category. Only those sessions
+count as watching the agent, and native apps do not subscribe. A suppressed notification is still
+published, with `shouldNotify: false`. Clients gate their
 `"plugin.notification"` subscription on `server_info.features.pluginNotifications` (`COMPAT(pluginNotifications)`).
 See [notifications.md](notifications.md) for tap routing and cold-launch catalog readiness, and the
 [public notifications reference](../public-docs/plugins/reference.md#notifications) for the author
@@ -779,9 +805,9 @@ The [public reference](../public-docs/plugins/reference.md#workspace-row-badge-i
 The host lives in `packages/app/src/plugins/workspace-row-badge-items/`; `WorkspaceMetaRow` draws a host's
 items after its own.
 
-- Plugin items render with no wrapper view. The meta line spaces children with `gap`, so an empty
-  wrapper would leave a gap on rows the plugin has nothing to say about. That is also why
-  the row adds no separator around plugin items; a plugin renders its slot.
+- Plugin items render with no wrapper view. The meta line spaces its own items and plugin items
+  with one `gap` and draws nothing between them, so an empty wrapper would leave a gap on rows the
+  plugin has nothing to say about.
 - A row only renders items from plugins on its own host. The Show menu coalesces items across hosts
   by `<pluginId>/<itemId>`, the key in the `sidebarPluginRowBadgeItems` setting, and places them in
   their own group below a separator. A missing key is visible.
@@ -1142,14 +1168,9 @@ cannot evaluate that entry. Daemons advertise
 `features.pluginThemes` in `server_info`; the plugin theme catalog is the one place the app reads it, and
 a host without it contributes no themes.
 
-The selection persists as `theme: "plugin"` plus a `pluginThemeId` of `<pluginId>/theme/<themeId>`,
-so equal themes on several hosts coalesce the way sidebar contributions do. Two hosts can answer
-that id with different palettes, so picking a theme records its host through
-`rememberPluginContributionHost` and resolution prefers it; a peer connecting or dropping then does
-not repaint the app. Without a preference the sorted registry snapshot decides, so the result is
-stable rather than arrival-ordered. The app resolves that id
-against the installed catalog on every change; an id nothing contributes falls back to the default
-preference instead of painting the reserved slot's placeholder colors.
+The selection persists as `theme: "plugin"` plus a `pluginThemeId` of `<pluginId>/theme/<themeId>`, so equal themes on several hosts coalesce the way sidebar contributions do. Two hosts can answer that id with different palettes, so picking a theme records its host through `rememberPluginContributionHost` and resolution prefers it; a peer connecting or dropping then does not repaint the app. Without a preference the sorted registry snapshot decides, so the result is stable rather than arrival-ordered. The app resolves that id against the installed catalog on every change.
+
+Contributed themes exist only once a host's plugin catalog has loaded: seconds after start on a slow connection, and again after every reconnect, because a disconnected host's plugins are removed. App settings therefore also keep `pluginThemeSnapshot`, the palette last applied and the host that contributed it, and the appearance provider paints it until the catalog answers. On start the appearance provider passes that snapshot's host synchronously into theme catalog resolution, and another host contributing the same id first does not replace the snapshot while its own host is still loading. The snapshot is dropped when that host's catalog reaches `"ready"` without the theme (via `usePluginCatalogStatus`, including hosts with `features.plugins === false`), once the hydrated host list no longer contains that host, or when switching away from a plugin theme (`resolveContributedTheme` in `packages/app/src/plugins/themes/index.ts`). The app then falls back to the default preference instead of painting the reserved slot's placeholder colors.
 
 Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
 

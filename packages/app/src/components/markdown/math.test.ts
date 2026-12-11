@@ -378,6 +378,30 @@ describe("math source adaptation — valid inline and display math", () => {
     );
   });
 
+  it("keeps multiline display math whole when a body line reads as a Markdown block marker", async () => {
+    // Alone on a line, "=" and "-" underline the lines above as a setext heading; "+ c" starts a list.
+    const body = ["\\underbrace{a}_{F/m}", "=", "\\frac{F}{\\rho V}", "-", "b", "+ c"];
+    const expected = "\\underbrace{a}_{F/m} = \\frac{F}{\\rho V} - b + c";
+    const sources = [
+      ["$$", ...body, "$$"].join("\n"),
+      ["\\[", ...body, "\\]"].join("\n"),
+      ["```math", ...body, "```"].join("\n"),
+      ["> $$", ...body.map((line) => `> ${line}`), "> $$"].join("\n"),
+    ];
+    for (const source of sources) {
+      const ast = await parseMarkdown(prepareMarkdownSource(source).render(), MATH_FLAGS);
+      const math = collectMathNodes(ast);
+      expect(math, source).toHaveLength(1);
+      expect(math[0].type).toBe("LatexMathDisplay");
+      expect(math[0].content.replace(/\s+/g, " ").trim(), source).toBe(expected);
+      expect(collectText(ast).trim(), source).toBe("");
+      expect(
+        collectNodes(ast).some((node) => node.type === "Heading" || node.type === "UnorderedList"),
+        source,
+      ).toBe(false);
+    }
+  });
+
   it("escapes internal unescaped $ inside \\(...\\), \\[...\\], and ```math", async () => {
     const paren = prepareMarkdownSource("\\(\\text{cost } $5\\)").render();
     expect(paren).toBe("$\\text{cost } \\$5$");
@@ -432,6 +456,6 @@ describe("math fast path invariants", () => {
     const rendered = prepareMarkdownSource(mathSource).render();
     expect(rendered).toContain("$E = mc^2$");
     expect(rendered).toContain("$a+b$");
-    expect(rendered).toContain("$$\nz = 1\n$$");
+    expect(rendered).toContain("$$z = 1$$");
   });
 });

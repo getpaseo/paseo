@@ -49,6 +49,7 @@ export const Route = createFileRoute("/{-$locale}/plugins/$owner_/$slug")({
     const authorPluginCount = pluginAuthorCount(registry.plugins, pluginOwner(plugin));
     return {
       plugin,
+      categories: registry.categories,
       installs: installsById[plugin.id] ?? plugin.installs ?? 0,
       now: registry.now,
       reviewPolicyUrl: registry.reviewPolicyUrl,
@@ -106,15 +107,17 @@ function TabButton({
       aria-selected={selected}
       onClick={handleClick}
       className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors ${
-        selected ? "bg-white/[0.1] text-foreground" : "text-muted-foreground hover:text-foreground"
+        selected
+          ? "bg-surface-active text-foreground"
+          : "text-muted-foreground hover:text-foreground"
       }`}
     >
       {label}
-      {dot ? <span className="h-1.5 w-1.5 rounded-full bg-[#db932e]" aria-hidden /> : null}
+      {dot ? <span className="h-1.5 w-1.5 rounded-full bg-dot-warning" aria-hidden /> : null}
       {badge !== undefined ? (
         <span
           className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
-            selected ? "bg-primary/25 text-accent-text" : "bg-white/[0.08] text-muted-foreground"
+            selected ? "bg-primary/25 text-accent-text" : "bg-surface-hover text-muted-foreground"
           }`}
         >
           {badge}
@@ -125,8 +128,16 @@ function TabButton({
 }
 
 function PluginPage() {
-  const { plugin, installs, now, reviewPolicyUrl, authorPluginCount, related, relatedInstalls } =
-    Route.useLoaderData();
+  const {
+    plugin,
+    categories,
+    installs,
+    now,
+    reviewPolicyUrl,
+    authorPluginCount,
+    related,
+    relatedInstalls,
+  } = Route.useLoaderData();
   const { t } = useTranslation();
   const locale = useLocale();
   const localize = useLocalizePath();
@@ -186,7 +197,7 @@ function PluginPage() {
         </div>
       </div>
 
-      <p className="mt-4 text-lg leading-relaxed text-white/70">{listing.description}</p>
+      <p className="mt-4 text-lg leading-relaxed text-muted-foreground">{listing.description}</p>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
         <div className="w-fit max-w-full">
@@ -197,7 +208,7 @@ function PluginPage() {
 
       <MediaGallery name={listing.name} media={pluginLocalizedMedia(plugin, locale)} />
 
-      <div className="mt-10 border-t border-white/10 pt-8">
+      <div className="mt-10 border-t border-hairline pt-8">
         <div className="mb-5 lg:hidden">
           <ScorecardGlanceCard
             plugin={plugin}
@@ -211,7 +222,7 @@ function PluginPage() {
             <div
               role="tablist"
               aria-label={listing.name}
-              className="mb-6 inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-card p-1"
+              className="mb-6 inline-flex items-center gap-1 rounded-full border border-hairline bg-card p-1"
             >
               <TabButton
                 id="overview"
@@ -240,6 +251,7 @@ function PluginPage() {
 
           <PluginDetailSidebar
             plugin={plugin}
+            categories={categories}
             now={now}
             authorPluginCount={authorPluginCount}
             scorecardActive={activeTab === "scorecard"}

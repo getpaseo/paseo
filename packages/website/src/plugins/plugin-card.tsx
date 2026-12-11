@@ -6,7 +6,16 @@ import { InstallCount } from "./install-count";
 import { pluginCardScreenshot } from "./thumbnails";
 import { pluginHref } from "./links";
 import { PluginTile } from "./plugin-tile";
-import { firstMediaImage, getAuthor, getCategory, type Plugin, pluginListing } from "./registry";
+import {
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
+  firstMediaImage,
+  getAuthor,
+  type Plugin,
+  type PluginCategory,
+  pluginListing,
+} from "./registry";
 
 export const PLUGIN_GRID_CLASS =
   "grid gap-x-4 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
@@ -17,7 +26,7 @@ function PluginShot({ plugin }: { plugin: Plugin }) {
   return (
     <div
       aria-hidden
-      className="aspect-[16/10] overflow-hidden rounded-xl border border-white/10 bg-white/[0.03] transition-colors group-hover:border-white/20"
+      className="aspect-[16/10] overflow-hidden rounded-xl border border-hairline bg-surface-subtle transition-colors group-hover:border-hairline-strong"
     >
       {url ? (
         <img
@@ -50,7 +59,7 @@ export function PluginCard({ plugin, children }: { plugin: Plugin; children?: Re
       <PluginShot plugin={plugin} />
       <div className="mt-3 flex items-center gap-2">
         <PluginTile plugin={plugin} size="xs" />
-        <p className="min-w-0 truncate text-sm font-medium text-white">{listing.name}</p>
+        <p className="min-w-0 truncate text-sm font-medium text-foreground">{listing.name}</p>
       </div>
       <p className="mt-2 line-clamp-2 min-h-10 break-words text-xs leading-5 text-muted-foreground">
         {listing.description}
@@ -72,28 +81,30 @@ export function PluginCard({ plugin, children }: { plugin: Plugin; children?: Re
 /** Ranked row for the directory's Most installed list. */
 export function PluginRankRow({
   plugin,
+  categories = FALLBACK_CATEGORIES,
   rank,
   installs,
 }: {
   plugin: Plugin;
+  categories?: readonly PluginCategory[];
   rank: number;
   installs: number;
 }) {
   const { t } = useTranslation();
   const listing = pluginListing(plugin, useLocale());
   const localize = useLocalizePath();
-  const category = getCategory(plugin.categories[0]);
+  const category = plugin.categories[0] ? findCategory(plugin.categories[0], categories) : null;
   return (
     <a
       href={localize(pluginHref(plugin.id))}
-      className="flex items-center gap-3 rounded-lg px-4 py-2.5 transition-colors hover:bg-white/[0.04]"
+      className="flex items-center gap-3 rounded-lg px-4 py-2.5 transition-colors hover:bg-surface-hover"
     >
       <span className="text-sm tabular-nums text-extra-muted-foreground">{rank}</span>
       <PluginTile plugin={plugin} size="sm" />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm text-white">{listing.name}</p>
+        <p className="truncate text-sm text-foreground">{listing.name}</p>
         <p className="truncate text-xs text-extra-muted-foreground">
-          {category && t(`plugins.categories.${category}.label`)}
+          {category && categoryLabel(category, t)}
         </p>
       </div>
       <span className="text-xs text-muted-foreground">

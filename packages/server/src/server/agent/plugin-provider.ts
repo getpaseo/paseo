@@ -88,7 +88,8 @@ import {
   formatProviderDiagnostic,
   type DiagnosticEntry,
 } from "./providers/diagnostic-utils.js";
-import { LaunchWrapUnsupportedError, ToolPolicyUnsupportedError } from "./provider-options.js";
+import { LaunchWrapUnsupportedError } from "./provider-options.js";
+import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -438,12 +439,7 @@ class ProviderRuntime {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
     const connection = await this.getConnection();
-    if (input.config.toolPolicy && !connection.capabilities.includes("permission.tool_policy")) {
-      throw new ToolPolicyUnsupportedError(
-        this.registration.id,
-        `Provider '${this.registration.id}' cannot preapprove exact MCP tools: its connection does not offer permission.tool_policy`,
-      );
-    }
+    input = { ...input, config: configFor(connection.capabilities, input.config) };
     requireProviderCapabilities(connection.capabilities, {
       type: "session.open",
       requestId: "capability-check",
@@ -1190,9 +1186,6 @@ function createPluginProviderDefinition(
     catalogRefresh: registration.catalogRefresh,
     defaultModeId: null,
     modes: [],
-    // Each connection negotiates permission.tool_policy, so the registry lets a policy through and
-    // ProviderRuntime.openSession refuses it with ToolPolicyUnsupportedError when it is not offered.
-    supportsExactMcpPreapproval: true,
     supportsLaunchWrap: registration.launchWrap === true,
     createClient,
   };
@@ -2293,6 +2286,7 @@ function agentCapabilities(capabilities: readonly string[]): AgentCapabilityFlag
     supportsDynamicModes: supports("session.configure"),
     supportsMcpServers: true,
     supportsNativePaseoTools: false,
+    supportsAppendSystemPrompt: true,
     supportsReasoningStream: true,
     supportsToolInvocations: true,
     supportsRewindConversation: supports("session.revert.conversation"),
@@ -2326,6 +2320,22 @@ function mapModel(
   };
 }
 
+// A hint for providers that can preapprove natively. The plugin contract carries MCP tools only.
+function providerToolPolicy(config: AgentSessionConfig): ProviderSessionConfig["toolPolicy"] {
+  const preapproved = preapprovedMcpTools(config.toolPolicy);
+  return preapproved.length > 0 ? { preapproved } : undefined;
+}
+
+/** Drops the hint for a connection that never offered to take it; the daemon still enforces it. */
+function configFor(
+  capabilities: ProviderConnection["capabilities"],
+  config: ProviderSessionConfig,
+): ProviderSessionConfig {
+  if (capabilities.includes("permission.tool_policy")) return config;
+  const { toolPolicy: _hint, ...rest } = config;
+  return rest;
+}
+
 function mapSessionConfig(
   config: AgentSessionConfig,
   launchContext: AgentLaunchContext | undefined,
@@ -2340,9 +2350,7 @@ function mapSessionConfig(
       ...(config.pluginAppendSystemPrompt ?? []),
     ),
     mcpServers: { ...config.mcpServers },
-    toolPolicy: config.toolPolicy
-      ? { preapproved: config.toolPolicy.preapproved.map((grant) => ({ ...grant })) }
-      : undefined,
+    toolPolicy: providerToolPolicy(config),
     model: config.model,
     mode: config.modeId,
     thinkingOption: config.thinkingOptionId,

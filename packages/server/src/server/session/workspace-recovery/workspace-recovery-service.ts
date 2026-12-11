@@ -140,7 +140,7 @@ export function createWorkspaceRecoveryService(deps: {
         kind: "unavailable",
         workspaceId,
         reason: "project_directory_missing",
-        message: "The source repository needed to restore this worktree no longer exists.",
+        message: "The source repository needed to unarchive this workspace no longer exists.",
       };
     }
 
@@ -275,7 +275,7 @@ export function createWorkspaceRecoveryService(deps: {
       if (!(await deps.isDirectory(recreatedWorkspacePath))) {
         throw new WorktreeRequestError({
           code: "unknown",
-          message: `Selected project directory is missing from the restored worktree: ${recreatedWorkspacePath}`,
+          message: `Selected project directory is missing from the recreated worktree: ${recreatedWorkspacePath}`,
         });
       }
     } catch (error) {
@@ -404,7 +404,7 @@ async function resolveRecoveryBase(repoRoot: string, recordedBase: string | null
     throw new WorktreeRequestError({
       code: "unknown",
       message:
-        "The saved base is unavailable and the repository has no default branch to restore from.",
+        "The saved base is unavailable and the repository has no default branch to unarchive from.",
     });
   }
   return defaultBranch;
