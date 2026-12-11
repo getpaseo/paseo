@@ -8,6 +8,7 @@ import {
   resolveWorktreeCreationIntent,
   type ResolveWorktreeCreationIntentDeps,
   UnsupportedForgeCheckoutTargetError,
+  worktreeUntrustedSource,
 } from "./resolve-worktree-creation-intent.js";
 
 interface GitHubHeadRefLookup {
@@ -482,5 +483,38 @@ describe("resolveWorktreeCreationIntent", () => {
     await expect(
       resolveWorktreeCreationIntent({ action: "checkout" }, repoRoot, deps),
     ).rejects.toBeInstanceOf(MissingCheckoutTargetError);
+  });
+
+  test("preserves untrustedSource attached to checkout-branch and branch-off intents", () => {
+    const forkSource = {
+      kind: "change_request" as const,
+      forge: "github",
+      number: 526,
+      headRepository: "therainisme/paseo",
+    };
+
+    expect(
+      worktreeUntrustedSource({
+        kind: "checkout-branch",
+        branchName: "therainisme/main",
+        untrustedSource: forkSource,
+      }),
+    ).toEqual(forkSource);
+
+    expect(
+      worktreeUntrustedSource({
+        kind: "branch-off",
+        baseBranch: "refs/heads/therainisme/main",
+        branchName: "followup",
+        untrustedSource: forkSource,
+      }),
+    ).toEqual(forkSource);
+
+    expect(
+      worktreeUntrustedSource({
+        kind: "checkout-branch",
+        branchName: "main",
+      }),
+    ).toBeUndefined();
   });
 });

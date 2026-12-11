@@ -46,17 +46,18 @@ Reload releases the old runtime before resuming its durable session: an idle pro
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
 replacement. Once closure succeeds, a failed resume leaves the durable agent closed and retryable.
 
-Idle resumable runtimes are collected after one hour without activity, checked once a minute.
-Collection releases the process and preserves the agent record, conversation, relationships, and
-provider session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in
-host config to disable automatic collection. The host setting applies immediately; config-file edits
-apply on reload. Disabling invalidates pending safety checks and close admission. A close already
-started finishes. Re-enabling keeps the existing idle timestamps.
+Settled resumable runtimes (`idle` or `error`) without pending work are collected after one hour
+without activity, checked once a minute. Collection releases the process and preserves the agent's
+persisted record, error attention and details, timeline, relationships, and resumable provider
+session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in host
+config to disable automatic collection. The host setting applies immediately; config-file edits apply
+on reload. Disabling invalidates pending safety checks and close admission. A close already started
+finishes. Re-enabling keeps the existing idle timestamps.
 
 Foreground runs, permissions and responses, queued deliveries, lifecycle operations, and working
 managed or native descendants prevent collection. Outstanding local or remote finish subscriptions
 also protect their caller, including registration, recovery and notification dispatch acknowledgment.
-An idle managed child can still own background work.
+A settled managed child can still own background work.
 
 The daemon baseline always applies. An optional provider `canStopRuntime()` adds a veto: false,
 errors and timeouts retain ownership, while true cannot override daemon blockers. Without a provider

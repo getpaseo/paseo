@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, test, vi } from "vitest";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import { exportPublicKey, generateKeyPair } from "@getpaseo/relay/e2ee";
-import { DaemonClient } from "./daemon-client.js";
+import { DaemonClient, DaemonConnectionError } from "./daemon-client.js";
 import { defaultWebSocketFactory } from "./daemon-client-websocket-transport.js";
 import {
   createEncryptedTransport,
@@ -101,7 +101,15 @@ describe("daemon-client transport helpers", () => {
     }));
 
     const transport = factory({ url: "ws://example.test" });
-    expect(() => transport.send("hello")).toThrow("WebSocket not open (readyState=3)");
+    let thrown: unknown;
+    try {
+      transport.send("hello");
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(DaemonConnectionError);
+    expect((thrown as DaemonConnectionError).code).toBe("DAEMON_CONNECTION_LOST");
+    expect((thrown as DaemonConnectionError).message).toBe("WebSocket not open (readyState=3)");
   });
 
   test("createWebSocketTransportFactory binds and unbinds event listeners", () => {

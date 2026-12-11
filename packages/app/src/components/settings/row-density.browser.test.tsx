@@ -21,6 +21,9 @@ afterEach(() => {
 });
 
 function openNothing() {}
+
+const LONG_INSTRUCTIONS =
+  "Write branch names in English. Keep titles under six words. Do not use em dashes ever.";
 function toggleNothing() {}
 
 function mountRows() {
@@ -72,6 +75,12 @@ function textNode(rowTestID: string, text: string): HTMLElement {
   );
   if (!found) throw new Error(`No text ${text}`);
   return found;
+}
+
+function chevronOf(rowTestID: string): DOMRect {
+  const glyph = element(rowTestID).querySelector('[data-icon="ChevronRight"]');
+  if (!(glyph?.parentElement instanceof HTMLElement)) throw new Error(`No chevron in ${rowTestID}`);
+  return glyph.parentElement.getBoundingClientRect();
 }
 
 function titleFontSize(rowTestID: string, label: string): number {
@@ -128,6 +137,45 @@ describe("settings row density", () => {
 
     expect(heightOf("long-summary-toggle")).toBe(heightOf("text-row"));
   });
+
+  it.each([
+    ["a phone", 360],
+    ["a desktop", 960],
+  ])(
+    "keeps a hinted row's chevron on the trailing rail and its summary within half the row on %s",
+    (_screen, width) => {
+      container = document.createElement("div");
+      container.style.width = `${width}px`;
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() =>
+        root?.render(
+          <SettingsCard>
+            <SettingsDetailRow label="Plain" onPress={openNothing} testID="plain-row" />
+            <SettingsDetailRow
+              label="Instructions"
+              hint="Applied to all generated metadata on this host"
+              summary={LONG_INSTRUCTIONS}
+              onPress={openNothing}
+              testID="hinted-summary"
+            />
+          </SettingsCard>,
+        ),
+      );
+
+      const rowElement = element("hinted-summary");
+      const row = rowElement.getBoundingClientRect();
+      const rail = row.right - Number.parseFloat(getComputedStyle(rowElement).paddingRight);
+      const summary = textNode("hinted-summary", LONG_INSTRUCTIONS).getBoundingClientRect();
+      // On the rail, give or take the chevron's 4px optical overhang.
+      expect(Math.abs(chevronOf("hinted-summary").right - rail)).toBeLessThanOrEqual(4);
+      expect(summary.width).toBeLessThanOrEqual(row.width / 2);
+      // The label column keeps its room: the title stays on one line.
+      expect(textNode("hinted-summary", "Instructions").getBoundingClientRect().height).toBe(
+        textNode("plain-row", "Plain").getBoundingClientRect().height,
+      );
+    },
+  );
 
   it("keeps a short summary beside the chevron on a wide card", () => {
     container = document.createElement("div");

@@ -2,6 +2,7 @@ import type { Route } from "@playwright/test";
 import { expect, type Page } from "../fixtures";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { wsRoutePatternForPort } from "./daemon-port";
+import { openPhoneHostsPicker, phoneFloatingControls } from "./phone-sidebar";
 import { readEvaluatedModules, recordModuleEvaluation } from "./module-evaluation";
 
 const DISABLE_DEFAULT_SEED_ONCE_KEY = "@paseo:e2e-disable-default-seed-once";
@@ -179,14 +180,14 @@ class StartupAssertions {
     this.page = page;
   }
 
+  /** The phone sidebar opens with the saved host in its Hosts picker and its own controls. */
   async expectsSavedHostShell(input: { serverId: string; label: string }): Promise<this> {
     await this.page.getByRole("button", { name: "Open menu", exact: true }).click();
-    await this.page.getByTestId("sidebar-hosts-trigger").click();
+    await expect(phoneFloatingControls(this.page).getByTestId("sidebar-settings")).toBeVisible();
+    await openPhoneHostsPicker(this.page);
     const hostRow = this.page.getByTestId(`sidebar-host-row-${input.serverId}`);
     await expect(hostRow).toBeVisible({ timeout: 15_000 });
     await expect(hostRow).toContainText(input.label);
-    await expect(this.page.getByTestId("sidebar-add-project")).toBeVisible();
-    await expect(this.page.getByTestId("sidebar-settings")).toBeVisible();
     await expect(this.page.getByTestId("welcome-screen")).toHaveCount(0);
     return this;
   }

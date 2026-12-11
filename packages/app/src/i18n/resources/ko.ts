@@ -98,6 +98,8 @@ export const ko: TranslationResources = {
       workspacePlaceholder: "워크스페이스 검색...",
       actionPlaceholder: "작업 검색...",
       searchingFiles: "파일 검색 중...",
+      searchingArchived: "보관함 검색 중…",
+      clearSearch: "검색 지우기",
       noMatches: "일치 항목 없음",
       actions: "작업",
       agent: "에이전트",
@@ -421,8 +423,18 @@ export const ko: TranslationResources = {
       otherPlaceholder: "기타...",
     },
     waitingOnAgents: "에이전트 대기 중",
+    agentHeartbeats: {
+      title: "하트비트",
+      pillOne: "하트비트 1개",
+      pillMany: "하트비트 {{count}}개",
+      next: "다음 {{time}}",
+      paused: "일시 중지됨",
+      runNow: "지금 실행",
+      pause: "일시 중지",
+      resume: "재개",
+      manage: "하트비트 관리",
+    },
     backgroundWork: {
-      heartbeat: "하트비트",
       pillOne: "백그라운드 작업 1개",
       pillMany: "백그라운드 작업 {{count}}개",
       notRunning: "더 이상 실행 중이 아님",
@@ -1312,6 +1324,8 @@ export const ko: TranslationResources = {
       projectUnavailable: "프로젝트를 더 이상 사용할 수 없습니다",
     },
     statusGroupAccessibility: "{{label}} 그룹",
+    heartbeatCount_one: "하트비트 {{count}}개",
+    heartbeatCount_other: "하트비트 {{count}}개",
     statusBucket: {
       needsInput: "입력 필요",
       failed: "실패",
@@ -1355,6 +1369,7 @@ export const ko: TranslationResources = {
         services: "서비스",
         labels: "레이블",
         waitingCount: "대기 수",
+        heartbeats: "하트비트",
         diff: "Diff 통계",
         timestamp: "마지막 활동",
       },
@@ -1374,7 +1389,6 @@ export const ko: TranslationResources = {
     },
     filterEmpty: {
       title: "일치하는 워크스페이스가 없습니다",
-      description: "워크스페이스를 보려면 사이드바 필터를 변경하거나 지우세요.",
       clear: "필터 지우기",
     },
     archived: {
@@ -1385,6 +1399,9 @@ export const ko: TranslationResources = {
     },
     pinned: {
       title: "고정됨",
+    },
+    plugins: {
+      title: "플러그인",
     },
     host: {
       noHost: "호스트 없음",
@@ -1397,6 +1414,7 @@ export const ko: TranslationResources = {
       hosts: "호스트",
       settings: "설정",
       closeSidebar: "사이드바 닫기",
+      more: "더 보기",
       moreActions: "추가 작업",
     },
     footer: {
@@ -1448,7 +1466,8 @@ export const ko: TranslationResources = {
       },
       empty: {
         title: "아직 프로젝트가 없습니다",
-        description: "시작하려면 프로젝트를 추가하세요",
+        addProjectDescription: "폴더 또는 저장소 열기",
+        importSessionDescription: "이전 에이전트 세션 계속하기",
       },
     },
     workspace: {
@@ -1799,26 +1818,6 @@ export const ko: TranslationResources = {
       loading: "데몬 로그 불러오는 중...",
       unavailable: "사용 가능한 데몬 로그가 없습니다.",
       loadFailed: "데몬 로그를 불러올 수 없습니다: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "프로젝트 추가",
-        description: "내 컴퓨터의 폴더를 엽니다",
-      },
-      importSession: {
-        title: "세션 가져오기",
-        description: "최근 외부 CLI 세션을 가져옵니다",
-      },
-      setupProviders: {
-        title: "프로바이더 설정",
-        description: "Claude Code, Codex 등을 구성합니다",
-      },
-      pairDevice: {
-        title: "기기 페어링",
-        description: "휴대폰을 이 데몬에 연결합니다",
-      },
     },
   },
   projectPicker: {
@@ -2547,6 +2546,7 @@ export const ko: TranslationResources = {
   },
   turnSummary: {
     details: "턴 세부 정보 보기",
+    working: "작업 중",
     sentBy: "{{name}}이(가) 보냄",
     showMore: "더 보기",
     showLess: "접기",
@@ -3178,6 +3178,7 @@ export const ko: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "순수 검정",
           auto: "시스템",
         },
@@ -3205,6 +3206,12 @@ export const ko: TranslationResources = {
           title: "푸터",
           description:
             "사이드바 하단에 표시할 행과 순서를 선택하세요. 프로젝트 추가와 아이콘 행은 항상 표시됩니다",
+        },
+        plugins: {
+          title: "플러그인",
+        },
+        more: {
+          title: "더 보기 메뉴",
         },
         moveUp: "위로 이동",
         moveDown: "아래로 이동",
@@ -3902,6 +3909,8 @@ export const ko: TranslationResources = {
         saving: "저장하는 중...",
         cancel: "취소",
       },
+      dangerZone: "위험 구역",
+      removeHint: "디스크의 파일을 삭제하지 않고 Paseo에서 이 프로젝트를 제거합니다",
     },
   },
   externalProtocolPrompt: {

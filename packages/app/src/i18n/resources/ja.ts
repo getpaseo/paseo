@@ -99,6 +99,8 @@ export const ja: TranslationResources = {
       workspacePlaceholder: "ワークスペースを検索...",
       actionPlaceholder: "アクションを検索...",
       searchingFiles: "ファイルを検索中...",
+      searchingArchived: "アーカイブを検索中…",
+      clearSearch: "検索をクリア",
       noMatches: "一致なし",
       actions: "アクション",
       agent: "エージェント",
@@ -425,8 +427,18 @@ export const ja: TranslationResources = {
       otherPlaceholder: "その他...",
     },
     waitingOnAgents: "エージェントを待機中",
+    agentHeartbeats: {
+      title: "ハートビート",
+      pillOne: "ハートビート 1 件",
+      pillMany: "ハートビート {{count}} 件",
+      next: "次回 {{time}}",
+      paused: "一時停止中",
+      runNow: "今すぐ実行",
+      pause: "一時停止",
+      resume: "再開",
+      manage: "ハートビートを管理",
+    },
     backgroundWork: {
-      heartbeat: "ハートビート",
       pillOne: "バックグラウンドタスク1件",
       pillMany: "バックグラウンドタスク{{count}}件",
       notRunning: "実行は終了しました",
@@ -1318,6 +1330,8 @@ export const ja: TranslationResources = {
       projectUnavailable: "このプロジェクトは利用できなくなりました",
     },
     statusGroupAccessibility: "{{label}} グループ",
+    heartbeatCount_one: "ハートビート {{count}} 件",
+    heartbeatCount_other: "ハートビート {{count}} 件",
     statusBucket: {
       needsInput: "入力待ち",
       failed: "失敗",
@@ -1361,6 +1375,7 @@ export const ja: TranslationResources = {
         services: "サービス",
         labels: "ラベル",
         waitingCount: "待機数",
+        heartbeats: "ハートビート",
         diff: "差分統計",
         timestamp: "最終アクティビティ",
       },
@@ -1380,8 +1395,6 @@ export const ja: TranslationResources = {
     },
     filterEmpty: {
       title: "一致するワークスペースがありません",
-      description:
-        "ワークスペースを表示するにはサイドバーのフィルターを変更またはクリアしてください。",
       clear: "フィルターをクリア",
     },
     archived: {
@@ -1392,6 +1405,9 @@ export const ja: TranslationResources = {
     },
     pinned: {
       title: "固定済み",
+    },
+    plugins: {
+      title: "プラグイン",
     },
     host: {
       noHost: "ホストなし",
@@ -1404,6 +1420,7 @@ export const ja: TranslationResources = {
       hosts: "ホスト",
       settings: "設定",
       closeSidebar: "サイドバーを閉じる",
+      more: "その他",
       moreActions: "その他のアクション",
     },
     footer: {
@@ -1455,7 +1472,8 @@ export const ja: TranslationResources = {
       },
       empty: {
         title: "プロジェクトがまだありません",
-        description: "始めるにはプロジェクトを追加してください",
+        addProjectDescription: "フォルダまたはリポジトリを開く",
+        importSessionDescription: "過去のエージェントセッションを続行",
       },
     },
     workspace: {
@@ -1793,26 +1811,6 @@ export const ja: TranslationResources = {
       loading: "デーモンログを読み込み中...",
       unavailable: "利用可能なデーモンログがありません。",
       loadFailed: "デーモンログの読み込みに失敗しました: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "プロジェクトを追加",
-        description: "マシン上のフォルダを開く",
-      },
-      importSession: {
-        title: "セッションをインポート",
-        description: "最近の外部CLIセッションを取り込む",
-      },
-      setupProviders: {
-        title: "プロバイダーをセットアップ",
-        description: "Claude Code、Codexなどを設定",
-      },
-      pairDevice: {
-        title: "デバイスをペアリング",
-        description: "このデーモンにスマートフォンを接続",
-      },
     },
   },
   projectPicker: {
@@ -2543,6 +2541,7 @@ export const ja: TranslationResources = {
   },
   turnSummary: {
     details: "ターンの詳細を表示",
+    working: "作業中",
     sentBy: "{{name}} から送信",
     showMore: "もっと見る",
     showLess: "折りたたむ",
@@ -3126,6 +3125,7 @@ export const ja: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "ピュアブラック",
           auto: "システム",
         },
@@ -3153,6 +3153,12 @@ export const ja: TranslationResources = {
           title: "フッター",
           description:
             "サイドバー下部に表示する行とその順序を選択します。プロジェクトを追加とアイコンの行は常に表示されます",
+        },
+        plugins: {
+          title: "プラグイン",
+        },
+        more: {
+          title: "「その他」メニュー",
         },
         moveUp: "上に移動",
         moveDown: "下に移動",
@@ -3853,6 +3859,8 @@ export const ja: TranslationResources = {
         saving: "保存中...",
         cancel: "キャンセル",
       },
+      dangerZone: "危険な操作",
+      removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
     },
   },
   externalProtocolPrompt: {

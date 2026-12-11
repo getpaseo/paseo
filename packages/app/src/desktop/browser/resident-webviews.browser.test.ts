@@ -240,6 +240,29 @@ describe("resident browser webviews", () => {
     expect(webview.parentElement.style.height).toBe("600px");
   });
 
+  it("uses a browser user agent without Electron or Paseo tokens", () => {
+    const userAgent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Paseo/0.20.3 Electron/44.2.0",
+      );
+    const webview = document.createElement("webview");
+
+    try {
+      prepareTestBrowser(webview, {
+        browserId: "browser-user-agent",
+        workspaceId: "workspace-user-agent",
+        initialUrl: "https://example.com",
+      });
+
+      expect(webview.getAttribute("useragent")).toBe(
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+      );
+    } finally {
+      userAgent.mockRestore();
+    }
+  });
+
   it("creates a resident webview for an agent-created unfocused tab", () => {
     const webview = ensureTestBrowser({
       browserId: "browser-agent",
