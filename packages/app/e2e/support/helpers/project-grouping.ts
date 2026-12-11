@@ -1,10 +1,29 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
-import { addConnectedHostsAndReload, waitForConnectedHost } from "./hosts";
+import {
+  addConnectedHostsAndReload,
+  openSidebarHostFilter,
+  toggleHostFilter,
+  waitForConnectedHost,
+} from "./hosts";
 import { openProjectSettings } from "./project-settings";
-import { selectSettingsHost } from "./settings";
+import {
+  goBackInSettings,
+  openCompactSidebarOverSettings,
+  openSettingsFromCompactSidebar,
+  selectSettingsHost,
+} from "./settings";
+import {
+  closeSidebarDisplayPreferences,
+  expectMobileAgentSidebarVisible,
+  expectWorkspaceListed,
+  openMobileAgentSidebar,
+  openSidebarProjectFilter,
+  toggleProjectFilter,
+} from "./sidebar";
 import { waitForSidebarHydration } from "./workspace-ui";
 import { buildProjectsSettingsRoute } from "@/utils/host-routes";
+import type { ProjectLinkPlacementRef } from "@/projects/local-project-links";
 
 const PROJECT_VISIBILITY_TIMEOUT = 30_000;
 
@@ -41,6 +60,87 @@ export async function openProjectDirectoryWithHosts(
     });
   }
   await waitForSidebarHydration(page);
+}
+
+export async function openWithLegacyProjectFilter(
+  page: Page,
+  input: Parameters<typeof openProjectDirectoryWithHosts>[1] & {
+    serverId: string;
+    projectKey: string;
+  },
+): Promise<void> {
+  await gotoAppShell(page);
+  await page.evaluate(
+    ({ serverId, projectKey }) => {
+      localStorage.setItem(
+        "sidebar-view",
+        JSON.stringify({
+          state: { groupMode: "none", hostFilters: [serverId], projectFilters: [projectKey] },
+          version: 8,
+        }),
+      );
+    },
+    { serverId: input.serverId, projectKey: input.projectKey },
+  );
+  await addConnectedHostsAndReload(page, input.hosts, { primaryLabel: input.primaryLabel });
+}
+
+async function readSavedProjectFilters(page: Page) {
+  return page.evaluate(() => {
+    const saved = localStorage.getItem("sidebar-view");
+    return saved ? JSON.parse(saved).state.projectFilters : [];
+  });
+}
+
+export async function expectProjectFilterIncludesPlacements(
+  page: Page,
+  placements: readonly ProjectLinkPlacementRef[],
+): Promise<void> {
+  await expect
+    .poll(() => readSavedProjectFilters(page), { timeout: PROJECT_VISIBILITY_TIMEOUT })
+    .toEqual(expect.arrayContaining(placements));
+}
+
+export async function switchSidebarHost(
+  page: Page,
+  fromServerId: string,
+  toServerId: string,
+): Promise<void> {
+  await openSidebarHostFilter(page);
+  await toggleHostFilter(page, toServerId);
+  await toggleHostFilter(page, fromServerId);
+  await closeSidebarDisplayPreferences(page);
+}
+
+export async function toggleSidebarProjectFilters(
+  page: Page,
+  projectKeys: readonly string[],
+): Promise<void> {
+  await openSidebarProjectFilter(page);
+  for (const key of projectKeys) await toggleProjectFilter(page, key);
+  await closeSidebarDisplayPreferences(page);
+}
+
+export async function expectSidebarProjectWorkspaces(
+  page: Page,
+  { visible, hidden }: { visible: readonly string[]; hidden: readonly string[] },
+): Promise<void> {
+  for (const name of visible) await expectWorkspaceListed(page, name);
+  for (const name of hidden) {
+    await expect(
+      page.locator('[data-testid^="sidebar-workspace-row-"]').filter({ hasText: name }),
+    ).toHaveCount(0);
+  }
+}
+
+export async function openProjectLinksFromSidebar(
+  page: Page,
+  project: { projectName: string; workspaceName: string },
+): Promise<void> {
+  await projectGroupWithWorkspace(page, project.projectName, project.workspaceName)
+    .locator('[data-testid^="sidebar-project-row-"]')
+    .click({ button: "right" });
+  await page.getByText("Link projects…", { exact: true }).click();
 }
 
 export async function expectProjectContainsWorkspaces(
@@ -114,10 +214,36 @@ export async function openGroupedProjectSettings(
 ): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/general$/);
-  await selectSettingsHost(page, input.serverId);
+  await openHostProjectsSettings(page, input.serverId);
+  await openProjectSettings(page, input.projectName);
+}
+
+export async function openHostProjectsSettings(page: Page, serverId: string): Promise<void> {
+  await selectSettingsHost(page, serverId);
   await page.locator('[data-testid="settings-host-section-projects"]:visible').click();
   await expect(page).toHaveURL(/\/settings\/hosts\/[^/]+\/projects$/);
+}
+
+export async function openCompactProjectSettings(
+  page: Page,
+  input: { serverId: string; projectName: string },
+): Promise<void> {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openMobileAgentSidebar(page);
+  await expectMobileAgentSidebarVisible(page);
+  await openSettingsFromCompactSidebar(page);
+  await openHostProjectsSettings(page, input.serverId);
   await openProjectSettings(page, input.projectName);
+}
+
+export async function returnToCompactSidebarFromProjectSettings(
+  page: Page,
+  serverId: string,
+): Promise<void> {
+  await goBackInSettings(page);
+  await expect(page).toHaveURL(buildProjectsSettingsRoute(serverId));
+  await goBackInSettings(page);
+  await openCompactSidebarOverSettings(page);
 }
 
 export async function openProjectsForSettingsHost(
