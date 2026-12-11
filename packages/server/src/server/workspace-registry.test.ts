@@ -6,6 +6,8 @@ import { beforeEach, afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { writeJsonFileAtomic } from "./atomic-file.js";
+import { resolveTitleChange, withTitleFields } from "./title-history.js";
+import { WorkspaceDirectory } from "./workspace-directory.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
@@ -503,6 +505,48 @@ describe("workspace registries", () => {
     expect(await workspaceRegistry.listAll()).toEqual([]);
   });
 
+  test("reports saved workspace title changes and nothing else", async () => {
+    await workspaceRegistry.initialize();
+    const changes: unknown[] = [];
+    workspaceRegistry.subscribeToTitleChanges((change) => changes.push(change));
+    const record = createPersistedWorkspaceRecord({
+      workspaceId: "workspace-titles",
+      projectId: "project-one",
+      cwd: "/tmp/repo",
+      kind: "local_checkout",
+      displayName: "main",
+      title: "First",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    });
+    await workspaceRegistry.upsert(record);
+    await workspaceRegistry.update("workspace-titles", (existing) => ({
+      ...existing,
+      pinnedAt: "2026-03-02T00:00:00.000Z",
+    }));
+    await workspaceRegistry.update("workspace-titles", (existing) => ({
+      ...existing,
+      title: "Second",
+      titleSource: "user",
+    }));
+    await workspaceRegistry.upsert({ ...record, title: "Third", titleSource: "automation" });
+
+    expect(changes).toEqual([
+      {
+        workspaceId: "workspace-titles",
+        previousTitle: "First",
+        title: "Second",
+        source: "user",
+      },
+      {
+        workspaceId: "workspace-titles",
+        previousTitle: "Second",
+        title: "Third",
+        source: "automation",
+      },
+    ]);
+  });
+
   test("preserves the first workspace archive and reports whether a queued archive applied", async () => {
     await workspaceRegistry.initialize();
     await workspaceRegistry.upsert(
@@ -660,6 +704,110 @@ describe("workspace registries", () => {
         labels: ["lbl_1"],
       },
     });
+  });
+
+  test("queued recovery holds publication after an archived user rename commits", async () => {
+    const renamedTitle = "My locked title";
+    const renameWriting = Promise.withResolvers<void>();
+    const releaseRename = Promise.withResolvers<void>();
+    const registry = new FileBackedWorkspaceRegistry(
+      path.join(tmpDir, "projects", "archive-recovery.json"),
+      logger,
+      {
+        async writeRecords(filePath, records) {
+          if (records.some((record) => record.archivedAt && record.title === renamedTitle)) {
+            renameWriting.resolve();
+            await releaseRename.promise;
+          }
+          await writeJsonFileAtomic(filePath, records);
+        },
+      },
+    );
+    const archived = createPersistedWorkspaceRecord({
+      workspaceId: "ws-archive-rename",
+      projectId: "proj-1",
+      cwd: tmpDir,
+      kind: "directory",
+      displayName: "Workspace",
+      title: "Old title",
+      archivedAt: "2026-03-01T00:00:00.000Z",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    });
+    const { workspaceId } = archived;
+    await registry.upsert(archived);
+    const directory = new WorkspaceDirectory({
+      logger,
+      projectRegistry: { list: async () => [] },
+      workspaceRegistry: registry,
+      getArchivingAt: () => null,
+      listAgentPayloads: async () => [],
+      workspaceLastUserMessageTimes: async () => new Map(),
+      listProviderSubagentActivity: async () => [],
+      listTerminalActivityContributions: async () => [],
+      isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => workspace.title ?? workspace.displayName,
+      buildWorkspaceDescriptor: async () => {
+        throw new Error("Workspace became visible before publication");
+      },
+    });
+    const activePublications: WorkspaceMutation[] = [];
+    registry.subscribeToMutations((event) => {
+      if (event.kind === "upsert" && !event.workspace.archivedAt) activePublications.push(event);
+    });
+    const publishing = Promise.withResolvers<void>();
+    const releasePublish = Promise.withResolvers<void>();
+    registry.subscribeBeforePublish(async () => {
+      publishing.resolve();
+      await releasePublish.promise;
+    });
+    const rename = registry.update(workspaceId, (current) =>
+      withTitleFields(current, resolveTitleChange(current, renamedTitle, { source: "user" })),
+    );
+    const deferToken = Symbol("archive-recovery");
+    let recovery: Promise<unknown> | undefined;
+    let publish: Promise<void> | undefined;
+    try {
+      await renameWriting.promise;
+      recovery = registry.update(workspaceId, (current) => ({ ...current, archivedAt: null }), {
+        publish: false,
+        deferToken,
+      });
+      expect(registry.isPublicationDeferred(workspaceId)).toBe(false);
+      releaseRename.resolve();
+      const [renamed, recovered] = await Promise.all([rename, recovery]);
+      expect(recovered).toMatchObject({
+        archivedAt: null,
+        title: renamedTitle,
+        titleSource: "user",
+        nameHistory: renamed?.nameHistory,
+      });
+      expect(registry.isPublicationDeferred(workspaceId)).toBe(true);
+      expect(await directory.buildDescriptorMap({ includeGitData: false })).toEqual(new Map());
+
+      let waiterSettled = false;
+      const waiter = registry.waitForDeferredPublication(workspaceId).then((waited) => {
+        waiterSettled = true;
+        return waited;
+      });
+      publish = registry.publishUpsert(archived, { deferToken });
+      await publishing.promise;
+      expect(waiterSettled).toBe(false);
+      expect(registry.isPublicationDeferred(workspaceId)).toBe(true);
+      expect(await directory.buildDescriptorMap({ includeGitData: false })).toEqual(new Map());
+      expect(activePublications).toEqual([]);
+
+      releasePublish.resolve();
+      await publish;
+      expect(await waiter).toBe(true);
+      expect(registry.isPublicationDeferred(workspaceId)).toBe(false);
+      expect(activePublications).toEqual([{ kind: "upsert", workspaceId, workspace: recovered }]);
+      expect(await registry.get(workspaceId)).toEqual(recovered);
+    } finally {
+      releaseRename.resolve();
+      releasePublish.resolve();
+      await Promise.allSettled([rename, recovery, publish]);
+    }
   });
 
   test("publishUpsert does not resurrect a workspace archived or removed while deferred", async () => {

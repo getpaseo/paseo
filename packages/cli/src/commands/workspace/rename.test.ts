@@ -52,4 +52,11 @@ describe("workspace rename arguments", () => {
       code: "commander.excessArguments",
     });
   });
+
+  it("is also reachable as `update`, with --force-user-title", () => {
+    const rename = createWorkspaceCommand().commands.find((command) => command.name() === "rename");
+
+    expect(rename?.aliases()).toContain("update");
+    expect(rename?.options.map((option) => option.long)).toContain("--force-user-title");
+  });
 });

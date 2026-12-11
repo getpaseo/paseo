@@ -1,3 +1,4 @@
+import type { TitleWriteOptions } from "./daemon-client-core.js";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 export type { TerminalReplayEvent, TerminalStreamEvent } from "./terminal-stream-router.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
@@ -235,7 +236,11 @@ export interface PaseoWorkspaceHandle {
   readonly terminals: PaseoWorkspaceTerminalActions;
   current(): PaseoWorkspace | null;
   refresh(options?: { requestId?: string }): Promise<PaseoWorkspace | null>;
-  setTitle(title: string | null, requestId?: string): Promise<{ title: string | null }>;
+  setTitle(
+    title: string | null,
+    requestId?: string,
+    options?: TitleWriteOptions,
+  ): Promise<{ title: string | null }>;
   /** Top-level keys replace; `null` removes the key. Needs a host with `entityMetadata`. */
   setMetadata(patch: Record<string, JsonValue>): Promise<void>;
   setPinned(pinned: boolean): Promise<{ pinnedAt: string | null }>;
@@ -1043,7 +1048,8 @@ function createWorkspaceHandleFactory(
       },
       current: () => current,
       refresh,
-      setTitle: (title, requestId) => daemonClient.setWorkspaceTitle(id, title, requestId),
+      setTitle: (title, requestId, options) =>
+        daemonClient.setWorkspaceTitle(id, title, requestId, options),
       setMetadata: async (patch) => {
         const metadata = await daemonClient.setWorkspaceMetadata(id, patch);
         if (current) current = { ...current, metadata };

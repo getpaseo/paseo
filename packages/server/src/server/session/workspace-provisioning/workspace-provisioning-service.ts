@@ -2,6 +2,7 @@ import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-ser
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
+import { initialTitleFields } from "../../title-history.js";
 import { basename, resolve } from "node:path";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
@@ -15,6 +16,7 @@ import {
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
   type ProjectRegistry,
+  type WorkspaceMutationContext,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
@@ -109,6 +111,26 @@ export class WorkspaceProvisioningError extends Error {
     );
     this.name = "WorkspaceProvisioningError";
   }
+}
+
+export async function mutateWorkspaceRecord(
+  workspaceRegistry: WorkspaceRegistry,
+  workspaceId: string,
+  updater: (workspace: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
+  context?: WorkspaceMutationContext,
+): Promise<PersistedWorkspaceRecord | null> {
+  if (
+    !Object.hasOwn(workspaceRegistry, "upsert") &&
+    typeof workspaceRegistry.update === "function"
+  ) {
+    return workspaceRegistry.update(workspaceId, updater, context);
+  }
+
+  const current = await workspaceRegistry.get(workspaceId);
+  if (!current) return null;
+  const next = updater(current);
+  if (!Object.is(next, current)) await workspaceRegistry.upsert(next, context);
+  return next;
 }
 
 export function createWorkspaceProvisioningService(deps: {
@@ -303,7 +325,7 @@ export function createWorkspaceProvisioningService(deps: {
         ...initialWorkspacePlacement({ source: "checkout", cwd: normalizedCwd, checkout }),
         baseBranch: baseMetadata?.baseRef ?? baseMetadata?.baseRefName ?? null,
         worktreeManagerPluginId: baseMetadata?.worktreeManagerPluginId ?? null,
-        title: title?.trim() || null,
+        ...initialTitleFields(title, timestamp),
         metadata: context?.metadata,
         ...(inheritedUntrustedSource ? { untrustedSource: inheritedUntrustedSource } : {}),
         createdAt: timestamp,
@@ -346,7 +368,7 @@ export function createWorkspaceProvisioningService(deps: {
         mainRepoRoot: repoRoot,
       }),
       worktreeManagerPluginId: input.worktreeManagerPluginId ?? null,
-      title: input.title,
+      ...initialTitleFields(input.title, timestamp),
       metadata: input.metadata,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -489,10 +511,10 @@ export function createWorkspaceProvisioningService(deps: {
     };
   }
 
-  async function syncUnarchivedCheckoutUntrustedSource(
+  function applyUnarchivedCheckoutUntrustedSource(
     workspace: PersistedWorkspaceRecord,
-  ): Promise<PersistedWorkspaceRecord> {
-    const resolved = await resolveCheckoutUntrustedSource(workspace.worktreeRoot ?? workspace.cwd);
+    resolved: Awaited<ReturnType<typeof resolveCheckoutUntrustedSource>>,
+  ): PersistedWorkspaceRecord {
     if (!resolved.hasEvidence) {
       return workspace;
     }
@@ -510,37 +532,40 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function resolveRestoredAutoArchiveChangeRequestUrl(
     workspace: PersistedWorkspaceRecord,
-  ): Promise<string | null> {
-    if (!workspace.archivedAt) {
-      return workspace.autoArchivedChangeRequestUrl;
-    }
+  ): Promise<string | undefined> {
+    if (!workspace.archivedAt) return undefined;
     const snapshot = await workspaceGitService.getSnapshot(workspace.cwd, {
       force: true,
       includeForge: true,
       reason: "workspace-restore-auto-archive-latch",
     });
-    return snapshot.forge.pullRequest?.isMerged
-      ? snapshot.forge.pullRequest.url
-      : workspace.autoArchivedChangeRequestUrl;
+    return snapshot.forge.pullRequest?.isMerged ? snapshot.forge.pullRequest.url : undefined;
   }
 
   async function commitUnarchivedWorkspaceAndAgents(input: {
     workspace: PersistedWorkspaceRecord;
-    next: PersistedWorkspaceRecord | null;
+    restore: ((current: PersistedWorkspaceRecord) => PersistedWorkspaceRecord) | null;
     archivedAt: string | null;
   }): Promise<PersistedWorkspaceRecord> {
-    const { workspace, next, archivedAt } = input;
+    const { workspace, restore, archivedAt } = input;
     const deferPublish = Boolean(
-      archivedAt && workspaceRegistry.publishUpsert && (next || workspaceRegistry.deferBroadcast),
+      archivedAt &&
+      workspaceRegistry.publishUpsert &&
+      (restore || workspaceRegistry.deferBroadcast),
     );
     const deferToken = deferPublish ? Symbol("workspace-unarchive") : undefined;
-    if (next) {
+    let committed = workspace;
+    if (restore) {
       // Persist the recovered workspace before unarchiving agents so a failed write leaves
       // agents archived for retry, while deferring broadcast until agents finish unarchiving.
-      await workspaceRegistry.upsert(
-        next,
+      const recovered = await mutateWorkspaceRecord(
+        workspaceRegistry,
+        workspace.workspaceId,
+        restore,
         deferPublish ? { publish: false, deferToken } : undefined,
       );
+      if (!recovered) throw new Error(`Unknown workspace: ${workspace.workspaceId}`);
+      committed = recovered;
     } else if (deferPublish && deferToken) {
       // Canceled mid-teardown undo: the workspace record is still active, so keep it visible
       // in WorkspaceDirectory reads for other clients while holding `workspace_update`
@@ -557,11 +582,12 @@ export function createWorkspaceProvisioningService(deps: {
         });
       } finally {
         if (deferPublish) {
-          await workspaceRegistry.publishUpsert?.(next ?? workspace, { deferToken });
+          committed = (await workspaceRegistry.get(workspace.workspaceId)) ?? committed;
+          await workspaceRegistry.publishUpsert?.(committed, { deferToken });
         }
       }
     }
-    return next ?? workspace;
+    return committed;
   }
 
   async function ensureWorkspaceRecordUnarchived(
@@ -577,18 +603,30 @@ export function createWorkspaceProvisioningService(deps: {
         : null;
     const autoArchivedChangeRequestUrl =
       await resolveRestoredAutoArchiveChangeRequestUrl(workspace);
-    let next: PersistedWorkspaceRecord | null = null;
+    let restore: ((current: PersistedWorkspaceRecord) => PersistedWorkspaceRecord) | null = null;
     if (workspace.archivedAt) {
-      const placementUpdate = reconcileWorkspacePlacement({
-        workspace,
-        checkout,
-        updatedAt: timestamp,
-      });
-      next = {
-        ...(await syncUnarchivedCheckoutUntrustedSource(placementUpdate?.workspace ?? workspace)),
-        archivedAt: null,
-        autoArchivedChangeRequestUrl,
-        updatedAt: timestamp,
+      const observed =
+        reconcileWorkspacePlacement({ workspace, checkout, updatedAt: timestamp })?.workspace ??
+        workspace;
+      const untrusted = await resolveCheckoutUntrustedSource(observed.worktreeRoot ?? observed.cwd);
+      restore = (current) => {
+        if (!current.archivedAt) return current;
+        const updatedAt = new Date().toISOString();
+        const placed =
+          reconcileWorkspacePlacement({ workspace: current, checkout, updatedAt })?.workspace ??
+          current;
+        const { worktreeManagerPluginId: _previous, ...withoutManager } =
+          applyUnarchivedCheckoutUntrustedSource(placed, untrusted);
+        return {
+          ...withoutManager,
+          ...(workspace.worktreeManagerPluginId
+            ? { worktreeManagerPluginId: workspace.worktreeManagerPluginId }
+            : {}),
+          archivedAt: null,
+          autoArchivedChangeRequestUrl:
+            autoArchivedChangeRequestUrl ?? current.autoArchivedChangeRequestUrl,
+          updatedAt,
+        };
       };
     }
     if (project.archivedAt || workspace.archivedAt) {
@@ -614,7 +652,7 @@ export function createWorkspaceProvisioningService(deps: {
         });
       }
     }
-    return commitUnarchivedWorkspaceAndAgents({ workspace, next, archivedAt });
+    return commitUnarchivedWorkspaceAndAgents({ workspace, restore, archivedAt });
   }
 
   async function refreshWorkspaceRecord(
@@ -625,14 +663,19 @@ export function createWorkspaceProvisioningService(deps: {
     if (project && !project.archivedAt) {
       await refreshProjectKind(project, workspace.cwd, checkout ?? undefined);
     }
-    const update = reconcileWorkspacePlacement({
-      workspace,
-      checkout,
-      updatedAt: new Date().toISOString(),
-    });
-    if (!update) return workspace;
-    await workspaceRegistry.upsert(update.workspace);
-    return update.workspace;
+    const updatedAt = new Date().toISOString();
+    if (!reconcileWorkspacePlacement({ workspace, checkout, updatedAt })) {
+      return (await workspaceRegistry.get(workspace.workspaceId)) ?? workspace;
+    }
+    return (
+      (await mutateWorkspaceRecord(workspaceRegistry, workspace.workspaceId, (current) => {
+        if (current.archivedAt) return current;
+        return (
+          reconcileWorkspacePlacement({ workspace: current, checkout, updatedAt })?.workspace ??
+          current
+        );
+      })) ?? workspace
+    );
   }
 
   async function refreshProjectKind(

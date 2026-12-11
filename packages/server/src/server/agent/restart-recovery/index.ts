@@ -12,10 +12,23 @@ export function createRestartRecovery(deps: Dependencies) {
   const eligible = async (record: StoredAgentRecord) =>
     !record.archivedAt && !record.internal && !record.owner && (await deps.eligible(record));
   async function resume(agentId: string) {
-    const record = await deps.storage.get(agentId);
-    if (!record?.resumeOnStartup) return;
-    await deps.storage.upsert({ ...record, resumeOnStartup: false });
-    if (!deps.settings().enabled || !(await eligible(record))) return;
+    const { storage } = deps;
+    let claimed = false;
+    const clearPending = (current: StoredAgentRecord): StoredAgentRecord => {
+      if (!current.resumeOnStartup) return current;
+      claimed = true;
+      return { ...current, resumeOnStartup: false };
+    };
+    let record: StoredAgentRecord | null;
+    if (!Object.hasOwn(storage, "upsert") && typeof storage.updateIfPresent === "function") {
+      record = await storage.updateIfPresent(agentId, clearPending);
+    } else {
+      const current = await storage.get(agentId);
+      if (!current) return;
+      record = clearPending(current);
+      if (claimed) await storage.upsert(record);
+    }
+    if (!claimed || !record || !deps.settings().enabled || !(await eligible(record))) return;
     await deps.dispatch(agentId, deps.settings().prompt);
   }
   return {

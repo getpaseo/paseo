@@ -10,6 +10,7 @@ import {
   type AttemptFirstAgentBranchAutoNameResult,
 } from "./paseo-worktree-service.js";
 import type { GitMutationService } from "./session/git-mutation/git-mutation-service.js";
+import { isTitleLocked, resolveTitleChange, withTitleFields } from "./title-history.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 import {
@@ -181,13 +182,15 @@ export class WorkspaceAutoName {
     input: { title: string; branch?: string | null; promptTitle?: string | null },
   ): Promise<void> {
     await this.workspaceRegistry.update(workspaceId, (current) => {
-      let title = current.title;
-      if (!title || (input.promptTitle && title === input.promptTitle)) {
-        title = input.title;
-      }
+      const write = { source: "automation" as const };
+      const replaceable =
+        !current.title || (input.promptTitle && current.title === input.promptTitle);
+      const titled =
+        replaceable && !isTitleLocked(current, write)
+          ? withTitleFields(current, resolveTitleChange(current, input.title, write))
+          : current;
       return {
-        ...current,
-        title,
+        ...titled,
         ...(input.branch ? { branch: input.branch } : {}),
         updatedAt: new Date().toISOString(),
       };

@@ -9137,6 +9137,67 @@ test("workspace.title.set.request with whitespace-only title clears the title", 
   expect(workspaces.get(workspace.workspaceId)?.title).toBeNull();
 });
 
+test("workspace.title.set.request protects a title the user set", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) }),
+  );
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-1",
+    projectId: "proj-1",
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    title: "My name",
+    titleSource: "user",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspaces = new Map([[workspace.workspaceId, workspace]]);
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values());
+  session.workspaceRegistry.get = async (id: string) => workspaces.get(id) ?? null;
+  session.workspaceRegistry.update = async (id, updater) => {
+    const existing = workspaces.get(id);
+    if (!existing) return null;
+    const updated = updater(existing);
+    workspaces.set(id, updated);
+    return updated;
+  };
+  const rename = async (
+    requestId: string,
+    write: { titleSource?: "user" | "automation"; allowOverwriteUserTitle?: boolean },
+  ) => {
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "workspace.title.set.request",
+      workspaceId: workspace.workspaceId,
+      title: requestId,
+      requestId,
+      ...write,
+    });
+    return findByType(emitted, "workspace.title.set.response")?.payload;
+  };
+
+  // A client that sends no source counts as automation.
+  expect(await rename("unattributed", {})).toMatchObject({
+    accepted: false,
+    errorCode: "title_locked",
+  });
+  expect(workspaces.get("ws-1")).toEqual(workspace);
+
+  expect(await rename("by-user", { titleSource: "user" })).toMatchObject({ accepted: true });
+  expect(await rename("forced", { allowOverwriteUserTitle: true })).toMatchObject({
+    accepted: true,
+  });
+  expect(workspaces.get("ws-1")).toMatchObject({ title: "forced", titleSource: "automation" });
+  expect(workspaces.get("ws-1")?.nameHistory?.map((entry) => entry.name)).toEqual([
+    "My name",
+    "by-user",
+    "forced",
+  ]);
+});
+
 test("workspace.title.set.request returns accepted=false when workspace is not found", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = asTestSession(
