@@ -190,6 +190,18 @@ function isAllowedDependencySpec({
   return false;
 }
 
+function collectOverrideEntries(overrides, prefix = "", results = []) {
+  for (const [key, value] of Object.entries(overrides ?? {})) {
+    const label = prefix ? `${prefix} > ${key}` : key;
+    if (typeof value === "string") {
+      results.push({ label, version: value });
+    } else if (value && typeof value === "object") {
+      collectOverrideEntries(value, label, results);
+    }
+  }
+  return results;
+}
+
 test("repo .npmrc enforces save-exact=true", () => {
   const npmrcPath = path.join(repoRoot, ".npmrc");
   assert.equal(existsSync(npmrcPath), true, "root .npmrc must exist");
@@ -242,6 +254,11 @@ test("all root, workspace, and package dependencies use exact pinned versions", 
         ) {
           violations.push(`${relativePath} ${section}: ${name}@${version}`);
         }
+      }
+    }
+    for (const { label, version } of collectOverrideEntries(manifest.overrides)) {
+      if (!exactVersion.test(version)) {
+        violations.push(`${relativePath} overrides: ${label}@${version}`);
       }
     }
   }

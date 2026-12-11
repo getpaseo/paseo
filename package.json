@@ -164,14 +164,14 @@
     "@electron/get@^3.0.0": {
       "semver@^6": "6.3.1"
     },
-    "expo": "~57.0.30",
-    "expo-router": "~57.0.28",
+    "expo": "57.0.30",
+    "expo-router": "57.0.28",
     "lightningcss": "1.30.1",
     "pkijs": "3.4.2",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "react-native": "0.86.3",
-    "react-native-gesture-handler": "~2.32.0",
+    "react-native-gesture-handler": "2.32.0",
     "react-native-reanimated": "4.5.5",
     "react-native-worklets": "0.10.4",
     "tiny-async-pool": {
