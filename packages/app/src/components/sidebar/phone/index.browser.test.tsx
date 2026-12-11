@@ -462,4 +462,46 @@ describe("Phone sidebar top line", () => {
     )!;
     expect(restoredCapsule.getBoundingClientRect().width).toBeCloseTo(88, 1);
   });
+
+  it("shrinks the logo slot instead of pushing the top capsule past the edge in narrow drawers", async () => {
+    setPointerMode("touch");
+    await page.viewport(180, 360);
+    await expect.poll(() => Dimensions.get("window").width).toBe(180);
+    usePanelStore.getState().showMobileAgentList();
+    useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+    useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: false });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    container.style.cssText = "width:180px;height:360px;position:relative";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <AppProviders queryClient={queryClient}>
+          <LayoutProviders>
+            <MobilePanelsProvider>
+              <HarnessShell>
+                <LeftSidebar active />
+              </HarnessShell>
+            </MobilePanelsProvider>
+          </LayoutProviders>
+        </AppProviders>,
+      );
+    });
+    mounted.push({ root, container });
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-hosts-trigger"]') !== null)
+      .toBe(true);
+
+    const capsuleRect = container
+      .querySelector<HTMLElement>('[data-testid="sidebar-phone-top-capsule"]')!
+      .getBoundingClientRect();
+    const logoRect = container
+      .querySelector<HTMLElement>('[data-testid="sidebar-phone-logo"]')!
+      .getBoundingClientRect();
+    expect(capsuleRect.right).toBeLessThanOrEqual(180);
+    expect(capsuleRect.right).toBeCloseTo(180 - 16, 1);
+    expect(logoRect.right).toBeLessThanOrEqual(capsuleRect.left);
+  });
 });

@@ -8,6 +8,14 @@ export function phoneFloatingControls(page: Page): Locator {
   return page.locator('[data-testid="sidebar-floating-controls"]:visible');
 }
 
+/** Opens the Hosts picker from the compact sidebar's top-right capsule using its button role. */
+export async function openPhoneHostsPicker(page: Page): Promise<void> {
+  await page
+    .getByTestId("sidebar-phone-top-capsule")
+    .getByRole("button", { name: "Hosts", exact: true })
+    .click();
+}
+
 export function phoneMoreSheet(page: Page): Locator {
   // The menu engine puts a sheet's testID on its content, suffixed `-content`.
   return page.getByTestId("sidebar-more-sheet-content");

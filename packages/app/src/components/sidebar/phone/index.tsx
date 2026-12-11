@@ -174,7 +174,11 @@ export const PhoneListTopView = memo(function PhoneListTopView({
           <View style={styles.logoSlot} aria-hidden testID="sidebar-phone-logo">
             <PaseoLockup height={LOCKUP_HEIGHT} />
           </View>
-          <FloatingCapsule floating={false} testID="sidebar-phone-top-capsule">
+          <FloatingCapsule
+            floating={false}
+            style={styles.topCapsule}
+            testID="sidebar-phone-top-capsule"
+          >
             {showDisplayMenu ? <SidebarDisplayPreferencesMenu variant="capsule" /> : null}
             <PhoneHostsButton
               onAddHost={actions.onAddHost}
@@ -214,11 +218,18 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: theme.spacing[2],
     paddingLeft: theme.spacing[4],
     paddingRight: FLOATING_RAIL + rightInset,
   }),
   logoSlot: {
     // Optical: pulls the 22pt lockup left so the butterfly's visible ink sits on the 16pt rail.
     marginLeft: -LOCKUP_INK_LEFT_OFFSET,
+    flexShrink: 1,
+    minWidth: 0,
+    overflow: "hidden",
+  },
+  topCapsule: {
+    flexShrink: 0,
   },
 }));

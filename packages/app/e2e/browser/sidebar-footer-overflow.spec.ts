@@ -20,7 +20,11 @@ import {
 } from "../support/helpers/hosts";
 import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { openCompactSidebar } from "../support/helpers/usage-sidebar-item";
-import { expectPhoneMoreRows, openPhoneMoreSheet } from "../support/helpers/phone-sidebar";
+import {
+  expectPhoneMoreRows,
+  openPhoneHostsPicker,
+  openPhoneMoreSheet,
+} from "../support/helpers/phone-sidebar";
 
 // These lines hold all six actions: the Usage icon is in the line while the Usage item is off.
 test.beforeEach(async ({ page }) => {
@@ -124,7 +128,7 @@ test.describe("Hosts from More on a short, narrow phone", () => {
       })),
     );
     await openCompactSidebar(page);
-    await page.getByTestId("sidebar-hosts-trigger").click();
+    await openPhoneHostsPicker(page);
     const addHost = page.getByTestId("sidebar-host-add");
     await addHost.scrollIntoViewIfNeeded();
     await expect(page.getByTestId("sidebar-host-row-overflow-host-9")).toBeVisible();
@@ -135,7 +139,7 @@ test.describe("Hosts from More on a short, narrow phone", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByText("Add connection", { exact: true })).toBeHidden();
 
-    await page.getByTestId("sidebar-hosts-trigger").click();
+    await openPhoneHostsPicker(page);
     await manageHostsButton(page).click();
     await expectHostsSettingsOpen(page);
   });
