@@ -4,6 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   clampTreeRailWidth,
   clampSidebarWidth,
+  updatePanelPathCatalog,
   DEFAULT_TREE_RAIL_WIDTH,
   dropOverlayAgentList,
   DEFAULT_SIDEBAR_WIDTH,
@@ -121,7 +122,7 @@ function dockAgentListPatch(state: PanelState): Pick<PanelState, "desktop" | "mo
 
 export const usePanelStore = create<PanelState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       // Mobile always starts at agent view
       mobilePanel: { target: "agent", revision: 0 },
 
@@ -224,31 +225,29 @@ export const usePanelStore = create<PanelState>()(
           return next === state.mobilePanel ? state : { mobilePanel: next };
         }),
 
-      setExpandedPathsForWorkspace: (workspaceKey, paths) =>
-        set((state) => {
-          const currentPaths = state.expandedPathsByWorkspace[workspaceKey] ?? ["."];
-          const nextPaths = typeof paths === "function" ? paths(currentPaths) : paths;
-          return {
-            expandedPathsByWorkspace: {
-              ...state.expandedPathsByWorkspace,
-              [workspaceKey]: nextPaths,
-            },
-          };
-        }),
-      setDiffCollapsedFoldersForWorkspace: (workspaceKey, dirPaths) =>
-        set((state) => ({
-          diffCollapsedFoldersByWorkspace: {
-            ...state.diffCollapsedFoldersByWorkspace,
-            [workspaceKey]: dirPaths,
-          },
-        })),
-      setCollapsedFilePathsForWorkspace: (workspaceKey, paths) =>
-        set((state) => ({
-          collapsedFilePathsByWorkspace: {
-            ...state.collapsedFilePathsByWorkspace,
-            [workspaceKey]: paths,
-          },
-        })),
+      setExpandedPathsForWorkspace: (workspaceKey, paths) => {
+        const catalog = get().expandedPathsByWorkspace;
+        const nextPaths =
+          typeof paths === "function" ? paths(catalog[workspaceKey] ?? ["."]) : paths;
+        const expandedPathsByWorkspace = updatePanelPathCatalog(catalog, workspaceKey, nextPaths);
+        if (expandedPathsByWorkspace) set({ expandedPathsByWorkspace });
+      },
+      setDiffCollapsedFoldersForWorkspace: (workspaceKey, dirPaths) => {
+        const diffCollapsedFoldersByWorkspace = updatePanelPathCatalog(
+          get().diffCollapsedFoldersByWorkspace,
+          workspaceKey,
+          dirPaths,
+        );
+        if (diffCollapsedFoldersByWorkspace) set({ diffCollapsedFoldersByWorkspace });
+      },
+      setCollapsedFilePathsForWorkspace: (workspaceKey, paths) => {
+        const collapsedFilePathsByWorkspace = updatePanelPathCatalog(
+          get().collapsedFilePathsByWorkspace,
+          workspaceKey,
+          paths,
+        );
+        if (collapsedFilePathsByWorkspace) set({ collapsedFilePathsByWorkspace });
+      },
       setSidebarWidth: (width) => set({ sidebarWidth: clampSidebarWidth(width) }),
       setExplorerSortOption: (option) => set({ explorerSortOption: option }),
       toggleExplorerShowHiddenFiles: () =>

@@ -157,6 +157,21 @@ export const PanelPersistedStateSchema = z.strictObject({
   fileTreeVisible: z.boolean().optional(),
 });
 
+export function updatePanelPathCatalog(
+  catalog: Record<string, string[]>,
+  workspaceKey: string,
+  paths: string[],
+): Record<string, string[]> | undefined {
+  const previous = catalog[workspaceKey];
+  if (
+    previous === paths ||
+    (previous?.length === paths.length && paths.every((path, index) => path === previous[index]))
+  ) {
+    return undefined;
+  }
+  return { ...catalog, [workspaceKey]: paths };
+}
+
 type MigratablePanelState = z.infer<typeof PanelPersistedStateSchema>;
 
 function migratePanelDesktopFocusMode(state: MigratablePanelState): void {
