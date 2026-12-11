@@ -3,7 +3,7 @@ import {
   MessageContentStream,
   type AssistantMessageContentChunk,
 } from "../message-content-stream.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve as resolvePath } from "node:path";
@@ -135,6 +135,14 @@ const DEFAULT_PI_THINKING_LEVEL: PiThinkingLevel = "medium";
 const PI_BINARY_COMMAND = process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi";
 const PASEO_PI_TREE_EXTENSION_COMMAND = "paseo_tree";
 const PASEO_PI_CAPTURE_EXTENSION_COMMAND = "paseo_capture_entries";
+/**
+ * MCP 探测缓存（issue #10133）：`detectMcpSupport` 为了读一次命令表要完整起一个
+ * Pi 进程（实测 ~2s），而答案只取决于启动输入（二进制 / cwd / env / wrap）。
+ * 同一组输入的 create 与 resume 复用同一个 Promise；5 分钟 TTL + 上限 20 条，
+ * Pi 升级或扩展集变化最多 5 分钟后生效。失败/不支持不缓存（见下）。
+ */
+const MCP_SUPPORT_CACHE_TTL_MS = 5 * 60_000;
+const MCP_SUPPORT_CACHE_MAX = 20;
 const PASEO_PI_REWIND_ENTRY_TYPE = "paseo_rewind";
 const PASEO_PI_ENTRY_CAPTURE_MARKER = "PASEO_ENTRY_CAPTURE";
 const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
@@ -836,6 +844,24 @@ function isPiBuiltinMcpCommand(command: PiRpcSlashCommand): boolean {
     command.name === "mcp" &&
     command.sourceInfo?.path === "builtin:mcp"
   );
+}
+
+function mcpSupportCacheKey(
+  command: string,
+  probe: Pick<PiStartSessionInput, "cwd" | "env" | "wrap">,
+): string {
+  const env = probe.env ?? {};
+  const envHash = createHash("sha256")
+    .update(
+      Object.keys(env)
+        .sort()
+        .map((key) => `${key}=${env[key] ?? ""}`)
+        .join("\n"),
+    )
+    .digest("hex")
+    .slice(0, 16);
+  const wrap = probe.wrap ? JSON.stringify(probe.wrap) : "";
+  return `${command}\u0000${probe.cwd}\u0000${envHash}\u0000${wrap}`;
 }
 
 function withPiCapabilities(supportsMcpServers: boolean): AgentCapabilityFlags {
@@ -2784,6 +2810,11 @@ export class PiRpcAgentClient implements AgentClient {
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly runtime?: PiRuntime;
   private readonly usagePollScheduler?: PiUsagePollScheduler;
+  /** 见 MCP_SUPPORT_CACHE_TTL_MS。key = 二进制 + cwd + env 哈希 + wrap。 */
+  private readonly mcpSupportCache = new Map<
+    string,
+    { at: number; value: Promise<PiMcpInjection["kind"] | null> }
+  >();
 
   constructor(options: PiRpcAgentClientOptions) {
     this.provider = PI_PROVIDER;
@@ -3112,6 +3143,32 @@ export class PiRpcAgentClient implements AgentClient {
   }
 
   private async detectMcpSupport(
+    probe: Pick<PiStartSessionInput, "cwd" | "env" | "wrap">,
+    runtime: PiRuntime,
+  ): Promise<PiMcpInjection["kind"] | null> {
+    const launch = await this.resolvePiLaunch();
+    const key = mcpSupportCacheKey(launch.command, probe);
+    const now = Date.now();
+    const hit = this.mcpSupportCache.get(key);
+    if (hit && now - hit.at < MCP_SUPPORT_CACHE_TTL_MS) {
+      return hit.value;
+    }
+    const value = this.probeMcpSupport(probe, runtime);
+    this.mcpSupportCache.set(key, { at: now, value });
+    // 只缓存正结果：进程起不来是暂时的，缓存 null 会让 MCP 工具静默消失。
+    void value
+      .then((kind) => {
+        if (kind === null) this.mcpSupportCache.delete(key);
+      })
+      .catch(() => this.mcpSupportCache.delete(key));
+    if (this.mcpSupportCache.size > MCP_SUPPORT_CACHE_MAX) {
+      const oldest = [...this.mcpSupportCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+      if (oldest) this.mcpSupportCache.delete(oldest[0]);
+    }
+    return value;
+  }
+
+  private async probeMcpSupport(
     probe: Pick<PiStartSessionInput, "cwd" | "env" | "wrap">,
     runtime: PiRuntime,
   ): Promise<PiMcpInjection["kind"] | null> {

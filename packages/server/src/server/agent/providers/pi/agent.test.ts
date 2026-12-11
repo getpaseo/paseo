@@ -5070,3 +5070,50 @@ test("Pi image rendering preserves turn ownership across an interrupt and follow
   native.finishTurn();
   await events.nextTurnCompletion();
 });
+
+describe("PiRpcAgentClient MCP support probe cache (#10133)", () => {
+  const builtinMcpCommand = {
+    name: "mcp",
+    source: "extension" as const,
+    sourceInfo: { path: "builtin:mcp" },
+  };
+
+  type Detect = (
+    probe: { cwd: string; env?: Record<string, string>; wrap?: unknown },
+    runtime: FakePi,
+  ) => Promise<string | null>;
+
+  function detectOf(client: PiRpcAgentClient): Detect {
+    return (client as unknown as { detectMcpSupport: Detect }).detectMcpSupport.bind(client);
+  }
+
+  test("same launch inputs reuse the probe; a different cwd probes again", async () => {
+    const pi = new FakePi();
+    const detect = detectOf(createClient(pi));
+    pi.queueCommands([builtinMcpCommand]);
+    await expect(detect({ cwd: "/w/a", env: { HOME: "/h" } }, pi)).resolves.toBe("builtin");
+    // 若第二次真的探测，队列已空 → null；命中缓存才是 builtin。
+    await expect(detect({ cwd: "/w/a", env: { HOME: "/h" } }, pi)).resolves.toBe("builtin");
+    expect(pi.recordedLaunches).toHaveLength(1);
+    await expect(detect({ cwd: "/w/b", env: { HOME: "/h" } }, pi)).resolves.toBeNull();
+    expect(pi.recordedLaunches).toHaveLength(2);
+  });
+
+  test("a failed/unsupported probe is not cached", async () => {
+    const pi = new FakePi();
+    const detect = detectOf(createClient(pi));
+    await expect(detect({ cwd: "/w/a" }, pi)).resolves.toBeNull();
+    pi.queueCommands([builtinMcpCommand]);
+    await expect(detect({ cwd: "/w/a" }, pi)).resolves.toBe("builtin");
+    expect(pi.recordedLaunches).toHaveLength(2);
+  });
+
+  test("env changes the key (different extension sets never share an answer)", async () => {
+    const pi = new FakePi();
+    const detect = detectOf(createClient(pi));
+    pi.queueCommands([builtinMcpCommand]);
+    await expect(detect({ cwd: "/w/a", env: { HOME: "/h1" } }, pi)).resolves.toBe("builtin");
+    await expect(detect({ cwd: "/w/a", env: { HOME: "/h2" } }, pi)).resolves.toBeNull();
+    expect(pi.recordedLaunches).toHaveLength(2);
+  });
+});
