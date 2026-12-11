@@ -9,6 +9,7 @@ import {
   AssistantFileLinkResolverProvider,
   useAssistantFileLinkEnvironmentBridge,
 } from "@/assistant-file-links";
+import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-context";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
 import { PENDING_MARKDOWN_IMAGE } from "@/components/markdown/source";
@@ -384,5 +385,64 @@ describe("plugin Markdown local images", () => {
       expect(img?.getAttribute("src")).toBe(PENDING_MARKDOWN_IMAGE);
     });
     expect(otherHost.reads).toEqual([]);
+  });
+
+  it("reuses cached images across unmount and remount under PluginInstallationProvider and portal bridge", async () => {
+    const serverId = "srv_plugin_markdown_remount";
+    seedSessionHosts([serverId]);
+    const host = createFakeHostClient();
+    setHostRuntimeClient(serverId, host.client);
+    const plugin = makePlugin(serverId);
+    const md = "![DecisionBefore](/tmp/screenshots/decision-before.png)";
+
+    const firstMount = render(
+      <PluginInstallationProvider plugin={plugin}>
+        <Markdown>{md}</Markdown>
+      </PluginInstallationProvider>,
+    );
+    await expectLoadedImage(firstMount.container, "DecisionBefore", "blob:");
+    expect(host.reads).toEqual([{ cwd: "/", path: "/tmp/screenshots/decision-before.png" }]);
+    firstMount.unmount();
+
+    const secondMount = render(
+      <PluginInstallationProvider plugin={plugin}>
+        <Markdown>{md}</Markdown>
+      </PluginInstallationProvider>,
+    );
+    await expectLoadedImage(secondMount.container, "DecisionBefore", "blob:");
+    expect(host.reads).toHaveLength(1);
+
+    // A modal portal bridging occurrence context reuses the same cached image without re-reading.
+    let capturedBridge: ((children: ReactNode) => ReactNode) | null = null;
+    function CaptureBridge() {
+      const bridgeServerId = usePluginInstallationServerIdBridge();
+      const bridgeFileLinks = useAssistantFileLinkEnvironmentBridge();
+      const bridgeOccurrence = useMarkdownOccurrenceBridge();
+      capturedBridge = (children) => (
+        <QueryClientProvider client={plugin.queryClient}>
+          {bridgeOccurrence(bridgeFileLinks(bridgeServerId(children)))}
+        </QueryClientProvider>
+      );
+      return null;
+    }
+
+    render(
+      <PluginInstallationProvider plugin={plugin}>
+        <CaptureBridge />
+      </PluginInstallationProvider>,
+    );
+    const bridge = capturedBridge as ((children: ReactNode) => ReactNode) | null;
+    if (!bridge) throw new Error("Expected bridge");
+
+    const portalHost = document.createElement("div");
+    document.body.append(portalHost);
+    const portal = render(<>{bridge(<Markdown>{md}</Markdown>)}</>, { container: portalHost });
+    try {
+      await expectLoadedImage(portalHost, "DecisionBefore", "blob:");
+      expect(host.reads).toHaveLength(1);
+    } finally {
+      portal.unmount();
+      portalHost.remove();
+    }
   });
 });

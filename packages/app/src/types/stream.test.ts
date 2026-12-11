@@ -2631,3 +2631,38 @@ it("keeps a tool call's MCP identity across its updates", () => {
 
   expect(completed).toMatchObject([{ payload: { data: { status: "completed", mcp } } }]);
 });
+
+it("keeps deterministic item.id for tool-result image assistant_messages across live head and canonical hydration", () => {
+  const ts = new Date(20_000);
+  const imgEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "tool-image:call-42:0",
+      text: "\n\n![Tool image](shots/tool-output.png)\n\n",
+    },
+  };
+
+  const live = applyStreamEvent({
+    tail: [],
+    head: [],
+    event: imgEvent,
+    timestamp: ts,
+  });
+  const canonicalEvents = [
+    ...Array.from({ length: 5 }, (_, index) => ({
+      event: {
+        type: "timeline" as const,
+        provider: "claude" as const,
+        item: { type: "user_message" as const, text: `prompt ${index}`, messageId: `u-${index}` },
+      },
+      timestamp: new Date(10_000 + index * 100),
+    })),
+    { event: imgEvent, timestamp: ts },
+  ];
+  const canonical = hydrateStreamState(canonicalEvents, { source: "canonical" });
+
+  expect(live.head[0]?.id).toBe("tool-image:call-42:0");
+  expect(canonical[5]?.id).toBe("tool-image:call-42:0");
+});

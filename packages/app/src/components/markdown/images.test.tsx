@@ -181,3 +181,130 @@ it("skips Image.getSize when acquired file bytes already have valid raster heade
   expect(result.current.markdown).toContain("blob:chart");
   expect(getSizeSpy).not.toHaveBeenCalled();
 });
+
+it("does not let unscoped ephemeral mounts evict stable occurrenceKey entries from the 200-entry urls cache", async () => {
+  const files = createHostFiles();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+
+  // 1. Acquire 25 images with stable occurrenceKeys.
+  const stableMounts = Array.from({ length: 25 }, (_, i) => {
+    const num = String(i + 1).padStart(2, "0");
+    return renderHook(
+      () =>
+        useMarkdownSource(
+          `![Shot ${num}](shots/chat-${num}.png)`,
+          {
+            serverId: "srv_lru_isolation",
+            workspaceRoot: "/synthetic/repo",
+            client: files,
+            itemTimestampMs: 1_000 + i * 100,
+          },
+          {},
+          `agent-chat:msg-${num}`,
+        ),
+      { wrapper },
+    );
+  });
+  await waitFor(() =>
+    expect(stableMounts.every((m) => Object.keys(m.result.current.imageSources).length === 1)).toBe(
+      true,
+    ),
+  );
+  expect(files.reads).toHaveLength(25);
+  stableMounts.forEach((m) => m.unmount());
+
+  // 2. Mount and unmount an unscoped ephemeral caller 210 times (exceeding urls capacity 200).
+  for (let wave = 0; wave < 7; wave += 1) {
+    const batch = Array.from({ length: 30 }, () =>
+      renderHook(
+        () =>
+          useMarkdownSource("![Temp](shots/unscoped.png)", {
+            serverId: "srv_lru_isolation",
+            workspaceRoot: "/synthetic/repo",
+            client: files,
+          }),
+        { wrapper },
+      ),
+    );
+    await waitFor(() =>
+      expect(batch.every((m) => Object.keys(m.result.current.imageSources).length === 1)).toBe(
+        true,
+      ),
+    );
+    batch.forEach((m) => m.unmount());
+  }
+  const readsAfterUnscoped = files.reads.length;
+
+  // Clear coordinator snapshots so ONLY the 200-entry urls cache can satisfy the remount.
+  defaultWorkspaceImageReadCoordinator.clear();
+
+  // 3. Remounting the first chat image must still hit urls with ZERO new network reads (not evicted!).
+  const remount = renderHook(
+    () =>
+      useMarkdownSource(
+        "![Shot 01](shots/chat-01.png)",
+        {
+          serverId: "srv_lru_isolation",
+          workspaceRoot: "/synthetic/repo",
+          client: files,
+          itemTimestampMs: 1_000,
+        },
+        {},
+        "agent-chat:msg-01",
+      ),
+    { wrapper },
+  );
+  await waitFor(() => expect(Object.keys(remount.result.current.imageSources)).toHaveLength(1));
+  expect(files.reads).toHaveLength(readsAfterUnscoped);
+});
+
+it("seeds coordinator snapshots when a live-streamed message completes so older history hits cache", async () => {
+  const files = createHostFiles();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+
+  const live = renderHook(
+    ({ itemTimestampMs }: { itemTimestampMs: number | undefined }) =>
+      useMarkdownSource(
+        "![Live](shots/live-seed.png)",
+        {
+          serverId: "srv_live_seed",
+          workspaceRoot: "/synthetic/repo",
+          client: files,
+          itemTimestampMs,
+        },
+        {},
+        "agent-live:msg-live",
+      ),
+    { wrapper, initialProps: { itemTimestampMs: undefined as number | undefined } },
+  );
+  await waitFor(() => expect(Object.keys(live.result.current.imageSources)).toHaveLength(1));
+  expect(files.reads).toHaveLength(1);
+
+  // Live message finishes streaming and receives its daemon timestamp.
+  live.rerender({ itemTimestampMs: 10_000 });
+
+  // Older message referencing the same path must reuse the seeded snapshot without reading again.
+  const older = renderHook(
+    () =>
+      useMarkdownSource(
+        "![Live](shots/live-seed.png)",
+        {
+          serverId: "srv_live_seed",
+          workspaceRoot: "/synthetic/repo",
+          client: files,
+          itemTimestampMs: 5_000,
+        },
+        {},
+        "agent-live:msg-older",
+      ),
+    { wrapper },
+  );
+  await waitFor(() => expect(Object.keys(older.result.current.imageSources)).toHaveLength(1));
+  expect(files.reads).toHaveLength(1);
+});

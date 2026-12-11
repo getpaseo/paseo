@@ -208,9 +208,9 @@ async function runAttachmentGc(): Promise<void> {
   }
 
   const sessions = useSessionStore.getState().sessions;
-  for (const session of Object.values(sessions)) {
-    collectStreamUserImageIds(session.agentStreamTail, referencedIds);
-    collectStreamUserImageIds(session.agentStreamHead, referencedIds);
+  for (const [serverId, session] of Object.entries(sessions)) {
+    collectStreamUserImageIds(serverId, session.agentStreamTail, referencedIds);
+    collectStreamUserImageIds(serverId, session.agentStreamHead, referencedIds);
   }
 
   // Browser-element screenshots live in the workspace attachment store, not in
@@ -232,7 +232,14 @@ async function runAttachmentGc(): Promise<void> {
   }
 }
 
+function buildDaemonUploadAttachmentId(serverId: string, uploadId: string): string {
+  const safeServer = serverId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const safeUpload = uploadId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return `daemon-upload-${safeServer}-${safeUpload}`;
+}
+
 function collectStreamUserImageIds(
+  serverId: string,
   streams: SessionState["agentStreamTail"],
   referencedIds: Set<string>,
 ): void {
@@ -241,6 +248,9 @@ function collectStreamUserImageIds(
       if (item.kind !== "user_message") continue;
       for (const image of item.images ?? []) {
         referencedIds.add(image.id);
+        if ("storageType" in image && image.storageType === "daemon-upload") {
+          referencedIds.add(buildDaemonUploadAttachmentId(serverId, image.id));
+        }
       }
     }
   }

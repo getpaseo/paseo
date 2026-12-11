@@ -24,19 +24,33 @@ interface AcquiredMarkdownImage {
   preDecoded: boolean;
 }
 
+function retainAcquiredImage({ uri, attachment }: AcquiredMarkdownImage) {
+  const release = retainAttachmentForGarbageCollection(attachment.id);
+  return () => {
+    release();
+    void releaseAttachmentPreviewUrl({ attachment, url: uri });
+  };
+}
+
 const urls = createAssistantImageAcquisitionCache<AcquiredMarkdownImage>({
   capacity: 200,
-  onRetain: ({ uri, attachment }) => {
-    const release = retainAttachmentForGarbageCollection(attachment.id);
-    return () => {
-      release();
-      void releaseAttachmentPreviewUrl({ attachment, url: uri });
-    };
-  },
+  onRetain: retainAcquiredImage,
 });
 
+const ephemeralUrls = createAssistantImageAcquisitionCache<AcquiredMarkdownImage>({
+  capacity: 64,
+  onRetain: retainAcquiredImage,
+  evictOnRelease: true,
+});
+
+export function retainEphemeralMarkdownOccurrence(scopeKey: string): () => void {
+  return ephemeralUrls.retainScope(scopeKey);
+}
+
 export interface MarkdownImageContext {
-  client?: Pick<DaemonClient, "readFile"> | null;
+  client?:
+    | (Pick<DaemonClient, "readFile"> & Partial<Pick<DaemonClient, "readFileConditional">>)
+    | null;
   workspaceRoot?: string;
   serverId?: string;
   filePath?: string;
@@ -53,10 +67,14 @@ export function useMarkdownSource(
   } = {},
   /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
   occurrence?: string,
+  options?: { ephemeral?: boolean },
 ) {
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
-  const occurrenceKey = occurrence ?? occurrenceContext.occurrenceKey ?? ownOccurrence;
+  const explicitOccurrence = occurrence ?? occurrenceContext.occurrenceKey;
+  const isEphemeral = options?.ephemeral === true || explicitOccurrence === undefined;
+  const occurrenceKey = explicitOccurrence ?? ownOccurrence;
+  const targetCache = isEphemeral ? ephemeralUrls : urls;
   const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
   const { commandNames, forgeReferencePattern, destinations = "host" } = links;
   const httpsOnly = destinations === "https";
@@ -83,6 +101,12 @@ export function useMarkdownSource(
       port: context.client
         ? {
             readFile: (cwd, path) => context.client!.readFile(cwd, path),
+            ...(typeof context.client.readFileConditional === "function"
+              ? {
+                  readFileConditional: (cwd, path, readOptions) =>
+                    context.client!.readFileConditional!(cwd, path, readOptions),
+                }
+              : {}),
             persist: persistAttachmentFromBytes,
           }
         : null,
@@ -107,7 +131,7 @@ export function useMarkdownSource(
       gcTime: 0,
       queryFn: async () => {
         if (!acquisition) throw new Error("No image acquisition");
-        return urls.acquire(acquisition.key, async () => {
+        return targetCache.acquire(acquisition.key, async () => {
           const { attachment, preDecoded } = await acquisition.locate();
           const uri = await resolveAttachmentPreviewUrl(attachment);
           return { attachment, uri, preDecoded };
@@ -118,7 +142,7 @@ export function useMarkdownSource(
   const retainedEntries = results.flatMap((result, index) => {
     const acquisition = acquisitions[index];
     if (!result.data || !acquisition) return [];
-    return [{ key: acquisition.key, value: result.data }];
+    return [{ key: acquisition.key, value: result.data, acquisition }];
   });
   const retainedSignature = retainedEntries
     .map((entry) => `${entry.key}\0${entry.value.uri}`)
@@ -127,10 +151,23 @@ export function useMarkdownSource(
   retainedEntriesRef.current = retainedEntries;
   useEffect(() => {
     const releases = retainedEntriesRef.current.map(
-      ({ key, value }) => urls.acquireRetained(key, async () => value).release,
+      ({ key, value }) =>
+        targetCache.acquireRetained(key, async () => value, isEphemeral ? occurrenceKey : undefined)
+          .release,
     );
     return () => releases.forEach((release) => release());
-  }, [retainedSignature]);
+  }, [isEphemeral, occurrenceKey, retainedSignature, targetCache]);
+  useEffect(() => {
+    if (typeof itemTimestampMs !== "number" || !Number.isFinite(itemTimestampMs)) {
+      return;
+    }
+    for (const { acquisition, value } of retainedEntriesRef.current) {
+      acquisition.seedSnapshot?.(
+        { attachment: value.attachment, preDecoded: value.preDecoded },
+        itemTimestampMs,
+      );
+    }
+  }, [itemTimestampMs, retainedSignature]);
   const resolved = new Map<string, string>();
   const preDecodedFlags = sources.map(
     (_source, index) => results[index]?.data?.preDecoded === true,

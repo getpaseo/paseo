@@ -28,6 +28,10 @@ export function FileMarkdownPreview({
   const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
   const environment = useAssistantFileLinkEnvironment();
   const relativePathBase = resolveMarkdownFileDirectory({ markdownPath: filePath, workspaceRoot });
+  const occurrenceKey = useMemo(
+    () => `file-preview:${serverId ?? "local"}:${workspaceRoot ?? ""}:${filePath}`,
+    [filePath, serverId, workspaceRoot],
+  );
 
   return (
     <View
@@ -65,6 +69,7 @@ export function FileMarkdownPreview({
             workspaceRoot={workspaceRoot}
             client={client}
             serverId={serverId}
+            occurrenceKey={occurrenceKey}
           />
         </AssistantFileLinkResolverProvider>
       </View>

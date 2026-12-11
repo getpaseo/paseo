@@ -4,6 +4,10 @@ import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachm
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type { AttachmentMetadata } from "@/attachments/types";
 import {
+  createWorkspaceFileCache,
+  type WorkspaceFileCacheStorage,
+} from "@/attachments/workspace-file-cache";
+import {
   createAssistantImageFileAcquisition,
   createWorkspaceImageReadCoordinator,
   type AssistantImageFileAcquisitionPort,
@@ -393,5 +397,226 @@ describe("assistant image file acquisition", () => {
       await store.garbageCollect({ referencedIds: collectRetainedAttachmentIds() });
       expect(fileSystem.files.size).toBe(0);
     }
+  });
+
+  it("reuses snapshots on equal-timestamp occurrences and post-eviction remounts", async () => {
+    const coordinator = createWorkspaceImageReadCoordinator();
+    const port = new MemoryFileAcquisitionPort();
+    port.bytes = makeMinimalPng(256, 256, 7);
+
+    const first = createAssistantImageFileAcquisition({
+      port,
+      resolution: { kind: "file_rpc", cwd: "/synthetic/repo", path: "shots/equal.png" },
+      serverId: "srv_1",
+      occurrenceKey: "agent-1:msg-1",
+      itemTimestampMs: 5_000,
+      unavailableMessage: "Image unavailable",
+      coordinator,
+    })!;
+    const sameTurnOtherAgent = createAssistantImageFileAcquisition({
+      port,
+      resolution: { kind: "file_rpc", cwd: "/synthetic/repo", path: "shots/equal.png" },
+      serverId: "srv_1",
+      occurrenceKey: "agent-2:msg-1",
+      itemTimestampMs: 5_000,
+      unavailableMessage: "Image unavailable",
+      coordinator,
+    })!;
+
+    const firstResult = await first.locate();
+    const secondResult = await first.locate();
+    const thirdResult = await sameTurnOtherAgent.locate();
+
+    expect(port.reads).toHaveLength(1);
+    expect(secondResult.attachment.id).toBe(firstResult.attachment.id);
+    expect(thirdResult.attachment.id).toBe(firstResult.attachment.id);
+  });
+
+  it("seeds snapshots when a live-streamed acquisition completes so older history hits cache", async () => {
+    const coordinator = createWorkspaceImageReadCoordinator();
+    const port = new MemoryFileAcquisitionPort();
+    port.bytes = makeMinimalPng(256, 256, 9);
+
+    const live = createAssistantImageFileAcquisition({
+      port,
+      resolution: { kind: "file_rpc", cwd: "/synthetic/repo", path: "shots/live.png" },
+      serverId: "srv_1",
+      occurrenceKey: "agent-1:msg-live",
+      itemTimestampMs: undefined,
+      unavailableMessage: "Image unavailable",
+      coordinator,
+    })!;
+
+    const liveResult = await live.locate();
+    expect(port.reads).toHaveLength(1);
+
+    live.seedSnapshot?.(liveResult, 10_000);
+
+    const older = createAssistantImageFileAcquisition({
+      port,
+      resolution: { kind: "file_rpc", cwd: "/synthetic/repo", path: "shots/live.png" },
+      serverId: "srv_1",
+      occurrenceKey: "agent-1:msg-older",
+      itemTimestampMs: 5_000,
+      unavailableMessage: "Image unavailable",
+      coordinator,
+    })!;
+    const olderResult = await older.locate();
+
+    expect(port.reads).toHaveLength(1);
+    expect(olderResult.attachment.id).toBe(liveResult.attachment.id);
+  });
+
+  it("validates unchanged files via ifRevision/notModified and falls back to full read if local file is missing", async () => {
+    const storageData = new Map<string, string>();
+    const storage: WorkspaceFileCacheStorage = {
+      async getItem(key) {
+        return storageData.get(key) ?? null;
+      },
+      async setItem(key, value) {
+        storageData.set(key, value);
+      },
+    };
+    const fileCache = createWorkspaceFileCache({ storage, persistDelayMs: 0 });
+    const fileSystem = createTestAttachmentFileSystem();
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "preview-assets",
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => `file://${attachment.storageKey}`,
+    });
+
+    const pngV1 = makeMinimalPng(800, 600, 3);
+    const pngV2 = makeMinimalPng(800, 600, 4);
+    let currentBytes = pngV1;
+    let currentRevision = "rev-v1";
+    const conditionalCalls: Array<{ path: string; ifRevision?: string }> = [];
+    const fullPayloadsTransferred: string[] = [];
+
+    const port: AssistantImageFileAcquisitionPort = {
+      async readFile(_cwd, path) {
+        fullPayloadsTransferred.push(path);
+        return {
+          kind: "image",
+          path,
+          mime: "image/png",
+          size: currentBytes.byteLength,
+          modifiedAt: "2026-12-10T00:00:00.000Z",
+          revision: currentRevision,
+          bytes: currentBytes,
+        };
+      },
+      async readFileConditional(_cwd, path, options) {
+        conditionalCalls.push({ path, ifRevision: options?.ifRevision });
+        if (options?.ifRevision && options.ifRevision === currentRevision) {
+          return {
+            status: "not_modified",
+            path,
+            mime: "image/png",
+            size: currentBytes.byteLength,
+            kind: "image",
+            modifiedAt: "2026-12-10T00:00:00.000Z",
+            revision: currentRevision,
+          };
+        }
+        fullPayloadsTransferred.push(path);
+        return {
+          status: "modified",
+          kind: "image",
+          path,
+          mime: "image/png",
+          size: currentBytes.byteLength,
+          modifiedAt: "2026-12-10T00:00:00.000Z",
+          revision: currentRevision,
+          bytes: currentBytes,
+        };
+      },
+      async findAttachment(input) {
+        return (await store.find?.(input)) ?? null;
+      },
+      async persist(input) {
+        return await store.save({
+          id: input.id,
+          mimeType: input.mimeType,
+          fileName: input.fileName,
+          source: { kind: "bytes", bytes: input.bytes },
+        });
+      },
+    };
+
+    const coordinator1 = createWorkspaceImageReadCoordinator();
+    const turn1 = createAssistantImageFileAcquisition({
+      port,
+      resolution: { kind: "file_rpc", cwd: "/synthetic/repo", path: "shots/mockup.png" },
+      serverId: "srv_1",
+      occurrenceKey: "agent-1:msg-1",
+      itemTimestampMs: 1_000,
+      unavailableMessage: "Image unavailable",
+      coordinator: coordinator1,
+      fileCache,
+    })!;
+    const res1 = await turn1.locate();
+    expect(fullPayloadsTransferred).toHaveLength(1);
+    await fileCache.flush();
+
+    // Simulate newer turn (t=2000) and app reload (fresh coordinator + restored persistent cache):
+    const coordinator2 = createWorkspaceImageReadCoordinator();
+    const restoredCache = createWorkspaceFileCache({ storage, persistDelayMs: 0 });
+    const turn2 = createAssistantImageFileAcquisition({
+      port,
+      resolution: { kind: "file_rpc", cwd: "/synthetic/repo", path: "shots/mockup.png" },
+      serverId: "srv_1",
+      occurrenceKey: "agent-1:msg-2",
+      itemTimestampMs: 2_000,
+      unavailableMessage: "Image unavailable",
+      coordinator: coordinator2,
+      fileCache: restoredCache,
+    })!;
+    const res2 = await turn2.locate();
+    expect(conditionalCalls).toEqual([
+      { path: "shots/mockup.png", ifRevision: undefined },
+      { path: "shots/mockup.png", ifRevision: "rev-v1" },
+    ]);
+    expect(fullPayloadsTransferred).toHaveLength(1);
+    expect(res2.attachment.id).toBe(res1.attachment.id);
+    expect(res2.preDecoded).toBe(true);
+
+    // Delete local attachment file -> must fall back to unconditional full read without trusting notModified!
+    await store.delete({ attachment: res2.attachment });
+    const coordinator3 = createWorkspaceImageReadCoordinator();
+    const turn3 = createAssistantImageFileAcquisition({
+      port,
+      resolution: { kind: "file_rpc", cwd: "/synthetic/repo", path: "shots/mockup.png" },
+      serverId: "srv_1",
+      occurrenceKey: "agent-2:msg-1",
+      itemTimestampMs: 3_000,
+      unavailableMessage: "Image unavailable",
+      coordinator: coordinator3,
+      fileCache: restoredCache,
+    })!;
+    const res3 = await turn3.locate();
+    expect(fullPayloadsTransferred).toHaveLength(2);
+    expect(conditionalCalls).toHaveLength(3);
+    expect(conditionalCalls[2]).toEqual({ path: "shots/mockup.png", ifRevision: undefined });
+    expect(res3.attachment.id).toBe(res1.attachment.id);
+
+    // Modify file on server -> ifRevision misses -> downloads new bytes and updates revision!
+    currentBytes = pngV2;
+    currentRevision = "rev-v2";
+    const coordinator4 = createWorkspaceImageReadCoordinator();
+    const turn4 = createAssistantImageFileAcquisition({
+      port,
+      resolution: { kind: "file_rpc", cwd: "/synthetic/repo", path: "shots/mockup.png" },
+      serverId: "srv_1",
+      occurrenceKey: "agent-1:msg-4",
+      itemTimestampMs: 4_000,
+      unavailableMessage: "Image unavailable",
+      coordinator: coordinator4,
+      fileCache: restoredCache,
+    })!;
+    const res4 = await turn4.locate();
+    expect(fullPayloadsTransferred).toHaveLength(3);
+    expect(conditionalCalls[3]).toEqual({ path: "shots/mockup.png", ifRevision: "rev-v1" });
+    expect(res4.attachment.id).not.toBe(res1.attachment.id);
   });
 });

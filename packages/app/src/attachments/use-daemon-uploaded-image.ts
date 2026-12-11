@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createAssistantImageAcquisitionCache } from "@/assistant-image/acquisition-cache";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
-import { persistAttachmentFromBytes } from "@/attachments/service";
+import { findExistingAttachment, persistAttachmentFromBytes } from "@/attachments/service";
 import type { AttachmentMetadata } from "@/attachments/types";
+import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import type { DaemonUploadedImageAttachment } from "@/types/stream";
 
@@ -48,14 +49,29 @@ export function useDaemonUploadedImage(input: {
     }
 
     let cancelled = false;
+    const localId = buildLocalAttachmentId(serverId, image.id);
     const retained = uploadedImageCache.acquireRetained(cacheKey, async () => {
+      const existing = await findExistingAttachment({
+        id: localId,
+        mimeType: image.mimeType,
+        fileName: image.fileName,
+      });
+      if (
+        existing &&
+        (image.size <= 0 || existing.byteSize == null || existing.byteSize === image.size)
+      ) {
+        void defaultWorkspaceFileCache.rememberProtectedAttachmentId(existing.id);
+        return existing;
+      }
       const file = await client.readFile(target.cwd, target.path);
-      return await persistAttachmentFromBytes({
-        id: buildLocalAttachmentId(serverId, image.id),
+      const persisted = await persistAttachmentFromBytes({
+        id: localId,
         bytes: file.bytes,
         mimeType: image.mimeType || file.mime,
         fileName: image.fileName,
       });
+      void defaultWorkspaceFileCache.rememberProtectedAttachmentId(persisted.id);
+      return persisted;
     });
 
     void retained.promise
@@ -77,7 +93,16 @@ export function useDaemonUploadedImage(input: {
       cancelled = true;
       retained.release();
     };
-  }, [cacheKey, client, image.fileName, image.id, image.mimeType, image.path, serverId]);
+  }, [
+    cacheKey,
+    client,
+    image.fileName,
+    image.id,
+    image.mimeType,
+    image.path,
+    image.size,
+    serverId,
+  ]);
 
   return resolved?.key === cacheKey ? resolved.metadata : null;
 }

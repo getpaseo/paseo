@@ -1,0 +1,252 @@
+import React, { type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import type { DaemonClient, FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
+import { __setAttachmentStoreForTests } from "@/attachments/store";
+import type { AttachmentStore } from "@/attachments/types";
+import { defaultWorkspaceImageReadCoordinator } from "@/assistant-image/file-acquisition";
+import { PENDING_MARKDOWN_IMAGE } from "@/components/markdown/source";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
+import { PlanCard } from "@/components/plan-card";
+import { QuestionFormCard } from "@/components/question-form-card";
+import { FileMarkdownPreview } from "@/file-panels/markdown-preview";
+import { i18n } from "@/i18n/i18next";
+import type { PendingPermission } from "@/types/shared";
+
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const TINY_PNG_BYTES = Uint8Array.from(atob(TINY_PNG_BASE64), (ch) => ch.charCodeAt(0));
+
+function createMemoryAttachmentStore(): AttachmentStore {
+  const bytesById = new Map<string, { bytes: Uint8Array<ArrayBuffer>; mimeType: string }>();
+  const objectUrls = new Set<string>();
+  return {
+    storageType: "web-indexeddb",
+    async save(input) {
+      const id = input.id ?? `att_${bytesById.size + 1}`;
+      const bytes =
+        input.source.kind === "bytes" ? new Uint8Array(input.source.bytes) : new Uint8Array();
+      bytesById.set(id, { bytes, mimeType: input.mimeType ?? "image/png" });
+      return {
+        id,
+        mimeType: input.mimeType ?? "image/png",
+        storageType: "web-indexeddb",
+        storageKey: id,
+        fileName: input.fileName,
+        byteSize: bytes.byteLength,
+        createdAt: 1,
+      };
+    },
+    async encodeBase64() {
+      return TINY_PNG_BASE64;
+    },
+    async readBytes({ attachment }) {
+      return bytesById.get(attachment.id)?.bytes ?? TINY_PNG_BYTES;
+    },
+    async resolvePreviewUrl({ attachment }) {
+      const stored = bytesById.get(attachment.id);
+      const blob = new Blob([stored?.bytes ?? TINY_PNG_BYTES], {
+        type: stored?.mimeType ?? "image/png",
+      });
+      const url = URL.createObjectURL(blob);
+      objectUrls.add(url);
+      return url;
+    },
+    async releasePreviewUrl({ url }) {
+      if (objectUrls.has(url)) {
+        URL.revokeObjectURL(url);
+        objectUrls.delete(url);
+      }
+    },
+    async delete({ attachment }) {
+      bytesById.delete(attachment.id);
+    },
+    async garbageCollect() {},
+  };
+}
+
+function createTrackingClient() {
+  const reads: Array<{ cwd: string; path: string }> = [];
+  const client = {
+    async readFile(cwd: string, path: string): Promise<FileReadResult> {
+      reads.push({ cwd, path });
+      return {
+        kind: "image",
+        path,
+        mime: "image/png",
+        size: TINY_PNG_BYTES.byteLength,
+        modifiedAt: "2026-12-10T00:00:00.000Z",
+        bytes: TINY_PNG_BYTES,
+      };
+    },
+  } as unknown as DaemonClient;
+  return { reads, client };
+}
+
+async function expectLoadedImage(root: ParentNode, alt: string): Promise<void> {
+  await waitFor(() => {
+    const img = root.querySelector<HTMLImageElement>(`img[alt="${alt}"]`);
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).not.toBe(PENDING_MARKDOWN_IMAGE);
+    expect(img?.getAttribute("src")?.startsWith("blob:")).toBe(true);
+    expect(img?.complete).toBe(true);
+    expect(img?.naturalWidth).toBeGreaterThan(0);
+  });
+}
+
+function wrapProviders({
+  client,
+  serverId,
+  workspaceRoot,
+  children,
+}: {
+  client: DaemonClient;
+  serverId: string;
+  workspaceRoot: string;
+  children: ReactNode;
+}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return (
+    <QueryClientProvider client={queryClient}>
+      <AssistantFileLinkResolverProvider
+        client={client}
+        serverId={serverId}
+        workspaceRoot={workspaceRoot}
+      >
+        {children}
+      </AssistantFileLinkResolverProvider>
+    </QueryClientProvider>
+  );
+}
+
+const PLAN_OCCURRENCE_CONTEXT = { occurrenceKey: "agent-plan:tool-1", itemTimestampMs: 5_000 };
+const QUESTION_TEST_PERMISSION: PendingPermission = {
+  key: "perm-q-1",
+  agentId: "agent-q-1",
+  request: {
+    id: "req-q-1",
+    provider: "claude",
+    name: "AskUserQuestion",
+    kind: "question",
+    input: {
+      questions: [
+        {
+          header: "Q1",
+          question: "Pick one ![Choice](shots/q-shot.png)",
+          multiSelect: false,
+          options: [{ label: "Option A", description: "Detail" }],
+        },
+        {
+          header: "Q2",
+          question: "Confirm",
+          multiSelect: false,
+          options: [{ label: "Yes" }],
+        },
+      ],
+    },
+  },
+};
+const NOOP_RESPOND = () => undefined;
+
+describe("scoped Markdown occurrence surfaces", () => {
+  beforeEach(async () => {
+    vi.stubGlobal("React", React);
+    await i18n.changeLanguage("en");
+    __setAttachmentStoreForTests(createMemoryAttachmentStore());
+  });
+
+  afterEach(() => {
+    cleanup();
+    __setAttachmentStoreForTests(null);
+    defaultWorkspaceImageReadCoordinator.clear();
+  });
+
+  it("FileMarkdownPreview reuses cached images across tab unmount and remount", async () => {
+    const { reads, client } = createTrackingClient();
+    const element = wrapProviders({
+      client,
+      serverId: "srv_md_preview",
+      workspaceRoot: "/synthetic/repo",
+      children: (
+        <FileMarkdownPreview
+          source={"![Diagram](shots/preview-diagram.png)"}
+          filePath="docs/README.md"
+          workspaceRoot="/synthetic/repo"
+          client={client}
+          serverId="srv_md_preview"
+        />
+      ),
+    });
+
+    const first = render(element);
+    await expectLoadedImage(first.container, "Diagram");
+    expect(reads).toEqual([
+      { cwd: "/synthetic/repo", path: "/synthetic/repo/docs/shots/preview-diagram.png" },
+    ]);
+    first.unmount();
+
+    const second = render(element);
+    await expectLoadedImage(second.container, "Diagram");
+    expect(reads).toHaveLength(1);
+  });
+
+  it("PlanCard reuses cached images when collapsed, expanded, and remounted", async () => {
+    const { reads, client } = createTrackingClient();
+    const element = wrapProviders({
+      client,
+      serverId: "srv_plan_card",
+      workspaceRoot: "/synthetic/repo",
+      children: (
+        <MarkdownOccurrenceContext.Provider value={PLAN_OCCURRENCE_CONTEXT}>
+          <PlanCard title="Plan" text={"![PlanShot](shots/plan-shot.png)"} outcome="pending" />
+        </MarkdownOccurrenceContext.Provider>
+      ),
+    });
+
+    const rendered = render(element);
+    await expectLoadedImage(rendered.container, "PlanShot");
+    expect(reads).toEqual([{ cwd: "/synthetic/repo", path: "shots/plan-shot.png" }]);
+
+    // Collapse then expand PlanCard -> remounts MarkdownRenderer inside PlanCard.
+    const toggle = rendered.getByRole("button", { name: "Plan" });
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(rendered.container.querySelector('img[alt="PlanShot"]')).toBeNull();
+    });
+    fireEvent.click(toggle);
+    await expectLoadedImage(rendered.container, "PlanShot");
+    expect(reads).toHaveLength(1);
+  });
+
+  it("QuestionFormCard reuses cached images across question navigation and remounts", async () => {
+    const { reads, client } = createTrackingClient();
+    const element = wrapProviders({
+      client,
+      serverId: "srv_question_card",
+      workspaceRoot: "/synthetic/repo",
+      children: (
+        <QuestionFormCard
+          permission={QUESTION_TEST_PERMISSION}
+          onRespond={NOOP_RESPOND}
+          isResponding={false}
+          responseError={null}
+        />
+      ),
+    });
+
+    const rendered = render(element);
+    await expectLoadedImage(rendered.container, "Choice");
+    expect(reads).toEqual([{ cwd: "/synthetic/repo", path: "shots/q-shot.png" }]);
+
+    // Switch to Q2 then back to Q1 -> remounts Q1 MarkdownRenderer.
+    fireEvent.click(rendered.getByTestId("question-form-question-nav-2"));
+    await waitFor(() => {
+      expect(rendered.container.querySelector('img[alt="Choice"]')).toBeNull();
+    });
+    fireEvent.click(rendered.getByTestId("question-form-question-nav-1"));
+    await expectLoadedImage(rendered.container, "Choice");
+    expect(reads).toHaveLength(1);
+  });
+});

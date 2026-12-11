@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, createElement, useCallback, useContext, type ReactNode } from "react";
 
 export interface MarkdownOccurrenceContextValue {
   /** Stable occurrence identity for a rendered timeline item across virtualization remounts. */
@@ -11,4 +11,13 @@ export const MarkdownOccurrenceContext = createContext<MarkdownOccurrenceContext
 
 export function useMarkdownOccurrenceContext(): MarkdownOccurrenceContextValue {
   return useContext(MarkdownOccurrenceContext);
+}
+
+/** Rebuilds the enclosing Markdown occurrence context across React Native portals. */
+export function useMarkdownOccurrenceBridge() {
+  const value = useMarkdownOccurrenceContext();
+  return useCallback(
+    (children: ReactNode) => createElement(MarkdownOccurrenceContext.Provider, { value }, children),
+    [value],
+  );
 }
