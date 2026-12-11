@@ -1,11 +1,6 @@
-import { HIGHLIGHT_MAX_SOURCE_BYTES } from "@getpaseo/highlight";
 import { lstat, readlink } from "node:fs/promises";
 import { resolve } from "node:path";
-import {
-  readGitFileContents,
-  readGitFileContentsWithinBudget,
-  readGitFileContentAtRef,
-} from "../../utils/git-file-contents.js";
+import { readGitFileContents, readGitFileContentAtRef } from "../../utils/git-file-contents.js";
 import type { ListedFile } from "./git.js";
 
 interface SourceOptions {
@@ -60,13 +55,13 @@ export class HighlightSources {
   private fallbackLookups = 0;
   constructor(private options: SourceOptions) {}
 
-  async read(file: ListedFile, checkSizes = false): Promise<HighlightContext> {
+  async read(file: ListedFile): Promise<HighlightContext> {
     const index = this.findIndex(file);
     if (index < 0) throw new Error("Unknown comparison file");
     const page = Math.floor(index / 64) * 64;
     if (this.pending === null || this.page !== page) {
       this.page = page;
-      this.pending = this.load(page, checkSizes);
+      this.pending = this.load(page);
     }
     const contents = await this.pending;
     const oldFileContent =
@@ -158,10 +153,7 @@ export class HighlightSources {
     return -1;
   }
 
-  private async load(
-    start: number,
-    checkSizes: boolean,
-  ): Promise<Map<string, string | null> | null> {
+  private async load(start: number): Promise<Map<string, string | null> | null> {
     const { files, baseSha, headSha } = this.options;
     const end = Math.min(start + 64, files.length);
     const specs: string[] = [];
@@ -172,9 +164,7 @@ export class HighlightSources {
         specs.push(`${baseSha}:${file.entry.oldPath ?? file.entry.path}`);
       if (headSha !== null) specs.push(`${headSha}:${file.entry.path}`);
     }
-    return checkSizes
-      ? readGitFileContentsWithinBudget(this.options.cwd, specs, HIGHLIGHT_MAX_SOURCE_BYTES)
-      : readGitFileContents(this.options.cwd, specs);
+    return readGitFileContents(this.options.cwd, specs);
   }
   private async content(
     contents: Map<string, string | null> | null,
