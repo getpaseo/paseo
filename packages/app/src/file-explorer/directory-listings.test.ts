@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentFileExplorerState, ExplorerDirectory } from "@/stores/session-store";
 import {
   refreshExplorerDirectories,
@@ -35,10 +35,10 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function explorer() {
+function explorer(directories = new Map([[".", directory(".", ["docs"])]])) {
   let state: AgentFileExplorerState = {
     listingGeneration: 0,
-    directories: new Map([[".", directory(".", ["docs"])]]),
+    directories,
     isLoading: false,
     lastError: null,
     pendingRequest: null,
@@ -67,6 +67,25 @@ function explorer() {
 }
 
 describe("directory listings across Refresh", () => {
+  it("looks up retained folders without visiting the collapsed listing cache", () => {
+    const root = directory(".", ["docs", "assets"]);
+    const docs = directory("docs", ["guide.md"]);
+    const cache = new Map([
+      [".", root],
+      ["docs", docs],
+      ["assets", directory("assets", ["logo.png"])],
+    ]);
+    const enumerate = vi.spyOn(cache, Symbol.iterator);
+    const model = explorer(cache);
+
+    model.refresh([".", "docs"]);
+
+    expect(enumerate).not.toHaveBeenCalled();
+    expect(model.state().directories.size).toBe(2);
+    expect(model.state().directories.get(".")).toBe(root);
+    expect(model.state().directories.get("docs")).toBe(docs);
+  });
+
   it("ignores an earlier reply for a collapsed folder while the fresh root is loading", async () => {
     const model = explorer();
     const old = deferred<ExplorerDirectory>();
