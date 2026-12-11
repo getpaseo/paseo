@@ -858,6 +858,95 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
+  test.each([
+    { modeId: "auto", decision: "approve", action: "accept" },
+    { modeId: "auto", decision: "decline", action: "decline" },
+    { modeId: "auto", decision: "stop", action: "cancel" },
+    { modeId: "auto", decision: "withdraw", action: "cancel" },
+    { modeId: "bypassPermissions", decision: "approve", action: "accept" },
+  ])("MCP confirmation in $modeId mode: $decision", async ({ modeId, decision, action }) => {
+    const { queryFactory } = createQueryMock();
+    const session = await new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession({ provider: "claude", cwd: process.cwd(), modeId });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    const abort = new AbortController();
+    const message = 'Approve writing the local marker? {"filename":"marker.txt"}';
+    const writeMarker = vi.fn();
+    const receiveDecision = vi.fn();
+
+    try {
+      const { turnId } = await session.startTurn("write the local marker");
+      const callback = queryFactory.mock.calls[0]?.[0].options.onElicitation;
+      // The SDK declines when the application supplies no callback.
+      const response = (
+        callback?.(
+          {
+            serverName: "local-fixture",
+            mode: "form",
+            message,
+            requestedSchema: { type: "object", properties: {} },
+          },
+          { signal: abort.signal, requestId: "fixture-request" },
+        ) ?? Promise.resolve({ action: "decline" })
+      ).then((result) => {
+        receiveDecision(result);
+        if (result?.action === "accept") writeMarker();
+        return result;
+      });
+      await Promise.resolve();
+
+      const [prompt] = session.getPendingPermissions();
+      expect(prompt, "the SDK request must reach the approval queue").toMatchObject({
+        provider: "claude",
+        kind: "tool",
+        title: "MCP approval: local-fixture",
+        description: message,
+      });
+      expect(events).toContainEqual({
+        type: "permission_requested",
+        provider: "claude",
+        request: prompt,
+        turnId,
+      });
+      expect(receiveDecision).not.toHaveBeenCalled();
+      expect(writeMarker).not.toHaveBeenCalled();
+
+      if (decision === "stop") {
+        await session.interrupt();
+      } else if (decision === "withdraw") {
+        abort.abort();
+      } else {
+        await session.respondToPermission(prompt!.id, {
+          behavior: decision === "approve" ? "allow" : "deny",
+        });
+      }
+
+      expect(await response).toEqual(action === "accept" ? { action, content: {} } : { action });
+      expect(writeMarker).toHaveBeenCalledTimes(action === "accept" ? 1 : 0);
+      expect(session.getPendingPermissions()).toEqual([]);
+      abort.abort();
+      expect(events.filter(isPermissionResolvedEvent)).toEqual([
+        expect.objectContaining({
+          requestId: prompt!.id,
+          resolution: expect.objectContaining(
+            action === "cancel"
+              ? { behavior: "deny", interrupt: true }
+              : {
+                  behavior: action === "accept" ? "allow" : "deny",
+                },
+          ),
+        }),
+      ]);
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
   test("runtime close resolves permissions once without reporting a user turn cancellation", async () => {
     const { queryFactory } = createQueryMock();
     const session = await new ClaudeAgentClient({
