@@ -6338,7 +6338,9 @@ export class AgentManager {
     }
     // An interactive session acquires its rewind lock without yielding: without an active run,
     // the rewind holds the run from its call, so no prompt starts while it reads the history.
-    const heldFromCall = this.hasInFlightRun(agentId) ? null : this.runs.createPendingRun(agentId);
+    const heldFromCall = this.hasInFlightRun(agentId)
+      ? null
+      : this.runs.createPendingRun(agentId, { holdsRewind: true });
     const scope: TimelineScope = { agentId };
     let providerMessageId: string;
     // Opening the rewind checks its target is active, before a running turn is canceled for it.
@@ -6357,7 +6359,7 @@ export class AgentManager {
       throw error;
     }
 
-    const lock = heldFromCall ?? this.runs.createPendingRun(agentId);
+    const lock = heldFromCall ?? this.runs.createPendingRun(agentId, { holdsRewind: true });
     try {
       this.logger.info(
         { agentId, provider: agent.provider, messageId, mode },
@@ -7328,6 +7330,12 @@ export class AgentManager {
     }
     const pendingRun = this.runs.getPendingRun(agentId);
     if (pendingRun?.start.status === "pending") {
+      // A question raised mid-rewind blocks the provider until answered, and the rewind ends only
+      // after that, so it must reach the client now instead of waiting for a turn that never starts.
+      if (pendingRun.holdsRewind && event.type === "permission_requested") {
+        this.enqueueSessionQueueItem(agentId, { kind: "event", event });
+        return;
+      }
       pendingRun.stagedEvents.push(event);
       return;
     }
