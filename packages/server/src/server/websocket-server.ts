@@ -44,7 +44,7 @@ import {
 import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
-import type { IncomingMessage, Server as HTTPServer } from "http";
+import { IncomingMessage, type Server as HTTPServer } from "http";
 import { join } from "path";
 import { getCachedHostMachineKind } from "./host-machine-kind.js";
 import { getHostName } from "./host-name.js";
@@ -255,6 +255,7 @@ interface WebSocketServerConfig {
   hostnames?: HostnamesConfig;
   getAllowedOrigins?: () => Set<string>;
   getHostnames?: () => HostnamesConfig | undefined;
+  resolveClientAddress?: (request: IncomingMessage) => string;
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
@@ -870,7 +871,7 @@ export class VoiceAssistantWebSocketServer {
     paseoHome: string,
     daemonConfigStore: DaemonConfigStore,
     mcpBaseUrl: string | null,
-    wsConfig: WebSocketServerConfig,
+    private readonly wsConfig: WebSocketServerConfig,
     workspaceAutoName: WorkspaceAutoName,
     private readonly workspaceRuntimeStore: WorkspaceRuntimeStore,
     auth?: DaemonAuthConfig,
@@ -1260,7 +1261,7 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    const requestMetadata = extractSocketRequestMetadata(req);
+    const requestMetadata = extractSocketRequestMetadata(req, this.wsConfig.resolveClientAddress);
     const origin = requestMetadata.origin;
     const requestHost = requestMetadata.host ?? null;
     if (requestHost && !isHostnameAllowed(requestHost, hostnames)) {
@@ -1295,7 +1296,10 @@ export class VoiceAssistantWebSocketServer {
       const versionBefore = this.passwordStore.getVersion();
       let preAdmitted: SessionAdmission | null = null;
       if (password && hasHeaderCredential) {
-        const requestMetadata = extractSocketRequestMetadata(request);
+        const requestMetadata = extractSocketRequestMetadata(
+          request,
+          this.wsConfig.resolveClientAddress,
+        );
         const verification = await this.passwordStore.verify(token);
         if (!verification.ok) {
           if (verification.throttled) {
@@ -1853,7 +1857,10 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    const requestMetadata = extractSocketRequestMetadata(request);
+    const requestMetadata = extractSocketRequestMetadata(
+      request,
+      this.wsConfig.resolveClientAddress,
+    );
     const identity = createWebSocketConnectionIdentity(requestMetadata, metadata);
     if (requestMetadata.localEndpoint)
       this.socketLocalEndpoints.set(ws, requestMetadata.localEndpoint);
@@ -4207,7 +4214,10 @@ function isLoopbackAddress(address: string): boolean {
   return ipv4.startsWith("127.");
 }
 
-function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
+function extractSocketRequestMetadata(
+  request: unknown,
+  resolveClientAddress: WebSocketServerConfig["resolveClientAddress"],
+): SocketRequestMetadata {
   if (!request || typeof request !== "object") {
     return {};
   }
@@ -4230,8 +4240,14 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
   const origin = typeof record.headers?.origin === "string" ? record.headers.origin : undefined;
   const userAgent =
     typeof record.headers?.["user-agent"] === "string" ? record.headers["user-agent"] : undefined;
-  const remoteAddress =
-    typeof record.socket?.remoteAddress === "string" ? record.socket.remoteAddress : undefined;
+  const socketAddress = record.socket?.remoteAddress;
+  let remoteAddress: string | undefined;
+  if (typeof socketAddress === "string") {
+    remoteAddress = socketAddress;
+    if (request instanceof IncomingMessage && resolveClientAddress) {
+      remoteAddress = resolveClientAddress(request);
+    }
+  }
 
   return {
     ...(typeof record.socket?.localAddress === "string" &&
