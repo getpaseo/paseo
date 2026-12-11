@@ -70,7 +70,7 @@ Slack triggers automatically grant the `reply` tool (`slack.reply`). Declare `ru
 
 To read or post to Slack channels from a schedule, webhook, or another trigger, use [Integration tools](/docs/hub/tools). To give the agent repository access, add a [`run.github` block](/docs/hub/github).
 
-## Follow a thread opened by a manual run
+## Follow a thread opened by a manual or scheduled run
 
 A manual run can start a Slack check-in and let people reply to the same agent for the next 24 hours.
 Add both events to one trigger and opt in through the Slack tool grant:
@@ -102,6 +102,8 @@ run:
     Incoming message: ${{ paseo.prompt }}
     Context: ${{ paseo.context }}
 ```
+
+For a scheduled check-in, replace `manual.run` with `schedule.tick` and its [recurrence](/docs/hub/triggers/schedules). Keep the Slack event to receive replies.
 
 Set `follow_thread: true` only when opening the thread. The Slack event in this trigger accepts
 replies to its registered threads from the configured channels and senders. Use `slack_post` with
