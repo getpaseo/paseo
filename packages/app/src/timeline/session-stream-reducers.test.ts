@@ -3884,6 +3884,117 @@ describe("processAgentStreamEvent", () => {
     expect(result.sideEffects).toEqual([]);
   });
 
+  it("reads completed Antigravity steps from a live call and a persisted page", () => {
+    const item = {
+      type: "tool_call",
+      name: "update_steps",
+      callId: "steps-1",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "unknown",
+        input: {
+          steps: [
+            { title: "Read", status: "done" },
+            { title: "Check", status: "in_progress" },
+            { title: "Check", status: "in_progress" },
+            { title: "Ship", status: "pending" },
+          ],
+        },
+        output: null,
+      },
+    } as const;
+    const event = { type: "timeline", provider: "antigravity", item } as const;
+    const running = processAgentStreamEvent({
+      ...baseStreamInput,
+      event: { ...event, item: { ...item, status: "running" } },
+    });
+    const live = processAgentStreamEvent({
+      ...baseStreamInput,
+      event,
+      currentHead: running.head,
+      currentTail: running.tail,
+    });
+    const page = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 1 },
+        entries: [
+          {
+            provider: event.provider,
+            item,
+            seqStart: 1,
+            seqEnd: 1,
+            timestamp: new Date(1000).toISOString(),
+          },
+        ],
+      },
+    });
+    expect(live.taskSnapshot?.map((step) => step.status)).toEqual([
+      "completed",
+      "in_progress",
+      "in_progress",
+      "pending",
+    ]);
+    expect(new Set(live.taskSnapshot?.map((step) => step.id)).size).toBe(4);
+    for (const result of [live, page]) {
+      expect([...result.tail, ...result.head]).toMatchObject([
+        { kind: "todo_list", items: live.taskSnapshot },
+      ]);
+    }
+    const empty = processAgentStreamEvent({
+      ...baseStreamInput,
+      currentHead: live.head,
+      currentTail: live.tail,
+      event: {
+        ...event,
+        item: {
+          ...item,
+          callId: "clear",
+          detail: { type: "unknown", input: { steps: [] }, output: null },
+        },
+      },
+    });
+    expect(empty.taskSnapshot).toEqual([]);
+  });
+
+  it("retains malformed, unsuccessful and unrelated update_steps tool calls", () => {
+    const item = {
+      type: "tool_call",
+      name: "update_steps",
+      callId: "steps-1",
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input: { steps: [] }, output: null },
+    } as const;
+    const event = { type: "timeline", provider: "antigravity", item } as const;
+    const cases: AgentStreamEventPayload[] = [
+      { ...event, provider: "codex" },
+      { ...event, item: { ...item, mcp: { server: "test", tool: "update_steps" } } },
+      { ...event, item: { ...item, status: "failed", error: { message: "failed" } } },
+      {
+        ...event,
+        item: {
+          ...item,
+          detail: {
+            type: "unknown",
+            input: { steps: [{ title: "Bad", status: "new" }] },
+            output: null,
+          },
+        },
+      },
+    ];
+    for (const inputEvent of cases) {
+      const result = processAgentStreamEvent({ ...baseStreamInput, event: inputEvent });
+      expect(result.taskSnapshot).toBeUndefined();
+      expect([...result.tail, ...result.head]).toMatchObject([{ kind: "tool_call" }]);
+    }
+  });
+
   it("publishes task snapshots only from accepted timeline events", () => {
     const tasks = [
       { id: "inspect", text: "Inspect", status: "in_progress" as const, completed: false },
