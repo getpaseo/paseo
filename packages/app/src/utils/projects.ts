@@ -100,6 +100,11 @@ interface HostGroup {
   projectRoot: string;
 }
 
+interface HostProjectPlacement {
+  project: HostProjectListItem;
+  placement: HostProjectListItem["hosts"][number];
+}
+
 interface ProjectGroup {
   viewKey: string;
   projectName: string;
@@ -107,27 +112,13 @@ interface ProjectGroup {
   hostsByServerId: Map<string, HostGroup>;
 }
 
-function findProjectMetadata(
-  host: ProjectHost,
-  projectId: string,
-): { customName: string | null; displayName: string } | null {
-  for (const project of host.projects) {
-    if (project.projectId === projectId) {
-      return {
-        customName: project.projectCustomName ?? null,
-        displayName: project.projectDisplayName,
-      };
-    }
-  }
-  return null;
-}
-
 function buildHostProjectEntries(hosts: ProjectHost[]): HostProjectListItem[] {
   return buildWorkspaceStructureProjects({
     sessions: hosts.map((host) => ({
       serverId: host.serverId,
       projects: host.projects,
-      workspaces: host.workspaces,
+      // Workspace membership is attached below in descriptor order.
+      workspaces: [],
     })),
   });
 }
@@ -217,77 +208,74 @@ function toProjectSummary(draft: ProjectGroup): ProjectSummary {
 function addHostProjects(
   groups: Map<string, ProjectGroup>,
   host: ProjectHost,
-  hostProjects: HostProjectListItem[],
+  hostProjects: readonly HostProjectPlacement[],
 ): void {
-  const repoRootByProjectId = new Map(
-    host.projects.map((project) => [project.projectId, project.projectRootPath]),
-  );
+  const firstProjectById = new Map<string, ProjectDescriptor>();
+  const repoRootByProjectId = new Map<string, string>();
+  for (const project of host.projects) {
+    if (!firstProjectById.has(project.projectId)) firstProjectById.set(project.projectId, project);
+    repoRootByProjectId.set(project.projectId, project.projectRootPath);
+  }
 
-  for (const hostProject of hostProjects) {
-    const placement = hostProject.hosts.find((entry) => entry.serverId === host.serverId);
-    if (!placement) continue;
+  const groupByProjectId = new Map<string, HostGroup>();
+  for (const { project: hostProject, placement } of hostProjects) {
     const projectId = placement.projectId;
-    const customName = findProjectMetadata(host, projectId);
+    const metadata = firstProjectById.get(projectId);
+    const customName = metadata?.projectCustomName;
+    const displayName = metadata?.projectDisplayName ?? hostProject.projectName;
     let group = groups.get(hostProject.viewKey);
     if (!group) {
       group = {
         viewKey: hostProject.viewKey,
-        projectName: customName?.displayName ?? hostProject.projectName,
-        projectCustomName: customName?.customName ?? null,
+        projectName: displayName,
+        projectCustomName: customName ?? null,
         hostsByServerId: new Map(),
       };
       groups.set(hostProject.viewKey, group);
-    } else if (customName?.customName && !group.projectCustomName) {
-      group.projectCustomName = customName.customName;
-      group.projectName = customName.displayName;
+    } else if (customName && !group.projectCustomName) {
+      group.projectCustomName = customName;
+      group.projectName = displayName;
     }
 
-    if (!group.hostsByServerId.has(host.serverId)) {
-      group.hostsByServerId.set(host.serverId, {
+    let hostGroup = group.hostsByServerId.get(host.serverId);
+    if (!hostGroup) {
+      hostGroup = {
         serverId: host.serverId,
         projectId,
-        projectName: customName?.displayName ?? hostProject.projectName,
-        projectCustomName: customName?.customName ?? null,
+        projectName: displayName,
+        projectCustomName: customName ?? null,
         serverName: host.serverName,
         isOnline: host.isOnline,
         workspaces: [],
         customIconRevision: placement.customIconRevision,
         iconRevision: placement.iconRevision,
         projectRoot: repoRootByProjectId.get(projectId) ?? "",
-      });
+      };
+      group.hostsByServerId.set(host.serverId, hostGroup);
     }
+    if (projectId) groupByProjectId.set(projectId, hostGroup);
   }
-}
-
-function attachHostWorkspaces(
-  groups: Map<string, ProjectGroup>,
-  host: ProjectHost,
-  hostProjects: HostProjectListItem[],
-): void {
-  const projectViewKeyByProjectId = new Map(
-    hostProjects.flatMap((project) =>
-      project.hosts
-        .filter((placement) => placement.serverId === host.serverId && placement.projectId)
-        .map((placement) => [placement.projectId!, project.viewKey] as const),
-    ),
-  );
 
   for (const workspace of host.workspaces) {
-    const key = projectViewKeyByProjectId.get(workspace.projectId);
-    if (key) groups.get(key)?.hostsByServerId.get(host.serverId)?.workspaces.push(workspace);
+    groupByProjectId.get(workspace.projectId)?.workspaces.push(workspace);
   }
 }
 
 export function buildProjects(input: BuildProjectsInput): BuildProjectsResult {
   const groups = new Map<string, ProjectGroup>();
-  const projectEntries = buildHostProjectEntries(input.hosts);
-
+  const placementsByHost = new Map<string, HostProjectPlacement[]>();
+  for (const project of buildHostProjectEntries(input.hosts)) {
+    for (const placement of project.hosts) {
+      let placements = placementsByHost.get(placement.serverId);
+      if (!placements) {
+        placements = [];
+        placementsByHost.set(placement.serverId, placements);
+      }
+      placements.push({ project, placement });
+    }
+  }
   for (const host of input.hosts) {
-    const hostProjects = projectEntries.filter((project) =>
-      project.hosts.some((placement) => placement.serverId === host.serverId),
-    );
-    addHostProjects(groups, host, hostProjects);
-    attachHostWorkspaces(groups, host, hostProjects);
+    addHostProjects(groups, host, placementsByHost.get(host.serverId) ?? []);
   }
 
   const projects = Array.from(groups.values()).map(toProjectSummary);
