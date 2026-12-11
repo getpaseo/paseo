@@ -19,7 +19,7 @@ import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { startCreatedAgentInitialPrompt } from "../agent-prompt.js";
 import { resolveCreateAgentTitles } from "../create-agent-title.js";
 import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
-import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
+import { resolveClientMessageId } from "../../client-message-id.js";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
 import {
   inheritAgentBackground,
@@ -261,14 +261,13 @@ async function resolveSessionCreateAgent(
       logger: dependencies.logger,
     }));
   const hasPromptContent = Array.isArray(prompt) ? prompt.length > 0 : prompt.length > 0;
-  const clientMessageId = normalizeClientMessageId(input.clientMessageId);
-  const runOptions: AgentRunOptions | undefined =
-    input.outputSchema || clientMessageId
-      ? {
-          ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
-          ...(clientMessageId ? { clientMessageId } : {}),
-        }
-      : undefined;
+  // The first message is recorded under its id, with its images. Clients that send none (the
+  // CLI, plugins) get one here, as the app's own sends already carry one.
+  const clientMessageId = resolveClientMessageId(input.clientMessageId);
+  const runOptions: AgentRunOptions = {
+    ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
+    clientMessageId,
+  };
   const workspaceId = input.workspaceId;
 
   return {
@@ -292,9 +291,7 @@ async function resolveSessionCreateAgent(
     runOptions,
     // Registration commits creation. First-turn failures belong to the created agent.
     promptFailure: "return-error",
-    promptLogger: dependencies.logger.child({
-      clientMessageId: resolveClientMessageId(input.clientMessageId),
-    }),
+    promptLogger: dependencies.logger.child({ clientMessageId }),
   };
 }
 
