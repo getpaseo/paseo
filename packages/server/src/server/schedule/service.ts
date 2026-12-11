@@ -257,6 +257,7 @@ type ScheduleAgentManager = Pick<
     AgentManager,
     | "createAgentFromRecord"
     | "getRegisteredProviderIds"
+    | "hasRunningProviderSubagents"
     | "resumeAgentFromPersistence"
     | "runAgent"
     | "waitForAgentEvent"
@@ -1153,10 +1154,7 @@ export class ScheduleService {
         }),
       };
     } finally {
-      if (
-        workspace &&
-        shouldArchiveScheduleRunWorkspace({ agentId, archiveOnFinish: config.archiveOnFinish })
-      ) {
+      if (workspace && this.shouldArchiveFinishedRun(agentId, config)) {
         try {
           await this.archiveWorkspace(workspace.workspaceId);
         } catch (error) {
@@ -1173,6 +1171,22 @@ export class ScheduleService {
         }
       }
     }
+  }
+
+  private shouldArchiveFinishedRun(
+    agentId: string | null,
+    config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
+  ): boolean {
+    // The run records the foreground result, but archiving would close Claude
+    // before a live child can finish and wake the parent.
+    if (
+      config.provider === "claude" &&
+      agentId !== null &&
+      this.agentManager.hasRunningProviderSubagents(agentId)
+    ) {
+      return false;
+    }
+    return shouldArchiveScheduleRunWorkspace({ agentId, archiveOnFinish: config.archiveOnFinish });
   }
 
   private async createScheduleRunWorkspace(
