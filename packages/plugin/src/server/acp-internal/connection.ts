@@ -605,6 +605,10 @@ interface ActivePrompt {
   crossedEndTurn: boolean;
   replyState: DeferredReplyState;
   deferred: DeferredTurnState | null;
+  blockedNoticeTimer: ReturnType<typeof setTimeout> | null;
+  notifiedBlockedSignature: string | null;
+  lastToolActivitySeq: number;
+  lastAssistantChunkSeq: number;
   lastAssistantMessage?: string;
 }
 
@@ -617,6 +621,7 @@ const EXTRA_SESSION_SCAN_BUDGET_MS = 2_000;
 // its Auto Accept toggle as this setting on agents that later moved to a bundled ACP provider.
 const LEGACY_AUTO_ACCEPT_SETTING = "auto_accept";
 const DEFAULT_DEFERRED_QUIET_LIMIT_MS = 120_000;
+const DEFAULT_DEFERRED_BLOCKED_NOTICE_DELAY_MS = 300_000;
 
 interface AcpToolCallPresentation {
   source: AcpToolCallSnapshot;
@@ -638,12 +643,14 @@ class AcpRuntime {
   private readonly toolCalls = new Map<string, AcpToolCallState>();
   private mcpServerNames: readonly string[] = [];
   private readonly liveOpenToolIds = new Set<string>();
+  private readonly liveOpenToolSeqs = new Map<string, number>();
   private readonly canceledToolCallIds = new Set<string>();
   // Running tool rows published by transformers; the turn's terminal closes any left open.
   private readonly vendorToolCalls = new Map<string, ToolCallTimelineItem>();
   private readonly pendingCompactions = new Set<string>();
   private readonly permissions = new Map<string, PendingPermission>();
   private elicitationSequence = 0;
+  private blockedNoticeSequence = 0;
   private readonly transformers: readonly AcpTransformer[];
   private configOptions: SessionConfigOption[] = [];
   private modes: NewSessionResponse["modes"] = null;
@@ -1042,6 +1049,10 @@ class AcpRuntime {
       crossedEndTurn: false,
       replyState: "idle",
       deferred: null,
+      blockedNoticeTimer: null,
+      notifiedBlockedSignature: null,
+      lastToolActivitySeq: 0,
+      lastAssistantChunkSeq: 0,
     };
     // The SDK dispatches notifications without awaiting them, so the prompt response can resolve
     // while earlier session updates are still queued. Apply them before the turn ends.
@@ -1135,6 +1146,7 @@ class AcpRuntime {
 
   private async interruptActivePrompt(active: ActivePrompt): Promise<InterruptResult> {
     active.cancelling = true;
+    this.clearBlockedTurnNoticeTimer(active);
     // An agent may wait for its outstanding permission replies before ending the prompt.
     this.finishTurnPermissions(active.turnId);
     let cancelWriteSettled = false;
@@ -1237,6 +1249,7 @@ class AcpRuntime {
   ): Promise<InterruptResult> {
     active.cancelling = true;
     active.retired = true;
+    this.clearBlockedTurnNoticeTimer(active);
     // Record open tools owned by Stop before writing session/cancel so any failure
     // update arriving during cancel preserves their canceled state.
     for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
@@ -1358,6 +1371,7 @@ class AcpRuntime {
       permissionId,
     });
     if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+    this.scheduleBlockedTurnNotice();
   }
 
   private resolveElicitation(
@@ -1373,6 +1387,7 @@ class AcpRuntime {
       permissionId,
     });
     if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+    this.scheduleBlockedTurnNotice();
   }
 
   async configure(
@@ -1747,6 +1762,7 @@ class AcpRuntime {
         turnId: this.activePrompt?.turnId,
       });
       if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+      this.scheduleBlockedTurnNotice();
       this.emit({
         type: "session.permission",
         sessionId: this.options.boundarySessionId,
@@ -1808,6 +1824,7 @@ class AcpRuntime {
         turnId,
       });
       if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+      this.scheduleBlockedTurnNotice();
       this.emit({
         type: "session.permission",
         sessionId: this.options.boundarySessionId,
@@ -1859,6 +1876,7 @@ class AcpRuntime {
       return;
     }
     this.reduceUpdate(notification.update, wireSeq);
+    if (this.replayWindow === null) this.scheduleBlockedTurnNotice();
   }
 
   private reduceUpdate(update: SessionUpdate, wireSeq: number): void {
@@ -1898,6 +1916,11 @@ class AcpRuntime {
             : {}),
         },
       });
+      if (this.replayWindow === null && this.activePrompt) {
+        if (update.sessionUpdate === "agent_message_chunk") {
+          this.activePrompt.lastAssistantChunkSeq = wireSeq;
+        }
+      }
       this.noteDeferredChunk(update.sessionUpdate, wireSeq);
       return;
     }
@@ -2047,6 +2070,7 @@ class AcpRuntime {
       if (snapshot.status !== "pending" && snapshot.status !== "in_progress") continue;
       if (preserve && this.liveOpenToolIds.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
       this.liveOpenToolIds.delete(id);
+      this.liveOpenToolSeqs.delete(id);
       if (options?.suppressTrailingToolEcho) this.canceledToolCallIds.add(id);
       const completed: AcpToolCallSnapshot = {
         ...snapshot,
@@ -2126,8 +2150,18 @@ class AcpRuntime {
     this.recordLastAssistantMessage(undefined);
     const isOpen = snapshot.status === "pending" || snapshot.status === "in_progress";
     if (this.replayWindow === null) {
-      if (isOpen) this.liveOpenToolIds.add(snapshot.id);
-      else this.liveOpenToolIds.delete(snapshot.id);
+      if (isOpen) {
+        this.liveOpenToolIds.add(snapshot.id);
+        if (!this.liveOpenToolSeqs.has(snapshot.id)) {
+          this.liveOpenToolSeqs.set(snapshot.id, wireSeq);
+        }
+      } else {
+        this.liveOpenToolIds.delete(snapshot.id);
+        this.liveOpenToolSeqs.delete(snapshot.id);
+      }
+      if (this.activePrompt) {
+        this.activePrompt.lastToolActivitySeq = wireSeq;
+      }
     }
     this.emit({
       type: "timeline.item",
@@ -2263,6 +2297,9 @@ class AcpRuntime {
 
   private settlePendingWork(failureMessage?: string): void {
     this.cancelPendingPermissions();
+    if (this.activePrompt) {
+      this.clearBlockedTurnNoticeTimer(this.activePrompt);
+    }
     if (this.activePrompt?.deferred) {
       this.finishDeferredTurn(
         this.activePrompt,
@@ -2279,6 +2316,9 @@ class AcpRuntime {
     error?: ProviderError,
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
+    if (this.activePrompt?.turnId === turnId) {
+      this.clearBlockedTurnNoticeTimer(this.activePrompt);
+    }
     this.fallbackChunkIds.clear();
     this.terminalizeTransientItems(state, options);
     this.finishTurnPermissions(turnId);
@@ -2322,7 +2362,9 @@ class AcpRuntime {
     }
     const prompt = toAcpPrompt(input.prompt);
     active.wirePromptsInFlight += 1;
+    active.notifiedBlockedSignature = null;
     this.scheduleDeferredSettle();
+    this.scheduleBlockedTurnNotice();
     this.replayWindow = null;
     this.fallbackChunkIds.clear();
     this.emit({
@@ -2382,6 +2424,7 @@ class AcpRuntime {
         }
         active.wirePromptsInFlight -= 1;
         this.scheduleDeferredSettle();
+        this.scheduleBlockedTurnNotice();
       }
     };
     active.wirePromptLane = active.wirePromptLane.then(runSteer);
@@ -2392,6 +2435,7 @@ class AcpRuntime {
     const outcome = await new Promise<DeferredTurnOutcome>((resolve) => {
       active.deferred = { timer: null, resolve };
       this.scheduleDeferredSettle();
+      this.scheduleBlockedTurnNotice();
     });
     if (this.closing || this.activeRetirement) return;
     if (outcome.type === "fail") {
@@ -2439,11 +2483,136 @@ class AcpRuntime {
   }
 
   private finishDeferredTurn(active: ActivePrompt, outcome: DeferredTurnOutcome): void {
+    this.clearBlockedTurnNoticeTimer(active);
     const deferred = active.deferred;
     if (!deferred) return;
     if (deferred.timer) clearTimeout(deferred.timer);
     active.deferred = null;
     deferred.resolve(outcome);
+  }
+
+  private clearBlockedTurnNoticeTimer(active: ActivePrompt): void {
+    if (active.blockedNoticeTimer) {
+      clearTimeout(active.blockedNoticeTimer);
+      active.blockedNoticeTimer = null;
+    }
+  }
+
+  private qualifyingOpenTools(): Array<{ snapshot: AcpToolCallSnapshot; openedSeq: number }> {
+    const tools: Array<{ snapshot: AcpToolCallSnapshot; openedSeq: number }> = [];
+    for (const id of this.liveOpenToolIds) {
+      const snapshot = this.toolCalls.get(id)?.presentation;
+      if (snapshot && this.toolKeepsTurnOpen(snapshot)) {
+        tools.push({ snapshot, openedSeq: this.liveOpenToolSeqs.get(id) ?? 0 });
+      }
+    }
+    return tools;
+  }
+
+  private scheduleBlockedTurnNotice(): void {
+    const active = this.activePrompt;
+    const config = this.options.options.acpOptions?.deferTurnOnRunningTools;
+    if (!active) return;
+    this.clearBlockedTurnNoticeTimer(active);
+    if (!config || active.cancelling || active.retired || this.closing || this.processFailed) {
+      return;
+    }
+    const rawDelayMs = config.blockedNoticeDelayMs;
+    if (rawDelayMs === null || (rawDelayMs !== undefined && rawDelayMs <= 0)) return;
+    if (this.permissions.size > 0 || this.pendingCompactions.size > 0) return;
+    const delayMs = rawDelayMs ?? DEFAULT_DEFERRED_BLOCKED_NOTICE_DELAY_MS;
+    const target = this.resolveBlockedNoticeTarget(active);
+    if (!target || active.notifiedBlockedSignature === target.signature) return;
+    active.blockedNoticeTimer = setTimeout(() => {
+      active.blockedNoticeTimer = null;
+      this.emitBlockedTurnNotice(active, delayMs);
+    }, delayMs);
+    active.blockedNoticeTimer.unref?.();
+  }
+
+  private resolveBlockedNoticeTarget(active: ActivePrompt): {
+    signature: string;
+    kind: "tools" | "stalled_prompt";
+    tools: Array<{ snapshot: AcpToolCallSnapshot; openedSeq: number }>;
+  } | null {
+    const tools = this.qualifyingOpenTools();
+    if (tools.length > 0) {
+      const signature = `tools:${tools
+        .map(({ snapshot }) => snapshot.id)
+        .sort()
+        .join(",")}`;
+      return { signature, kind: "tools", tools };
+    }
+    if (
+      active.deferred === null &&
+      active.wirePromptsInFlight > 0 &&
+      active.lastAssistantChunkSeq > active.lastToolActivitySeq &&
+      active.lastAssistantMessage !== undefined
+    ) {
+      return {
+        signature: `stalled-prompt:${active.lastAssistantChunkSeq}`,
+        kind: "stalled_prompt",
+        tools: [],
+      };
+    }
+    return null;
+  }
+
+  private emitBlockedTurnNotice(active: ActivePrompt, delayMs: number): void {
+    if (
+      this.closing ||
+      this.processFailed ||
+      active.cancelling ||
+      active.retired ||
+      this.activePrompt !== active ||
+      this.permissions.size > 0 ||
+      this.pendingCompactions.size > 0
+    ) {
+      return;
+    }
+    const target = this.resolveBlockedNoticeTarget(active);
+    if (!target || active.notifiedBlockedSignature === target.signature) return;
+    active.notifiedBlockedSignature = target.signature;
+    const elapsed = formatNoticeDuration(delayMs);
+    if (target.kind === "stalled_prompt") {
+      this.emit({
+        type: "session.notice",
+        sessionId: this.options.boundarySessionId,
+        notice: {
+          id: `acp:deferred-blocked:${active.turnId}:${++this.blockedNoticeSequence}`,
+          severity: "warning",
+          title: "Turn held open after reply",
+          description: `Assistant reply finished with no open tools, but the provider has not closed the turn after ${elapsed} of silence. Click Stop if it is stuck.`,
+        },
+      });
+      return;
+    }
+    const maxOpenedSeq = target.tools.reduce((maxSeq, item) => Math.max(maxSeq, item.openedSeq), 0);
+    const repliedAfterTool =
+      active.lastAssistantChunkSeq > 0 && active.lastAssistantChunkSeq > maxOpenedSeq;
+    const summary = describeBlockingTools(target.tools.map((item) => item.snapshot));
+    const title =
+      repliedAfterTool || active.deferred !== null
+        ? "Background tool keeping turn open"
+        : "Waiting on background tool";
+    let description: string;
+    if (repliedAfterTool) {
+      description = `Earlier ${summary} is still running after the latest reply with no updates for ${elapsed}. Click Stop if it is stuck.`;
+    } else if (active.deferred !== null) {
+      description = `Turn ended, but ${summary} is still running with no updates for ${elapsed}. Click Stop if it is stuck.`;
+    } else {
+      description = `Still waiting on ${summary} with no updates for ${elapsed}. Click Stop if it is stuck.`;
+    }
+    this.emit({
+      type: "session.notice",
+      sessionId: this.options.boundarySessionId,
+      notice: {
+        id: `acp:deferred-blocked:${active.turnId}:${++this.blockedNoticeSequence}`,
+        severity: "warning",
+        title,
+        description,
+      },
+    });
   }
 
   private noteDeferredToolTransition(
@@ -3123,4 +3292,51 @@ async function settlesWithin(promise: Promise<void>, timeoutMs: number): Promise
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
+}
+
+function formatNoticeDuration(ms: number): string {
+  if (ms >= 60_000) return `${Math.max(1, Math.round(ms / 60_000))}m`;
+  if (ms >= 1_000) return `${Math.max(1, Math.round(ms / 1_000))}s`;
+  return `${Math.max(1, Math.round(ms))}ms`;
+}
+
+function extractToolPreview(snapshot: AcpToolCallSnapshot): string {
+  let raw = "";
+  const detail = snapshot.detail;
+  if (detail) {
+    if (detail.type === "shell") raw = detail.command;
+    else if (detail.type === "read" || detail.type === "edit" || detail.type === "write") {
+      raw = detail.filePath;
+    } else if (detail.type === "search") raw = detail.query;
+  }
+  if (
+    !raw &&
+    typeof snapshot.input === "object" &&
+    snapshot.input !== null &&
+    !Array.isArray(snapshot.input)
+  ) {
+    const input = snapshot.input as Record<string, unknown>;
+    for (const key of ["CommandLine", "command", "Prompt", "query", "filePath", "Path"]) {
+      if (typeof input[key] === "string" && input[key].trim().length > 0) {
+        raw = input[key];
+        break;
+      }
+    }
+  }
+  if (!raw) {
+    const title = snapshot.title.trim();
+    const name = snapshot.name?.trim();
+    if (title && title !== name) raw = title;
+  }
+  const compact = raw.replace(/\s+/g, " ").trim();
+  return compact.length > 96 ? `${compact.slice(0, 93)}...` : compact;
+}
+
+function describeBlockingTools(tools: readonly AcpToolCallSnapshot[]): string {
+  const first = tools[0];
+  if (!first) return "background tool";
+  const label = first.name?.trim() || first.title.trim() || "tool";
+  const preview = extractToolPreview(first);
+  const firstDesc = preview ? `\`${label}\` ("${preview}")` : `\`${label}\``;
+  return tools.length > 1 ? `${firstDesc} (+${tools.length - 1} more)` : firstDesc;
 }
