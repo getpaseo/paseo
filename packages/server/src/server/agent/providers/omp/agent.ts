@@ -149,6 +149,7 @@ const OMP_CORE_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
+  supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: true,
@@ -2291,7 +2292,14 @@ export class OmpAgentSession implements AgentSession {
     const status = failed ? "failed" : "completed";
     this.emitToolCallEvent(event.toolCallId, toolCall, status, result, error);
     if (images.length > 0) {
-      this.emitAsync(() => renderOmpToolResultImages({ images, provider: this.provider, turnId }));
+      this.emitAsync(() =>
+        renderOmpToolResultImages({
+          images,
+          provider: this.provider,
+          turnId,
+          toolCallId: event.toolCallId,
+        }),
+      );
     }
     if (event.toolName === "task") {
       this.subagentCardTracker.delete(event.toolCallId);

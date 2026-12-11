@@ -124,22 +124,41 @@ test("optimistic cancel hides the row immediately and restores it if the host re
   expect(rowIds()).toEqual(["a", "b"]);
 });
 
-test("optimistic promote marks the row dispatching, clears held, and rolls back if refused", async () => {
-  const { daemon, model } = await observeQueue({
+test("optimistic promote marks the target dispatching, keeps held steady until host answers, and rolls back if refused", async () => {
+  const { daemon, model, rowIds } = await observeQueue({
     held: true,
     items: [queuedItem("a", { held: true }), queuedItem("b", { seq: 2, held: true })],
   });
 
   daemon.holdCommands();
   const pending = model.promote("b", "interrupt");
-  expect(model.getSnapshot().held).toBe(false);
+  // Preserves held: true so the paused banner does not drop before the host dispatches a prompt.
+  expect(model.getSnapshot().held).toBe(true);
+  expect(rowIds()).toEqual(["a", "b"]);
   expect(model.getSnapshot().items.find((item) => item.id === "b")?.state).toBe("dispatching");
 
   daemon.refusePromotions("already_dispatching");
   daemon.releaseCommands();
   expect(await pending).toEqual({ promoted: false, reason: "already_dispatching" });
   expect(model.getSnapshot().held).toBe(true);
+  expect(rowIds()).toEqual(["a", "b"]);
   expect(model.getSnapshot().items.find((item) => item.id === "b")?.state).toBe("queued");
+});
+
+test("optimistic promote does not trigger a redundant sync request on new or legacy daemons", async () => {
+  const { daemon, model } = await observeQueue(queueOf("a"));
+  daemon.setPromoteDispatchedIds(["a"]);
+  const requestsBefore = daemon.requestCount();
+
+  expect(await model.promote("a", "steer")).toEqual({
+    promoted: true,
+    dispatchedIds: ["a"],
+  });
+  await daemon.settle();
+
+  // Only the promote command itself should have gone over the wire — no catch-up sync request.
+  expect(daemon.requestCount()).toBe(requestsBefore + 1);
+  expect(model.getSnapshot().items).toEqual([]);
 });
 
 test("keeps the row when the host already started sending it", async () => {

@@ -16,6 +16,7 @@ import {
   getHostRuntimeStore,
   useHostRuntimeClient,
   useHostRuntimeConnectionStatuses,
+  useHostsOnFirstConnection,
   useHostRuntimeIsConnected,
   useHosts,
 } from "@/runtime/host-runtime";
@@ -99,8 +100,13 @@ async function streamReports(input: {
     (report) => {
       if (signal?.aborted) return;
       const entry = forceRefresh ? acknowledgeDeferredRefresh(report) : report;
-      queryClient.setQueryData<UsageReportEntry[]>(queryKey, (current) =>
-        upsertReport(current, entry),
+      // A streamed report is not a loaded list: `dataUpdatedAt` stays where the last finished list
+      // set it, 0 before the first, so the sidebar knows the first list is still loading.
+      const { dataUpdatedAt = 0 } = queryClient.getQueryState(queryKey) ?? {};
+      queryClient.setQueryData<UsageReportEntry[]>(
+        queryKey,
+        (current) => upsertReport(current, entry),
+        { updatedAt: dataUpdatedAt },
       );
     },
   );
@@ -268,11 +274,14 @@ interface UsageHostReportsInput {
   shouldPoll?: boolean;
 }
 
-/** A host's reports, with periodic refresh enabled only by the visible sidebar summary. */
-export function useUsageHostReports({
-  serverId,
-  shouldPoll = false,
-}: UsageHostReportsInput): UsageReportEntry[] {
+/**
+ * A host's reports, with periodic refresh enabled only by the visible sidebar summary. `settled`
+ * turns true once a report list has finished loading or failed, or there is none to load.
+ */
+export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostReportsInput): {
+  reports: UsageReportEntry[];
+  settled: boolean;
+} {
   const setting = useUsageSetting(serverId);
   const queryClient = useQueryClient();
   const query = useFetchQuery({
@@ -289,7 +298,14 @@ export function useUsageHostReports({
     refetchInterval: shouldPoll ? pollDelay : false,
   });
   useLiveUsageReports(serverId, setting.enabled);
-  return setting.enabled ? (query.data ?? NO_REPORTS) : NO_REPORTS;
+  if (serverId === null || !setting.ready) {
+    return { reports: NO_REPORTS, settled: serverId === null };
+  }
+  if (!setting.enabled) return { reports: NO_REPORTS, settled: true };
+  return {
+    reports: query.data ?? NO_REPORTS,
+    settled: query.dataUpdatedAt > 0 || query.errorUpdatedAt > 0,
+  };
 }
 
 /**
@@ -336,18 +352,29 @@ export function useUsageHosts(): UsageHost[] {
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const connectionStatuses = useHostRuntimeConnectionStatuses(serverIds);
+  const firstConnecting = useHostsOnFirstConnection(serverIds);
   const supportedServerIds = useSessionStore(
     useShallow((state) => serverIds.filter((serverId) => supportsUsage(state.sessions[serverId]))),
   );
+  const informedServerIds = useSessionStore(
+    useShallow((state) => serverIds.filter((serverId) => state.sessions[serverId]?.serverInfo)),
+  );
   return useMemo(
     () =>
-      hosts.map((host) => ({
-        serverId: host.serverId,
-        label: host.label,
-        isConnected: connectionStatuses.get(host.serverId) === "online",
-        supportsUsage: supportedServerIds.includes(host.serverId),
-      })),
-    [connectionStatuses, hosts, supportedServerIds],
+      hosts.map((host) => {
+        const status = connectionStatuses.get(host.serverId);
+        const isConnected = status === "online";
+        return {
+          serverId: host.serverId,
+          label: host.label,
+          isConnected,
+          isConnecting:
+            firstConnecting.has(host.serverId) ||
+            (isConnected && !informedServerIds.includes(host.serverId)),
+          supportsUsage: supportedServerIds.includes(host.serverId),
+        };
+      }),
+    [connectionStatuses, firstConnecting, hosts, informedServerIds, supportedServerIds],
   );
 }
 

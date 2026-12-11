@@ -1,9 +1,11 @@
-import { useId, useMemo, type ComponentProps, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, type ComponentProps, type ReactNode } from "react";
 import { Pressable, StyleSheet } from "react-native";
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
-import { WindowChromeRootRegion } from "@/utils/desktop-window";
+import { useLeadingRegionLayout } from "@/shell-layout/provider";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import { useWindowChromeCorners, WindowChromeRootRegion } from "@/utils/desktop-window";
 import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
 import { getMobilePanelFrame } from "./model";
 import { useIsMobilePanelActive, useMobilePanelsRuntime } from "./provider";
@@ -29,30 +31,46 @@ export function MobilePanelOverlay({
   dockVisible = false,
   frameStyle,
 }: MobilePanelOverlayProps) {
-  const { leftPanelWidth, position, windowWidth } = useMobilePanelsRuntime();
+  const { position } = useMobilePanelsRuntime();
+  const { width: leftPanelWidth } = useLeadingRegionLayout();
+  const { width: windowWidth } = useViewportSnapshot();
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
   const overlayOpen = useIsMobilePanelActive(panel);
+  const inheritedCorners = useWindowChromeCorners();
   const docked = presentation === "dock";
   const isOpen = docked ? dockVisible : overlayOpen;
   const hostId = useId();
   const isLeft = panel === "agent-list";
   const width = isLeft ? leftPanelWidth : windowWidth;
 
+  // Keep docked/width projection in SharedValues synced in useLayoutEffect so dock <-> overlay
+  // transitions and resizes update synchronously before paint without post-paint useEffect
+  // mapper tear-down/re-registration.
+  const dockedShared = useSharedValue(docked);
+  const widthShared = useSharedValue(width);
+  useLayoutEffect(() => {
+    dockedShared.value = docked;
+    widthShared.value = width;
+  }, [docked, dockedShared, width, widthShared]);
+
   const sidebarAnimatedStyle = useAnimatedStyle(() => {
-    if (docked) return { transform: [{ translateX: 0 }] };
-    const frame = getMobilePanelFrame(position.value, width);
+    if (dockedShared.value) return { transform: [{ translateX: 0 }] };
+    const frame = getMobilePanelFrame(position.value, widthShared.value);
     return {
       transform: [{ translateX: isLeft ? frame.leftTranslateX : frame.rightTranslateX }],
     };
-  }, [docked, isLeft, width]);
+  }, [dockedShared, isLeft, position, widthShared]);
 
   const backdropAnimatedStyle = useAnimatedStyle(() => {
-    const frame = getMobilePanelFrame(position.value, width);
+    if (dockedShared.value) return { opacity: 0 };
+    const frame = getMobilePanelFrame(position.value, widthShared.value);
     return { opacity: isLeft ? frame.leftBackdropOpacity : frame.rightBackdropOpacity };
-  }, [isLeft, width]);
+  }, [dockedShared, isLeft, position, widthShared]);
 
   const overlayAnimatedStyle = useAnimatedStyle(() => {
-    if (docked) return { opacity: 1, display: "flex" as const, pointerEvents: "box-none" as const };
+    if (dockedShared.value) {
+      return { opacity: 1, display: "flex" as const, pointerEvents: "box-none" as const };
+    }
     const isVisible = isLeft ? position.value < 0 : position.value > 0;
     if (isWeb) {
       return { display: isVisible ? ("flex" as const) : ("none" as const) };
@@ -63,7 +81,7 @@ export function MobilePanelOverlay({
       opacity: isVisible ? 1 : 0,
       pointerEvents: isVisible ? ("box-none" as const) : ("none" as const),
     };
-  }, [docked, isLeft]);
+  }, [dockedShared, isLeft, position]);
 
   const positionedPanelStyle = isLeft ? styles.leftPanel : styles.rightPanel;
   const backdropStyle = useMemo(
@@ -111,13 +129,15 @@ export function MobilePanelOverlay({
             onPress={showMobileAgent}
             pointerEvents={isOpen ? "auto" : "none"}
             style={[StyleSheet.absoluteFill, docked && { display: "none" }]}
-            testID={isOpen ? `${panel}-backdrop` : undefined}
+            testID={!docked && overlayOpen ? `${panel}-backdrop` : undefined}
           >
             <Animated.View pointerEvents="none" style={backdropStyle} />
           </Pressable>
 
           <Animated.View pointerEvents={isOpen ? "auto" : "none"} style={combinedPanelStyle}>
-            <WindowChromeRootRegion corners="both">{children}</WindowChromeRootRegion>
+            <WindowChromeRootRegion corners={docked ? inheritedCorners : "both"}>
+              {children}
+            </WindowChromeRootRegion>
           </Animated.View>
         </Animated.View>
       </Animated.View>

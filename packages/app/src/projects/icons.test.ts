@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveProjectIconLookup } from "./icons";
+import { resolveProjectIconLookup, stabilizeProjectIconMap } from "./icons";
 
 describe("project icon lookup", () => {
   const target = {
@@ -23,5 +23,32 @@ describe("project icon lookup", () => {
 
   it("waits while custom-icon capability is unknown", () => {
     expect(resolveProjectIconLookup(target, null)).toBeNull();
+  });
+});
+
+describe("stabilizeProjectIconMap", () => {
+  it("reuses the previous Map reference when keys and icon values match", () => {
+    const first = new Map<string, string | null>([
+      ["view-a", "data:image/png;base64,AAA"],
+      ["view-b", null],
+    ]);
+    const sameEntries = new Map<string, string | null>([
+      ["view-a", "data:image/png;base64,AAA"],
+      ["view-b", null],
+    ]);
+    const changedValue = new Map<string, string | null>([
+      ["view-a", "data:image/png;base64,BBB"],
+      ["view-b", null],
+    ]);
+    const addedKey = new Map<string, string | null>([
+      ["view-a", "data:image/png;base64,AAA"],
+      ["view-b", null],
+      ["view-c", null],
+    ]);
+
+    expect(stabilizeProjectIconMap(null, first)).toBe(first);
+    expect(stabilizeProjectIconMap(first, sameEntries)).toBe(first);
+    expect(stabilizeProjectIconMap(first, changedValue)).toBe(changedValue);
+    expect(stabilizeProjectIconMap(first, addedKey)).toBe(addedKey);
   });
 });

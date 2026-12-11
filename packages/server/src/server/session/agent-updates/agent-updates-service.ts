@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import type {
   AgentSnapshotPayload,
   ProjectPlacementPayload,
@@ -158,6 +159,9 @@ function matchesAgentDiscoveryFilter(
   if (filter.query?.trim() && !agentQueryMatchClass(filter.query, agent, project)) {
     return false;
   }
+  if (filter.excludeSubagents && isDelegatedAgent(agent)) {
+    return false;
+  }
   if (filter.labels) {
     const matchesLabels = Object.entries(filter.labels).every(
       ([key, value]) => agent.labels[key] === value,
@@ -167,6 +171,14 @@ function matchesAgentDiscoveryFilter(
     }
   }
   return true;
+}
+
+/** `archivedOnly` implies `includeArchived`, for subscriptions as for listings. */
+function matchesArchiveState(agent: AgentSnapshotPayload, filter?: AgentUpdatesFilter): boolean {
+  if (filter?.archivedOnly) {
+    return Boolean(agent.archivedAt);
+  }
+  return !agent.archivedAt || filter?.includeArchived === true;
 }
 
 /**
@@ -185,8 +197,7 @@ export function matchesAgentUpdatesFilter(input: {
     return false;
   }
 
-  const includeArchived = filter?.includeArchived ?? false;
-  if (!includeArchived && agent.archivedAt) {
+  if (!matchesArchiveState(agent, filter)) {
     return false;
   }
 

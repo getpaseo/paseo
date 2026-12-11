@@ -1,5 +1,5 @@
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import {
   compareMatchClasses,
   textFieldsMatchClass,
@@ -42,6 +42,7 @@ export const FETCH_AGENTS_SORT_KEYS = [
   "created_at",
   "updated_at",
   "title",
+  "archived_at",
 ] as const;
 
 export type FetchAgentsSortKey = (typeof FETCH_AGENTS_SORT_KEYS)[number];
@@ -69,6 +70,8 @@ export function createFetchAgentsPager(): SortablePager<AgentSnapshotPayload, Fe
           return Date.parse(agent.updatedAt);
         case "title":
           return agent.title?.toLocaleLowerCase() ?? "";
+        case "archived_at":
+          return agent.archivedAt ? Date.parse(agent.archivedAt) : 0;
       }
     },
   });
@@ -85,6 +88,10 @@ export interface QueryAgentsInput {
   requiresAttention?: boolean;
   thinkingOptionId?: string | null;
   includeArchived?: boolean;
+  /** Only archived agents; the caller also sets `includeArchived` so they are loaded. */
+  archivedOnly?: boolean;
+  /** Leave out agents labelled with a parent agent. */
+  excludeSubagents?: boolean;
   includeBackground?: BackgroundVisibility;
   includeUnavailablePersisted?: boolean;
   activePlacementsByWorkspaceId?: ReadonlyMap<string, ProjectPlacementPayload> | null;
@@ -246,10 +253,18 @@ export function matchesAgentSnapshotFilters(
     statuses?: readonly AgentSnapshotPayload["status"][];
     requiresAttention?: boolean;
     thinkingOptionId?: string | null;
+    archivedOnly?: boolean;
+    excludeSubagents?: boolean;
   },
   cwdMatcher: (filterCwd: string | undefined, candidateCwd: string) => boolean = matchesAgentCwd,
 ): boolean {
   if (filter.statuses && filter.statuses.length > 0 && !filter.statuses.includes(agent.status)) {
+    return false;
+  }
+  if (filter.archivedOnly && !agent.archivedAt) {
+    return false;
+  }
+  if (filter.excludeSubagents && isDelegatedAgent(agent)) {
     return false;
   }
   if (!cwdMatcher(filter.cwd, agent.cwd)) {

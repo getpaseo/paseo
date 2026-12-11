@@ -122,6 +122,23 @@ function projectUsageScopeKey(agent: ManagedAgent): string | undefined {
   return usageSession ? `${usageSession.sessionKey}:${usageSession.model ?? ""}` : undefined;
 }
 
+function projectAgentStatusAndTurn(
+  agent: ManagedAgent,
+): Pick<AgentSnapshotPayload, "status" | "activeTurn" | "nextTurnPending"> {
+  const status = agent.lifecycle === "idle" && agent.pendingTurnClaim ? "running" : agent.lifecycle;
+  const activeTurn = agent.activeTurnId
+    ? {
+        turnId: agent.activeTurnId,
+        startedAt: agent.activeTurnStartedAt?.toISOString() ?? null,
+      }
+    : null;
+  return {
+    status,
+    activeTurn,
+    ...(agent.pendingTurnClaim ? { nextTurnPending: true } : {}),
+  };
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -145,13 +162,7 @@ export function toAgentPayload(
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt ? agent.lastUserMessageAt.toISOString() : null,
-    status: agent.lifecycle,
-    activeTurn: agent.activeTurnId
-      ? {
-          turnId: agent.activeTurnId,
-          startedAt: agent.activeTurnStartedAt?.toISOString() ?? null,
-        }
-      : null,
+    ...projectAgentStatusAndTurn(agent),
     capabilities: cloneCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: cloneAvailableModes(agent.availableModes),
@@ -483,9 +494,7 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
     }
   }
   if (config.toolPolicy) {
-    serializable.toolPolicy = {
-      preapproved: config.toolPolicy.preapproved.map((grant) => ({ ...grant })),
-    };
+    serializable.toolPolicy = structuredClone(config.toolPolicy);
   }
   if (config.systemPrompt) {
     serializable.systemPrompt = config.systemPrompt;

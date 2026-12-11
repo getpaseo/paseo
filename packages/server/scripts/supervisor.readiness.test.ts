@@ -5,22 +5,50 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 
-async function runWorker(worker: string, publicationDelay = 0) {
+async function runWorker(
+  worker: string,
+  publicationDelay = 0,
+  options: { useSpawnSpec?: boolean } = {},
+) {
   const home = await mkdtemp(path.join(tmpdir(), "paseo-readiness-"));
   const workerPath = path.join(home, "worker.mjs");
   const runnerPath = path.join(home, "runner.mjs");
   const eventsPath = path.join(home, "events.jsonl");
+  const spawnRecordPath = path.join(home, "spawn-options.jsonl");
   const supervisor = new URL("./supervisor.ts", import.meta.url).href;
   await writeFile(workerPath, worker);
   await writeFile(
     runnerPath,
     `
+    import { fork as realFork, spawn as realSpawn } from "node:child_process";
+    import { appendFileSync } from "node:fs";
     import { appendFile } from "node:fs/promises";
     import { runSupervisor } from ${JSON.stringify(supervisor)};
     const record = (event) => appendFile(${JSON.stringify(eventsPath)}, JSON.stringify(event) + "\\n");
+    const recordSpawn = (kind, spawnOptions) =>
+      appendFileSync(
+        ${JSON.stringify(spawnRecordPath)},
+        JSON.stringify({ kind, stdio: spawnOptions?.stdio, windowsHide: spawnOptions?.windowsHide }) + "\\n",
+      );
     runSupervisor({
       name: "ReadinessTest", startupMessage: "starting", restartOnCrash: true,
       resolveWorkerEntry: () => ${JSON.stringify(workerPath)}, workerArgs: [], workerExecArgv: [],
+      ...( ${JSON.stringify(options.useSpawnSpec ?? false)}
+        ? {
+            resolveWorkerSpawnSpec: (entry) => ({
+              command: process.execPath,
+              args: [entry],
+            }),
+          }
+        : {}),
+      spawn: (command, args, spawnOptions) => {
+        recordSpawn("spawn", spawnOptions);
+        return realSpawn(command, args, spawnOptions);
+      },
+      fork: (modulePath, args, forkOptions) => {
+        recordSpawn("fork", forkOptions);
+        return realFork(modulePath, args, forkOptions);
+      },
       onWorkerReady: async ({ listen }) => {
         await new Promise(resolve => setTimeout(resolve, ${publicationDelay}));
         await record(listen);
@@ -57,6 +85,7 @@ async function runWorker(worker: string, publicationDelay = 0) {
       });
     });
     const events = await readFile(eventsPath, "utf8").catch(() => "");
+    const spawnRecords = await readFile(spawnRecordPath, "utf8").catch(() => "");
     return {
       code,
       output,
@@ -65,6 +94,13 @@ async function runWorker(worker: string, publicationDelay = 0) {
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line)),
+      spawnOptions: spawnRecords
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map(
+          (line) => JSON.parse(line) as { kind: string; stdio?: unknown; windowsHide?: boolean },
+        ),
     };
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -120,3 +156,48 @@ test("requested shutdown before first readiness exits successfully", async () =>
   expect(result.code).toBe(0);
   expect(result.events).toEqual([null]);
 });
+
+test("fatal worker intent after readiness exits supervisor non-zero without respawning", async () => {
+  const result = await runWorker(`
+    import { existsSync, writeFileSync } from "node:fs";
+    const marker = process.argv[1] + ".started";
+    if (existsSync(marker)) process.exit(0);
+    writeFileSync(marker, "started");
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    process.send({ type: "paseo:ready", listen: "test-endpoint", serverId: "srv_test" });
+    process.send({ type: "paseo:fatal", reason: "required plugin exited", keepTerminals: false });
+  `);
+  expect(result.code).toBe(1);
+  expect(result.output).not.toContain("Restarting worker");
+  expect(result.events).toEqual(["test-endpoint", null]);
+});
+
+test.each([
+  { label: "fork", useSpawnSpec: false },
+  { label: "spawn", useSpawnSpec: true },
+])(
+  "launches the worker with ignored stdin and windowsHide on the $label path",
+  async ({ useSpawnSpec }) => {
+    const result = await runWorker(
+      `
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    process.send({ type: "paseo:ready", listen: "test-endpoint", serverId: "srv_test" });
+    process.send({ type: "paseo:shutdown", reason: "windows_hide_probe" });
+  `,
+      0,
+      { useSpawnSpec },
+    );
+    expect(result.code).toBe(0);
+    expect(result.spawnOptions).toEqual([
+      {
+        kind: useSpawnSpec ? "spawn" : "fork",
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        windowsHide: true,
+      },
+    ]);
+  },
+);

@@ -197,6 +197,7 @@ const PI_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: false,
+  supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: true,
@@ -2520,17 +2521,20 @@ export class PiRpcAgentSession implements AgentSession {
     this.emitToolCallEvent(event.toolCallId, toolCall, status, result, error);
     if (images.length === 0) return;
     const turnId = this.currentTurnIdForEvent();
-    this.emitAsync(() => this.renderToolResultImages(images, turnId));
+    this.emitAsync(() => this.renderToolResultImages(images, turnId, event.toolCallId));
   }
 
   private async renderToolResultImages(
     images: ProviderImageOutput[],
     turnId: string | undefined,
+    toolCallId: string,
   ): Promise<AgentStreamEvent[]> {
     const events: AgentStreamEvent[] = [];
-    for (const image of images) {
+    for (const [imageIndex, image] of images.entries()) {
       const imageItem = await renderProviderImageOutputAsAssistantMarkdown(image, {
         materialize: materializeProviderImage,
+        toolCallId,
+        imageIndex,
       });
       if (imageItem && !this.closed) {
         events.push({

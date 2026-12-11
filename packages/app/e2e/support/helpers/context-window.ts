@@ -126,6 +126,86 @@ export async function recordContextWindowFrames(
   };
 }
 
+export interface TabSwitchFrame {
+  activeTab: "first" | "second" | "other";
+  cards: string[];
+}
+
+export function frameShowsUsage(
+  frame: TabSwitchFrame,
+  activeTab: TabSwitchFrame["activeTab"],
+  usageText: string,
+): boolean {
+  return frame.activeTab === activeTab && frame.cards.some((text) => text.includes(usageText));
+}
+
+export async function recordTabSwitchFrames(
+  page: Page,
+  input: { firstTabTestId: string; secondTabTestId: string },
+): Promise<{
+  waitForUsage: (activeTab: "first" | "second", usageText: string) => Promise<void>;
+  stop: () => Promise<TabSwitchFrame[]>;
+}> {
+  await page.evaluate(({ firstTabTestId, secondTabTestId }) => {
+    const state = {
+      frames: [] as TabSwitchFrame[],
+      recording: true,
+    };
+    Object.assign(window, { __tabSwitchFrameState: state });
+    const readActiveTab = (): TabSwitchFrame["activeTab"] => {
+      const first = document.querySelector(`[data-testid="${firstTabTestId}"]`);
+      if (first?.getAttribute("aria-selected") === "true") return "first";
+      const second = document.querySelector(`[data-testid="${secondTabTestId}"]`);
+      if (second?.getAttribute("aria-selected") === "true") return "second";
+      return "other";
+    };
+    const snapshot = () => {
+      const cards = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="context-window-details"]'),
+      ).map((card) => card.innerText);
+      state.frames.push({ activeTab: readActiveTab(), cards });
+    };
+    const channel = new MessageChannel();
+    channel.port1.addEventListener("message", snapshot);
+    channel.port1.start();
+    const tick = () => {
+      if (!state.recording) return;
+      channel.port2.postMessage(null);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, input);
+  return {
+    waitForUsage: async (activeTab, usageText) => {
+      const hasSample = () =>
+        page.evaluate(
+          ({ expectedTab, expectedUsage }) => {
+            const win = window as unknown as {
+              __tabSwitchFrameState: { frames: TabSwitchFrame[] };
+            };
+            for (const frame of win.__tabSwitchFrameState.frames) {
+              if (frame.activeTab !== expectedTab) continue;
+              for (const text of frame.cards) {
+                if (text.includes(expectedUsage)) return true;
+              }
+            }
+            return false;
+          },
+          { expectedTab: activeTab, expectedUsage: usageText },
+        );
+      await expect.poll(hasSample).toBe(true);
+    },
+    stop: () =>
+      page.evaluate(() => {
+        const win = window as unknown as {
+          __tabSwitchFrameState: { frames: TabSwitchFrame[]; recording: boolean };
+        };
+        win.__tabSwitchFrameState.recording = false;
+        return win.__tabSwitchFrameState.frames;
+      }),
+  };
+}
+
 export async function leaveContextWindowMeter(page: Page): Promise<void> {
   await page.mouse.move(0, 0);
   await expect(contextWindowDetails(page)).toHaveCount(0);

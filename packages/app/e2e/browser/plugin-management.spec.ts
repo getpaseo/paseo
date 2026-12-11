@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { TestInfo } from "@playwright/test";
-import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { expect, test as base, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -21,12 +21,14 @@ import {
   clearSearch,
   closePluginLogs,
   expectGalleryMenuWithoutSourceInstall,
+  expectNoPluginRequiredBadge,
   expectPluginActionPending,
   expectPluginFailed,
   expectPluginHealthy,
   expectPluginOff,
   expectPluginOn,
   expectPluginRemoved,
+  expectPluginRequiredBadge,
   expectPluginsOff,
   expectPluginsOn,
   expectPluginsRoute,
@@ -47,6 +49,7 @@ import {
   selectInstalledTab,
   selectPluginPageAction,
   submitSourceInstall,
+  togglePluginRequiredFromPage,
   turnOffPluginsFromMenu,
   turnOnPluginsFromAlert,
   turnOnPluginsFromMenu,
@@ -214,7 +217,7 @@ async function openPluginSettings(page: Page): Promise<void> {
 
 async function openCompactPluginSettings(page: Page): Promise<void> {
   const serverId = getServerId();
-  await openCompactSettings(page, buildOpenProjectRoute());
+  await openCompactSettings(page, buildNewWorkspaceRoute({ serverId }));
   await openHostSection(page, serverId, "plugins");
   await expect(page.getByRole("button", { name: /^Installed/ })).toBeVisible();
 }
@@ -523,8 +526,8 @@ async function installLocalPluginWithStatusExamples(
   await openSourceInstall(page);
   await expectPluginSourceDocsOpen(page);
   await submitSourceInstall(page, directory);
-  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   await expectSourceInstalled(page, "e2e-plugin");
+  await approveClientPluginsInUi(page, ["e2e-plugin"]);
   await expectPluginOn(page, "e2e-plugin");
   await expectPluginHealthy(page, "e2e-plugin");
   await expect(page.getByText("Exercises the complete local plugin lifecycle")).toBeVisible();
@@ -670,11 +673,11 @@ async function retryGitInstallAndInspectRows(
   await capturePluginInstallForm(page, testInfo, "compact-error");
 
   await submitSourceInstall(page, pathToFileURL(repository).href);
+  await expectSourceInstalled(page, "git-e2e-plugin");
   await approveClientPluginsInUi(page, [
     "compact-plugin-with-a-realistically-long-name",
     "git-e2e-plugin",
   ]);
-  await expectSourceInstalled(page, "git-e2e-plugin");
   await expectPluginsOn(page);
   await expectPluginOn(page, "git-e2e-plugin");
   await expect(
@@ -889,25 +892,11 @@ async function holdPluginLifecycleQueue(
   };
 }
 
-async function capturePluginSurface(page: Page, testInfo: TestInfo, name: string): Promise<void> {
-  await page.screenshot({
-    path: testInfo.outputPath(name),
-    fullPage: true,
-    animations: "disabled",
-  });
-}
-
-/** The wait under test is the daemon's lifecycle queue, so the scenario has to spend real time. */
-async function waitPastFormerReloadDeadline(page: Page, requestedAt: number): Promise<void> {
-  const remaining = 66_000 - (Date.now() - requestedAt);
-  if (remaining > 0) await page.waitForTimeout(remaining);
-}
-
-test("keeps Reload pending past a minute while the plugin queue is busy", async ({
-  page,
-  pluginEnvironment,
-}, testInfo) => {
-  test.setTimeout(180_000);
+// The >60s RPC deadline contract is covered with fake timers in
+// packages/client/src/daemon-client.test.ts; this E2E test verifies the UI pending/settlement flow
+// against a real blocked daemon lifecycle queue without idling 66 wall-clock seconds.
+test("keeps Reload pending while the plugin queue is busy", async ({ page, pluginEnvironment }) => {
+  test.setTimeout(120_000);
   const { client, directory } = pluginEnvironment;
   const pluginDirectory = await createDirectoryPlugin(
     directory,
@@ -932,17 +921,9 @@ test("keeps Reload pending past a minute while the plugin queue is busy", async 
   try {
     await selectPluginPageAction(page, "e2e-plugin", "Reload");
     await reload.waitForRequest();
-    // Pending: the plugin's controls stay disabled, so a second action cannot be submitted.
-    await expectPluginActionPending(page, "e2e-plugin");
-    await capturePluginSurface(page, testInfo, "plugin-reload-pending.png");
-
-    await waitPastFormerReloadDeadline(page, reload.requestedAt());
-
-    // Past the former deadline the reload is still pending; a request timeout would have settled
-    // it and released the switch.
+    // Pending: the plugin's controls stay disabled with no premature error toast.
     await expectPluginActionPending(page, "e2e-plugin");
     await expect(page.getByTestId("app-toast-message")).toHaveCount(0);
-    await capturePluginSurface(page, testInfo, "plugin-reload-past-deadline.png");
 
     await queue.release();
     await approveClientPluginsInUi(page, ["gated-build-plugin"]);
@@ -951,8 +932,54 @@ test("keeps Reload pending past a minute while the plugin queue is busy", async 
     expect(reload.requestCount()).toBe(1);
     await expectToast(page, "Reloaded e2e-plugin");
     await expectPluginOn(page, "e2e-plugin");
-    await capturePluginSurface(page, testInfo, "plugin-reload-completed.png");
   } finally {
     await queue.settle();
   }
+});
+
+test("toggles Required from the plugin actions menu, shows badges, and degrades cleanly on older hosts", async ({
+  page,
+  pluginEnvironment,
+}) => {
+  const { client, directory } = pluginEnvironment;
+  const pluginDirectory = await createDirectoryPlugin(
+    directory,
+    "required-e2e",
+    "Required plugin toggle test",
+    "Required v1",
+  );
+
+  await gotoAppShell(page);
+  await client.patchDaemonConfig({ pluginsEnabled: true });
+  await client.installPluginSource({ source: pluginDirectory });
+  await approveClientPluginsInUi(page, ["required-e2e"]);
+  await openPluginSettings(page);
+  await expectPluginOn(page, "required-e2e");
+  await expectNoPluginRequiredBadge(page, "required-e2e");
+
+  // Toggle Required ON from the plugin page three-dot menu.
+  await openPluginPage(page, "required-e2e");
+  await togglePluginRequiredFromPage(page, "required-e2e", false);
+  await expectToast(page, "Marked required-e2e as required");
+  await expect(page.getByText("required", { exact: true }).filter({ visible: true })).toBeVisible();
+
+  // Badge is also visible on the Installed tab row.
+  await backToPlugins(page, "required-e2e");
+  await expectPluginRequiredBadge(page, "required-e2e");
+
+  // Toggle Required OFF from the three-dot menu.
+  await openPluginPage(page, "required-e2e");
+  await togglePluginRequiredFromPage(page, "required-e2e", true);
+  await expectToast(page, "required-e2e is no longer required");
+  await backToPlugins(page, "required-e2e");
+  await expectNoPluginRequiredBadge(page, "required-e2e");
+
+  // Older daemon without pluginRequired hides the menu item cleanly.
+  await advertisePluginCapabilities(page, { pluginRequired: false });
+  await gotoAppShell(page);
+  await openPluginSettings(page);
+  await openPluginPage(page, "required-e2e");
+  await openPluginPageActions(page, "required-e2e");
+  await expect(page.getByRole("checkbox", { name: /Required/ })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();
 });

@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
 import { getWebsiteCacheContext } from "~/cloudflare-cache";
+import { resolveCategories } from "./categories";
 import {
   loadInstallCounts,
   loadPluginCount,
@@ -21,6 +22,7 @@ export const getRegistry = createServerFn({ method: "GET" }).handler(async () =>
   ]);
   return {
     plugins: index.plugins,
+    categories: resolveCategories(index.categories),
     featured: index.featured,
     reviewPolicyUrl: index.registry.reviewPolicyUrl,
     installs,

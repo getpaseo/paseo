@@ -4,6 +4,18 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginSerializableIcon } from "./icons.js";
 import type { PluginRpcContract } from "./rpc.js";
 
+export interface PluginFontSizes {
+  readonly sm: number;
+  readonly base: number;
+  readonly lg: number;
+  readonly xl: number;
+  readonly "2xl": number;
+  readonly "3xl": number;
+  readonly "4xl": number;
+  readonly content: number;
+  readonly code: number;
+}
+
 export interface PluginTheme {
   readonly colors: {
     readonly surface0: string;
@@ -18,6 +30,8 @@ export interface PluginTheme {
     readonly statusWarning: string;
     readonly statusDanger: string;
   };
+  /** Scaled by Settings > Appearance > Interface / Content / Code size. */
+  readonly fontSize?: PluginFontSizes;
 }
 
 export type WorkspaceIndicator =
@@ -58,8 +72,8 @@ export interface PluginWorkspaceSnapshot {
   readonly title: string | null;
   /**
    * Raw daemon status; prefer indicator for presentation. `waiting` means no turn is running and
-   * the workspace is waiting on background work an agent started. Hosts that predate it report
-   * that state as `running`.
+   * an agent is waiting on background work it started or on other agents. Hosts that predate it
+   * report that state as `running`.
    */
   readonly status: WorkspaceIndicator;
   readonly statusEnteredAt: string | null;

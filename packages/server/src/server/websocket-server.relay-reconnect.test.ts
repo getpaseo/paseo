@@ -270,6 +270,8 @@ function createServer(options?: {
     createStub<AgentManager>({
       subscribe: vi.fn(() => () => {}),
       onStop: () => () => {},
+      setQueuedFollowUpHook: vi.fn(),
+      releasePendingTurnClaim: vi.fn(),
       setAgentAttentionCallback: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({
@@ -585,6 +587,73 @@ describe("relay external socket reconnect behavior", () => {
       );
     } finally {
       await server.close();
+    }
+  });
+
+  test("admits matching localCredential on non-loopback direct TCP and admits stale localCredential on passwordless daemons", async () => {
+    const protectedServer = createServer({
+      auth: {
+        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
+        localCredential: () => "local-token",
+      },
+    });
+    const passwordlessServer = createServer({
+      auth: {
+        password: "",
+        localCredential: () => "local-token",
+      },
+    });
+    try {
+      const nonLoopbackRequest = {
+        headers: {
+          host: "192.168.1.50:6767",
+          origin: "http://192.168.1.50:6767",
+          "user-agent": "vitest",
+        },
+        socket: { remoteAddress: "192.168.1.50" },
+        url: "/ws",
+      };
+      const protectedSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(protectedServer).attachSocket(
+        protectedSocket,
+        nonLoopbackRequest,
+      );
+      protectedSocket.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("nonloopback-local-cred"),
+          auth: { kind: "localCredential", token: "local-token" },
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(protectedSocket)).toHaveLength(1));
+      expect(
+        parseServerInfoStatusPayload(sentServerInfoEnvelopes(protectedSocket)[0]?.message?.payload)
+          ?.localCredentialAuth,
+      ).toBe(true);
+
+      const passwordlessStaleSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(passwordlessServer).attachSocket(
+        passwordlessStaleSocket,
+        nonLoopbackRequest,
+      );
+      passwordlessStaleSocket.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("passwordless-stale-local-cred"),
+          auth: { kind: "localCredential", token: "stale-token" },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentServerInfoEnvelopes(passwordlessStaleSocket)).toHaveLength(1),
+      );
+      expect(
+        parseServerInfoStatusPayload(
+          sentServerInfoEnvelopes(passwordlessStaleSocket)[0]?.message?.payload,
+        )?.localCredentialAuth,
+      ).toBe(false);
+    } finally {
+      await protectedServer.close();
+      await passwordlessServer.close();
     }
   });
   beforeEach(() => {

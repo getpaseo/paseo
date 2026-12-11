@@ -12,6 +12,7 @@ import { OpenCodeBridge } from "../bridge.js";
 import { ClientError } from "@opencode/client";
 import { OpenCodeHttpError } from "../http-error.js";
 import type { AgentPermissionResponse } from "../../../agent-sdk-types.js";
+import { answerFromToolPolicy } from "../../../tool-policy.js";
 
 describe("OpenCode v2 denial reasons", () => {
   test.each<{
@@ -55,6 +56,40 @@ describe("OpenCode v2 denial reasons", () => {
         },
       ]);
       expect(session.getPendingPermissions()).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("sends a reason when a tool policy denies, so the turn continues", async () => {
+    const harness = new V2Harness();
+    harness.api.permission.list = async () => [
+      { id: "approval", sessionID: "session", action: "shell", resources: ["pwd"] },
+    ];
+    const replies: Parameters<V2Api["permission"]["reply"]>[0][] = [];
+    harness.api.permission.reply = async (input) => {
+      replies.push(input);
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const answer = answerFromToolPolicy(
+        { preapproved: [], unmatched: "deny", denyMessage: "  " },
+        { id: "approval", provider: "opencode", kind: "tool", name: "shell" },
+      );
+      await session.respondToPermission("approval", answer!);
+
+      expect(replies).toEqual([
+        {
+          sessionID: "session",
+          requestID: "approval",
+          decision: "reject",
+          message: expect.stringMatching(/\S/),
+        },
+      ]);
     } finally {
       await session.close();
     }

@@ -1,5 +1,5 @@
 import { memo, useMemo, useCallback, useState, type ReactNode } from "react";
-import { Text, View, type ViewStyle } from "react-native";
+import { Text, View, type PointerEvent, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Check from "lucide-react-native/icons/check";
@@ -7,15 +7,22 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import Folder from "lucide-react-native/icons/folder";
 import FolderGit2 from "lucide-react-native/icons/folder-git-2";
 import Monitor from "lucide-react-native/icons/monitor";
+import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { bySizing } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
+import {
+  TRAILING_TEXT_END_MARGIN,
+  TRAILING_TEXT_OVERHANG,
+} from "@/components/sidebar/sidebar-metrics";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import {
   WorkspaceMetaRow,
   type WorkspaceServiceSummary,
 } from "@/components/sidebar/workspace-meta-row";
 import { WorkspaceHoverCard } from "@/components/workspace-hover-card";
+import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import {
@@ -24,7 +31,9 @@ import {
 } from "@/components/sidebar/workspace-trailing";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import { WorkspaceHeartbeatCount } from "@/components/sidebar/workspace-heartbeat-count";
 import { WorkspaceWaitingCount } from "@/components/sidebar/workspace-waiting-count";
+import { SIDEBAR_ROW_TITLE_LINE } from "@/components/sidebar/sidebar-metrics";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
@@ -80,15 +89,26 @@ export function SidebarWorkspaceRowFrame({
     isHovered: boolean;
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
-    hoverHandlers: { onPointerEnter: () => void; onPointerLeave: () => void };
+    hoverHandlers: {
+      onPointerEnter: (event: PointerEvent) => void;
+      onPointerLeave: (event: PointerEvent) => void;
+    };
   }) => ReactNode;
 }) {
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
-  const handlePointerEnter = useCallback(() => {
-    if (!contextMenuOpen) setIsHovered(true);
-  }, [contextMenuOpen]);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const handlePointerEnter = useCallback(
+    (event: PointerEvent) => {
+      if (!isHoverPointer(event)) return;
+      if (!contextMenuOpen) setIsHovered(true);
+    },
+    [contextMenuOpen],
+  );
+  const handlePointerLeave = useCallback((event: PointerEvent) => {
+    if (!isHoverPointer(event)) return;
+    setIsHovered(false);
+  }, []);
   const handleContextMenuOpenChange = useCallback((open: boolean) => {
     setContextMenuOpen(open);
     if (open) setIsHovered(false);
@@ -97,6 +117,16 @@ export function SidebarWorkspaceRowFrame({
     () => ({ onPointerEnter: handlePointerEnter, onPointerLeave: handlePointerLeave }),
     [handlePointerEnter, handlePointerLeave],
   );
+  const content = children({
+    isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
+    contextMenuOpen,
+    onContextMenuOpenChange: handleContextMenuOpenChange,
+    hoverHandlers,
+  });
+
+  if (revealsWithoutHover) {
+    return content;
+  }
 
   return (
     <WorkspaceHoverCard
@@ -105,15 +135,27 @@ export function SidebarWorkspaceRowFrame({
       isDragging={isDragging}
       disabled={contextMenuOpen || isEditingTitle || isSelectionMode || showArchiveIndicator}
     >
-      {children({
-        isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
-        contextMenuOpen,
-        onContextMenuOpenChange: handleContextMenuOpenChange,
-        hoverHandlers,
-      })}
+      {content}
     </WorkspaceHoverCard>
   );
 }
+
+/** What a row draws about its workspace, which an archived one can supply as well. */
+export type SidebarWorkspaceRowSubject = Pick<
+  SidebarWorkspaceEntry,
+  | "workspaceKey"
+  | "serverId"
+  | "workspaceId"
+  | "projectViewKey"
+  | "name"
+  | "currentBranch"
+  | "statusBucket"
+  | "workspaceKind"
+  | "labels"
+  | "waitingOn"
+  | "heartbeatCount"
+  | "prHint"
+>;
 
 export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowContent({
   workspace,
@@ -125,6 +167,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isHovered,
   isLoading,
   isCreating = false,
+  isArchived = false,
   showArchiveIndicator = false,
   isSelectionMode = false,
   isBulkSelected = false,
@@ -134,7 +177,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   titleEditor = null,
   children,
 }: {
-  workspace: SidebarWorkspaceEntry;
+  workspace: SidebarWorkspaceRowSubject;
   hostBadge?: HostBadgeModel | null;
   /** Hoisted rows use their project icon as the leading visual because no project row contains them. */
   leadingProjectName?: string | null;
@@ -145,6 +188,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   isHovered: boolean;
   isLoading: boolean;
   isCreating?: boolean;
+  /** Marks the row of an archived workspace. Needs the project icon as its leading visual. */
+  isArchived?: boolean;
   /** Dims the row's status, title, and metadata while keeping the trailing spinner crisp. */
   showArchiveIndicator?: boolean;
   isSelectionMode?: boolean;
@@ -164,23 +209,14 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   // The workspace carries label names; their colors live in its host's catalog, so the row is
   // where the two meet — the meta line is handed finished definitions.
   const labels = useWorkspaceLabelDefinitions(workspace.serverId, workspace.labels);
-  const workspaceBranchTextStyle = useMemo(
-    () => [
-      styles.workspaceBranchText,
-      (isHovered || isBulkSelected) && styles.workspaceBranchTextHovered,
-      isCreating && styles.workspaceBranchTextCreating,
-      showArchiveIndicator && styles.workspaceBranchTextArchiving,
-    ],
-    [isHovered, isBulkSelected, isCreating, showArchiveIndicator],
-  );
-  const leadingWrapperStyle = useMemo(
-    () => [styles.leadingVisualWrapper, showArchiveIndicator && styles.archivingDimmed],
-    [showArchiveIndicator],
-  );
-  const metaWrapperStyle = useMemo(
-    () => (showArchiveIndicator ? styles.archivingDimmed : undefined),
-    [showArchiveIndicator],
-  );
+  const { titleStyle, leadingStyle, metaStyle } = useRowTextStyles({
+    isHovered,
+    isBulkSelected,
+    isCreating,
+    isArchived,
+    backdrop,
+    isArchiving: showArchiveIndicator,
+  });
 
   let leadingVisual: ReactNode;
   if (isSelectionMode) {
@@ -196,6 +232,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
         statusBucket={workspace.statusBucket}
         backdrop={backdrop}
         loading={isLoading}
+        archived={isArchived}
         testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
       />
     );
@@ -213,14 +250,14 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   return (
     <View style={styles.workspaceRowContent}>
       <View style={styles.workspaceRowMain}>
-        <View style={leadingWrapperStyle}>{leadingVisual}</View>
+        <View style={leadingStyle}>{leadingVisual}</View>
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
             {titleEditor ? (
               <View style={styles.workspaceTitleEditorSlot}>{titleEditor}</View>
             ) : (
               <Text
-                style={workspaceBranchTextStyle}
+                style={titleStyle}
                 numberOfLines={1}
                 testID={`sidebar-workspace-title-${workspace.workspaceKey}`}
               >
@@ -230,13 +267,13 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             <WorkspaceTitleTrailing
               workspaceKey={workspace.workspaceKey}
               waitingOn={workspace.waitingOn}
+              heartbeatCount={workspace.heartbeatCount}
             >
               {children}
             </WorkspaceTitleTrailing>
           </View>
-          <View style={metaWrapperStyle}>
+          <View style={metaStyle}>
             <WorkspaceMetaRow
-              backdrop={backdrop}
               currentBranch={workspace.currentBranch}
               projectName={leadingProjectName}
               hostBadge={hostBadge ?? null}
@@ -257,24 +294,73 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   );
 });
 
-/** The right end of the title line: the waiting count, then the slot for the time or diff. */
+/** How the row's state weighs its title, leading visual and meta line. */
+function useRowTextStyles({
+  isHovered,
+  isBulkSelected,
+  isCreating,
+  isArchived,
+  backdrop,
+  isArchiving,
+}: {
+  isHovered: boolean;
+  isBulkSelected: boolean;
+  isCreating: boolean;
+  isArchived: boolean;
+  backdrop: SidebarSurfaceBackdrop;
+  isArchiving: boolean;
+}) {
+  const highlighted = isHovered || isBulkSelected;
+  const receded = isArchived && archivedRowRecedes(backdrop);
+  return useMemo(
+    () => ({
+      titleStyle: [
+        styles.workspaceBranchText,
+        highlighted && styles.workspaceBranchTextHovered,
+        isCreating && styles.workspaceBranchTextCreating,
+        receded && archivedMarkStyles.receded,
+        isArchiving && styles.workspaceBranchTextArchiving,
+      ],
+      leadingStyle: [styles.leadingVisualWrapper, isArchiving && styles.archivingDimmed],
+      metaStyle: [receded && archivedMarkStyles.receded, isArchiving && styles.archivingDimmed],
+    }),
+    [highlighted, isCreating, receded, isArchiving],
+  );
+}
+
+/**
+ * The right end of the title line: the waiting count, the heartbeat count, then the slot for the
+ * time or diff.
+ */
 function WorkspaceTitleTrailing({
   workspaceKey,
   waitingOn,
+  heartbeatCount,
   children,
 }: {
   workspaceKey: string;
   waitingOn: number;
+  heartbeatCount: number;
   children?: ReactNode;
 }) {
-  const { waitingCount: showWaitingCount } = useSidebarRowItems();
+  const { waitingCount: showWaitingCount, heartbeats: showHeartbeats } = useSidebarRowItems();
   return (
     <View style={styles.workspaceTitleTrailing}>
       {showWaitingCount && waitingOn > 0 ? (
-        <WorkspaceWaitingCount
-          count={waitingOn}
-          testID={`sidebar-workspace-waiting-count-${workspaceKey}`}
-        />
+        <View style={styles.titleLineBadge}>
+          <WorkspaceWaitingCount
+            count={waitingOn}
+            testID={`sidebar-workspace-waiting-count-${workspaceKey}`}
+          />
+        </View>
+      ) : null}
+      {showHeartbeats && heartbeatCount > 0 ? (
+        <View style={styles.titleLineBadge}>
+          <WorkspaceHeartbeatCount
+            count={heartbeatCount}
+            testID={`sidebar-workspace-heartbeat-count-${workspaceKey}`}
+          />
+        </View>
       ) : null}
       <View style={sidebarWorkspaceRowStyles.rowRight}>{children}</View>
     </View>
@@ -399,17 +485,6 @@ function getStatusDotColorStyle(bucket: SidebarStateBucket) {
 }
 
 export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
-  // How far a workspace row sits inside the group header above it — a project row or a
-  // status group header. Both groupings share this one indent, so every grouped workspace row
-  // in the sidebar sits on the same rail regardless of how the list is grouped. Pinned rows
-  // are not grouped and stay flush.
-  //
-  // It is row padding rather than a margin on the list, because the row's hover and selected
-  // backgrounds have to keep spanning the group's full width. Indenting the container instead
-  // pulls the highlight in with the content and the row stops lining up with its header.
-  rowIndented: {
-    paddingLeft: theme.spacing[2] + theme.spacing[2],
-  },
   rowRight: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -435,6 +510,9 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
     lineHeight: 14,
   },
   hidden: { opacity: 0 },
+  // The time or diff ends on the rail's visible edge, past the slot's; the kebab overlay keeps the
+  // slot's edge and its scrim reaches the text's.
+  trailingText: { marginRight: TRAILING_TEXT_END_MARGIN },
   // Stays position:relative at zero width so the absolutely-positioned kebab keeps
   // anchoring to the same right edge whether or not the slot holds anything.
   trailingActionSlot: {
@@ -581,7 +659,12 @@ export function SidebarWorkspaceTrailingActionBase({
 }) {
   if (presentation === "absent") return null;
   return (
-    <View style={presentation === "hidden" ? sidebarWorkspaceRowStyles.hidden : undefined}>
+    <View
+      style={[
+        sidebarWorkspaceRowStyles.trailingText,
+        presentation === "hidden" && sidebarWorkspaceRowStyles.hidden,
+      ]}
+    >
       {children}
     </View>
   );
@@ -593,6 +676,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
   workspaceKey,
   onArchiveButtonPress,
   showArchiveIndicator = false,
+  indicatorLabel,
   children,
 }: {
   visible: boolean;
@@ -606,6 +690,8 @@ export function SidebarWorkspaceTrailingActionOverlay({
   onArchiveButtonPress?: () => void;
   /** Replaces hover actions with a neutral spinner in the same trailing slot. */
   showArchiveIndicator?: boolean;
+  /** What the spinner stands for, when it is not archiving. */
+  indicatorLabel?: string;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -616,6 +702,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
           <TrailingActionScrim
             backdrop={scrimBackdrop}
             width={SCRIM_WIDTH}
+            overhang={TRAILING_TEXT_OVERHANG}
             testID="sidebar-workspace-trailing-scrim"
           />
         ) : null}
@@ -627,7 +714,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
             <ThemedLoadingSpinner
               size={14}
               uniProps={foregroundMutedColorMapping}
-              accessibilityLabel={t("sidebar.workspace.actions.archiving")}
+              accessibilityLabel={indicatorLabel ?? t("sidebar.workspace.actions.archiving")}
             />
           </View>
         </View>
@@ -641,6 +728,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
         <TrailingActionScrim
           backdrop={scrimBackdrop}
           width={onArchiveButtonPress ? SCRIM_WIDTH + ARCHIVE_BUTTON_FOOTPRINT : SCRIM_WIDTH}
+          overhang={TRAILING_TEXT_OVERHANG}
           testID="sidebar-workspace-trailing-scrim"
         />
       ) : null}
@@ -658,7 +746,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
 }
 
 // The status dot centres on the title's first line, so both share its line height.
-const TITLE_LINE_HEIGHT = 20;
+const TITLE_LINE_HEIGHT = SIDEBAR_ROW_TITLE_LINE;
 
 const styles = StyleSheet.create((theme) => ({
   workspaceRowContent: {
@@ -692,12 +780,17 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     gap: theme.spacing[2],
   },
-  // The waiting count and the slot for the time or diff, six pixels apart.
+  // The waiting count and the slot for the time or diff, as far apart as items on the meta line.
   workspaceTitleTrailing: {
     flexDirection: "row",
     alignItems: "flex-start",
-    gap: 6,
+    gap: theme.spacing[1.5],
     flexShrink: 0,
+  },
+  // A row badge on the title line: centred on the line, so it never changes the row's height.
+  titleLineBadge: {
+    height: TITLE_LINE_HEIGHT,
+    justifyContent: "center",
   },
   shortcutBadgeOverlay: {
     position: "absolute",
