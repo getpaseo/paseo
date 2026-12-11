@@ -2688,11 +2688,7 @@ function ProjectModeList({
 
   return (
     <View style={styles.container}>
-      <SidebarListScroll
-        leading={leading}
-        parentGestureRef={parentGestureRef}
-        testID="sidebar-project-workspace-list-scroll"
-      >
+      <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
         {content}
       </SidebarListScroll>
     </View>
