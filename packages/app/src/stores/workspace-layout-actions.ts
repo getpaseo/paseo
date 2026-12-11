@@ -1357,23 +1357,28 @@ function restoreEmptyPanesInNode(
           hidden: node.pane.hidden,
         });
   }
-  return createGroupNode({
-    id: node.group.id,
-    direction: node.group.direction,
-    children: node.group.children.map((child) =>
-      restoreEmptyPanesInNode(child, explorerSidebarPaneId),
-    ),
-    sizes: node.group.sizes,
-  });
+  const children = node.group.children.map((child) =>
+    restoreEmptyPanesInNode(child, explorerSidebarPaneId),
+  );
+  // Preserve the repair for extreme saved ratios that underflowed during normalization.
+  if (node.group.sizes.includes(0)) return createGroupNode({ ...node.group, children });
+  return children.every((child, index) => child === node.group.children[index])
+    ? node
+    : { ...node, group: { ...node.group, children } };
 }
 
 function findOrdinaryPane(
   root: SplitNodeInternal,
   explorerSidebarPaneId: string | null,
+  visibleOnly: boolean,
 ): SplitPaneInternal | null {
-  if (root.kind === "pane") return root.pane.id === explorerSidebarPaneId ? null : root.pane;
+  if (root.kind === "pane") {
+    return root.pane.id === explorerSidebarPaneId || (visibleOnly && root.pane.hidden === true)
+      ? null
+      : root.pane;
+  }
   for (const child of root.group.children) {
-    const pane = findOrdinaryPane(child, explorerSidebarPaneId);
+    const pane = findOrdinaryPane(child, explorerSidebarPaneId, visibleOnly);
     if (pane) return pane;
   }
   return null;
@@ -1388,11 +1393,9 @@ export function restoreWorkspaceLayout(
   const normalized = normalizeLayout(layout);
   let root = asInternalNode(normalized.root);
   let focusedPaneId = normalized.focusedPaneId;
-  const visibleOrdinaryPane = collectAllPanes(root).find(
-    (pane) => pane.id !== explorerSidebarPaneId,
-  );
+  const visibleOrdinaryPane = findOrdinaryPane(root, explorerSidebarPaneId, true);
   if (!visibleOrdinaryPane) {
-    const ordinaryPane = findOrdinaryPane(root, explorerSidebarPaneId);
+    const ordinaryPane = findOrdinaryPane(root, explorerSidebarPaneId, false);
     if (ordinaryPane) {
       root = updatePaneInTree(root, {
         paneId: ordinaryPane.id,
