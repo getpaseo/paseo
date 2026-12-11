@@ -405,6 +405,69 @@ describe("MockLoadTestAgentClient", () => {
     ).toEqual(["turn_started", "timeline:user_message"]);
   });
 
+  test("emits the right-to-left question scenario selected by prompt", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    const resultPromise = session.run("Emit synthetic questions: right-to-left.");
+    await vi.advanceTimersByTimeAsync(0);
+    const permission = expectSinglePermissionRequest(events);
+    expect(permission.request).toMatchObject({
+      provider: "mock",
+      name: "MockQuestions",
+      kind: "question",
+      input: {
+        questions: [
+          {
+            header: "hebrew",
+            question: "איזה מסד נתונים נשתמש בו לשמירת הסשנים?",
+            multiSelect: false,
+            allowOther: true,
+            options: [
+              { label: "שמירה בזיכרון" },
+              { label: "מסד נתונים רגיל" },
+              { label: "קובץ מקומי" },
+            ],
+          },
+          {
+            header: "arabicLatin",
+            question: "Redis أم Postgres: أيهما أنسب لتخزين الجلسات؟",
+            multiSelect: false,
+            options: [{ label: "التخزين في الذاكرة" }, { label: "قاعدة بيانات عادية" }],
+          },
+          {
+            header: "arabicCode",
+            question: "`npm run build` فشل في الخطوة الأخيرة. هل نعيد المحاولة؟",
+            multiSelect: true,
+            options: [{ label: "نعم، أعد المحاولة" }, { label: "لا، توقف هنا" }],
+          },
+          {
+            header: "englishControl",
+            question: "Which database should we use for sessions (סשנים)?",
+            multiSelect: false,
+            options: [{ label: "In memory" }, { label: "Regular database" }],
+          },
+        ],
+      },
+    });
+    await session.respondToPermission(permission.request.id, {
+      behavior: "allow",
+      updatedInput: { answers: {} },
+    });
+    await expect(resultPromise).resolves.toMatchObject({
+      sessionId: session.id,
+      finalText: "Synthetic questions resolved",
+      canceled: false,
+    });
+    unsubscribe();
+  });
+
   test("emits the free-write question scenario selected by prompt", async () => {
     vi.useFakeTimers();
     const client = new MockLoadTestAgentClient();

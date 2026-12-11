@@ -1,12 +1,13 @@
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useState, useCallback, useMemo, useRef, type RefObject } from "react";
+import { useState, useCallback, useMemo, useRef, type RefObject, type ComponentType } from "react";
 import {
   View,
   Text,
   Pressable,
   type GestureResponderEvent,
   type PressableStateCallbackType,
+  type ViewProps,
 } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -27,6 +28,7 @@ import {
   parseQuestionFormQuestions,
   questionShowsTextInput,
   resolveDismissLabel,
+  resolveTextDirection,
   shouldSubmitEmptyOnDismiss,
   type QuestionFormQuestion,
   type QuestionOption,
@@ -38,6 +40,9 @@ interface QuestionFormCardProps {
   isResponding: boolean;
   responseError: string | null;
 }
+
+// React Native Web forwards dir, although the shared ViewProps omit it.
+const DirectionalView: ComponentType<ViewProps & { dir?: "rtl" }> = View;
 
 const IS_WEB = isWeb;
 // Native previews are uncapped: inside the option's Pressable, Android never hands a
@@ -88,6 +93,7 @@ function QuestionOptionRow({
   onToggle,
 }: QuestionOptionRowProps) {
   const { theme } = useUnistyles();
+  const direction = resolveTextDirection(`${option.label} ${option.description ?? ""}`);
 
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
@@ -138,8 +144,11 @@ function QuestionOptionRow({
       accessibilityState={accessibilityState}
       aria-checked={isSelected}
     >
-      <View style={styles.optionItemContent}>
-        <View style={controlStyle}>
+      <DirectionalView
+        style={styles.optionItemContent}
+        dir={direction === "rtl" ? "rtl" : undefined}
+      >
+        <View testID="question-form-option-control" style={controlStyle}>
           {isSelected && multiSelect ? (
             <Check size={12} color={theme.colors.accentForeground} />
           ) : null}
@@ -167,7 +176,7 @@ function QuestionOptionRow({
             </ScrollableCodeSurface>
           ) : null}
         </View>
-      </View>
+      </DirectionalView>
     </Pressable>
   );
 }
@@ -541,6 +550,7 @@ export function QuestionFormCard({
   const selected = selections[resolvedActiveQuestionIndex] ?? new Set<number>();
   const otherText = otherTexts[resolvedActiveQuestionIndex] ?? "";
   const showTextInput = questionShowsTextInput(questions[resolvedActiveQuestionIndex]);
+  const direction = resolveTextDirection(questions[resolvedActiveQuestionIndex].question);
 
   return (
     <View style={containerStyle} testID="question-form-card">
@@ -552,9 +562,13 @@ export function QuestionFormCard({
         onSelect={handleSelectQuestion}
       />
       <View style={styles.questionHeader}>
-        <View testID="question-form-current-question" style={styles.questionText}>
+        <DirectionalView
+          testID="question-form-current-question"
+          style={styles.questionText}
+          dir={direction === "rtl" ? "rtl" : undefined}
+        >
           <MarkdownRenderer text={questions[resolvedActiveQuestionIndex].question} compact />
-        </View>
+        </DirectionalView>
       </View>
 
       {activeQuestion ? (
