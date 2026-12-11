@@ -8,6 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { promises } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 import stripAnsi from "strip-ansi";
@@ -130,6 +131,7 @@ import {
   type AgentPermissionAction,
   type AgentCapabilityFlags,
   type AgentClient,
+  type AgentClientAvailability,
   type AgentCreateSessionOptions,
   type AgentDraftControls,
   type AgentOptionControl,
@@ -1808,6 +1810,8 @@ export class ClaudeAgentClient implements AgentClient {
     launch: ClaudeLaunchVersionProbe,
   ) => Promise<string | null>;
   private version: Promise<string | undefined> | undefined;
+  /** The last complete model discovery; discovery runs in the home directory for every target. */
+  private discoveredModelIds: Set<string> | undefined;
   private readonly lookupLatestRelease: LatestReleaseLookup;
   private readonly rewindSdk: ClaudeRewindSdk;
   private readonly scheduleImportDescriptors = createImportDescriptorScheduler(
@@ -1908,16 +1912,21 @@ export class ClaudeAgentClient implements AgentClient {
     }
   }
 
-  async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
-    // This client discovers through host configuration, independent of project cwd.
-    return "host";
+  async getCatalogCacheKey(options: FetchCatalogOptions): Promise<string> {
+    // The catalogue entry carries the login state. Models come from host configuration, but the
+    // project settings in the checked cwd can supply their own login, so such a cwd needs its
+    // own entry. The host is checked in the home directory, whose `.claude` holds project
+    // settings too. Model discovery stays shared through `discoveredModelIds`.
+    const cwd = claudeLoginCwd(options);
+    const userSettings = path.join(claudeConfigDir(this.buildProviderEnv()), "settings.json");
+    return (await canProjectSettingsLogIn({ cwd, userSettings })) ? `project:${cwd}` : "host";
   }
 
   async fetchCatalog(
-    _options: FetchCatalogOptions,
+    options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
-    // Claude exposes a global catalog here; cwd/force are intentionally irrelevant.
+    // Claude exposes a global catalog here; a workspace reuses the host's last discovery.
     let claudeCodeVersion: string | undefined;
     try {
       claudeCodeVersion = await runProviderRefreshActivity(context, "version", () =>
@@ -1928,29 +1937,34 @@ export class ClaudeAgentClient implements AgentClient {
     }
     this.version = Promise.resolve(claudeCodeVersion);
     const env = this.buildProviderEnv();
-    let discoveredModelIds = new Set<string>();
+    const reused =
+      options.scope === "workspace" && !options.force ? this.discoveredModelIds : undefined;
+    let discoveredModelIds = reused ?? new Set<string>();
     let incomplete = false;
-    try {
-      const advertisedModels = await runProviderRefreshActivity(context, "models", () =>
-        this.discoverModels({
-          resolveBinary: this.resolveBinary,
-          runtimeSettings: this.runtimeSettings,
-          env,
-          signal: context?.signal,
-        }),
-      );
-      discoveredModelIds = new Set(
-        advertisedModels
-          .map((model) => normalizeClaudeRuntimeModelId(model.resolvedModel ?? model.value))
-          .filter((id): id is string => id !== null),
-      );
-    } catch (error) {
-      context?.signal.throwIfAborted();
-      incomplete = true;
-      this.logger.warn(
-        { err: error },
-        "Claude model discovery failed; omitting discovery-required models",
-      );
+    if (!reused) {
+      try {
+        const advertisedModels = await runProviderRefreshActivity(context, "models", () =>
+          this.discoverModels({
+            resolveBinary: this.resolveBinary,
+            runtimeSettings: this.runtimeSettings,
+            env,
+            signal: context?.signal,
+          }),
+        );
+        discoveredModelIds = new Set(
+          advertisedModels
+            .map((model) => normalizeClaudeRuntimeModelId(model.resolvedModel ?? model.value))
+            .filter((id): id is string => id !== null),
+        );
+        this.discoveredModelIds = discoveredModelIds;
+      } catch (error) {
+        context?.signal.throwIfAborted();
+        incomplete = true;
+        this.logger.warn(
+          { err: error },
+          "Claude model discovery failed; omitting discovery-required models",
+        );
+      }
     }
     const models = await runProviderRefreshActivity(context, "settings", () =>
       getClaudeModelsWithSettings(
@@ -2111,6 +2125,30 @@ export class ClaudeAgentClient implements AgentClient {
     return availability.available;
   }
 
+  async checkAvailability(
+    signal?: AbortSignal,
+    options?: FetchCatalogOptions,
+  ): Promise<AgentClientAvailability> {
+    const launch = await resolveProviderLaunch({
+      commandConfig: this.runtimeSettings?.command,
+      defaultBinary: "claude",
+    });
+    const availability = await checkProviderLaunchAvailable(launch);
+    if (!availability.available) return { status: "unavailable" };
+    const loggedIn = await readClaudeLoggedIn({
+      launch,
+      availability,
+      runtimeSettings: this.runtimeSettings,
+      // Project settings (`.claude/settings.json`) can supply credentials for one cwd.
+      cwd: claudeLoginCwd(options),
+      signal,
+    });
+    signal?.throwIfAborted();
+    return loggedIn === false
+      ? { status: "error", message: CLAUDE_NOT_LOGGED_IN_MESSAGE }
+      : { status: "available" };
+  }
+
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     try {
       const launch = await resolveProviderLaunch({
@@ -2265,32 +2303,114 @@ function parseReportedClaudeVersion({ stdout, stderr }: { stdout: string; stderr
   return version ? version.join(".") : null;
 }
 
+const CLAUDE_NOT_LOGGED_IN_MESSAGE =
+  "Claude Code is not logged in. Run `claude auth login`, or set ANTHROPIC_API_KEY.";
+
+// Settings keys that can supply or force a login (see the SDK's Settings type). Claude Code reads
+// project settings only from `<cwd>/.claude`, not from parent directories.
+const CLAUDE_LOGIN_SETTING_KEYS = [
+  "apiKeyHelper",
+  "awsCredentialExport",
+  "awsAuthRefresh",
+  "gcpAuthRefresh",
+  "env",
+  "forceLoginMethod",
+  "forceLoginOrgUUID",
+];
+
+/**
+ * Where `claude auth status` runs: the workspace, or the home directory for the host, never
+ * the daemon's own cwd. `getCatalogCacheKey` keys the login state by the same directory.
+ */
+function claudeLoginCwd(options?: FetchCatalogOptions): string {
+  return options?.scope === "workspace" ? options.cwd : os.homedir();
+}
+
+interface ProjectSettingsLoginInput {
+  cwd: string;
+  /** The user settings file, which applies in every cwd; `~/.claude/settings.json` by default. */
+  userSettings: string;
+}
+
+/** Whether the project settings in `cwd` can make its login differ from a plain directory's. */
+async function canProjectSettingsLogIn(input: ProjectSettingsLoginInput): Promise<boolean> {
+  const files = ["settings.json", "settings.local.json"]
+    .map((name) => path.resolve(input.cwd, ".claude", name))
+    .filter((file) => file !== path.resolve(input.userSettings));
+  for (const file of files) {
+    let text: string;
+    try {
+      text = await promises.readFile(file, "utf8");
+    } catch {
+      continue;
+    }
+    try {
+      const settings = toObjectRecord(JSON.parse(text));
+      if (!settings || CLAUDE_LOGIN_SETTING_KEYS.some((key) => settings[key] !== undefined)) {
+        return true;
+      }
+    } catch {
+      // A file Paseo cannot read may still mean something to Claude Code; check it separately.
+      return true;
+    }
+  }
+  return false;
+}
+
+interface ClaudeAuthStatusInput {
+  launch: ResolvedProviderLaunch;
+  availability: { resolvedPath: string | null };
+  runtimeSettings?: ProviderRuntimeSettings;
+  args: string[];
+  cwd?: string;
+  signal?: AbortSignal;
+}
+
+/** Runs `claude auth status`. A non-zero exit (logged out) still returns its output. */
+async function runClaudeAuthStatus(
+  input: ClaudeAuthStatusInput,
+): Promise<{ stdout: string; stderr: string }> {
+  const executable = input.availability.resolvedPath ?? input.launch.command;
+  try {
+    return await execCommand(executable, [...input.launch.args, "auth", "status", ...input.args], {
+      ...createProviderEnvSpec({ runtimeSettings: input.runtimeSettings }),
+      cwd: input.cwd,
+      timeout: 5_000,
+      signal: input.signal,
+    });
+  } catch (error) {
+    const err = toObjectRecord(error);
+    const stdout = typeof err?.stdout === "string" ? err.stdout : "";
+    const stderr = typeof err?.stderr === "string" ? err.stderr : "";
+    const fallbackMessage = typeof err?.message === "string" ? err.message : "";
+    return { stdout, stderr: stderr || fallbackMessage };
+  }
+}
+
+/**
+ * `loggedIn` as `claude auth status --json` reports it, or null when the command gives no such
+ * report (a CLI without `auth status`, a wrapper command, a timeout). Claude Code itself counts
+ * ANTHROPIC_API_KEY, auth tokens, apiKeyHelper and Bedrock/Vertex as logged in.
+ */
+async function readClaudeLoggedIn(
+  input: Omit<ClaudeAuthStatusInput, "args">,
+): Promise<boolean | null> {
+  const { stdout } = await runClaudeAuthStatus({ ...input, args: ["--json"] });
+  try {
+    const loggedIn = toObjectRecord(JSON.parse(stdout))?.loggedIn;
+    return typeof loggedIn === "boolean" ? loggedIn : null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveClaudeAuth(
   launch: ResolvedProviderLaunch,
   availability: { resolvedPath: string | null },
   runtimeSettings?: ProviderRuntimeSettings,
 ): Promise<string | null> {
-  const run = async (
-    executable: string,
-    args: string[],
-  ): Promise<{ stdout: string; stderr: string }> => {
-    try {
-      return await execCommand(executable, args, {
-        ...createProviderEnvSpec({ runtimeSettings }),
-        timeout: 5_000,
-      });
-    } catch (error) {
-      const err = toObjectRecord(error);
-      const stdout = typeof err?.stdout === "string" ? err.stdout : "";
-      const stderr = typeof err?.stderr === "string" ? err.stderr : "";
-      const fallbackMessage = typeof err?.message === "string" ? err.message : "";
-      return { stdout, stderr: stderr || fallbackMessage };
-    }
-  };
-
   try {
-    const executable = availability.resolvedPath ?? launch.command;
-    const result = await run(executable, [...launch.args, "auth", "status"]);
+    const result = await runClaudeAuthStatus({ launch, availability, runtimeSettings, args: [] });
 
     const combined = [result.stdout, result.stderr]
       .map((s) => s.trim())
