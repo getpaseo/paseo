@@ -1,4 +1,5 @@
 import { memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
+import { Platform } from "react-native";
 import { useTranslation } from "react-i18next";
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
@@ -28,6 +29,7 @@ import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
+  splitLongCompletedMarkdown,
 } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
@@ -129,10 +131,18 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   const imageOccurrence = props.occurrenceKey ?? occurrenceContext.occurrenceKey ?? ownOccurrence;
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
-  // Without a head, the whole message is the first part.
+  const completedChunks = useMemo(
+    () =>
+      !props.streaming && Platform.OS === "android"
+        ? splitLongCompletedMarkdown(props.text)
+        : [props.text],
+    [props.streaming, props.text],
+  );
+  // Without a head, completed long Android messages split along top-level block boundaries so
+  // scrolling into a long reply does not stall a frame drawing one giant DynamicLayout.
   const parts =
     head.length === 0
-      ? [{ text: props.text, streaming: props.streaming }]
+      ? completedChunks.map((text) => ({ text, streaming: props.streaming }))
       : head.map((text) => ({ text, streaming: false }));
   const stableTail = head.length === 0 ? "" : stabilizeTail(tail);
   // The first part stays mounted from the first streamed frame to the completed message, so
@@ -321,6 +331,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
                 flavor="github"
                 selectable={selectable}
+                textBreakStrategy={Platform.OS === "android" ? "simple" : undefined}
                 md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
                 linkRecognition={linkRecognition}
                 enableTaskListItemToggle={false}
