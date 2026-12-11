@@ -354,32 +354,59 @@ for (const display of ["collapseToolCalls", "collapseTurns"] as const) {
         const renders = await readReactRenders(page);
         expect(renders.AgentStreamView ?? 0).toBe(0);
         expect(renders.StreamRowContent ?? 0).toBe(0);
-        expect(renders.ToolCall).toBe(1);
+        expect(renders.ToolCallRunRow).toBe(1);
       });
 
-      await test.step("the second call forms an open group around the opened call", async () => {
-        // Reading above the tail, the row holds still; at the tail the new rows push it up.
-        await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
-        const loneTop = await topOf(lone);
-        const loneRow = await timelineRowOf(lone);
-        await resetReactRenders(page);
-        gate.releaseSecondRunning();
-        await expect(group.getByTestId("tool-call-badge")).toHaveCount(2);
-        await expect(group.getByText(FIRST_CALL_DETAILS)).toBeVisible();
-        expect(await isInsideRow(group, loneRow)).toBe(true);
-        expect(Math.abs((await topOf(group)) - loneTop)).toBeLessThanOrEqual(2);
-        expect((await readReactRenders(page)).AgentStreamView).toBeGreaterThan(0);
-        await expect(page.getByTestId("tool-call-group-sheet")).toHaveCount(0);
-      });
+      if (display === "collapseToolCalls") {
+        await test.step("the second call forms an open group around the opened call", async () => {
+          // Reading above the tail, the row holds still; at the tail the new rows push it up.
+          await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
+          const loneTop = await topOf(lone);
+          const loneRow = await timelineRowOf(lone);
+          await resetReactRenders(page);
+          gate.releaseSecondRunning();
+          await expect(group.getByTestId("tool-call-badge")).toHaveCount(2);
+          await expect(group.getByText(FIRST_CALL_DETAILS)).toBeVisible();
+          expect(await isInsideRow(group, loneRow)).toBe(true);
+          expect(Math.abs((await topOf(group)) - loneTop)).toBeLessThanOrEqual(2);
+          expect((await readReactRenders(page)).AgentStreamView).toBeGreaterThan(0);
+          await expect(page.getByTestId("tool-call-group-sheet")).toHaveCount(0);
+        });
 
-      await test.step("closing and reopening the group keeps the call open", async () => {
-        await openToolDetails(group);
-        await expect(group.getByTestId("tool-call-badge")).toHaveCount(0);
-        await expect(details).toHaveCount(0);
-        await openToolDetails(group);
-        await expect(group.getByTestId("tool-call-badge")).toHaveCount(2);
-        await expect(group.getByText(FIRST_CALL_DETAILS)).toBeVisible();
-      });
+        await test.step("closing and reopening the group keeps the call open", async () => {
+          await openToolDetails(group);
+          await expect(group.getByTestId("tool-call-badge")).toHaveCount(0);
+          await expect(details).toHaveCount(0);
+          await openToolDetails(group);
+          await expect(group.getByTestId("tool-call-badge")).toHaveCount(2);
+          await expect(group.getByText(FIRST_CALL_DETAILS)).toBeVisible();
+        });
+      } else {
+        await test.step("the second call stays inline inside the live turn rail without grouping", async () => {
+          await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
+          const loneTop = await topOf(lone);
+          gate.releaseSecondRunning();
+          await expect(page.getByTestId("turn-summary")).toBeVisible();
+          await expect(group).toHaveCount(0);
+          await expect
+            .poll(() => page.getByTestId("tool-call-badge").count())
+            .toBeGreaterThanOrEqual(2);
+          await expect(details).toBeVisible();
+          expect(Math.abs((await topOf(lone)) - loneTop)).toBeLessThanOrEqual(2);
+        });
+
+        await test.step("collapsing and reopening the turn keeps the call open", async () => {
+          const summary = page.getByTestId("turn-summary").first();
+          await openToolDetails(summary);
+          await expect(page.getByTestId("tool-call-badge")).toHaveCount(0);
+          await expect(details).toHaveCount(0);
+          await openToolDetails(summary);
+          await expect
+            .poll(() => page.getByTestId("tool-call-badge").count())
+            .toBeGreaterThanOrEqual(2);
+          await expect(details).toBeVisible();
+        });
+      }
     } finally {
       await agent.cleanup();
     }

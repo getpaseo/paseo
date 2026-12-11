@@ -254,4 +254,30 @@ describe("reading anchor", () => {
     expect(anchor.reconcile(600, [rows[2]!], false, undefined, new Set(["other"]))).toBe(600);
     expect(anchor.getRowId()).toBe("reading");
   });
+
+  it("anchors to the replacement row's top edge when scrolled deep inside a collapsed row", () => {
+    const anchor = createReadingAnchor();
+    anchor.reconcile(700, [
+      { id: "u1", top: 100, height: 80 },
+      { id: "tool", top: 420, height: 500 },
+      { id: "final", top: 920, height: 120 },
+    ]);
+    expect(anchor.getRowId()).toBe("tool");
+
+    const replacements = new Map([["tool", "u1"]]);
+    expect(anchor.project(700, { id: "u1", top: 100, height: 80 }, replacements)).toBe(100);
+    expect(
+      anchor.reconcile(
+        700,
+        [
+          { id: "u1", top: 100, height: 80 },
+          { id: "turn-summary:u1", top: 180, height: 32 },
+          { id: "final", top: 212, height: 120 },
+        ],
+        false,
+        replacements,
+      ),
+    ).toBe(100);
+    expect(anchor.getRowId()).toBe("u1");
+  });
 });

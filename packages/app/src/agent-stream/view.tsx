@@ -77,8 +77,12 @@ import {
 } from "@/components/user-message/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
 import { createStreamPresentation } from "./presentation";
-import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
+import {
+  TOOL_CALL_RUN_DETAIL_MAX_HEIGHT,
+  ToolCallRunRow,
+} from "@/tool-calls/detail-level/overview/view";
 import { IndentRail } from "@/components/indent-rail";
+import type { LiveTurnInfo } from "./turn-collapse/model";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
 import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
@@ -302,10 +306,109 @@ function useRetainedValue<T>(value: T, active: boolean): T {
   return active ? value : retainedRef.current;
 }
 const EMPTY_PENDING_MESSAGE_SUBMISSIONS: readonly PendingMessageSubmission[] = [];
-const GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT = 200;
 
 function resolveBottomOverlayControlOffset(clearance: number | undefined): number {
   return Math.max(16, clearance ?? 0);
+}
+
+/**
+ * Owns expanded turn state across both active turns (live expanded rail) and closed turns,
+ * keeping a completed turn expanded synchronously when the reader is detached or expanded a call.
+ */
+function useTurnCollapseControl(input: {
+  agentId: string;
+  nearBottom: NearBottom;
+  isTimelineDetached: boolean;
+  toolCallExpansion: ReturnType<typeof useAgentToolCallExpansion>;
+}) {
+  const [expandedTurnHostIds, setExpandedTurnHostIds] = useState<ReadonlySet<string>>(new Set());
+  const [collapsedLiveTurnHostIds, setCollapsedLiveTurnHostIds] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const [trackedLiveTurnAgentId, setTrackedLiveTurnAgentId] = useState(input.agentId);
+  const [trackedLiveTurn, setTrackedLiveTurn] = useState<LiveTurnInfo | null>(null);
+
+  const syncLiveTurn = useCallback(
+    (nextLiveTurn: LiveTurnInfo | null) => {
+      if (trackedLiveTurnAgentId !== input.agentId) {
+        setTrackedLiveTurnAgentId(input.agentId);
+        setTrackedLiveTurn(nextLiveTurn);
+        if (collapsedLiveTurnHostIds.size > 0) {
+          setCollapsedLiveTurnHostIds(new Set());
+        }
+        return;
+      }
+      if (trackedLiveTurn?.hostId !== nextLiveTurn?.hostId) {
+        if (trackedLiveTurn) {
+          const wasManuallyCollapsed = collapsedLiveTurnHostIds.has(trackedLiveTurn.hostId);
+          const shouldAutoKeepOpen =
+            !wasManuallyCollapsed &&
+            (!input.nearBottom.get() ||
+              input.isTimelineDetached ||
+              input.toolCallExpansion.hasManuallyExpandedCall(trackedLiveTurn.callIds));
+          if (shouldAutoKeepOpen && !expandedTurnHostIds.has(trackedLiveTurn.hostId)) {
+            const nextExpanded = new Set(expandedTurnHostIds);
+            nextExpanded.add(trackedLiveTurn.hostId);
+            setExpandedTurnHostIds(nextExpanded);
+          }
+          if (wasManuallyCollapsed) {
+            const nextCollapsed = new Set(collapsedLiveTurnHostIds);
+            nextCollapsed.delete(trackedLiveTurn.hostId);
+            setCollapsedLiveTurnHostIds(nextCollapsed);
+          }
+        }
+        setTrackedLiveTurn(nextLiveTurn);
+        return;
+      }
+      if (
+        trackedLiveTurn &&
+        nextLiveTurn &&
+        trackedLiveTurn.callIds.length !== nextLiveTurn.callIds.length
+      ) {
+        setTrackedLiveTurn(nextLiveTurn);
+      }
+    },
+    [
+      collapsedLiveTurnHostIds,
+      expandedTurnHostIds,
+      input.agentId,
+      input.isTimelineDetached,
+      input.nearBottom,
+      input.toolCallExpansion,
+      trackedLiveTurn,
+      trackedLiveTurnAgentId,
+    ],
+  );
+
+  const setTurnExpanded = useCallback(
+    (hostId: string, expanded: boolean, liveTurnHostId: string | undefined) => {
+      if (liveTurnHostId === hostId) {
+        setCollapsedLiveTurnHostIds((previous) => {
+          const shouldLiveCollapse = !expanded;
+          if (previous.has(hostId) === shouldLiveCollapse) return previous;
+          const next = new Set(previous);
+          if (shouldLiveCollapse) next.add(hostId);
+          else next.delete(hostId);
+          return next;
+        });
+      }
+      setExpandedTurnHostIds((previous) => {
+        if (previous.has(hostId) === expanded) return previous;
+        const next = new Set(previous);
+        if (expanded) next.add(hostId);
+        else next.delete(hostId);
+        return next;
+      });
+    },
+    [],
+  );
+
+  return {
+    expandedTurnHostIds,
+    collapsedLiveTurnHostIds,
+    syncLiveTurn,
+    setTurnExpanded,
+  };
 }
 
 // Keep entry/exit animations off on Android due to RN dispatchDraw crashes
@@ -399,8 +502,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const toolCallExpansion = useAgentToolCallExpansion(agentId);
     const userMessageExpansion = useAgentUserMessageExpansion(agentId);
     const expandedToolCallGroups = useExpandedToolCallGroups(toolCallExpansion);
-    const [expandedTurnHostIds, setExpandedTurnHostIds] = useState<ReadonlySet<string>>(new Set());
-
     // Get serverId (fallback to agent's serverId if not provided)
     const resolvedServerId = serverId ?? context.serverId ?? "";
     const transformTimelineItem = useInstalledTimelineTransform(resolvedServerId);
@@ -536,6 +637,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const effectiveStreamHead = useRetainedValue(streamHead, isActive);
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
+    const turnCollapse = useTurnCollapseControl({
+      agentId,
+      nearBottom,
+      isTimelineDetached,
+      toolCallExpansion,
+    });
+    const { expandedTurnHostIds, collapsedLiveTurnHostIds } = turnCollapse;
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const presentation = useMemo(
       () =>
@@ -546,6 +654,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           display: chatDisplay,
           autoExpandReasoning,
           expandedTurnHostIds,
+          collapsedLiveTurnHostIds,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
         }),
@@ -557,10 +666,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         chatDisplay,
         autoExpandReasoning,
         expandedTurnHostIds,
+        collapsedLiveTurnHostIds,
         isTurnActive,
         effectiveTurnPresentation.turnId,
       ],
     );
+    turnCollapse.syncLiveTurn(presentation.turns.liveTurn);
     const {
       start: historyWindowStart,
       hasLocalHistory,
@@ -690,18 +801,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     // The summary line holds its row around this; chat find opens a turn without a hold.
-    const setTurnExpanded = useCallback((hostId: string, expanded: boolean) => {
-      setExpandedTurnHostIds((previous) => {
-        if (previous.has(hostId) === expanded) return previous;
-        const next = new Set(previous);
-        if (expanded) {
-          next.add(hostId);
-        } else {
-          next.delete(hostId);
-        }
-        return next;
-      });
-    }, []);
+    const setTurnExpanded = useStableEvent((hostId: string, expanded: boolean) => {
+      turnCollapse.setTurnExpanded(hostId, expanded, presentation.turns.liveTurn?.hostId);
+    });
     // Chat find reveals a match inside a collapsed turn by opening the turn first.
     const revealLoadedMessage = useStableEvent((messageId: string): boolean => {
       const hostId = presentation.turns.hostIdByFoldedMessageId.get(messageId);
@@ -806,22 +908,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
-    const renderThoughtItem = useCallback(
-      (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "thought" }>) => {
-        return (
-          <ThoughtSlot
-            itemId={item.id}
-            onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
-            text={item.text}
-            status={item.status}
-            isLastInSequence={layoutItem.isLastInToolSequence}
-            defaultExpanded={autoExpandReasoning}
-          />
-        );
-      },
-      [autoExpandReasoning, setInlineDetailsExpanded],
-    );
-
     const renderSingleToolCallItem = useCallback(
       (
         item: Extract<StreamItem, { kind: "tool_call" }>,
@@ -894,20 +980,37 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         item: Extract<StreamItem, { kind: "tool_call" | "thought" }>,
       ) => {
         const group = getToolCallGroup(item.id);
-        if (!group) {
-          return item.kind === "thought"
-            ? renderThoughtItem(layoutItem, item)
-            : renderSingleToolCallItem(item, layoutItem.isLastInToolSequence);
+        if (
+          !group &&
+          item.kind === "tool_call" &&
+          item.payload.source === "agent" &&
+          item.payload.data.name === "speak" &&
+          item.payload.data.detail.type === "unknown" &&
+          typeof item.payload.data.detail.input === "string" &&
+          item.payload.data.detail.input.trim()
+        ) {
+          return (
+            <SpeakMessage
+              message={item.payload.data.detail.input}
+              timestamp={item.timestamp.getTime()}
+            />
+          );
         }
-        const expanded = expandedToolCallGroups.has(group.run.id);
+        const expanded = group ? expandedToolCallGroups.has(group.run.id) : false;
         return (
-          <OverviewToolCallGroupView
+          <ToolCallRunRow
+            item={item}
             group={group}
-            expanded={expanded}
+            isGroupExpanded={expanded}
             isLastInSequence={layoutItem.isLastInToolSequence}
-            onExpandedChange={setToolCallGroupExpanded}
+            cwd={context.cwd}
+            serverId={resolvedServerId}
+            autoExpandReasoning={autoExpandReasoning}
+            onGroupExpandedChange={setToolCallGroupExpanded}
+            onOpenFilePath={handleToolCallOpenFile}
+            onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
           >
-            {expanded
+            {group && expanded
               ? group.run.calls.map((call, index) => (
                   <React.Fragment key={call.id}>
                     {call.kind === "thought" ? (
@@ -919,28 +1022,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                         status={call.status}
                         isLastInSequence={index === group.run.calls.length - 1}
                         defaultExpanded={false}
-                        maxDetailHeight={GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT}
+                        maxDetailHeight={TOOL_CALL_RUN_DETAIL_MAX_HEIGHT}
                         standalone={false}
                         onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
                       />
                     ) : (
                       renderSingleToolCallItem(call, index === group.run.calls.length - 1, {
-                        maxDetailHeight: GROUPED_TOOL_CALL_DETAIL_MAX_HEIGHT,
+                        maxDetailHeight: TOOL_CALL_RUN_DETAIL_MAX_HEIGHT,
                         standalone: false,
                       })
                     )}
                   </React.Fragment>
                 ))
               : null}
-          </OverviewToolCallGroupView>
+          </ToolCallRunRow>
         );
       },
       [
+        autoExpandReasoning,
+        context.cwd,
         expandedToolCallGroups,
-        renderThoughtItem,
-        setInlineDetailsExpanded,
         getToolCallGroup,
+        handleToolCallOpenFile,
         renderSingleToolCallItem,
+        resolvedServerId,
+        setInlineDetailsExpanded,
         setToolCallGroupExpanded,
       ],
     );

@@ -971,4 +971,24 @@ describe("web virtualizer reconcile stability", () => {
     await timeline.settle(8);
     expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
   });
+
+  it("projects cleanly to bottom when historyMounted shrinks in a >100 row virtualized timeline", async () => {
+    const virtualized = Array.from({ length: 110 }, (_, index) => row(index, 40));
+    const mounted = Array.from({ length: 14 }, (_, index) => assistantRow(110 + index, 80));
+    const timeline = mountTimeline(mounted, {
+      historyVirtualized: virtualized,
+      viewportHeight: 300,
+    });
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    // Collapse mounted rows (e.g. turn_completed folds 10 rows into 1 summary row) while at bottom.
+    const collapsedMounted = [mounted[0]!, mounted.at(-1)!];
+    timeline.render({ historyVirtualized: virtualized, historyMounted: collapsedMounted });
+    await timeline.settle(8);
+
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+    // Ensure virtualized rows right above the collapsed window are mounted and visible (no blank range).
+    expect(host.querySelector('[data-history-row-id="message-109"]')).not.toBeNull();
+  });
 });
