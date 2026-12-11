@@ -278,4 +278,39 @@ describe("AgentStreamView live expanded turn rail", () => {
     expect(container.textContent).not.toContain("cat src/webhooks.ts");
     expect(container.textContent).not.toContain("npm test");
   });
+
+  it("renders a lone plan tool call with PlanCard rather than a plain tool badge", async () => {
+    const prompt = userPrompt("u1", "Draft a plan to fix webhooks");
+    const planTool: ToolCallItem = {
+      kind: "tool_call",
+      id: "plan-1",
+      turnId: "turn-1",
+      timestamp: new Date("2026-04-20T00:00:01.000Z"),
+      payload: {
+        source: "agent",
+        data: {
+          provider: "claude",
+          callId: "plan-1",
+          name: "plan_approval",
+          status: "completed",
+          error: null,
+          detail: {
+            type: "plan",
+            text: "1. Tighten webhook timeout\n2. Add retry tests",
+          },
+        },
+      },
+    };
+
+    localStorage.setItem(
+      "@paseo:app-settings",
+      JSON.stringify({ chatDisplay: "collapseToolCalls", autoExpandReasoning: false }),
+    );
+    mountStream(<AgentStreamView {...baseProps("agent-plan-1", [prompt, planTool], [], false)} />);
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="timeline-plan-card"]')).not.toBeNull();
+    });
+    expect(container.querySelector('[data-testid="tool-call-badge"]')).toBeNull();
+  });
 });

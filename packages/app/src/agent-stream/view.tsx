@@ -77,6 +77,7 @@ import {
 } from "@/components/user-message/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
 import { createStreamPresentation } from "./presentation";
+import { isGroupableToolCall } from "@/tool-calls/detail-level/grouping";
 import {
   TOOL_CALL_RUN_DETAIL_MAX_HEIGHT,
   ToolCallRunRow,
@@ -980,21 +981,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         item: Extract<StreamItem, { kind: "tool_call" | "thought" }>,
       ) => {
         const group = getToolCallGroup(item.id);
+        // Standalone non-groupable tool calls (`plan`, `speak`) keep their dedicated renderers in `renderSingleToolCallItem`.
         if (
           !group &&
           item.kind === "tool_call" &&
-          item.payload.source === "agent" &&
-          item.payload.data.name === "speak" &&
-          item.payload.data.detail.type === "unknown" &&
-          typeof item.payload.data.detail.input === "string" &&
-          item.payload.data.detail.input.trim()
+          !isGroupableToolCall(item, autoExpandReasoning)
         ) {
-          return (
-            <SpeakMessage
-              message={item.payload.data.detail.input}
-              timestamp={item.timestamp.getTime()}
-            />
-          );
+          return renderSingleToolCallItem(item, layoutItem.isLastInToolSequence);
         }
         const expanded = group ? expandedToolCallGroups.has(group.run.id) : false;
         return (

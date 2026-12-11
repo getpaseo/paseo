@@ -19,8 +19,7 @@ import {
   type StreamItem,
   type UserMessageItem,
 } from "@/types/stream";
-import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";
-import { isTurnTrigger } from "./turn-membership";
+import { collapseTurns, doesHeadSupersedeReply, type TurnCollapse } from "./turn-collapse/model";
 import type { ReadingRowReplacements } from "./reading-anchor";
 
 interface PresentationInput {
@@ -80,7 +79,7 @@ function isLatestTurnOpenInStream(
   return isTurnActive && (last?.turnId === undefined || activeTurnId === last.turnId);
 }
 
-function doesHeadSupersedeTrailingReply(
+function hasTrailingReplySupersededByHead(
   tail: readonly StreamItem[],
   head: readonly StreamItem[],
   isLatestTurnOpen: boolean,
@@ -88,15 +87,7 @@ function doesHeadSupersedeTrailingReply(
   if (!isLatestTurnOpen) return false;
   const last = tail.at(-1) ?? null;
   const lastReplyId = last && getAssistantReply(last) ? getStreamItemMessageId(last) : null;
-  if (lastReplyId === null) return false;
-  return head.some((headItem) => {
-    if (getAssistantReply(headItem)) {
-      return getStreamItemMessageId(headItem) !== lastReplyId;
-    }
-    return (
-      (headItem.kind === "tool_call" && !isTurnTrigger(headItem)) || headItem.kind === "thought"
-    );
-  });
+  return lastReplyId !== null && doesHeadSupersedeReply(lastReplyId, head);
 }
 
 /** Source messages reach plugins before display projection. */
@@ -181,7 +172,7 @@ export function createStreamPresentation() {
       input.isTurnActive,
       input.activeTurnId,
     );
-    const headSupersedes = doesHeadSupersedeTrailingReply(
+    const headSupersedes = hasTrailingReplySupersededByHead(
       projection.tail,
       projection.head,
       isLatestTurnOpen,

@@ -139,6 +139,18 @@ function InitialDrawDistanceExpansion({ schedule }: { schedule: () => () => void
   return null;
 }
 
+export function resolveNativeReplacementIndex(
+  previousAnchorKey: string | null | undefined,
+  rowIndexById: ReadonlyMap<string, number>,
+  readingRowReplacements: StreamRenderInput["readingRowReplacements"],
+): number | undefined {
+  if (!previousAnchorKey || rowIndexById.has(previousAnchorKey)) {
+    return undefined;
+  }
+  const replacementId = readingRowReplacements?.get(previousAnchorKey);
+  return replacementId !== undefined ? rowIndexById.get(replacementId) : undefined;
+}
+
 function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
   const {
     readingRowReplacements,
@@ -562,16 +574,17 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       return;
     }
     const previousAnchor = lastReadingAnchorRef.current;
-    if (previousAnchor && !rowIndexById.has(previousAnchor.key)) {
-      const replacementId = readingRowReplacements?.get(previousAnchor.key);
-      const targetIndex = replacementId !== undefined ? rowIndexById.get(replacementId) : undefined;
-      if (targetIndex !== undefined) {
-        void listRef.current?.scrollToIndex({
-          index: targetIndex,
-          animated: false,
-          viewPosition: 0,
-        });
-      }
+    const targetIndex = resolveNativeReplacementIndex(
+      previousAnchor?.key,
+      rowIndexById,
+      readingRowReplacements,
+    );
+    if (targetIndex !== undefined) {
+      void listRef.current?.scrollToIndex({
+        index: targetIndex,
+        animated: false,
+        viewPosition: 0,
+      });
     }
     lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
   }, [disclosureHold, isEndPinned, readingRowReplacements, rowIndexById, rows]);

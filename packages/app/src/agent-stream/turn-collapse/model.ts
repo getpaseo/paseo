@@ -139,6 +139,20 @@ function findLastReplyIndex(tail: StreamItem[], start: number, end: number): num
   return -1;
 }
 
+export function doesHeadSupersedeReply(
+  replyMessageId: string,
+  head: readonly StreamItem[],
+): boolean {
+  return head.some((headItem) => {
+    if (getAssistantReply(headItem)) {
+      return getStreamItemMessageId(headItem) !== replyMessageId;
+    }
+    return (
+      (headItem.kind === "tool_call" && !isTurnTrigger(headItem)) || headItem.kind === "thought"
+    );
+  });
+}
+
 /**
  * While a turn is running, we cannot know which assistant message will be final,
  * but everything before a tool call or newer assistant message is guaranteed intermediate work.
@@ -161,15 +175,7 @@ function findOpenTurnSplitIndex(
         if (!getAssistantReply(previous) || getStreamItemMessageId(previous) !== messageId) break;
         replyStart -= 1;
       }
-      const supersededByHead = head.some((headItem) => {
-        if (getAssistantReply(headItem)) {
-          return getStreamItemMessageId(headItem) !== messageId;
-        }
-        return (
-          (headItem.kind === "tool_call" && !isTurnTrigger(headItem)) || headItem.kind === "thought"
-        );
-      });
-      return supersededByHead ? end : replyStart;
+      return doesHeadSupersedeReply(messageId, head) ? end : replyStart;
     }
     if ((item.kind === "tool_call" && !isTurnTrigger(item)) || item.kind === "thought") {
       return end;
