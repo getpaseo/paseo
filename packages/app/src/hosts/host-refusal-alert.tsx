@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { Settings } from "lucide-react-native";
+import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet } from "react-native-unistyles";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { Alert as InlineAlert } from "@/components/ui/alert";

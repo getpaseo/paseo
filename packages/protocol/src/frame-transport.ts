@@ -1,3 +1,4 @@
+import { HOST_ROUTE_OPCODE, decodeHostRouteFrame } from "./binary-frames/host-route.js";
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "./websocket-message-limit.js";
 
 export type TransportFrame = string | Uint8Array;
@@ -102,7 +103,8 @@ export class FrameTransport {
     if (this.closed) throw new Error("Transport closed");
     const canChunk = this.enabled && this.io.supportsDrain !== false;
     const codec = this.codec;
-    const shouldEncode = codec !== undefined && byteLength >= this.minCompressBytes;
+    const shouldEncode =
+      codec !== undefined && byteLength >= this.minCompressBytes && !routesEncodedFrame(frame);
     const willChunkRaw = !shouldEncode && canChunk && byteLength > this.io.frameBytes;
     let needsBarrier = willChunkRaw || !this.io.supportsConcurrentWrites;
     let started = false;
@@ -323,7 +325,10 @@ export class FrameTransport {
     });
   }
 
-  /** Wait for all currently queued async inbound decodes to finish. */
+  /**
+   * Wait until every frame received so far has been delivered. Call it before `close()` to
+   * keep frames the peer sent before it went away; `close()` drops frames still decoding.
+   */
   flushInbound(): Promise<void> {
     return this.receiveQueue ?? Promise.resolve();
   }
@@ -335,15 +340,20 @@ export class FrameTransport {
     }
     this.inboundQueuedBytes += wireBytes;
     const prev = this.receiveQueue ?? Promise.resolve();
-    const next = prev
-      .then(run)
-      .catch(() => undefined)
+    // The frame's own completion carries a deliver() failure to the caller, as a
+    // synchronous receive() would throw it; the queue itself keeps going.
+    const completion = prev.then(run);
+    const next = completion
+      .then(
+        () => undefined,
+        () => undefined,
+      )
       .finally(() => {
         this.inboundQueuedBytes -= wireBytes;
         if (this.receiveQueue === next) this.receiveQueue = undefined;
       });
     this.receiveQueue = next;
-    return next;
+    return completion;
   }
 
   private finalizeDecoded(decoded: Uint8Array, kind: 0 | 1): TransportFrame {
@@ -465,6 +475,19 @@ export class FrameTransport {
     this.size = 0;
     this.assemblyEncoded = false;
   }
+}
+
+/** A routed host frame whose enclosed frame its origin transport already compressed. */
+function routesEncodedFrame(frame: TransportFrame): boolean {
+  if (typeof frame === "string" || frame[0] !== HOST_ROUTE_OPCODE) return false;
+  const enclosed = decodeHostRouteFrame(frame)?.payload;
+  return (
+    enclosed !== undefined &&
+    enclosed.byteLength > HEADER &&
+    enclosed[0] === OPCODE &&
+    enclosed[1] === VERSION &&
+    (enclosed[3]! & FLAG_ENCODED) !== 0
+  );
 }
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {

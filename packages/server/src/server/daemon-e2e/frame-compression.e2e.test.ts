@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { readFile, writeFile } from "node:fs/promises";
+import type { Socket } from "node:net";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
@@ -10,7 +11,11 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createHostChannelTransport } from "@getpaseo/client/node";
 import { ConnectionOfferSchema } from "@getpaseo/protocol/connection-offer";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
-import { FRAME_CODEC_DEFLATE_RAW, type FrameCodec } from "@getpaseo/protocol/frame-transport";
+import {
+  DEFAULT_FRAME_COMPRESSION_MIN_BYTES,
+  FRAME_CODEC_DEFLATE_RAW,
+  type FrameCodec,
+} from "@getpaseo/protocol/frame-transport";
 import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { createWebDeflateRawCodec } from "@getpaseo/protocol/web-frame-codec";
 import { describe, expect, test } from "vitest";
@@ -104,11 +109,76 @@ function createMeteredWebSocketFactory(): {
   return { webSocketFactory, stats };
 }
 
+/**
+ * Deterministic TypeScript-shaped text. It compresses like real source code (about 0.27 with
+ * deflate-raw) without depending on files in this repo, which change and differ in line endings.
+ */
+function sourceFixture(chars: number, seed = 1): string {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+    return state >>> 8;
+  };
+  const words = [
+    "const",
+    "return",
+    "await",
+    "transport",
+    "frame",
+    "codec",
+    "message",
+    "session",
+    "if",
+    "export",
+    "function",
+    "client",
+    "daemon",
+    "bytes",
+    "payload",
+    "encode",
+    "decode",
+    "error",
+    "handler",
+    "queue",
+    "=",
+    "(",
+    ")",
+    "{",
+    "}",
+    "=>",
+  ];
+  const lines: string[] = [];
+  let length = 0;
+  while (length < chars) {
+    const tokens: string[] = [];
+    const count = 3 + (next() % 8);
+    for (let i = 0; i < count; i++) {
+      const word = words[next() % words.length]!;
+      tokens.push(next() % 4 === 0 ? `${word}${next() % 1000}` : word);
+    }
+    const line = `${"  ".repeat(next() % 4)}${tokens.join(" ")};`;
+    lines.push(line);
+    length += line.length + 1;
+  }
+  return lines.join("\n").slice(0, chars);
+}
+
+function diffMarker(lineIndex: number): string {
+  if (lineIndex % 7 === 0) return "+";
+  if (lineIndex % 11 === 0) return "-";
+  return " ";
+}
+
+/** Wire frames that a codec compressed (FrameTransport opcode 0x31 with the ENCODED flag). */
+function isEncodedFrame(frame: { opcode: number | null; flags: number | null }): boolean {
+  return frame.opcode === 0x31 && ((frame.flags ?? 0) & 0x04) !== 0;
+}
+
 const nodeMajor = Number((process.versions.node ?? "0").split(".")[0] ?? "0");
 const shouldRunRelayE2e = process.env.FORCE_RELAY_E2E === "1" || nodeMajor < 25;
 
 describe("FrameTransport deflate-raw E2E", () => {
-  test("negotiates deflate-raw with Node and Web codecs, leaves hello/server_info/small frames uncompressed, and interoperates with legacy clients", async () => {
+  test("negotiates deflate-raw with Node and Web codecs, leaves hello/server_info/small frames uncompressed, skips loopback by default, and interoperates with legacy clients", async () => {
     const daemon = await createTestPaseoDaemon();
     const clients: DaemonClient[] = [];
     try {
@@ -126,25 +196,26 @@ describe("FrameTransport deflate-raw E2E", () => {
         return setup.createAgent({ provider: "claude", cwd: daemon.staticDir });
       })();
 
-      // Populate agent timeline with real unique Paseo source code
-      const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-      const sourceText = await readFile(
-        path.resolve(serverRoot, "src/server/websocket-server.ts"),
-        "utf8",
-      );
-      const slice = sourceText.slice(0, 60_000);
+      const slice = sourceFixture(60_000);
       await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
         type: "assistant_message",
         text: slice,
       });
 
-      const runWith = async (label: string, frameCodecs?: readonly FrameCodec[]) => {
+      // Loopback connections advertise codecs only when the caller lists them explicitly.
+      const advertise = { frame_codecs: [FRAME_CODEC_DEFLATE_RAW] };
+      const runWith = async (
+        label: string,
+        frameCodecs?: readonly FrameCodec[],
+        capabilities?: typeof advertise,
+      ) => {
         const metered = createMeteredWebSocketFactory();
         const client = new DaemonClient({
           url: `ws://127.0.0.1:${daemon.port}/ws`,
           clientId: `e2e-${label}`,
           webSocketFactory: metered.webSocketFactory,
           ...(frameCodecs ? { frameCodecs } : {}),
+          ...(capabilities ? { capabilities } : {}),
           reconnect: { enabled: false },
         });
         clients.push(client);
@@ -168,9 +239,7 @@ describe("FrameTransport deflate-raw E2E", () => {
         );
         expect(matched).toBeDefined();
         const timelineInboundBytes = metered.stats.totalInboundBytes;
-        const usedCompressedFrame = metered.stats.inboundFrames.some(
-          (f) => f.isBinary && f.opcode === 0x31 && f.flags === 0x07,
-        );
+        const usedCompressedFrame = metered.stats.inboundFrames.some(isEncodedFrame);
 
         // Incompressible random binary upload must fall through uncompressed
         metered.stats.reset();
@@ -182,30 +251,130 @@ describe("FrameTransport deflate-raw E2E", () => {
         });
         expect(upload.error).toBeNull();
         expect(upload.file?.size).toBe(randomBuf.byteLength);
-        const compressedRandomUpload = metered.stats.outboundFrames.some(
-          (f) => f.isBinary && f.opcode === 0x31 && ((f.flags ?? 0) & 0x04) !== 0,
-        );
+        const compressedRandomUpload = metered.stats.outboundFrames.some(isEncodedFrame);
 
         return { timelineInboundBytes, usedCompressedFrame, compressedRandomUpload };
       };
 
       const legacy = await runWith("legacy", undefined);
-      const nodeRes = await runWith("node", [createNodeDeflateRawCodec()]);
-      const webRes = await runWith("web", [webCodec!]);
+      const loopback = await runWith("loopback", [createNodeDeflateRawCodec()]);
+      const nodeRes = await runWith("node", [createNodeDeflateRawCodec()], advertise);
+      const webRes = await runWith("web", [webCodec!], advertise);
 
       expect(legacy.usedCompressedFrame).toBe(false);
+      expect(loopback.usedCompressedFrame).toBe(false);
       expect(nodeRes.usedCompressedFrame).toBe(true);
       expect(webRes.usedCompressedFrame).toBe(true);
 
-      // Both Node and Web codecs must cut real wire bytes by > 65%
-      expect(nodeRes.timelineInboundBytes).toBeLessThan(legacy.timelineInboundBytes * 0.35);
-      expect(webRes.timelineInboundBytes).toBeLessThan(legacy.timelineInboundBytes * 0.35);
+      // Both Node and Web codecs must cut wire bytes to < 35% of the raw timeline text
+      expect(nodeRes.timelineInboundBytes).toBeLessThan(slice.length * 0.35);
+      expect(webRes.timelineInboundBytes).toBeLessThan(slice.length * 0.35);
 
       // Random upload must NOT be sent with ENCODED flag
       expect(nodeRes.compressedRandomUpload).toBe(false);
       expect(webRes.compressedRandomUpload).toBe(false);
     } finally {
       await Promise.all(clients.map((c) => c.close()));
+      await daemon.close();
+    }
+  }, 60_000);
+
+  test("answers a hello that advertises a codec with server_info as plain text, even when server_info is large enough to compress", async () => {
+    const daemon = await createTestPaseoDaemon();
+    const socket = new WebSocket(`ws://127.0.0.1:${daemon.port}/ws`);
+    try {
+      await once(socket, "open");
+      const reply = once(socket, "message");
+      socket.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: "server-info-plain-text",
+          clientType: "cli",
+          protocolVersion: 1,
+          capabilities: { binary_chunking_v1: true, frame_codecs: [FRAME_CODEC_DEFLATE_RAW] },
+        }),
+      );
+      const [data, isBinary] = (await reply) as [Buffer, boolean];
+
+      // The client selects its codec from server_info, and the relay E2EE downgrade check reads
+      // server_info as text, so it must arrive before the negotiated codec applies.
+      expect(isBinary).toBe(false);
+      expect(data.byteLength).toBeGreaterThanOrEqual(DEFAULT_FRAME_COMPRESSION_MIN_BYTES);
+      expect(JSON.parse(data.toString("utf8"))).toMatchObject({
+        type: "session",
+        message: {
+          type: "status",
+          payload: { status: "server_info", features: { frameCodecs: [FRAME_CODEC_DEFLATE_RAW] } },
+        },
+      });
+    } finally {
+      socket.terminate();
+      await daemon.close();
+    }
+  }, 30_000);
+
+  test("applies compressed requests the daemon received before the client dropped the connection", async () => {
+    const daemon = await createTestPaseoDaemon();
+    try {
+      const setup = new DaemonClient({
+        url: `ws://127.0.0.1:${daemon.port}/ws`,
+        clientId: "abrupt-setup",
+        reconnect: { enabled: false },
+      });
+      await setup.connect();
+      const agent = await setup.createAgent({ provider: "claude", cwd: daemon.staticDir });
+      await setup.close();
+
+      const attempts = 20;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        let requestWritten!: () => void;
+        const written = new Promise<void>((resolve) => {
+          requestWritten = resolve;
+        });
+        let connected = false;
+        // A socket error (here, a frame with reserved bits set) reaches the daemon as error
+        // followed by close; a terminated connection reaches it as close alone.
+        const dropWithError = attempt % 4 >= 2;
+        const client = new DaemonClient({
+          url: `ws://127.0.0.1:${daemon.port}/ws`,
+          clientId: `abrupt-${attempt}`,
+          frameCodecs: [createNodeDeflateRawCodec()],
+          capabilities: { frame_codecs: [FRAME_CODEC_DEFLATE_RAW] },
+          webSocketFactory: (url: string) => {
+            const socket = new WebSocket(url);
+            const send = socket.send.bind(socket);
+            socket.send = ((data: Parameters<WebSocket["send"]>[0], ...rest: unknown[]) => {
+              (send as (...args: unknown[]) => void)(data, ...rest);
+              if (!connected) return;
+              // Process exit, app kill, or a dropped TCP connection right after the write.
+              if (dropWithError) {
+                const raw = (socket as unknown as { _socket: Socket })._socket;
+                raw.write(Buffer.from([0xf1, 0x80, 0, 0, 0, 0]));
+              } else socket.terminate();
+              requestWritten();
+            }) as WebSocket["send"];
+            return socket;
+          },
+          reconnect: { enabled: false },
+        });
+        await client.connect();
+        connected = true;
+        // ~1.5 KB crosses the compression threshold and decodes on the event loop;
+        // 300 KB decodes on the libuv threadpool and finishes after the socket closed.
+        const labelBytes = attempt % 2 === 0 ? 1_500 : 300_000;
+        void client
+          .updateAgent(agent.id, { labels: { [`attempt-${attempt}`]: "x".repeat(labelBytes) } })
+          .catch(() => undefined);
+        await written;
+        await client.close();
+      }
+
+      const appliedAttempts = () =>
+        Object.keys(daemon.daemon.agentManager.getAgent(agent.id)?.labels ?? {}).filter((key) =>
+          key.startsWith("attempt-"),
+        ).length;
+      await expect.poll(appliedAttempts, { timeout: 10_000 }).toBe(attempts);
+    } finally {
       await daemon.close();
     }
   }, 60_000);
@@ -266,35 +435,43 @@ describe("FrameTransport deflate-raw E2E", () => {
     if (!address || typeof address === "string") throw new Error("Missing server address");
 
     const closeCodes: number[] = [];
-    const sendBombAfterHello = (ws: WebSocket) => {
-      ws.send(
-        JSON.stringify({
-          type: "session",
-          message: {
-            type: "status",
-            payload: {
-              status: "server_info",
-              serverId: "malicious-srv",
-              hostname: "malicious",
-              version: "0.19.1",
-              features: {
-                binaryChunkingV1: true,
-                frameCodecs: [FRAME_CODEC_DEFLATE_RAW],
-              },
+    const advertised: unknown[] = [];
+    const serverInfo = (hostname: string) =>
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "status",
+          payload: {
+            status: "server_info",
+            serverId: "malicious-srv",
+            hostname,
+            version: "0.19.1",
+            features: {
+              binaryChunkingV1: true,
+              frameCodecs: [FRAME_CODEC_DEFLATE_RAW],
             },
           },
-        }),
-      );
-      // Send 110 MiB zero-filled zip bomb (~110 KB on wire)
-      const bomb = deflateRawSync(Buffer.alloc(110 * 1024 * 1024), { level: 9 });
-      const wire = new Uint8Array(4 + bomb.byteLength);
+        },
+      });
+    const encodedText = (text: string, raw = Buffer.from(text, "utf8")) => {
+      const body = deflateRawSync(raw, { level: 9 });
+      const wire = new Uint8Array(4 + body.byteLength);
       wire.set([0x31, 1, 0, 0x07]);
-      wire.set(bomb, 4);
-      ws.send(wire);
+      wire.set(body, 4);
+      return wire;
+    };
+    // A valid compressed frame proves the codec negotiated before the bomb tests its limit.
+    const validHostname = `compressed-${"x".repeat(4096)}`;
+    const sendBombAfterHello = (ws: WebSocket, hello: Buffer) => {
+      advertised.push(JSON.parse(hello.toString("utf8")).capabilities?.frame_codecs);
+      ws.send(serverInfo("malicious"));
+      ws.send(encodedText(serverInfo(validHostname)));
+      // 110 MiB zero-filled zip bomb (~110 KB on wire)
+      ws.send(encodedText("", Buffer.alloc(110 * 1024 * 1024)));
     };
     const handleConnection = (ws: WebSocket) => {
       ws.on("close", (code) => closeCodes.push(code));
-      ws.once("message", () => sendBombAfterHello(ws));
+      ws.once("message", (data: Buffer) => sendBombAfterHello(ws, data));
     };
     wss.on("connection", handleConnection);
 
@@ -304,11 +481,21 @@ describe("FrameTransport deflate-raw E2E", () => {
       url: `ws://127.0.0.1:${address.port}`,
       clientId: "victim-client",
       frameCodecs: [webCodec!],
+      // Loopback connections advertise codecs only when the caller lists them.
+      capabilities: { frame_codecs: [FRAME_CODEC_DEFLATE_RAW] },
       reconnect: { enabled: false },
+    });
+    const hostnames: string[] = [];
+    client.subscribeRawMessages((message) => {
+      if (message.type === "status" && message.payload.status === "server_info") {
+        hostnames.push(String(message.payload.hostname));
+      }
     });
     try {
       await client.connect();
       await expect.poll(() => closeCodes[0], { timeout: 10_000 }).toBe(4003);
+      expect(advertised).toEqual([[FRAME_CODEC_DEFLATE_RAW]]);
+      expect(hostnames).toContain(validHostname);
     } finally {
       await client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
@@ -316,7 +503,7 @@ describe("FrameTransport deflate-raw E2E", () => {
   }, 30_000);
 
   (shouldRunRelayE2e ? test : test.skip)(
-    "measures real wire bytes and latency over local E2EE relay (ProtectedChannel Noise_NK) on real Paseo workloads",
+    "measures real wire bytes and latency over local E2EE relay (ProtectedChannel Noise_NK) on Paseo-shaped workloads",
     async () => {
       const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
       const relayDir = path.resolve(repoRoot, "packages/relay");
@@ -398,42 +585,13 @@ describe("FrameTransport deflate-raw E2E", () => {
           role: "client",
         });
 
-        const tsFiles = [
-          "packages/protocol/src/frame-transport.ts",
-          "packages/protocol/src/client-capabilities.ts",
-          "packages/relay/src/secure-channel.ts",
-          "packages/relay/src/protected-records.ts",
-          "packages/client/src/daemon-client-websocket-transport.ts",
-          "packages/client/src/daemon-client-relay-e2ee-transport.ts",
-          "packages/server/src/server/websocket/encrypted-relay-socket.ts",
-          "packages/server/src/server/websocket/physical-socket.ts",
-        ];
-        const tsContents = await Promise.all(
-          tsFiles.map((f) => readFile(path.resolve(repoRoot, f), "utf8")),
-        );
-        const syntheticDiffChunks: string[] = [];
-        for (let i = 0; i < tsFiles.length; i++) {
-          const lines = tsContents[i]!.split("\n");
-          syntheticDiffChunks.push(
-            `diff --git a/${tsFiles[i]} b/${tsFiles[i]}\n--- a/${tsFiles[i]}\n+++ b/${tsFiles[i]}\n@@ -1,${lines.length} +1,${lines.length} @@\n`,
-          );
-          for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-            let prefix = " ";
-            if (lineIndex % 7 === 0) prefix = "+";
-            else if (lineIndex % 11 === 0) prefix = "-";
-            syntheticDiffChunks.push(`${prefix}${lines[lineIndex]}\n`);
-          }
-        }
-        const gitDiffText = syntheticDiffChunks.join("").repeat(4).slice(0, 220_000);
-        const largeFileContent = await readFile(
-          path.resolve(repoRoot, "packages/client/src/daemon-client-core.ts"),
-          "utf8",
-        );
-        await writeFile(
-          path.join(daemon.staticDir, "daemon-client-core.ts"),
-          largeFileContent,
-          "utf8",
-        );
+        const timelineTexts = Array.from({ length: 8 }, (_, i) => sourceFixture(24_000, i + 1));
+        const gitDiffText = sourceFixture(220_000, 99)
+          .split("\n")
+          .map((line, i) => `${diffMarker(i)}${line}`)
+          .join("\n");
+        const largeFileContent = sourceFixture(311_000, 7);
+        await writeFile(path.join(daemon.staticDir, "large-file.ts"), largeFileContent, "utf8");
         const base64Image = randomBytes(150 * 1024).toString("base64");
         const randomUploadBytes = new Uint8Array(randomBytes(200 * 1024));
 
@@ -448,12 +606,11 @@ describe("FrameTransport deflate-raw E2E", () => {
           cwd: daemon.staticDir,
         });
         let expectedTimelineChars = 0;
-        for (let i = 0; i < tsContents.length; i++) {
-          const text = `// File: ${tsFiles[i]}\n${tsContents[i]}`;
-          expectedTimelineChars += text.length;
+        for (let i = 0; i < timelineTexts.length; i++) {
+          expectedTimelineChars += timelineTexts[i]!.length;
           await daemon.daemon.agentManager.appendTimelineItem(timelineAgent.id, {
             type: i % 2 === 0 ? "user_message" : "assistant_message",
-            text,
+            text: timelineTexts[i]!,
           });
         }
         const diffAgent = await seedClient.createAgent({
@@ -507,6 +664,11 @@ describe("FrameTransport deflate-raw E2E", () => {
           await client.connect();
           try {
             await client.ping();
+            // The send acknowledgment can arrive before the foreground turn ends.
+            const promptAgent = await client.createAgent({
+              provider: "claude",
+              cwd: daemon.staticDir,
+            });
             const measure = async (name: string, fn: () => Promise<void>): Promise<Measurement> => {
               metered.stats.reset();
               const cpu0 = process.cpuUsage();
@@ -524,7 +686,7 @@ describe("FrameTransport deflate-raw E2E", () => {
 
             const rows: Measurement[] = [];
             rows.push(
-              await measure("Timeline sync (8 real TS files)", async () => {
+              await measure("Timeline sync (8 x 24 KB source text)", async () => {
                 const res = await client.fetchAgentTimeline(timelineAgent.id, {
                   projection: "canonical",
                 });
@@ -532,7 +694,7 @@ describe("FrameTransport deflate-raw E2E", () => {
               }),
             );
             rows.push(
-              await measure("Real git diff (220 KB in timeline)", async () => {
+              await measure("Git diff (220 KB in timeline)", async () => {
                 const res = await client.fetchAgentTimeline(diffAgent.id, {
                   projection: "canonical",
                 });
@@ -540,14 +702,14 @@ describe("FrameTransport deflate-raw E2E", () => {
               }),
             );
             rows.push(
-              await measure("File read (311 KB TS file via binary stream)", async () => {
-                const res = await client.readFile(daemon.staticDir, "daemon-client-core.ts");
+              await measure("File read (311 KB source file via binary stream)", async () => {
+                const res = await client.readFile(daemon.staticDir, "large-file.ts");
                 expect(res.bytes.byteLength).toBe(Buffer.byteLength(largeFileContent, "utf8"));
               }),
             );
             rows.push(
               await measure("Base64 PNG in JSON prompt (150 KB raw)", async () => {
-                await client.sendMessage(timelineAgent.id, "Inspect screenshot", {
+                await client.sendMessage(promptAgent.id, "Inspect screenshot", {
                   images: [{ data: base64Image, mimeType: "image/png" }],
                 });
               }),
@@ -596,13 +758,15 @@ describe("FrameTransport deflate-raw E2E", () => {
           );
         }
 
-        // Assert >70% wire reduction on timeline, diff, and file read; >35% on base64 PNG; ~0% delta on random binary and pings
-        expect(nodeRes[0]!.bytes).toBeLessThan(baseline[0]!.bytes * 0.3);
-        expect(nodeRes[1]!.bytes).toBeLessThan(baseline[1]!.bytes * 0.25);
-        expect(nodeRes[2]!.bytes).toBeLessThan(baseline[2]!.bytes * 0.25);
-        expect(nodeRes[3]!.bytes).toBeLessThan(baseline[3]!.bytes * 0.65);
-        expect(webRes[0]!.bytes).toBeLessThan(baseline[0]!.bytes * 0.3);
-        expect(webRes[1]!.bytes).toBeLessThan(baseline[1]!.bytes * 0.25);
+        // Compressed wire bytes are measured against the raw payload, so a change to how the
+        // uncompressed path frames bytes cannot move the bar. Source text compresses to ~0.27.
+        for (const res of [nodeRes, webRes]) {
+          expect(res[0]!.bytes).toBeLessThan(expectedTimelineChars * 0.35);
+          expect(res[1]!.bytes).toBeLessThan(gitDiffText.length * 0.35);
+          expect(res[2]!.bytes).toBeLessThan(largeFileContent.length * 0.35);
+          // Base64 carries 6 bits per byte, so deflate saves about a quarter of it.
+          expect(res[3]!.bytes).toBeLessThan(base64Image.length * 0.8);
+        }
         // Incompressible random upload should not expand (< 1% overhead)
         expect(nodeRes[4]!.bytes).toBeLessThanOrEqual(baseline[4]!.bytes * 1.01);
         // Small frames (ping/pong) must stay uncompressed (within requestId/timestamp variance)
@@ -638,21 +802,21 @@ describe("FrameTransport deflate-raw E2E", () => {
         provider: "claude",
         cwd: targetDaemon.staticDir,
       });
-      const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-      const largeText = (
-        await readFile(path.resolve(serverRoot, "src/server/websocket-server.ts"), "utf8")
-      ).slice(0, 48_000);
+      const largeText = sourceFixture(48_000);
       await targetDaemon.daemon.agentManager.appendTimelineItem(targetAgent.id, {
         type: "assistant_message",
         text: largeText,
       });
       await writeFile(path.join(targetDaemon.staticDir, "routed-sample.ts"), largeText, "utf8");
 
-      // Register target daemon on origin daemon and wait for the host link to come online
+      // Register target daemon on origin daemon and wait for the host link to come online.
+      // The origin session is loopback, so it carries routed frames without compressing them.
+      const originWire = createMeteredWebSocketFactory();
       const originClient = new DaemonClient({
         url: `ws://127.0.0.1:${originDaemon.port}/ws`,
         clientId: "routed-origin-client",
         frameCodecs: [webCodec!],
+        webSocketFactory: originWire.webSocketFactory,
         reconnect: { enabled: false },
       });
       clients.push(originClient);
@@ -721,6 +885,9 @@ describe("FrameTransport deflate-raw E2E", () => {
       // Confirm real inner 0x31 ENCODED frames traversed the routed host channel and saved > 65%
       expect(routedEncodedInbound.length).toBeGreaterThanOrEqual(2);
       expect(Math.max(...routedEncodedInbound)).toBeLessThan(largeText.length * 0.35);
+      // The loopback origin socket carries those frames as they are, compressed once end to end.
+      expect(originWire.stats.inboundFrames.some(isEncodedFrame)).toBe(false);
+      expect(originWire.stats.outboundFrames.some(isEncodedFrame)).toBe(false);
 
       // Verify createPaseoApi(originClient).hosts.client(serverId) inherits origin's frameCodecs
       const sdkEncodedInbound: number[] = [];

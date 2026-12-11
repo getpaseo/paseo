@@ -1,9 +1,8 @@
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { X } from "lucide-react-native";
-import { isNative } from "@/constants/platform";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import X from "lucide-react-native/icons/x";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { useAttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
 import type { Theme } from "@/styles/theme";
@@ -31,10 +30,9 @@ export function AttachmentPill({
   testID,
   children,
 }: AttachmentPillProps) {
-  const isCompact = useIsCompactFormFactor();
   const [isBodyHovered, setIsBodyHovered] = useState(false);
   const [isCloseHovered, setIsCloseHovered] = useState(false);
-  const alwaysShow = isNative || isCompact;
+  const alwaysShow = useRevealsWithoutHover();
   const showRemove = alwaysShow || isBodyHovered || isCloseHovered;
   const closeButtonStyle = useMemo(
     () => [styles.closeButton, !showRemove && styles.closeButtonHidden],
@@ -204,7 +202,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 12,
     backgroundColor: theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 1,

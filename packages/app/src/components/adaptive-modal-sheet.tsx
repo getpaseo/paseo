@@ -1,10 +1,11 @@
+import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Keyboard, Text, View } from "react-native";
-import type { DimensionValue, StyleProp, ViewProps, ViewStyle } from "react-native";
+import type { DimensionValue, StyleProp, TextInputProps, ViewProps, ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOverlayRoot, OverlayLayerProvider, useGlobalOverlayLayer } from "../lib/overlay-root";
@@ -15,7 +16,10 @@ import {
 } from "@gorhom/bottom-sheet";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
-import { ArrowLeft, Search, X, type LucideIcon } from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Search from "lucide-react-native/icons/search";
+import X from "lucide-react-native/icons/x";
 import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
@@ -23,6 +27,7 @@ import {
   useBottomSheetSafeAreaPaddingStyle,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -55,6 +60,10 @@ export interface SheetHeaderSearch {
   placeholder?: string;
   autoFocus?: boolean;
   inputRef?: React.RefObject<EditingTextInputHandle | null>;
+  role?: TextInputProps["role"];
+  ariaControls?: string;
+  ariaExpanded?: boolean;
+  ariaActiveDescendant?: string;
   testID?: string;
 }
 
@@ -109,11 +118,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.xl,
     borderWidth: 1,
-    borderColor: theme.colors.surface2,
+    borderColor: theme.colors.borderAccent,
   },
   headerContainer: {
     borderBottomWidth: 1,
-    borderBottomColor: theme.colors.surface2,
+    borderBottomColor: theme.colors.border,
   },
   // One height for every sheet header whatever its buttons; a hung 44pt touch frame fits inside it.
   headerRow: {
@@ -244,7 +253,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
     paddingVertical: theme.spacing[3],
     borderTopWidth: 1,
-    borderTopColor: theme.colors.surface2,
+    borderTopColor: theme.colors.border,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -560,6 +569,10 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
             autoCapitalize="none"
             autoCorrect={false}
             autoFocus={header.search.autoFocus}
+            role={header.search.role}
+            aria-controls={header.search.ariaControls}
+            aria-expanded={header.search.ariaExpanded}
+            aria-activedescendant={header.search.ariaActiveDescendant}
             testID={header.search.testID}
           />
         </View>
@@ -693,7 +706,54 @@ function CompactSheetBody({
   );
 }
 
-export function AdaptiveModalSheet({
+export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
+  const panelActive = useRetainedPanelActive();
+  const { visible, onClose, onDismiss } = props;
+  const canRenderPresentation = !isWeb || panelActive;
+  const [mounted, setMounted] = useState(canRenderPresentation && visible);
+  const dismissalPending = useRef(false);
+
+  if (canRenderPresentation && visible && !mounted) {
+    setMounted(true);
+  }
+  if (!canRenderPresentation && mounted) {
+    setMounted(false);
+  }
+
+  const finishDismissal = useCallback(() => {
+    setMounted(false);
+    if (!dismissalPending.current) return;
+    dismissalPending.current = false;
+    onDismiss?.();
+  }, [onDismiss]);
+
+  const handleNativeDismiss = useCallback(() => {
+    setMounted(false);
+    onDismiss?.();
+  }, [onDismiss]);
+
+  useLayoutEffect(() => {
+    if (!isWeb) return;
+    if (visible) dismissalPending.current = true;
+    if (panelActive) return;
+
+    // Complete dismissal when the inactive commit removes the portal, including when
+    // a close animation was already running. Compact portal cleanup can also report dismissal.
+    if (visible) onClose();
+    finishDismissal();
+  }, [panelActive, visible, onClose, finishDismissal]);
+
+  // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
+  // so a chat that freezes on the next commit cannot strand the overlay above another screen.
+  return canRenderPresentation && (mounted || visible) ? (
+    <AdaptiveModalSheetPresentation
+      {...props}
+      onDismiss={isWeb ? finishDismissal : handleNativeDismiss}
+    />
+  ) : null;
+}
+
+function AdaptiveModalSheetPresentation({
   header,
   showCloseButton = true,
   visible,
@@ -745,6 +805,7 @@ export function AdaptiveModalSheet({
   });
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
   const [isWebClosing, setIsWebClosing] = useState(false);
+  const wasDesktopWebRef = useRef(isWeb && !isMobile);
   const modalLayer = useGlobalOverlayLayer("modal", visible || shouldRenderWeb);
   const handleDismiss = useCallback(() => {
     handleSheetDismiss();
@@ -795,7 +856,8 @@ export function AdaptiveModalSheet({
     () => ["Escape", ...(keyboard?.keys ?? []).filter((key) => key !== "Escape")],
     [keyboard?.keys],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
+    name: "paseo/dialog",
     keys: overlayKeys,
     active: visible,
     layer: modalLayer,
@@ -803,7 +865,17 @@ export function AdaptiveModalSheet({
   });
 
   useEffect(() => {
-    if (!isWeb || isMobile) return;
+    if (!isWeb) return;
+    const wasDesktop = wasDesktopWebRef.current;
+    wasDesktopWebRef.current = !isMobile;
+    if (isMobile) {
+      if (wasDesktop && !visible && shouldRenderWeb) {
+        setShouldRenderWeb(false);
+        setIsWebClosing(false);
+        onDismiss?.();
+      }
+      return;
+    }
     if (visible) {
       setShouldRenderWeb(true);
       setIsWebClosing(false);
@@ -839,18 +911,20 @@ export function AdaptiveModalSheet({
         presentation={presentation}
       >
         <OverlayLayerProvider layer={modalLayer}>
-          <CompactSheetBody
-            header={header}
-            showCloseButton={showCloseButton}
-            onClose={onClose}
-            testID={testID}
-            footer={footerView}
-            scrollable={scrollable}
-            bodyStyle={bodyStyle}
-            contentStyle={contentStyle}
-          >
-            {children}
-          </CompactSheetBody>
+          <ActionScope activation={overlayHandle.actionScope}>
+            <CompactSheetBody
+              header={header}
+              showCloseButton={showCloseButton}
+              onClose={onClose}
+              testID={testID}
+              footer={footerView}
+              scrollable={scrollable}
+              bodyStyle={bodyStyle}
+              contentStyle={contentStyle}
+            >
+              {children}
+            </CompactSheetBody>
+          </ActionScope>
         </OverlayLayerProvider>
       </IsolatedBottomSheetModal>
     );
@@ -891,8 +965,8 @@ export function AdaptiveModalSheet({
   const desktopContent = (
     <View style={desktopOverlayStyle} testID={testID}>
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
-      <View ref={setOverlayScope} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
-        {cardInner}
+      <View ref={overlayHandle.ref} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
+        <ActionScope activation={overlayHandle.actionScope}>{cardInner}</ActionScope>
       </View>
     </View>
   );

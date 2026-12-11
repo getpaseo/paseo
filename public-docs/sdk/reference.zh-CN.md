@@ -72,7 +72,29 @@ nav: API 参考
 | `options`          | JSON 对象                 | Provider 原生设置，严格校验。见 [Provider 选项](/docs/sdk/provider-options)。 |
 | `systemPrompt`     | `string`                  | 额外的系统或开发者指令。                                                      |
 | `mcpServers`       | MCP 服务器映射            | 作用于会话的 MCP 服务器。                                                     |
-| `toolPolicy`       | MCP 工具策略              | MCP 工具的精确预批准规则。                                                    |
+| `toolPolicy`       | 工具策略                  | 无需询问即可回应权限请求。见[工具策略](#tool-policy)。                        |
+
+### 工具策略 {#tool-policy}
+
+```ts
+toolPolicy: {
+  preapproved: [
+    { kind: "mcp", server: "github", tool: "get_issue" },
+    { kind: "tool", name: "Bash" },
+  ],
+  unmatched: "deny",
+}
+```
+
+| 字段          | 含义                                                                      |
+| ------------- | ------------------------------------------------------------------------- |
+| `preapproved` | 直接批准的请求。`mcp` 指定服务器和工具；`tool` 是 Provider 自己的工具名。 |
+| `unmatched`   | `"ask"`（默认）等待人工处理。`"deny"` 拒绝其他所有工具和提问。            |
+| `denyMessage` | 拒绝时告诉 Agent 的内容。                                                 |
+
+该策略叠加在 `modeId` 和 `options` 之上，适用于所有 Provider。它只回应 Provider 发出的询问：Provider 自行放行或拦截的工具不会经过该策略。无人值守的 Agent 应使用 `unmatched: "deny"`。这类 Agent 的子 Agent 同样会拒绝，但不继承其批准项。
+
+`tool` 的名称因 Provider 而异（Claude Code 中是 `Bash`，OpenCode 中是 `shell`）。它从不匹配 MCP 工具。
 
 ### Agent 句柄 {#agent-handle}
 

@@ -2,25 +2,24 @@ import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  ArrowUpRight,
-  BookOpen,
-  Bug,
-  Code2,
-  FileText,
-  Globe,
-  Heart,
-  History,
-  MessageSquare,
-  MoreHorizontal,
-  Package,
-  PackagePlus,
-  Power,
-  RotateCw,
-  ShieldCheck,
-  ShieldOff,
-  Trash2,
-} from "lucide-react-native";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
+import BookOpen from "lucide-react-native/icons/book-open";
+import Bug from "lucide-react-native/icons/bug";
+import Code2 from "lucide-react-native/icons/code-xml";
+import FileText from "lucide-react-native/icons/file-text";
+import Globe from "lucide-react-native/icons/globe";
+import Heart from "lucide-react-native/icons/heart";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
+import Package from "lucide-react-native/icons/package";
+import PackagePlus from "lucide-react-native/icons/package-plus";
+import Power from "lucide-react-native/icons/power";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import ShieldAlert from "lucide-react-native/icons/shield-alert";
+import ShieldCheck from "lucide-react-native/icons/shield-check";
+import ShieldOff from "lucide-react-native/icons/shield-off";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { PluginListItem, PluginLogEntry } from "@getpaseo/protocol/messages";
 import {
   pluginReportBugUrl,
@@ -37,6 +36,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -74,6 +74,7 @@ const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedPower = withUnistyles(Power);
 const ThemedArrow = withUnistyles(ArrowUpRight);
 const ThemedRotate = withUnistyles(RotateCw);
+const ThemedShieldAlert = withUnistyles(ShieldAlert);
 const ThemedShieldCheck = withUnistyles(ShieldCheck);
 const ThemedShieldOff = withUnistyles(ShieldOff);
 const ThemedLogs = withUnistyles(FileText);
@@ -90,6 +91,7 @@ const installIcon = <ThemedPackagePlus size={14} uniProps={mutedIconColorMapping
 const powerIcon = <ThemedPower size={14} uniProps={mutedIconColorMapping} />;
 const linkIcon = <ThemedArrow size={14} uniProps={mutedIconColorMapping} />;
 const reloadIcon = <ThemedRotate size={14} uniProps={mutedIconColorMapping} />;
+const requiredIcon = <ThemedShieldAlert size={14} uniProps={mutedIconColorMapping} />;
 const shieldAllowIcon = <ThemedShieldCheck size={14} uniProps={mutedIconColorMapping} />;
 const shieldBlockIcon = <ThemedShieldOff size={14} uniProps={mutedIconColorMapping} />;
 const logsIcon = <ThemedLogs size={14} uniProps={mutedIconColorMapping} />;
@@ -279,23 +281,28 @@ function ListingMenuItems({
 function InstalledMenuHeader({
   plugin,
   logsSupported,
+  requiredSupported,
   clientDecision,
   pendingAction,
   hasListingLinks,
   onReload,
   onOpenLogs,
+  onToggleRequired,
   onToggleClientExecution,
 }: {
   plugin: PluginListItem;
   logsSupported: boolean;
+  requiredSupported: boolean;
   clientDecision: PluginExecutionDecision | null;
   pendingAction?: PluginAction;
   hasListingLinks: boolean;
   onReload(): void;
   onOpenLogs(): void;
+  onToggleRequired(): void;
   onToggleClientExecution(): void;
 }) {
   const { t } = useTranslation();
+  const isRequired = plugin.required === true;
   return (
     <>
       <DropdownMenuItem
@@ -307,6 +314,21 @@ function InstalledMenuHeader({
       >
         {t("settings.plugins.actions.reload")}
       </DropdownMenuItem>
+      {requiredSupported ? (
+        <DropdownMenuCheckboxItem
+          leading={requiredIcon}
+          checked={isRequired}
+          onToggle={onToggleRequired}
+          closeOnSelect
+          disabled={pendingAction !== undefined || (!isRequired && plugin.status !== "running")}
+          status={pendingAction === "require" || pendingAction === "unrequire" ? "pending" : "idle"}
+          pendingLabel={t("settings.plugins.required.saving")}
+          description={t("settings.plugins.required.description")}
+          testID={`plugin-required-${plugin.id}`}
+        >
+          {t("settings.plugins.required.label")}
+        </DropdownMenuCheckboxItem>
+      ) : null}
       {logsSupported ? (
         <DropdownMenuItem leading={logsIcon} onSelect={onOpenLogs}>
           {t("settings.plugins.logs.action")}
@@ -397,11 +419,17 @@ export function PluginActionsMenu({
   const { t } = useTranslation();
   // COMPAT(pluginLogs): added in v0.4.0, remove gate after 2027-08-16.
   const logsSupported = useHostFeature(serverId, "pluginLogs");
+  // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09.
+  const requiredSupported = useHostFeature(serverId, "pluginRequired");
   const { decision: clientDecision, toggle: toggleClientExecution } =
     usePluginClientExecutionToggle(serverId, plugin);
   const [logsOpen, setLogsOpen] = useState(false);
   const reload = useCallback(() => onAction?.("reload"), [onAction]);
   const remove = useCallback(() => onAction?.("remove"), [onAction]);
+  const toggleRequired = useCallback(
+    () => onAction?.(plugin?.required ? "unrequire" : "require"),
+    [onAction, plugin?.required],
+  );
   const openLogs = useCallback(() => setLogsOpen(true), []);
   const closeLogs = useCallback(() => setLogsOpen(false), []);
   const repoHref = pluginSafeHttpsUrl(repositoryUrl ?? listing?.repository.url);
@@ -426,11 +454,13 @@ export function PluginActionsMenu({
             <InstalledMenuHeader
               plugin={plugin}
               logsSupported={logsSupported}
+              requiredSupported={requiredSupported}
               clientDecision={clientDecision}
               pendingAction={pendingAction}
               hasListingLinks={hasListingLinks}
               onReload={reload}
               onOpenLogs={openLogs}
+              onToggleRequired={toggleRequired}
               onToggleClientExecution={toggleClientExecution}
             />
           ) : null}

@@ -237,10 +237,7 @@ export interface ProviderDiagnosticResult {
 
 export interface AgentManagerProviderState {
   providerDefinitions: Partial<
-    Record<
-      AgentProvider,
-      Pick<ProviderDefinition, "enabled" | "derivedFromProviderId" | "applyToolPolicy">
-    >
+    Record<AgentProvider, Pick<ProviderDefinition, "enabled" | "derivedFromProviderId">>
   >;
   clients: Partial<Record<AgentProvider, AgentClient>>;
   retiredProviders?: readonly AgentProvider[];
@@ -529,12 +526,12 @@ export class ProviderSnapshotManager {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
 
-  /** Enabled providers that configure their own env, for host usage discovery. */
+  /** Enabled providers that configure their own env or command, for host usage discovery. */
   listProviderEnvironments(): ProviderUsageEnvironment[] {
     return this.generation.order.flatMap((provider) => {
       const definition = this.generation.definitions[provider];
       const runtimeSettings = definition?.configuration?.runtimeSettings;
-      if (!definition?.enabled || !runtimeSettings?.env) return [];
+      if (!definition?.enabled || (!runtimeSettings?.env && !runtimeSettings?.command)) return [];
       const baseProvider = definition.derivedFromProviderId ?? provider;
       const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
       const { command, args } = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
@@ -543,7 +540,7 @@ export class ProviderSnapshotManager {
           provider: baseProvider,
           label: definition.label,
           env,
-          configuredEnvKeys: Object.keys(runtimeSettings.env),
+          configuredEnvKeys: Object.keys(runtimeSettings.env ?? {}),
           launch: { command, args },
         },
       ];
@@ -560,7 +557,6 @@ export class ProviderSnapshotManager {
       providerDefinitions[provider] = {
         enabled: definition.enabled,
         derivedFromProviderId: definition.derivedFromProviderId,
-        applyToolPolicy: definition.applyToolPolicy,
       };
       if (definition.enabled) {
         clients[provider] = this.ensureClient(provider, definition, providerClients);

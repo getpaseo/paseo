@@ -355,18 +355,12 @@ describe("HtmlFrame on web", () => {
     );
   });
 
-  it("keeps a placeholder of the last height when inactive and loads again when active", async () => {
-    const heights: number[] = [];
-    await mount({
-      html: '<style>body{margin:0}</style><div style="height:200px"></div>',
-      onContentHeight: ({ height }) => heights.push(height),
-    });
-    await until(() => heights.includes(200), "height");
-    await act(async () =>
-      root?.render(
-        <HtmlFrame html="<div style='height:200px'></div>" active={false} testID="gone" />,
-      ),
-    );
+  it("keeps a placeholder of the last rendered height when inactive", async () => {
+    const html = '<style>body{margin:0}</style><div style="height:200px"></div>';
+    const frame = await mount({ html });
+    await until(() => frame?.style.height === "200px", "rendered frame height");
+
+    await rerender({ html, active: false, testID: "gone" });
     expect(container?.querySelector("iframe")).toBeNull();
     const placeholder = container?.querySelector('[data-testid="gone"]') as HTMLElement;
     expect(placeholder.style.height).toBe("200px");

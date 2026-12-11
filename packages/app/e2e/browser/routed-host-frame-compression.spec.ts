@@ -1,12 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { expect, type Page } from "@playwright/test";
 import {
-  decodeHostRouteFrame,
-  HOST_ROUTE_OPCODE,
-} from "@getpaseo/protocol/binary-frames/host-route";
+  decodeFileTransferFrame,
+  FileTransferOpcode,
+} from "@getpaseo/protocol/binary-frames/file-transfer";
+import { decodeHostRouteFrame } from "@getpaseo/protocol/binary-frames/host-route";
+import { MAX_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
@@ -33,17 +35,42 @@ interface HostAdminClient {
 
 interface BrowserCompressionTraffic {
   connectedPorts: Set<string>;
-  advertisedCodecs: string[][];
+  /** `frame_codecs` of each hello the browser sent on its own socket; null when omitted. */
+  outerHelloCodecs: Array<string[] | null>;
+  /** `frame_codecs` of each hello the browser sent to a routed host through the primary. */
+  routedHelloCodecs: Array<string[] | null>;
   outerEncodedFrames: number[];
-  routedEncodedFrames: number[];
+  routedEncodedFileChunks: number[];
 }
 
-function observeBrowserCompressionTraffic(page: Page): BrowserCompressionTraffic {
+interface SentHello {
+  type?: string;
+  capabilities?: { frame_codecs?: unknown };
+}
+
+function helloCodecs(hello: SentHello): string[] | null {
+  const codecs = hello.capabilities?.frame_codecs;
+  return Array.isArray(codecs) ? (codecs as string[]) : null;
+}
+
+function parseJson<T>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+function observeBrowserCompressionTraffic(
+  page: Page,
+  fileBytes: Buffer,
+): BrowserCompressionTraffic {
   const traffic: BrowserCompressionTraffic = {
     connectedPorts: new Set(),
-    advertisedCodecs: [],
+    outerHelloCodecs: [],
+    routedHelloCodecs: [],
     outerEncodedFrames: [],
-    routedEncodedFrames: [],
+    routedEncodedFileChunks: [],
   };
 
   page.on("websocket", (socket) => {
@@ -52,65 +79,65 @@ function observeBrowserCompressionTraffic(page: Page): BrowserCompressionTraffic
 
     socket.on("framesent", ({ payload }) => {
       if (typeof payload !== "string") return;
-      try {
-        const parsed = JSON.parse(payload) as {
-          type?: string;
-          capabilities?: { frame_codecs?: unknown };
-        };
-        if (parsed.type === "hello" && Array.isArray(parsed.capabilities?.frame_codecs)) {
-          traffic.advertisedCodecs.push(parsed.capabilities.frame_codecs as string[]);
-        }
-      } catch {
-        // non-JSON text frame
+      const parsed = parseJson<
+        SentHello & { message?: { type?: string; data?: unknown; binary?: unknown } }
+      >(payload);
+      if (parsed?.type === "hello") {
+        traffic.outerHelloCodecs.push(helloCodecs(parsed));
+        return;
+      }
+      const routed = parsed?.message;
+      if (
+        parsed?.type === "session" &&
+        routed?.type === "hosts.route.frame.request" &&
+        typeof routed.data === "string"
+      ) {
+        const hello = parseJson<SentHello>(routed.data);
+        if (hello?.type === "hello") traffic.routedHelloCodecs.push(helloCodecs(hello));
       }
     });
 
     socket.on("framereceived", ({ payload }) => {
       if (!(payload instanceof Buffer) || payload.byteLength < 4) return;
-      const inspectRouted = (buf: Uint8Array) => {
-        if (buf.byteLength < 4 || buf[0] !== HOST_ROUTE_OPCODE) return;
-        const routed = decodeHostRouteFrame(buf);
-        if (
-          routed &&
-          routed.payload instanceof Uint8Array &&
-          routed.payload.byteLength >= 4 &&
-          routed.payload[0] === 0x31 &&
-          (routed.payload[3]! & 0x04) !== 0
-        ) {
-          traffic.routedEncodedFrames.push(routed.payload.byteLength);
-        }
-      };
-
       if (payload[0] === 0x31 && (payload[3]! & 0x04) !== 0) {
         traffic.outerEncodedFrames.push(payload.byteLength);
-        if ((payload[3]! & 0x03) === 0x03 && payload[2] === 1) {
-          try {
-            inspectRouted(inflateRawSync(payload.subarray(4)));
-          } catch {
-            // ignore non-single-frame or partial
-          }
-        }
         return;
       }
-      inspectRouted(payload);
+
+      const routed = decodeHostRouteFrame(payload)?.payload;
+      // The fixture fits in one FileChunk and one transport frame. Match its bytes so
+      // responses for other reads and other binary traffic cannot satisfy this check.
+      if (
+        !routed ||
+        routed.byteLength <= 4 ||
+        routed[0] !== 0x31 ||
+        routed[2] !== 1 ||
+        routed[3] !== 0x07 // START | END | ENCODED
+      ) {
+        return;
+      }
+
+      const chunk = decodeFileTransferFrame(
+        inflateRawSync(routed.subarray(4), { maxOutputLength: MAX_WEBSOCKET_MESSAGE_BYTES }),
+      );
+      if (chunk?.opcode === FileTransferOpcode.FileChunk && fileBytes.equals(chunk.payload)) {
+        traffic.routedEncodedFileChunks.push(routed.byteLength);
+      }
     });
   });
 
   return traffic;
 }
 
-function hasAdvertisedCodec(traffic: BrowserCompressionTraffic, codecId: string): boolean {
-  for (const codecs of traffic.advertisedCodecs) {
-    if (codecs.includes(codecId)) return true;
-  }
-  return false;
-}
-
-async function waitForAdvertisedCodec(
+async function expectRoutedHelloAdvertises(
   traffic: BrowserCompressionTraffic,
   codecId: string,
 ): Promise<void> {
-  await expect.poll(() => hasAdvertisedCodec(traffic, codecId), { timeout: 20_000 }).toBe(true);
+  await expect
+    .poll(() => traffic.routedHelloCodecs.some((codecs) => codecs?.includes(codecId) === true), {
+      timeout: 20_000,
+    })
+    .toBe(true);
 }
 
 async function waitForHostOnline(client: HostAdminClient, registrationId: string): Promise<void> {
@@ -128,11 +155,20 @@ async function waitForHostOnline(client: HostAdminClient, registrationId: string
     .toBe("online");
 }
 
+async function seedLargeDirectoryListing(repoPath: string): Promise<void> {
+  const names = Array.from({ length: 256 }, (_, index) => {
+    const hash = createHash("sha512").update(String(index)).digest("hex");
+    return `zz-${hash}.txt`;
+  });
+  await Promise.all(names.map((name) => writeFile(path.join(repoPath, name), "")));
+}
+
 const PROTOCOL_DIST_DIR = path.resolve(__dirname, "../../../protocol/dist");
 const SERVED_PROTOCOL_FILES = new Set([
   "web-frame-codec.js",
   "frame-transport.js",
   "websocket-message-limit.js",
+  "binary-frames/host-route.js",
 ]);
 
 async function verifyProductionWebCodecInChromium(page: Page, bombB64: string, validText: string) {
@@ -147,7 +183,7 @@ async function verifyProductionWebCodecInChromium(page: Page, bombB64: string, v
       });
       return;
     }
-    const name = path.basename(url.pathname);
+    const name = url.pathname.slice(1);
     if (SERVED_PROTOCOL_FILES.has(name)) {
       const source = await readFile(path.join(PROTOCOL_DIST_DIR, name), "utf8");
       await route.fulfill({
@@ -306,6 +342,8 @@ test.describe("Routed host frame compression in browser", () => {
         port: secondaryDaemon.port,
       });
       await writeFile(path.join(secondaryWorkspace.repoPath, fileName), largeFileContent, "utf8");
+      // Make Explorer receive a large compressed listing before it opens the file.
+      await seedLargeDirectoryListing(secondaryWorkspace.repoPath);
 
       // Register secondary on primary so the browser discovers it solely as a routed host.
       const registration = await primaryClient.addHost({
@@ -315,16 +353,21 @@ test.describe("Routed host frame compression in browser", () => {
       registrationId = registration.registrationId;
       await waitForHostOnline(primaryClient, registrationId);
 
-      const traffic = observeBrowserCompressionTraffic(page);
+      const traffic = observeBrowserCompressionTraffic(page, Buffer.from(largeFileContent));
 
       await test.step("open the routed host workspace through the primary daemon", async () => {
         await gotoAppShell(page);
-        await waitForAdvertisedCodec(traffic, "deflate-raw");
 
         const routedProjectGroup = page.getByRole("group", {
           name: path.basename(secondaryWorkspace!.repoPath),
         });
         await expect(routedProjectGroup).toBeVisible({ timeout: 30_000 });
+
+        // The browser reaches the primary over loopback, so its own socket stays uncompressed,
+        // while the routed host session negotiates deflate-raw end to end.
+        expect(traffic.outerHelloCodecs.length).toBeGreaterThan(0);
+        expect(new Set(traffic.outerHelloCodecs)).toEqual(new Set([null]));
+        await expectRoutedHelloAdvertises(traffic, "deflate-raw");
         await routedProjectGroup.getByRole("button", { name: "main" }).click();
         await waitForTabBar(page);
       });
@@ -342,11 +385,12 @@ test.describe("Routed host frame compression in browser", () => {
         expect(traffic.connectedPorts.has(primaryPort)).toBe(true);
         expect(traffic.connectedPorts.has(String(secondaryDaemon!.port))).toBe(false);
 
-        // Real deflate-raw 0x31 ENCODED frames crossed the routed host channel.
-        expect(traffic.routedEncodedFrames.length).toBeGreaterThan(0);
-        expect(Math.max(...traffic.routedEncodedFrames)).toBeLessThan(
+        // Check the compressed file chunk and verify the outer connection stayed uncompressed.
+        expect(traffic.routedEncodedFileChunks.length).toBeGreaterThan(0);
+        expect(Math.max(...traffic.routedEncodedFileChunks)).toBeLessThan(
           largeFileContent.length * 0.35,
         );
+        expect(traffic.outerEncodedFrames).toEqual([]);
       });
     } finally {
       if (registrationId && primaryClient) {

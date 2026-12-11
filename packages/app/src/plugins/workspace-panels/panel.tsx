@@ -6,16 +6,16 @@ import type {
   PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { CircleAlert } from "lucide-react-native";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { Theme } from "@/styles/theme";
@@ -27,6 +27,7 @@ import { toPluginTheme } from "../theme";
 import { pluginIconComponent } from "../icons";
 import { useInstalledPlugin } from "../registry";
 import { PluginInstallationProvider } from "../installation-provider";
+import { PluginSurfaceScope } from "../shortcuts";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { EvaluatedPluginWorkspacePanelContribution } from "../types";
 import {
@@ -160,6 +161,7 @@ function ValidatedPluginPanel({
 
 function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const { serverId, workspaceId, target, panelRevision } = usePaneContext();
+  const { isInteractive } = usePaneFocus();
   invariant(target.kind === "plugin", "PluginPanel requires plugin target");
   const plugin = useInstalledPlugin(serverId, target.pluginId);
   const contribution = resolvePluginWorkspacePanel(plugin, target);
@@ -173,7 +175,6 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
       normalizeWorkspaceOpaqueId(agent?.workspaceId) === normalizeWorkspaceOpaqueId(workspaceId)
     );
   });
-  const client = useHostRuntimeClient(serverId);
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
@@ -184,9 +185,6 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
 
   if (!plugin || !contribution || !workspaceExists) {
     return <PluginPanelUnavailable />;
-  }
-  if (!client) {
-    return <PluginPanelUnavailable message="Plugin host is offline." />;
   }
   if (contribution.context === "agent" && !agentExists) {
     return <PluginPanelUnavailable />;
@@ -200,17 +198,19 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
         key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
       >
         <PluginInstallationProvider plugin={plugin}>
-          <ValidatedPluginPanel
-            contribution={contribution}
-            target={target}
-            theme={theme}
-            host={host}
-            layout={layout}
-            navigation={navigation}
-            openScreen={openScreen}
-            workspaceId={workspaceId}
-            revision={panelRevision ?? 0}
-          />
+          <PluginSurfaceScope active={isInteractive}>
+            <ValidatedPluginPanel
+              contribution={contribution}
+              target={target}
+              theme={theme}
+              host={host}
+              layout={layout}
+              navigation={navigation}
+              openScreen={openScreen}
+              workspaceId={workspaceId}
+              revision={panelRevision ?? 0}
+            />
+          </PluginSurfaceScope>
         </PluginInstallationProvider>
       </SurfaceErrorBoundary>
     </BottomSafeAreaInset>

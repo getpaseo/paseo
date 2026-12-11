@@ -1056,6 +1056,104 @@ describe("turn boundaries", () => {
     });
     owner.dispose();
   });
+
+  it("commits timeline user_message and provider_switch synchronously without waiting for rAF", () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    applySynced(AGENT_ID, 10);
+    const committedKinds = () => {
+      const session = useSessionStore.getState().sessions[SERVER_ID];
+      return [
+        ...(session?.agentStreamTail.get(AGENT_ID) ?? []),
+        ...(session?.agentStreamHead.get(AGENT_ID) ?? []),
+      ]
+        .filter((entry) => entry.id !== `network-${AGENT_ID}`)
+        .map((entry) => entry.kind);
+    };
+    const livenessChanges: Array<{ type: string; turnId?: string | null; committed: string[] }> =
+      [];
+    const owner = createOwner(
+      { readTimeline: async () => undefined, commitTimeline: () => undefined },
+      (_agentId, transitions) => {
+        for (const transition of transitions) {
+          livenessChanges.push({
+            type: transition.type,
+            turnId: transition.type === "stream_open" ? transition.turn.turnId : undefined,
+            committed: committedKinds(),
+          });
+        }
+      },
+    );
+    const at = (second: number) => new Date(`2026-08-26T10:00:0${second}.000Z`);
+
+    owner.applyStreamEvent(AGENT_ID, {
+      event: {
+        type: "timeline",
+        provider: "codex",
+        turnId: "turn-2",
+        item: {
+          type: "provider_switch",
+          fromProvider: "claude",
+          toProvider: "codex",
+          fromModel: null,
+          toModel: "gpt-5.4",
+        },
+      } as AgentStreamEventPayload,
+      seq: 11,
+      epoch: "epoch-1",
+      timestamp: at(1),
+    });
+    expect(committedKinds()).toEqual(["provider_switch"]);
+
+    owner.applyStreamEvent(AGENT_ID, {
+      event: {
+        type: "timeline",
+        provider: "codex",
+        turnId: "turn-2",
+        item: {
+          type: "user_message",
+          text: "Queued follow-up",
+          clientMessageId: "queued-1",
+        },
+      } as AgentStreamEventPayload,
+      seq: 12,
+      epoch: "epoch-1",
+      timestamp: at(2),
+    });
+
+    expect(committedKinds()).toEqual(["provider_switch", "user_message"]);
+    expect(
+      useSessionStore.getState().sessions[SERVER_ID]?.observedDeliveredQueueIds.get(AGENT_ID),
+    ).toEqual(new Set(["queued-1"]));
+    // A rejected user_message (no turnId) must NOT enter observedDeliveredQueueIds.
+    owner.applyStreamEvent(AGENT_ID, {
+      event: {
+        type: "timeline",
+        provider: "codex",
+        item: {
+          type: "user_message",
+          text: "Rejected attempt",
+          clientMessageId: "rejected-1",
+        },
+      } as AgentStreamEventPayload,
+      seq: 13,
+      epoch: "epoch-1",
+      timestamp: at(3),
+    });
+    expect(
+      useSessionStore
+        .getState()
+        .sessions[SERVER_ID]?.observedDeliveredQueueIds.get(AGENT_ID)
+        ?.has("rejected-1"),
+    ).toBe(false);
+    expect(livenessChanges).toEqual([
+      {
+        type: "stream_open",
+        turnId: "turn-2",
+        committed: ["provider_switch", "user_message"],
+      },
+    ]);
+    owner.dispose();
+  });
 });
 
 describe("the turn footer changes together with its messages", () => {

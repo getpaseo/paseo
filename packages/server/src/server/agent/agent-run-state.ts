@@ -416,6 +416,8 @@ export class ForegroundPromptStart {
   private resolveStarted!: () => void;
   private rejectStarted!: (error: Error) => void;
   private run: PendingForegroundRun | null = null;
+  private promptPublished: Promise<void> | null = null;
+  private settling = false;
   private done = false;
 
   constructor(
@@ -434,9 +436,16 @@ export class ForegroundPromptStart {
   /** A run was created for this prompt. */
   bind(run: PendingForegroundRun): void {
     this.run = run;
+    this.promptPublished = null;
+    this.settling = false;
     void Promise.race([run.turnStartedPromise, run.settledPromise]).then(() =>
       this.settle(run, { ended: false }),
     );
+  }
+
+  /** Hold `started` until canonical prompt and turn-start broadcast finish. */
+  holdStartUntil(ready: Promise<void>): void {
+    this.promptPublished = ready;
   }
 
   /** The prompt's dispatch is over; no further run will be created for it. */
@@ -445,8 +454,23 @@ export class ForegroundPromptStart {
   }
 
   private settle(run: PendingForegroundRun | null, { ended }: { ended: boolean }): void {
-    if (this.done || run !== this.run) return;
+    if (this.done || this.settling || run !== this.run) return;
     if (run?.start.status === "started") {
+      const ready = this.promptPublished;
+      if (ready) {
+        this.promptPublished = null;
+        this.settling = true;
+        void ready
+          .catch(() => undefined)
+          .then(() => {
+            if (this.done || run !== this.run) return undefined;
+            this.settling = false;
+            this.done = true;
+            this.resolveStarted();
+            return undefined;
+          });
+        return;
+      }
       this.done = true;
       this.resolveStarted();
       return;

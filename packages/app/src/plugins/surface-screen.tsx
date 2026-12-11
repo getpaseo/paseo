@@ -1,7 +1,8 @@
 import { router, useLocalSearchParams } from "expo-router";
+import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { X } from "lucide-react-native";
+import X from "lucide-react-native/icons/x";
 import { useCallback, useMemo, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -18,11 +19,7 @@ import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  useHostRuntimeClient,
-  useHostRuntimeConnectionStatus,
-  useHosts,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeConnectionStatus, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { usePluginHostNavigation } from "./host-navigation";
@@ -38,6 +35,7 @@ import {
   rememberPluginContributionHost,
 } from "./contribution-host";
 import { SurfaceErrorBoundary } from "./surface-error-boundary";
+import { PluginSurfaceScope } from "./shortcuts";
 import { PluginInstallationProvider } from "./installation-provider";
 import {
   getPluginSurfaceContributionServerIds,
@@ -116,7 +114,9 @@ function SurfaceRenderer({
   host,
   params,
   theme,
+  focused,
 }: {
+  focused: boolean;
   Surface: ComponentType<PluginScreenProps>;
   plugin: NonNullable<ReturnType<typeof useInstalledPlugin>>;
   layout: PluginScreenProps["layout"];
@@ -128,14 +128,16 @@ function SurfaceRenderer({
   const openScreen = usePluginOpenScreen(plugin);
   return (
     <PluginInstallationProvider plugin={plugin}>
-      <Surface
-        theme={theme}
-        host={host}
-        layout={layout}
-        navigation={navigation}
-        params={params}
-        openScreen={openScreen}
-      />
+      <PluginSurfaceScope active={focused}>
+        <Surface
+          theme={theme}
+          host={host}
+          layout={layout}
+          navigation={navigation}
+          params={params}
+          openScreen={openScreen}
+        />
+      </PluginSurfaceScope>
     </PluginInstallationProvider>
   );
 }
@@ -184,8 +186,11 @@ export function PluginSurfaceScreenView({
   pluginId,
   identity,
   params,
+  focused,
   onClose,
 }: {
+  /** Whether this screen is the one the user is on; its shortcuts apply only then. */
+  focused: boolean;
   serverId: string;
   pluginId: string;
   identity: PluginSurfaceContributionIdentity | null;
@@ -195,7 +200,6 @@ export function PluginSurfaceScreenView({
   const plugin = useInstalledPlugin(serverId, pluginId);
   const installations = usePluginInstallations(pluginId);
   const hosts = useHosts();
-  const client = useHostRuntimeClient(serverId);
   const connectionStatus = useHostRuntimeConnectionStatus(serverId);
   const catalogStatus = usePluginCatalogStatus(serverId);
   const clientDecision = usePluginExecutionDecision(serverId, pluginId);
@@ -288,7 +292,7 @@ export function PluginSurfaceScreenView({
         <ScreenHeader left={headerLeft} right={headerRight} />
       )}
       <BottomSafeAreaInset style={styles.body} testID="plugin-surface-body">
-        {plugin && surface && client ? (
+        {plugin && surface ? (
           <SurfaceErrorBoundary
             key={`${serverId}/${pluginId}/${identity?.kind}/${identity?.id ?? ""}`}
             installation={plugin}
@@ -300,6 +304,7 @@ export function PluginSurfaceScreenView({
               host={host}
               layout={layout}
               params={params}
+              focused={focused}
               uniProps={pluginThemeMapping}
             />
           </SurfaceErrorBoundary>
@@ -337,6 +342,7 @@ export function PluginSurfaceScreen() {
     if (router.canGoBack()) router.back();
     else router.replace(`/h/${encodeURIComponent(serverId)}`);
   }, [serverId]);
+  const focused = useIsFocused();
 
   return (
     <PluginSurfaceScreenView
@@ -344,6 +350,7 @@ export function PluginSurfaceScreen() {
       pluginId={pluginId}
       identity={identity}
       params={params}
+      focused={focused}
       onClose={close}
     />
   );

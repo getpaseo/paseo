@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  classifyRequestPeer,
   createRequireBearerMiddleware,
   extractHttpBearerToken,
   extractWsBearerProtocol,
   extractWsBearerToken,
   hashDaemonPassword,
-  isAgentMcpRequestAuthorized,
   isBearerTokenValidAsync,
+  resolveAgentMcpCaller,
   shouldBypassBearerAuth,
 } from "./auth.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
@@ -68,8 +69,8 @@ describe("daemon bearer validator", () => {
     expect(shouldBypassBearerAuth("GET", "/api/health")).toBe(true);
     // Guarded by its own single-use download token, not the daemon password.
     expect(shouldBypassBearerAuth("GET", "/api/files/download")).toBe(true);
-    // Guarded by its own per-daemon-run capability token (see
-    // isAgentMcpRequestAuthorized), not the daemon password.
+    // Guarded by its own per-agent capability tokens and owner credentials
+    // (see resolveAgentMcpCaller), not the global daemon password middleware.
     expect(shouldBypassBearerAuth("POST", "/mcp/agents")).toBe(true);
     // Everything else stays behind the daemon password.
     expect(shouldBypassBearerAuth("GET", "/api/status")).toBe(false);
@@ -107,56 +108,313 @@ describe("daemon bearer validator", () => {
     expect(statusCode).toBe(429);
     expect(body).toEqual({ error: "Too many authentication attempts" });
   });
+
+  test("accepts localCredential on /api/status only for loopback and local IPC requests", async () => {
+    const LOCAL_CREDENTIAL = "local-cred-token-xyz789";
+    const middleware = createRequireBearerMiddleware({
+      getPasswordHash: () => CORRECT_PASSWORD_HASH,
+      localCredential: () => LOCAL_CREDENTIAL,
+      verifyPassword: async () => ({ ok: false, throttled: false }),
+    });
+
+    const invoke = async (reqOverrides: Record<string, unknown>) => {
+      let statusCode = 200;
+      let passed = false;
+      const req = {
+        method: "GET",
+        path: "/api/status",
+        header: (name: string) =>
+          name.toLowerCase() === "authorization" ? `Bearer ${LOCAL_CREDENTIAL}` : undefined,
+        ...reqOverrides,
+      } as Parameters<typeof middleware>[0];
+      await new Promise<void>((resolve) => {
+        const res = {
+          status(code: number) {
+            statusCode = code;
+            return this;
+          },
+          json() {
+            resolve();
+            return this;
+          },
+        } as unknown as Parameters<typeof middleware>[1];
+        middleware(req, res, () => {
+          passed = true;
+          resolve();
+        });
+      });
+      return { statusCode, passed };
+    };
+
+    expect(await invoke({ socket: { remoteAddress: "127.0.0.1" } })).toEqual({
+      statusCode: 200,
+      passed: true,
+    });
+    expect(await invoke({ socket: { remoteAddress: "::1" } })).toEqual({
+      statusCode: 200,
+      passed: true,
+    });
+    expect(await invoke({ socket: { remoteAddress: "::ffff:127.0.0.1" } })).toEqual({
+      statusCode: 200,
+      passed: true,
+    });
+    expect(await invoke({ socket: {} })).toEqual({
+      statusCode: 200,
+      passed: true,
+    });
+
+    expect(await invoke({ socket: { remoteAddress: "192.168.1.50" } })).toEqual({
+      statusCode: 401,
+      passed: false,
+    });
+    expect(await invoke({ socket: { remoteAddress: "100.64.0.2" } })).toEqual({
+      statusCode: 401,
+      passed: false,
+    });
+    expect(await invoke({ socket: { remoteAddress: "::ffff:192.168.1.50" } })).toEqual({
+      statusCode: 401,
+      passed: false,
+    });
+    expect(
+      await invoke({
+        ip: "203.0.113.9",
+        socket: { remoteAddress: "127.0.0.1" },
+      }),
+    ).toEqual({
+      statusCode: 401,
+      passed: false,
+    });
+    expect(await invoke({ socket: { destroyed: true } })).toEqual({
+      statusCode: 401,
+      passed: false,
+    });
+    expect(await invoke({})).toEqual({
+      statusCode: 401,
+      passed: false,
+    });
+  });
+
+  test("classifyRequestPeer handles loopback, local IPC, non-loopback, and forwarded headers uniformly", () => {
+    expect(classifyRequestPeer({ request: { socket: { remoteAddress: "127.0.0.1" } } })).toBe(
+      "loopback",
+    );
+    expect(classifyRequestPeer({ request: { socket: { remoteAddress: "::1" } } })).toBe("loopback");
+    expect(classifyRequestPeer({ request: { socket: {} } })).toBe("local_ipc");
+
+    // Loopback reverse proxy forwarding an external client is classified as external.
+    expect(
+      classifyRequestPeer({
+        request: {
+          headers: { "x-forwarded-for": "203.0.113.9, 127.0.0.1" },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
+      }),
+    ).toBe("external");
+    expect(
+      classifyRequestPeer({
+        request: {
+          headers: { forwarded: 'for="[2001:db8::1]:4711";proto=https' },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
+      }),
+    ).toBe("external");
+
+    // A non-loopback TCP peer cannot spoof locality via forwarded headers.
+    expect(
+      classifyRequestPeer({
+        request: {
+          headers: { "x-forwarded-for": "127.0.0.1" },
+          socket: { remoteAddress: "192.168.1.50" },
+        },
+      }),
+    ).toBe("external");
+
+    // Loopback-only forwarded hops preserve loopback classification.
+    expect(
+      classifyRequestPeer({
+        request: {
+          headers: { "x-forwarded-for": "127.0.0.1", forwarded: 'for="[::1]:8443"' },
+          socket: { remoteAddress: "127.0.0.1" },
+        },
+      }),
+    ).toBe("loopback");
+  });
 });
 
-describe("agent MCP request authorizer", () => {
-  const CAPABILITY_TOKEN = "cap-token-abc123";
+describe("agent MCP caller resolver", () => {
+  const AGENT_TOKEN = "agent-cap-token-abc123";
+  const LOCAL_CREDENTIAL = "local-cred-token-xyz789";
+  const resolveAgentToken = (token: string) => (token === AGENT_TOKEN ? "agent-1" : null);
 
-  test("allows any request when no daemon password is configured", async () => {
+  test("fails closed when Authorization is missing or unknown even on passwordless daemons", async () => {
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: undefined,
-        capabilityToken: CAPABILITY_TOKEN,
+      await resolveAgentMcpCaller({
         authorizationHeader: undefined,
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: undefined,
       }),
-    ).toBe(true);
+    ).toEqual({ kind: "unauthorized" });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: "Basic dXNlcjpwYXNz",
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: undefined,
+      }),
+    ).toEqual({ kind: "unauthorized" });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: "Bearer unknown-token",
+        queryCallerAgentId: "agent-1",
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: undefined,
+      }),
+    ).toEqual({ kind: "unauthorized" });
   });
 
-  test("accepts the injected capability token", async () => {
+  test("resolves a valid per-agent capability token to its bound agentId", async () => {
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: CORRECT_PASSWORD_HASH,
-        capabilityToken: CAPABILITY_TOKEN,
-        authorizationHeader: `Bearer ${CAPABILITY_TOKEN}`,
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${AGENT_TOKEN}`,
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: undefined,
       }),
-    ).toBe(true);
+    ).toEqual({ kind: "agent", agentId: "agent-1" });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${AGENT_TOKEN}`,
+        queryCallerAgentId: "agent-1",
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: CORRECT_PASSWORD_HASH,
+      }),
+    ).toEqual({ kind: "agent", agentId: "agent-1" });
   });
 
-  test("still accepts a valid daemon-password bearer", async () => {
+  test("forbids a per-agent capability token when query callerAgentId does not match", async () => {
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: CORRECT_PASSWORD_HASH,
-        capabilityToken: CAPABILITY_TOKEN,
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${AGENT_TOKEN}`,
+        queryCallerAgentId: "agent-2",
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: undefined,
+      }),
+    ).toEqual({
+      kind: "forbidden",
+      reason: "callerAgentId does not match token",
+    });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${AGENT_TOKEN}`,
+        queryCallerAgentId: "",
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: undefined,
+      }),
+    ).toEqual({
+      kind: "forbidden",
+      reason: "callerAgentId does not match token",
+    });
+  });
+
+  test("authenticates localCredential as owner on local transports and refuses it on non-local transports", async () => {
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${LOCAL_CREDENTIAL}`,
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: undefined,
+      }),
+    ).toEqual({ kind: "owner", callerAgentId: undefined });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${LOCAL_CREDENTIAL}`,
+        queryCallerAgentId: "agent-2",
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: CORRECT_PASSWORD_HASH,
+      }),
+    ).toEqual({ kind: "owner", callerAgentId: "agent-2" });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${LOCAL_CREDENTIAL}`,
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: false,
+        passwordHash: undefined,
+      }),
+    ).toEqual({ kind: "unauthorized" });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${LOCAL_CREDENTIAL}`,
+        queryCallerAgentId: "agent-2",
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: false,
+        passwordHash: CORRECT_PASSWORD_HASH,
+      }),
+    ).toEqual({ kind: "unauthorized" });
+  });
+
+  test("authenticates daemon password as owner and surfaces throttled verification", async () => {
+    expect(
+      await resolveAgentMcpCaller({
         authorizationHeader: "Bearer correct-password",
+        queryCallerAgentId: "agent-2",
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: false,
+        passwordHash: CORRECT_PASSWORD_HASH,
       }),
-    ).toBe(true);
-  });
+    ).toEqual({ kind: "owner", callerAgentId: "agent-2" });
 
-  test("rejects requests presenting neither the token nor a valid password", async () => {
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: CORRECT_PASSWORD_HASH,
-        capabilityToken: CAPABILITY_TOKEN,
-        authorizationHeader: undefined,
+      await resolveAgentMcpCaller({
+        authorizationHeader: "Bearer wrong-password",
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: CORRECT_PASSWORD_HASH,
       }),
-    ).toBe(false);
+    ).toEqual({ kind: "unauthorized" });
+
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: CORRECT_PASSWORD_HASH,
-        capabilityToken: CAPABILITY_TOKEN,
-        authorizationHeader: "Bearer wrong-token",
+      await resolveAgentMcpCaller({
+        authorizationHeader: "Bearer guess",
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        localCredential: LOCAL_CREDENTIAL,
+        allowLocalCredential: true,
+        passwordHash: CORRECT_PASSWORD_HASH,
+        verifyPassword: async () => ({ ok: false, throttled: true }),
       }),
-    ).toBe(false);
+    ).toEqual({ kind: "throttled" });
   });
 });
 
@@ -167,6 +425,7 @@ describe("hello admission", () => {
         credential: { kind: "localCredential", token: "stale" },
         passwordHash: undefined,
         localCredential: "current",
+        allowLocalCredential: true,
       }),
     ).toMatchObject({ admission: { principalId: "owner", authMethod: "unprotected" } });
   });
@@ -177,9 +436,31 @@ describe("hello admission", () => {
         credential: { kind: "localCredential", token: "current" },
         passwordHash: undefined,
         localCredential: "current",
+        allowLocalCredential: true,
       }),
     ).toMatchObject({ admission: { principalId: "owner", authMethod: "local_credential" } });
   });
+
+  test("rejects localCredential when allowLocalCredential is false on both passwordless and password-protected daemons", async () => {
+    expect(
+      await resolveSessionAdmission({
+        credential: { kind: "localCredential", token: "current" },
+        passwordHash: undefined,
+        localCredential: "current",
+        allowLocalCredential: false,
+      }),
+    ).toEqual({ rejection: "incorrect_password" });
+
+    expect(
+      await resolveSessionAdmission({
+        credential: { kind: "localCredential", token: "current" },
+        passwordHash: CORRECT_PASSWORD_HASH,
+        localCredential: "current",
+        allowLocalCredential: false,
+      }),
+    ).toEqual({ rejection: "incorrect_password" });
+  });
+
   test("accepts a password and current local credential, but rejects old and wrong credentials", async () => {
     const home = await mkdtemp(join(tmpdir(), "paseo-local-auth-"));
     try {
@@ -188,6 +469,7 @@ describe("hello admission", () => {
       const input = {
         passwordHash: CORRECT_PASSWORD_HASH,
         localCredential: second,
+        allowLocalCredential: true,
       };
       expect(
         await resolveSessionAdmission({
