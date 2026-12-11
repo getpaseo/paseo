@@ -1,11 +1,11 @@
 import React, { act, useState } from "react";
-import type { Root } from "react-dom/client";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { cdp, page } from "vitest/browser";
+import { DiffDocument } from "@/git/diff-document";
 import { RetainedPanel } from "@/components/retained-panel";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
@@ -153,7 +153,7 @@ function TestProviders({
   );
 }
 
-let root: Root | null = null;
+let root: ReturnType<typeof createRegistriesRoot> | null = null;
 let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
@@ -209,6 +209,90 @@ function seedWorkingDiffQueryClient(files: ParsedDiffFile[] = [SAMPLE_FILE]) {
     },
   );
   return queryClient;
+}
+
+const TOUCH_TEST_FILES: ParsedDiffFile[] = [TALL_SAMPLE_FILE];
+const TOUCH_TEST_DISPLAY_PREFERENCES = {
+  layout: "unified" as const,
+  wrapLines: false,
+  codeFontSize: 12,
+  monoFontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+};
+const TOUCH_TEST_OVERLAY_STYLE: React.CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  zIndex: 100,
+};
+const EMPTY_COMMENTS_BY_TARGET = new Map();
+const NOOP = () => {};
+
+interface TouchOverlayLog {
+  startedKeys: string[];
+  overlayClicks: number;
+}
+
+function createTouchOverlayLog(): TouchOverlayLog {
+  return { startedKeys: [], overlayClicks: 0 };
+}
+
+function TouchReviewOverlayHarness({
+  queryClient,
+  log,
+}: {
+  queryClient: QueryClient;
+  log: TouchOverlayLog;
+}) {
+  const [overlayVisible, setOverlayVisible] = useState(false);
+  const [collapsedPaths, setCollapsedPaths] = useState<string[]>([]);
+  const showOverlayOnNextFrame = React.useCallback(() => {
+    setOverlayVisible(true);
+  }, []);
+  const handleOverlayClick = React.useCallback(() => {
+    log.overlayClicks += 1;
+  }, [log]);
+  const collapseState = React.useMemo(
+    () => ({ paths: collapsedPaths, onChange: setCollapsedPaths }),
+    [collapsedPaths],
+  );
+  const mode = React.useMemo(
+    () => ({
+      kind: "working" as const,
+      reviewActions: {
+        commentsByTarget: EMPTY_COMMENTS_BY_TARGET,
+        editor: null,
+        onChangeEditorBody: NOOP,
+        onStartComment: (target: { key: string }) => {
+          log.startedKeys.push(target.key);
+          requestAnimationFrame(showOverlayOnNextFrame);
+        },
+        onEditComment: NOOP,
+        onCancelEditor: NOOP,
+        onSaveEditor: NOOP,
+        onDeleteComment: NOOP,
+      },
+    }),
+    [log, showOverlayOnNextFrame],
+  );
+  return (
+    <TestProviders queryClient={queryClient}>
+      <DiffDocument
+        files={TOUCH_TEST_FILES}
+        displayPreferences={TOUCH_TEST_DISPLAY_PREFERENCES}
+        collapseState={collapseState}
+        mode={mode}
+      />
+      {overlayVisible ? (
+        <button
+          type="button"
+          data-testid="mounted-review-overlay"
+          onClick={handleOverlayClick}
+          style={TOUCH_TEST_OVERLAY_STYLE}
+        >
+          Overlay
+        </button>
+      ) : null}
+    </TestProviders>
+  );
 }
 
 describe("inactive DiffDocument unmounting", () => {
@@ -473,5 +557,69 @@ describe("inactive DiffDocument unmounting", () => {
     await expect.poll(() => restoredHScroller?.scrollLeft ?? 0).toBe(140);
     // Consumed focusPath must not re-expand src/second.ts on remount.
     expect(latestState.collapsedFilePaths).toEqual(["src/second.ts"]);
+  });
+
+  it("starts a review comment on touch tap without emitting a trailing click onto overlays", async () => {
+    await page.viewport(390, 844);
+    if (!container || !root) {
+      throw new Error("Expected beforeEach container and root");
+    }
+    container.style.cssText = "position: fixed; inset: 0; display: flex; flex-direction: column;";
+
+    const queryClient = seedWorkingDiffQueryClient([TALL_SAMPLE_FILE]);
+    const touchLog = createTouchOverlayLog();
+
+    act(() => root?.render(<TouchReviewOverlayHarness queryClient={queryClient} log={touchLog} />));
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-file-0-body"]') !== null)
+      .toBe(true);
+
+    const body = container.querySelector('[data-testid="diff-file-0-body"]');
+    const canvas = container.querySelector('[data-testid="git-diff-canvas"]');
+    if (!(body instanceof HTMLElement) || !(canvas instanceof HTMLElement)) {
+      throw new Error("Expected rendered diff body and canvas");
+    }
+    const bounds = body.getBoundingClientRect();
+    const fontSize = Number.parseFloat(getComputedStyle(canvas).fontSize);
+    const tapX = bounds.left + 120;
+    const tapY = bounds.top + Math.round(fontSize * 1.5) * 3.5;
+    const frame = window.frameElement?.getBoundingClientRect();
+    const scale = frame ? frame.width / window.innerWidth : 1;
+    const pageX = (frame?.left ?? 0) + tapX * scale;
+    const pageY = (frame?.top ?? 0) + tapY * scale;
+
+    let documentClicks = 0;
+    const onDocumentClick = () => {
+      documentClicks += 1;
+    };
+    document.addEventListener("click", onDocumentClick, { capture: true });
+
+    const session = cdp();
+    try {
+      await session.send("Emulation.setTouchEmulationEnabled", {
+        enabled: true,
+        maxTouchPoints: 1,
+      });
+      // Tapping an added line starts a review comment without emitting a ghost click onto the overlay.
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: pageX, y: pageY }],
+      });
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await expect
+        .poll(() => document.querySelector('[data-testid="mounted-review-overlay"]') !== null)
+        .toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    } finally {
+      document.removeEventListener("click", onDocumentClick, { capture: true });
+      await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
+
+    expect(touchLog.startedKeys).toHaveLength(1);
+    expect(documentClicks).toBe(0);
+    expect(touchLog.overlayClicks).toBe(0);
   });
 });

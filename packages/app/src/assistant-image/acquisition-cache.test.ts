@@ -94,27 +94,47 @@ describe("assistant image acquisition cache", () => {
     expect(laterMessage).not.toBe(first);
   });
 
-  it("scopes persisted file previews to the rendered message occurrence", () => {
+  it("content-addresses persisted file previews so identical snapshots share storage and rewritten files diverge", () => {
     const first = createAssistantImageFilePreviewAttachmentId({
       serverId: "server-1",
-      occurrenceKey: "message-1:image-1",
       mimeType: "image/png",
       path: "/workspace/screenshot.png",
       size: 512,
       modifiedAt: "2026-07-27T12:00:00.000Z",
+      byteFingerprint: "abc123",
       contentLength: 512,
     });
-    const second = createAssistantImageFilePreviewAttachmentId({
+    const identicalReuse = createAssistantImageFilePreviewAttachmentId({
       serverId: "server-1",
-      occurrenceKey: "message-2:image-1",
       mimeType: "image/png",
       path: "/workspace/screenshot.png",
       size: 512,
       modifiedAt: "2026-07-27T12:00:00.000Z",
+      byteFingerprint: "abc123",
+      contentLength: 512,
+    });
+    const rewrittenContent = createAssistantImageFilePreviewAttachmentId({
+      serverId: "server-1",
+      mimeType: "image/png",
+      path: "/workspace/screenshot.png",
+      size: 512,
+      modifiedAt: "2026-07-27T12:00:00.000Z",
+      byteFingerprint: "xyz789",
+      contentLength: 512,
+    });
+    const rewrittenMtime = createAssistantImageFilePreviewAttachmentId({
+      serverId: "server-1",
+      mimeType: "image/png",
+      path: "/workspace/screenshot.png",
+      size: 512,
+      modifiedAt: "2026-07-27T12:01:00.000Z",
+      byteFingerprint: "abc123",
       contentLength: 512,
     });
 
-    expect(second).not.toBe(first);
+    expect(identicalReuse).toBe(first);
+    expect(rewrittenContent).not.toBe(first);
+    expect(rewrittenMtime).not.toBe(first);
   });
 
   it("scopes message occurrences to their agent", () => {

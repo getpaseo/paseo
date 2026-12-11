@@ -29,6 +29,7 @@ import { openServiceUrl } from "@/utils/open-service-url";
 import { stripUrlProtocol, type WorkspaceScriptLinkTarget } from "@/utils/workspace-script-links";
 import type { Theme } from "@/styles/theme";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { extraMutedIconColorMapping } from "@/components/ui/icon-color";
 import { ExitCodeBadge, ScriptIcon } from "./script-marks";
 import { scriptToneColorMapping } from "./script-status";
@@ -612,14 +613,16 @@ export function WorkspaceScriptsButton({
   hideLabels,
 }: WorkspaceScriptsButtonProps): ReactElement | null {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const liveTerminalIdSet = useMemo(() => new Set(liveTerminalIds), [liveTerminalIds]);
 
   const triggerStyle = useCallback(
     ({ hovered, pressed, open }: { hovered: boolean; pressed: boolean; open: boolean }) => [
       styles.splitButtonPrimary,
+      isCompact ? styles.splitButtonPrimaryCompact : styles.splitButtonPrimaryWide,
       (hovered || pressed || open) && styles.splitButtonPrimaryHovered,
     ],
-    [],
+    [isCompact],
   );
 
   const handleOpenChange = useCallback(
@@ -667,7 +670,12 @@ export function WorkspaceScriptsButton({
             accessibilityRole="button"
             accessibilityLabel={t("workspace.scripts.accessibility.trigger")}
           >
-            <View style={styles.splitButtonContent}>
+            <View
+              style={[
+                styles.splitButtonContent,
+                isCompact ? styles.splitButtonContentCompact : styles.splitButtonContentWide,
+              ]}
+            >
               <ThemedPlay size={14} uniProps={triggerPlayMapping} {...playFillTransparent} />
               {!hideLabels && (
                 <Text style={styles.splitButtonText}>{t("workspace.scripts.title")}</Text>
@@ -716,11 +724,13 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   splitButtonPrimary: {
-    paddingHorizontal: {
-      xs: theme.spacing[3],
-      md: theme.spacing[2],
-    },
     justifyContent: "center",
+  },
+  splitButtonPrimaryCompact: {
+    paddingHorizontal: theme.spacing[3],
+  },
+  splitButtonPrimaryWide: {
+    paddingHorizontal: theme.spacing[2],
   },
   splitButtonPrimaryHovered: {
     backgroundColor: theme.colors.surface2,
@@ -735,11 +745,13 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: {
-      xs: theme.spacing[1.5],
-      md: theme.spacing[1],
-    },
     minHeight: theme.fontSize.base * 1.5,
+  },
+  splitButtonContentCompact: {
+    gap: theme.spacing[1.5],
+  },
+  splitButtonContentWide: {
+    gap: theme.spacing[1],
   },
   scriptHeader: {
     flexDirection: "row",

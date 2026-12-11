@@ -1,14 +1,14 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, View, type AccessibilityState } from "react-native";
+import { View, type AccessibilityState } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { SettingsRowTitle } from "./row-label";
@@ -99,10 +99,7 @@ export function SettingsRowHeader({
   // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
   // summary. A label alone keeps its one-line width and the summary truncates in what is left.
   const hinted = Boolean(hint || hintStatus);
-  const contentStyle = useMemo(
-    () => (hinted ? [settingsStyles.rowContent, styles.contentRow] : styles.labelContent),
-    [hinted],
-  );
+  const contentStyle = hinted ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
     () =>
       control ? (
@@ -136,7 +133,6 @@ export function SettingsRowHeader({
             </View>
           ) : null}
           <RowTrailing
-            hinted={hinted}
             external={external}
             hovered={hovered}
             summary={summary}
@@ -153,7 +149,7 @@ export function SettingsRowHeader({
           )}
         </>
       }
-      trailingStyle={styles.trailingRow}
+      trailingStyle={hinted ? styles.hintedTrailingRow : styles.trailingRow}
     >
       {leading ? (
         <View style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
@@ -181,14 +177,12 @@ const HIDDEN_FROM_ASSISTIVE_TECH = {
 
 /** The summary before the chevron, or the external link label in its place. */
 function RowTrailing({
-  hinted,
   external,
   hovered,
   summary,
   summaryLeading,
   titleStyle,
 }: {
-  hinted: boolean;
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
@@ -197,10 +191,7 @@ function RowTrailing({
 }) {
   const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
   return (
-    <View
-      style={hinted ? styles.hintedSummaryLine : styles.summaryLine}
-      {...HIDDEN_FROM_ASSISTIVE_TECH}
-    >
+    <View style={styles.summaryLine} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
       {external ? <ExternalLinkLabel hovered={hovered}>{summary}</ExternalLinkLabel> : null}
       {!external && summaryLeading && summary ? (
@@ -292,6 +283,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Added to a settings row's content column, which holds the leading icon too.
   contentRow: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: theme.spacing[3],
     flexDirection: "row",
     alignItems: "center",
   },
@@ -308,12 +302,14 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   // A hinted row's column grows from zero width, so an unbounded summary would squeeze it to
-  // nothing and wrap the label one glyph per line. The summary keeps at most half the row; the
-  // accessory and chevron sit outside that cap.
-  hintedSummaryLine: {
+  // nothing and wrap the label one glyph per line. The trailing group (accessory, summary and
+  // chevron) keeps at most half the row. The cap sits on the group because the group is the row's
+  // child: a percentage inside the group resolves against the group, not the row.
+  hintedTrailingRow: {
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
+    minWidth: 0,
     maxWidth: "50%",
   },
   summaryLine: {

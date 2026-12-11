@@ -2,7 +2,15 @@ import {
   FloatingHeaderOverlay,
   useFloatingHeaderOverlayClearance,
 } from "@/components/floating-header";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   Platform,
@@ -11,8 +19,17 @@ import {
   ToastAndroid,
   View,
   type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
 } from "react-native";
-import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
+import Animated, {
+  cancelAnimation,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SPACING, type Theme } from "@/styles/theme";
@@ -88,8 +105,10 @@ const ACTION_TOAST_RADIUS = mapLayout(
   CONTROL_HEIGHTS.sm,
   (height) => height / 2 + ACTION_TOAST_INSET,
 );
-const toastEntering = FadeIn.duration(TOAST_FADE_MS);
-const toastExiting = FadeOut.duration(TOAST_FADE_MS);
+const TOAST_FADE_CONFIG = {
+  duration: TOAST_FADE_MS,
+  reduceMotion: ReduceMotion.System,
+} as const;
 const ThemedCheckCircle = withUnistyles(CheckCircle2);
 const ThemedInfo = withUnistyles(Info);
 const ThemedWarning = withUnistyles(AlertTriangle);
@@ -265,6 +284,14 @@ export function ToastViewport({
   const topOffset =
     placement === "app-shell" ? insets.top + headerTopPadding + headerHeight : panelClearance;
 
+  const containerStyle = useMemo(
+    () => [
+      animatedStyles.container,
+      { top: topOffset + (placement === "app-shell" ? SPACING[2] : SPACING[3]) },
+    ],
+    [placement, topOffset],
+  );
+
   if (placement === "sidebar") {
     return (
       <View
@@ -273,13 +300,15 @@ export function ToastViewport({
         collapsable={false}
         onLayout={handleSidebarLayout}
       >
-        <SidebarToastSlot
+        <FadingToastSlot
           toast={toast}
+          style={animatedStyles.sidebarWidthBoundary}
           onPointerEnter={pauseDismiss}
           onPointerLeave={resumeDismiss}
         />
-        <SidebarToastSlot
+        <FadingToastSlot
           toast={persistentToast}
+          style={animatedStyles.sidebarWidthBoundary}
           onPointerEnter={noopDismiss}
           onPointerLeave={noopDismiss}
         />
@@ -287,29 +316,15 @@ export function ToastViewport({
     );
   }
 
-  // Keep the bottom anchor and its contents together while the native exit retains the view.
-  const content = toast ? (
-    <Animated.View
-      entering={toastEntering}
-      exiting={toastExiting}
-      style={[
-        animatedStyles.container,
-        { top: topOffset + (placement === "app-shell" ? SPACING[2] : SPACING[3]) },
-      ]}
-      pointerEvents="box-none"
-      collapsable={false}
-    >
-      <View style={styles.widthBoundary} pointerEvents="box-none" collapsable={false}>
-        <View
-          style={animatedStyles.surface}
-          testID={toast.testID ?? "app-toast"}
-          accessibilityRole="alert"
-        >
-          <ToastCard toast={toast} onPointerEnter={pauseDismiss} onPointerLeave={resumeDismiss} />
-        </View>
-      </View>
-    </Animated.View>
-  ) : null;
+  const content = (
+    <FadingToastSlot
+      toast={toast}
+      style={containerStyle}
+      boundaryStyle={styles.widthBoundary}
+      onPointerEnter={pauseDismiss}
+      onPointerLeave={resumeDismiss}
+    />
+  );
 
   if (placement === "app-shell" && isWeb && typeof document !== "undefined") {
     return createPortal(content, getOverlayRoot());
@@ -318,31 +333,139 @@ export function ToastViewport({
   return placement === "panel" ? <FloatingHeaderOverlay>{content}</FloatingHeaderOverlay> : content;
 }
 
-function SidebarToastSlot({
+/**
+ * Owns a single toast slot's opacity fade without Reanimated layout `entering`/`exiting`.
+ *
+ * Keeping the toast mounted in Yoga layout until `opacity` reaches 0 prevents bottom-anchored
+ * containers (such as the sidebar stack) from collapsing on the first dismiss frame while Android
+ * and iOS Fabric still paint the retained child, and keeps web and native on the same retention
+ * path instead of web's DOM-clone exit shim.
+ */
+function FadingToastSlot({
   toast,
+  style,
+  boundaryStyle,
   onPointerEnter,
   onPointerLeave,
 }: {
   toast: ToastState | null;
+  /** Plain RN / `NativeStyleSheet` style for the animated wrapper (never Unistyles). */
+  style: StyleProp<ViewStyle>;
+  boundaryStyle?: StyleProp<ViewStyle>;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
 }) {
-  if (!toast) return null;
+  const [renderedToast, setRenderedToast] = useState<ToastState | null>(toast);
+  if (toast !== null && renderedToast !== toast) {
+    setRenderedToast(toast);
+  }
+
+  const clearRendered = useCallback(() => {
+    setRenderedToast(null);
+  }, []);
+
+  if (!renderedToast) return null;
+
+  return (
+    <FadingToastSurface
+      toast={renderedToast}
+      visible={toast !== null}
+      style={style}
+      boundaryStyle={boundaryStyle}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onExited={clearRendered}
+    />
+  );
+}
+
+/**
+ * Always renders `<Animated.View>` on every render so Reanimated's `useAnimatedStyle` attaches its
+ * view descriptor in the same commit it mounts (mounting `Animated.View` conditionally after
+ * `useAnimatedStyle` leaves web opacity stuck on its initial frame).
+ */
+function FadingToastSurface({
+  toast,
+  visible,
+  style,
+  boundaryStyle,
+  onPointerEnter,
+  onPointerLeave,
+  onExited,
+}: {
+  toast: ToastState;
+  visible: boolean;
+  style: StyleProp<ViewStyle>;
+  boundaryStyle?: StyleProp<ViewStyle>;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+  onExited: () => void;
+}) {
+  const opacity = useSharedValue(0);
+  const exitTokenRef = useRef(0);
+
+  const finishExit = useCallback(
+    (token: number) => {
+      if (exitTokenRef.current !== token) return;
+      onExited();
+    },
+    [onExited],
+  );
+
+  useLayoutEffect(() => {
+    if (visible) {
+      exitTokenRef.current += 1;
+      opacity.value = withTiming(1, TOAST_FADE_CONFIG);
+      return;
+    }
+
+    const token = exitTokenRef.current + 1;
+    exitTokenRef.current = token;
+    opacity.value = withTiming(0, TOAST_FADE_CONFIG, (finished) => {
+      if (finished) scheduleOnRN(finishExit, token);
+    });
+  }, [finishExit, opacity, visible]);
+
+  useEffect(
+    () => () => {
+      exitTokenRef.current += 1;
+      cancelAnimation(opacity);
+    },
+    [opacity],
+  );
+
+  const fadeStyle = useAnimatedStyle(() => ({ opacity: opacity.value }), [opacity]);
+
+  const isExiting = !visible;
+  const surface = (
+    <View
+      style={animatedStyles.surface}
+      testID={toast.testID ?? "app-toast"}
+      accessibilityRole="alert"
+    >
+      <ToastCard
+        toast={toast}
+        onPointerEnter={isExiting ? noopDismiss : onPointerEnter}
+        onPointerLeave={isExiting ? noopDismiss : onPointerLeave}
+      />
+    </View>
+  );
+
   return (
     <Animated.View
-      entering={toastEntering}
-      exiting={toastExiting}
-      style={styles.sidebarWidthBoundary}
-      pointerEvents="box-none"
+      style={[style, fadeStyle]}
+      pointerEvents={isExiting ? "none" : "box-none"}
+      aria-hidden={isExiting}
+      importantForAccessibility={isExiting ? "no-hide-descendants" : "auto"}
       collapsable={false}
     >
-      <View
-        style={animatedStyles.surface}
-        testID={toast.testID ?? "app-toast"}
-        accessibilityRole="alert"
-      >
-        <ToastCard toast={toast} onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave} />
-      </View>
+      {boundaryStyle ? (
+        <View style={boundaryStyle} pointerEvents="box-none" collapsable={false}>
+          {surface}
+        </View>
+      ) : (
+        surface
+      )}
     </Animated.View>
   );
 }
@@ -411,6 +534,10 @@ const animatedStyles = NativeStyleSheet.create({
     alignItems: "center",
     gap: SIDEBAR_TOAST_INSET,
   },
+  sidebarWidthBoundary: {
+    width: "100%",
+    alignItems: "center",
+  },
   surface: { alignSelf: "center", maxWidth: "100%" },
 });
 
@@ -418,10 +545,6 @@ const styles = StyleSheet.create((theme) => ({
   widthBoundary: {
     width: "92%",
     maxWidth: TOAST_MAX_WIDTH,
-    alignItems: "center",
-  },
-  sidebarWidthBoundary: {
-    width: "100%",
     alignItems: "center",
   },
   toast: {

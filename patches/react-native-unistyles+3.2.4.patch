@@ -1684,6 +1684,27 @@ index 7f13a06..190d9c5 100644
      }
    };
    getTheme = (themeName = this.themeName, CSSVars = false) => {
+diff --git a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+index f6eec2b..1d130d2 100644
+--- a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
++++ b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+@@ -9,6 +9,7 @@ type ExtractBreakpoints<T> = T extends object ? keyof T extends BreakpointsOrMed
+     [K in keyof T]: ExtractBreakpoints<T[K]>;
+ } : T;
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false;
++type ParseStyleValue<V, ShouldFlatten> = V extends object ? V extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<V> : V extends string ? ShouldFlatten extends true ? string : V : V;
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R ? (...args: A) => ParseNestedObject<R, false> : T extends object ? T extends {
+     variants: infer R;
+     compoundVariants: infer C;
+@@ -17,7 +18,7 @@ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer
+ } ? IsEmptyObject<ParseNestedObject<Omit<T, 'variants'>, false>> extends true ? ParseVariants<FlattenVariants<R, false>> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> extends never ? ParseVariants<FlattenVariants<R, true>> & ParseNestedObject<Omit<T, 'variants'>, false> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> : T extends {
+     compoundVariants: object;
+ } ? ParseNestedObject<Omit<T, 'compoundVariants'>, false> : {
+-    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object ? T[K] extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<T[K]> : T[K] extends string ? ShouldFlatten extends true ? string : T[K] : T[K];
++    [K in keyof T as K extends '_web' ? never : K]: ParseStyleValue<T[K], ShouldFlatten>;
+ } : T;
+ type FlattenVariants<T, ShouldFlatten> = T extends object ? {
+     [K in keyof T]: T[K] extends object ? {
 diff --git a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx b/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
 index 27723c0..8ab111a 100644
 --- a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
@@ -1745,6 +1766,44 @@ index e347b7a..fc155ad 100644
              ...(narrowedProps.style
                  ? {
                        // Override default component styles with undefined values to reset them
+diff --git a/node_modules/react-native-unistyles/src/types/breakpoints.ts b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+index 7c40c80..b91c91b 100644
+--- a/node_modules/react-native-unistyles/src/types/breakpoints.ts
++++ b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+@@ -21,6 +21,16 @@ type ExtractBreakpoints<T> = T extends object
+ // Helper type to check if the base styles (without variants) are truly empty or just {}
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false
+ 
++type ParseStyleValue<V, ShouldFlatten> = V extends object
++    ? V extends OpaqueColorValue
++        ? ColorValue
++        : ExtractBreakpoints<V>
++    : V extends string
++      ? ShouldFlatten extends true
++          ? string
++          : V
++      : V
++
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R
+     ? (...args: A) => ParseNestedObject<R, false>
+     : T extends object
+@@ -43,15 +53,7 @@ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer
+             : T extends { compoundVariants: object }
+               ? ParseNestedObject<Omit<T, 'compoundVariants'>, false>
+               : {
+-                    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object
+-                        ? T[K] extends OpaqueColorValue
+-                            ? ColorValue
+-                            : ExtractBreakpoints<T[K]>
+-                        : T[K] extends string
+-                          ? ShouldFlatten extends true
+-                              ? string
+-                              : T[K]
+-                          : T[K]
++                    [K in keyof T as K extends '_web' ? never : K]: ParseStyleValue<T[K], ShouldFlatten>
+                 }
+       : T
+ 
 diff --git a/node_modules/react-native-unistyles/src/web/css/core.ts b/node_modules/react-native-unistyles/src/web/css/core.ts
 index 2615985..0dd715d 100644
 --- a/node_modules/react-native-unistyles/src/web/css/core.ts
