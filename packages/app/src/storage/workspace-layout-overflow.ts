@@ -9,7 +9,11 @@ export function createWorkspaceLayoutOverflowStorage(
   indexed: IDBFactory,
 ): StateStorage {
   let opening: Promise<IDBDatabase> | undefined;
-  let removal = 0;
+  const localRevisions = new Map<string, number>();
+
+  function recordLocalChange(key: string) {
+    localRevisions.set(key, (localRevisions.get(key) ?? 0) + 1);
+  }
 
   function open() {
     opening ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -60,22 +64,23 @@ export function createWorkspaceLayoutOverflowStorage(
       if (previous === WORKSPACE_LAYOUT_OVERFLOW_MARKER) return writeIndexed(key, value);
       try {
         local.setItem(key, value);
+        recordLocalChange(key);
         return;
       } catch (error) {
         if (!(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error;
       }
-      const beforeRemoval = removal;
+      const revision = localRevisions.get(key);
       await writeIndexed(key, value);
       // Keep the previous local snapshot readable until the IndexedDB transaction commits.
-      if (removal === beforeRemoval && local.getItem(key) === previous) {
+      if (localRevisions.get(key) === revision && local.getItem(key) === previous) {
         local.setItem(key, WORKSPACE_LAYOUT_OVERFLOW_MARKER);
       }
     },
     async removeItem(key) {
       const local = getLocal();
-      removal++;
       const value = local.getItem(key);
       local.removeItem(key);
+      recordLocalChange(key);
       if (value === WORKSPACE_LAYOUT_OVERFLOW_MARKER || opening) return writeIndexed(key, null);
     },
   };

@@ -69,3 +69,15 @@ it("keeps the latest write and does not resurrect a snapshot removed during over
   expect(local.getItem(storageKey)).toBeNull();
   await expect(storage.getItem(storageKey)).resolves.toBeNull();
 });
+
+it("does not publish a pending overflow after a newer local save restores the previous value", async () => {
+  const local = quotaLimitedStorage();
+  const indexed = new IDBFactory();
+  const storage = createWorkspaceLayoutOverflowStorage(() => local, indexed);
+  await storage.setItem(storageKey, "previous");
+  const pending = storage.setItem(storageKey, "x".repeat(101));
+  await Promise.all([pending, storage.setItem(storageKey, "previous")]);
+
+  const reopened = createWorkspaceLayoutOverflowStorage(() => local, indexed);
+  await expect(reopened.getItem(storageKey)).resolves.toBe("previous");
+});
