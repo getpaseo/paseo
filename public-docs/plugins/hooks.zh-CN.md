@@ -140,6 +140,7 @@ const sandbox: PluginLaunchWrap = ["/usr/local/bin/sandbox-run", "--profile", "a
 - 第一个返回包装的钩子选定包装。后面的钩子，无论属于同一插件还是之后的插件，可以省略 `wrap` 或返回相同的值。返回不同的值会让操作失败。
 - 包装不会被保存。每次启动都会重新询问钩子。
 - 不支持 `wrap` 的旧主机会拒绝该字段，操作失败，而不是不加包装地运行。
+- 要让启动包装插件在启动失败或运行时崩溃时也保持 fail-closed，请在 **设置 → 插件** 中或使用 `paseo plugin require <id>` 将其设为[必需插件](/docs/plugins/reference#required-plugins)。
 
 下面各钩子的章节说明其包装覆盖的范围。
 

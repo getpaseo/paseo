@@ -895,8 +895,23 @@ describe("OpenCode v2 session lifecycle", () => {
             void store.apply("parent", "opencode", event.event);
         });
         try {
-          for (const info of [child, sibling, grandchild]) sessions.set(info.id, info);
-          harness.push({ id: child.id, created: 2, type: "session.created", data: child });
+          for (const info of [child, sibling, grandchild]) {
+            sessions.set(info.id, info);
+            harness.push({
+              id: info.id,
+              created: 2,
+              type: "session.created",
+              durable: { aggregateID: info.id, seq: 1, version: 1 },
+              data: {
+                sessionID: info.id,
+                projectID: "project",
+                location: info.location,
+                parentID: info.parentID,
+                slug: info.id,
+                version: "2.4.2",
+              },
+            });
+          }
           const ids = async () => (await store.list("parent")).map(({ id }) => id).sort();
           await expect.poll(ids).toEqual([child.id, grandchild.id, sibling.id]);
           expect((await store.list("parent")).find(({ id }) => id === child.id)?.status).toBe(
@@ -2188,6 +2203,288 @@ describe("OpenCode v2 session lifecycle", () => {
       await session.close();
     }
   });
+
+  test("initialize does not duplicate full parent history fetch or child reconciliation", async () => {
+    const harness = new V2Harness();
+    const child = {
+      ...harness.info,
+      id: "child-1",
+      parentID: "session",
+      title: "Historical child",
+      outcome: "succeeded" as const,
+      time: { created: 1, updated: 50, idle: 50 },
+    };
+    harness.history.push(
+      { id: "u-1", type: "user", text: "hi", time: { created: 1 } },
+      {
+        id: "a-1",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "model" },
+        time: { created: 2, completed: 3 },
+        content: [{ type: "text", text: "hello" }],
+      },
+    );
+    let parentAscMessageReads = 0;
+    let parentChildLists = 0;
+    const origMessageList = harness.api.message.list;
+    harness.api.message.list = async (input, options) => {
+      if (input.sessionID === "session" && input.order === "asc") parentAscMessageReads += 1;
+      return origMessageList(input, options);
+    };
+    harness.api.session.list = async (input) => {
+      if (input?.parentID === "session") {
+        parentChildLists += 1;
+        return { data: [child], cursor: {} };
+      }
+      return { data: [], cursor: {} };
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      // Allow background inventory microtasks/refresh to run.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(parentAscMessageReads).toBe(1);
+      expect(parentChildLists).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("multi-subagent burst over real V2Runtime HTTP avoids MaxListenersExceededWarning and HTTP polling storms", async () => {
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error) => warnings.push(warning);
+    process.on("warning", onWarning);
+
+    const cwd = "/tmp/project";
+    const baseTokens = { input: 100, output: 50, reasoning: 0, cache: { read: 0, write: 0 } };
+    const parentInfo: SessionInfo = {
+      id: "parent",
+      location: { directory: cwd },
+      title: "Parent",
+      agent: "build",
+      model: { providerID: "test", id: "model" },
+      tokens: baseTokens,
+      cost: 0,
+      time: { created: 1, updated: 100, idle: 100 },
+    };
+    const children: SessionInfo[] = Array.from({ length: 40 }, (_, index) => ({
+      id: `child-${index}`,
+      parentID: "parent",
+      location: { directory: cwd },
+      title: `Worker ${index}`,
+      agent: "worker",
+      model: { providerID: "test", id: "model" },
+      tokens: baseTokens,
+      cost: 0,
+      ...(index >= 9 ? { outcome: "succeeded" as const } : {}),
+      time: {
+        created: index + 1,
+        updated: index + 100,
+        ...(index >= 9 ? { idle: index + 100 } : {}),
+      },
+    }));
+    const activeMap = Object.fromEntries(
+      children.slice(0, 9).map((child) => [child.id, { type: "running" }]),
+    );
+    const messagesBySession = new Map<string, SessionMessageInfo[]>();
+    messagesBySession.set("parent", [
+      { id: "p-u-1", type: "user", text: "go", time: { created: 1 } },
+      {
+        id: "p-a-1",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "model" },
+        time: { created: 2, completed: 3 },
+        content: [{ type: "text", text: "started" }],
+        tokens: baseTokens,
+      },
+      { id: "p-i-1", type: "idle", outcome: "succeeded", time: { created: 4 } },
+    ]);
+    for (const [index, child] of children.entries()) {
+      const history: SessionMessageInfo[] = [
+        { id: `${child.id}-u-1`, type: "user", text: "task", time: { created: 1 } },
+        {
+          id: `${child.id}-a-1`,
+          type: "assistant",
+          agent: "worker",
+          model: { providerID: "test", id: "model" },
+          time: { created: 2, completed: 3 },
+          content: [{ type: "text", text: "result" }],
+        },
+      ];
+      if (index < 9) {
+        history.push(
+          { id: `${child.id}-u-2`, type: "user", text: "continue", time: { created: 4 } },
+          {
+            id: `live-${index}`,
+            type: "assistant",
+            agent: "worker",
+            model: { providerID: "test", id: "model" },
+            time: { created: 5 },
+            content: [],
+          },
+        );
+      }
+      messagesBySession.set(child.id, history);
+    }
+
+    const sessionsById = new Map<string, SessionInfo>([
+      ["parent", parentInfo],
+      ...children.map((child) => [child.id, child] as const),
+    ]);
+    let totalHttpCalls = 0;
+    let sseStream: import("node:http").ServerResponse | null = null;
+    const staticJsonResponses = new Map<string, unknown>([
+      ["/api/info", { version: "2.4.2", pid: 1, urls: [], paths: { tmp: "/tmp" } }],
+      ["/api/plugin", { data: [{ id: "builtin", state: { status: "active" } }] }],
+      ["/api/agent", { data: [{ name: "build", mode: "primary" }] }],
+      ["/api/shell", { location: { directory: cwd }, data: [] }],
+      ["/api/session/active", { data: activeMap }],
+    ]);
+    const writeJson = (
+      response: import("node:http").ServerResponse,
+      status: number,
+      body: unknown,
+    ) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(body));
+    };
+    const server = createServer((request, response) => {
+      totalHttpCalls += 1;
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/event") {
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        });
+        sseStream = response;
+        response.write(
+          `data: ${JSON.stringify({ id: "0", created: 1, type: "server.connected", data: {} })}\n\n`,
+        );
+        return;
+      }
+      if (staticJsonResponses.has(url.pathname)) {
+        writeJson(response, 200, staticJsonResponses.get(url.pathname));
+        return;
+      }
+      if (url.pathname === "/api/session" && request.method === "GET") {
+        const data = url.searchParams.get("parentID") === "parent" ? children : [];
+        writeJson(response, 200, { data, cursor: {} });
+        return;
+      }
+      const sessionMatch = url.pathname.match(/^\/api\/session\/([^/]+)$/);
+      if (sessionMatch) {
+        const id = decodeURIComponent(sessionMatch[1]);
+        const info = sessionsById.get(id);
+        writeJson(
+          response,
+          info ? 200 : 404,
+          info ? { data: info } : { _tag: "SessionNotFoundError", sessionID: id },
+        );
+        return;
+      }
+      const msgMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/message$/);
+      if (msgMatch) {
+        const list = messagesBySession.get(decodeURIComponent(msgMatch[1])) ?? [];
+        const ordered = url.searchParams.get("order") === "desc" ? list.toReversed() : list;
+        writeJson(response, 200, { data: ordered, cursor: {} });
+        return;
+      }
+      writeJson(response, 200, { data: [] });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing port");
+
+    const runtime = new V2Runtime({
+      logger: createTestLogger(),
+      selection: { kind: "explicit", server: { url: `http://127.0.0.1:${address.port}` } },
+    });
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime,
+    });
+    let session: Awaited<ReturnType<OpenCodeV2AgentClient["resumeSession"]>> | undefined;
+    try {
+      session = await client.resumeSession({
+        provider: "opencode",
+        sessionId: "parent",
+        nativeHandle: "parent",
+        metadata: { cwd },
+      });
+      const initHttpCalls = totalHttpCalls;
+      // Prior code issued >800 HTTP calls on initialize for 40 children; with dedup & hoisting it stays well under 200.
+      expect(initHttpCalls).toBeLessThan(200);
+
+      const streamedByChild = new Map<string, string>();
+      let sawBackground = false;
+      session.subscribe((event) => {
+        if (event.type === "background_work") sawBackground = true;
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "assistant_message"
+        ) {
+          streamedByChild.set(
+            event.event.id,
+            (streamedByChild.get(event.event.id) ?? "") + event.event.item.text,
+          );
+        }
+      });
+      await expect.poll(() => sawBackground).toBe(true);
+
+      // Stream 450 live deltas across 9 active subagents.
+      const callsBeforeDeltas = totalHttpCalls;
+      for (let c = 0; c < 9; c++) {
+        const sessionID = `child-${c}`;
+        sseStream?.write(
+          `data: ${JSON.stringify({
+            id: `ts-${c}`,
+            created: 100,
+            type: "session.text.started",
+            data: { sessionID, assistantMessageID: `live-${c}`, ordinal: 0 },
+          })}\n\n`,
+        );
+        for (let step = 0; step < 50; step++) {
+          sseStream?.write(
+            `data: ${JSON.stringify({
+              id: `td-${c}-${step}`,
+              created: 101 + step,
+              type: "session.text.delta",
+              data: { sessionID, assistantMessageID: `live-${c}`, ordinal: 0, delta: "x" },
+            })}\n\n`,
+          );
+        }
+      }
+
+      const completedStreamCount = () => {
+        let count = 0;
+        for (const text of streamedByChild.values()) {
+          if (text.length === 50) count += 1;
+        }
+        return count;
+      };
+      await expect.poll(completedStreamCount).toBe(9);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // Live deltas must be applied locally without triggering any HTTP polling storm.
+      expect(totalHttpCalls - callsBeforeDeltas).toBe(0);
+      expect(warnings.filter((w) => w.name === "MaxListenersExceededWarning")).toEqual([]);
+    } finally {
+      process.off("warning", onWarning);
+      await session?.close();
+      sseStream?.end();
+      await runtime.shutdown();
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 20_000);
 });
 
 test("OpenCode v2 runtime safety retains shells, queued reports and its own executions", async () => {
@@ -2657,14 +2954,18 @@ test("polls a live shell without rereading conversation history", async () => {
 
 test("buffers tool promotion and shell events during background history bootstrap", async () => {
   const harness = new V2Harness();
-  let historyReads = 0;
+  let gateNextBootstrap = false;
+  let bootstrapStarted = false;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   harness.api.message.list = async () => {
-    historyReads++;
-    if (historyReads === 3) await gate;
+    if (gateNextBootstrap) {
+      gateNextBootstrap = false;
+      bootstrapStarted = true;
+      await gate;
+    }
     return { data: [], cursor: {} };
   };
   const shell = {
@@ -2686,7 +2987,19 @@ test("buffers tool promotion and shell events during background history bootstra
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
   try {
-    await expect.poll(() => historyReads).toBeGreaterThanOrEqual(3);
+    await expect
+      .poll(() => events.findLast((event) => event.type === "background_work"))
+      .toMatchObject({ items: [] });
+    events.length = 0;
+    gateNextBootstrap = true;
+    harness.push({
+      id: "revert-bootstrap",
+      created: 1,
+      type: "session.revert.committed",
+      durable: { aggregateID: harness.info.id, seq: 0, version: 1 },
+      data: { sessionID: harness.info.id, messageID: "root" },
+    });
+    await expect.poll(() => bootstrapStarted).toBe(true);
     harness.push({
       id: "input",
       created: 2,

@@ -17,6 +17,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6859,6 +6860,7 @@ test("listWorkspaceDescriptorsSnapshot keeps git workspaces on the baseline desc
       createdAt: workspace.createdAt,
       lastUserMessageAt: null,
       waitingOn: 0,
+      heartbeatCount: 0,
     },
   ]);
 });
@@ -7428,6 +7430,68 @@ test("a workspace update goes out when what an agent waits on changes, not when 
   expect(await report(3)).toEqual([]);
   expect(await report(2)).toEqual([["waiting", 2]]);
   expect(await report(0)).toEqual([["done", 0]]);
+});
+
+test("a heartbeat change updates only its own workspace and leaves it done", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
+  const workspaces = ["ws-heartbeat", "ws-unrelated"].map((workspaceId) =>
+    createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: `proj-${workspaceId}`,
+      cwd: `${REPO_CWD}-${workspaceId}`,
+      kind: "local_checkout",
+      displayName: workspaceId,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+  );
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => workspaces;
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceWaitingStatus]: true });
+  await session.handleMessage({
+    type: "fetch_workspaces_request",
+    requestId: "sub-heartbeats",
+    filter: undefined,
+    subscribe: { subscriptionId: "sub-heartbeats" },
+  });
+  const report = async (heartbeatCount: number) => {
+    session.listAgentPayloads = async () =>
+      workspaces.map((workspace) =>
+        makeAgent({
+          id: `lead-${workspace.workspaceId}`,
+          cwd: workspace.cwd,
+          workspaceId: workspace.workspaceId,
+          status: "idle",
+          updatedAt: "2026-03-01T12:00:00.000Z",
+          waitingOn: 0,
+          ...(workspace.workspaceId === "ws-heartbeat" && heartbeatCount > 0
+            ? { backgroundWork: { count: heartbeatCount, runningCount: 0, heartbeatCount } }
+            : {}),
+        }),
+      );
+    emitted.length = 0;
+    await session.emitWorkspaceUpdatesForWorkspaceIds(
+      workspaces.map((workspace) => workspace.workspaceId),
+    );
+    return filterByType(emitted, "workspace_update").flatMap((message) =>
+      message.payload.kind === "upsert"
+        ? [
+            [
+              message.payload.workspace.id,
+              message.payload.workspace.status,
+              message.payload.workspace.waitingOn,
+              message.payload.workspace.heartbeatCount,
+            ],
+          ]
+        : [],
+    );
+  };
+
+  await report(0);
+  expect(await report(2)).toEqual([["ws-heartbeat", "done", 0, 2]]);
+  expect(await report(2)).toEqual([]);
+  expect(await report(1)).toEqual([["ws-heartbeat", "done", 0, 1]]);
+  expect(await report(0)).toEqual([["ws-heartbeat", "done", 0, 0]]);
 });
 
 test("a live workspace update shows a waiting workspace as running to an app that predates waiting", async () => {
@@ -8648,6 +8712,61 @@ test("project.icon.set.request publishes a custom icon that project.icon.get ser
     type: "project.icon.get.request",
     projectId: project.projectId,
     requestId: "req-icon-scan",
+  });
+  expect(findByType(emitted, "project.icon.get.response")?.payload).toMatchObject({
+    icon: null,
+    error: null,
+  });
+
+  rmSync(tempDir, { recursive: true, force: true });
+});
+
+test("project.icon.get.request drops cached daemon-state icons after setPermissions revokes access", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "session-project-icon-perm-")));
+  const paseoHome = path.join(tempDir, "paseo-home");
+  const daemonAssetDir = path.join(paseoHome, "non-secret-dir");
+  mkdirSync(daemonAssetDir, { recursive: true });
+  writeFileSync(path.join(daemonAssetDir, "favicon.png"), ICON_PNG_1X1);
+
+  const projectRoot = path.join(tempDir, "project");
+  mkdirSync(projectRoot, { recursive: true });
+  symlinkSync(path.join(daemonAssetDir, "favicon.png"), path.join(projectRoot, "favicon.png"));
+
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      paseoHome,
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+
+  const project = createPersistedProjectRecord({
+    projectId: "prj_icon_perm",
+    rootPath: projectRoot,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-07-22T12:00:00.000Z",
+    updatedAt: "2026-07-22T12:00:00.000Z",
+  });
+  session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+
+  await session.handleMessage({
+    type: "project.icon.get.request",
+    projectId: project.projectId,
+    requestId: "req-owner",
+  });
+  expect(findByType(emitted, "project.icon.get.response")?.payload).toMatchObject({
+    icon: { data: ICON_PNG_1X1.toString("base64"), mimeType: "image/png" },
+    error: null,
+  });
+
+  emitted.length = 0;
+  session.setPermissions(["workspace.read"]);
+
+  await session.handleMessage({
+    type: "project.icon.get.request",
+    projectId: project.projectId,
+    requestId: "req-revoked",
   });
   expect(findByType(emitted, "project.icon.get.response")?.payload).toMatchObject({
     icon: null,

@@ -98,6 +98,8 @@ export const ar: TranslationResources = {
       workspacePlaceholder: "البحث في مساحات العمل...",
       actionPlaceholder: "البحث في الإجراءات...",
       searchingFiles: "جارٍ البحث في الملفات...",
+      searchingArchived: "جارٍ البحث في المؤرشفة…",
+      clearSearch: "مسح البحث",
       noMatches: "لا توجد مباريات",
       actions: "الإجراءات",
       agent: "الوكيل",
@@ -420,8 +422,18 @@ export const ar: TranslationResources = {
       otherPlaceholder: "آخر...",
     },
     waitingOnAgents: "في انتظار الوكلاء",
+    agentHeartbeats: {
+      title: "النبضات الدورية",
+      pillOne: "نبضة دورية واحدة",
+      pillMany: "{{count}} نبضات دورية",
+      next: "التالي {{time}}",
+      paused: "متوقف مؤقتًا",
+      runNow: "شغّل الآن",
+      pause: "إيقاف مؤقت",
+      resume: "استئناف",
+      manage: "إدارة النبضات الدورية",
+    },
     backgroundWork: {
-      heartbeat: "نبضة دورية",
       pillOne: "مهمة واحدة في الخلفية",
       pillMany: "{{count}} مهمة في الخلفية",
       notRunning: "لم يعد قيد التشغيل",
@@ -1332,6 +1344,12 @@ export const ar: TranslationResources = {
       projectUnavailable: "لم يعد المشروع متاحًا",
     },
     statusGroupAccessibility: "مجموعة {{label}}",
+    heartbeatCount_zero: "النبضات الدورية: {{count}}",
+    heartbeatCount_one: "النبضات الدورية: {{count}}",
+    heartbeatCount_two: "النبضات الدورية: {{count}}",
+    heartbeatCount_few: "النبضات الدورية: {{count}}",
+    heartbeatCount_many: "النبضات الدورية: {{count}}",
+    heartbeatCount_other: "النبضات الدورية: {{count}}",
     statusBucket: {
       needsInput: "تحتاج إدخالاً",
       failed: "فشل",
@@ -1375,6 +1393,7 @@ export const ar: TranslationResources = {
         services: "الخدمات",
         labels: "التسميات",
         waitingCount: "عدد الانتظار",
+        heartbeats: "النبضات الدورية",
         diff: "إحصائيات الفروق",
         timestamp: "آخر نشاط",
       },
@@ -1394,7 +1413,6 @@ export const ar: TranslationResources = {
     },
     filterEmpty: {
       title: "لا توجد مساحات عمل مطابقة",
-      description: "غيّر عوامل تصفية الشريط الجانبي أو امسحها لعرض مساحات العمل.",
       clear: "مسح عوامل التصفية",
     },
     archived: {
@@ -1405,6 +1423,9 @@ export const ar: TranslationResources = {
     },
     pinned: {
       title: "المثبتة",
+    },
+    plugins: {
+      title: "الإضافات",
     },
     host: {
       noHost: "لا مضيف",
@@ -1417,6 +1438,7 @@ export const ar: TranslationResources = {
       hosts: "المضيفون",
       settings: "إعدادات",
       closeSidebar: "إغلاق الشريط الجانبي",
+      more: "المزيد",
       moreActions: "المزيد من الإجراءات",
     },
     footer: {
@@ -1468,7 +1490,8 @@ export const ar: TranslationResources = {
       },
       empty: {
         title: "لا توجد مشاريع حتى الآن",
-        description: "أضف مشروعًا للبدء",
+        addProjectDescription: "افتح مجلدًا أو مستودعًا",
+        importSessionDescription: "تابع جلسة وكيل سابقة",
       },
     },
     workspace: {
@@ -1802,26 +1825,6 @@ export const ar: TranslationResources = {
       loading: "جارٍ تحميل سجلات البرنامج الخفي...",
       unavailable: "لا توجد سجلات خفية متاحة.",
       loadFailed: "غير قادر على تحميل سجلات البرنامج الخفي:{{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "أضف مشروعًا",
-        description: "افتح مجلدًا على جهازك",
-      },
-      importSession: {
-        title: "جلسة الاستيراد",
-        description: "أحضر جلسات CLI الخارجية الأخيرة",
-      },
-      setupProviders: {
-        title: "موفري الإعداد",
-        description: "قم بتكوين Claude Code و Codex والمزيد",
-      },
-      pairDevice: {
-        title: "إقران الجهاز",
-        description: "قم بتوصيل هاتفك بهذا البرنامج الخفي",
-      },
     },
   },
   projectPicker: {
@@ -2544,6 +2547,7 @@ export const ar: TranslationResources = {
   },
   turnSummary: {
     details: "عرض تفاصيل الجولة",
+    working: "قيد التنفيذ",
     sentBy: "أرسلها {{name}}",
     showMore: "عرض المزيد",
     showLess: "عرض أقل",
@@ -3162,6 +3166,7 @@ export const ar: TranslationResources = {
           midnight: "منتصف الليل",
           claude: "كلود",
           ghostty: "شبحي",
+          nikus: "Nikus",
           pureBlack: "أسود خالص",
           auto: "نظام",
         },
@@ -3188,6 +3193,12 @@ export const ar: TranslationResources = {
           title: "التذييل",
           description:
             "اختر الصفوف التي تظهر أسفل الشريط الجانبي وترتيبها. يظهر «إضافة مشروع» وصف الأيقونات دائمًا",
+        },
+        plugins: {
+          title: "الإضافات",
+        },
+        more: {
+          title: "قائمة المزيد",
         },
         moveUp: "نقل لأعلى",
         moveDown: "نقل لأسفل",
@@ -3899,6 +3910,8 @@ export const ar: TranslationResources = {
         saving: "جارٍ الحفظ...",
         cancel: "يلغي",
       },
+      dangerZone: "منطقة الخطر",
+      removeHint: "يزيل هذا المشروع من Paseo دون حذف الملفات على القرص",
     },
   },
   externalProtocolPrompt: {

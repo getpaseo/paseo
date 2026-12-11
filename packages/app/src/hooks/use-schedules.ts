@@ -33,8 +33,28 @@ export interface UseSchedulesResult {
   isRefetching: boolean;
 }
 
+/** Every host's schedules, read again each time a screen opens. */
 export function useSchedules(): UseSchedulesResult {
+  return useScheduleList(useHosts(), { staleTimeMs: 5_000, refetchOnMount: "always" });
+}
+
+/**
+ * One host's schedules, for a view beside each open agent. Heartbeat sync invalidates the list when
+ * the host reports a change, so opening another agent reads the cache.
+ */
+export function useHostSchedules(serverId: string): UseSchedulesResult {
   const hosts = useHosts();
+  const host = useMemo(
+    () => hosts.filter((entry) => entry.serverId === serverId),
+    [hosts, serverId],
+  );
+  return useScheduleList(host, { staleTimeMs: 60_000, refetchOnMount: true });
+}
+
+function useScheduleList(
+  hosts: ReturnType<typeof useHosts>,
+  freshness: { staleTimeMs: number; refetchOnMount: true | "always" },
+): UseSchedulesResult {
   const runtime = getHostRuntimeStore();
   const hostInputs = useMemo<ScheduleHostInput[]>(
     () => hosts.map((host) => ({ serverId: host.serverId, serverName: host.label })),
@@ -51,7 +71,7 @@ export function useSchedules(): UseSchedulesResult {
     queryKey: [...schedulesQueryKey(serverIds), connectionStatusKey],
     queryFn: () => fetchAggregatedSchedules({ hosts: hostInputs, runtime }),
     dataShape: "list",
-    staleTimeMs: 5_000,
+    ...freshness,
   });
 
   let loadState: AggregateLoadState<AggregatedSchedule>;

@@ -91,4 +91,59 @@ describe("local file attachment store", () => {
     );
     expect(fileSystem.directories.has("file:///cache/preview-assets")).toBe(true);
   });
+
+  it("skips redundant disk writes when a deterministic byte attachment already exists with matching size", async () => {
+    const { fileSystem, store } = createStore();
+    let writes = 0;
+    const origWrite = fileSystem.writeBytes.bind(fileSystem);
+    fileSystem.writeBytes = async (uri, bytes) => {
+      writes += 1;
+      await origWrite(uri, bytes);
+    };
+
+    const payload = new Uint8Array([1, 2, 3, 4, 5]);
+    const first = await store.save({
+      id: "preview_5_abc",
+      mimeType: "image/png",
+      fileName: "scene.png",
+      source: { kind: "bytes", bytes: payload },
+    });
+    const second = await store.save({
+      id: "preview_5_abc",
+      mimeType: "image/png",
+      fileName: "scene.png",
+      source: { kind: "bytes", bytes: payload },
+    });
+
+    expect(writes).toBe(1);
+    expect(second.storageKey).toBe(first.storageKey);
+    expect(second.byteSize).toBe(5);
+  });
+
+  it("finds an existing deterministic attachment and returns null when deleted", async () => {
+    const { store } = createStore();
+    await expect(
+      store.find?.({ id: "daemon-upload-srv-1-up-1", mimeType: "image/png", fileName: "a.png" }),
+    ).resolves.toBeNull();
+
+    const saved = await store.save({
+      id: "daemon-upload-srv-1-up-1",
+      mimeType: "image/png",
+      fileName: "a.png",
+      source: { kind: "bytes", bytes: new Uint8Array([1, 2, 3]) },
+    });
+
+    await expect(
+      store.find?.({ id: "daemon-upload-srv-1-up-1", mimeType: "image/png", fileName: "a.png" }),
+    ).resolves.toMatchObject({
+      id: "daemon-upload-srv-1-up-1",
+      storageKey: saved.storageKey,
+      byteSize: 3,
+    });
+
+    await store.delete({ attachment: saved });
+    await expect(
+      store.find?.({ id: "daemon-upload-srv-1-up-1", mimeType: "image/png", fileName: "a.png" }),
+    ).resolves.toBeNull();
+  });
 });

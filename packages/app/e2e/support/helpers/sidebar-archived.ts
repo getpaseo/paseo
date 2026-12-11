@@ -174,6 +174,13 @@ export function archivedRow(page: Page, workspaceId: string, serverId = getServe
   return page.getByTestId(`sidebar-archived-row-${serverId}:${workspaceId}`);
 }
 
+/** An archived workspace's row in the Command Center's Archived list or search results. */
+export function archivedResult(page: Page, workspaceId: string, serverId = getServerId()): Locator {
+  return page
+    .getByTestId("command-center-panel")
+    .getByTestId(`command-center-workspace-${serverId}:${workspaceId}`);
+}
+
 export function liveRow(page: Page, workspaceId: string): Locator {
   return page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
 }
@@ -208,7 +215,7 @@ export function liveListScrollOffset(page: Page): Promise<number> {
   return liveList(page).evaluate((element) => element.scrollTop);
 }
 
-/** The fade the list dissolves into above Archived while rows run on out of sight under it. */
+/** The fade scrim selector, kept to verify the cut-off fade stays absent. */
 export function listCutOffFade(page: Page): Locator {
   return page.getByTestId("sidebar-list-cut-off-fade");
 }

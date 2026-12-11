@@ -1,5 +1,149 @@
 # Changelog
 
+## 0.21.1 - 2026-12-11
+
+### Fixed
+
+- Fixed Desktop and local CLI on `0.21.0` rejecting the daemon password (and blocking passwordless daemons) when `daemon.listen` uses a non-loopback primary address, and falling back to an explicit password when `local-credential` is rejected ([#12990](https://github.com/getpaseo/paseo/pull/12990))
+
+## 0.21.0 - 2026-12-11
+
+- **Redesigned mobile sidebar:** The mobile sidebar scrolls as one list with bigger floating capsule controls at the bottom for Search, Settings, More, and long-press `+` recent projects. A calmer top header puts the Paseo lockup alongside one-tap Display and Hosts controls, and native phones get a full-screen Command Center and snappier Settings transitions. ([#12668](https://github.com/getpaseo/paseo/pull/12668), [#12855](https://github.com/getpaseo/paseo/pull/12855), [#12870](https://github.com/getpaseo/paseo/pull/12870), [#12872](https://github.com/getpaseo/paseo/pull/12872), [#12897](https://github.com/getpaseo/paseo/pull/12897), [#12959](https://github.com/getpaseo/paseo/pull/12959), [#12772](https://github.com/getpaseo/paseo/pull/12772))
+- **Calmer desktop sidebar and layout:** Core Paseo actions step into a quiet top bar for Search and New workspace with Schedules in the footer, freeing vertical space for your workspaces and plugins. Every built-in theme uses softer three-step borders, and resizes, folds, and Explorer toggles settle in a single frame. ([#12832](https://github.com/getpaseo/paseo/pull/12832), [#12852](https://github.com/getpaseo/paseo/pull/12852), [#12885](https://github.com/getpaseo/paseo/pull/12885), [#12670](https://github.com/getpaseo/paseo/pull/12670))
+- **Waiting status and heartbeats:** Agents waiting on background tasks, subagents, or pull request watches now show a Waiting state and count across the sidebar, tabs, and subagent pills. Workspace rows show quiet heartbeat counts, and an in-chat Heartbeats pill shows when the next check will run. ([#12252](https://github.com/getpaseo/paseo/pull/12252), [#12654](https://github.com/getpaseo/paseo/pull/12654), [#12611](https://github.com/getpaseo/paseo/pull/12611) by [@mb-dev](https://github.com/mb-dev))
+- **Cross-workspace subagent status:** Subagent rows for agents running in another workspace or host now show their workspace, host, pull request, CI checks, and diff stats in place so you can track multi-worktree work without jumping around. ([#12705](https://github.com/getpaseo/paseo/pull/12705))
+- **Archived workspaces and agents:** Recover archived workspaces straight from the docked Archived bar at the bottom of the sidebar, and reopen archived agents from each workspace menu or Command Center instead of the retired History page. ([#12569](https://github.com/getpaseo/paseo/pull/12569), [#12572](https://github.com/getpaseo/paseo/pull/12572), [#12583](https://github.com/getpaseo/paseo/pull/12583))
+- **Collapsible and flat sidebar views:** Fold Pinned, Workspaces, and Archived sections, or set grouping to None for a flat workspace list sorted by Status or Status change. ([#12255](https://github.com/getpaseo/paseo/pull/12255), [#12560](https://github.com/getpaseo/paseo/pull/12560))
+- **Direct New workspace launch:** Opening Paseo or a host with no active workspace now lands directly on New workspace instead of the retired four-card home screen. ([#12873](https://github.com/getpaseo/paseo/pull/12873))
+- **Tool policies on every provider:** Preapprove MCP or provider tools and optionally reject unmatched prompts on every agent provider, including Pi, Antigravity, and plugin providers. ([#12531](https://github.com/getpaseo/paseo/pull/12531))
+- **Required daemon plugins:** Mark critical plugins as required so the daemon refuses to start or stops cleanly if one fails to load or exits. ([#12701](https://github.com/getpaseo/paseo/pull/12701) by [@clkao](https://github.com/clkao))
+- **Plugin SDK additions:** Plugins can now switch their own sidebar views, read host font scales, render project icons, send notifications from agent tools, and return cleanup functions from subscriptions. ([#12882](https://github.com/getpaseo/paseo/pull/12882), [#12883](https://github.com/getpaseo/paseo/pull/12883), [#12587](https://github.com/getpaseo/paseo/pull/12587), [#12585](https://github.com/getpaseo/paseo/pull/12585))
+- **Nikus dark theme:** Bundled from a calm theme [@nikuscs](https://github.com/nikuscs) shared in Discord `#showcase`, Nikus brings warm charcoal surfaces, cream text, and muted gold accents as a built-in dark theme. ([#12813](https://github.com/getpaseo/paseo/pull/12813) by [@nikuscs](https://github.com/nikuscs))
+
+### Security
+
+- Restricted local-credential authentication to direct loopback and local IPC connections, rejecting local credentials on relay, Hub and non-loopback connections ([#12823](https://github.com/getpaseo/paseo/pull/12823) by [@muyeyy](https://github.com/muyeyy))
+- Authenticated agent MCP requests with per-agent capability tokens instead of a shared daemon token and query parameter ([#12599](https://github.com/getpaseo/paseo/pull/12599))
+- Enforced caller permission ceilings and serialized updates when connecting or updating Hub relationship permissions ([#12826](https://github.com/getpaseo/paseo/pull/12826) by [@Brandon168](https://github.com/Brandon168), [@DXlaboratory](https://github.com/DXlaboratory))
+- Sent a SHA-256 key fingerprint instead of the raw daemon pairing public key during Hub enrollment ([#12825](https://github.com/getpaseo/paseo/pull/12825) by [@denis-spirin](https://github.com/denis-spirin), [@DogukanK](https://github.com/DogukanK))
+- Applied daemon-state path guards to automatic and on-demand project icon lookups ([#12818](https://github.com/getpaseo/paseo/pull/12818) by [@muyeyy](https://github.com/muyeyy))
+- Preserved untrusted-source provenance across retained fork pull request branches so checking out or branching off them keeps the setup approval gate active ([#12819](https://github.com/getpaseo/paseo/pull/12819) by [@freedom2132](https://github.com/freedom2132))
+- Resolved bare command names on Windows strictly from `PATH` and restricted `cmd.exe` fallbacks to built-in shell commands ([#12820](https://github.com/getpaseo/paseo/pull/12820) by [@freedom2132](https://github.com/freedom2132), [@Brandon168](https://github.com/Brandon168))
+- Rejected invalid upload frame sequences and verified the final uploaded file size and regular-file type on disk before confirming success ([#12711](https://github.com/getpaseo/paseo/pull/12711) by [@jasonhnd](https://github.com/jasonhnd))
+
+### Added
+
+- Added **Remove project** in Project settings ([#12897](https://github.com/getpaseo/paseo/pull/12897))
+
+### Improved
+
+- Reduced redundant Git, provider and usage subprocess calls in the daemon and bounded long-lived server caches ([#12835](https://github.com/getpaseo/paseo/pull/12835))
+- Accelerated opening image-heavy chats on Android by decoding binary WebSocket payloads natively, deduplicating cached previews and reading image dimensions without full bitmap decodes on the UI thread ([#12714](https://github.com/getpaseo/paseo/pull/12714))
+- Reduced background UI updates in the app shell and sidebar by isolating overlay subscriptions, lazy-mounting closed sheets and skipping sidebar work while the drawer is closed ([#12869](https://github.com/getpaseo/paseo/pull/12869), [#12867](https://github.com/getpaseo/paseo/pull/12867), [#12863](https://github.com/getpaseo/paseo/pull/12863))
+- Replaced bordered sidebar empty-state cards with borderless action rows aligned to workspace rows ([#12853](https://github.com/getpaseo/paseo/pull/12853))
+- Rendered the desktop sidebar Usage row at its settled height from the first frame using a skeleton placeholder while connecting, and offered Usage once in the footer ([#12598](https://github.com/getpaseo/paseo/pull/12598))
+- Matched sidebar section title font weight to sidebar navigation items ([#12651](https://github.com/getpaseo/paseo/pull/12651))
+- Spaced workspace row badges evenly without separator dots ([#12577](https://github.com/getpaseo/paseo/pull/12577))
+
+### Changed
+
+- Removed the global **History** page in favor of the sidebar **Archived** section and workspace-scoped **Archived agents**, redirecting legacy `/sessions` links to the host or workspace view ([#12583](https://github.com/getpaseo/paseo/pull/12583))
+
+### Plugins
+
+- Returned `{ status: "suppressed", reason: "focused" }` from `server.notifications.send` without consuming the deduplication key when the user is already viewing that agent ([#12586](https://github.com/getpaseo/paseo/pull/12586))
+- Added `@types/node` to `paseo plugin init` scaffolds and a `--server-only` flag for daemon-only plugins ([#12566](https://github.com/getpaseo/paseo/pull/12566))
+- Made plugin schemas and client contribution validation forward-compatible so unrecognized future fields or contributions warn and skip only the affected item ([#12874](https://github.com/getpaseo/paseo/pull/12874))
+- Preserved `requirements.app` and Git `artifact.tag` in plugin registry listings, displayed `requirements.app` in the app gallery and resolved registry categories dynamically ([#12881](https://github.com/getpaseo/paseo/pull/12881))
+- Anchored client plugin lifetimes, queries and active subscriptions to the host ID so plugins stay mounted across connection failovers and swaps ([#12827](https://github.com/getpaseo/paseo/pull/12827))
+- Fixed the selected plugin theme falling back to the System theme on app start and disconnects while plugin catalogs load ([#6524](https://github.com/getpaseo/paseo/pull/6524) by [@truelecter](https://github.com/truelecter))
+- Fixed plugin ACP providers keeping a permission request pending after the agent marks its tool call `completed` or `failed` ([#12720](https://github.com/getpaseo/paseo/pull/12720) by [@KYN4](https://github.com/KYN4))
+- Fixed `Cmd+L` failing to focus an embedded `<AgentChat>` composer on a plugin screen before clicking inside it ([#12709](https://github.com/getpaseo/paseo/pull/12709) by [@omercnet](https://github.com/omercnet))
+
+### Fixed
+
+- Fixed **Reload agent** reporting history divergence and skipping external turns on Claude Code sessions after switching models through Paseo ([#12896](https://github.com/getpaseo/paseo/pull/12896))
+- Fixed finished Claude Code background subagents ending on `SubagentHandback` staying marked as **Running** after session replay when the parent transcript has no completion notice ([#12802](https://github.com/getpaseo/paseo/pull/12802))
+- Fixed Claude Code sessions forked in Claude Desktop being hidden from **Import session** or opening the parent transcript instead of their own turns ([#12773](https://github.com/getpaseo/paseo/pull/12773))
+- Fixed re-importing an archived foreground session skipping newer turns added externally on disk ([#12774](https://github.com/getpaseo/paseo/pull/12774))
+- Fixed `AbortSignal` listener leaks, redundant subagent HTTP polling and daemon worker out-of-memory crashes on OpenCode v2 sessions with multiple active or historical subagents ([#12828](https://github.com/getpaseo/paseo/pull/12828))
+- Fixed idle runtime cleanup failing to collect settled `error`-state agents and blocking cleanup of their idle parent sessions ([#12842](https://github.com/getpaseo/paseo/pull/12842) by [@sheng143998](https://github.com/sheng143998))
+- Fixed idle agents with active pull request or merge request watches appearing finished instead of showing **Waiting** status ([#12652](https://github.com/getpaseo/paseo/pull/12652))
+- Fixed queued message promotions causing chat layout jumps, idle flashes and attaching the first queued message's images to later text-only messages in the same batch ([#12571](https://github.com/getpaseo/paseo/pull/12571))
+- Fixed clicking a `paseo://` link to an archived agent failing to keep its tab open ([#12661](https://github.com/getpaseo/paseo/pull/12661))
+- Fixed `daemon-worker` spinning at ~100% of one CPU core on Windows after a watched workspace or project directory is deleted ([#12786](https://github.com/getpaseo/paseo/pull/12786) by [@matchy233](https://github.com/matchy233))
+- Fixed large working trees exceeding 250,000 entries on Windows and macOS permanently falling back to Git polling and rescanning repeatedly ([#11399](https://github.com/getpaseo/paseo/pull/11399) by [@alchemyyy](https://github.com/alchemyyy), [@jamescordrey-ops](https://github.com/jamescordrey-ops))
+- Fixed Windows repositories getting duplicate `.git` metadata watchers when workspace paths differ only in letter case ([#12286](https://github.com/getpaseo/paseo/pull/12286) by [@stv1024](https://github.com/stv1024))
+- Fixed `paseo daemon start` and worker restarts opening a visible console window on Windows ([#12418](https://github.com/getpaseo/paseo/pull/12418) by [@ArcticLampyrid](https://github.com/ArcticLampyrid), [@vrckstr](https://github.com/vrckstr))
+- Fixed the **Files** panel hiding readable sibling entries when one item in a directory returns `EACCES` or `EPERM` ([#12388](https://github.com/getpaseo/paseo/pull/12388))
+- Fixed launching Paseo Desktop with a folder path dropping or misrouting the folder before host startup and connection completed ([#12663](https://github.com/getpaseo/paseo/pull/12663) by [@matchy233](https://github.com/matchy233))
+- Fixed clicking an agent's Markdown link to a file or folder path containing spaces doing nothing ([#12784](https://github.com/getpaseo/paseo/pull/12784) by [@sj58320](https://github.com/sj58320))
+- Fixed clicking an image inside a Markdown table header or cell failing to open the image viewer on web and desktop ([#12808](https://github.com/getpaseo/paseo/pull/12808))
+- Fixed tapping a diff line on touch web immediately dismissing the newly opened review comment sheet ([#12910](https://github.com/getpaseo/paseo/pull/12910))
+- Fixed swiping left to close the mobile sidebar scrolling the sidebar list on the same touch on Android and iOS ([#12958](https://github.com/getpaseo/paseo/pull/12958))
+- Fixed the tool call sheet's error output sitting behind the Android navigation bar ([#12936](https://github.com/getpaseo/paseo/pull/12936))
+- Fixed question forms overwriting answers when two questions share the same header ([#12907](https://github.com/getpaseo/paseo/pull/12907) by [@puchkoff](https://github.com/puchkoff))
+- Fixed settings rows crushing labels or wrapping controls prematurely on narrow mobile and desktop split-pane widths ([#12830](https://github.com/getpaseo/paseo/pull/12830))
+- Fixed opening the sidebar drawer over **Settings** on compact layouts navigating back to the underlying workspace ([#12858](https://github.com/getpaseo/paseo/pull/12858))
+- Fixed sidebar archive Undo toasts and selection bars jumping downward on the first frame of fade-out on Android ([#12812](https://github.com/getpaseo/paseo/pull/12812))
+- Fixed the bundled `paseo` skill naming `featureValues` instead of `options` and omitting `systemPrompt` for `list_profiles` profile fields ([#12076](https://github.com/getpaseo/paseo/pull/12076) by [@puchkoff](https://github.com/puchkoff))
+
+## 0.20.3 - 2026-12-09
+
+### Added
+
+- Added pinning for usage balances such as Claude extra usage, Codex credits and OpenRouter spend, with the sidebar usage summary wrapping onto a second line when they do not fit ([#12518](https://github.com/getpaseo/paseo/pull/12518))
+- Added the MCP server and tool name to MCP tool calls and approval cards for Claude, Codex, OpenCode, Pi, OMP and ACP providers such as Antigravity ([#12492](https://github.com/getpaseo/paseo/pull/12492))
+
+### Improved
+
+- Improved Android dictation transcripts by recording in speech-recognition mode instead of voice-call mode ([#12660](https://github.com/getpaseo/paseo/pull/12660))
+- Sped up opening and reloading long Claude sessions with many tool calls ([#12467](https://github.com/getpaseo/paseo/pull/12467) by [@SirisZheng](https://github.com/SirisZheng))
+- Sped up Pi and OMP session listing in Import session by skipping session files from other workspaces ([#12507](https://github.com/getpaseo/paseo/pull/12507) by [@royenheart](https://github.com/royenheart))
+- Kept the last usage reading on screen instead of an error while a usage source is briefly rate limited, and polled Claude usage less often ([#12346](https://github.com/getpaseo/paseo/pull/12346))
+
+### Changed
+
+- Changed the docked sidebar to open a workspace when you press the mouse button instead of when you release it ([#12323](https://github.com/getpaseo/paseo/pull/12323))
+- Changed the `list_agents` and `list_workspaces` MCP tools to return short, searchable results from the whole host, with full workspace details in the new `inspect_workspace` tool ([#12224](https://github.com/getpaseo/paseo/pull/12224))
+
+### Plugins
+
+- Added `client.addChatFooterItem` so plugins can render items at the bottom of an agent chat ([#12336](https://github.com/getpaseo/paseo/pull/12336) by [@RRD-dev](https://github.com/RRD-dev), [@luoph](https://github.com/luoph))
+- Fixed parent agents waking for a child's permission request that a plugin already answered ([#12625](https://github.com/getpaseo/paseo/pull/12625) by [@revitteth](https://github.com/revitteth))
+- Fixed one agent's plugin notifications deduplicating or rate limiting another agent's notifications ([#12565](https://github.com/getpaseo/paseo/pull/12565))
+- Fixed plugins restarting after browser Back or Forward navigation on web ([#11916](https://github.com/getpaseo/paseo/pull/11916) by [@tomgrin10](https://github.com/tomgrin10))
+
+### Fixed
+
+- Fixed Codex agents refusing new prompts after a Stop that Codex did not finish, and made a second Stop end the stuck Codex process ([#12505](https://github.com/getpaseo/paseo/pull/12505) by [@michaelmwu](https://github.com/michaelmwu), [@thomasvan](https://github.com/thomasvan))
+- Fixed the app ignoring OS light and dark changes on web and desktop after switching back to the System theme ([#12563](https://github.com/getpaseo/paseo/pull/12563))
+- Fixed opening a workspace from History or New workspace on web and desktop jumping back to the previous workspace ([#12521](https://github.com/getpaseo/paseo/pull/12521))
+- Fixed display math rendering as raw TeX split into headings and lists when a line in the formula is `=` or starts with `+` ([#12556](https://github.com/getpaseo/paseo/pull/12556) by [@sj58320](https://github.com/sj58320))
+- Fixed the Context window hover card staying on screen after switching tabs ([#11264](https://github.com/getpaseo/paseo/pull/11264) by [@Kel077](https://github.com/Kel077))
+- Fixed long commit lists in Changes overflowing the panel instead of scrolling ([#11176](https://github.com/getpaseo/paseo/pull/11176) by [@HuyNong](https://github.com/HuyNong))
+- Fixed the review `+` appearing on a pinned file header in the Changes diff ([#12272](https://github.com/getpaseo/paseo/pull/12272) by [@ykakade](https://github.com/ykakade))
+- Fixed dragging a tab over a browser page in Desktop losing the drag, so dropping it there now splits the pane ([#12378](https://github.com/getpaseo/paseo/pull/12378))
+- Fixed the file explorer listing symlinked folders, such as `/tmp` on macOS, as files ([#12503](https://github.com/getpaseo/paseo/pull/12503) by [@2214962083](https://github.com/2214962083))
+- Fixed Add project search returning nothing until timeout when it reaches a folder whose read never returns, such as a dead network mount ([#11690](https://github.com/getpaseo/paseo/pull/11690))
+- Fixed OpenCode v2 agents running Paseo tools without asking when an `ask` permission rule applies ([#12447](https://github.com/getpaseo/paseo/pull/12447))
+- Fixed Codex commands that exit with a nonzero code showing `Tool call failed` instead of the exit code ([#8537](https://github.com/getpaseo/paseo/pull/8537) by [@3ae3ae](https://github.com/3ae3ae))
+- Fixed a denied Codex command or patch showing two failed rows in the chat ([#12374](https://github.com/getpaseo/paseo/pull/12374) by [@ragokan](https://github.com/ragokan))
+- Fixed Codex offering a reasoning effort that the selected model does not support ([#12406](https://github.com/getpaseo/paseo/pull/12406) by [@pumpkinzomb](https://github.com/pumpkinzomb))
+- Fixed reloading a Codex agent failing before its first prompt ([#12401](https://github.com/getpaseo/paseo/pull/12401) by [@Ben-Daming](https://github.com/Ben-Daming))
+- Fixed archived Codex agents showing thinking `auto` instead of their saved level after their history is read ([#12459](https://github.com/getpaseo/paseo/pull/12459) by [@camerontaylor](https://github.com/camerontaylor))
+- Fixed Thinking panels growing by a blank line before the next paragraph streams in ([#12385](https://github.com/getpaseo/paseo/pull/12385) by [@squizzi](https://github.com/squizzi))
+- Fixed voice playback running slow and low when an OpenAI-compatible TTS server returns PCM audio at a sample rate other than 24 kHz ([#12627](https://github.com/getpaseo/paseo/pull/12627) by [@attacco](https://github.com/attacco))
+- Fixed Create MR reporting a failure on self-managed GitLab instances that return merge request URLs without `/-/` ([#12597](https://github.com/getpaseo/paseo/pull/12597))
+- Fixed failed worktree setup commands with large output writing huge lines to the daemon log ([#12525](https://github.com/getpaseo/paseo/pull/12525))
+- Fixed archiving a worktree leaving its empty folder behind after a Git error ([#12476](https://github.com/getpaseo/paseo/pull/12476))
+- Fixed February 29 schedules failing to save when the next leap day is more than a year away ([#12420](https://github.com/getpaseo/paseo/pull/12420) by [@Mar-garet](https://github.com/Mar-garet))
+- Fixed archived background and internal agents appearing in Import session ([#12352](https://github.com/getpaseo/paseo/pull/12352) by [@xluos](https://github.com/xluos))
+- Fixed Import session requesting the previous page size after the search or folder changes ([#12416](https://github.com/getpaseo/paseo/pull/12416) by [@royenheart](https://github.com/royenheart))
+- Fixed retired `paseo-loop` skill copies staying installed by offering to remove them when you save Choose skills ([#12475](https://github.com/getpaseo/paseo/pull/12475) by [@ragokan](https://github.com/ragokan))
+- Fixed untranslated launch options, daemon stop warning and settings strings in Korean ([#12371](https://github.com/getpaseo/paseo/pull/12371) by [@abruption](https://github.com/abruption))
+- Fixed failed agent creation reporting error code `unknown` instead of the specific error code ([#12485](https://github.com/getpaseo/paseo/pull/12485))
+
 ## 0.20.2 - 2026-12-08
 
 ### Fixed

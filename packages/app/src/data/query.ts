@@ -12,6 +12,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { useLayoutEffect, useRef } from "react";
 
 type QueryFnOption<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = NonNullable<
   UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>["queryFn"]
@@ -64,10 +65,46 @@ export function useFetchQuery<
   return useQuery(fetchQueryOptions(input), queryClient);
 }
 
+export type FetchQueriesInput<TData> = FetchQueryInput<TData, Error, TData, QueryKey> & {
+  /**
+   * Slot identity that retains the last resolved non-placeholder data across `queryKey` changes.
+   * `useQueries` matches observers by `queryHash`, so changing `queryKey` creates a fresh
+   * `QueryObserver` whose `keepPreviousData` receives no prior query; keying the slot here keeps
+   * SWR continuity without flashing empty while the next query loads.
+   */
+  retainKey?: string;
+};
+
 export function useFetchQueries<TData>(
-  inputs: FetchQueryInput<TData, Error, TData, QueryKey>[],
+  inputs: FetchQueriesInput<TData>[],
 ): UseQueryResult<TData, Error>[] {
-  return useQueries({ queries: inputs.map((input) => fetchQueryOptions(input)) });
+  const retainedRef = useRef<Map<string, TData>>(new Map());
+  const results = useQueries({
+    queries: inputs.map((input) => {
+      const { retainKey, ...queryInput } = input;
+      const options = fetchQueryOptions(queryInput);
+      const retained =
+        retainKey && queryInput.enabled !== false ? retainedRef.current.get(retainKey) : undefined;
+      if (retained === undefined) return options;
+      return { ...options, placeholderData: retained };
+    }),
+  });
+  useLayoutEffect(() => {
+    const activeKeys = new Set<string>();
+    for (let index = 0; index < inputs.length; index += 1) {
+      const input = inputs[index];
+      if (!input?.retainKey || input.enabled === false) continue;
+      activeKeys.add(input.retainKey);
+      const result = results[index];
+      if (result?.data !== undefined && !result.isPlaceholderData) {
+        retainedRef.current.set(input.retainKey, result.data);
+      }
+    }
+    for (const key of retainedRef.current.keys()) {
+      if (!activeKeys.has(key)) retainedRef.current.delete(key);
+    }
+  }, [inputs, results]);
+  return results;
 }
 
 export function replicaQueryOptions<
