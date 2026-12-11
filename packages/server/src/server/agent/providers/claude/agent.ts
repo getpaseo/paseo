@@ -53,6 +53,7 @@ import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
+  claudeManifestModelSupportsAdaptiveThinking,
   claudeManifestModelSupportsUltracode,
   parseClaudeCodeVersion,
   resolveClaudeDisabledThinkingForModel,
@@ -614,6 +615,18 @@ function assertClaudeThinkingOptionSupported(
   throw new Error(
     `Thinking option '${thinkingOptionId}' is not available for model '${modelId ?? "default"}'`,
   );
+}
+
+function sameClaudeThinkingConfig(
+  left: ClaudeOptions["thinking"],
+  right: ClaudeOptions["thinking"],
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.type !== right.type) return false;
+  if (left.type === "adaptive" && right.type === "adaptive") {
+    return left.display === right.display;
+  }
+  return true;
 }
 
 interface ClaudeOptionsLogSummary {
@@ -3144,9 +3157,13 @@ class ClaudeAgentSession implements AgentSession {
       typeof modelId === "string" && modelId.trim().length > 0 ? modelId.trim() : null;
     const activeQuery = await this.ensureQuery();
     const previousUltracode = this.resolveUltracodeSetting();
+    const previousThinking = this.resolveThinkingConfig().thinking;
     await activeQuery.setModel(normalizedModelId ?? undefined);
     this.config.model = normalizedModelId ?? undefined;
     this.reconcileThinkingOptionForModel(normalizedModelId);
+    if (!sameClaudeThinkingConfig(previousThinking, this.resolveThinkingConfig().thinking)) {
+      this.queryRestartNeeded = true;
+    }
     const ultracode = this.resolveUltracodeSetting();
     if (previousUltracode !== ultracode && this.config.providerOptions.ultracode !== undefined) {
       await activeQuery.applyFlagSettings({ ultracode: ultracode ?? false });
@@ -4235,6 +4252,12 @@ class ClaudeAgentSession implements AgentSession {
       return {
         thinking: { type: "adaptive", display: "summarized" },
         effort: thinkingOptionId,
+      };
+    }
+    if (claudeManifestModelSupportsAdaptiveThinking(this.config.model)) {
+      return {
+        thinking: { type: "adaptive", display: "summarized" },
+        effort: undefined,
       };
     }
     return { thinking: undefined, effort: undefined };
