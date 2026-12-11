@@ -63,6 +63,21 @@ describe("trackAgentCreation", () => {
     await expect(creation.ready).rejects.toThrow("provider unavailable");
   });
 
+  it("leaves no unhandled rejection when a caller awaits only the result", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const { creation, fail } = controlledCreation();
+      fail(new Error("workspace provisioning failed"));
+
+      await expect(creation.result).rejects.toThrow("workspace provisioning failed");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("keeps the handed-over agent when creation fails after it", async () => {
     const { creation, emit, fail } = controlledCreation();
     emit(creationEvent("agent_ready", agentPayload("agent-new")));

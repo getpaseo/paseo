@@ -6879,11 +6879,23 @@ describe("ACP deferred startup", () => {
     return [process.execPath, fakeAgentPath, JSON.stringify(scenario)];
   }
 
-  async function openDeferred(scenario: Record<string, unknown>): Promise<AgentSession> {
-    const client = new GenericACPAgentClient({ logger, command: fakeAgent(scenario) });
-    const session = await client.createSession({ provider: "acp", cwd: root }, undefined, {
-      deferStartup: true,
+  async function openDeferred(
+    scenario: Record<string, unknown>,
+    config: Partial<AgentSessionConfig> = {},
+    clientOptions: { startupTimeoutMs?: number } = {},
+  ): Promise<AgentSession> {
+    const client = new GenericACPAgentClient({
+      logger,
+      command: fakeAgent(scenario),
+      ...clientOptions,
     });
+    const session = await client.createSession(
+      { provider: "acp", cwd: root, ...config },
+      undefined,
+      {
+        deferStartup: true,
+      },
+    );
     sessions.push(session);
     return session;
   }
@@ -6914,6 +6926,99 @@ describe("ACP deferred startup", () => {
     await expect(turn).resolves.toMatchObject({ finalText: "ok:hello" });
     expect(session.describePersistence()?.sessionId).toBe("session-1");
     expect(events[0]).toEqual({ type: "thread_started", provider: "acp", sessionId: "session-1" });
+  });
+
+  test("startup applies a requested thinking level that differs from the session's", async () => {
+    const thought = {
+      id: "thought",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "low",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    };
+    const session = await openDeferred(
+      { options: [thought], echo: true },
+      { thinkingOptionId: "high" },
+    );
+
+    await expect(session.run("hello")).resolves.toMatchObject({ finalText: "ok:hello" });
+    expect((await session.getRuntimeInfo()).thinkingOptionId).toBe("high");
+  });
+
+  test("a startup that does not finish in time fails, and calls waiting on it fail too", async () => {
+    const session = await openDeferred(
+      { newSession: { holdUntil: gate } },
+      {},
+      { startupTimeoutMs: 200 },
+    );
+
+    await expect(session.setMode("plan")).rejects.toThrow("did not finish starting within 200ms");
+    await expect(session.startTurn("hello")).rejects.toThrow("did not finish starting");
+  });
+
+  test("a provider that exits while startup applies the requested options fails the startup", async () => {
+    const thought = {
+      id: "thought",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "low",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    };
+    const session = await openDeferred(
+      { options: [thought], onWrite: "exit" },
+      { thinkingOptionId: "high" },
+    );
+
+    await expect(session.startTurn("hello")).rejects.toThrow("ACP agent process exited");
+  });
+
+  test("a second close waits for the teardown the first one started", async () => {
+    const session = await openDeferred({ echo: true, closeDelayMs: 300 });
+    await expect(session.run("hello")).resolves.toMatchObject({ finalText: "ok:hello" });
+
+    let firstClosed = false;
+    const first = session.close().then(() => {
+      firstClosed = true;
+      return firstClosed;
+    });
+    await session.close();
+
+    expect(firstClosed).toBe(true);
+    await first;
+  });
+
+  test("an option write that answers after the startup deadline reports nothing", async () => {
+    const thought = {
+      id: "thought",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "low",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    };
+    const session = await openDeferred(
+      { options: [thought], writeDelayMs: 300, closeDelayMs: 1_000 },
+      { thinkingOptionId: "high" },
+      { startupTimeoutMs: 100 },
+    );
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await expect(session.startTurn("hello")).rejects.toThrow("did not finish starting");
+    await session.close();
+
+    expect(events.map((event) => event.type)).not.toContain("thinking_option_changed");
   });
 
   test("an interrupt cancels a turn that is waiting for startup", async () => {

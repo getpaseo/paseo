@@ -235,7 +235,9 @@ export async function createAgentCommand(
       phasesMs: {
         resolved: resolvedMs,
         created: createdMs,
-        ...(resolved.prompt !== undefined ? { initialPromptStarted: elapsedMs() } : {}),
+        ...(resolved.prompt !== undefined
+          ? { [initialPromptStarted ? "initialPromptStarted" : "initialPromptFailed"]: elapsedMs() }
+          : {}),
       },
     },
     "agent.create.command_timing",

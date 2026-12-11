@@ -2,13 +2,16 @@
 //   options: the session's config options
 //   answers: { [configId]: value } the agent ends up with instead of the requested value
 //   onWrite: "notify-first" sends config_option_update before answering the write;
-//            "notify-then-reject" does the same and then fails the write
+//            "notify-then-reject" does the same and then fails the write;
+//            "exit" exits the process without answering
 //   moves:   { [configId]: { [id]: value } } writes that also move another select, announced
 //            by a config_option_update after the write is answered
 //   adds:    { [configId]: option[] } writes that make more selects appear, announced the same way
 //   newSession: { holdUntil?: path, error?: message } session/new answers once the file at
 //            holdUntil exists, and fails with error when one is given
 //   echo:    prompts answer with an agent message "ok:<prompt text>"
+//   writeDelayMs: config option writes answer after this delay
+//   closeDelayMs: advertise session/close, and answer it after this delay
 import { existsSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Readable, Writable } from "node:stream";
@@ -27,7 +30,11 @@ const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(proce
 export const connection = new AgentSideConnection(
   (agentConnection) => ({
     async initialize() {
-      return { protocolVersion: 1, agentCapabilities: {} };
+      return {
+        protocolVersion: 1,
+        agentCapabilities:
+          scenario.closeDelayMs === undefined ? {} : { sessionCapabilities: { close: {} } },
+      };
     },
     async newSession() {
       const hold = scenario.newSession?.holdUntil;
@@ -38,6 +45,8 @@ export const connection = new AgentSideConnection(
       return { sessionId: "session-1", modes: null, models: null, configOptions: options };
     },
     async setSessionConfigOption({ sessionId, configId, value }) {
+      if (scenario.onWrite === "exit") process.exit(3);
+      if (scenario.writeDelayMs) await sleep(scenario.writeDelayMs);
       set(configId, scenario.answers?.[configId] ?? value);
       const announce = () =>
         agentConnection.sessionUpdate({
@@ -75,6 +84,10 @@ export const connection = new AgentSideConnection(
       return { stopReason: "end_turn" };
     },
     async cancel() {},
+    async unstable_closeSession() {
+      await sleep(scenario.closeDelayMs ?? 0);
+      return {};
+    },
   }),
   stream,
 );

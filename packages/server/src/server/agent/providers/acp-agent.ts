@@ -366,6 +366,10 @@ const ACP_INTERRUPT_GRACE_MS = 10_000;
 const ACP_INTERRUPT_KILL_GRACE_MS = 2_000;
 const ACP_IMPORT_HISTORY_LOAD_TIMEOUT_MS = 30_000;
 const ACP_IMPORT_HISTORY_BUDGET_MS = 60_000;
+// A deferred startup holds every call that needs the session, and the agent manager runs some of
+// them in the agent's lifecycle lane, ahead of close. Without a bound, a provider that never
+// answers session/new would keep the agent from closing.
+const ACP_DEFERRED_STARTUP_TIMEOUT_MS = 120_000;
 
 /**
  * An ACP agent publishes its slash-command inventory incrementally. Wait this
@@ -509,6 +513,8 @@ interface ACPAgentClientOptions {
   initialCommandsWaitTimeoutMs?: number;
   interruptGraceMs?: number;
   interruptKillGraceMs?: number;
+  /** How long a deferred startup may take before the session fails. */
+  startupTimeoutMs?: number;
   terminateProcess?: ProcessTerminator;
   now?: () => number;
 }
@@ -550,6 +556,7 @@ interface ACPAgentSessionOptions {
   initialCommandsWaitTimeoutMs?: number;
   interruptGraceMs?: number;
   interruptKillGraceMs?: number;
+  startupTimeoutMs?: number;
   terminateProcess?: ProcessTerminator;
 }
 
@@ -1114,6 +1121,7 @@ export class ACPAgentClient implements AgentClient {
   private readonly initialCommandsWaitTimeoutMs: number;
   private readonly interruptGraceMs?: number;
   private readonly interruptKillGraceMs?: number;
+  private readonly startupTimeoutMs?: number;
   private readonly extensionCommandsParser?: ACPExtensionCommandsParser;
   private readonly importPromptCache = new Map<string, ACPImportPromptCacheEntry>();
   private readonly now: () => number;
@@ -1150,6 +1158,7 @@ export class ACPAgentClient implements AgentClient {
     this.initialCommandsWaitTimeoutMs = options.initialCommandsWaitTimeoutMs ?? 1500;
     this.interruptGraceMs = options.interruptGraceMs;
     this.interruptKillGraceMs = options.interruptKillGraceMs;
+    this.startupTimeoutMs = options.startupTimeoutMs;
     this.extensionCommandsParser = options.extensionCommandsParser;
     this.now = options.now ?? Date.now;
   }
@@ -1202,6 +1211,7 @@ export class ACPAgentClient implements AgentClient {
         initialCommandsWaitTimeoutMs: this.initialCommandsWaitTimeoutMs,
         interruptGraceMs: this.interruptGraceMs,
         interruptKillGraceMs: this.interruptKillGraceMs,
+        startupTimeoutMs: this.startupTimeoutMs,
         terminateProcess: this.terminateProcess,
       },
     );
@@ -2143,6 +2153,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private retiredAfterInterrupt = false;
   private fallbackAssistantMessageId: string | null = null;
   private closed = false;
+  /** Every close() caller waits for the same teardown, so nothing reopens over a live process. */
+  private closing: Promise<void> | null = null;
   private streamFailure: ProviderStreamLimitError | null = null;
   private streamFailurePromise: Promise<never> | null = null;
   private historyPending = false;
@@ -2151,6 +2163,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private bootstrapThreadEventPending = false;
   private readonly interruptGraceMs: number;
   private readonly interruptKillGraceMs: number;
+  private readonly startupTimeoutMs: number;
   private readonly terminateProcess: ProcessTerminator;
   private startup: ACPSessionStartup = { status: "ready" };
   /** A turn waiting for a deferred startup, which an interrupt cancels. */
@@ -2162,6 +2175,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.provider = options.provider;
     this.interruptGraceMs = options.interruptGraceMs ?? ACP_INTERRUPT_GRACE_MS;
     this.interruptKillGraceMs = options.interruptKillGraceMs ?? ACP_INTERRUPT_KILL_GRACE_MS;
+    this.startupTimeoutMs = options.startupTimeoutMs ?? ACP_DEFERRED_STARTUP_TIMEOUT_MS;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
     this.baseCapabilities = { ...options.capabilities };
     this.logger = options.logger.child({ module: "agent", provider: options.provider });
@@ -2252,11 +2266,24 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async completeStartup(resolveReady: () => void): Promise<void> {
+    const opening = this.openNewSession();
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      deadline = setTimeout(() => {
+        reject(
+          new Error(`${this.provider} did not finish starting within ${this.startupTimeoutMs}ms`),
+        );
+      }, this.startupTimeoutMs);
+    });
     try {
-      await this.openNewSession();
+      await Promise.race([opening, timedOut]);
     } catch (error) {
+      // Past the deadline, closing the session ends the open still in flight.
+      opening.catch(() => undefined);
       await this.failStartup(error);
       return;
+    } finally {
+      clearTimeout(deadline);
     }
     if (this.closed) return;
     this.startup = { status: "ready" };
@@ -2295,7 +2322,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     for (const update of this.earlySessionUpdates.splice(0)) {
       await this.sessionUpdate(update);
     }
-    await this.applyConfiguredOverrides();
+    // The overrides write to the provider too, and the SDK leaves those pending if it exits.
+    await Promise.race([
+      this.applyConfiguredOverrides(),
+      ...(spawned.processExit ? [spawned.processExit] : []),
+    ]);
   }
 
   private async failStartup(error: unknown): Promise<void> {
@@ -2315,6 +2346,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       });
     }
     if (startup.status === "starting") startup.fail(failure);
+    // The failure is the session's last word: an option write still in flight during shutdown
+    // must not report a change on the failed agent.
+    this.subscribers.clear();
     try {
       await this.close();
     } catch (closeError) {
@@ -2948,6 +2982,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {
     await this.waitForStartup();
+    await this.writeThinkingOption(thinkingOptionId);
+  }
+
+  /** Startup applies the configured level through here: waiting for startup would wait on itself. */
+  private async writeThinkingOption(thinkingOptionId: string | null): Promise<void> {
     this.assertSessionUsable();
     if (!this.connection || !this.sessionId) {
       throw new Error("ACP session not initialized");
@@ -3380,10 +3419,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     );
   }
 
-  async close(): Promise<void> {
-    if (this.closed) {
-      return;
-    }
+  close(): Promise<void> {
+    this.closing ??= this.tearDown();
+    return this.closing;
+  }
+
+  private async tearDown(): Promise<void> {
     this.closed = true;
     this.activeTurn?.resolveSettled();
     this.activeTurn = null;
@@ -3946,7 +3987,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
 
     try {
-      await this.setThinkingOption(requested);
+      await this.writeThinkingOption(requested);
     } catch (error) {
       if (!this.initialHandle || this.thinkingOptionWriter || !isACPInvalidParams(error)) {
         throw error;

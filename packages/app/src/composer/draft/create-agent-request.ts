@@ -45,6 +45,8 @@ export function trackAgentCreation(
     settleReady = resolve;
     failReady = reject;
   });
+  // Nothing awaits `ready` when creation fails before a draft tab mounts to take it over.
+  ready.catch(() => undefined);
   const result = start((snapshot) => {
     if (snapshot.agent && AGENT_REGISTERED_PHASES.has(snapshot.phase)) settleReady(snapshot.agent);
   });
