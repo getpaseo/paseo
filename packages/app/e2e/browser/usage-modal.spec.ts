@@ -60,6 +60,7 @@ test.use({
     XDG_DATA_HOME: emptyHome,
     PI_CODING_AGENT_DIR: emptyHome,
     COPILOT_TOKEN: "",
+    GH_TOKEN: "",
     GITHUB_TOKEN: "",
     GITHUB_PAT: "",
     CURSOR_ACCESS_TOKEN: "",
