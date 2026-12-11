@@ -3,12 +3,16 @@ import type { PluginConnectedHostsSource } from "./source";
 
 interface PluginHostsRuntime {
   getHosts(): readonly { serverId: string }[];
-  getSnapshot(serverId: string): { connectionStatus: string } | null | undefined;
-  subscribeAll(listener: () => void): () => void;
+  getSnapshot?(serverId: string): { connectionStatus: string } | null | undefined;
+  subscribeAll?(listener: () => void): () => void;
   subscribeHostList(listener: () => void): () => void;
   acquireDirectoryDemand(serverId: string): () => void;
 }
 
+/**
+ * Exposes all configured servers to plugin client-state hooks so cached workspaces,
+ * agents, and projects stay readable across transient disconnects and failovers.
+ */
 export function createConnectedPluginHosts(
   getRuntime: () => PluginHostsRuntime,
 ): PluginConnectedHostsSource {
@@ -19,10 +23,7 @@ export function createConnectedPluginHosts(
   const source: PluginConnectedHostsSource = {
     getSnapshot() {
       const runtime = getRuntime();
-      const next = runtime
-        .getHosts()
-        .filter((host) => runtime.getSnapshot(host.serverId)?.connectionStatus === "online")
-        .map((host) => host.serverId);
+      const next = runtime.getHosts().map((host) => host.serverId);
       if (next.length !== snapshot.length || next.some((id, index) => id !== snapshot[index]))
         snapshot = Object.freeze(next);
       return snapshot;
@@ -48,11 +49,9 @@ export function createConnectedPluginHosts(
           reconcile();
           for (const subscriber of listeners) subscriber();
         };
-        const releaseRuntime = runtime.subscribeAll(notify);
         const releaseHosts = runtime.subscribeHostList(notify);
         reconcile();
         release = () => {
-          releaseRuntime();
           releaseHosts();
           for (const releaseDemand of demands.values()) releaseDemand();
           demands.clear();

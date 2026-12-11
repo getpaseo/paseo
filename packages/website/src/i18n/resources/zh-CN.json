@@ -397,8 +397,7 @@
       "openSource": "开源理念"
     },
     "closingCta": {
-      "eyebrow": "开始使用",
-      "title": "你的 Agent，在每块屏幕上。",
+      "title": "开始使用 Paseo",
       "description": "下载桌面应用，或在任意机器上运行 daemon。基于 Apache 2.0 开源。"
     },
     "socialProof": {
@@ -585,33 +584,58 @@
   },
   "sponsor": {
     "metaTitle": "赞助 Paseo",
-    "metaDescription": "Paseo 是一个独立项目，每天有数万名开发者在使用，由一个人维护、由社区塑造，没有投资人。你可以通过 GitHub Sponsors、Open Collective 或 Buy Me a Coffee 赞助，也可以以公司身份赞助。",
-    "title": "赞助 Paseo",
+    "metaDescription": "Paseo 是一个独立项目，每天有数万名开发者在使用。它只有一位维护者，由社区共同塑造，没有投资人。你可以通过 GitHub Sponsors、Open Collective 或 Buy Me a Coffee 支持这项工作，也可以以公司身份赞助。",
+    "title": "支持 Paseo",
     "sponsors": "赞助商",
     "becomeSponsor": "成为赞助商",
-    "spotOpen": "还有 1 个名额",
     "maintainer": "维护者 <maintainer>Mo</maintainer>",
     "note": {
       "independent": "Paseo 是一个独立项目，每天有数万名开发者在使用。",
-      "maintained": "它由一个人全职维护，并由社区共同塑造。没有投资人、没有董事会，背后也没有公司。为了保持这一点，我拒绝过融资邀约。",
+      "maintained": "它只有一位维护者，并由社区共同塑造。没有投资人、没有董事会，背后也没有公司。为了保持这一点，我拒绝过融资邀约。",
       "community": "社区通过反馈、测试、问题报告、代码贡献和插件帮助 Paseo 成长。你的赞助让我能够持续改进和维护它。",
       "neutral": "一个位于你与代码、密钥和机器之间的工具必须保持中立，而一旦有人要从中获得回报，这就很难做到。融资会带来变现的压力，这种压力会改变产品的方向。",
       "selfFunded": "Paseo 自筹资金：开发工作由赞助和可选的托管服务 <hub>Paseo Hub</hub> 支付。正是你的支持让我能够继续投入。"
     },
     "shortNote": {
-      "maintained": "它由一个人全职维护，并由社区共同塑造。没有投资人，背后也没有公司。为了保持这一点，我拒绝过融资。一个位于你与代码、密钥和机器之间的工具必须保持中立，而融资会带来变现的压力。",
+      "maintained": "它只有一位维护者，并由社区共同塑造。没有投资人，背后也没有公司。为了保持这一点，我拒绝过融资。一个位于你与代码、密钥和机器之间的工具必须保持中立，而融资会带来变现的压力。",
       "selfFunded": "Paseo 通过赞助和 <hub>Paseo Hub</hub> 自筹资金。正是你的支持让我能够继续投入。"
     },
     "company": {
       "title": "以公司身份赞助",
-      "description": "在资金上支持 Paseo，同时提升你公司的曝光度",
+      "description": "触达每天使用 AI 编程 Agent、远程机器和开发者基础设施的开发者。如果你在做开发工具、云基础设施、托管服务或 AI 产品，这里就是你的受众。",
+      "stats": {
+        "site": {
+          "value": "10 万+",
+          "label": "paseo.sh 月访客"
+        },
+        "readme": {
+          "value": "约 5 万",
+          "label": "GitHub README 月访客"
+        },
+        "discord": {
+          "value": "约 3,000",
+          "label": "Discord 成员"
+        }
+      },
       "perMonth": "每月",
-      "homepage": "你的 Logo 出现在 paseo.sh 首页和文档中，每月约 100,000 名访客",
-      "readme": "你的 Logo 出现在 GitHub README 中，每月约 30,000 名访客",
-      "discord": "在 Discord 社区发布公告，约 2,700 名成员",
-      "x": "我在 X 上发布一条公告",
-      "emailFirst": "或先给我发邮件",
-      "emailWhenOpen": "发邮件给我，名额空出时通知你"
+      "spots": "共 {{count}} 个名额",
+      "spotsOpen": "{{count}} 个名额中还剩 {{open}} 个",
+      "allFilled": "名额已满",
+      "allFilledNote": "发邮件给我，名额空出时通知你",
+      "perks": {
+        "homepage": "在 paseo.sh 首页展示 Logo 和简介",
+        "docs": "在每个文档页面的侧边栏展示 Logo",
+        "readme": "在 GitHub README 中展示 Logo 和简介",
+        "listing": "在本页面列出"
+      },
+      "note": "直接在上方订阅即可。每位赞助商在上线前都会经过我的审核；如果不合适，我会全额退款。想先问问题？发邮件到 <email>{{email}}</email>。"
+    },
+    "contributors": {
+      "count": "<count>{{count}}</count> 位贡献者",
+      "all": "所有贡献者",
+      "thanks": "感谢每一位为 Paseo 做出贡献的人。",
+      "list": "贡献者",
+      "more": "在 GitHub 上查看另外 {{count}} 位贡献者"
     }
   },
   "download": {

@@ -142,6 +142,7 @@ const sandbox: PluginLaunchWrap = ["/usr/local/bin/sandbox-run", "--profile", "a
 - The first hook that returns a wrap selects it. A later hook, in the same plugin or a later one, may omit `wrap` or return the same value. A different value fails the operation.
 - A wrap is never saved. Every launch asks the hooks again.
 - A host that predates `wrap` rejects the field, so the operation fails instead of running unwrapped.
+- To make a wrap plugin fail closed across startup and runtime crashes, mark it as [required](/docs/plugins/reference#required-plugins) in **Settings → Plugins** or with `paseo plugin require <id>`.
 
 Each hook section below lists what its wrap covers.
 

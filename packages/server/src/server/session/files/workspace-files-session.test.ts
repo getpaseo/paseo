@@ -1000,4 +1000,95 @@ describe("WorkspaceFilesSession daemon state", () => {
     expect(revokedConfig.file).toBeNull();
     expect(revokedConfig.error).toBe(DENIED);
   });
+
+  test("refuses project icon requests for daemon state directories", async () => {
+    const machine = makeMachine();
+    writeFileSync(join(machine.home, "favicon.svg"), "<svg></svg>");
+    writeFileSync(join(machine.home, "terminal-worker", "favicon.svg"), "<svg></svg>");
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+
+    for (const cwd of [
+      machine.home,
+      join(machine.home, "terminal-worker"),
+      join(machine.project, "home-link"),
+    ]) {
+      emitted.length = 0;
+      await subsystem.handleProjectIconRequest({
+        type: "project_icon_request",
+        cwd,
+        requestId: "req-icon-denied",
+      });
+      expect(emitted).toEqual([
+        {
+          type: "project_icon_response",
+          payload: {
+            cwd,
+            icon: null,
+            error: DENIED,
+            requestId: "req-icon-denied",
+          },
+        },
+      ]);
+    }
+  });
+
+  test("skips symlinked icon candidates pointing into daemon state while keeping normal icons", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+    const sharedAssets = makeDir("workspace-files-shared-assets-");
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+    ]);
+    writeFileSync(join(sharedAssets, "shared.png"), validPng);
+
+    for (const [name, target] of [
+      ["favicon.svg", join(machine.home, "local-credential")],
+      ["favicon.ico", join(machine.home, "daemon-keypair.json")],
+      ["icon.png", join(machine.home, "local-credential")],
+    ]) {
+      const workspace = makeDir("workspace-files-icon-symlink-");
+      symlinkSync(target, join(workspace, name));
+
+      emitted.length = 0;
+      await subsystem.handleProjectIconRequest({
+        type: "project_icon_request",
+        cwd: workspace,
+        requestId: `req-${name}`,
+      });
+      expect(emitted).toEqual([
+        {
+          type: "project_icon_response",
+          payload: {
+            cwd: workspace,
+            icon: null,
+            error: null,
+            requestId: `req-${name}`,
+          },
+        },
+      ]);
+    }
+
+    // Falls back to a normal project icon when a higher-priority candidate points into daemon state
+    symlinkSync(join(machine.home, "local-credential"), join(machine.worktree, "favicon.svg"));
+    symlinkSync(join(sharedAssets, "shared.png"), join(machine.worktree, "favicon.png"));
+
+    emitted.length = 0;
+    await subsystem.handleProjectIconRequest({
+      type: "project_icon_request",
+      cwd: machine.worktree,
+      requestId: "req-fallback",
+    });
+    expect(emitted).toEqual([
+      {
+        type: "project_icon_response",
+        payload: {
+          cwd: machine.worktree,
+          icon: { data: validPng.toString("base64"), mimeType: "image/png" },
+          error: null,
+          requestId: "req-fallback",
+        },
+      },
+    ]);
+  });
 });

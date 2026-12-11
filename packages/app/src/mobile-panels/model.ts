@@ -8,6 +8,7 @@ export interface MobilePanelMotionState extends MobilePanelSelection {
   gesture: MobilePanelGesture | null;
   motionTarget: MobilePanelView;
   settledTarget: MobilePanelView;
+  settledRevision: number;
 }
 
 export interface MobilePanelCommit {
@@ -17,7 +18,7 @@ export interface MobilePanelCommit {
 
 export interface MobilePanelTransition {
   animationTarget?: MobilePanelView;
-  immediateTarget?: MobilePanelView;
+  snapTarget?: MobilePanelView;
   commit?: MobilePanelCommit;
   state: MobilePanelMotionState;
 }
@@ -40,16 +41,22 @@ function settleMobilePanelAtPosition(
   "worklet";
   const isCanonicalMotion = state.target === state.motionTarget;
   const isAtTarget = Math.abs(position - getMobilePanelAnchor(state.target)) <= 0.002;
-  if (state.gesture || !isCanonicalMotion || !isAtTarget || state.settledTarget === state.target) {
+  if (
+    state.gesture ||
+    !isCanonicalMotion ||
+    !isAtTarget ||
+    (state.settledTarget === state.target && state.settledRevision === state.revision)
+  ) {
     return { state };
   }
   return {
-    state: { ...state, settledTarget: state.target },
+    state: { ...state, settledTarget: state.target, settledRevision: state.revision },
   };
 }
 
 export type MobilePanelEvent =
-  | { type: "command"; selection: MobilePanelSelection; immediate?: boolean }
+  | { type: "command"; selection: MobilePanelSelection }
+  | { type: "viewport.snap"; target: MobilePanelView; revision: number }
   | { type: "gesture.begin"; origin: MobilePanelView }
   | {
       type: "gesture.finish";
@@ -67,6 +74,44 @@ export function createMobilePanelMotionState(
     gesture: null,
     motionTarget: selection.target,
     settledTarget: selection.target,
+    settledRevision: selection.revision,
+  };
+}
+
+function transitionMobilePanelCommand(
+  state: MobilePanelMotionState,
+  event: Extract<MobilePanelEvent, { type: "command" }>,
+): MobilePanelTransition {
+  "worklet";
+  if (event.selection.revision <= state.revision) {
+    return { state };
+  }
+  if (event.selection.immediate) {
+    return {
+      snapTarget: event.selection.target,
+      state: {
+        ...state,
+        target: event.selection.target,
+        revision: event.selection.revision,
+        gesture: null,
+        motionTarget: event.selection.target,
+        settledTarget: event.selection.target,
+        settledRevision: event.selection.revision,
+      },
+    };
+  }
+  // An interrupted drag left the position between anchors, so it moves back even when the
+  // target is unchanged. Without a drag, the command adopts motion already heading there.
+  const continuesCurrentMotion = !state.gesture && state.motionTarget === event.selection.target;
+  return {
+    animationTarget: continuesCurrentMotion ? undefined : event.selection.target,
+    state: {
+      ...state,
+      target: event.selection.target,
+      revision: event.selection.revision,
+      gesture: null,
+      motionTarget: event.selection.target,
+    },
   };
 }
 
@@ -75,33 +120,23 @@ export function transitionMobilePanel(
   event: MobilePanelEvent,
 ): MobilePanelTransition {
   "worklet";
-  if (event.type === "command") {
-    if (event.selection.revision <= state.revision) {
-      return { state };
-    }
-    if (event.immediate) {
-      return {
-        immediateTarget: event.selection.target,
-        state: {
-          ...event.selection,
-          gesture: null,
-          motionTarget: event.selection.target,
-          settledTarget: event.selection.target,
-        },
-      };
-    }
-    // An interrupted drag left the position between anchors, so it moves back even when the
-    // target is unchanged. Without a drag, the command adopts motion already heading there.
-    const continuesCurrentMotion = !state.gesture && state.motionTarget === event.selection.target;
+  if (event.type === "viewport.snap") {
+    const nextRevision = Math.max(state.revision, event.revision);
     return {
-      animationTarget: continuesCurrentMotion ? undefined : event.selection.target,
+      snapTarget: event.target,
       state: {
-        ...state,
-        ...event.selection,
+        target: event.target,
+        revision: nextRevision,
         gesture: null,
-        motionTarget: event.selection.target,
+        motionTarget: event.target,
+        settledTarget: event.target,
+        settledRevision: nextRevision,
       },
     };
+  }
+
+  if (event.type === "command") {
+    return transitionMobilePanelCommand(state, event);
   }
 
   if (event.type === "gesture.begin") {

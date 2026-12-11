@@ -1,0 +1,3 @@
+- Redesigned mobile sidebar: The mobile sidebar scrolls as one list with bigger floating capsule controls at the bottom for Search, Settings, More, and long-press + recent projects. A calmer top header puts the Paseo lockup alongside one-tap Display and Hosts controls, and native phones get a full-screen Command Center and snappier Settings transitions.
+
+Full notes: https://paseo.sh/changelog

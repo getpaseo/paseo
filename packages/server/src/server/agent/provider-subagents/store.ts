@@ -130,6 +130,70 @@ export class ProviderSubagentStore {
   }
 
   /**
+   * Commits a batch of timeline items for one child in a single timeline transaction.
+   * Resolves an empty array when the child is retired or `items` is empty.
+   */
+  async applyTimelineBatch(
+    parentAgentId: string,
+    provider: AgentProvider,
+    subagentId: string,
+    items: readonly { item: AgentTimelineItem; timestamp?: string }[],
+  ): Promise<ProviderSubagentStoreEvent[]> {
+    if (items.length === 0) return [];
+    const scope = childScope(parentAgentId, subagentId);
+    const commits = await this.timeline.recordChildEntries(
+      scope,
+      items.map((entry) => ({ item: entry.item, provider, timestamp: entry.timestamp })),
+    );
+    if (!commits) return [];
+    return commits.map(({ row, epoch }) => ({
+      type: "timeline" as const,
+      parentAgentId,
+      subagentId,
+      provider,
+      row,
+      epoch,
+    }));
+  }
+
+  /**
+   * Applies a sequence of provider child events in exact order while coalescing consecutive
+   * timeline events for the same `(provider, id)` into a single `recordChildEntries` transaction.
+   */
+  async applyBatch(
+    parentAgentId: string,
+    events: readonly { provider: AgentProvider; event: ProviderSubagentInputEvent }[],
+  ): Promise<ProviderSubagentStoreEvent[]> {
+    const updates: ProviderSubagentStoreEvent[] = [];
+    for (let index = 0; index < events.length; ) {
+      const current = events[index];
+      if (current.event.type === "timeline") {
+        const subagentId = current.event.id;
+        const provider = current.provider;
+        const items: Array<{ item: AgentTimelineItem; timestamp?: string }> = [];
+        while (index < events.length) {
+          const candidate = events[index];
+          if (
+            candidate.provider !== provider ||
+            candidate.event.type !== "timeline" ||
+            candidate.event.id !== subagentId
+          )
+            break;
+          items.push({ item: candidate.event.item, timestamp: candidate.event.timestamp });
+          index += 1;
+        }
+        const committed = await this.applyTimelineBatch(parentAgentId, provider, subagentId, items);
+        updates.push(...committed);
+        continue;
+      }
+      const update = await this.apply(parentAgentId, current.provider, current.event);
+      if (update) updates.push(update);
+      index += 1;
+    }
+    return updates;
+  }
+
+  /**
    * Applies the child events of a provider history read. Children the parent already holds,
    * listed or retired, are skipped: like the parent's, their owned history is never changed.
    */
@@ -140,13 +204,8 @@ export class ProviderSubagentStore {
     const held = new Set(
       (await this.timeline.listChildren(parentAgentId)).map((child) => child.subagentId),
     );
-    const updates: ProviderSubagentStoreEvent[] = [];
-    for (const { provider, event } of events) {
-      if (held.has(event.id)) continue;
-      const update = await this.apply(parentAgentId, provider, event);
-      if (update) updates.push(update);
-    }
-    return updates;
+    const filtered = events.filter(({ event }) => !held.has(event.id));
+    return this.applyBatch(parentAgentId, filtered);
   }
 
   /** The parent's listed children, oldest first. Retired children are not listed. */
