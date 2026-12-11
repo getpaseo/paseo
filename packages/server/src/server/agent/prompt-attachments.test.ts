@@ -467,4 +467,23 @@ describe("resolveAgentPrompt uploaded images", () => {
     expect(imageBlock.mimeType).toBe("image/jpeg");
     expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
   });
+
+  it("persists inline images into uploads so uploadedImages carry them across clients and reloads", async () => {
+    const home = await makeHome();
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "",
+      images: [{ data: tinyPngBase64, mimeType: "image/png" }],
+    });
+    expect(resolved.uploadedImages).toHaveLength(1);
+    expect(resolved.uploadedImages[0]).toMatchObject({
+      mimeType: "image/png",
+      size: Buffer.from(tinyPngBase64, "base64").byteLength,
+    });
+    expect(resolved.uploadedImages[0]?.path).toContain(
+      join("uploads", resolved.uploadedImages[0]!.id),
+    );
+  });
 });

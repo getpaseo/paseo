@@ -4,6 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import path from "node:path";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import { resolvePaseoHome } from "../../paseo-home.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 
@@ -17,6 +18,10 @@ export interface ProviderImageOutput {
 
 export interface MaterializedProviderImage {
   path: string;
+  size: number;
+  hash: string;
+  fileName: string;
+  mimeType: string;
 }
 
 const PROVIDER_IMAGE_ATTACHMENT_DIR = "paseo-attachments";
@@ -100,18 +105,41 @@ export async function materializeProviderImage(image: {
     throw new Error(`Image attachment exceeds ${MAX_PROVIDER_IMAGE_BYTES} bytes`);
   }
   const hash = createHash("sha256");
-  for await (const bytes of decodeImage(data)) hash.update(bytes);
-  const filename = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
+  let size = 0;
+  for await (const bytes of decodeImage(data)) {
+    hash.update(bytes);
+    size += bytes.byteLength;
+  }
+  const digest = hash.digest("hex");
+  const filename = `${digest}.${getImageExtension(mimeType)}`;
   const directory = getMaterializedImageAttachmentDir();
   const dir = await directory;
   try {
-    return await materializeInDirectory(dir, filename, data);
+    return await materializeInDirectory(dir, filename, data, { digest, size, mimeType });
   } catch (error) {
     if (!isMissingPath(error)) throw error;
     // Other requests may have already replaced the directory after the same deletion.
     if (attachmentDirectory === directory) attachmentDirectory = undefined;
     const replacement = await getMaterializedImageAttachmentDir();
-    return materializeInDirectory(replacement, filename, data);
+    return materializeInDirectory(replacement, filename, data, { digest, size, mimeType });
+  }
+}
+
+export async function materializeUserMessageImage(image: {
+  data: string;
+  mimeType: string | null;
+}): Promise<UploadedImage | null> {
+  try {
+    const materialized = await materializeProviderImage(image);
+    return {
+      id: `provider-image-${materialized.hash.slice(0, 16)}`,
+      fileName: materialized.fileName,
+      mimeType: materialized.mimeType,
+      size: materialized.size,
+      path: materialized.path,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -119,12 +147,13 @@ function materializeInDirectory(
   dir: string,
   filename: string,
   data: string,
+  meta: { digest: string; size: number; mimeType: string },
 ): Promise<MaterializedProviderImage> {
   const filePath = path.join(dir, filename);
   const pending = pendingWrites.get(filePath);
   if (pending) return pending;
 
-  const write = publishImage(dir, filePath, data).finally(() => {
+  const write = publishImage(dir, filePath, data, { ...meta, fileName: filename }).finally(() => {
     pendingWrites.delete(filePath);
   });
   pendingWrites.set(filePath, write);
@@ -135,6 +164,7 @@ async function publishImage(
   dir: string,
   filePath: string,
   data: string,
+  meta: { digest: string; size: number; fileName: string; mimeType: string },
 ): Promise<MaterializedProviderImage> {
   const [directory, existing] = await Promise.allSettled([fs.lstat(dir), fs.stat(filePath)]);
   if (directory.status === "rejected") throw directory.reason;
@@ -148,9 +178,16 @@ async function publishImage(
       code: "ENOENT",
     });
   }
-  if (existing.status === "fulfilled") return { path: filePath };
+  if (existing.status === "fulfilled") {
+    return {
+      path: filePath,
+      size: existing.value.size,
+      hash: meta.digest,
+      fileName: meta.fileName,
+      mimeType: meta.mimeType,
+    };
+  }
   if (!isMissingPath(existing.reason)) throw existing.reason;
-
   const stagingPath = path.join(dir, `.pending-${randomUUID()}`);
   const file = await fs.open(stagingPath, "wx", MATERIALIZED_IMAGE_FILE_MODE);
   try {
@@ -163,7 +200,13 @@ async function publishImage(
       await file.close();
     }
     await fs.rename(stagingPath, filePath);
-    return { path: filePath };
+    return {
+      path: filePath,
+      size: meta.size,
+      hash: meta.digest,
+      fileName: meta.fileName,
+      mimeType: meta.mimeType,
+    };
   } catch (error) {
     await fs.unlink(stagingPath).catch((cleanupError) => {
       if (!isMissingPath(cleanupError)) throw cleanupError;

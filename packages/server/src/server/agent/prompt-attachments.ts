@@ -6,7 +6,7 @@ import type {
   UploadedImage,
 } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
-import { readUploadedImageFile } from "../file-upload/index.js";
+import { readUploadedImageFile, writeUploadedImage } from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
 import { sniffRasterMimeType } from "./image-dimensions.js";
 import { preprocessImages } from "./preprocess-image.js";
@@ -77,6 +77,23 @@ export async function resolveAgentPrompt(input: {
       uploadedImageAttachments.push(attachment);
     } else {
       remainingAttachments.push(attachment);
+    }
+  }
+
+  if (inlineImages.length > 0 && input.paseoHome) {
+    for (const image of inlineImages) {
+      const saved = await writeUploadedImage({
+        paseoHome: input.paseoHome,
+        data: image.data,
+        mimeType: image.mimeType,
+      });
+      uploadedImages.push({
+        id: saved.id,
+        fileName: saved.fileName,
+        mimeType: saved.mimeType,
+        size: saved.size,
+        path: saved.path,
+      });
     }
   }
 

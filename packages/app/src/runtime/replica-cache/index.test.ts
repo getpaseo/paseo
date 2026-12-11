@@ -1670,3 +1670,40 @@ it("discards the agent cursor when a pre-metadata agent row is restored", async 
   expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
   expect(restored.agents.size).toBe(0);
 });
+
+it("preserves daemon-uploaded user message images across replica-cache reload", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const uploadedImage = {
+    id: "upload_1",
+    fileName: "photo.png",
+    mimeType: "image/png",
+    size: 42,
+    path: "/tmp/paseo/uploads/upload_1/photo.png",
+    storageType: "daemon-upload" as const,
+  };
+  writer.commitTimeline(SERVER_ID, "agent-1", {
+    ...timeline(),
+    items: [
+      {
+        kind: "user_message",
+        id: "client-1",
+        clientMessageId: "client-1",
+        messageId: "msg-1",
+        timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+        text: "",
+        images: [uploadedImage],
+        timestamp: new Date("2026-07-18T08:00:00.000Z"),
+      },
+    ],
+  });
+  await writer.flush();
+
+  const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+  expect(restored?.items).toHaveLength(1);
+  expect(restored?.items[0]).toMatchObject({
+    kind: "user_message",
+    text: "",
+    images: [uploadedImage],
+  });
+});

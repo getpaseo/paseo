@@ -8,6 +8,7 @@ import {
   AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
   WorkspaceGitHubRuntimePayloadSchema,
+  UploadedImageSchema,
 } from "@getpaseo/protocol/messages";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import type { PluginTimelineData } from "@getpaseo/plugin";
@@ -23,6 +24,7 @@ import {
   isUnreconciledLocalUserMessage,
   type AgentToolCallData,
   type StreamItem,
+  toDaemonUploadedImageAttachments,
   type TimelinePosition,
 } from "@/types/stream";
 import type { UnsettledTurn } from "@/timeline/turn-liveness";
@@ -137,6 +139,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     clientMessageId: z.string().optional(),
     messageId: z.string().optional(),
     text: z.string(),
+    images: z.array(UploadedImageSchema).optional(),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -535,17 +538,38 @@ function serializeProviderSwitchItem(
   };
 }
 
+function serializeUserMessageItem(
+  base: ReturnType<typeof timelineBase>,
+  item: Extract<StreamItem, { kind: "user_message" }>,
+): Extract<StoredTimelineItem, { kind: "user_message" }> {
+  const daemonImages = item.images?.flatMap((image) =>
+    image.storageType === "daemon-upload"
+      ? [
+          {
+            id: image.id,
+            fileName: image.fileName,
+            mimeType: image.mimeType,
+            size: image.size,
+            path: image.path,
+          },
+        ]
+      : [],
+  );
+  return {
+    ...base,
+    kind: item.kind,
+    ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    text: item.text,
+    ...(daemonImages && daemonImages.length > 0 ? { images: daemonImages } : {}),
+  };
+}
+
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
     case "user_message":
-      return {
-        ...base,
-        kind: item.kind,
-        ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
-        ...(item.messageId ? { messageId: item.messageId } : {}),
-        text: item.text,
-      };
+      return serializeUserMessageItem(base, item);
     case "assistant_message":
       return {
         ...base,
@@ -659,6 +683,27 @@ function deserializeProviderSwitchItem(
   };
 }
 
+function deserializeUserMessageItem(
+  base: {
+    id: string;
+    timelineCursor?: TimelinePosition["timelineCursor"];
+    turnId?: string;
+    timestamp: Date;
+  },
+  item: Extract<StoredTimelineItem, { kind: "user_message" }>,
+): Extract<StreamItem, { kind: "user_message" }> {
+  const images = toDaemonUploadedImageAttachments(item.images);
+  return {
+    ...base,
+    id: storedUserMessageRowId(item),
+    kind: item.kind,
+    ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    text: item.text,
+    ...(images ? { images } : {}),
+  };
+}
+
 function deserializeBuiltinTimelineItem(
   item: Exclude<StoredTimelineItem, { kind: "plugin" }>,
 ): StreamItem {
@@ -670,14 +715,7 @@ function deserializeBuiltinTimelineItem(
   };
   switch (item.kind) {
     case "user_message":
-      return {
-        ...base,
-        id: storedUserMessageRowId(item),
-        kind: item.kind,
-        ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
-        ...(item.messageId ? { messageId: item.messageId } : {}),
-        text: item.text,
-      };
+      return deserializeUserMessageItem(base, item);
     case "assistant_message":
       return {
         ...base,
@@ -921,7 +959,10 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
 function isTimelineItemStoredLosslessly(item: StreamItem): boolean {
   switch (item.kind) {
     case "user_message":
-      return (item.images?.length ?? 0) === 0 && (item.attachments?.length ?? 0) === 0;
+      return (
+        (item.images?.every((image) => image.storageType === "daemon-upload") ?? true) &&
+        (item.attachments?.length ?? 0) === 0
+      );
     case "tool_call":
       return item.payload.source === "agent";
     default:

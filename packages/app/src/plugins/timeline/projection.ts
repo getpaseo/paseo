@@ -31,15 +31,35 @@ function sourceToolCallTimelineItem(data: AgentToolCallData): ToolCallTimelineIt
   }
 }
 
+function sourceUserMessageTimelineItem(
+  item: Extract<StreamItem, { kind: "user_message" }>,
+): Extract<AgentTimelineItem, { type: "user_message" }> {
+  const images = item.images?.flatMap((image) =>
+    image.storageType === "daemon-upload"
+      ? [
+          {
+            id: image.id,
+            fileName: image.fileName,
+            mimeType: image.mimeType,
+            size: image.size,
+            path: image.path,
+          },
+        ]
+      : [],
+  );
+  return {
+    type: "user_message",
+    text: item.text,
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+    ...(images && images.length > 0 ? { images } : {}),
+  };
+}
+
 function sourceTimelineItem(item: StreamItem): AgentTimelineItem | null {
   switch (item.kind) {
     case "user_message":
-      return {
-        type: "user_message",
-        text: item.text,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
-        ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
-      };
+      return sourceUserMessageTimelineItem(item);
     case "assistant_message":
       return {
         type: "assistant_message",

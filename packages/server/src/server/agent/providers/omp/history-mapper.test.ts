@@ -1501,6 +1501,44 @@ describe("OMP history mapper", () => {
       ]),
     );
   });
+
+  test("replays image-only and text-plus-image user messages as materialized uploaded images", async () => {
+    const tinyPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    const events = await collectHistory(
+      [
+        {
+          role: "user",
+          content: [{ type: "image", data: tinyPng, mimeType: "image/png" }],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What is this?" },
+            { type: "image", data: tinyPng, mimeType: "image/png" },
+          ],
+        },
+      ],
+      [
+        { id: "entry-1", text: "" },
+        { id: "entry-2", text: "What is this?" },
+      ],
+    );
+    expect(events.map((event) => event.item)).toMatchObject([
+      {
+        type: "user_message",
+        text: "",
+        messageId: "entry-1",
+        images: [{ mimeType: "image/png", size: Buffer.from(tinyPng, "base64").byteLength }],
+      },
+      {
+        type: "user_message",
+        text: "What is this?",
+        messageId: "entry-2",
+        images: [{ mimeType: "image/png", size: Buffer.from(tinyPng, "base64").byteLength }],
+      },
+    ]);
+  });
 });
 
 test("indexes out-of-order branches, duplicate IDs and cycles before selecting history", async () => {

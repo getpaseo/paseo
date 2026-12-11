@@ -77,13 +77,14 @@ describe("Pi history mapper", () => {
           content: [{ type: "text", text: "file contents" }],
         },
       ]),
-    ).resolves.toEqual([
+    ).resolves.toMatchObject([
       {
         type: "timeline",
         provider: "pi",
         item: {
           type: "user_message",
           text: "read this\n\nthen answer",
+          images: [{ mimeType: "image/png", size: Buffer.from("base64", "base64").byteLength }],
         },
       },
       {
@@ -222,6 +223,44 @@ describe("Pi history mapper", () => {
           text: "second prompt",
           messageId: "entry-user-2",
         },
+      },
+    ]);
+  });
+
+  test("replays image-only and text-plus-image user messages as materialized uploaded images", async () => {
+    const tinyPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    const events = await collectHistory(
+      [
+        {
+          role: "user",
+          content: [{ type: "image", data: tinyPng, mimeType: "image/png" }],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Check screenshot" },
+            { type: "image", data: tinyPng, mimeType: "image/png" },
+          ],
+        },
+      ],
+      [
+        { id: "pi-1", text: "" },
+        { id: "pi-2", text: "Check screenshot" },
+      ],
+    );
+    expect(events.map((event) => event.item)).toMatchObject([
+      {
+        type: "user_message",
+        text: "",
+        messageId: "pi-1",
+        images: [{ mimeType: "image/png", size: Buffer.from(tinyPng, "base64").byteLength }],
+      },
+      {
+        type: "user_message",
+        text: "Check screenshot",
+        messageId: "pi-2",
+        images: [{ mimeType: "image/png", size: Buffer.from(tinyPng, "base64").byteLength }],
       },
     ]);
   });

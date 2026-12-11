@@ -334,4 +334,47 @@ describe("plugin timeline projection", () => {
       source,
     ]);
   });
+
+  it("exposes daemon-uploaded user message images to plugin timeline transformers", () => {
+    const seen: unknown[] = [];
+    const source: StreamItem = {
+      kind: "user_message",
+      id: "user-1",
+      messageId: "msg-1",
+      clientMessageId: "client-1",
+      text: "Look",
+      images: [
+        {
+          id: "upload_1",
+          fileName: "photo.png",
+          mimeType: "image/png",
+          size: 42,
+          path: "/tmp/paseo/uploads/upload_1/photo.png",
+          storageType: "daemon-upload",
+        },
+      ],
+      timestamp: new Date("2026-01-01T00:00:01.000Z"),
+    };
+    projectPluginTimelineItems([source], ({ item }) => {
+      seen.push(item);
+      return undefined;
+    });
+    expect(seen).toEqual([
+      {
+        type: "user_message",
+        text: "Look",
+        messageId: "msg-1",
+        clientMessageId: "client-1",
+        images: [
+          {
+            id: "upload_1",
+            fileName: "photo.png",
+            mimeType: "image/png",
+            size: 42,
+            path: "/tmp/paseo/uploads/upload_1/photo.png",
+          },
+        ],
+      },
+    ]);
+  });
 });

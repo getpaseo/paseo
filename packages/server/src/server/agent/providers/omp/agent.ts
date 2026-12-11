@@ -88,7 +88,11 @@ import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
 import { OmpSubagentCardTracker } from "./subagent-card-tracker.js";
 import { ompSkillPromptUserText, shouldDisplayOmpCustomMessage } from "./custom-message.js";
-import { getUserMessageText } from "./message-history.js";
+import {
+  getUserMessageImages,
+  getUserMessageText,
+  materializeOmpUserImages,
+} from "./message-history.js";
 import { mapOmpSystemNoticeToNotification } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
@@ -2446,7 +2450,8 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     const text = getUserMessageText(event.message.content);
-    if (!text) {
+    const rawImages = getUserMessageImages(event.message.content);
+    if (!text && rawImages.length === 0) {
       return;
     }
     const nativeMessage = event.message as OmpAgentMessage & { id?: unknown; entryId?: unknown };
@@ -2462,16 +2467,37 @@ export class OmpAgentSession implements AgentSession {
         this.emittedUserMessageIds.add(resolvedMessageId);
       }
       const clientMessageId = this.takeClientMessage()?.clientMessageId;
-      this.emit({
-        type: "timeline",
-        provider: this.provider,
-        turnId,
-        item: {
-          type: "user_message",
-          text,
-          ...(resolvedMessageId ? { messageId: resolvedMessageId } : {}),
-          ...(clientMessageId ? { clientMessageId } : {}),
-        },
+      if (rawImages.length === 0) {
+        this.emit({
+          type: "timeline",
+          provider: this.provider,
+          turnId,
+          item: {
+            type: "user_message",
+            text,
+            ...(resolvedMessageId ? { messageId: resolvedMessageId } : {}),
+            ...(clientMessageId ? { clientMessageId } : {}),
+          },
+        });
+        return;
+      }
+      this.emitAsync(async () => {
+        const images = await materializeOmpUserImages(rawImages, this.blobDirectory);
+        if (!text && images.length === 0) return [];
+        return [
+          {
+            type: "timeline",
+            provider: this.provider,
+            turnId,
+            item: {
+              type: "user_message",
+              text,
+              ...(resolvedMessageId ? { messageId: resolvedMessageId } : {}),
+              ...(clientMessageId ? { clientMessageId } : {}),
+              ...(images.length > 0 ? { images } : {}),
+            },
+          },
+        ];
       });
     };
     if (messageId) {
