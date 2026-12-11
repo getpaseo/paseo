@@ -21,6 +21,7 @@ export interface PendingForegroundRun {
   notificationOnly: boolean;
   stagedEvents: AgentStreamEvent[];
   start: ForegroundRunStart;
+  cancelRequested: boolean;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
   settled: boolean;
@@ -373,6 +374,7 @@ function createPendingForegroundRun(notificationOnly: boolean): PendingForegroun
     kind: "foreground",
     notificationOnly,
     start: { status: "pending" },
+    cancelRequested: false,
     turnStartedPromise,
     resolveTurnStarted,
     stagedEvents: [],

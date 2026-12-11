@@ -154,6 +154,7 @@ function agent(id = "agent-1"): Agent {
         updatedAt: "2026-07-18T08:01:00.000Z",
         lastUserMessageAt: "2026-07-18T08:01:00.000Z",
         status: "idle",
+        latestTurnChanges: null,
         capabilities: {
           supportsStreaming: true,
           supportsSessionPersistence: true,
@@ -1650,23 +1651,50 @@ it("restores agent metadata for plugins when the directory cache reopens", async
   expect(restored.checkpoint).toEqual(baseline.checkpoint);
 });
 
-it("discards the agent cursor when a pre-metadata agent row is restored", async () => {
+it("restores latest-turn changes and the agent cursor when the directory cache reopens", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
-  const baseline = directory({
-    agents: { generation: "g", afterSeq: 12 },
-    projects: { generation: "g", afterSeq: 4 },
-  });
+  const latestTurnChanges = {
+    turnId: "turn-1",
+    before: "a".repeat(40),
+    after: "b".repeat(40),
+    checkoutRoot: "/repo/paseo",
+  };
+  const baseline = directory();
+  baseline.agents.set("agent-1", { ...agent(), latestTurnChanges });
+  baseline.agents.set("agent-2", { ...agent("agent-2"), latestTurnChanges: undefined });
   commitDirectory(writer, SERVER_ID, baseline);
   await writer.flush();
 
-  const key = `${SERVER_ID}:agent:agent-1`;
-  const row = storage.rows.get(key)!;
-  const legacyPayload = JSON.parse(row.payload) as { snapshot: Record<string, unknown> };
-  delete legacyPayload.snapshot.metadata;
-  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
-
   const restored = await createCache(storage).readDirectory(SERVER_ID);
-  expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
-  expect(restored.agents.size).toBe(0);
+  expect(restored.agents.get("agent-1")?.latestTurnChanges).toEqual(latestTurnChanges);
+  expect(restored.agents.get("agent-2")?.latestTurnChanges).toBeNull();
+  expect(restored.checkpoint).toEqual(baseline.checkpoint);
 });
+
+it.each(["metadata", "latestTurnChanges"])(
+  "discards the agent cursor when a cached agent row lacks %s",
+  async (field) => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory({
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+    });
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const key = `${SERVER_ID}:agent:agent-1`;
+    const row = storage.rows.get(key)!;
+    const legacyPayload = JSON.parse(row.payload) as { snapshot: Record<string, unknown> };
+    delete legacyPayload.snapshot[field];
+    storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
+    expect(restored.agents.size).toBe(0);
+    expect((await createCache(storage).readDirectory(SERVER_ID)).checkpoint).toEqual(
+      restored.checkpoint,
+    );
+  },
+);

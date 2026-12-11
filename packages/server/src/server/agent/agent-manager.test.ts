@@ -6,8 +6,16 @@ import {
   formatSystemNotificationPrompt,
 } from "./agent-messages/index.js";
 import { expect, test, vi, onTestFinished } from "vitest";
-import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -36,6 +44,7 @@ import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
 import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
+import * as turnChanges from "./turn-changes.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
 import { createChangeRequestWatches } from "./change-request-watches/index.js";
@@ -59,6 +68,7 @@ import {
   ensureUnarchivedAgentLoaded,
   loadAgentHistory,
 } from "./agent-loading.js";
+import { createRestartRecovery } from "./restart-recovery/index.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentClient,
@@ -18341,6 +18351,946 @@ test("importProviderSession keeps the stats the provider reported with its histo
     ["user_message", null],
     ["assistant_message", null],
   ]);
+});
+
+function pauseTurnTreeCapture() {
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const captureTurnTree = turnChanges.captureTurnTree;
+
+  return {
+    entered: entered.promise,
+    release: () => release.resolve(),
+    async capture(...args: Parameters<typeof captureTurnTree>) {
+      entered.resolve();
+      await release.promise;
+      return captureTurnTree(...args);
+    },
+  };
+}
+
+test("turn capture does not start a prompt canceled before baseline capture finishes", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-turn-capture-cancel-"));
+  execFileSync("git", ["init", "-b", "main"], { cwd: workdir });
+  writeFileSync(join(workdir, "file.txt"), "baseline\n");
+  const baseline = pauseTurnTreeCapture();
+  const interrupted = deferred<void>();
+  const start = vi.fn(async () => {
+    throw new Error("Canceled prompt reached the provider");
+  });
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new (class extends TestAgentSession {
+        override startTurn = start;
+
+        override async interrupt() {
+          interrupted.resolve();
+        }
+      })(config);
+    }
+  })();
+  const manager = new AgentManager({
+    latestTurnChangesEnabled: true,
+    captureTurnTree: baseline.capture,
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const run = drainAsyncGenerator(manager.streamAgent(agent.id, "must not start"));
+  const runError = run.catch((error: unknown) => error);
+  let stop: ReturnType<AgentManager["cancelAgentRun"]> | undefined;
+  try {
+    await baseline.entered;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    stop = manager.cancelAgentRun(agent.id);
+    await interrupted.promise;
+    baseline.release();
+    await runError;
+    expect(start).not.toHaveBeenCalled();
+    await expect(run).resolves.toBeUndefined();
+    await expect(stop).resolves.toEqual({ status: "settled" });
+  } finally {
+    baseline.release();
+    await runError;
+    await vi.runOnlyPendingTimersAsync();
+    vi.useRealTimers();
+    await stop;
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("turn capture preserves a replacement baseline after Stop rescues a pending start", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "agent-turn-capture-replacement-"));
+  const cwd = join(scratch, "repo");
+  mkdirSync(cwd);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-b", "main");
+  const file = join(cwd, "file.txt");
+  writeFileSync(file, "before canceled turn\n");
+
+  const firstPersistStarted = deferred<void>();
+  const releaseFirstPersist = deferred<void>();
+  const replacementCaptured = deferred<void>();
+  const interrupted = deferred<void>();
+  const baselines = new Set<string>();
+  const registry = new (class extends AgentStorage {
+    override async applySnapshot(...args: Parameters<AgentStorage["applySnapshot"]>) {
+      const commit = args[0].pendingTurnBaseline?.commit;
+      if (commit && !baselines.has(commit)) {
+        baselines.add(commit);
+        if (baselines.size === 1) {
+          firstPersistStarted.resolve();
+          await releaseFirstPersist.promise;
+        }
+      }
+      await super.applySnapshot(...args);
+    }
+  })(join(scratch, "agents"), logger);
+  const start = vi.fn(async () => {
+    writeFileSync(file, "after replacement\n");
+    return { turnId: "replacement" };
+  });
+  const session = new (class extends TestAgentSession {
+    override startTurn = start;
+    override async interrupt() {
+      interrupted.resolve();
+    }
+  })({ provider: "codex", cwd });
+  const client = new (class extends TestAgentClient {
+    override async createSession() {
+      return session;
+    }
+  })();
+  let captures = 0;
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry,
+    latestTurnChangesEnabled: true,
+    captureTurnTree: async (...args) => {
+      const ordinal = ++captures;
+      const snapshot = await turnChanges.captureTurnTree(...args);
+      if (ordinal === 2) replacementCaptured.resolve();
+      return snapshot;
+    },
+    rescueTimeouts: { interruptSessionMs: 10 },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  const canceled = drainAsyncGenerator(manager.streamAgent(agent.id, "canceled"));
+  const canceledDone = canceled.catch(() => undefined);
+  let replacement: Promise<void> | undefined;
+  let stop: ReturnType<AgentManager["cancelAgentRun"]> | undefined;
+  try {
+    await firstPersistStarted.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    stop = manager.cancelAgentRun(agent.id);
+    await interrupted.promise;
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(stop).resolves.toEqual({ status: "settled" });
+    vi.useRealTimers();
+
+    writeFileSync(file, "before replacement\n");
+    const run = drainAsyncGenerator(manager.streamAgent(agent.id, "replacement"));
+    replacement = run.catch(() => undefined);
+    await replacementCaptured.promise;
+    // Let the replacement's capture continuation run while persistence of the first baseline is held.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(baselines.size).toBe(1);
+    expect(start).not.toHaveBeenCalled();
+
+    releaseFirstPersist.resolve();
+    await canceled;
+    await manager.waitForAgentRunStart(agent.id);
+    const [, replacementBaseline] = [...baselines];
+    const refs = () =>
+      git("for-each-ref", "--format=%(objectname) %(refname)", "refs/paseo/turn-changes/");
+    expect(replacementBaseline).toEqual(expect.any(String));
+    expect(refs()).toMatch(new RegExp(`^${replacementBaseline} .*?/pending\n$`));
+    expect(start).toHaveBeenCalledExactlyOnceWith("replacement", undefined);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "replacement" });
+    await run;
+    const changes = manager.getAgent(agent.id)?.latestTurnChanges;
+    expect(changes).toMatchObject({ turnId: "replacement", before: replacementBaseline });
+    expect(git("show", `${changes!.before}:file.txt`)).toBe("before replacement\n");
+    expect(git("show", `${changes!.after}:file.txt`)).toBe("after replacement\n");
+    expect(refs()).not.toContain("/pending");
+  } finally {
+    releaseFirstPersist.resolve();
+    vi.useRealTimers();
+    await stop;
+    await manager.closeAgent(agent.id);
+    await canceledDone;
+    await replacement;
+    await manager.flush();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("turn capture leaves queued watch updates withdrawable until provider handoff", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-turn-capture-withdraw-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: workdir, encoding: "utf8" });
+  git("init", "-b", "main");
+  writeFileSync(join(workdir, "file.txt"), "baseline\n");
+  const baseline = pauseTurnTreeCapture();
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  const start = vi.spyOn(session, "startTurn");
+  const client = new TestAgentClient();
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  const manager = new AgentManager({
+    latestTurnChangesEnabled: true,
+    captureTurnTree: baseline.capture,
+    clients: { codex: client },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  let tick = () => {};
+  const onError = vi.fn();
+  const signal = new AbortController().signal;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: (_delay, callback) => {
+      tick = callback;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      const dispatch = await startAgentRun(manager, agent.id, request.prompt, logger, {
+        idleOnly: request.idleOnly,
+        admit: request.admit,
+      });
+      await dispatchStarted(dispatch);
+      return dispatch.disposition;
+    },
+    onError,
+  });
+  try {
+    const url = "https://github.com/owner/repo/pull/1";
+    const receipt = await delivery.enqueue({
+      recipientId: agent.id,
+      text: "PR watch update",
+      source: { kind: "change-request-update", url },
+    });
+    tick();
+    await baseline.entered;
+    expect(
+      delivery.withdrawPending(
+        agent.id,
+        (source) => source.kind === "change-request-update" && source.url === url,
+      ),
+    ).toBe(1);
+    baseline.release();
+    await expect(receipt.dispatched).rejects.toMatchObject({ name: "AbortError" });
+    await delivery.waitForDispatch(agent.id, signal);
+    expect(start).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(manager.hasInFlightRun(agent.id)).toBe(false);
+    expect(git("for-each-ref", "refs/paseo/turn-changes/")).toBe("");
+  } finally {
+    baseline.release();
+    await delivery.close();
+    await delivery.waitForDispatch(agent.id, signal).catch(() => undefined);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("turn capture serializes Stop behind an in-flight terminal snapshot", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-turn-capture-terminal-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: workdir, encoding: "utf8" });
+  git("init", "-b", "main");
+  writeFileSync(join(workdir, "file.txt"), "base\n");
+  const terminal = pauseTurnTreeCapture();
+  let captures = 0;
+  let session: TestAgentSession;
+  let starts = 0;
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      session = new (class extends TestAgentSession {
+        override async startTurn() {
+          const turnId = `snapshot-turn-${++starts}`;
+          if (starts === 1) {
+            writeFileSync(join(workdir, "file.txt"), "changed\n");
+            this.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+          }
+          return { turnId };
+        }
+      })(config);
+      return session;
+    }
+  })();
+  const manager = new AgentManager({
+    latestTurnChangesEnabled: true,
+    captureTurnTree: (...args) =>
+      ++captures === 2 ? terminal.capture(...args) : turnChanges.captureTurnTree(...args),
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const first = drainAsyncGenerator(manager.streamAgent(agent.id, "first"));
+  let stop: ReturnType<AgentManager["cancelAgentRun"]> | undefined;
+  try {
+    await terminal.entered;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let stopped = false;
+    stop = manager.cancelAgentRun(agent.id).then((result) => {
+      stopped = true;
+      return result;
+    });
+    // Run the cancellation rescue timer while the terminal snapshot is still held.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(stopped).toBe(false);
+    vi.useRealTimers();
+
+    terminal.release();
+    await first;
+    await expect(stop).resolves.toEqual({ status: "settled" });
+    const replacement = drainAsyncGenerator(manager.streamAgent(agent.id, "replacement"));
+    await manager.waitForAgentRunStart(agent.id);
+    expect(manager.getAgent(agent.id)?.activeForegroundTurnId).toBe("snapshot-turn-2");
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    expect(git("for-each-ref", "--format=%(refname)", "refs/paseo/turn-changes/")).toContain(
+      "/pending",
+    );
+    session!.pushEvent({ type: "turn_completed", provider: "codex", turnId: "snapshot-turn-2" });
+    await replacement;
+  } finally {
+    vi.useRealTimers();
+    terminal.release();
+    await first;
+    await stop;
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "turn capture skips index and ref hooks for private snapshots",
+  async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-hooks-"));
+    const cwd = join(scratch, "repo");
+    const hooks = join(scratch, "hooks");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    const indexMarker = join(cwd, "index-hook.txt");
+    const refMarker = join(hooks, "ref-hook-ran");
+    try {
+      mkdirSync(cwd);
+      mkdirSync(hooks);
+      git("init", "-b", "main");
+      const file = join(cwd, "file.txt");
+      writeFileSync(file, "baseline\n");
+      git("add", "file.txt");
+      git("config", "core.hooksPath", hooks);
+      writeFileSync(join(hooks, "post-index-change"), "#!/bin/sh\n: > index-hook.txt\n", {
+        mode: 0o755,
+      });
+      writeFileSync(
+        join(hooks, "reference-transaction"),
+        '#!/bin/sh\n: > "$(dirname "$0")/ref-hook-ran"\n',
+        { mode: 0o755 },
+      );
+
+      const agentId = "snapshot-hooks-agent";
+      const before = await turnChanges.captureTurnTree(cwd);
+      expect(before).toEqual({ checkoutRoot: expect.any(String), commit: expect.any(String) });
+      await turnChanges.retainTurnBaseline(cwd, agentId, before!.commit);
+      await turnChanges.releaseTurnBaseline(cwd, agentId, before!.commit);
+      await turnChanges.retainTurnBaseline(cwd, agentId, before!.commit);
+      writeFileSync(file, "after turn\n");
+      const after = await turnChanges.captureTurnTree(cwd);
+      expect(after).toEqual({ checkoutRoot: expect.any(String), commit: expect.any(String) });
+      await turnChanges.retainTurnComparison(cwd, agentId, {
+        turnId: "turn",
+        before: before!.commit,
+        after: after!.commit,
+      });
+      await turnChanges.releaseTurnComparison(cwd, agentId);
+
+      expect(git("ls-tree", "--name-only", after!.commit)).toBe("file.txt\n");
+      expect(existsSync(indexMarker)).toBe(false);
+      expect(existsSync(refMarker)).toBe(false);
+      git("add", "file.txt");
+      git("update-ref", "refs/heads/hook-control", before!.commit);
+      expect(existsSync(indexMarker)).toBe(true);
+      expect(existsSync(refMarker)).toBe(true);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32").each([" ", "\t"])(
+  "turn capture preserves checkout root suffix %j",
+  async (suffix) => {
+    const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-path-"));
+    try {
+      const cwd = join(scratch, `repo${suffix}`);
+      const nested = join(cwd, "nested");
+      mkdirSync(nested, { recursive: true });
+      const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+      git("init", "-b", "main");
+      writeFileSync(join(cwd, "root.txt"), "captured from the checkout root\n");
+
+      const snapshot = await turnChanges.captureTurnTree(nested);
+
+      expect(git("show", `${snapshot?.commit}:root.txt`)).toBe("captured from the checkout root\n");
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each([false, true])(
+  "turn capture distinguishes sparse omissions from materialized deletions (sparse index: %s)",
+  async (sparseIndex) => {
+    const cwd = mkdtempSync(join(tmpdir(), "paseo-turn-sparse-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    const client = new (class extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig) {
+        return new (class extends TestAgentSession {
+          override async startTurn() {
+            writeFileSync(join(cwd, "outside", "edit.txt"), "materialized edit\n");
+            rmSync(join(cwd, "outside", "delete.txt"));
+            rmSync(join(cwd, "inside", "delete.txt"));
+            return super.startTurn();
+          }
+        })(config);
+      }
+    })();
+    const manager = new AgentManager({
+      clients: { codex: client },
+      latestTurnChangesEnabled: true,
+      logger,
+    });
+    try {
+      git("init", "-b", "main");
+      mkdirSync(join(cwd, "inside"));
+      mkdirSync(join(cwd, "outside"));
+      writeFileSync(join(cwd, "inside", "delete.txt"), "inside\n");
+      writeFileSync(join(cwd, "outside", "edit.txt"), "original\n");
+      writeFileSync(join(cwd, "outside", "absent.txt"), "excluded\n");
+      writeFileSync(join(cwd, "outside", "delete.txt"), "delete outside\n");
+      git("add", ".");
+      git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "initial",
+      );
+      git(
+        "sparse-checkout",
+        "set",
+        "--cone",
+        sparseIndex ? "--sparse-index" : "--no-sparse-index",
+        "inside",
+      );
+      mkdirSync(join(cwd, "outside"), { recursive: true });
+      writeFileSync(join(cwd, "outside", "delete.txt"), "materialized before dispatch\n");
+      const index = readFileSync(join(cwd, ".git", "index"));
+      const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+        workspaceId: undefined,
+      });
+      try {
+        await drainAsyncGenerator(manager.streamAgent(agent.id, "edit the sparse checkout"));
+        const changes = manager.getAgent(agent.id)?.latestTurnChanges;
+        expect(changes).toBeTruthy();
+        expect(git("diff", "--name-status", changes!.before, changes!.after)).toBe(
+          "D\tinside/delete.txt\nD\toutside/delete.txt\nM\toutside/edit.txt\n",
+        );
+        expect(git("show", `${changes!.before}:outside/delete.txt`)).toBe(
+          "materialized before dispatch\n",
+        );
+        expect(git("show", `${changes!.after}:outside/absent.txt`)).toBe("excluded\n");
+        expect(git("show", `${changes!.after}:outside/edit.txt`)).toBe("materialized edit\n");
+        expect(readFileSync(join(cwd, ".git", "index"))).toEqual(index);
+      } finally {
+        await manager.closeAgent(agent.id);
+        await manager.flush();
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test("turn capture reads edits and deletions of a materialized skip-worktree file in a non-sparse checkout", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "paseo-turn-skip-worktree-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  try {
+    git("init", "-b", "main");
+    writeFileSync(join(cwd, "local.txt"), "indexed content\n");
+    git("add", "local.txt");
+    git("update-index", "--skip-worktree", "local.txt");
+    const index = readFileSync(join(cwd, ".git", "index"));
+    const before = await turnChanges.captureTurnTree(cwd);
+
+    writeFileSync(join(cwd, "local.txt"), "materialized edit\n");
+    const after = await turnChanges.captureTurnTree(cwd);
+
+    expect(git("diff", "--name-status", before!.commit, after!.commit)).toBe("M\tlocal.txt\n");
+    expect(git("show", `${after!.commit}:local.txt`)).toBe("materialized edit\n");
+
+    rmSync(join(cwd, "local.txt"));
+    const deleted = await turnChanges.captureTurnTree(cwd);
+    expect(git("diff", "--name-status", before!.commit, deleted!.commit)).toBe("D\tlocal.txt\n");
+    expect(readFileSync(join(cwd, ".git", "index"))).toEqual(index);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("turn capture reads tracked worktree edits when core.ignorestat is enabled", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "paseo-turn-ignorestat-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  try {
+    git("init", "-b", "main");
+    const file = join(cwd, "local.txt");
+    writeFileSync(file, "indexed content\n");
+    git("add", "local.txt");
+    git("config", "core.ignorestat", "true");
+    const realIndex = readFileSync(join(cwd, ".git", "index"));
+
+    writeFileSync(file, "before turn\n");
+    const before = await turnChanges.captureTurnTree(cwd);
+    writeFileSync(file, "after turn\n");
+    const after = await turnChanges.captureTurnTree(cwd);
+
+    expect(git("show", `${before!.commit}:local.txt`)).toBe("before turn\n");
+    expect(git("show", `${after!.commit}:local.txt`)).toBe("after turn\n");
+    expect(git("diff", "--name-status", before!.commit, after!.commit)).toBe("M\tlocal.txt\n");
+    expect(readFileSync(join(cwd, ".git", "index"))).toEqual(realIndex);
+    expect(git("config", "--get", "core.ignorestat")).toBe("true\n");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test.each(["rename", "delete"] as const)(
+  "turn capture survives a working subdirectory %s",
+  async (operation) => {
+    const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-moved-cwd-"));
+    const root = join(scratch, "repo");
+    const cwd = join(root, "nested");
+    mkdirSync(cwd, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git("init", "-b", "main");
+    writeFileSync(join(cwd, "file.txt"), "tracked content\n");
+    git("add", ".");
+
+    const storagePath = join(scratch, "agents");
+    const session = new TestAgentSession({ provider: "codex", cwd });
+    vi.spyOn(session, "startTurn").mockImplementation(async () => {
+      if (operation === "rename") renameSync(cwd, join(root, "moved"));
+      else rmSync(cwd, { recursive: true });
+      session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "moved-cwd" });
+      return { turnId: "moved-cwd" };
+    });
+    const client = new TestAgentClient();
+    vi.spyOn(client, "createSession").mockResolvedValue(session);
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: new AgentStorage(storagePath, logger),
+      latestTurnChangesEnabled: true,
+      logger,
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      await drainAsyncGenerator(manager.streamAgent(agent.id, "move the working directory"));
+      const changes = manager.getAgent(agent.id)?.latestTurnChanges;
+      expect(changes).toMatchObject({
+        turnId: "moved-cwd",
+        checkoutRoot: git("rev-parse", "--show-toplevel").replace(/\r?\n$/, ""),
+      });
+      expect(git("diff", "--name-status", "-M", changes!.before, changes!.after)).toBe(
+        operation === "rename" ? "R100\tnested/file.txt\tmoved/file.txt\n" : "D\tnested/file.txt\n",
+      );
+      const refs = () => git("for-each-ref", "--format=%(refname)", "refs/paseo/turn-changes/");
+      expect(
+        refs()
+          .trimEnd()
+          .split("\n")
+          .map((ref) => ref.split("/").at(-1)),
+      ).toEqual(["after", "before"]);
+
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      expect(
+        (await new AgentStorage(storagePath, logger).get(agent.id))?.latestTurnChanges,
+      ).toEqual(changes);
+      await manager.deleteAgentState(agent.id);
+      expect(refs()).toBe("");
+    } finally {
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["turn_completed", "turn_failed", "turn_canceled"] as const)(
+  "turn capture includes synchronous provider edits on %s and persists the settled turn",
+  async (type) => {
+    const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-test-"));
+    const cwd = join(scratch, "repo");
+    mkdirSync(cwd);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+    git("init", "-b", "main");
+    writeFileSync(join(cwd, ".gitignore"), "ignored.txt\n");
+    writeFileSync(join(cwd, "dirty.txt"), "index\n");
+    writeFileSync(join(cwd, "deleted.txt"), "remove me\n");
+    git("add", ".");
+    const staged = git("ls-files", "--stage");
+    writeFileSync(join(cwd, "dirty.txt"), "pre-existing edit\n");
+    const storagePath = join(scratch, "agents");
+    const storage = new AgentStorage(storagePath, logger);
+    const client = new (class extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new (class extends TestAgentSession {
+          private runs = 0;
+          override async startTurn() {
+            const turnId = `capture-${++this.runs}`;
+            if (this.runs === 1) {
+              writeFileSync(join(cwd, "new.txt"), "during the turn\n");
+              writeFileSync(join(cwd, "ignored.txt"), "not captured\n");
+              rmSync(join(cwd, "deleted.txt"));
+            }
+            const common = { provider: "codex", turnId } as const;
+            this.pushEvent({ ...common, type: "turn_started" });
+            if (type === "turn_failed") {
+              this.pushEvent({ ...common, type, error: "test failure" });
+            } else if (type === "turn_canceled") {
+              this.pushEvent({ ...common, type, reason: "interrupted" });
+            } else {
+              this.pushEvent({ ...common, type });
+            }
+            return { turnId };
+          }
+        })(config);
+      }
+    })();
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+      latestTurnChangesEnabled: true,
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      await drainAsyncGenerator(manager.streamAgent(agent.id, "first"));
+      const changes = manager.getAgent(agent.id)?.latestTurnChanges;
+      expect(changes?.turnId).toBe("capture-1");
+      expect(git("diff", "--name-status", changes!.before, changes!.after)).toBe(
+        "D\tdeleted.txt\nA\tnew.txt\n",
+      );
+      expect(git("ls-files", "--stage")).toBe(staged);
+
+      await drainAsyncGenerator(manager.streamAgent(agent.id, "second"));
+      const next = manager.getAgent(agent.id)?.latestTurnChanges;
+      expect(next?.turnId).toBe("capture-2");
+      expect(git("diff", next!.before, next!.after)).toBe("");
+      expect(
+        git("for-each-ref", "--format=%(objectname)", "refs/paseo/turn-changes/")
+          .trim()
+          .split("\n")
+          .sort(),
+      ).toEqual([next!.before, next!.after].sort());
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      const reopened = await new AgentStorage(storagePath, logger).get(agent.id);
+      expect(reopened?.latestTurnChanges).toEqual(next);
+      await manager.deleteAgentState(agent.id, cwd);
+      expect(git("for-each-ref", "refs/paseo/turn-changes/")).toBe("");
+    } finally {
+      await manager.closeAgent(agent.id).catch(() => undefined);
+      await manager.flush();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+);
+
+test("turn capture clears the previous comparison before a crash or shutdown", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-shutdown-"));
+  const cwd = join(scratch, "repo");
+  mkdirSync(cwd);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-b", "main");
+
+  const storagePath = join(scratch, "agents");
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new (class extends TestAgentSession {
+        private runs = 0;
+
+        override async startTurn() {
+          const turnId = `shutdown-turn-${++this.runs}`;
+          if (this.runs === 1) {
+            writeFileSync(join(cwd, "first.txt"), "first turn\n");
+            this.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+          }
+          return { turnId };
+        }
+      })(config);
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(storagePath, logger),
+    latestTurnChangesEnabled: true,
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await drainAsyncGenerator(manager.streamAgent(agent.id, "first"));
+    expect(manager.getAgent(agent.id)?.latestTurnChanges?.turnId).toBe("shutdown-turn-1");
+
+    const unfinished = drainAsyncGenerator(manager.streamAgent(agent.id, "second"));
+    await manager.waitForAgentRunStart(agent.id);
+    expect(manager.getAgent(agent.id)?.activeForegroundTurnId).toBe("shutdown-turn-2");
+    const refs = () => git("for-each-ref", "--format=%(refname)", "refs/paseo/turn-changes/");
+    expect(refs()).toContain("/pending");
+
+    // Read the durable state while the provider's second turn is still running.
+    await manager.flush();
+    const restartedStorage = new AgentStorage(storagePath, logger);
+    expect((await restartedStorage.get(agent.id))?.lastStatus).toBe("running");
+    const recovery = createRestartRecovery({
+      storage: restartedStorage,
+      settings: () => ({ enabled: false, prompt: "Resume working." }),
+      eligible: async () => true,
+      dispatch: vi.fn(),
+      report: vi.fn(),
+    });
+    await recovery.prepareStartup();
+    expect(await restartedStorage.get(agent.id)).toMatchObject({ lastStatus: "closed" });
+    expect((await restartedStorage.get(agent.id))?.latestTurnChanges).toBeUndefined();
+
+    manager.prepareForShutdown();
+    await manager.closeAgent(agent.id);
+    await unfinished;
+    await manager.flushForShutdown();
+
+    const record = await new AgentStorage(storagePath, logger).get(agent.id);
+    expect(record?.lastStatus).toBe("closed");
+    expect(record?.latestTurnChanges).toBeUndefined();
+    expect(refs()).toBe("");
+  } finally {
+    await manager.closeAgent(agent.id);
+    await manager.flushForShutdown();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("turn capture recovers a pinned pre-acceptance baseline with capture disabled", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-recover-baseline-"));
+  const root = join(scratch, "repo");
+  const cwd = join(root, "nested");
+  mkdirSync(cwd, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  git("init", "-b", "main");
+  writeFileSync(join(cwd, "file.txt"), "work in progress\n");
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig) {
+      let starts = 0;
+      return new (class extends TestAgentSession {
+        override async startTurn() {
+          if (++starts === 1) return super.startTurn();
+          entered.resolve();
+          await release.promise;
+          throw new Error("Provider never accepted this turn");
+        }
+      })(config);
+    }
+  })();
+  const storagePath = join(scratch, "agents");
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(storagePath, logger),
+    latestTurnChangesEnabled: true,
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  let unfinished: Promise<unknown> | undefined;
+  try {
+    await drainAsyncGenerator(manager.streamAgent(agent.id, "settled"));
+    const retained = manager.getAgent(agent.id)?.latestTurnChanges;
+    expect(retained).toBeTruthy();
+    await manager.flush();
+
+    unfinished = drainAsyncGenerator(manager.streamAgent(agent.id, "interrupted")).catch(
+      (error: unknown) => error,
+    );
+    await entered.promise;
+    const refs = () => git("for-each-ref", "--format=%(refname)", "refs/paseo/turn-changes/");
+    expect(refs()).toContain("/pending");
+    rmSync(cwd, { recursive: true });
+
+    // Read the disk state without closing the original agent, as after a daemon crash.
+    const registry = new AgentStorage(storagePath, logger);
+    const restarted = new AgentManager({ registry, logger });
+    expect((await registry.get(agent.id))?.pendingTurnBaseline?.checkoutRoot).toBe(
+      retained?.checkoutRoot,
+    );
+    await restarted.recoverTurnBaselines();
+    expect(refs()).not.toContain("/pending");
+    expect(refs()).toContain("/before");
+    expect(refs()).toContain("/after");
+    expect((await registry.get(agent.id))?.pendingTurnBaseline).toBeUndefined();
+    expect((await registry.get(agent.id))?.latestTurnChanges).toEqual(retained);
+  } finally {
+    release.resolve();
+    await unfinished;
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.each(["captured", "queued", "background", "autonomous", "no baseline"] as const)(
+  "turn capture reports hook ownership for the actual %s turn",
+  async (kind) => {
+    const cwd = mkdtempSync(join(tmpdir(), "paseo-turn-hook-"));
+    if (kind !== "no baseline") execFileSync("git", ["init", "-b", "main"], { cwd });
+    const client = new SessionRecordingAgentClient();
+    const hooks: { name: string; owner: unknown }[] = [];
+    const manager = new AgentManager({
+      clients: { codex: client },
+      latestTurnChangesEnabled: true,
+      logger,
+      pluginLifecycle: {
+        before: async (_name, request) => request,
+        emit: (name, event) => {
+          if (name !== "agent.turn.before" && name !== "agent.turn.after") return;
+          hooks.push({ name, owner: "captureOwner" in event ? event.captureOwner : undefined });
+        },
+      },
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+      background: kind === "background",
+    });
+    try {
+      if (kind === "autonomous") {
+        await drainAsyncGenerator(manager.streamAgent(agent.id, "foreground"));
+        expect(manager.getAgent(agent.id)?.latestTurnChanges).toBeTruthy();
+        hooks.length = 0;
+        const session = client.sessions[0]!;
+        session.pushEvent({ type: "turn_started", provider: "codex", turnId: "autonomous" });
+        session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "autonomous" });
+      } else {
+        const options =
+          kind === "queued"
+            ? { clientMessageId: randomUUID(), publishPromptBeforeTurnStart: true }
+            : undefined;
+        await drainAsyncGenerator(manager.streamAgent(agent.id, "foreground", options));
+      }
+      const owner = kind === "captured" || kind === "queued" ? "core" : undefined;
+      await expect
+        .poll(() => hooks)
+        .toEqual([
+          { name: "agent.turn.before", owner },
+          { name: "agent.turn.after", owner },
+        ]);
+      if (kind === "autonomous") expect(manager.getAgent(agent.id)?.latestTurnChanges).toBeNull();
+    } finally {
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test("turn capture clears a retained comparison when uncaptured foreground work starts", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-uncaptured-"));
+  const cwd = join(scratch, "repo");
+  mkdirSync(cwd);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-b", "main");
+  const refs = () => git("for-each-ref", "--format=%(refname)", "refs/paseo/turn-changes/");
+  const open = (latestTurnChangesEnabled: boolean, client = new TestAgentClient()) => {
+    const agentStorage = new AgentStorage(join(scratch, "agents"), logger);
+    const agentManager = new AgentManager({
+      clients: { codex: client },
+      registry: agentStorage,
+      latestTurnChangesEnabled,
+      logger,
+    });
+    return { agentManager, agentStorage, logger };
+  };
+  let daemon = open(true);
+  const agent = await daemon.agentManager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await drainAsyncGenerator(daemon.agentManager.streamAgent(agent.id, "captured"));
+    const comparison = daemon.agentManager.getAgent(agent.id)?.latestTurnChanges;
+    expect(comparison?.turnId).toEqual(expect.any(String));
+    const retainedRefs = refs();
+    expect(retainedRefs).toContain("/before");
+    expect(retainedRefs).toContain("/after");
+    await daemon.agentManager.closeAgent(agent.id);
+    await daemon.agentManager.flushForShutdown();
+
+    const client = new TestAgentClient();
+    const session = new TestAgentSession({ provider: "codex", cwd });
+    vi.spyOn(client, "resumeSession").mockResolvedValue(session);
+    vi.spyOn(session, "startTurn")
+      .mockRejectedValueOnce(new Error("provider rejected turn"))
+      .mockResolvedValueOnce({ turnId: "uncaptured-turn" });
+    daemon = open(false, client);
+    await ensureAgentLoaded(agent.id, daemon);
+    await expect(
+      drainAsyncGenerator(daemon.agentManager.streamAgent(agent.id, "rejected")),
+    ).rejects.toThrow("provider rejected turn");
+    expect(daemon.agentManager.getAgent(agent.id)?.latestTurnChanges).toEqual(comparison);
+    expect(refs()).toBe(retainedRefs);
+
+    const run = drainAsyncGenerator(daemon.agentManager.streamAgent(agent.id, "uncaptured"));
+    await daemon.agentManager.waitForAgentRunStart(agent.id);
+    expect(daemon.agentManager.getAgent(agent.id)?.activeForegroundTurnId).toBe("uncaptured-turn");
+    expect(daemon.agentManager.getAgent(agent.id)?.latestTurnChanges).toBeNull();
+    await daemon.agentManager.flush();
+    expect((await daemon.agentStorage.get(agent.id))?.latestTurnChanges).toBeUndefined();
+    expect(refs()).toBe("");
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "uncaptured-turn" });
+    await run;
+    await daemon.agentManager.closeAgent(agent.id);
+    await daemon.agentManager.flushForShutdown();
+
+    daemon = open(true);
+    const reopened = await ensureAgentLoaded(agent.id, daemon);
+    expect(reopened.latestTurnChanges).toBeUndefined();
+  } finally {
+    await daemon.agentManager.closeAgent(agent.id);
+    await daemon.agentManager.flushForShutdown();
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 class LaunchWrapRecordingClient extends TestAgentClient {

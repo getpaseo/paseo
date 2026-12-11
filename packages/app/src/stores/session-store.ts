@@ -85,6 +85,7 @@ export interface Agent {
   /** Everything the agent waits on once its turn ends. Absent from older daemons. */
   waitingOn?: number;
   turn: TurnLiveness;
+  latestTurnChanges?: import("@getpaseo/protocol/messages").AgentTurnChanges | null;
   createdAt: Date;
   updatedAt: Date;
   lastUserMessageAt: Date | null;
