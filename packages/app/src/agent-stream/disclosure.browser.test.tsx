@@ -229,6 +229,61 @@ describe("inline tool detail height", () => {
   });
 });
 
+const framedDetails = [
+  { name: "reasoning", detail: { type: "unknown" as const, input: "Thought text", output: null } },
+  { name: "read", detail: { type: "read" as const, filePath: "a.md", content: "Thought text" } },
+  {
+    name: "JSON input with an error",
+    detail: { type: "unknown" as const, input: { text: "Thought text" }, output: null },
+    errorText: "Thought text failed",
+  },
+];
+
+function ignoreToggle() {}
+
+function ExpandedBadge({ entry }: { entry: (typeof framedDetails)[number] }) {
+  const renderDetails = React.useCallback(
+    () => <ToolCallDetailsContent detail={entry.detail} errorText={entry.errorText} />,
+    [entry],
+  );
+  return (
+    <ExpandableBadge
+      label="Probe"
+      testID="probe"
+      isExpanded
+      onToggle={ignoreToggle}
+      renderDetails={renderDetails}
+    />
+  );
+}
+
+describe("expanded tool detail frame", () => {
+  // The card draws the only frame. A rounded, bordered box nested flush inside its square top
+  // corners leaves a notch at each corner where the header meets the body.
+  it.each(framedDetails)("leaves the frame to the card for a $name detail", (entry) => {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ExpandedBadge entry={entry} />
+        </QueryClientProvider>,
+      ),
+    );
+    const card = view().getByTestId("probe");
+    const body = card.lastElementChild as HTMLElement;
+    expect(body.textContent).toContain("Thought text");
+    for (const node of Array.from(body.querySelectorAll<HTMLElement>("*"))) {
+      const style = getComputedStyle(node);
+      expect([style.borderTopWidth, style.borderLeftWidth, style.borderRightWidth]).toEqual([
+        "0px",
+        "0px",
+        "0px",
+      ]);
+      expect(style.borderTopLeftRadius).toBe("0px");
+      expect(style.borderTopRightRadius).toBe("0px");
+    }
+  });
+});
+
 const longShellDetail = {
   type: "shell" as const,
   command: "echo command\n".repeat(80),
