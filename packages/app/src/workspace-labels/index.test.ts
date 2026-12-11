@@ -140,6 +140,26 @@ describe("workspace label projection", () => {
     ]);
   });
 
+  test("uses the replacement catalog after a host publishes new label definitions", () => {
+    const original: WorkspaceLabelHostSnapshot = {
+      serverId: "host",
+      status: "online",
+      error: null,
+      labels: [{ name: "Urgent", color: "red" }],
+    };
+    const names = ["urgent"];
+    expect(
+      selectWorkspaceLabelDefinitions({ hostsById: { host: original }, serverId: "host", names }),
+    ).toEqual([{ name: "Urgent", color: "red" }]);
+    const updated: WorkspaceLabelHostSnapshot = {
+      ...original,
+      labels: [{ name: "Urgent", color: "sky" }],
+    };
+    expect(
+      selectWorkspaceLabelDefinitions({ hostsById: { host: updated }, serverId: "host", names }),
+    ).toEqual([{ name: "Urgent", color: "sky" }]);
+  });
+
   test("picker holds one mutation per label and keeps the failure on the page", async () => {
     let resolveMutation!: () => void;
     let mutationCount = 0;
