@@ -327,9 +327,8 @@ test.describe("compact overview tool calls", () => {
 
 async function openLoneToolBeforeSecondCall(
   page: Page,
-  display: "collapseToolCalls" | "collapseTurns",
+  agent: Awaited<ReturnType<typeof createOverviewAgent>>,
 ) {
-  const agent = await createOverviewAgent(page, "Desktop overview tool calls", display);
   await recordReactRenders(page);
   const gate = await gateSecondToolCall(page, agent.agentId);
   await openOverviewAgent(page, agent);
@@ -355,18 +354,16 @@ async function openLoneToolBeforeSecondCall(
     expect(renders.ToolCallRunRow).toBe(1);
   });
 
-  return { agent, gate, lone, group, details };
+  return { gate, lone, group, details };
 }
 
 test("keeps an opened lone tool call open when it becomes a group (collapseToolCalls)", async ({
   page,
 }) => {
   test.setTimeout(120_000);
-  const { agent, gate, lone, group, details } = await openLoneToolBeforeSecondCall(
-    page,
-    "collapseToolCalls",
-  );
+  const agent = await createOverviewAgent(page, "Desktop overview tool calls", "collapseToolCalls");
   try {
+    const { gate, lone, group, details } = await openLoneToolBeforeSecondCall(page, agent);
     await test.step("the second call forms an open group around the opened call", async () => {
       // Reading above the tail, the row holds still; at the tail the new rows push it up.
       await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
@@ -399,11 +396,9 @@ test("keeps an opened lone tool call open inside the live turn rail (collapseTur
   page,
 }) => {
   test.setTimeout(120_000);
-  const { agent, gate, lone, group, details } = await openLoneToolBeforeSecondCall(
-    page,
-    "collapseTurns",
-  );
+  const agent = await createOverviewAgent(page, "Desktop overview tool calls", "collapseTurns");
   try {
+    const { gate, lone, group, details } = await openLoneToolBeforeSecondCall(page, agent);
     await test.step("the second call stays inline inside the live turn rail without grouping", async () => {
       await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
       const loneTop = await topOf(lone);
