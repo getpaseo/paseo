@@ -433,10 +433,24 @@ export class WorkspaceFilesSession {
   async handleProjectIconRequest(
     request: Extract<SessionInboundMessage, { type: "project_icon_request" }>,
   ): Promise<void> {
-    const { cwd, requestId } = request;
+    const { cwd: workspaceCwd, requestId } = request;
+    const cwd = workspaceCwd.trim();
+    if (!cwd) {
+      this.host.emit({
+        type: "project_icon_response",
+        payload: {
+          cwd: workspaceCwd,
+          icon: null,
+          error: "cwd is required",
+          requestId,
+        },
+      });
+      return;
+    }
 
     try {
-      const icon = await getProjectIcon(cwd);
+      this.assertOutsideDaemonState(cwd, ".");
+      const icon = await getProjectIcon(cwd, { daemonState: this.daemonState });
       this.host.emit({
         type: "project_icon_response",
         payload: {

@@ -114,6 +114,7 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
+import { useActionHandler } from "@/actions";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { Theme } from "@/styles/theme";
 import type { PendingPermission } from "@/types/shared";
@@ -367,6 +368,8 @@ export type ConversationSurface =
       composer: EmbeddedComposer | null;
       /** The pane or screen around the embed is the one in front. */
       isActive: boolean;
+      /** Makes this embed the one that owns the composer's keys. */
+      claimFocus: () => void;
     };
 
 export interface EmbeddedComposer {
@@ -1822,7 +1825,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   };
   if (surface.kind === "embed") {
     return surface.composer ? (
-      <EmbeddedAgentComposer {...composer} options={surface.composer} />
+      <EmbeddedAgentComposer {...composer} options={surface.composer} surface={surface} />
     ) : null;
   }
   return <PaneAgentComposer {...composer} />;
@@ -2004,8 +2007,12 @@ function PaneAgentComposer(props: AgentComposerProps) {
  */
 function EmbeddedAgentComposer({
   options,
+  surface,
   ...props
-}: AgentComposerProps & { options: EmbeddedComposer }) {
+}: AgentComposerProps & {
+  options: EmbeddedComposer;
+  surface: Extract<ConversationSurface, { kind: "embed" }>;
+}) {
   const { agentId, serverId } = props;
   const workspaceId = useSessionStore(
     (state) => resolveChatAgentFromSession(state, serverId, agentId)?.workspaceId ?? null,
@@ -2030,6 +2037,19 @@ function EmbeddedAgentComposer({
       await archiveAgent({ serverId, agentId });
     },
     [agentId, archiveAgent, serverId],
+  );
+
+  // The composer's own Cmd+L handler runs only once this embed owns the keys, which a screen
+  // with no focused embed has not decided yet. This one sits in the surrounding scope, so the
+  // owning embed's handler still wins and this takes over only when none does.
+  const { editingSession } = props;
+  useActionHandler(
+    "paseo/message-input.focus",
+    () => {
+      surface.claimFocus();
+      editingSession.focus();
+    },
+    { enabled: surface.isActive },
   );
 
   return (

@@ -655,11 +655,13 @@ it.each(["live", "replay"] as const)(
       });
       expect(completed.paseo).toMatchObject({
         name: "paseo.send_agent_prompt",
+        mcp: { server: "paseo", tool: "send_agent_prompt" },
         detail: { type: "unknown", input: { agentId: "agent-1", prompt: "Hello" }, output: null },
       });
       expect(completed.paseo.detail).not.toHaveProperty("input.toolSummary");
       expect(completed.mcp).toMatchObject({
         name: "local_tools.echo_message",
+        mcp: { server: "local_tools", tool: "echo_message" },
         detail: { type: "unknown", input: { message: "hello" }, output: null },
       });
       expect(completed.mcp.detail).not.toHaveProperty("input.toolSummary");
@@ -667,6 +669,9 @@ it.each(["live", "replay"] as const)(
         name: "mcp_paseo_get_agent_status",
         detail: { type: "unknown", input: { agentId: "agent-1" }, output: null },
       });
+      // Two servers could own this name, so Paseo claims neither.
+      expect(completed.ambiguous).not.toHaveProperty("mcp");
+      expect(completed.shell).not.toHaveProperty("mcp");
       if (source === "live") {
         expect(calls()).toContainEqual(
           expect.objectContaining({
@@ -1747,3 +1752,97 @@ it.each([
     }
   },
 );
+
+// agy names an MCP call either in `name` (1.5.25) or inside a `call_mcp_tool` wrapper (1.5.16,
+// #11125), and sends the same shape on the call and on the permission request for it.
+it.each([
+  {
+    wire: "a qualified name",
+    call: {
+      name: "mcp_test_mcp_echo_ping",
+      kind: "other",
+      title: "Run mcp_test_mcp_echo_ping",
+      rawInput: { message: "hello", toolSummary: "Echo ping test" },
+    },
+  },
+  {
+    wire: "a call_mcp_tool wrapper",
+    call: {
+      name: "call_mcp_tool",
+      kind: "execute",
+      title: "MCP Tool echo_ping",
+      rawInput: { ServerName: "test_mcp", ToolName: "echo_ping", Arguments: { message: "hello" } },
+    },
+  },
+])("asks to run an MCP tool sent as $wire by its server and tool", async ({ call }) => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const toolCall = { toolCallId: "ping", ...${JSON.stringify(call)} };
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      if (method === "session/new") {
+        const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] };
+        send({ id, result: { sessionId: "agy-mcp", modes } });
+        send({ method: "session/update", params: { sessionId: "agy-mcp", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      }
+      if (method === "session/prompt") {
+        send({ id: "permission-1", method: "session/request_permission", params: {
+          sessionId: "agy-mcp",
+          toolCall,
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        } });
+      }
+      if (method === "session/set_mode" || method === "session/close") send({ id, result: {} });
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "permission"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: {
+        cwd: directory,
+        env: {},
+        mode: "default",
+        mcpServers: { test_mcp: { type: "stdio", command: "echo-mcp" } },
+        settings: {},
+        persist: false,
+      },
+    });
+    await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "ping-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Ping" }] },
+      },
+    });
+    await expect
+      .poll(() => events.find((event) => event.type === "session.permission"))
+      .toMatchObject({
+        request: {
+          name: "test_mcp.echo_ping",
+          kind: "tool",
+          mcp: { server: "test_mcp", tool: "echo_ping" },
+          detail: { type: "unknown", input: { message: "hello" } },
+        },
+      });
+  } finally {
+    await connection.close();
+  }
+});

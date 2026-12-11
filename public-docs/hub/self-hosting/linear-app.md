@@ -3,7 +3,7 @@ title: Linear for Hub
 description: Create a Linear OAuth app and connect a Linear workspace to your self-hosted Hub.
 nav: Linear app
 order: 79
-category: Hub
+category: Operations
 ---
 
 # Linear for Hub

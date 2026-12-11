@@ -1009,7 +1009,7 @@ it("identifies the same credential route that fetch uses when oauthAccount is ab
   }
 });
 
-it("expires cached token profiles after five minutes", async () => {
+it("expires cached token profiles after 24 hours", async () => {
   let now = 0;
   let calls = 0;
   const fetchProfile: typeof fetch = async () => {
@@ -1019,9 +1019,12 @@ it("expires cached token profiles after five minutes", async () => {
   const lookup = tokenLookup("ttl-fixture-token");
   const input = credentialInput(lookup.claudeHome);
   await accountFor(input, fetchProfile, () => now, lookup);
+  now = 5 * 60_000;
+  await accountFor(input, fetchProfile, () => now, lookup);
+  now = 24 * 60 * 60_000 - 1;
   await accountFor(input, fetchProfile, () => now, lookup);
   expect(calls).toBe(1);
-  now = 300_001;
+  now = 24 * 60 * 60_000;
   await accountFor(input, fetchProfile, () => now, lookup);
   expect(calls).toBe(2);
 });
@@ -1302,9 +1305,9 @@ describe("a rate-limited Claude login", () => {
   }
 
   /** A login and a fake Claude API whose answers the test sets per endpoint. */
-  function rateLimitedLogin(token: string) {
+  function rateLimitedLogin(token: string, random: () => number = () => 0) {
     let now = Date.parse("2026-10-04T21:00:00Z");
-    const lookup = { ...tokenLookup(token), now: () => now };
+    const lookup = { ...tokenLookup(token), now: () => now, random };
     const calls: string[] = [];
     const answers = {
       usage: () => jsonResponse(makeClaudeResponse()),
@@ -1373,7 +1376,7 @@ describe("a rate-limited Claude login", () => {
     );
   });
 
-  it("waits longer after each 429 in a row, and starts over after a success", async () => {
+  it("waits longer after each 429 in a row, and decays strikes gradually on success", async () => {
     const login = rateLimitedLogin("retry-after-escalating");
     login.answers.usage = () => rateLimited("0");
     for (const minutes of [5, 15, 30, 60, 60]) {
@@ -1384,11 +1387,47 @@ describe("a rate-limited Claude login", () => {
     }
     expect(login.calls).toEqual(Array(5).fill(USAGE_URL));
 
+    // One success decays strikes from 4 -> 3, so an immediate 429 stays at 60m (strike 4), not 5m.
     login.answers.usage = () => jsonResponse(makeClaudeResponse());
     expect((await fetchUsage(login.input, login.api, login.lookup)).status).toBe("available");
     login.answers.usage = () => rateLimited("0");
     expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(60 * MINUTE),
+    );
+    login.advance(60 * MINUTE);
+
+    // Four consecutive successes decay strikes all the way back to 0 (next 429 starts at 5m).
+    login.answers.usage = () => jsonResponse(makeClaudeResponse());
+    for (let i = 0; i < 4; i++) {
+      expect((await fetchUsage(login.input, login.api, login.lookup)).status).toBe("available");
+    }
+    login.answers.usage = () => rateLimited("0");
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
       login.rateLimitedReport(5 * MINUTE),
+    );
+  });
+
+  it("adds deterministic positive jitter to 429 retry waits without exceeding the 60m cap", async () => {
+    const login = rateLimitedLogin("retry-after-jitter", () => 0.5);
+    login.answers.usage = () => rateLimited("0");
+    // 5m base + 0.5 * min(5m * 0.2, 2m) = 5m + 30s
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(5 * MINUTE + 30_000),
+    );
+    login.advance(5 * MINUTE + 30_000);
+    // 15m base + 0.5 * min(15m * 0.2, 2m) = 15m + 60s
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(15 * MINUTE + 60_000),
+    );
+    login.advance(15 * MINUTE + 60_000);
+    // 30m base + 0.5 * 2m = 30m + 60s
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(30 * MINUTE + 60_000),
+    );
+    login.advance(30 * MINUTE + 60_000);
+    // 60m base stays capped at 60m
+    expect(await fetchUsage(login.input, login.api, login.lookup)).toEqual(
+      login.rateLimitedReport(60 * MINUTE),
     );
   });
 
@@ -1437,8 +1476,8 @@ describe("a rate-limited Claude login", () => {
   it("answers 429 from the profile check before usage with the same wait", async () => {
     const login = rateLimitedLogin("retry-after-verify");
     const [account] = await discover({ kind: "global" }, login.lookup, login.api);
-    // The cached profile expires, so fetching verifies the login again.
-    login.advance(5 * MINUTE);
+    // The cached profile expires after 24h, so fetching verifies the login again.
+    login.advance(24 * 60 * MINUTE);
     login.answers.profile = () => rateLimited("0");
     expect(await fetchUsage(account!.input as UsageInput, login.api, login.lookup)).toEqual(
       login.rateLimitedReport(5 * MINUTE),
@@ -1888,7 +1927,7 @@ describe("claude planLabel resolution", () => {
         rate_limit_tier: "default_claude_ai",
       },
     });
-    env.advance(5 * 60_000);
+    env.advance(24 * 60 * 60_000);
 
     const refreshed = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
     expect(refreshed).toMatchObject({ status: "available", planLabel: "Pro" });
@@ -1976,5 +2015,137 @@ describe("claude planLabel resolution", () => {
     expect(accounts).toHaveLength(1);
     const report = await fetchUsage(accounts[0]!.input as UsageInput, api, lookup);
     expect(report).toMatchObject({ status: "available", planLabel: "Max 20x" });
+  });
+
+  it("uses local accountUuid and organizationUuid in discover without calling /api/oauth/profile, and keeps profile warm for 24h across refreshes", async () => {
+    let now = Date.parse("2026-12-07T08:00:00Z");
+    const claudeDir = join(dir, "local-uuids");
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(
+      join(claudeDir, ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "local-uuid-token-1",
+          refreshToken: "rt",
+          subscriptionType: "max",
+          rateLimitTier: "default_claude_max_20x",
+          accountUuid: "acct-local-1",
+          organizationUuid: "org-local-1",
+        },
+      }),
+    );
+
+    const calls: string[] = [];
+    const api: typeof fetch = async (url) => {
+      calls.push(String(url));
+      if (String(url) === PROFILE_URL) {
+        return jsonResponse({
+          account: { uuid: "acct-local-1", email: "local@example.test" },
+          organization: {
+            uuid: "org-local-1",
+            organization_type: "claude_max",
+            rate_limit_tier: "default_claude_max_20x",
+          },
+        });
+      }
+      return jsonResponse(makeClaudeResponse());
+    };
+    const lookup = { home: dir, claudeHome: claudeDir, env: {}, now: () => now };
+
+    // discover() uses local UUIDs with zero HTTP calls.
+    const [account] = await discover({ kind: "global" }, lookup, api);
+    expect(account).toMatchObject({
+      key: "acct-local-1.org-local-1",
+      input: { accountKey: "acct-local-1.org-local-1" },
+    });
+    expect(calls).toEqual([]);
+
+    // First fetchUsage warms profile cache (for email + live plan) + fetches usage.
+    const first = await fetchUsage(account!.input as UsageInput, api, lookup);
+    expect(first).toMatchObject({ status: "available", planLabel: "Max 20x" });
+    expect(calls).toEqual([PROFILE_URL, USAGE_URL]);
+
+    // Subsequent discover() attaches the learned email label with zero HTTP calls.
+    calls.length = 0;
+    const [rediscovered] = await discover({ kind: "global" }, lookup, api);
+    expect(rediscovered).toMatchObject({
+      key: "acct-local-1.org-local-1",
+      label: "local@example.test",
+    });
+    expect(calls).toEqual([]);
+
+    // Repeated fetches (automatic poll or explicit refresh) over 23h only hit /api/oauth/usage.
+    now += 15 * 60_000;
+    await fetchUsage(account!.input as UsageInput, api, lookup);
+    now += 20 * 60 * 60_000;
+    await fetchUsage(account!.input as UsageInput, api, lookup);
+    expect(calls).toEqual([USAGE_URL, USAGE_URL]);
+
+    // Switching account in .credentials.json is detected immediately without calling /api/oauth/profile.
+    calls.length = 0;
+    writeFileSync(
+      join(claudeDir, ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "local-uuid-token-2",
+          refreshToken: "rt",
+          subscriptionType: "pro",
+          rateLimitTier: "default_claude_ai",
+          accountUuid: "acct-local-2",
+          organizationUuid: "org-local-2",
+        },
+      }),
+    );
+    await expect(fetchUsage(account!.input as UsageInput, api, lookup)).rejects.toThrow(
+      /belongs to a different account/,
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("offline session discovery never calls /api/oauth/profile even without local UUIDs", async () => {
+    const offlineDir = join(dir, "offline-session");
+    mkdirSync(offlineDir, { recursive: true });
+    writeClaudeCredentials(offlineDir, "offline-session-token");
+
+    const calls: string[] = [];
+    const api: typeof fetch = async (url) => {
+      calls.push(String(url));
+      return jsonResponse({
+        account: { uuid: "acct-offline", email: "offline@example.test" },
+        organization: { uuid: "org-offline" },
+      });
+    };
+    const scope = {
+      kind: "session" as const,
+      provider: "claude",
+      env: { HOME: offlineDir, CLAUDE_CONFIG_DIR: offlineDir },
+      offline: true,
+    };
+    const lookup = { platform: "linux" as const, home: offlineDir, env: {} };
+
+    // Cold offline discovery without local UUIDs or a cached token profile omits the account
+    // instead of guessing or hitting /api/oauth/profile.
+    const cold = await discover(scope, lookup, api);
+    expect(cold).toEqual([]);
+    expect(calls).toEqual([]);
+
+    // After a normal discovery warms profileCache for this token, offline discovery returns the
+    // proven account key with zero HTTP calls.
+    const warm = await discover({ ...scope, offline: undefined }, lookup, api);
+    expect(warm[0]?.key).toBe("acct-offline.org-offline");
+    expect(calls).toEqual([PROFILE_URL]);
+
+    calls.length = 0;
+    const warmOffline = await discover(scope, lookup, api);
+    expect(warmOffline[0]?.key).toBe("acct-offline.org-offline");
+    expect(calls).toEqual([]);
+
+    // Switching/rotating to an unverified token without local UUIDs must NOT reuse the previous
+    // account identity from knownIdentities during offline discovery.
+    calls.length = 0;
+    writeClaudeCredentials(offlineDir, "offline-session-token-switched-account");
+    const switched = await discover(scope, lookup, api);
+    expect(switched).toEqual([]);
+    expect(calls).toEqual([]);
   });
 });

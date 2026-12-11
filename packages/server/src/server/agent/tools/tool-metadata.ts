@@ -57,6 +57,7 @@ export const BUILTIN_TOOL_METADATA = {
   list_hosts: { group: "orchestration", scope: "both", permission: "daemon.read" },
   create_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   list_workspaces: { group: "orchestration", scope: "both", permission: "workspace.read" },
+  inspect_workspace: { group: "orchestration", scope: "both", permission: "workspace.read" },
   archive_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   rename_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   update_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },

@@ -434,11 +434,11 @@ it("replaces an explicitly reloaded bundle even when its source is unchanged", a
   expect(h.evaluations()).toBe(2);
 });
 
-it.each(["unsupported", "no audio"])("disposes plugins when %s", async (reason) => {
+it("disposes plugins when unsupported", async () => {
   const h = await connected();
   const plugin = h.installed();
   h.stop();
-  h.sync({ supported: reason !== "unsupported", audio: reason === "no audio" ? null : audio });
+  h.sync({ supported: false });
   expect(h.registry.getSnapshot()).toEqual([]);
   expect(plugin.lifetime.signal.aborted).toBe(true);
   expect(h.disposals()).toBe(1);
@@ -823,7 +823,7 @@ it("disposes running client plugins immediately when approval is revoked or host
   expect(h.approvals.getQueueState().current?.pluginId).toBe("alpha");
 });
 
-it("does not prompt for incompatible plugins and drops queued prompts on disconnect", async () => {
+it("does not prompt for incompatible plugins, preserves queued prompts across transient disconnect, and clears them when plugins are disabled", async () => {
   const h = approvalHarness();
   h.client.catalog = [probeEntry("future-only", { paseo: ">=99.0.0" }), probeEntry("compatible")];
   const stop = h.sync();
@@ -833,7 +833,14 @@ it("does not prompt for incompatible plugins and drops queued prompts on disconn
   expect(h.registry.getEvaluationError("host", "future-only")).toContain(">=99.0.0");
   expect(h.executed).toEqual([]);
 
+  // Pausing observation on disconnect keeps pending prompts intact.
   stop();
+  const stopOffline = h.sync({ connected: false });
+  expect(h.approvals.getQueueState().current?.pluginId).toBe("compatible");
+  stopOffline();
+
+  // Disabling plugins on the host clears queued prompts immediately.
+  h.sync({ supported: false });
   expect(h.approvals.getQueueState().current).toBeNull();
 });
 

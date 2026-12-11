@@ -1,23 +1,162 @@
-import { SPONSORS, sponsorHref } from "../src/data/sponsors";
-import { expect, test } from "./fixtures";
+import {
+  SPONSORS,
+  SPONSOR_SPOT_CHECKOUT_URL,
+  SPONSOR_SPOT_COUNT,
+  openSpotCount,
+  sponsorHref,
+  type SponsorSurface,
+} from "../src/data/sponsors";
+import contributors from "./contributors.fixture.json" with { type: "json" };
+import { expect, test, type Locator, type Page } from "./fixtures";
 
-const PAGES = ["/", "/docs/connectivity", "/changelog"];
+const CONTRIBUTORS_URL = "https://github.com/getpaseo/paseo/graphs/contributors";
+const SPOTS_OPEN = `${openSpotCount()} of ${SPONSOR_SPOT_COUNT} spots open`;
 
-for (const path of PAGES) {
+const PAGES: ReadonlyArray<{ path: string; surface: SponsorSurface }> = [
+  { path: "/", surface: "home" },
+  { path: "/docs/connectivity", surface: "docs-footer" },
+  { path: "/changelog", surface: "footer" },
+  { path: "/sponsor", surface: "sponsor-page" },
+];
+
+async function expectSponsorLinks(block: Locator, surface: SponsorSurface) {
+  for (const sponsor of SPONSORS) {
+    await expect(block.getByRole("link", { name: sponsor.name })).toHaveAttribute(
+      "href",
+      sponsorHref(sponsor, "website", surface),
+    );
+  }
+  await expect(block.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
+    "href",
+    "/sponsor#spot",
+  );
+}
+
+for (const { path, surface } of PAGES) {
   test(`${path} shows the sponsors and invites the next one`, async ({ page }) => {
     await page.goto(path);
 
     const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
+    await expectSponsorLinks(sponsors, surface);
     for (const sponsor of SPONSORS) {
-      await expect(sponsors.getByRole("link", { name: sponsor.name })).toHaveAttribute(
-        "href",
-        sponsorHref(sponsor, "website"),
-      );
       await expect(sponsors.getByText(sponsor.description, { exact: true })).toBeVisible();
     }
-    await expect(sponsors.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
-      "href",
-      "/sponsor#spot",
-    );
   });
 }
+
+test("the docs sponsors sit in one row", async ({ page }) => {
+  await page.goto("/docs/connectivity");
+
+  const logos = page.getByRole("region", { name: "Sponsors", exact: true }).getByRole("img");
+  await expect(logos).toHaveCount(SPONSORS.length);
+  const tops = await logos.evaluateAll((images) =>
+    images.map((image) => Math.round(image.getBoundingClientRect().top)),
+  );
+  expect(new Set(tops).size).toBe(1);
+});
+
+test("a long docs outline scrolls above the sponsors", async ({ page }) => {
+  await page.goto("/docs/plugins/hooks");
+
+  const rail = page.getByRole("group", { name: "Sponsors", exact: true });
+  await expectSponsorLinks(rail, "docs-toc");
+  await expect(rail).toBeInViewport({ ratio: 1 });
+
+  const outline = page.getByRole("navigation", { name: "On this page" });
+  const lastHeading = outline.getByRole("link").last();
+  await expect(lastHeading).not.toBeInViewport();
+  await lastHeading.scrollIntoViewIfNeeded();
+  await expect(lastHeading).toBeInViewport();
+  await expect(rail).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test("the homepage invites one more sponsor in a single cell", async ({ page }) => {
+  await page.goto("/");
+
+  const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
+  const invite = sponsors.getByRole("link", { name: "Become a sponsor" });
+  await expect(invite).toHaveCount(1);
+  await expect(invite).toContainText(SPOTS_OPEN);
+});
+
+function contributorBand(page: Page) {
+  return page.getByRole("list", { name: "Contributors", exact: true });
+}
+
+for (const path of ["/", "/sponsor"]) {
+  test(`${path} thanks the contributors in three full rows`, async ({ page }) => {
+    await page.goto(path);
+
+    await expect(page.getByRole("heading", { name: "Support Paseo" })).toBeVisible();
+    await expect(page.getByText(`${contributors.total} contributors`)).toBeVisible();
+    await expect(
+      page.getByText("Thank you to everyone who has contributed to Paseo.", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "All contributors" })).toHaveAttribute(
+      "href",
+      CONTRIBUTORS_URL,
+    );
+
+    const wall = contributorBand(page);
+    const faces = wall.getByRole("img");
+    await expect(faces.filter({ visible: true })).toHaveCount(62);
+    const [first] = contributors.shown;
+    await expect(wall.getByRole("link", { name: first.login, exact: true })).toHaveAttribute(
+      "href",
+      first.htmlUrl,
+    );
+    const more = wall.getByRole("link", { name: `${contributors.total - 62} more contributors` });
+    await expect(more).toHaveText(`+${contributors.total - 62}`);
+    await expect(more).toHaveAttribute("href", CONTRIBUTORS_URL);
+
+    const rows = await faces
+      .filter({ visible: true })
+      .evaluateAll((images) =>
+        images.map((image) => Math.round(image.getBoundingClientRect().top)),
+      );
+    expect(new Set(rows).size).toBe(3);
+  });
+}
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("the contributor wall shows four rows of seven", async ({ page }) => {
+    await page.goto("/sponsor");
+
+    const wall = contributorBand(page);
+    await expect(wall.getByRole("img").filter({ visible: true })).toHaveCount(27);
+    await expect(
+      wall
+        .getByRole("link", { name: `${contributors.total - 27} more contributors` })
+        .filter({ visible: true }),
+    ).toHaveText(`+${contributors.total - 27}`);
+  });
+});
+
+test("companies subscribe to a spot from the sponsor page", async ({ page }) => {
+  await page.goto("/sponsor#spot");
+
+  const offer = page.locator("#spot");
+  await expect(offer.getByRole("heading", { name: "Sponsor as a company" })).toBeVisible();
+  for (const stat of [
+    "monthly visitors on paseo.sh",
+    "monthly visitors on the GitHub README",
+    "Discord members",
+  ]) {
+    await expect(offer.getByText(stat, { exact: true })).toBeVisible();
+  }
+  await expect(offer.getByText(`${SPONSOR_SPOT_COUNT} spots`, { exact: true })).toBeVisible();
+  await expect(offer.getByText(SPOTS_OPEN, { exact: true })).toBeVisible();
+  await expect(offer.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
+    "href",
+    SPONSOR_SPOT_CHECKOUT_URL,
+  );
+  await expect(offer.getByText("Logo in the sidebar of every docs page")).toBeVisible();
+  await expect(offer.getByText(/announcement/i)).toHaveCount(0);
+  await expect(offer.getByRole("link", { name: "mo@paseo.sh" })).toHaveAttribute(
+    "href",
+    "mailto:mo@paseo.sh?subject=Paseo%20sponsorship",
+  );
+});

@@ -8,6 +8,23 @@ function expectMapped<T>(item: T | null): T {
 }
 
 describe("codex tool-call mapper", () => {
+  it.each([
+    { server: "test_mcp", tool: "echo_ping", mcp: { server: "test_mcp", tool: "echo_ping" } },
+    { server: "paseo", tool: "speak", mcp: { server: "paseo", tool: "speak" } },
+    { server: undefined, tool: "echo_ping", mcp: undefined },
+  ])("keeps the MCP identity of $tool from server $server", ({ server, tool, mcp }) => {
+    const item = mapCodexToolCallFromThreadItem({
+      type: "mcpToolCall",
+      id: "codex-mcp-1",
+      status: "completed",
+      server,
+      tool,
+      arguments: {},
+    });
+
+    expect(expectMapped(item).mcp).toEqual(mcp);
+  });
+
   it("maps commandExecution start into running canonical call", () => {
     const item = expectMapped(
       mapCodexToolCallFromThreadItem({
@@ -868,6 +885,7 @@ describe("codex tool-call mapper", () => {
       type: "tool_call",
       callId: "codex-call-3",
       name: "custom.run",
+      mcp: { server: "custom", tool: "run" },
       status: "failed",
       error: { message: "boom" },
       detail: {
@@ -1148,6 +1166,7 @@ describe("codex tool-call mapper", () => {
       type: "tool_call",
       callId: "codex-browser-screenshot",
       name: "paseo.browser_screenshot",
+      mcp: { server: "paseo", tool: "browser_screenshot" },
       status: "completed",
       error: null,
       detail: {

@@ -501,6 +501,33 @@ describe("closed managed subagents", () => {
   });
 });
 
+it("keeps a child that waits on agents it started out of Archive finished, then rechecks before archiving", async () => {
+  const awaiting = { ...paseo("awaiting"), waitingOn: 1 };
+  const current = new Map([
+    ["awaiting", managed("awaiting", "idle", { waitingOn: 1 })],
+    ["done", managed("done")],
+  ]);
+  const archive = createArchiveFinishedSubagents([awaiting, paseo("done")], {
+    parentAgentId: "parent",
+    getManagedSubagent: ({ agentId }) => current.get(agentId),
+    archiveManagedSubagent: async () => undefined,
+    dismissProviderSubagents: () => undefined,
+  });
+
+  expect(archive.getState().eligibleCount).toBe(1);
+
+  const stale = createArchiveFinishedSubagents([paseo("done")], {
+    parentAgentId: "parent",
+    getManagedSubagent: () => managed("done", "idle", { waitingOn: 2 }),
+    archiveManagedSubagent: async () => undefined,
+    dismissProviderSubagents: () => undefined,
+  });
+  expect(await stale.archiveFinished()).toMatchObject({
+    archivedPaseoIds: [],
+    skippedPaseoIds: ["done"],
+  });
+});
+
 it("excludes live background work and rechecks it before each archive", async () => {
   const first = deferred<void>();
   const active = { ...paseo("active"), backgroundWork: { count: 1 } };

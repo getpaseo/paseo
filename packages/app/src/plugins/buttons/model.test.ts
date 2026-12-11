@@ -1,7 +1,7 @@
 import { defineTranslations } from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PluginButton } from "@getpaseo/plugin/client";
 import type { InstalledPlugin } from "../types";
 import { PluginButtonStore, buttonMatches } from "./model";
@@ -42,6 +42,7 @@ function installation(): InstalledPlugin {
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    chatFooterItems: [],
   };
 }
 
@@ -425,4 +426,78 @@ it("accepts non-empty trimmed unique menu entry IDs while keeping top-level butt
 it("serializes submenu page IDs without collisions when entry IDs contain slashes", () => {
   expect(buttonPageId(1, ["a/b"])).not.toBe(buttonPageId(1, ["a", "b"]));
   expect(buttonPageId(1, ["D42"])).toBe("plugin-button/1/D42");
+});
+
+it("warns and skips buttons or menu entries with unknown behavior/item kinds while preserving valid siblings", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const buttons = store();
+    const plugin = installation();
+
+    const skipped = buttons.addHeaderButton(plugin, {
+      id: "future-btn",
+      workspaceId: "workspace",
+      button: {
+        title: "Future",
+        icon: "Scan",
+        behavior: { kind: "toggle", checked: true } as never,
+      },
+    });
+    expect(buttons.getSnapshot()).toEqual([]);
+    skipped.update({ title: "Changed" });
+    skipped.remove();
+
+    const menuRegistration = buttons.addHeaderButton(plugin, {
+      id: "menu-btn",
+      workspaceId: "workspace",
+      button: {
+        title: "Menu",
+        icon: "Scan",
+        behavior: {
+          kind: "menu",
+          items: [
+            { kind: "section_header", id: "hdr", label: "Group" } as never,
+            {
+              kind: "item",
+              id: "future-item",
+              title: "Future item",
+              behavior: { kind: "toggle" } as never,
+            },
+            {
+              kind: "item",
+              id: "valid-item",
+              title: "Valid item",
+              behavior: { kind: "action", onPress() {} },
+            },
+          ],
+        },
+      },
+    });
+    expect(buttons.getSnapshot()).toHaveLength(1);
+    expect(buttons.getSnapshot()[0].button.behavior).toEqual({
+      kind: "menu",
+      items: [
+        {
+          kind: "item",
+          id: "valid-item",
+          title: "Valid item",
+          icon: undefined,
+          visible: true,
+          disabled: false,
+          behavior: { kind: "action", onPress: expect.any(Function) },
+        },
+      ],
+    });
+
+    menuRegistration.update({
+      behavior: { kind: "future-update" } as never,
+    });
+    expect(buttons.getSnapshot()[0].button.behavior.kind).toBe("menu");
+    expect(warn).toHaveBeenCalled();
+
+    menuRegistration.remove();
+    plugin.i18n.dispose();
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
