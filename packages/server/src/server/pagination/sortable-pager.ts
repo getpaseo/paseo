@@ -377,6 +377,17 @@ export class SortablePager<TItem, K extends string> {
     );
   }
 
+  compare(left: TItem, right: TItem, sort: readonly SortSpec<K>[]): number {
+    for (const spec of sort) {
+      const order = compareValues(
+        this.config.getSortValue(left, spec.key),
+        this.config.getSortValue(right, spec.key),
+      );
+      if (order !== 0) return spec.direction === "asc" ? order : -order;
+    }
+    return compareStrings(this.config.getId(left), this.config.getId(right));
+  }
+
   compareWithCursor(item: TItem, cursor: DecodedCursor<K>, sort: readonly SortSpec<K>[]): number {
     for (const spec of sort) {
       const leftValue = this.config.getSortValue(item, spec.key);

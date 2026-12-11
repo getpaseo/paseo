@@ -206,6 +206,15 @@ describe("SortablePager cursor roundtrip", () => {
   });
 });
 
+describe("SortablePager.compare", () => {
+  it("preserves descending keys and ascending ID tie-breaks for directory callers", () => {
+    const sort: SortSpec<Key>[] = [{ key: "updated_at", direction: "desc" }];
+    expect(pager.compare(rowA, rowB, sort)).toBeLessThan(0);
+    expect(pager.compare(rowB, rowA, sort)).toBeGreaterThan(0);
+    expect(pager.compare(rowA, { ...rowA, id: "b" }, sort)).toBeLessThan(0);
+  });
+});
+
 describe("SortablePager.compareWithCursor", () => {
   const sort: SortSpec<Key>[] = [{ key: "updated_at", direction: "desc" }];
 
