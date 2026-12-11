@@ -4699,10 +4699,11 @@ export class AgentManager {
    * A reload that fails after closing the old session leaves the agent closed with the config it had
    * before the reload. A live agent is left alone: its config is the one its session runs with.
    */
-  async rewriteClosedAgentConfig(
-    agentId: string,
-    config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">,
-  ): Promise<void> {
+  async rewriteClosedAgentConfig(options: {
+    agentId: string;
+    config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">;
+  }): Promise<void> {
+    const { agentId, config } = options;
     await this.runLifecycleMutation(agentId, async () => {
       if (this.agents.has(agentId)) return;
       const registry = this.requireRegistry();

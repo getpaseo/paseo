@@ -134,10 +134,10 @@ export interface VoiceSessionHost {
     overrides: Partial<AgentSessionConfig>,
     options?: { requireVoiceSpeak?: boolean },
   ): Promise<ManagedAgent>;
-  rewriteClosedAgentConfig(
-    agentId: string,
-    config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">,
-  ): Promise<void>;
+  rewriteClosedAgentConfig(options: {
+    agentId: string;
+    config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">;
+  }): Promise<void>;
   sendSpokenInput(agentId: string, text: string): Promise<void>;
   interruptAgentIfRunning(agentId: string): Promise<void>;
   hasActiveAgentRun(agentId: string | null): boolean;
@@ -569,7 +569,7 @@ export class VoiceSession {
           "Failed to reload agent while disabling voice mode, restoring its stored config instead",
         );
         try {
-          await this.host.rewriteClosedAgentConfig(agentId, restoredConfig);
+          await this.host.rewriteClosedAgentConfig({ agentId, config: restoredConfig });
         } catch (rewriteError) {
           this.sessionLogger.error(
             { err: rewriteError, agentId },

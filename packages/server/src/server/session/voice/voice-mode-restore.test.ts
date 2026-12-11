@@ -57,8 +57,7 @@ test("a failed restore while disabling voice mode does not leave the voice promp
           logger,
         }),
       reloadAgentSession: (agentId, overrides) => manager.reloadAgentSession(agentId, overrides),
-      rewriteClosedAgentConfig: (agentId, config) =>
-        manager.rewriteClosedAgentConfig(agentId, config),
+      rewriteClosedAgentConfig: (options) => manager.rewriteClosedAgentConfig(options),
       sendSpokenInput: async () => {},
       interruptAgentIfRunning: async () => {},
       hasActiveAgentRun: () => false,
