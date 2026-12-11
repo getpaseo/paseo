@@ -69,12 +69,21 @@ export interface McpSseServerConfig {
  */
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig | McpSseServerConfig;
 
+/**
+ * Closed, ordered security tiers for MCP mode-ceiling checks (lowest to highest).
+ * Separate from display `colorTier` and orthogonal to `isUnattended`.
+ */
+export const AGENT_MODE_PERMISSION_TIERS = ["planning", "safe", "moderate", "dangerous"] as const;
+
+export type AgentModePermissionTier = (typeof AGENT_MODE_PERMISSION_TIERS)[number];
+
 export interface AgentMode {
   id: string;
   label: string;
   description?: string;
   icon?: string;
   colorTier?: string;
+  isUnattended?: boolean;
 }
 
 export type ProviderStatus = "ready" | "loading" | "error" | "unavailable";
@@ -91,6 +100,8 @@ export interface AgentModelDefinition {
   contextWindowMaxTokens?: number;
   thinkingOptions?: AgentSelectOption[];
   defaultThinkingOptionId?: string;
+  /** A previous-release model. Pickers fold it behind the current models; search still finds it. */
+  legacy?: boolean;
 }
 
 export interface AgentSelectOption {
@@ -136,6 +147,10 @@ export interface ProviderSnapshotEntry {
   /** The page that helps users set up and troubleshoot this provider. */
   docsUrl?: string;
   defaultModeId?: string | null;
+  /** The provider can run a session behind an `agent.open.before` wrap. Absent means it cannot. */
+  launchWrap?: boolean;
+  /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
+  shownModels?: string[];
 }
 
 export interface AgentFeatureToggle {
@@ -351,7 +366,10 @@ interface ToolCallBase {
   [key: string]: unknown;
   type: "tool_call";
   callId: string;
+  /** The provider's own name for the tool. */
   name: string;
+  /** Set when the call is to an MCP tool. */
+  mcp?: McpToolIdentity;
   detail: ToolCallDetail;
   metadata?: Record<string, unknown>;
 }
@@ -399,6 +417,25 @@ export interface PluginTimelineItem {
   data: JsonValue;
 }
 
+export interface ProviderSwitchContextSummary {
+  includedItems: number;
+  truncated: boolean;
+  charCount: number;
+  budgetChars: number;
+  omittedReasons?: string[];
+}
+
+export interface ProviderSwitchTimelineItem {
+  type: "provider_switch";
+  fromProvider: AgentProvider;
+  toProvider: AgentProvider;
+  fromModel?: string | null;
+  toModel?: string | null;
+  fromSessionId?: string | null;
+  toSessionId?: string | null;
+  context: ProviderSwitchContextSummary;
+}
+
 export interface AgentTaskItem {
   text: string;
   completed: boolean;
@@ -407,8 +444,22 @@ export interface AgentTaskItem {
   activeForm?: string;
 }
 
+export interface UploadedImage {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  path: string;
+}
+
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      images?: UploadedImage[];
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
@@ -420,7 +471,8 @@ export type AgentTimelineItem =
       message: string;
     }
   | CompactionTimelineItem
-  | PluginTimelineItem;
+  | PluginTimelineItem
+  | ProviderSwitchTimelineItem;
 
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
@@ -431,6 +483,7 @@ export type AgentStreamEvent =
       usage?: AgentUsage;
       turnId?: string;
       metrics?: AgentMetric[];
+      nextTurnPending?: boolean;
     }
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   | {
@@ -453,7 +506,13 @@ export type AgentStreamEvent =
       diagnostic?: string;
       turnId?: string;
     }
-  | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  | {
+      type: "turn_canceled";
+      provider: AgentProvider;
+      reason: string;
+      turnId?: string;
+      nextTurnPending?: boolean;
+    }
   | {
       type: "timeline";
       item: AgentTimelineItem;
@@ -501,6 +560,8 @@ export interface AgentPermissionRequest {
   id: string;
   provider: AgentProvider;
   name: string;
+  /** Set when the request is for an MCP tool. */
+  mcp?: McpToolIdentity;
   kind: AgentPermissionRequestKind;
   title?: string;
   description?: string;
@@ -543,14 +604,40 @@ export type JsonValue =
 
 export type ProviderOptions = Record<string, unknown>;
 
-export interface McpToolRef {
-  kind: "mcp";
+/**
+ * Which MCP server and tool a call goes to. Providers spell this differently in tool names, so each
+ * one reads it at its own edge. `server` is the name the server is configured under.
+ */
+export interface McpToolIdentity {
   server: string;
   tool: string;
 }
 
+export interface McpToolRef extends McpToolIdentity {
+  kind: "mcp";
+}
+
+/** A tool the provider reports without an MCP identity, by the provider's own name for it. */
+export interface NativeToolRef {
+  kind: "tool";
+  name: string;
+}
+
+export type ToolRef = McpToolRef | NativeToolRef;
+
+export type UnmatchedPermissionBehavior = "ask" | "deny";
+
+/**
+ * How the daemon answers the permission requests and questions an agent raises. It sits on top of
+ * the provider's mode: it only decides requests the provider sends to the daemon.
+ */
 export interface ToolPolicy {
-  preapproved: McpToolRef[];
+  /** Approved without asking anyone. */
+  preapproved: ToolRef[];
+  /** What happens to every other request. Defaults to "ask". */
+  unmatched?: UnmatchedPermissionBehavior;
+  /** What the agent is told when "deny" refuses a request. */
+  denyMessage?: string;
 }
 
 export interface AgentSessionConfig {

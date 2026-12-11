@@ -50,7 +50,13 @@ buildNpmPackage {
       # installPhase copies into the output.
       && builtins.match "/[^/]+\\.md" relPath == null
       # Test fixtures and build artifacts
+      && !(lib.hasPrefix "/packages/app/e2e" relPath)
+      && !(lib.hasPrefix "/packages/cli/tests" relPath)
+      && !(lib.hasPrefix "/packages/server/e2e" relPath)
       && !(lib.hasSuffix ".test.ts" baseName)
+      && !(lib.hasSuffix ".test.tsx" baseName)
+      && !(lib.hasSuffix ".test.mjs" baseName)
+      && !(lib.hasSuffix ".spec.ts" baseName)
       && !(lib.hasSuffix ".e2e.test.ts" baseName)
       && baseName != "node_modules"
       && baseName != ".git"
@@ -99,20 +105,25 @@ buildNpmPackage {
   buildPhase = ''
     runHook preBuild
 
-    # Native deps (terminal emulation; libuv-linked on Linux)
-    npm rebuild node-pty
+    # npm ci runs with --ignore-scripts, so the root postinstall that applies
+    # patches/ never runs. The web bundle imports modules those patches add
+    # (lucide-react-native/context). The script spawns patch-package by name,
+    # which only resolves with node_modules/.bin on PATH (npm run sets it).
+    PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
 
-    # Server workspaces (highlight + relay + protocol + client + server + cli)
-    npm run build:server
+    # Native deps (terminal emulation; libuv-linked on Linux) in parallel with workspace builds
+    npm rebuild node-pty &
+    pty_pid=$!
 
-    # App workspace deps not covered by build:server
-    npm run build --workspace=@getpaseo/expo-two-way-audio
+    # Shared workspace deps (highlight + relay + protocol + client + plugin + expo-two-way-audio)
+    npm run build:app-deps
+    npm run build --workspace=@getpaseo/server
+    npm run build --workspace=@getpaseo/cli
+    npm run build:main --workspace=@getpaseo/desktop
+    wait "$pty_pid"
 
     # Expo web export for the Electron renderer
     ( cd packages/app && PASEO_WEB_PLATFORM=electron npx expo export --platform web )
-
-    # Desktop main process
-    npm run build:main --workspace=@getpaseo/desktop
 
     ${lib.optionalString stdenv.hostPlatform.isDarwin ''
       # Let electron-builder create the native bundle layout (including helper
@@ -128,6 +139,8 @@ buildNpmPackage {
         cd packages/desktop
         # The Nix output is not a distributable DMG, so leave it unsigned and
         # disable the hardened runtime that requires a matching signature.
+        # Compiling the Icon Composer document needs Xcode, which the build
+        # does not have, so use the prebuilt icns.
         CSC_IDENTITY_AUTO_DISCOVERY=false \
           npm exec --offline -- electron-builder \
             --config electron-builder.yml \
@@ -138,7 +151,8 @@ buildNpmPackage {
             --config.buildVersion=${lib.escapeShellArg buildVersion} \
             --config.mac.identity=null \
             --config.mac.hardenedRuntime=false \
-            --config.mac.notarize=false
+            --config.mac.notarize=false \
+            --config.mac.icon=assets/icon.icns
       )
     ''}
 
@@ -158,12 +172,7 @@ buildNpmPackage {
       # Electron, Expo tooling, and cross-platform builder binaries), making the
       # desktop output larger than 2 GiB.
       PASEO_TRACE_DESKTOP=1 node scripts/trace-daemon.mjs > desktop-files.txt
-
-      while IFS= read -r path; do
-        [ -z "$path" ] && continue
-        mkdir -p "$out/share/paseo-desktop/$(dirname "$path")"
-        cp -a "$path" "$out/share/paseo-desktop/$path"
-      done < desktop-files.txt
+      grep -v '^$' desktop-files.txt | tar --no-recursion -T - -cf - | tar -xf - -C "$out/share/paseo-desktop"
 
       # Shell hooks invoke the retained CLI bin directly, without a system Node.
       patchShebangs --build "$out/share/paseo-desktop"

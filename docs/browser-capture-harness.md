@@ -37,7 +37,7 @@ npm run build:main --workspace=@getpaseo/desktop
 PASEO_CAPTURE_HARNESS_GROUP=automation npm run capture-harness --workspace=@getpaseo/desktop
 ```
 
-Run the shared browser profile fixture with:
+Run the persistent browser profile fixture with:
 
 ```bash
 PASEO_CAPTURE_HARNESS_GROUP=browser-profile npm run capture-harness --workspace=@getpaseo/desktop
@@ -55,10 +55,11 @@ window movement, including button clicks and a portal over the titlebar. Leave
 the mouse idle during this group. It reads the app's production CSS and writes
 screenshots and window bounds to the output directory.
 
-The browser profile group runs two Electron processes in sequence. It verifies that each
-renderer-side `did-attach` identity maps to the correct main-process guest, that two live
-tabs share cookies and local storage through one persistent session, and that the data is
-still present after the first Electron process exits and the second starts.
+The browser profile group launches two Electron processes against the same test origin
+and user data. It matches renderer registrations to the main-process guests, checks sharing
+within a profile and isolation between named profiles, and verifies that a child popup
+inherits its opener’s session. The second launch checks the saved cookies and local storage.
+The toolbar profile journey runs in the [desktop browser regression](testing.md#desktop-browser-regression).
 
 The automation group uses a real guest webview to verify the page-side ref contract:
 ARIA-like snapshot text includes headings, static text, and controls; refs survive
@@ -112,6 +113,10 @@ The permanent browser host and `overlay-root` are explicit sibling paint planes.
 plane stays below the overlay plane regardless of body insertion order; menus keep their relative
 layering inside `overlay-root`. Activating a presented browser also focuses its registered guest
 `WebContents` in main so macOS assigns keyboard first-responder ownership to the page.
+
+Both planes sit above the app, so a `zIndex` inside `#root` cannot paint over a browser page.
+The page also takes the pointer events over it. An app drag that crosses a browser pane holds
+`suspendBrowserSurfacePointerEvents()` until the drag ends.
 
 There is no renderer prep/restore handshake or lifetime background-throttling override.
 Screenshot capture temporarily enables frame production inside the shared serialized queue,

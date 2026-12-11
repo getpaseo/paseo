@@ -11,7 +11,7 @@ import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
 import {
   buildPaseoToolDetailSections,
   type PaseoToolDetailSection,
@@ -26,8 +26,11 @@ import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
 import { isWeb } from "@/constants/platform";
+import { ScrollView } from "@/components/ui/scroll-view";
 
-const ScrollView = isWeb ? RNScrollView : GHScrollView;
+// Horizontal code scrolls through the shared ScrollView, which keeps its swipes from the mobile
+// panels. Vertical section scrolling keeps its own scroller.
+const SectionScrollView = isWeb ? RNScrollView : GHScrollView;
 
 // A capped detail scrolls as a whole. Only full-height sheets need section scrollers.
 function DetailSectionBody({
@@ -40,9 +43,13 @@ function DetailSectionBody({
   const bodyStyle = useMemo(() => [style, contentContainerStyle], [style, contentContainerStyle]);
   if (fillAvailableHeight) {
     return (
-      <ScrollView {...scrollProps} style={style} contentContainerStyle={contentContainerStyle}>
+      <SectionScrollView
+        {...scrollProps}
+        style={style}
+        contentContainerStyle={contentContainerStyle}
+      >
         {children}
-      </ScrollView>
+      </SectionScrollView>
     );
   }
   return <View style={bodyStyle}>{children}</View>;
@@ -52,6 +59,7 @@ function DetailSectionBody({
 
 interface ToolCallDetailsContentProps {
   toolName?: string;
+  mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
   errorText?: string;
   maxHeight?: number;
@@ -446,16 +454,18 @@ function PaseoDetailSection({ section }: { section: PaseoToolDetailSection }) {
 
 function buildPaseoUnknownSections(
   toolName: string | undefined,
+  mcp: McpToolIdentity | undefined,
   detail: UnknownDetail,
 ): ReactNode[] | null {
   if (!toolName) return null;
-  const sections = buildPaseoToolDetailSections(toolName, detail.input, detail.output);
+  const sections = buildPaseoToolDetailSections(toolName, detail.input, detail.output, mcp);
   if (!sections) return null;
   return sections.map((section) => <PaseoDetailSection key={section.title} section={section} />);
 }
 
 function buildDetailSections(
   toolName: string | undefined,
+  mcp: McpToolIdentity | undefined,
   detail: ToolCallDetail | undefined,
   diffLines: DiffLine[] | undefined,
   ds: DetailStyles,
@@ -508,7 +518,7 @@ function buildDetailSections(
     return [<ScrollablePlainTextSection key="plain-text" text={detail.text} ds={ds} />];
   }
   if (detail.type === "unknown") {
-    return buildPaseoUnknownSections(toolName, detail) ?? buildUnknownSections(detail, ds, t);
+    return buildPaseoUnknownSections(toolName, mcp, detail) ?? buildUnknownSections(detail, ds, t);
   }
   return [];
 }
@@ -549,6 +559,7 @@ function LoadingSkeleton({ containerStyle }: { containerStyle: StyleProp<ViewSty
 
 export function ToolCallDetailsContent({
   toolName,
+  mcp,
   detail,
   errorText,
   maxHeight,
@@ -561,7 +572,7 @@ export function ToolCallDetailsContent({
   const ds = useDetailStyles(detail, fillAvailableHeight);
   const diffLines = useDiffLines(detail);
 
-  const sections: ReactNode[] = buildDetailSections(toolName, detail, diffLines, ds, t);
+  const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, diffLines, ds, t);
 
   if (errorText) {
     sections.push(<ErrorSection key="error" errorText={errorText} ds={ds} />);
@@ -576,13 +587,13 @@ export function ToolCallDetailsContent({
 
   if (resolvedMaxHeight !== undefined) {
     return (
-      <ScrollView
+      <SectionScrollView
         style={inlineUnistylesStyle({ maxHeight: resolvedMaxHeight })}
         contentContainerStyle={ds.fullBleedContainerStyle}
         nestedScrollEnabled
       >
         {sections}
-      </ScrollView>
+      </SectionScrollView>
     );
   }
   return <View style={ds.fullBleedContainerStyle}>{sections}</View>;
@@ -747,6 +758,7 @@ const styles = StyleSheet.create((theme) => {
       color: theme.colors.destructive,
     },
     emptyStateText: {
+      padding: insets.padding,
       color: theme.colors.foregroundMuted,
       fontSize: theme.fontSize.base,
       fontStyle: "italic",

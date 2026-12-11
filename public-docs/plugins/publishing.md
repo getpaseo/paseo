@@ -3,7 +3,7 @@ title: Publish a plugin
 description: Prepare, publish and submit a Paseo plugin to the reviewed registry.
 nav: Publishing
 order: 45
-category: Plugins
+category: Getting started
 ---
 
 # Publish a plugin
@@ -52,23 +52,50 @@ Also supply a one-sentence description: use `package.json`'s `description` for n
 ### Other languages
 
 Listings show in English and Simplified Chinese. English is required and translations are optional.
-Add a translated `name` and `description` to `paseo-plugin.json`, keyed by language tag:
+Capture default `media` screenshots with Paseo set to **Settings → Language → English**. Put
+translated `name`, `description`, and `media` entries in `translations` in `paseo-plugin.json`,
+keyed by language tag.
+
+Before (English default only):
 
 ```json
 {
   "id": "review-tools",
   "name": "Review tools",
   "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"]
+}
+```
+
+After (English default with localized Simplified Chinese text and screenshots):
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"],
   "translations": {
-    "zh-CN": { "name": "审查工具", "description": "在合并前审查改动" }
+    "zh-CN": {
+      "name": "审查工具",
+      "description": "在合并前审查改动",
+      "media": ["assets/screenshot-zh-CN.png"]
+    }
   }
 }
 ```
 
-Each field is optional, and a missing one shows the English text. The registry checks
-`translations` when it publishes the plugin: keys are canonical language tags other than `en`, and
-each value sets only `name` or `description`, as non-empty strings. Paseo itself does not read
-`translations`, so a mistake there fails publication, not installation.
+Each field is optional. English visitors always see the default fields. For other locales, each
+field checks the exact language tag first, then the base language tag, then the English default. An
+explicit empty `media` list (`[]`) stops fallback and uses the English default `media`. If
+`translations.<locale>.media` lists only videos, cards and link previews use the first image from
+the default `media`.
+
+The registry checks `translations` when it publishes the plugin. Keys must be canonical language tags
+other than `en`. Each entry sets only `name`, `description`, or `media`. `name` and `description`
+must be non-empty strings, and `media` follows the same asset-path and URL rules as top-level
+`media`. Paseo itself does not read `translations`, so a mistake there fails publication, not
+installation.
 
 To translate the overview, publish a complete copy named for the language next to `OVERVIEW.md`,
 such as `OVERVIEW.zh-CN.md`. The scaffold's `files` list already includes `OVERVIEW.*.md`. The
@@ -83,8 +110,10 @@ in the registry.
 ## Icons and screenshots
 
 Themes, panels and other visual plugin interfaces need at least one image showing the current
-interface. Use sample data and hide private details. An icon alone does not meet this requirement;
-plugins without their own visual interface do not need screenshots.
+interface. Use sample data and hide private details. Capture default `media` screenshots in English
+under **Settings → Language → English**, and put localized screenshots in
+`translations.<locale>.media` as described in [other languages](#other-languages). An icon alone does
+not meet this requirement. Plugins without their own visual interface do not need screenshots.
 
 Declare local images in `paseo-plugin.json` before publishing:
 
@@ -115,6 +144,53 @@ URLs are not accepted as registry media.
 
 Instead of declaring `media`, you can supply suitable public image URLs in the submission or
 review PR. The reviewer can add them to the listing without a new plugin release.
+
+## Funding links
+
+Add funding links to show sponsor buttons under your author card on `paseo.sh/plugins` and in the
+in-app plugin gallery. Every link must use HTTPS.
+
+Declare plugin-specific links in `paseo-plugin.json`:
+
+```json
+{
+  "id": "review-tools",
+  "funding": [
+    { "url": "https://github.com/sponsors/acme" },
+    { "url": "https://ko-fi.com/acme", "label": "Buy me a coffee" }
+  ]
+}
+```
+
+Each entry takes a required `url`, an optional `platform`, and an optional `label`. When you omit
+`platform`, the registry infers it from recognized URLs.
+
+The registry collects funding links in this order and stops at the first source that provides them:
+
+1. `listing.funding` in the registry record (maintainer override).
+2. `funding` in `paseo-plugin.json`.
+3. `funding` in `package.json` for both npm and Git plugins, in npm's string, object, or array form.
+4. `.github/FUNDING.yml` in the plugin repository or in the owner's `.github` repository on GitHub.
+
+An author's GitHub Sponsors profile is not added automatically unless `.github/FUNDING.yml` or a
+higher source includes it. To hide repository funding links for one plugin, set `"funding": []` in
+`paseo-plugin.json`.
+
+Recognized platforms render with their brand icon and default button label:
+
+| Platform        | Identifier       | Example URL                        |
+| --------------- | ---------------- | ---------------------------------- |
+| GitHub Sponsors | `github`         | `https://github.com/sponsors/acme` |
+| Ko-fi           | `kofi`           | `https://ko-fi.com/acme`           |
+| Buy Me a Coffee | `buymeacoffee`   | `https://buymeacoffee.com/acme`    |
+| Open Collective | `opencollective` | `https://opencollective.com/acme`  |
+| Patreon         | `patreon`        | `https://patreon.com/acme`         |
+| Polar           | `polar`          | `https://polar.sh/acme`            |
+| Liberapay       | `liberapay`      | `https://liberapay.com/acme`       |
+| PayPal          | `paypal`         | `https://paypal.me/acme`           |
+
+Other HTTPS funding URLs render as a generic Sponsor button. Supply `label` in `paseo-plugin.json`
+when you want custom button text. Duplicate URLs are removed automatically.
 
 ## Publish on npm
 

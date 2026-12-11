@@ -3,7 +3,7 @@ title: Workspaces with the SDK
 description: Open directories as Paseo workspaces, place agents in them, follow changes, and archive them.
 nav: Workspaces
 order: 53
-category: TypeScript SDK
+category: Guides
 ---
 
 # Workspaces with the SDK

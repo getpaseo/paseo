@@ -1,16 +1,33 @@
 import { useEffect } from "react";
 import { router, usePathname, useRootNavigationState, type Href } from "expo-router";
-import { useHostRegistryStatus } from "@/runtime/host-runtime";
+import { openPluginNotification } from "@/plugins/notification-open";
+import { pluginRegistry } from "@/plugins/registry";
+import { getHostRuntimeStore, useHostRegistryStatus } from "@/runtime/host-runtime";
 import {
   navigateToWorkspace,
   useIsLastWorkspaceSelectionHydrated,
 } from "@/stores/navigation-active-workspace-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { createNotificationOpenRouter } from "../model";
 import { createNotificationOpenSource } from "../source";
 
 let ready = false;
 const waiters = new Set<() => void>();
+
+function navigateFromNotification(route: string): void {
+  if (!route.startsWith("/settings")) {
+    clearSettingsSidebarVisit();
+    if (router.canDismiss()) {
+      router.dismissAll();
+    }
+    router.replace(route as Href);
+    return;
+  }
+  router.navigate(route as Href);
+}
+
 const notificationRouter = createNotificationOpenRouter({
   source: createNotificationOpenSource(),
   openAgent: (target) => navigateToAgent({ ...target, pin: true }),
@@ -20,7 +37,24 @@ const notificationRouter = createNotificationOpenRouter({
       workspaceId,
       target: { kind: "terminal", terminalId },
     }),
-  openRoute: (route) => router.navigate(route as Href),
+  openPlugin: (target) =>
+    openPluginNotification(target, {
+      registry: pluginRegistry,
+      openAgent: (agentTarget) => navigateToAgent({ ...agentTarget, pin: true }),
+      openWorkspace: (workspaceTarget) => navigateToWorkspace(workspaceTarget),
+      openRoute: navigateFromNotification,
+      isHostRegistered: (targetServerId) =>
+        getHostRuntimeStore()
+          .getHosts()
+          .some((host) => host.serverId === targetServerId),
+      focusHost: (targetServerId) => useSidebarViewStore.getState().focusHost(targetServerId),
+    }),
+  openRoute: (route) => {
+    if (!route.startsWith("/settings")) {
+      clearSettingsSidebarVisit();
+    }
+    router.navigate(route as Href);
+  },
   whenReadyToNavigate: () =>
     ready
       ? Promise.resolve()

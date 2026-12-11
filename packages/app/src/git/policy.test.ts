@@ -5,8 +5,8 @@ import { i18n } from "@/i18n/i18next";
 import {
   actionsWithoutPrimary,
   buildGitActions,
-  isCurrentBranchBase,
-  canMergeIntoLocalBase,
+  readBaseBranchRelation,
+  readSyncRemotes,
   readUpstreamState,
   type BuildGitActionsInput,
 } from "./policy";
@@ -60,9 +60,11 @@ function githubStatus(overrides: Partial<GithubMergeFactsFixture> = {}): GithubM
 function createInput(
   overrides: Partial<Omit<BuildGitActionsInput, "mergeCapability">> & {
     pullRequestGithub?: unknown;
+    // Shorthand for a branch that both Pull and Push have a remote for.
+    hasRemote?: boolean;
   } = {},
 ): BuildGitActionsInput {
-  const { pullRequestGithub = null, ...rest } = overrides;
+  const { pullRequestGithub = null, hasRemote = false, ...rest } = overrides;
   return {
     isGit: true,
     githubFeaturesEnabled: true,
@@ -76,8 +78,8 @@ function createInput(
     pullRequestIsMerged: false,
     pullRequestMergeable: "UNKNOWN",
     mergeCapability: deriveMergeCapability(pullRequestGithub),
-    hasRemote: false,
-    hasFirstPushRemote: rest.hasRemote ?? false,
+    hasPullRemote: hasRemote,
+    hasPushRemote: hasRemote,
     upstream: "tracked",
     isPaseoOwnedWorktree: false,
     isOnBaseBranch: true,
@@ -176,6 +178,10 @@ function pushActionOf(actions: ReturnType<typeof buildGitActions>) {
   return actions.secondary.find((action) => action.id === "push");
 }
 
+function pullAndPushActionOf(actions: ReturnType<typeof buildGitActions>) {
+  return actions.secondary.find((action) => action.id === "pull-and-push");
+}
+
 describe("git-actions-policy", () => {
   afterEach(async () => {
     await i18n.changeLanguage("en");
@@ -222,23 +228,106 @@ describe("git-actions-policy", () => {
     ]);
   });
 
-  it("distinguishes exact local and remote base refs and retains legacy names", () => {
-    expect(isCurrentBranchBase("release", "refs/heads/release")).toBe(true);
-    expect(isCurrentBranchBase("release", "refs/remotes/origin/release")).toBe(false);
-    expect(isCurrentBranchBase("release", "release")).toBe(true);
-    expect(isCurrentBranchBase("release", "origin/release")).toBe(true);
-    expect(isCurrentBranchBase(null, "refs/heads/release")).toBe(false);
-    expect(canMergeIntoLocalBase("release", "refs/heads/release")).toBe(false);
-    expect(canMergeIntoLocalBase("feature", "refs/remotes/origin/release")).toBe(true);
-    expect(canMergeIntoLocalBase("release", "refs/remotes/upstream/release")).toBe(false);
+  it("reads whether the checkout is on its base from the branch the daemon resolves", () => {
+    // A worktree checked out on main, whose base is the origin/main it tracks.
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "main",
+        baseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+      }),
+    ).toEqual({ isOnBaseBranch: true, canMergeLocally: false });
+    // A fork's main tracking upstream/main.
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "main",
+        baseRef: "refs/remotes/upstream/main",
+        baseRefBranch: { branch: "main", remote: "upstream", isCurrent: true },
+      }),
+    ).toEqual({ isOnBaseBranch: true, canMergeLocally: false });
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "feature",
+        baseRef: "refs/remotes/origin/main",
+        baseRefBranch: { branch: "main", remote: "origin", isCurrent: false },
+      }),
+    ).toEqual({ isOnBaseBranch: false, canMergeLocally: true });
+    // The daemon merges locally only into a local base or origin's branch.
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "feature",
+        baseRef: "refs/remotes/upstream/main",
+        baseRefBranch: { branch: "main", remote: "upstream", isCurrent: false },
+      }),
+    ).toEqual({ isOnBaseBranch: false, canMergeLocally: false });
+    // A release branch with no upstream only shares its name with the remote base.
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "release",
+        baseRef: "refs/remotes/origin/release",
+        baseRefBranch: { branch: "release", remote: "origin", isCurrent: false },
+      }),
+    ).toEqual({ isOnBaseBranch: false, canMergeLocally: false });
+    expect(
+      readBaseBranchRelation({
+        currentBranch: "feature",
+        baseRef: "refs/tags/v1",
+        baseRefBranch: null,
+      }),
+    ).toEqual({ isOnBaseBranch: false, canMergeLocally: false });
+  });
+
+  it("reads exact local and remote base refs from daemons that predate the base branch", () => {
+    function legacy(currentBranch: string | null, baseRef: string) {
+      return readBaseBranchRelation({ currentBranch, baseRef });
+    }
+    expect(legacy("release", "refs/heads/release")).toEqual({
+      isOnBaseBranch: true,
+      canMergeLocally: false,
+    });
+    expect(legacy("release", "refs/remotes/origin/release").isOnBaseBranch).toBe(false);
+    expect(legacy("release", "release").isOnBaseBranch).toBe(true);
+    expect(legacy("release", "origin/release").isOnBaseBranch).toBe(true);
+    expect(legacy(null, "refs/heads/release").isOnBaseBranch).toBe(false);
+    expect(legacy("feature", "refs/remotes/origin/release").canMergeLocally).toBe(true);
+    expect(legacy("release", "refs/remotes/upstream/release").canMergeLocally).toBe(false);
+  });
+
+  it("offers no feature actions on a worktree checked out on its default branch", () => {
+    const actions = buildGitActions(
+      createInput({
+        isPaseoOwnedWorktree: true,
+        hasRemote: true,
+        ...readBaseBranchRelation({
+          currentBranch: "main",
+          baseRef: "refs/remotes/origin/main",
+          baseRefBranch: { branch: "main", remote: "origin", isCurrent: true },
+        }),
+        baseRefLabel: "main",
+        aheadCount: 1,
+        behindBaseCount: 2,
+        aheadOfOrigin: 1,
+        behindOfOrigin: 2,
+        shipDefault: "merge",
+      }),
+    );
+    expect(actions.primary?.id).toBe("pull");
+    expect(actionsWithoutPrimary(actions).map((action) => action.id)).toEqual([
+      "push",
+      "pull-and-push",
+      "archive-workspace",
+    ]);
   });
 
   it("offers local merge when the selected local base starts with origin slash", () => {
     const actions = buildGitActions(
       createInput({
         isPaseoOwnedWorktree: true,
-        isOnBaseBranch: isCurrentBranchBase("release", "refs/heads/origin/release"),
-        canMergeLocally: canMergeIntoLocalBase("release", "refs/heads/origin/release"),
+        ...readBaseBranchRelation({
+          currentBranch: "release",
+          baseRef: "refs/heads/origin/release",
+          baseRefBranch: { branch: "origin/release", remote: null, isCurrent: false },
+        }),
         baseRefLabel: "origin/release",
         aheadCount: 1,
         shipDefault: "merge",
@@ -252,7 +341,11 @@ describe("git-actions-policy", () => {
       createInput({
         isPaseoOwnedWorktree: true,
         isOnBaseBranch: false,
-        canMergeLocally: canMergeIntoLocalBase("feature", "refs/remotes/upstream/release"),
+        canMergeLocally: readBaseBranchRelation({
+          currentBranch: "feature",
+          baseRef: "refs/remotes/upstream/release",
+          baseRefBranch: { branch: "release", remote: "upstream", isCurrent: false },
+        }).canMergeLocally,
         baseRefLabel: "upstream/release",
         aheadCount: 1,
         behindBaseCount: 1,
@@ -270,7 +363,11 @@ describe("git-actions-policy", () => {
       createInput({
         isPaseoOwnedWorktree: true,
         isOnBaseBranch: false,
-        canMergeLocally: canMergeIntoLocalBase("release", "refs/remotes/origin/release"),
+        canMergeLocally: readBaseBranchRelation({
+          currentBranch: "release",
+          baseRef: "refs/remotes/origin/release",
+          baseRefBranch: { branch: "release", remote: "origin", isCurrent: false },
+        }).canMergeLocally,
         baseRefLabel: "release",
         aheadCount: 1,
         behindBaseCount: 1,
@@ -287,7 +384,11 @@ describe("git-actions-policy", () => {
     const actions = buildGitActions(
       createInput({
         isPaseoOwnedWorktree: true,
-        isOnBaseBranch: isCurrentBranchBase("release", "refs/remotes/origin/release"),
+        isOnBaseBranch: readBaseBranchRelation({
+          currentBranch: "release",
+          baseRef: "refs/remotes/origin/release",
+          baseRefBranch: { branch: "release", remote: "origin", isCurrent: false },
+        }).isOnBaseBranch,
         baseRefLabel: "release",
         behindBaseCount: 1,
         aheadOfOrigin: null,
@@ -433,7 +534,7 @@ describe("git-actions-policy", () => {
     });
 
     it("does not offer Push when Git pushes the branch to another remote", () => {
-      const actions = buildGitActions(createInput({ ...neverPushed, hasFirstPushRemote: false }));
+      const actions = buildGitActions(createInput({ ...neverPushed, hasPushRemote: false }));
       const pushAction = pushActionOf(actions);
 
       expect(actions.primary?.id).not.toBe("push");
@@ -441,13 +542,142 @@ describe("git-actions-policy", () => {
         "Push isn't available here because this branch is not connected to a remote yet",
       );
     });
+  });
 
-    it("keeps offering Push in a Paseo worktree when Git pushes the branch to another remote", () => {
+  // The daemon reports where Pull and Push go for the branch, so the remote's name never matters.
+  describe("a branch that tracks a remote other than origin", () => {
+    const tracksDorasMono = readSyncRemotes({
+      hasRemote: false,
+      pullRemote: "doras-mono",
+      pushRemote: "doras-mono",
+      upstreamState: "tracked",
+      aheadOfOrigin: 1,
+      isPaseoOwnedWorktree: false,
+    });
+
+    it("offers Push when the branch is ahead", () => {
       const actions = buildGitActions(
-        createInput({ ...neverPushed, hasFirstPushRemote: false, isPaseoOwnedWorktree: true }),
+        createInput({ ...tracksDorasMono, aheadOfOrigin: 1, behindOfOrigin: 0 }),
       );
 
       expect(actions.primary).toMatchObject({ id: "push", label: "Push" });
+      expect(pushActionOf(actions)).toMatchObject({
+        disabled: false,
+        unavailableMessage: undefined,
+      });
+    });
+
+    it("offers Pull when the branch is behind", () => {
+      const actions = buildGitActions(
+        createInput({ ...tracksDorasMono, aheadOfOrigin: 0, behindOfOrigin: 2 }),
+      );
+
+      expect(actions.primary).toMatchObject({ id: "pull", label: "Pull" });
+    });
+
+    it("offers Pull first and Pull and push when the branch is ahead and behind", () => {
+      const actions = buildGitActions(
+        createInput({ ...tracksDorasMono, aheadOfOrigin: 1, behindOfOrigin: 2 }),
+      );
+
+      expect(actions.primary).toMatchObject({ id: "pull", label: "Pull" });
+      expect(pullAndPushActionOf(actions)).toMatchObject({
+        disabled: false,
+        unavailableMessage: undefined,
+      });
+      expect(pushActionOf(actions)?.unavailableMessage).toBe(
+        "Push isn't available yet because there are newer changes to bring in first",
+      );
+    });
+
+    // `feature` tracking `upstream/main`: the daemon reports a pull remote and no push remote.
+    const pullOnly = readSyncRemotes({
+      hasRemote: false,
+      pullRemote: "upstream",
+      pushRemote: null,
+      upstreamState: "tracked",
+      aheadOfOrigin: 1,
+      isPaseoOwnedWorktree: false,
+    });
+
+    it("does not offer Push when it would land on a differently named upstream branch", () => {
+      const actions = buildGitActions(
+        createInput({ ...pullOnly, aheadOfOrigin: 1, behindOfOrigin: 0 }),
+      );
+
+      expect(actions.primary?.id).not.toBe("push");
+      expect(pushActionOf(actions)?.unavailableMessage).toBe(
+        "Push isn't available here because this branch is not connected to a remote yet",
+      );
+    });
+
+    it("still offers Pull for that branch, and not Pull and push", () => {
+      const actions = buildGitActions(
+        createInput({ ...pullOnly, aheadOfOrigin: 1, behindOfOrigin: 2 }),
+      );
+
+      expect(actions.primary).toMatchObject({ id: "pull", label: "Pull" });
+      expect(pullAndPushActionOf(actions)?.unavailableMessage).toBe(
+        "Pull and push isn't available here because this branch is not connected to a remote yet",
+      );
+    });
+  });
+
+  describe("readSyncRemotes", () => {
+    it("uses the remotes the daemon reports", () => {
+      expect(
+        readSyncRemotes({
+          hasRemote: true,
+          pullRemote: null,
+          pushRemote: "origin",
+          upstreamState: "none",
+          aheadOfOrigin: null,
+          isPaseoOwnedWorktree: false,
+        }),
+      ).toEqual({ hasPullRemote: false, hasPushRemote: true });
+    });
+
+    // The rest covers a daemon that predates pullRemote and pushRemote.
+    const tracked = {
+      upstreamState: "tracked",
+      aheadOfOrigin: 1,
+      isPaseoOwnedWorktree: false,
+    } as const;
+    const neverPushed = {
+      upstreamState: "none",
+      aheadOfOrigin: null,
+      isPaseoOwnedWorktree: false,
+    } as const;
+
+    it("pulls and pushes a tracked branch on an older daemon only when the checkout has origin", () => {
+      expect(readSyncRemotes({ ...tracked, hasRemote: true })).toEqual({
+        hasPullRemote: true,
+        hasPushRemote: true,
+      });
+      expect(readSyncRemotes({ ...tracked, hasRemote: false })).toEqual({
+        hasPullRemote: false,
+        hasPushRemote: false,
+      });
+    });
+
+    it("makes a regular checkout's first push only where an older daemon confirmed it", () => {
+      expect(
+        readSyncRemotes({ ...neverPushed, hasRemote: true, firstPushRemote: "origin" }),
+      ).toMatchObject({ hasPushRemote: true });
+      expect(
+        readSyncRemotes({ ...neverPushed, hasRemote: true, firstPushRemote: null }),
+      ).toMatchObject({ hasPushRemote: false });
+    });
+
+    it("keeps a Paseo worktree's first push on an older daemon that reports no first push remote", () => {
+      expect(
+        readSyncRemotes({
+          ...neverPushed,
+          hasRemote: true,
+          firstPushRemote: null,
+          isPaseoOwnedWorktree: true,
+        }),
+      ).toMatchObject({ hasPushRemote: true });
     });
   });
 

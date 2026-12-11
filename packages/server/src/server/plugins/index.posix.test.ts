@@ -16,9 +16,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DaemonConfigStore } from "../daemon-config-store.js";
 import { PluginService } from "./index.js";
+import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { ManagedPluginSources } from "./managed-source.js";
 import type { PluginProviderMetadata } from "./plugin-process-protocol.js";
@@ -80,6 +81,7 @@ function createService(
 
 function bindTestSessionHost(service: PluginService): PluginService {
   service.bindPaseoSessionHost({
+    sendPluginNotification: () => ({ status: "delivered" }),
     async attachPluginSocket(_pluginId, socket) {
       const closed = new Promise<void>((resolve) => socket.once("close", resolve));
       socket.on("message", (data) => {
@@ -583,6 +585,35 @@ describe("PluginService", () => {
     await service.stopAllPlugins();
   });
 
+  it("carries a provider's launch-wrap declaration from the plugin process to its definition", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const directory = await createPlugin(
+      "provider-launch-wrap",
+      `import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+export default function contribute(server) {
+  server.registerProvider(runAcpProvider({ id: "wrapped-agent", label: "Wrapped", command: ["agent", "acp"] }));
+  server.registerProvider(runAcpProvider({ id: "connector-agent", label: "Connector", connector() { throw new Error("not opened by this test"); } }));
+  return () => {};
+}`,
+    );
+    const service = createService(home);
+
+    await service.start();
+    try {
+      await service.installDirectory({ path: directory });
+      const registrations = service.getProviderRegistrations();
+      expect(registrations.find(({ id }) => id === "wrapped-agent")?.launchWrap).toBe(true);
+      expect(registrations.find(({ id }) => id === "connector-agent")?.launchWrap).toBeUndefined();
+      const registry = new PluginAgentClientRegistry(pino({ level: "silent" }));
+      registry.replace(registrations);
+      expect(registry.definitions()["wrapped-agent"]?.supportsLaunchWrap).toBe(true);
+      expect(registry.definitions()["connector-agent"]?.supportsLaunchWrap).toBe(false);
+    } finally {
+      await service.stopAllPlugins();
+    }
+  });
+
   it("publishes provider registrations only while their plugin is running", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
@@ -785,6 +816,79 @@ describe("PluginService", () => {
         error: 'Plugin second cannot register provider ID "shared-agent" twice',
       },
     ]);
+    await service.stopAllPlugins();
+  });
+
+  it("loads configured plugins whose usage sources name built-in providers without granting configured host launches", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const seenScopes: Array<{ sourceId: string; scope: unknown }> = [];
+    const gated = createGatedRuntime();
+    const runtime: TestPluginRuntime = {
+      ...gated.runtime,
+      getUsageSourceRegistrations: (pluginId) =>
+        pluginId === "user-usage"
+          ? [
+              { id: "custom-codex", label: "Custom Codex", provider: "codex" },
+              { id: "custom-omp", label: "Custom OMP", provider: "omp", providers: ["omp"] },
+            ]
+          : [],
+      discoverUsage: async (_pluginId, sourceId, scope) => {
+        seenScopes.push({ sourceId, scope });
+        return [];
+      },
+    };
+    const service = createService(
+      home,
+      { "user-usage": { source: "directory", path: "/plugins/user-usage" } },
+      {
+        runtime,
+        usageAgents: {
+          hasAgent: () => false,
+          usageSession: () => null,
+          resolveLaunch: async () => ({
+            command: "/opt/omp/bin/omp",
+            args: [],
+            env: {
+              OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+              OMP_AUTH_BROKER_TOKEN: "global-secret-token",
+            },
+          }),
+          providerEnvironments: () => [
+            {
+              provider: "omp",
+              label: "OMP (Broker)",
+              env: {
+                OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+                OMP_AUTH_BROKER_TOKEN: "secret-broker-token",
+                OMP_PROFILE: "broker",
+              },
+              configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN", "OMP_PROFILE"],
+              launch: { command: "/opt/omp/bin/omp", args: [] },
+            },
+          ],
+        },
+      },
+    );
+    const starting = service.start();
+    await expect.poll(() => gated.begun).toEqual(["user-usage"]);
+    gated.finish("user-usage");
+    await starting;
+
+    expect(await service.listPlugins()).toMatchObject([{ id: "user-usage", status: "running" }]);
+    await service.listUsageReports();
+
+    expect(JSON.stringify(seenScopes)).not.toContain("secret-broker-token");
+    expect(JSON.stringify(seenScopes)).not.toContain("global-secret-token");
+    expect(JSON.stringify(seenScopes)).not.toContain("OMP_AUTH_BROKER_URL");
+    expect(seenScopes).toContainEqual({
+      sourceId: "custom-omp",
+      scope: { kind: "global" },
+    });
+    expect(seenScopes).toContainEqual({
+      sourceId: "custom-omp",
+      scope: { kind: "session", provider: "omp", env: { OMP_PROFILE: "broker" } },
+    });
     await service.stopAllPlugins();
   });
 
@@ -1905,212 +2009,773 @@ export default function contribute() {
     ]);
   }, 120_000);
 
-  it("preserves dependencies and metadata, and reloads without npm", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-npm-service-"));
-    roots.push(home);
-    const previousConfig = process.env.npm_config_userconfig;
-    const previousPath = process.env.PATH;
+  let home: string;
+  let service: PluginService;
+  let openService: () => PluginService;
+  let previousConfig: string | undefined;
+  let previousPath: string | undefined;
+
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), "paseo-npm-service-"));
+    previousConfig = process.env.npm_config_userconfig;
+    previousPath = process.env.PATH;
     process.env.npm_config_userconfig = registry.userconfig;
     const store = createStore(home);
-    const open = () =>
+    openService = () =>
       bindTestSessionHost(
         new PluginService(pino({ level: "silent" }), store, "0.8.0", {
           managedSources: new ManagedPluginSources(home),
         }),
       );
-    let service = open();
-    try {
-      await service.start();
-      const installed = await service.installSource({ source: "npm:paseo-fixture-plugin@^1.0.0" });
-      expect(installed).toMatchObject({
-        id: "npm-review",
-        status: "running",
-        installation: {
-          identity: { kind: "npm", packageName: "paseo-fixture-plugin", pluginPath: "." },
-          currentRevision: "1.1.0",
-        },
-      });
-      expect(installed.commit).toBeUndefined();
-      expect(installed.remote).toBeUndefined();
-      expect(
-        service
-          .getLogs("npm-review")
-          .map((entry) => entry.message)
-          .join("\n"),
-      ).toContain("dependency loaded");
-      const installRoot = path.dirname(path.dirname(installed.path));
-      expect(
-        JSON.parse(await readFile(path.join(home, "plugins", "sources.json"), "utf8"))[
-          "npm-review"
-        ],
-      ).toEqual({ kind: "npm" });
-      expect(
-        JSON.parse(await readFile(path.join(installRoot, "package-lock.json"), "utf8")).packages[
-          "node_modules/paseo-fixture-dependency"
-        ].version,
-      ).toBe("1.0.0");
-      for (const [source, id, version] of [
-        ["npm:paseo-fixture-plugin@1.0.0", "exact", "1.0.0"],
-        ["paseo-fixture-plugin@stable", "tag", "1.0.0"],
-        ["npm:@paseo-fixture/review", "scoped", "2.0.0"],
-      ]) {
-        expect(await service.installSource({ source, id })).toMatchObject({
-          id,
+    service = openService();
+    await service.start();
+  });
+
+  afterEach(async () => {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (previousConfig === undefined) delete process.env.npm_config_userconfig;
+    else process.env.npm_config_userconfig = previousConfig;
+    registry.setTag("paseo-fixture-plugin", "latest", "1.1.0");
+    await service.stopAllPlugins();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
+    await registry?.close();
+  });
+
+  it("preserves dependencies and metadata, and reloads without npm", async () => {
+    const installed = await service.installSource({ source: "npm:paseo-fixture-plugin@^1.0.0" });
+    expect(installed).toMatchObject({
+      id: "npm-review",
+      status: "running",
+      installation: {
+        identity: { kind: "npm", packageName: "paseo-fixture-plugin", pluginPath: "." },
+        currentRevision: "1.1.0",
+      },
+    });
+    expect(installed.commit).toBeUndefined();
+    expect(installed.remote).toBeUndefined();
+    expect(
+      service
+        .getLogs("npm-review")
+        .map((entry) => entry.message)
+        .join("\n"),
+    ).toContain("dependency loaded");
+    const installRoot = path.dirname(path.dirname(installed.path));
+    expect(
+      JSON.parse(await readFile(path.join(home, "plugins", "sources.json"), "utf8"))["npm-review"],
+    ).toEqual({ kind: "npm" });
+    expect(
+      JSON.parse(await readFile(path.join(installRoot, "package-lock.json"), "utf8")).packages[
+        "node_modules/paseo-fixture-dependency"
+      ].version,
+    ).toBe("1.0.0");
+    expect(
+      await service.installSource({ source: "npm:@paseo-fixture/review", id: "scoped" }),
+    ).toMatchObject({
+      id: "scoped",
+      status: "running",
+      installation: { currentRevision: "2.0.0" },
+    });
+    expect(registry.requests).not.toContain("/@getpaseo/plugin");
+    await expect(service.installSource({ source: "npm:paseo-fixture-plugin" })).rejects.toThrow(
+      "already configured",
+    );
+    expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
+    await service.disablePlugin("scoped");
+    await service.stopAllPlugins();
+    const recordsPath = path.join(home, "plugins", "sources.json");
+    const oldRecords = JSON.parse(await readFile(recordsPath, "utf8"));
+    Object.assign(oldRecords["npm-review"], {
+      requestedSpec: "0.0.1",
+      version: "0.0.1",
+      packageName: "obsolete",
+      installRoot: "/obsolete",
+      integrity: "obsolete",
+    });
+    await writeFile(recordsPath, JSON.stringify(oldRecords));
+    process.env.PATH = path.join(home, "no-executables");
+    service = openService();
+    await service.start();
+    expect(await service.listPlugins()).toMatchObject(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "npm-review",
           status: "running",
-          installation: { currentRevision: version },
-        });
-      }
-      const [preview] = await service.previewUpdates({ pluginId: "exact" });
-      expect(preview).toMatchObject({
-        outcome: "update",
-        current: { currentRevision: "1.0.0" },
-        target: { version: "1.1.0" },
-      });
-      const before = (await service.listPlugins()).find((item) => item.id === "exact")!;
-      await service.disablePlugin("exact");
-      registry.setTag("paseo-fixture-plugin", "latest", "2.0.0");
-      const results = await service.applyUpdates([
-        { ...preview!.proposal!, id: "missing-plugin" },
-        preview!.proposal!,
-      ]);
-      expect(results).toMatchObject([
-        { outcome: "error" },
-        {
-          outcome: "updated",
-          plugin: { enabled: false, installation: { currentRevision: "1.1.0" } },
-        },
-      ]);
-      expect(results[1]?.plugin?.installation?.identity).toEqual(before.installation?.identity);
-      registry.setTag("paseo-fixture-plugin", "latest", "1.1.0");
-      expect(await service.applyUpdates([preview!.proposal!])).toMatchObject([
-        { outcome: "error", error: expect.stringContaining("changed since review") },
-      ]);
-      await service.enablePlugin("exact");
-      const [future] = await service.previewUpdates({
-        pluginId: "exact",
-        target: { kind: "npm", version: "future" },
-      });
-      expect(await service.applyUpdates([future!.proposal!])).toMatchObject([
-        { outcome: "updated", plugin: { installation: { currentRevision: "2.0.0" } } },
-      ]);
-      const [newer] = await service.previewUpdates({ pluginId: "exact" });
-      expect(newer).toMatchObject({
-        outcome: "installed-newer",
-        current: { currentRevision: "2.0.0" },
-        target: { version: "1.1.0" },
-      });
-      expect(newer?.proposal).toBeUndefined();
-      const [downgrade] = await service.previewUpdates({
-        pluginId: "exact",
-        target: { kind: "npm", version: "1.0.0" },
-      });
-      const wrongArtifact = {
-        ...downgrade!.proposal!,
-        target: { ...downgrade!.proposal!.target, integrity: "sha512-invalid" },
-      };
-      expect(await service.applyUpdates([wrongArtifact])).toMatchObject([{ outcome: "error" }]);
-      expect(await service.applyUpdates([downgrade!.proposal!])).toMatchObject([
-        { outcome: "updated", plugin: { installation: { currentRevision: "1.0.0" } } },
-      ]);
-      expect((await service.previewUpdates({ pluginId: "exact" }))[0]?.outcome).toBe("update");
-      await expect(service.updateSources("exact")).rejects.toThrow("Update the client");
-      const prepared = await service.installSource({
-        source: "npm:paseo-prepared-plugin@1.0.0:nested",
-      });
-      expect(prepared).toMatchObject({ id: "prepared", status: "running" });
-      expect(await readFile(path.join(prepared.path, "server/generated.js"), "utf8")).toBe(
-        "export default 42;",
-      );
-      expect(prepared.installation).toMatchObject({ identity: { pluginPath: "nested" } });
-      await service.removePlugin("prepared");
-      expect(registry.requests).not.toContain("/@getpaseo/plugin");
-      await expect(service.installSource({ source: "npm:missing-plugin" })).rejects.toThrow();
-      await expect(
-        service.installSource({ source: "npm:paseo-fixture-plugin", ref: "main" }),
-      ).rejects.toThrow("--ref is only valid for Git");
-      await expect(service.installSource({ source: "npm:paseo-fixture-plugin" })).rejects.toThrow(
-        "already configured",
-      );
+          installation: installed.installation,
+        }),
+        expect.objectContaining({ id: "scoped", enabled: false, status: "disabled" }),
+      ]),
+    );
+    expect(await service.reloadPlugin("npm-review")).toMatchObject({
+      status: "running",
+      installation: installed.installation,
+    });
+    await expect(
+      service.installSource({ source: "npm:paseo-fixture-plugin", id: "missing-npm" }),
+    ).rejects.toThrow("npm is required on the daemon host");
+    expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
+    const packagePath = path.join(installed.path, "package.json");
+    const packageJson = await readFile(packagePath, "utf8");
+    await writeFile(packagePath, JSON.stringify({ ...JSON.parse(packageJson), version: "99.0.0" }));
+    const corrupt = (await service.listPlugins()).find((plugin) => plugin.id === "npm-review")!;
+    expect(corrupt.status).toBe("running");
+    expect(corrupt.installation).toEqual({ identity: installed.installation!.identity });
+    expect((await service.previewUpdates({ pluginId: "npm-review" }))[0]).toMatchObject({
+      outcome: "error",
+      error: expect.stringContaining("Installed revision is unavailable"),
+    });
+    expect(await service.reloadPlugin("npm-review")).toMatchObject({ status: "running" });
+    await writeFile(packagePath, packageJson);
+    await service.removePlugin("npm-review");
+    await expect(stat(installRoot)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(
+      JSON.parse(await readFile(path.join(home, "plugins", "sources.json"), "utf8"))["npm-review"],
+    ).toBeUndefined();
+  }, 120_000);
+
+  it("applies reviewed npm updates and downgrades", async () => {
+    expect(
+      await service.installSource({ source: "npm:paseo-fixture-plugin@1.0.0", id: "exact" }),
+    ).toMatchObject({
+      id: "exact",
+      status: "running",
+      installation: { currentRevision: "1.0.0" },
+    });
+    const [preview] = await service.previewUpdates({ pluginId: "exact" });
+    expect(preview).toMatchObject({
+      outcome: "update",
+      current: { currentRevision: "1.0.0" },
+      target: { version: "1.1.0" },
+    });
+    const before = (await service.listPlugins()).find((item) => item.id === "exact")!;
+    await service.disablePlugin("exact");
+    registry.setTag("paseo-fixture-plugin", "latest", "2.0.0");
+    const results = await service.applyUpdates([
+      { ...preview!.proposal!, id: "missing-plugin" },
+      preview!.proposal!,
+    ]);
+    expect(results).toMatchObject([
+      { outcome: "error" },
+      {
+        outcome: "updated",
+        plugin: { enabled: false, installation: { currentRevision: "1.1.0" } },
+      },
+    ]);
+    expect(results[1]?.plugin?.installation?.identity).toEqual(before.installation?.identity);
+    registry.setTag("paseo-fixture-plugin", "latest", "1.1.0");
+    expect(await service.applyUpdates([preview!.proposal!])).toMatchObject([
+      { outcome: "error", error: expect.stringContaining("changed since review") },
+    ]);
+    await service.enablePlugin("exact");
+    const [future] = await service.previewUpdates({
+      pluginId: "exact",
+      target: { kind: "npm", version: "future" },
+    });
+    expect(await service.applyUpdates([future!.proposal!])).toMatchObject([
+      { outcome: "updated", plugin: { installation: { currentRevision: "2.0.0" } } },
+    ]);
+    const [newer] = await service.previewUpdates({ pluginId: "exact" });
+    expect(newer).toMatchObject({
+      outcome: "installed-newer",
+      current: { currentRevision: "2.0.0" },
+      target: { version: "1.1.0" },
+    });
+    expect(newer?.proposal).toBeUndefined();
+    const [downgrade] = await service.previewUpdates({
+      pluginId: "exact",
+      target: { kind: "npm", version: "1.0.0" },
+    });
+    const wrongArtifact = {
+      ...downgrade!.proposal!,
+      target: { ...downgrade!.proposal!.target, integrity: "sha512-invalid" },
+    };
+    expect(await service.applyUpdates([wrongArtifact])).toMatchObject([{ outcome: "error" }]);
+    expect(await service.applyUpdates([downgrade!.proposal!])).toMatchObject([
+      { outcome: "updated", plugin: { installation: { currentRevision: "1.0.0" } } },
+    ]);
+    expect((await service.previewUpdates({ pluginId: "exact" }))[0]?.outcome).toBe("update");
+    await expect(service.updateSources("exact")).rejects.toThrow("Update the client");
+  }, 120_000);
+
+  it("prepares npm plugins and cleans up rejected installations", async () => {
+    expect(
+      await service.installSource({ source: "paseo-fixture-plugin@stable", id: "tag" }),
+    ).toMatchObject({
+      id: "tag",
+      status: "running",
+      installation: { currentRevision: "1.0.0" },
+    });
+    const prepared = await service.installSource({
+      source: "npm:paseo-prepared-plugin@1.0.0:nested",
+    });
+    expect(prepared).toMatchObject({ id: "prepared", status: "running" });
+    expect(await readFile(path.join(prepared.path, "server/generated.js"), "utf8")).toBe(
+      "export default 42;",
+    );
+    expect(prepared.installation).toMatchObject({ identity: { pluginPath: "nested" } });
+    await service.removePlugin("prepared");
+    await expect(service.installSource({ source: "npm:missing-plugin" })).rejects.toThrow();
+    await expect(
+      service.installSource({ source: "npm:paseo-fixture-plugin", ref: "main" }),
+    ).rejects.toThrow("--ref is only valid for Git");
+    expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
+    for (const name of [
+      "bad-manifest",
+      "bad-build",
+      "bad-requirements",
+      "bad-code",
+      "bad-activation",
+    ]) {
+      await expect(service.installSource({ source: `npm:${name}`, id: name })).rejects.toThrow();
+      expect((await service.listPlugins()).map((plugin) => plugin.id)).toEqual(["tag"]);
       expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-      for (const name of [
-        "bad-manifest",
-        "bad-build",
-        "bad-requirements",
-        "bad-code",
-        "bad-activation",
-      ]) {
-        await expect(service.installSource({ source: `npm:${name}`, id: name })).rejects.toThrow();
-        expect((await service.listPlugins()).map((plugin) => plugin.id)).toEqual([
-          "exact",
-          "npm-review",
-          "scoped",
-          "tag",
-        ]);
-        expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-      }
-      await service.disablePlugin("scoped");
-      await service.stopAllPlugins();
-      const recordsPath = path.join(home, "plugins", "sources.json");
-      const oldRecords = JSON.parse(await readFile(recordsPath, "utf8"));
-      Object.assign(oldRecords["npm-review"], {
-        requestedSpec: "0.0.1",
-        version: "0.0.1",
-        packageName: "obsolete",
-        installRoot: "/obsolete",
-        integrity: "obsolete",
-      });
-      await writeFile(recordsPath, JSON.stringify(oldRecords));
-      process.env.PATH = path.join(home, "no-executables");
-      service = open();
-      await service.start();
-      expect(await service.listPlugins()).toMatchObject(
-        expect.arrayContaining([
-          expect.objectContaining({
-            id: "npm-review",
-            status: "running",
-            installation: installed.installation,
-          }),
-          expect.objectContaining({ id: "scoped", enabled: false, status: "disabled" }),
-        ]),
-      );
-      expect(await service.reloadPlugin("npm-review")).toMatchObject({
-        status: "running",
-        installation: installed.installation,
-      });
-      await expect(
-        service.installSource({ source: "npm:paseo-fixture-plugin", id: "missing-npm" }),
-      ).rejects.toThrow("npm is required on the daemon host");
-      expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-      const packagePath = path.join(installed.path, "package.json");
-      const packageJson = await readFile(packagePath, "utf8");
-      await writeFile(
-        packagePath,
-        JSON.stringify({ ...JSON.parse(packageJson), version: "99.0.0" }),
-      );
-      const corrupt = (await service.listPlugins()).find((plugin) => plugin.id === "npm-review")!;
-      expect(corrupt.status).toBe("running");
-      expect(corrupt.installation).toEqual({ identity: installed.installation!.identity });
-      expect((await service.previewUpdates({ pluginId: "npm-review" }))[0]).toMatchObject({
-        outcome: "error",
-        error: expect.stringContaining("Installed revision is unavailable"),
-      });
-      expect(await service.reloadPlugin("npm-review")).toMatchObject({ status: "running" });
-      await writeFile(packagePath, packageJson);
-      await service.removePlugin("npm-review");
-      await expect(stat(installRoot)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(
-        JSON.parse(await readFile(path.join(home, "plugins", "sources.json"), "utf8"))[
-          "npm-review"
-        ],
-      ).toBeUndefined();
-    } finally {
-      process.env.PATH = previousPath;
-      if (previousConfig === undefined) delete process.env.npm_config_userconfig;
-      else process.env.npm_config_userconfig = previousConfig;
-      await service.stopAllPlugins();
-      await registry.close();
     }
   }, 120_000);
+});
+
+describe("PluginService required plugin concurrency", () => {
+  it("blocks before and openSession while a required plugin reloads, and fails closed if reload fails", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-reload-gate-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+    });
+    const running = new Set<string>();
+    let releaseSecondStart: (() => void) | null = null;
+    let startCount = 0;
+    let shouldFailStart = false;
+    const beforeSeenRunning: boolean[] = [];
+    const openSeenRunning: boolean[] = [];
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        startCount += 1;
+        if (startCount >= 2) {
+          await new Promise<void>((resolve) => {
+            releaseSecondStart = resolve;
+          });
+        }
+        if (shouldFailStart) throw new Error("boom during reload");
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+      before: async (_name, request) => {
+        beforeSeenRunning.push(running.has("guard"));
+        return request;
+      },
+      sessionAttachments: {
+        open: async (request) => {
+          openSeenRunning.push(running.has("guard"));
+          return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
+        },
+        launched: () => undefined,
+        launchFailed: () => undefined,
+        refresh: async () => ({ stale: false }),
+        tools: () => [],
+        close: () => undefined,
+      },
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+    expect(running.has("guard")).toBe(true);
+
+    const reloadPromise = service.reloadPlugin("guard");
+    await expect.poll(() => releaseSecondStart !== null).toBe(true);
+    expect(running.has("guard")).toBe(false);
+
+    const beforePromise = service.before("workspace.create.before", {
+      title: "test",
+      cwd: home,
+    });
+    const openPromise = service.openSession({
+      agentId: "ag_1",
+      provider: "claude",
+      cwd: home,
+      prompt: "hi",
+    });
+    await Promise.resolve();
+    expect(beforeSeenRunning).toEqual([]);
+    expect(openSeenRunning).toEqual([]);
+
+    releaseSecondStart!();
+    await reloadPromise;
+    await Promise.all([beforePromise, openPromise]);
+    expect(beforeSeenRunning).toEqual([true]);
+    expect(openSeenRunning).toEqual([true]);
+
+    // If a subsequent reload fails, queued launches must reject fail-closed instead of running unwrapped.
+    releaseSecondStart = null;
+    shouldFailStart = true;
+    const failedReload = service.reloadPlugin("guard");
+    await expect.poll(() => releaseSecondStart !== null).toBe(true);
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    releaseSecondStart!();
+    await expect(failedReload).rejects.toThrow("boom during reload");
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "boom during reload" }]);
+    await service.stopAllPlugins();
+  });
+
+  it("triggers fail-closed shutdown if a plugin exits while setPluginRequired saves", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-save-race-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: true },
+    });
+    const running = new Set<string>();
+    const unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      subscribeUnexpectedExit: (listener) => {
+        unexpectedExitListeners.add(listener);
+        return () => unexpectedExitListeners.delete(listener);
+      },
+      bindPaseoSessionHost: () => undefined,
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+
+    // Simulate the child exiting right after the pre-save check, before configStore finishes persisting.
+    const originalPatch = store.patch.bind(store);
+    let injectedCrash = false;
+    store.patch = async (updater) => {
+      if (!injectedCrash) {
+        injectedCrash = true;
+        running.delete("guard");
+        for (const listener of unexpectedExitListeners) {
+          listener("guard", "exited with code 1");
+        }
+      }
+      return originalPatch(updater);
+    };
+
+    await expect(service.setPluginRequired("guard", true)).rejects.toThrow(
+      'Required plugin "guard" exited while saving configuration',
+    );
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.pluginId).toBe("guard");
+    await service.stopAllPlugins();
+  });
+
+  it("does not trigger fail-closed shutdown when disabling or removing a required plugin during reload", async () => {
+    for (const action of ["disable", "remove"] as const) {
+      const home = await mkdtemp(path.join(tmpdir(), `paseo-req-reload-${action}-`));
+      roots.push(home);
+      const store = createStore(home, {
+        guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+      });
+      const running = new Set<string>();
+      let releaseSecondStart: (() => void) | null = null;
+      let startCount = 0;
+      const failures: Array<{ pluginId: string; reason: string }> = [];
+
+      const runtime: TestPluginRuntime = {
+        ...emptyUsageRuntime,
+        catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+        invoke: async () => undefined,
+        getLogs: () => [],
+        clearLogs: () => undefined,
+        startPlugin: async (pluginId, _path, canPublish) => {
+          startCount += 1;
+          if (startCount >= 2) {
+            await new Promise<void>((resolve) => {
+              releaseSecondStart = resolve;
+            });
+          }
+          if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+          running.add(pluginId);
+        },
+        stopPluginById: async (pluginId) => running.delete(pluginId),
+        stopAll: async () => running.clear(),
+        subscribe: () => () => undefined,
+        bindPaseoSessionHost: () => undefined,
+      };
+
+      const service = bindTestSessionHost(
+        new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+          runtime,
+          onRequiredPluginFailure: (failure) => failures.push(failure),
+        }),
+      );
+      await service.start();
+
+      const reloadPromise = service.reloadPlugin("guard");
+      await expect.poll(() => releaseSecondStart !== null).toBe(true);
+
+      const actionPromise =
+        action === "disable" ? service.disablePlugin("guard") : service.removePlugin("guard");
+      await expect
+        .poll(() =>
+          action === "disable"
+            ? store.get().plugins?.guard?.enabled === false
+            : store.get().plugins?.guard === undefined,
+        )
+        .toBe(true);
+
+      releaseSecondStart!();
+      await expect(reloadPromise).rejects.toThrow("Plugin start cancelled: guard");
+      await actionPromise;
+      expect(failures).toEqual([]);
+      await service.stopAllPlugins();
+    }
+  });
+
+  it("triggers fail-closed shutdown if a concurrent disable fails to save during reload", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-reload-disable-fail-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+    });
+    const running = new Set<string>();
+    let releaseSecondStart: (() => void) | null = null;
+    let releaseDisableSave: (() => void) | null = null;
+    let startCount = 0;
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        startCount += 1;
+        if (startCount >= 2) {
+          await new Promise<void>((resolve) => {
+            releaseSecondStart = resolve;
+          });
+        }
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+
+    store.patch = async () => {
+      await new Promise<void>((resolve) => {
+        releaseDisableSave = resolve;
+      });
+      throw new Error("disk full");
+    };
+
+    const reloadPromise = service.reloadPlugin("guard");
+    await expect.poll(() => releaseSecondStart !== null).toBe(true);
+
+    const disablePromise = service.disablePlugin("guard");
+    await expect.poll(() => releaseDisableSave !== null).toBe(true);
+
+    // Reload sees pending disable and cancels start, then waits for the disable save to settle.
+    releaseSecondStart!();
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    await Promise.resolve();
+    expect(failures).toEqual([]);
+
+    // When the disable save fails, the required plugin is still configured as required but not running.
+    releaseDisableSave!();
+    await expect(disablePromise).rejects.toThrow("disk full");
+    await expect(reloadPromise).rejects.toThrow("Plugin start cancelled: guard");
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "Plugin start cancelled: guard" }]);
+    await service.stopAllPlugins();
+  });
+
+  async function setupUpdateWithFailedDisableSave(failRestore: boolean) {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-update-disable-fail-"));
+    const repository = path.join(home, "repo");
+    roots.push(home);
+    await mkdir(repository, { recursive: true });
+    await runGitCommand(["init", "-b", "main"], { cwd: repository });
+    await runGitCommand(["config", "user.name", "Paseo Tests"], { cwd: repository });
+    await runGitCommand(["config", "user.email", "paseo@example.test"], { cwd: repository });
+    await writeFile(path.join(repository, "paseo-plugin.json"), JSON.stringify({ id: "guard" }));
+    await writeFile(path.join(repository, "index.server.ts"), "export default () => () => {};\n");
+    await runGitCommand(["add", "-A"], { cwd: repository });
+    await runGitCommand(["commit", "-m", "initial"], { cwd: repository });
+
+    const managedSources = new ManagedPluginSources(home);
+    let initial = await managedSources.prepareInstall({
+      source: pathToFileURL(repository).href,
+    });
+    initial = await managedSources.place("guard", initial);
+    managedSources.commit("guard", initial.record);
+
+    const running = new Set<string>();
+    const beforeSeenRunning: boolean[] = [];
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+    let releaseCandidateStart: (() => void) | null = null;
+    let markCandidateStartReached!: () => void;
+    const candidateStartReached = new Promise<void>((resolve) => {
+      markCandidateStartReached = resolve;
+    });
+    let releaseDisableSave: (() => void) | null = null;
+    let markDisableSaveReached!: () => void;
+    const disableSaveReached = new Promise<void>((resolve) => {
+      markDisableSaveReached = resolve;
+    });
+    let markSecondStopReached!: () => void;
+    const secondStopReached = new Promise<void>((resolve) => {
+      markSecondStopReached = resolve;
+    });
+    let startCount = 0;
+    let stopCount = 0;
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      validatePlugin: async () => undefined,
+      startPlugin: async (pluginId, _sourcePath, canPublish) => {
+        startCount += 1;
+        if (startCount === 2) {
+          await new Promise<void>((resolve) => {
+            releaseCandidateStart = resolve;
+            markCandidateStartReached();
+          });
+        }
+        if (startCount === 3 && failRestore) {
+          throw new Error("restore failed");
+        }
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => {
+        stopCount += 1;
+        if (stopCount >= 2) markSecondStopReached();
+        return running.delete(pluginId);
+      },
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+      before: async (_name, request) => {
+        beforeSeenRunning.push(running.has("guard"));
+        return request;
+      },
+    };
+
+    const store = createStore(home, {
+      guard: { source: "directory", path: initial.directory, enabled: true, required: true },
+    });
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        managedSources,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+    expect(running.has("guard")).toBe(true);
+
+    await writeFile(
+      path.join(repository, "index.server.ts"),
+      "export default () => () => { void 2; };\n",
+    );
+    await runGitCommand(["add", "-A"], { cwd: repository });
+    await runGitCommand(["commit", "-m", "v2"], { cwd: repository });
+    const [preview] = await service.previewUpdates({ pluginId: "guard" });
+    expect(preview?.outcome).toBe("update");
+
+    store.patch = async () => {
+      await new Promise<void>((resolve) => {
+        releaseDisableSave = resolve;
+        markDisableSaveReached();
+      });
+      throw new Error("disk full");
+    };
+
+    const updatePromise = service.applyUpdates([preview!.proposal!]);
+    await candidateStartReached;
+
+    const disablePromise = service.disablePlugin("guard");
+    await disableSaveReached;
+
+    releaseCandidateStart!();
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    await secondStopReached;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(beforeSeenRunning).toEqual([]);
+
+    releaseDisableSave!();
+    await expect(disablePromise).rejects.toThrow("disk full");
+    const [result] = await updatePromise;
+    expect(result?.outcome).toBe("error");
+
+    return { service, running, beforeSeenRunning, failures, blockedBefore };
+  }
+
+  it("restores the prior revision when a concurrent disable fails to save during update", async () => {
+    const { service, running, beforeSeenRunning, failures, blockedBefore } =
+      await setupUpdateWithFailedDisableSave(false);
+    await blockedBefore;
+    expect(running.has("guard")).toBe(true);
+    expect(beforeSeenRunning).toEqual([true]);
+    expect(failures).toEqual([]);
+    await service.stopAllPlugins();
+  }, 30_000);
+
+  it("triggers fail-closed shutdown when both disable save and restore fail during update", async () => {
+    const { service, failures, blockedBefore } = await setupUpdateWithFailedDisableSave(true);
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "restore failed" }]);
+    await service.stopAllPlugins();
+  }, 30_000);
+
+  it("blocks launches while enabling a disabled required plugin until it is running", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-enable-gate-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: false, required: true },
+    });
+    const running = new Set<string>();
+    const beforeSeenRunning: boolean[] = [];
+    let releaseStart: (() => void) | null = null;
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async (pluginId, _path, canPublish) => {
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
+        if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
+        running.add(pluginId);
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+      before: async (_name, request) => {
+        beforeSeenRunning.push(running.has("guard"));
+        return request;
+      },
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
+    );
+    await service.start();
+    expect(running.has("guard")).toBe(false);
+
+    const enablePromise = service.enablePlugin("guard");
+    await expect.poll(() => releaseStart !== null).toBe(true);
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+    await Promise.resolve();
+    expect(beforeSeenRunning).toEqual([]);
+
+    releaseStart!();
+    await enablePromise;
+    await blockedBefore;
+    expect(beforeSeenRunning).toEqual([true]);
+    await service.stopAllPlugins();
+  });
+
+  it("triggers fail-closed shutdown when enabling a disabled required plugin fails and rollback cannot save", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-req-enable-rollback-fail-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: false, required: true },
+    });
+    const running = new Set<string>();
+    const failures: Array<{ pluginId: string; reason: string }> = [];
+    let releaseStart: (() => void) | null = null;
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      startPlugin: async () => {
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
+        throw new Error("init failed");
+      },
+      stopPluginById: async (pluginId) => running.delete(pluginId),
+      stopAll: async () => running.clear(),
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+    };
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+        runtime,
+        onRequiredPluginFailure: (failure) => failures.push(failure),
+      }),
+    );
+    await service.start();
+
+    const originalPatch = store.patch.bind(store);
+    let patchCalls = 0;
+    store.patch = async (updater) => {
+      patchCalls += 1;
+      if (patchCalls >= 2) throw new Error("disk full");
+      return originalPatch(updater);
+    };
+
+    const enablePromise = service.enablePlugin("guard");
+    await expect.poll(() => releaseStart !== null).toBe(true);
+    const blockedBefore = service.before("workspace.create.before", { title: "x", cwd: home });
+
+    releaseStart!();
+    await expect(enablePromise).rejects.toThrow("init failed");
+    await expect(blockedBefore).rejects.toThrow("daemon is shutting down");
+    expect(failures).toEqual([{ pluginId: "guard", reason: "disk full" }]);
+    await service.stopAllPlugins();
+  });
 });
 
 async function applyReviewedUpdate(service: PluginService, pluginId: string) {

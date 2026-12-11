@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { Image } from "react-native";
 import type { ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import { defaultWorkspaceImageReadCoordinator } from "@/assistant-image/file-acquisition";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
@@ -23,6 +25,9 @@ const memoryStore: AttachmentStore = {
   },
   async encodeBase64() {
     return "";
+  },
+  async readBytes() {
+    return new Uint8Array();
   },
   async resolvePreviewUrl() {
     return "blob:chart";
@@ -57,19 +62,28 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   __setAttachmentStoreForTests(null);
+  defaultWorkspaceImageReadCoordinator.clear();
+  vi.restoreAllMocks();
 });
 
-function renderMarkdownSource(text: string, initialProps: MarkdownImageContext) {
+function renderMarkdownSource(
+  text: string,
+  initialProps: MarkdownImageContext,
+  options?: Parameters<typeof useMarkdownSource>[2],
+) {
   // No retries: a failed read settles at once. For a host's Markdown this is the state once the
   // retries have run out on a host that is slow to connect.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
-  const rendered = renderHook((props: MarkdownImageContext) => useMarkdownSource(text, props), {
-    wrapper,
-    initialProps,
-  });
+  const rendered = renderHook(
+    (props: MarkdownImageContext) => useMarkdownSource(text, props, options),
+    {
+      wrapper,
+      initialProps,
+    },
+  );
   return { ...rendered, queryClient };
 }
 
@@ -100,4 +114,70 @@ it("shows the alt text of a file image in Markdown that belongs to no host", asy
   await waitFor(() =>
     expect(result.current.markdown.replace(PENDING_MARKDOWN_IMAGE, "pending")).toBe("Chart"),
   );
+});
+
+it("never calls client.readFile when destinations are restricted to https", async () => {
+  const files = createHostFiles();
+  const { result, queryClient } = renderMarkdownSource(
+    "![Local](/etc/passwd) ![Relative](chart.png) ![Unc](\\\\\\\\host\\\\share\\\\x.png) ![RemoteFile](file://host/share/x.png)",
+    { serverId: "srv_test", workspaceRoot: "/repo", client: files },
+    { destinations: "https" },
+  );
+
+  await waitFor(() => {
+    expect(queryClient.isFetching()).toBe(0);
+    expect(result.current.markdown).toBe("Local Relative Unc RemoteFile");
+  });
+  expect(files.reads).toEqual([]);
+});
+
+it("never calls client.readFile for UNC, remote file URI, or Windows device paths in host Markdown", async () => {
+  const files = createHostFiles();
+  const { result, queryClient } = renderMarkdownSource(
+    "![Unc](\\\\\\\\host\\\\share\\\\x.png) ![SlashUnc](//host/share/x.png) ![Remote](file://host/share/x.png) ![Pipe](\\\\\\\\.\\\\pipe\\\\foo)",
+    { serverId: "srv_test", workspaceRoot: "C:/repo", client: files },
+  );
+
+  await waitFor(() => {
+    expect(queryClient.isFetching()).toBe(0);
+    expect(result.current.markdown).toBe("Unc SlashUnc Remote Pipe");
+  });
+  expect(files.reads).toEqual([]);
+});
+
+it("skips Image.getSize when acquired file bytes already have valid raster header dimensions", async () => {
+  const png = new Uint8Array(45);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const view = new DataView(png.buffer);
+  view.setUint32(8, 13, false);
+  png.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, 1024, false);
+  view.setUint32(20, 1024, false);
+  png.set([0x49, 0x45, 0x4e, 0x44], 37);
+
+  const getSizeSpy = vi.spyOn(Image, "getSize");
+  const files = {
+    reads: [] as Array<{ cwd: string; path: string }>,
+    async readFile(cwd: string, path: string): Promise<FileReadResult> {
+      this.reads.push({ cwd, path });
+      return {
+        kind: "image",
+        path,
+        mime: "image/png",
+        size: png.byteLength,
+        modifiedAt: "2026-12-09T00:00:00.000Z",
+        bytes: png,
+      };
+    },
+  };
+
+  const { result } = renderMarkdownSource("![Scene](scene.png)", {
+    serverId: "srv_png",
+    workspaceRoot: "/repo",
+    client: files,
+  });
+
+  await waitFor(() => expect(result.current.imageSources).toEqual({ "blob:chart": "scene.png" }));
+  expect(result.current.markdown).toContain("blob:chart");
+  expect(getSizeSpy).not.toHaveBeenCalled();
 });

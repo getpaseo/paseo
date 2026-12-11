@@ -1,4 +1,4 @@
-import { Settings2 } from "lucide-react-native";
+import Settings2 from "lucide-react-native/icons/settings-2";
 import { describe, expect, it } from "vitest";
 import { getAgentFeatureIcon } from "./icons";
 

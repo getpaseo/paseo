@@ -1,6 +1,7 @@
 import type { Dirent } from "node:fs";
 import { readdir, readFile, stat } from "fs/promises";
-import { extname, join } from "path";
+import { extname, join, resolve } from "path";
+import type { DaemonStateGuard } from "../server/daemon-state-guard.js";
 
 /**
  * Icon file patterns to search for, in priority order.
@@ -67,6 +68,19 @@ export const IGNORED_DIRS = [
 export interface ProjectIcon {
   data: string;
   mimeType: string;
+}
+
+export interface ProjectIconSearchOptions {
+  daemonState?: DaemonStateGuard;
+}
+
+export interface FindProjectIconOptions extends ProjectIconSearchOptions {
+  maxDepth?: number;
+}
+
+function isBlockedByDaemonState(candidatePath: string, daemonState?: DaemonStateGuard): boolean {
+  if (!daemonState) return false;
+  return daemonState.reachesDaemonState({ cwd: resolve(candidatePath) });
 }
 
 const MAX_ICON_SIZE = 32 * 1024; // 32KB max
@@ -265,6 +279,16 @@ function getMimeType(filename: string): string {
   }
 }
 
+async function isExistingFile(fullPath: string, daemonState?: DaemonStateGuard): Promise<boolean> {
+  try {
+    const stats = await stat(fullPath);
+    if (!stats.isFile()) return false;
+  } catch {
+    return false;
+  }
+  return !isBlockedByDaemonState(fullPath, daemonState);
+}
+
 const iconMatchers = ICON_PATTERNS.map((pattern) =>
   pattern.includes("*")
     ? new RegExp("^" + pattern.replaceAll(".", "\\.").replaceAll("*", ".*") + "$")
@@ -272,7 +296,11 @@ const iconMatchers = ICON_PATTERNS.map((pattern) =>
 );
 const ignoredDirectories = new Set(IGNORED_DIRS);
 
-async function readDirectory(dir: string): Promise<Dirent[] | null> {
+async function readDirectory(
+  dir: string,
+  daemonState?: DaemonStateGuard,
+): Promise<Dirent[] | null> {
+  if (isBlockedByDaemonState(dir, daemonState)) return null;
   try {
     return await readdir(dir, { withFileTypes: true });
   } catch {
@@ -285,17 +313,18 @@ function hasAmbiguousName(entry: Dirent): boolean {
   return entry.name.includes("\uFFFD");
 }
 
-async function firstIcon(dir: string, entries: Dirent[]): Promise<string | null> {
+async function firstIcon(
+  dir: string,
+  entries: Dirent[],
+  daemonState?: DaemonStateGuard,
+): Promise<string | null> {
   for (const pattern of iconMatchers) {
     for (const entry of entries) {
       if (typeof pattern === "string" ? entry.name !== pattern : !pattern.test(entry.name))
         continue;
       const candidate = join(dir, entry.name);
-      if (entry.isSymbolicLink() || hasAmbiguousName(entry)) {
-        if ((await stat(candidate).catch(() => null))?.isFile()) return candidate;
-      } else if (entry.isFile()) {
-        return candidate;
-      }
+      if (!entry.isFile() && !entry.isSymbolicLink() && !hasAmbiguousName(entry)) continue;
+      if (await isExistingFile(candidate, daemonState)) return candidate;
     }
   }
   return null;
@@ -305,16 +334,20 @@ function mayBeDirectory(entry: Dirent): boolean {
   return entry.isDirectory() || entry.isSymbolicLink() || hasAmbiguousName(entry);
 }
 
-async function searchDirectory(dir: string, depth: number): Promise<string | null> {
+async function searchDirectory(
+  dir: string,
+  depth: number,
+  daemonState?: DaemonStateGuard,
+): Promise<string | null> {
   if (depth < 0) return null;
-  const entries = await readDirectory(dir);
+  const entries = await readDirectory(dir, daemonState);
   if (!entries) return null;
-  const icon = await firstIcon(dir, entries);
+  const icon = await firstIcon(dir, entries, daemonState);
   if (icon || depth === 0) return icon;
   const matches = await Promise.all(
     entries
       .filter((entry) => mayBeDirectory(entry) && !ignoredDirectories.has(entry.name))
-      .map((entry) => searchDirectory(join(dir, entry.name), depth - 1)),
+      .map((entry) => searchDirectory(join(dir, entry.name), depth - 1, daemonState)),
   );
   return matches.find(Boolean) ?? null;
 }
@@ -323,20 +356,28 @@ async function searchPriorityDirs(
   dir: string,
   entries: Dirent[] | null,
   depth: number,
+  daemonState?: DaemonStateGuard,
 ): Promise<string | null> {
   const names =
     entries && new Set(entries.filter(mayBeDirectory).map((entry) => entry.name.toLowerCase()));
   const matches = await Promise.all(
     PRIORITY_DIRS.filter((priority) => !names || names.has(priority.split("/")[0])).map(
-      (priority) => searchDirectory(join(dir, priority), depth),
+      (priority) => searchDirectory(join(dir, priority), depth, daemonState),
     ),
   );
   return matches.find(Boolean) ?? null;
 }
 
-export async function findProjectIcon(projectDir: string, maxDepth = 3): Promise<string | null> {
-  const entries = await readDirectory(projectDir);
-  const priority = await searchPriorityDirs(projectDir, entries, maxDepth - 1);
+export async function findProjectIcon(
+  projectDir: string,
+  options?: FindProjectIconOptions,
+): Promise<string | null> {
+  const maxDepth = options?.maxDepth ?? 3;
+  const daemonState = options?.daemonState;
+  if (isBlockedByDaemonState(projectDir, daemonState)) return null;
+
+  const entries = await readDirectory(projectDir, daemonState);
+  const priority = await searchPriorityDirs(projectDir, entries, maxDepth - 1, daemonState);
   if (priority) return priority;
   for (const name of MONOREPO_PACKAGE_DIRS) {
     if (
@@ -345,20 +386,22 @@ export async function findProjectIcon(projectDir: string, maxDepth = 3): Promise
     )
       continue;
     const directory = join(projectDir, name);
-    const packages = ((await readDirectory(directory)) ?? []).filter(mayBeDirectory);
+    const packages = ((await readDirectory(directory, daemonState)) ?? []).filter(mayBeDirectory);
     const matches = await Promise.all(
       packages.map(async (entry) => {
         const pkg = join(directory, entry.name);
-        const children = await readDirectory(pkg);
+        if (isBlockedByDaemonState(pkg, daemonState)) return null;
+        const children = await readDirectory(pkg, daemonState);
         return (
-          (await searchPriorityDirs(pkg, children, maxDepth - 1)) ?? firstIcon(pkg, children ?? [])
+          (await searchPriorityDirs(pkg, children, maxDepth - 1, daemonState)) ??
+          firstIcon(pkg, children ?? [], daemonState)
         );
       }),
     );
     const icon = matches.find(Boolean);
     if (icon) return icon;
   }
-  return firstIcon(projectDir, entries ?? []);
+  return firstIcon(projectDir, entries ?? [], daemonState);
 }
 
 /**
@@ -366,11 +409,15 @@ export async function findProjectIcon(projectDir: string, maxDepth = 3): Promise
  * Only returns square icons smaller than MAX_ICON_SIZE (32KB).
  *
  * @param projectDir - The root directory of the project to search
+ * @param options - Optional search configuration including daemon-state guarding
  * @returns The icon data with mime type, or null if not found
  */
-export async function getProjectIcon(projectDir: string): Promise<ProjectIcon | null> {
-  const iconPath = await findProjectIcon(projectDir);
-  if (!iconPath) {
+export async function getProjectIcon(
+  projectDir: string,
+  options?: ProjectIconSearchOptions,
+): Promise<ProjectIcon | null> {
+  const iconPath = await findProjectIcon(projectDir, options);
+  if (!iconPath || isBlockedByDaemonState(iconPath, options?.daemonState)) {
     return null;
   }
 

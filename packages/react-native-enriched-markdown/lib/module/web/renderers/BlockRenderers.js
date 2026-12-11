@@ -46,8 +46,18 @@ function HeadingRenderer({
 function BlockquoteRenderer({
   node,
   styles,
-  renderChildren
+  renderChildren,
+  capabilities
 }) {
+  const CustomBlockquote = capabilities.renderers?.blockquote;
+  if (CustomBlockquote) {
+    return /*#__PURE__*/_jsx(CustomBlockquote, {
+      blockquoteProps: {
+        style: styles.blockquote
+      },
+      children: renderChildren(node)
+    });
+  }
   return /*#__PURE__*/_jsx("blockquote", {
     style: styles.blockquote,
     children: renderChildren(node)
@@ -80,11 +90,14 @@ function AdmonitionRenderer({
     fontSize: blockquote.fontSize,
     lineHeight: 1.2
   };
+  // The data attributes let a copy serializer write `> [!TYPE]` instead of the title.
   return /*#__PURE__*/_jsxs("div", {
     className: ENRM_ADMONITION_CLASS,
     style: boxStyle,
+    "data-enrm-admonition-type": type,
     children: [/*#__PURE__*/_jsxs("div", {
       style: headerStyle,
+      "data-enrm-admonition-title": "",
       children: [/*#__PURE__*/_jsx("svg", {
         width: iconSize,
         height: iconSize,
@@ -206,7 +219,7 @@ function ImageRenderer({
   const markdownAlt = extractNodeText(node).trim();
   const alt = markdownAlt || title || filenameFromUrl(url) || 'Image';
   const imgStyle = node.attributes?.isInline ? styles.inlineImage : styles.image;
-  const interactive = callbacks.onImagePress != null && parentType !== 'Link' && parentType !== 'TableCell' && parentType !== 'TableHeaderCell';
+  const interactive = callbacks.onImagePress != null && parentType !== 'Link';
   if (!interactive) {
     return /*#__PURE__*/_jsx("img", {
       src: url,

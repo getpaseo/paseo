@@ -1,10 +1,14 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import type { StyleProp, TextStyle, ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { CONTROL_HEIGHTS, mapLayout, type ControlSize } from "@/components/ui/control-geometry";
+import {
+  CONTROL_HEIGHTS,
+  createCardRowGeometry,
+  mapLayout,
+  TOUCH_TARGET,
+  type ControlSize,
+} from "@/components/ui/control-geometry";
 import { menuRowContentInset } from "@/components/ui/menu";
-
-import { settingsStyles } from "@/styles/settings";
 
 // The container decides how its rows lay out; a row never knows on its own where it is.
 //
@@ -12,7 +16,9 @@ import { settingsStyles } from "@/styles/settings";
 // - nested: rows revealed under a collapsible row belong to it, so they sit one step smaller than
 //   the rows of the card: tighter padding, smaller text, smaller controls.
 // - menu: rows that share a menu surface with menu rows put their labels on the menu's label rail.
-type RowPlacement = "card" | "nested" | "menu";
+// - list: rows that share a sheet with list rows, such as radio choices and section headers, take
+//   the list row's height so every row in the sheet lines up.
+type RowPlacement = "card" | "nested" | "menu" | "list";
 
 const RowPlacementContext = createContext<RowPlacement>("card");
 
@@ -23,6 +29,11 @@ export function NestedSettingsRows({ children }: { children: ReactNode }) {
 /** Settings rows rendered in a menu surface, alongside menu rows. */
 export function MenuSettingsRows({ children }: { children: ReactNode }) {
   return <RowPlacementContext.Provider value="menu">{children}</RowPlacementContext.Provider>;
+}
+
+/** Settings rows rendered in a sheet of list rows, such as Agent settings. */
+export function ListSettingsRows({ children }: { children: ReactNode }) {
+  return <RowPlacementContext.Provider value="list">{children}</RowPlacementContext.Provider>;
 }
 
 export interface SettingsRowLayout {
@@ -37,23 +48,30 @@ function layoutFor(placement: RowPlacement): SettingsRowLayout {
   switch (placement) {
     case "nested":
       return {
-        row: [settingsStyles.row, styles.nestedRow],
-        title: [settingsStyles.rowTitle, styles.nestedText],
-        hint: [settingsStyles.rowHint, styles.nestedText],
+        row: [styles.baseRow, styles.nestedRow],
+        title: [styles.rowTitle, styles.nestedText],
+        hint: [styles.rowHint, styles.nestedText],
         controlSize: "sm",
       };
     case "menu":
       return {
-        row: [settingsStyles.row, styles.menuRow],
-        title: settingsStyles.rowTitle,
-        hint: settingsStyles.rowHint,
+        row: [styles.baseRow, styles.menuRow],
+        title: styles.rowTitle,
+        hint: styles.rowHint,
+        controlSize: "md",
+      };
+    case "list":
+      return {
+        row: [styles.baseRow, styles.listRow],
+        title: styles.rowTitle,
+        hint: styles.rowHint,
         controlSize: "md",
       };
     case "card":
       return {
-        row: settingsStyles.row,
-        title: settingsStyles.rowTitle,
-        hint: settingsStyles.rowHint,
+        row: styles.baseRow,
+        title: styles.rowTitle,
+        hint: styles.rowHint,
         controlSize: "md",
       };
   }
@@ -66,11 +84,26 @@ export function useSettingsRowLayout(): SettingsRowLayout {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  baseRow: createCardRowGeometry(theme),
+  rowTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
+  rowHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginTop: theme.spacing[1],
+  },
   // Every nested row is as tall as one holding an `sm` control, so rows with and without a
   // trailing button line up.
   nestedRow: {
     paddingVertical: theme.spacing[2],
     minHeight: mapLayout(CONTROL_HEIGHTS.sm, (height) => height + theme.spacing[2] * 2),
+  },
+  // A list row is a touch target tall on every input; a switch still fits inside its padding.
+  listRow: {
+    paddingVertical: theme.spacing[2],
+    minHeight: TOUCH_TARGET,
   },
   nestedText: {
     fontSize: theme.fontSize.sm,

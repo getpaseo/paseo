@@ -12,13 +12,18 @@ object MarkdownASTSerializer {
     return buffer.toString()
   }
 
-  fun serializeChildren(node: MarkdownASTNode): String {
+  /** A table row is one line, so a cell's line break goes back to `<br>`. */
+  fun serializeTableCell(cell: MarkdownASTNode): String {
     val buffer = StringBuilder()
-    for (child in node.children) {
-      appendNode(child, buffer)
-    }
-    return buffer.toString()
+    appendChildren(cell, buffer)
+    return buffer.toString().replace("\\\n", "<br>")
   }
+
+  /**
+   * Serializes the blocks inside a Blockquote back to markdown, without the
+   * quote's own `> ` prefix. A quote nested inside keeps its prefix.
+   */
+  fun serializeBlockquoteBody(node: MarkdownASTNode): String = serializeBlockChildren(node).trimEnd('\n')
 
   /**
    * Serializes a Blockquote or Admonition node back to markdown, including
@@ -31,8 +36,7 @@ object MarkdownASTSerializer {
       val type = node.getAttribute("admonitionType")?.takeIf { it.isNotEmpty() } ?: "note"
       sb.append("> [!${type.uppercase(java.util.Locale.ROOT)}]\n")
     }
-    val body = serializeBlockChildren(node)
-    for (line in body.trimEnd('\n').split("\n")) {
+    for (line in serializeBlockquoteBody(node).split("\n")) {
       sb.append("> ")
       sb.append(line)
       sb.append("\n")
@@ -179,7 +183,7 @@ object MarkdownASTSerializer {
     for (section in node.children) {
       for (row in section.children) {
         if (row.type != NodeType.TableRow) continue
-        val cells = row.children.map { serializeChildren(it) }
+        val cells = row.children.map { serializeTableCell(it) }
         buffer.append("| ")
         buffer.append(cells.joinToString(" | "))
         buffer.append(" |\n")
@@ -220,6 +224,9 @@ object MarkdownASTSerializer {
       lines.forEachIndexed { lineIdx, line ->
         if (lineIdx == 0) {
           buffer.append(prefix)
+          if (item.getAttribute("isTask") == "true") {
+            buffer.append(if (item.getAttribute("taskChecked") == "true") "[x] " else "[ ] ")
+          }
         } else {
           buffer.append(" ".repeat(prefix.length))
         }

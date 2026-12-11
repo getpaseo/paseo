@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import path from "node:path";
@@ -19,6 +20,18 @@ if (process.env.MUSE_TEST_STUBBORN) {
     process.env.MUSE_TEST_REQUESTS,
     JSON.stringify({ event: "stubbornHost", pid: process.pid }) + "\n",
   );
+  if (process.env.MUSE_TEST_PIPE_HOLDER) {
+    // A detached grandchild keeps the host's stdout open after the host itself is killed.
+    const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    holder.unref();
+    appendFileSync(
+      process.env.MUSE_TEST_REQUESTS,
+      JSON.stringify({ event: "pipeHolder", pid: holder.pid }) + "\n",
+    );
+  }
 }
 const rows = readFixture(scenario);
 if (process.env.MUSE_TEST_REQUESTS)
@@ -343,6 +356,22 @@ function applyWireVariants(message) {
   }
 }
 function parityDelivery(message) {
+  if (message.method === "session/tokenUsage" && process.env.MUSE_TEST_PRICED_USAGE) {
+    const context = (usedTokens) => ({
+      jsonrpc: "2.0",
+      method: "session/contextUsage",
+      params: { sessionId: message.params.sessionId, usedTokens, windowTokens: 100000 },
+    });
+    message.params.cumulative.cacheReadTokens = 12000;
+    message.params.cumulative.cost = {
+      usd: 0.25,
+      partial: process.env.MUSE_TEST_PRICED_USAGE === "partial",
+    };
+    send(context(5000));
+    send(message);
+    send(context(7000));
+    return true;
+  }
   if (process.env.MUSE_TEST_WORKFLOW && message.method === "turn/completed")
     send({
       jsonrpc: "2.0",
