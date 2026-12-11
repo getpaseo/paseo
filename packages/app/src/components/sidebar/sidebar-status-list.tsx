@@ -398,11 +398,7 @@ export function SidebarStatusWorkspaceList({
 
   return (
     <View style={styles.container}>
-      <SidebarListScroll
-        leading={leading}
-        parentGestureRef={parentGestureRef}
-        testID="sidebar-status-list-scroll"
-      >
+      <SidebarListScroll leading={leading} testID="sidebar-status-list-scroll">
         {content}
       </SidebarListScroll>
     </View>
