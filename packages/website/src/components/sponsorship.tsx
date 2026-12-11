@@ -1,7 +1,8 @@
-import { ArrowRight, Check, ExternalLink, Heart } from "lucide-react";
+import { ArrowRight, Check, ExternalLink, Heart, Mail } from "lucide-react";
 import * as React from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { BuyMeACoffeeIcon, GitHubIcon, OpenCollectiveIcon } from "~/components/brand-icons";
+import { ContributorsBand } from "~/components/contributors-band";
 import { HairlineGrid, SectionOpener } from "~/components/page-frame";
 import {
   BUY_ME_A_COFFEE_URL,
@@ -9,7 +10,9 @@ import {
   OPEN_COLLECTIVE_URL,
   SPONSORS,
   SPONSOR_CONTACT_EMAIL,
+  SPONSOR_CONTACT_HREF,
   SPONSOR_SPOT_CHECKOUT_URL,
+  SPONSOR_SPOT_COUNT,
   SPONSOR_SPOT_PRICE,
   openSpotCount,
   sponsorDomain,
@@ -17,6 +20,7 @@ import {
   type Sponsor,
   type SponsorSurface,
 } from "~/data/sponsors";
+import type { Contributors } from "~/contributors";
 import { useLocalizePath } from "~/i18n";
 
 function SectionHeading({
@@ -178,11 +182,75 @@ export function BackingOptions() {
   );
 }
 
-const SPOT_FEATURES = ["homepage", "readme", "discord", "x"] as const;
+const STAT_KEYS = ["site", "readme", "discord"] as const;
+const SPOT_PERKS = ["homepage", "docs", "readme", "listing"] as const;
 
-export function SponsorSpotSection() {
+const PRIMARY_BUTTON_CLASS =
+  "inline-flex items-center gap-2 rounded-lg bg-foreground px-5 py-2.5 text-sm font-medium text-background transition-colors hover:bg-foreground/90";
+const SECONDARY_BUTTON_CLASS =
+  "inline-flex items-center gap-2 rounded-lg border border-hairline-strong px-5 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover";
+
+const NOTE_VALUES = { email: SPONSOR_CONTACT_EMAIL };
+const NOTE_COMPONENTS = {
+  email: <a href={SPONSOR_CONTACT_HREF} className="underline hover:text-foreground" />,
+};
+
+/** The monthly spot: its price, what it buys and its self-serve checkout. */
+function SpotCard() {
   const { t } = useTranslation();
   const open = openSpotCount();
+  return (
+    <div className="flex flex-col items-start rounded-xl border border-hairline bg-background px-6 pt-7 pb-6 md:px-[34px] md:pt-[34px] md:pb-[30px]">
+      <div className="flex w-full items-end justify-between gap-3">
+        <div className="flex items-end gap-2">
+          <span className="text-[38px] leading-none font-medium tracking-[-0.025em] text-foreground">
+            {SPONSOR_SPOT_PRICE}
+          </span>
+          <span className="mb-[3px] text-sm text-muted-foreground">
+            {t("sponsor.company.perMonth")}
+          </span>
+        </div>
+        <span className="mb-[3px] font-mono text-[11px] tracking-[0.06em] text-extra-muted-foreground">
+          {t("sponsor.company.spots", { count: SPONSOR_SPOT_COUNT })}
+        </span>
+      </div>
+      <ul className="mt-6 grid w-full gap-3 border-t border-hairline pt-6">
+        {SPOT_PERKS.map((perk) => (
+          <li key={perk} className="flex gap-2.5 text-[14.5px] leading-normal text-prose-strong">
+            <Check aria-hidden="true" className="mt-[3px] size-4 shrink-0 text-accent-text" />
+            <span>{t(`sponsor.company.perks.${perk}`)}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-3">
+        {open > 0 ? (
+          <>
+            <a href={SPONSOR_SPOT_CHECKOUT_URL} className={PRIMARY_BUTTON_CLASS}>
+              {t("sponsor.becomeSponsor")}
+            </a>
+            <span className="text-[13px] text-muted-foreground">
+              {t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT })}
+            </span>
+          </>
+        ) : (
+          <>
+            <a href={SPONSOR_CONTACT_HREF} className={SECONDARY_BUTTON_CLASS}>
+              <Mail aria-hidden="true" className="size-3.5" />
+              {t("sponsor.company.allFilled")}
+            </a>
+            <span className="text-[13px] text-muted-foreground">
+              {t("sponsor.company.allFilledNote")}
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The /sponsor page's offer to companies: the reach, the monthly spot and its checkout. */
+export function SponsorSpotSection() {
+  const { t } = useTranslation();
   return (
     <section id="spot" className="scroll-mt-8">
       <SectionHeading
@@ -190,44 +258,34 @@ export function SponsorSpotSection() {
         title={t("sponsor.company.title")}
         description={t("sponsor.company.description")}
       />
-      <div className="space-y-8">
-        <div className="flex items-end gap-2">
-          <span className="text-4xl font-medium tracking-tight">{SPONSOR_SPOT_PRICE}</span>
-          <span className="mb-1 text-sm text-muted-foreground">
-            {t("sponsor.company.perMonth")}
-          </span>
-        </div>
-        <ul className="grid max-w-2xl gap-3 text-prose-strong">
-          {SPOT_FEATURES.map((feature) => (
-            <li key={feature} className="flex items-start gap-2.5">
-              <Check aria-hidden="true" className="mt-1 size-4 shrink-0 text-accent-text" />
-              <span>{t(`sponsor.company.${feature}`)}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-          {open > 0 ? (
-            <a
-              href={SPONSOR_SPOT_CHECKOUT_URL}
-              className="inline-flex items-center rounded-lg bg-foreground px-5 py-2.5 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
-            >
-              {t("sponsor.becomeSponsor")}
-            </a>
-          ) : null}
-          <a
-            href={`mailto:${SPONSOR_CONTACT_EMAIL}`}
-            className="text-sm text-muted-foreground underline transition-colors hover:text-foreground"
-          >
-            {open > 0 ? t("sponsor.company.emailFirst") : t("sponsor.company.emailWhenOpen")}
-          </a>
-        </div>
+      <HairlineGrid columns="3" className="mb-5">
+        {STAT_KEYS.map((stat) => (
+          <div key={stat} className="bg-background px-6 py-[22px]">
+            <span className="block font-display text-[26px] font-semibold tracking-[-0.02em] text-foreground">
+              {t(`sponsor.company.stats.${stat}.value`)}
+            </span>
+            <span className="mt-1 block text-[13px] text-muted-foreground">
+              {t(`sponsor.company.stats.${stat}.label`)}
+            </span>
+          </div>
+        ))}
+      </HairlineGrid>
+      <div className="max-w-xl">
+        <SpotCard />
       </div>
+      <p className="mt-[22px] max-w-2xl text-[13.5px] leading-relaxed text-pretty text-muted-foreground">
+        <Trans i18nKey="sponsor.company.note" values={NOTE_VALUES} components={NOTE_COMPONENTS} />
+      </p>
     </section>
   );
 }
 
 /** The /sponsor page's first section: the note and the ways to back the work. */
-export function SponsorPaseoSection() {
+export function SponsorPaseoSection({
+  contributors,
+}: {
+  contributors: Promise<Contributors | null>;
+}) {
   const { t } = useTranslation();
   return (
     <section>
@@ -236,6 +294,7 @@ export function SponsorPaseoSection() {
         <FounderNote />
         <BackingOptions />
       </div>
+      <ContributorsBand contributors={contributors} />
     </section>
   );
 }
@@ -262,8 +321,15 @@ export function SponsorSection() {
   );
 }
 
-/** The homepage's invitation to individuals: the short note beside the ways to back the work. */
-export function HomepageBackingSection() {
+/**
+ * The homepage's invitation to individuals: the short note beside the ways to back the work,
+ * then the people who already contribute.
+ */
+export function HomepageBackingSection({
+  contributors,
+}: {
+  contributors: Promise<Contributors | null>;
+}) {
   const { t } = useTranslation();
   const hubLink = useHubLinkComponents();
   return (
@@ -280,6 +346,7 @@ export function HomepageBackingSection() {
         </div>
         <BackingOptions />
       </div>
+      <ContributorsBand contributors={contributors} />
     </section>
   );
 }
@@ -353,13 +420,13 @@ const SHOWCASE_META_CLASS =
   "mt-auto flex items-center gap-1.5 pt-5 font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text";
 
 /**
- * The homepage's company sponsors: one cell per spot, so the grid keeps its shape
- * as spots fill. An open spot is a cell that sells itself.
+ * The homepage's company sponsors, then one cell inviting the next sponsor while any
+ * spot is open. The invite is a single cell, however many spots are open.
  */
 export function SponsorShowcase() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
-  const openSpots = Array.from({ length: openSpotCount() }, (_, spot) => `open-spot-${spot}`);
+  const open = openSpotCount();
   return (
     <section aria-labelledby="sponsors-heading">
       <div className="mb-7 flex items-center justify-between gap-4">
@@ -387,16 +454,16 @@ export function SponsorShowcase() {
             </span>
           </SponsorLink>
         ))}
-        {openSpots.map((spot) => (
-          <a key={spot} href={localize("/sponsor#spot")} className={SHOWCASE_CELL_CLASS}>
+        {open > 0 ? (
+          <a href={localize("/sponsor#spot")} className={SHOWCASE_CELL_CLASS}>
             <SpotIcon className="size-8 text-tick" />
             <span className={SHOWCASE_TEXT_CLASS}>{t("sponsor.becomeSponsor")}</span>
             <span className={SHOWCASE_META_CLASS}>
-              {t("sponsor.spotOpen")}
+              {t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT })}
               <ArrowRight aria-hidden="true" className="size-3" />
             </span>
           </a>
-        ))}
+        ) : null}
       </HairlineGrid>
     </section>
   );

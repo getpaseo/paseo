@@ -162,3 +162,36 @@ it("keeps historical string descriptor helpers while accepting translated regist
     }),
   ).toEqual([]);
 });
+
+it("accepts theme.fontSize and ProjectIcon from the client SDK", () => {
+  expect(
+    typeErrors({
+      "client/example.tsx": `
+    import type { PluginFontSizes } from "@getpaseo/plugin";
+    import type { PluginScreenProps, ProjectRef } from "@getpaseo/plugin/client";
+    import { ProjectIcon, type ProjectIconProps } from "@getpaseo/plugin/client/ui";
+    import { Text, View } from "react-native";
+
+    export function ProjectSummary({ theme, project }: PluginScreenProps & { project: ProjectRef }) {
+      const fontSize: PluginFontSizes | undefined = theme.fontSize;
+      const base = fontSize?.base ?? 14;
+      const code = fontSize?.code ?? 12;
+      const iconProps: ProjectIconProps = {
+        project,
+        size: 18,
+        displayName: "Paseo",
+        testID: "project-summary-icon",
+      };
+
+      return (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <ProjectIcon {...iconProps} />
+          <Text style={{ color: theme.colors.foreground, fontSize: base }}>Paseo</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: code }}>{project.id}</Text>
+        </View>
+      );
+    }
+    `,
+    }),
+  ).toEqual([]);
+});

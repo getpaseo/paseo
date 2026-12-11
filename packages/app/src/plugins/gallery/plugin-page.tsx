@@ -386,6 +386,9 @@ function PluginIdentityHeader({
           <Text style={styles.name} numberOfLines={2} testID="plugin-page-name">
             {model.name}
           </Text>
+          {plugin?.required ? (
+            <StatusBadge label={t("settings.plugins.status.required")} variant="muted" size="xs" />
+          ) : null}
           {plugin && model.error ? (
             <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
           ) : null}
@@ -576,6 +579,13 @@ function UnlistedPluginView({
             <Text style={styles.name} numberOfLines={1} testID="plugin-page-name">
               {model.name}
             </Text>
+            {plugin?.required ? (
+              <StatusBadge
+                label={t("settings.plugins.status.required")}
+                variant="muted"
+                size="xs"
+              />
+            ) : null}
             {plugin && model.error ? (
               <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
             ) : null}

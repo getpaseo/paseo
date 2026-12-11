@@ -84,7 +84,7 @@ export function useAddProjectActions(input: {
       }
       onClose();
       usePanelStore.getState().showMobileAgent();
-      router.push(
+      router.navigate(
         buildNewWorkspaceRoute({
           serverId,
           projectId: outcome.project.projectId,

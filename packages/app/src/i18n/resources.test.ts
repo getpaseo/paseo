@@ -477,9 +477,6 @@ describe("translation resources", () => {
     expect(en.workspace.browser.controls.enterUrl).toBe("Enter URL");
     expect(en.workspace.terminal.hostDisconnected).toBe("Host is not connected");
     expect(en.panels.file.directoryMissing).toBe("Workspace directory not found.");
-    expect(en.openProject.tiles.importSession.description).toBe(
-      "Open a Claude Code, Codex or other session you started in a terminal",
-    );
   });
 
   it("includes workspace Git and review keys for the Batch 4B migration", () => {
@@ -518,7 +515,6 @@ describe("translation resources", () => {
     );
     expect(en.newWorkspace.title).toBe("New workspace");
     expect(en.newWorkspace.refPicker.searchBranches).toBe("Search branches");
-    expect(en.openProject.tiles.addProject.title).toBe("Add a project");
   });
 
   it("includes provider selector and pairing keys for the Batch 4D migration", () => {
@@ -627,7 +623,8 @@ describe("translation resources", () => {
       pending: "Pending: {{count}}",
     });
     expect(en.sidebar.project.empty.title).toBe("No projects yet");
-    expect(en.sidebar.project.empty.description).toBe("Add a project to get started");
+    expect(en.sidebar.project.empty.addProjectDescription).toBe("Open a folder or repo");
+    expect(en.sidebar.project.empty.importSessionDescription).toBe("Continue a past agent session");
     expect(en.settings.projectList.hostLoadFailed).toBe(
       "Couldn't load projects from host {{hostName}}: {{message}}",
     );
@@ -890,5 +887,22 @@ describe("translation resources", () => {
     expect(en.startup.logs.loading).toBe("Loading daemon logs...");
     expect(en.startup.logs.unavailable).toBe("No daemon logs available.");
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
+  });
+
+  it("registers the proper-noun Nikus theme label across all locales", () => {
+    for (const resource of [en, ar, es, fr, italian, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.settings.appearance.theme.options.nikus).toBe("Nikus");
+    }
+  });
+
+  it("localizes project removal danger zone keys across all supported non-English locales", () => {
+    expect(en.settings.project.dangerZone).toBe("Danger zone");
+    expect(en.settings.project.removeHint).toBe(
+      "Removes this project from Paseo without deleting files on disk",
+    );
+    for (const resource of [ar, es, fr, italian, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
+      expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
+    }
   });
 });

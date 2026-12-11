@@ -1852,7 +1852,11 @@ function NewWorkspaceLayout({
   return (
     <>
       {fullscreen ? null : (
-        <MenuHeader borderless rightContent={isCompact ? importSessionButton : undefined} />
+        <MenuHeader
+          borderless
+          testID="new-workspace-header"
+          rightContent={isCompact ? importSessionButton : undefined}
+        />
       )}
       <View style={styles.content}>
         <TitlebarDragRegion />

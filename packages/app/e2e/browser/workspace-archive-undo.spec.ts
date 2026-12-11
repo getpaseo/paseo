@@ -93,13 +93,16 @@ function isRefreshAgentRequestMessage(message: string): boolean {
   }
 }
 
-async function isSidebarFooterHitTestable(page: Page): Promise<boolean> {
+/** The open phone sidebar's More button takes a press at its centre: nothing paints over it. */
+async function isPhoneSidebarMoreHitTestable(page: Page): Promise<boolean> {
   return page.evaluate(() => {
-    const footer = document.querySelector('[data-testid="sidebar-footer"]');
-    if (!(footer instanceof HTMLElement)) return false;
-    const rect = footer.getBoundingClientRect();
+    const more = [...document.querySelectorAll('[data-testid="sidebar-more"]')].find(
+      (element) => element.getBoundingClientRect().width > 0,
+    );
+    if (!(more instanceof HTMLElement)) return false;
+    const rect = more.getBoundingClientRect();
     const topEl = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    return Boolean(topEl && footer.contains(topEl));
+    return Boolean(topEl && more.contains(topEl));
   });
 }
 
@@ -541,9 +544,8 @@ test.describe("Workspace archive undo", () => {
       const desktopViewport = page.viewportSize() ?? { width: 1280, height: 720 };
       await page.setViewportSize({ width: 390, height: 720 });
       await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
-      const sidebarFooter = page.getByTestId("sidebar-footer").first();
-      await expect(sidebarFooter).toBeVisible();
-      await expect.poll(() => isSidebarFooterHitTestable(page)).toBe(true);
+      await expect(page.locator('[data-testid="sidebar-more"]:visible')).toBeVisible();
+      await expect.poll(() => isPhoneSidebarMoreHitTestable(page)).toBe(true);
       await page.setViewportSize(desktopViewport);
       await expect(page.getByTestId("workspace-recovery-action")).toBeVisible();
 

@@ -823,7 +823,7 @@ it("disposes running client plugins immediately when approval is revoked or host
   expect(h.approvals.getQueueState().current?.pluginId).toBe("alpha");
 });
 
-it("does not prompt for incompatible plugins and drops queued prompts on disconnect", async () => {
+it("does not prompt for incompatible plugins, preserves queued prompts across transient disconnect, and clears them when plugins are disabled", async () => {
   const h = approvalHarness();
   h.client.catalog = [probeEntry("future-only", { paseo: ">=99.0.0" }), probeEntry("compatible")];
   const stop = h.sync();
@@ -833,7 +833,14 @@ it("does not prompt for incompatible plugins and drops queued prompts on disconn
   expect(h.registry.getEvaluationError("host", "future-only")).toContain(">=99.0.0");
   expect(h.executed).toEqual([]);
 
+  // Pausing observation on disconnect keeps pending prompts intact.
   stop();
+  const stopOffline = h.sync({ connected: false });
+  expect(h.approvals.getQueueState().current?.pluginId).toBe("compatible");
+  stopOffline();
+
+  // Disabling plugins on the host clears queued prompts immediately.
+  h.sync({ supported: false });
   expect(h.approvals.getQueueState().current).toBeNull();
 });
 

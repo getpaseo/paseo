@@ -6,7 +6,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { PluginTimelineStreamItem } from "@/types/stream";
 import { useInstalledPlugin } from "../registry";
@@ -53,7 +53,6 @@ function PluginTimelineItemBody({
     (candidate) => candidate.kind === item.itemKind && candidate.version === item.version,
   );
   const parsed = parseRendererData(renderer, item.data);
-  const client = useHostRuntimeClient(serverId);
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
@@ -68,7 +67,7 @@ function PluginTimelineItemBody({
     [agentId, item.id, itemTimestampMs],
   );
 
-  if (!plugin || !renderer || !parsed || !client) {
+  if (!plugin || !renderer || !parsed) {
     return <TimelineItemUnavailable />;
   }
 

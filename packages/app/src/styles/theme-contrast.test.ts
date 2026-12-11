@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
-import { buildPluginTheme } from "@/plugins/themes";
+import { buildPluginTheme } from "@/plugins/themes/palette";
 import { contrastRatio, mixHexColors, paintHexOver } from "@/utils/color";
 import { darkPureBlackTheme, THEME_OPTIONS, type Theme } from "./theme";
 
@@ -168,10 +168,13 @@ const TREE_GUIDE_FLOOR = 1.18;
 // The bright hues are dim on a cream or white background by design; the floor only has to catch a
 // color that disappears.
 const TERMINAL_COLOR_FLOOR = 1.5;
-// Focus borders step 1.30x from `borderAccent` toward `foreground`; 8-bit rounding lands around 1.29x.
-const BORDER_FOCUS_STEP_FLOOR = 1.28;
-const BORDER_FOCUS_BAND_MIN = 1.5;
-const BORDER_FOCUS_BAND_MAX = 1.95;
+// Plugin themes supply an explicit `borderAccent` and step `borderFocus` 1.30x toward `foreground`;
+// 8-bit rounding lands around 1.29x. Built-in themes derive all 3 translucent rungs directly.
+const PLUGIN_BORDER_FOCUS_STEP_FLOOR = 1.28;
+const BUILTIN_BORDER_FOCUS_OVER_ACCENT_FLOOR = 1.15;
+const BORDER_BAND = { min: 1.075, max: 1.135 } as const;
+const BORDER_ACCENT_BAND = { min: 1.14, max: 1.24 } as const;
+const BORDER_FOCUS_BAND = { min: 1.3, max: 1.55 } as const;
 
 /** The color a translucent `rgba()` or hex token shows once painted over `surface`. */
 function paintedOver(surface: string, token: string): string {
@@ -268,7 +271,7 @@ describe.each(themes)("$name", ({ theme }) => {
     const paintedFocusOnPage = paintedOver(colors.surface0, colors.borderFocus);
 
     expect(contrastRatio(paintedBorderAccent, paintedFocusOnField)).toBeGreaterThanOrEqual(
-      BORDER_FOCUS_STEP_FLOOR,
+      BUILTIN_BORDER_FOCUS_OVER_ACCENT_FLOOR,
     );
     expect(contrastRatio(colors.surface0, paintedFocusOnPage)).toBeGreaterThan(
       contrastRatio(colors.surface0, paintedOver(colors.surface0, colors.borderAccent)),
@@ -277,7 +280,7 @@ describe.each(themes)("$name", ({ theme }) => {
       contrastRatio(colors.surface0, paintedOver(colors.surface0, colors.border)),
     );
     expect(contrastRatio(controlSurface, paintedFocusOnControl)).toBeGreaterThanOrEqual(
-      BORDER_FOCUS_STEP_FLOOR,
+      PLUGIN_BORDER_FOCUS_STEP_FLOOR,
     );
     expect(contrastRatio(controlSurface, paintedFocusOnControl)).toBeGreaterThan(
       contrastRatio(controlSurface, paintedBorderOnControl),
@@ -329,6 +332,15 @@ describe.each(themes.filter(({ name }) => name.startsWith("plugin ")))(
         contrastRatio(theme.colors.surface0, theme.colors.foreground),
       );
     });
+    it("steps focus borders cleanly above explicit plugin borderAccent", () => {
+      const { colors } = theme;
+      const fieldSurface = paintedOver(colors.surface0, colors.surface1);
+      const paintedBorderAccent = paintedOver(fieldSurface, colors.borderAccent);
+      const paintedFocusOnField = paintedOver(fieldSurface, colors.borderFocus);
+      expect(contrastRatio(paintedBorderAccent, paintedFocusOnField)).toBeGreaterThanOrEqual(
+        PLUGIN_BORDER_FOCUS_STEP_FLOOR,
+      );
+    });
   },
 );
 
@@ -373,19 +385,68 @@ describe("built-in themes", () => {
     expect(contrastRatio(pureBlack.surfaceSelected, pureBlack.surface3)).toBeGreaterThanOrEqual(
       1.25,
     );
-    expect(contrastRatio(pureBlack.borderAccent, pureBlack.surface3)).toBeGreaterThanOrEqual(1.15);
+    expect(
+      contrastRatio(paintedOver(pureBlack.surface0, pureBlack.borderAccent), pureBlack.surface3),
+    ).toBeGreaterThanOrEqual(1.15);
     expect(contrastRatio(pureBlack.surface3, pureBlack.surface4)).toBeGreaterThanOrEqual(1.35);
   });
 
   it.each(themes.filter(({ name }) => !name.startsWith("plugin ")))(
-    "$name holds borderFocus inside the calm contrast band",
+    "$name derives a strictly monotonic 3-rung translucent border ladder across surfaces",
     ({ theme }) => {
-      const vsPage = contrastRatio(theme.colors.surface0, theme.colors.borderFocus);
-      expect(vsPage).toBeGreaterThanOrEqual(BORDER_FOCUS_BAND_MIN);
-      expect(vsPage).toBeLessThanOrEqual(BORDER_FOCUS_BAND_MAX);
-      expect(contrastRatio(theme.colors.surface1, theme.colors.borderFocus)).toBeGreaterThanOrEqual(
-        1.45,
-      );
+      const { colors } = theme;
+      expect(colors.border).toMatch(/^rgba\(/);
+      expect(colors.borderAccent).toMatch(/^rgba\(/);
+      expect(colors.borderFocus).toMatch(/^rgba\(/);
+
+      for (const surface of ["surfaceSidebar", "surface0", "surface1"] as const) {
+        const borderRatio = contrastRatio(
+          colors[surface],
+          paintedOver(colors[surface], colors.border),
+        );
+        const accentRatio = contrastRatio(
+          colors[surface],
+          paintedOver(colors[surface], colors.borderAccent),
+        );
+        const focusRatio = contrastRatio(
+          colors[surface],
+          paintedOver(colors[surface], colors.borderFocus),
+        );
+
+        expect(borderRatio, `${surface} border`).toBeGreaterThanOrEqual(BORDER_BAND.min);
+        expect(borderRatio, `${surface} border`).toBeLessThanOrEqual(BORDER_BAND.max);
+        expect(accentRatio, `${surface} borderAccent`).toBeGreaterThanOrEqual(
+          BORDER_ACCENT_BAND.min,
+        );
+        expect(accentRatio, `${surface} borderAccent`).toBeLessThanOrEqual(BORDER_ACCENT_BAND.max);
+        expect(focusRatio, `${surface} borderFocus`).toBeGreaterThanOrEqual(BORDER_FOCUS_BAND.min);
+        expect(focusRatio, `${surface} borderFocus`).toBeLessThanOrEqual(BORDER_FOCUS_BAND.max);
+      }
+
+      for (const surface of ["surfaceSidebar", "surface0", "surface1", "surface2"] as const) {
+        const borderRatio = contrastRatio(
+          colors[surface],
+          paintedOver(colors[surface], colors.border),
+        );
+        const accentRatio = contrastRatio(
+          colors[surface],
+          paintedOver(colors[surface], colors.borderAccent),
+        );
+        const focusRatio = contrastRatio(
+          colors[surface],
+          paintedOver(colors[surface], colors.borderFocus),
+        );
+        expect(borderRatio, `${surface} border < borderAccent`).toBeLessThan(accentRatio);
+        expect(accentRatio, `${surface} borderAccent < borderFocus`).toBeLessThan(focusRatio);
+      }
     },
   );
+
+  it("paints Pure Black 3-rung border ladder to #0f0f0f, #161616, and #252525", () => {
+    const pureBlack = darkPureBlackTheme.colors;
+    expect(paintedOver(pureBlack.surfaceSidebar, pureBlack.border)).toBe("#0f0f0f");
+    expect(paintedOver(pureBlack.surface0, pureBlack.border)).toBe("#0f0f0f");
+    expect(paintedOver(pureBlack.surface0, pureBlack.borderAccent)).toBe("#161616");
+    expect(paintedOver(pureBlack.surface0, pureBlack.borderFocus)).toBe("#252525");
+  });
 });

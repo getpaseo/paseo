@@ -335,4 +335,22 @@ describe("workspace ranking", () => {
     expect(rank([row], "billign")).toEqual([]);
     expect(rank([row], "billign", { keepUnmatched: true })).toEqual([row]);
   });
+
+  it("hands back its last ranking of a list for the same query, and ranks again when either changes", () => {
+    const rows = [
+      workspace({ id: "older", title: "Billing", activityAt: new Date("2026-10-01T00:00:00Z") }),
+      workspace({ id: "newer", title: "Billing", activityAt: new Date("2026-10-02T00:00:00Z") }),
+    ];
+    const rank = createWorkspaceRanker();
+    const first = rank(rows, "bill");
+    expect(rank(rows, "bill")).toBe(first);
+    expect(rank(rows, "bill", { keepUnmatched: true })).not.toBe(first);
+
+    const second = rank(rows, "billi");
+    expect(second).not.toBe(first);
+    expect(second.map((row) => row.id)).toEqual(["newer", "older"]);
+
+    const arrived = [...rows, workspace({ id: "late", title: "Billing" })];
+    expect(rank(arrived, "billi").map((row) => row.id)).toEqual(["newer", "older", "late"]);
+  });
 });

@@ -27,7 +27,6 @@ import {
   archiveInOrder,
   expectArchivedGroup,
   expectArchivedGroupInReach,
-  expectFadeOnArchivedEdge,
   expectUnarchiving,
   expectArchivedList,
   expectRowsMarkedArchivedOnlyForScreenReaders,
@@ -39,7 +38,6 @@ import {
   listCutOffFade,
   liveListScrollOffset,
   pointAtArchivedHeader,
-  recordArchivedEdge,
   refuseFirstUnarchiveAndHoldSecond,
   liveRow,
   scrollLiveList,
@@ -48,7 +46,9 @@ import {
   seedRepo,
   toggleArchivedGroup,
   type SeededRepo,
+  archivedResult,
 } from "../support/helpers/sidebar-archived";
+import { openArchivedFromPhoneMore } from "../support/helpers/phone-sidebar";
 import { undoButton } from "../support/helpers/workspace-archive-undo";
 import { archivedWorkspaceName, unarchiveButton } from "../support/helpers/workspace-recovery";
 
@@ -293,7 +293,7 @@ test.describe("Sidebar Archived group", () => {
     await expect(liveRow(page, receipts)).toBeVisible({ timeout: 30_000 });
   });
 
-  test("a phone shows the tapped workspace, and search keeps its archive time whole", async ({
+  test("a phone opens Archived from More, shows the tapped workspace, and keeps archive times whole", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -303,10 +303,21 @@ test.describe("Sidebar Archived group", () => {
     await archiveInOrder(repo.client, [billing, receipts]);
     await gotoAppShell(page);
     await openMobileAgentSidebar(page);
-    await toggleArchivedGroup(page);
+
+    await test.step("More opens the Archived list, latest first", async () => {
+      const panel = await openArchivedFromPhoneMore(page);
+      await expectCommandCenterSublist(
+        panel,
+        "Archived workspaces",
+        "Search archived workspaces...",
+      );
+      await expectArchivedList(panel, ["Receipt export", "Billing cleanup"]);
+      await expectResultTimesUncut(panel, 2);
+    });
 
     await test.step("one with a chat", async () => {
-      await archivedRow(page, billing).click();
+      await archivedResult(page, billing).click();
+      await expect(page.getByTestId("command-center-panel")).toBeHidden();
       await expectMobileAgentSidebarHidden(page);
       await expect(archivedWorkspaceName(page)).toHaveText("Billing cleanup", { timeout: 30_000 });
     });
@@ -314,7 +325,8 @@ test.describe("Sidebar Archived group", () => {
     await test.step("one without", async () => {
       await openMobileAgentSidebar(page);
       await expectMobileAgentSidebarVisible(page);
-      await archivedRow(page, receipts).click();
+      await openArchivedFromPhoneMore(page);
+      await archivedResult(page, receipts).click();
       await expectMobileAgentSidebarHidden(page);
       await expect(archivedWorkspaceName(page)).toHaveText("Receipt export", { timeout: 30_000 });
     });
@@ -369,22 +381,14 @@ test.describe("Sidebar Archived group", () => {
       await expect(archivedHeader(page)).toBeInViewport({ ratio: 1 });
     });
 
-    await test.step("the list fades into Archived only while rows run on under it", async () => {
+    await test.step("the list runs cleanly to Archived with no cut-off fade scrim at any scroll position", async () => {
       await scrollLiveList(page, "top");
-      await expect(listCutOffFade(page)).toBeAttached();
+      await expect(listCutOffFade(page)).toHaveCount(0);
       await scrollLiveList(page, "end");
       await expect(listCutOffFade(page)).toHaveCount(0);
     });
 
-    await test.step("the fade rides Archived's top edge while it opens and closes over rows", async () => {
-      await scrollLiveList(page, "top");
-      const pointer = await pointAtArchivedHeader(page);
-      expectFadeOnArchivedEdge(await recordArchivedEdge(page, pointer, 2), "always");
-      await scrollLiveList(page, "end");
-      expectFadeOnArchivedEdge(await recordArchivedEdge(page, pointer, 2), "while-rows-are-up");
-    });
-
-    await test.step("Archived opens and closes under one pointer, and leaves the list where it was", async () => {
+    await test.step("Archived opens and closes under one pointer, leaves the list where it was, and keeps zero fade scrim", async () => {
       const offset = await liveListScrollOffset(page);
       expect(offset).toBeGreaterThan(0);
       const pointer = await pointAtArchivedHeader(page);
@@ -392,8 +396,7 @@ test.describe("Sidebar Archived group", () => {
       await expectArchivedGroup(page, "open", ["Old task"]);
       await expect(archivedRow(page, archived)).toBeInViewport({ ratio: 1 });
       expect(await liveListScrollOffset(page)).toBe(offset);
-      // The open group covers the list's last rows.
-      await expect(listCutOffFade(page)).toBeAttached();
+      await expect(listCutOffFade(page)).toHaveCount(0);
       await page.mouse.click(pointer.x, pointer.y);
       await expectArchivedGroup(page, "closed", []);
       expect(await liveListScrollOffset(page)).toBe(offset);

@@ -1,170 +1,48 @@
-import type { PluginMessage } from "@getpaseo/plugin/client";
-import { isPluginMessage } from "@getpaseo/plugin/client/host";
 import { useMemo } from "react";
-import { z } from "zod";
-import { HexColorSchema } from "@getpaseo/protocol/messages";
-import type { PluginThemeContribution } from "../types";
+import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { useHostFeatureMap } from "@/runtime/host-features";
-import {
-  buildDarkSemanticColors,
-  buildDarkTheme,
-  buildLightSemanticColors,
-  buildLightTheme,
-  darkTheme,
-  lightTheme,
-  type Theme,
-} from "@/styles/theme";
-import {
-  deriveNeutralFills,
-  deriveTertiaryText,
-  deriveSurfaceStates,
-  deriveSidebarStateText,
-} from "@/styles/derive-colors";
+import type { Theme } from "@/styles/theme";
 import {
   getPreferredPluginContributionHost,
   rememberPluginContributionHost,
 } from "../contribution-host";
 import { useInstalledPlugins } from "../registry";
-import type { InstalledPlugin } from "../types";
-
-const contributionSchema: z.ZodType<PluginThemeContribution> = z.strictObject({
-  id: z.string(),
-  name: z.union([z.string().trim().min(1).max(60), z.custom<PluginMessage>(isPluginMessage)]),
-  appearance: z.enum(["light", "dark"]),
-  colors: z.strictObject({
-    background: HexColorSchema,
-    foreground: HexColorSchema,
-    raised: HexColorSchema,
-    control: HexColorSchema,
-    border: HexColorSchema,
-    accent: HexColorSchema.optional(),
-    mutedForeground: HexColorSchema,
-    ring: HexColorSchema,
-    sidebar: HexColorSchema.optional(),
-    sidebarHover: HexColorSchema.optional(),
-    sidebarSelected: HexColorSchema.optional(),
-    surface3: HexColorSchema.optional(),
-    surface4: HexColorSchema.optional(),
-    foregroundExtraMuted: HexColorSchema.optional(),
-  }),
-});
+import type {
+  InstalledPlugin,
+  PluginThemeContribution as PluginTextThemeContribution,
+} from "../types";
+import { buildPluginTheme, type PluginThemeSnapshot } from "./palette";
 
 export interface PluginThemeOption {
   id: string;
   serverId: string;
   name: string;
   swatch: string;
+  contribution: PluginThemeContribution;
   theme: Theme;
 }
 
 interface PluginThemeTarget {
   serverId: string;
-  contribution: PluginThemeContribution;
+  contribution: PluginTextThemeContribution;
   plugin: InstalledPlugin;
 }
 
-export function parsePluginThemeContribution(value: unknown): PluginThemeContribution {
-  return contributionSchema.parse(value);
-}
-
-function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
-  const colors = contribution.colors;
-  const accent = colors.accent ?? colors.foreground;
-  const fills = deriveNeutralFills(colors.background, colors.foreground, "dark");
-  const sidebar = colors.sidebar ?? colors.background;
-  const states = deriveSurfaceStates(sidebar, colors.foreground, "dark");
-  const hover = colors.sidebarHover ?? states.hover;
-  const selected = colors.sidebarSelected ?? states.selected;
-  const tertiary =
-    colors.foregroundExtraMuted ?? deriveTertiaryText(colors.mutedForeground, colors.background);
-  return buildDarkTheme(
-    buildDarkSemanticColors({
-      surface0: colors.background,
-      surface1: colors.raised,
-      surface2: colors.control,
-      surface3: colors.surface3 ?? fills.surface3,
-      surface4: colors.surface4 ?? fills.surface4,
-      surfaceSidebar: sidebar,
-      surfaceSidebarHover: hover,
-      surfaceSidebarSelected: selected,
-      foregroundSidebarHover:
-        colors.foregroundExtraMuted ?? deriveSidebarStateText(tertiary, hover, colors.foreground),
-      foregroundSidebarSelected:
-        colors.foregroundExtraMuted ??
-        deriveSidebarStateText(tertiary, selected, colors.foreground),
-      foreground: colors.foreground,
-      foregroundMuted: colors.mutedForeground,
-      foregroundExtraMuted: tertiary,
-      border: colors.border,
-      borderAccent: colors.border,
-      accent,
-      accentBright: accent,
-      accentForeground: colors.background,
-      destructive: darkTheme.colors.destructive,
-      terminalBlack: colors.control,
-      terminalBrightBlack: colors.ring,
-      ring: colors.ring,
-    }),
-  );
-}
-
-function buildLightPluginTheme(contribution: PluginThemeContribution): Theme {
-  const colors = contribution.colors;
-  const accent = colors.accent ?? colors.foreground;
-  const fills = deriveNeutralFills(colors.background, colors.foreground, "light");
-  const sidebar = colors.sidebar ?? colors.control;
-  const states = deriveSurfaceStates(sidebar, colors.foreground, "light");
-  const hover = colors.sidebarHover ?? states.hover;
-  const selected = colors.sidebarSelected ?? states.selected;
-  const tertiary =
-    colors.foregroundExtraMuted ?? deriveTertiaryText(colors.mutedForeground, colors.background);
-  return buildLightTheme(
-    buildLightSemanticColors({
-      surface0: colors.background,
-      surface1: colors.raised,
-      surface2: colors.control,
-      surface3: colors.surface3 ?? fills.surface3,
-      surface4: colors.surface4 ?? fills.surface4,
-      surfaceSidebar: sidebar,
-      surfaceSidebarHover: hover,
-      surfaceSidebarSelected: selected,
-      foregroundSidebarHover:
-        colors.foregroundExtraMuted ?? deriveSidebarStateText(tertiary, hover, colors.foreground),
-      foregroundSidebarSelected:
-        colors.foregroundExtraMuted ??
-        deriveSidebarStateText(tertiary, selected, colors.foreground),
-      foreground: colors.foreground,
-      foregroundMuted: colors.mutedForeground,
-      foregroundExtraMuted: tertiary,
-      border: colors.border,
-      borderAccent: colors.border,
-      accent,
-      accentBright: accent,
-      accentForeground: colors.background,
-      primary: colors.foreground,
-      primaryForeground: colors.background,
-      destructive: lightTheme.colors.destructive,
-      terminalBlack: colors.foreground,
-      terminalBrightBlack: colors.ring,
-      ring: colors.ring,
-    }),
-  );
-}
-
-export function buildPluginTheme(contribution: PluginThemeContribution): Theme {
-  return contribution.appearance === "light"
-    ? buildLightPluginTheme(contribution)
-    : buildDarkPluginTheme(contribution);
-}
-
-function selectTarget(id: string, targets: PluginThemeTarget[]): PluginThemeTarget {
-  const preferredHost = getPreferredPluginContributionHost(id);
-  return targets.find((target) => target.serverId === preferredHost) ?? targets[0];
+function selectTarget(
+  id: string,
+  targets: PluginThemeTarget[],
+  preferredHost?: Pick<PluginThemeSnapshot, "id" | "serverId"> | null,
+): PluginThemeTarget {
+  const preferredServerId =
+    (preferredHost?.id === id ? preferredHost.serverId : null) ??
+    getPreferredPluginContributionHost(id);
+  return targets.find((target) => target.serverId === preferredServerId) ?? targets[0];
 }
 
 export function collectPluginThemes(
   plugins: InstalledPlugin[],
   supportedHosts: ReadonlySet<string>,
+  preferredHost?: Pick<PluginThemeSnapshot, "id" | "serverId"> | null,
 ): PluginThemeOption[] {
   const targetsById = new Map<string, PluginThemeTarget[]>();
   for (const plugin of plugins) {
@@ -179,19 +57,90 @@ export function collectPluginThemes(
   }
 
   return [...targetsById].map(([id, targets]) => {
-    const target = selectTarget(id, targets);
-    return {
+    const target = selectTarget(id, targets, preferredHost);
+    const { contribution, plugin } = target;
+    return pluginThemeOption({
       id,
       serverId: target.serverId,
-      name: target.plugin.i18n.resolve(target.contribution.name, target.plugin.locale),
-      swatch: target.contribution.colors.background,
-      theme: buildPluginTheme(target.contribution),
-    };
+      contribution: {
+        ...contribution,
+        name: plugin.i18n.resolve(contribution.name, plugin.locale),
+      },
+    });
   });
 }
 
-export function rememberPluginThemeHost(option: PluginThemeOption): void {
-  rememberPluginContributionHost(option.id, option.serverId);
+/** Builds the option a picker lists, from a live contribution or from a stored snapshot. */
+export function pluginThemeOption(source: PluginThemeSnapshot): PluginThemeOption {
+  const { id, serverId, contribution } = source;
+  return {
+    id,
+    serverId,
+    name: contribution.name,
+    swatch: contribution.colors.background,
+    contribution,
+    theme: buildPluginTheme(contribution),
+  };
+}
+
+interface ContributedThemeSelection {
+  /** The catalog option `pluginThemeId` names, once a host has contributed it. */
+  selected: PluginThemeOption | null;
+  /** The snapshot to keep in app settings; the stored object itself while it still holds. */
+  snapshot: PluginThemeSnapshot | null;
+}
+
+/**
+ * Plugin themes only exist once a host's plugin catalog has loaded, which takes seconds on a slow
+ * connection and starts over after every reconnect. Until then the stored snapshot stands in for
+ * the selected theme. It is dropped when the host that contributed it reaches `"ready"` without
+ * the theme (including hosts where plugins are disabled), or once the host registry has hydrated
+ * without that host, so an offline or reconnecting host keeps it. Another host contributing the
+ * same id first does not replace it either: that host's palette can differ.
+ */
+export function resolveContributedTheme(input: {
+  pluginThemeId: string | null;
+  options: readonly PluginThemeOption[];
+  stored: PluginThemeSnapshot | null;
+  storedHostReady: boolean;
+  storedHostRemoved: boolean;
+}): ContributedThemeSelection {
+  const { pluginThemeId, options, stored, storedHostReady, storedHostRemoved } = input;
+  const selected = options.find((option) => option.id === pluginThemeId) ?? null;
+  const storedHostPending =
+    stored !== null && stored.id === pluginThemeId && !storedHostReady && !storedHostRemoved;
+  if (selected && storedHostPending && selected.serverId !== stored.serverId) {
+    return { selected: null, snapshot: stored };
+  }
+  if (selected) {
+    const current =
+      stored?.id === selected.id &&
+      stored.serverId === selected.serverId &&
+      samePalette(stored.contribution, selected.contribution);
+    return { selected, snapshot: current ? stored : snapshotPluginTheme(selected) };
+  }
+  return { selected: null, snapshot: storedHostPending ? stored : null };
+}
+
+export function snapshotPluginTheme(option: PluginThemeOption): PluginThemeSnapshot {
+  return { id: option.id, serverId: option.serverId, contribution: option.contribution };
+}
+
+function samePalette(left: PluginThemeContribution, right: PluginThemeContribution): boolean {
+  if (left.id !== right.id || left.name !== right.name || left.appearance !== right.appearance) {
+    return false;
+  }
+  const keys = new Set([...Object.keys(left.colors), ...Object.keys(right.colors)]);
+  return [...keys].every(
+    (key) =>
+      left.colors[key as keyof typeof left.colors] ===
+      right.colors[key as keyof typeof right.colors],
+  );
+}
+
+/** Makes the catalog prefer this theme's host when several hosts contribute the same id. */
+export function rememberPluginThemeHost(theme: Pick<PluginThemeSnapshot, "id" | "serverId">): void {
+  rememberPluginContributionHost(theme.id, theme.serverId);
 }
 
 function supportedThemeHosts(support: ReadonlyMap<string, boolean>): Set<string> {
@@ -202,7 +151,9 @@ function supportedThemeHosts(support: ReadonlyMap<string, boolean>): Set<string>
   return serverIds;
 }
 
-export function usePluginThemeCatalog(): PluginThemeOption[] {
+export function usePluginThemeCatalog(
+  preferredHost?: Pick<PluginThemeSnapshot, "id" | "serverId"> | null,
+): PluginThemeOption[] {
   const plugins = useInstalledPlugins();
   const serverIds = useMemo(
     () => [...new Set(plugins.map((plugin) => plugin.serverId))],
@@ -210,8 +161,15 @@ export function usePluginThemeCatalog(): PluginThemeOption[] {
   );
   // COMPAT(pluginThemes): added in v0.5.0, remove gate after 2027-08-20.
   const support = useHostFeatureMap(serverIds, "pluginThemes");
+  const preferredId = preferredHost?.id ?? null;
+  const preferredServerId = preferredHost?.serverId ?? null;
   return useMemo(
-    () => collectPluginThemes(plugins, supportedThemeHosts(support)),
-    [plugins, support],
+    () =>
+      collectPluginThemes(
+        plugins,
+        supportedThemeHosts(support),
+        preferredId && preferredServerId ? { id: preferredId, serverId: preferredServerId } : null,
+      ),
+    [plugins, preferredId, preferredServerId, support],
   );
 }

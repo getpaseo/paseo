@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { createServer, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
 
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import { OpenCodeHttpError } from "../http-error.js";
+import { createLinkedAbort } from "./abort-scope.js";
 import { V2Runtime } from "./runtime.js";
 import { EXTERNAL_SERVER_PASSWORD_ENV, EXTERNAL_SERVER_URL_ENV } from "./external-server.js";
 
@@ -238,5 +240,113 @@ describe("V2Runtime against an external server", () => {
     });
     await expect(runtime.acquire()).rejects.toThrow("Unsupported OpenCode version 2.0.9");
     await runtime.shutdown();
+  });
+
+  test("does not accumulate abort listeners or MaxListenersExceededWarning across 1600 requests and still aborts in-flight work on shutdown", async () => {
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error) => {
+      warnings.push(warning);
+    };
+    process.on("warning", onWarning);
+
+    let releaseHang: (() => void) | null = null;
+    let hangReached!: () => void;
+    const reachedHang = new Promise<void>((resolve) => {
+      hangReached = resolve;
+    });
+    let sseConnected!: () => void;
+    const connectedSse = new Promise<void>((resolve) => {
+      sseConnected = resolve;
+    });
+    const sseResponses: Array<{ end: () => void }> = [];
+    server = createServer((request, response) => {
+      if (request.url === "/api/info") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({ version: "2.4.2", pid: 1, urls: [], paths: { tmp: "/tmp" } }),
+        );
+        return;
+      }
+      if (request.url === "/api/session/active") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({}));
+        return;
+      }
+      if (request.url === "/api/event") {
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+        });
+        response.write(
+          `data: ${JSON.stringify({ id: "0", created: 1, type: "server.connected", data: {} })}\n\n`,
+        );
+        sseResponses.push(response);
+        sseConnected();
+        return;
+      }
+      if (request.url?.startsWith("/api/session/hang")) {
+        hangReached();
+        releaseHang = () => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({}));
+        };
+        return;
+      }
+      response.writeHead(404);
+      response.end();
+    });
+    const port = await listen(server);
+    const runtime = new V2Runtime({
+      logger: createTestLogger(),
+      externalServer: { url: `http://127.0.0.1:${port}` },
+    });
+    const callerAbort = new AbortController();
+    // Hold ~64 MB of live buffers so V8 does not trigger an early major GC before 1,500 requests,
+    // matching a realistic active daemon worker heap.
+    const baseline = Array.from({ length: 64 }, () => Buffer.alloc(1024 * 1024, 1));
+    try {
+      const connection = await runtime.acquire();
+      for (let i = 0; i < 2_000; i++) {
+        await connection.client.session.active();
+      }
+      for (let i = 0; i < 400; i++) {
+        await connection.client.session.active({ signal: callerAbort.signal });
+      }
+      expect(baseline.length).toBe(64);
+      const maxListenerWarnings = warnings.filter((w) => w.name === "MaxListenersExceededWarning");
+      expect(maxListenerWarnings).toEqual([]);
+      expect(getEventListeners(callerAbort.signal, "abort")).toHaveLength(0);
+
+      // Verify shutdown still aborts both an in-flight HTTP request and an open SSE stream.
+      const sseDone = (async () => {
+        for await (const _event of connection.client.event.subscribe()) {
+          // Wait until shutdown aborts the stream.
+        }
+      })();
+      const sseError = expect(sseDone).rejects.toThrow();
+      await connectedSse;
+      const pending = connection.client.session.get({ sessionID: "hang" });
+      const pendingError = expect(pending).rejects.toThrow();
+      await reachedHang;
+      await runtime.shutdown();
+      await pendingError;
+      await sseError;
+    } finally {
+      releaseHang?.();
+      for (const res of sseResponses) res.end();
+      process.off("warning", onWarning);
+      await runtime.shutdown();
+    }
+  }, 30_000);
+
+  test("createLinkedAbort does not leave listeners on live signals when a later input is already aborted", () => {
+    const live = new AbortController();
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort(new Error("done"));
+    const linked = createLinkedAbort([live.signal, alreadyAborted.signal]);
+    expect(linked.signal.aborted).toBe(true);
+    expect(getEventListeners(live.signal, "abort")).toHaveLength(0);
+    linked.dispose();
   });
 });

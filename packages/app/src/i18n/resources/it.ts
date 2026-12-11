@@ -98,6 +98,7 @@ export const it: TranslationResources = {
       workspacePlaceholder: "Cerca ambienti di lavoro...",
       actionPlaceholder: "Cerca azioni...",
       searchingFiles: "Ricerca file...",
+      clearSearch: "Cancella ricerca",
       noMatches: "Nessuna corrispondenza",
       actions: "Azioni",
       agent: "Agente",
@@ -1413,8 +1414,6 @@ export const it: TranslationResources = {
     },
     filterEmpty: {
       title: "Nessun ambiente di lavoro corrispondente",
-      description:
-        "Modifica o cancella i filtri della barra laterale per vedere gli ambienti di lavoro.",
       clear: "Cancella filtri",
     },
     archived: {
@@ -1425,6 +1424,9 @@ export const it: TranslationResources = {
     },
     pinned: {
       title: "Fissati",
+    },
+    plugins: {
+      title: "Plugin",
     },
     host: {
       noHost: "Nessun host",
@@ -1437,6 +1439,7 @@ export const it: TranslationResources = {
       hosts: "Host",
       settings: "Impostazioni",
       closeSidebar: "Chiudi barra laterale",
+      more: "Altro",
       moreActions: "Altre azioni",
     },
     footer: {
@@ -1488,7 +1491,8 @@ export const it: TranslationResources = {
       },
       empty: {
         title: "Nessun progetto",
-        description: "Aggiungi un progetto per iniziare",
+        addProjectDescription: "Apri una cartella o un repository",
+        importSessionDescription: "Riprendi una sessione precedente di un agente",
       },
     },
     workspace: {
@@ -1850,27 +1854,6 @@ export const it: TranslationResources = {
       loading: "Caricamento dei log del daemon...",
       unavailable: "Nessun log del daemon disponibile.",
       loadFailed: "Impossibile caricare i log del daemon: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Aggiungi un progetto",
-        description: "Apri una cartella sul tuo computer",
-      },
-      importSession: {
-        title: "Importa sessione",
-        description:
-          "Apri una sessione di Claude Code, Codex o altri strumenti avviata in un terminale",
-      },
-      setupProviders: {
-        title: "Configura provider",
-        description: "Configura Claude Code, Codex e altri",
-      },
-      pairDevice: {
-        title: "Associa dispositivo",
-        description: "Connetti il tuo telefono a questo daemon",
-      },
     },
   },
   projectPicker: {
@@ -3237,6 +3220,7 @@ export const it: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Nero puro",
           auto: "Sistema",
         },
@@ -3265,6 +3249,12 @@ export const it: TranslationResources = {
           title: "Parte inferiore",
           description:
             "Scegli quali righe appaiono nella parte inferiore della barra laterale e in quale ordine. Aggiungi progetto e la riga delle icone sono sempre visibili",
+        },
+        plugins: {
+          title: "Plugin",
+        },
+        more: {
+          title: "Menu Altro",
         },
         moveUp: "Sposta su",
         moveDown: "Sposta giù",
@@ -3966,6 +3956,8 @@ export const it: TranslationResources = {
         saving: "Salvataggio...",
         cancel: "Annulla",
       },
+      dangerZone: "Zona di pericolo",
+      removeHint: "Rimuove il progetto da Paseo senza eliminare i file dal disco",
     },
   },
   externalProtocolPrompt: {
