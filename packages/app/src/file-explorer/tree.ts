@@ -86,9 +86,11 @@ function findNameOrderedEntry(
   path: string,
   start: number,
   end: number,
+  kind?: ExplorerEntry["kind"],
 ): number {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  for (const expectedKind of ["directory", "file"] as const) {
+  const kinds = kind ? [kind] : (["directory", "file"] as const);
+  for (const expectedKind of kinds) {
     let low = start;
     let high = end;
     while (low < high) {
