@@ -1,12 +1,45 @@
-import { describe, expect, test } from "vitest";
+import { execFile as nodeExecFile, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import net, { type AddressInfo, type Socket } from "node:net";
+import { PassThrough } from "node:stream";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   createOsSocketOwnerVerifier,
   findDarwinLoopbackSocketUid,
   findLinuxLoopbackSocketUid,
-  parseWindowsLoopbackSocketOwner,
+  WINDOWS_OWNER_CSHARP,
 } from "./socket-owner.js";
 
+const execFileAsync = promisify(nodeExecFile);
+
+function createFakePowerShell() {
+  const process = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    killed: false,
+    exitCode: null as number | null,
+    kill: () => {
+      process.killed = true;
+      return true;
+    },
+  });
+  return process;
+}
+
+function verifyThrough(powershell: ReturnType<typeof createFakePowerShell>) {
+  return createOsSocketOwnerVerifier({
+    platform: "win32",
+    spawn: () => powershell as unknown as ChildProcessWithoutNullStreams,
+  });
+}
+
 describe("OS loopback socket owner verification", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test("parses Linux /proc/net/tcp for matching 127.0.0.1 client->server connection UID", () => {
     // 127.0.0.1 in little-endian hex is 0100007F.
     // clientPort = 45678 = 0xB26E, serverPort = 1080 = 0x0438
@@ -25,13 +58,6 @@ describe("OS loopback socket owner verification", () => {
     const sample = ["p1234", "u501", "f12", "n127.0.0.1:45678->127.0.0.1:1080"].join("\n");
     expect(findDarwinLoopbackSocketUid(sample, 45678, 1080)).toBe(501);
     expect(findDarwinLoopbackSocketUid(sample, 45679, 1080)).toBeNull();
-  });
-
-  test("parses Windows PowerShell owner SID output", () => {
-    expect(parseWindowsLoopbackSocketOwner("S-1-5-21-100-200-300-1001\r\n")).toBe(
-      "S-1-5-21-100-200-300-1001",
-    );
-    expect(parseWindowsLoopbackSocketOwner("   \n")).toBeNull();
   });
 
   test("admits matching UID and rejects foreign UID or lookup failure on Linux", async () => {
@@ -85,4 +111,236 @@ describe("OS loopback socket owner verification", () => {
     verify.dispose?.();
     expect(disposedCount).toBe(1);
   });
+
+  test("admits the first connection when PowerShell is slow to start on Windows", async () => {
+    vi.useFakeTimers();
+    const powershell = createFakePowerShell();
+    const verify = verifyThrough(powershell);
+
+    const allowed = verify({ clientPort: 50000, serverPort: 8080 });
+    await vi.advanceTimersByTimeAsync(8_000);
+    powershell.stdout.write("ready\n");
+    powershell.stdout.write("1\n");
+
+    expect(await allowed).toBe(true);
+    expect(powershell.killed).toBe(false);
+    verify.dispose?.();
+  });
+
+  test("rejects a lookup that a started Windows worker never answers", async () => {
+    vi.useFakeTimers();
+    const powershell = createFakePowerShell();
+    const warn = vi.fn();
+    const verify = createOsSocketOwnerVerifier({
+      platform: "win32",
+      spawn: () => powershell as unknown as ChildProcessWithoutNullStreams,
+      log: { warn },
+    });
+
+    const allowed = verify({ clientPort: 50000, serverPort: 8080 });
+    powershell.stdout.write("ready\n");
+    powershell.stderr.write("hang diagnostic\n");
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(await allowed).toBe(false);
+    expect(powershell.killed).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      "[browser-proxy] Windows socket-owner worker failed",
+      expect.objectContaining({
+        reason: "lookup timeout",
+        stderr: "hang diagnostic",
+      }),
+    );
+    verify.dispose?.();
+  });
+
+  test("logs stderr, denies queued lookups without respawning, and retries after cooldown", async () => {
+    vi.useFakeTimers();
+    const children: ReturnType<typeof createFakePowerShell>[] = [];
+    const warn = vi.fn();
+    const verify = createOsSocketOwnerVerifier({
+      platform: "win32",
+      spawn: () => {
+        const proc = createFakePowerShell();
+        children.push(proc);
+        return proc as unknown as ChildProcessWithoutNullStreams;
+      },
+      log: { warn },
+    });
+
+    const first = verify({ clientPort: 50000, serverPort: 8080 });
+    const second = verify({ clientPort: 50001, serverPort: 8080 });
+    const third = verify({ clientPort: 50002, serverPort: 8080 });
+
+    expect(children).toHaveLength(1);
+    const failedProc = children[0]!;
+    failedProc.stdin.emit("error", Object.assign(new Error("EPIPE"), { code: "EPIPE" }));
+    failedProc.stderr.write("Add-Type : Cannot add type. ConstrainedLanguage\r\n");
+    failedProc.exitCode = 1;
+    failedProc.emit("close", 1, null);
+
+    expect(await Promise.all([first, second, third])).toEqual([false, false, false]);
+    expect(children).toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      "[browser-proxy] Windows socket-owner worker failed to start",
+      expect.objectContaining({
+        reason: "exited with code 1",
+        stderr: "Add-Type : Cannot add type. ConstrainedLanguage",
+        deniedQueued: 2,
+        retryAfterMs: 15_000,
+      }),
+    );
+
+    // Requests arriving during cooldown fail immediately without spawning.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await verify({ clientPort: 50003, serverPort: 8080 })).toBe(false);
+    expect(children).toHaveLength(1);
+
+    // After cooldown expires, a new lookup retries spawning the worker.
+    await vi.advanceTimersByTimeAsync(10_000);
+    const recovered = verify({ clientPort: 50004, serverPort: 8080 });
+    expect(children).toHaveLength(2);
+    children[1]!.stdout.write("ready\n");
+    children[1]!.stdout.write("1\n");
+    expect(await recovered).toBe(true);
+    verify.dispose?.();
+  });
+
+  test("backs off and denies queued lookups when Windows worker hangs during startup", async () => {
+    vi.useFakeTimers();
+    const children: ReturnType<typeof createFakePowerShell>[] = [];
+    const warn = vi.fn();
+    const verify = createOsSocketOwnerVerifier({
+      platform: "win32",
+      spawn: () => {
+        const proc = createFakePowerShell();
+        children.push(proc);
+        return proc as unknown as ChildProcessWithoutNullStreams;
+      },
+      log: { warn },
+    });
+
+    const first = verify({ clientPort: 50000, serverPort: 8080 });
+    const second = verify({ clientPort: 50001, serverPort: 8080 });
+    children[0]!.stderr.write("compiling stalled\n");
+
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+    expect(children[0]!.killed).toBe(true);
+    expect(children).toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      "[browser-proxy] Windows socket-owner worker failed to start",
+      expect.objectContaining({
+        reason: "startup timeout",
+        stderr: "compiling stalled",
+        deniedQueued: 1,
+      }),
+    );
+
+    expect(await verify({ clientPort: 50002, serverPort: 8080 })).toBe(false);
+    expect(children).toHaveLength(1);
+    verify.dispose?.();
+  });
+
+  test("does not log a worker failure warning on clean dispose", async () => {
+    const powershell = createFakePowerShell();
+    const warn = vi.fn();
+    const verify = createOsSocketOwnerVerifier({
+      platform: "win32",
+      spawn: () => powershell as unknown as ChildProcessWithoutNullStreams,
+      log: { warn },
+    });
+
+    const pending = verify({ clientPort: 50000, serverPort: 8080 });
+    verify.dispose?.();
+    powershell.emit("close", null, "SIGTERM");
+
+    expect(await pending).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test.runIf(process.platform === "win32")(
+    "re-checks the TCP table while holding the process handle and denies on PID reuse",
+    async () => {
+      const driverCSharp = [
+        "namespace PaseoSocketOwnerTest {",
+        "  using System;",
+        "  using System.Collections.Generic;",
+        "  public static class Driver {",
+        "    public static string Run(int firstPid, int secondPid, int openHandle, bool tokenMatches, bool throwInToken) {",
+        "      var trace = new List<string>();",
+        "      int findCalls = 0;",
+        "      string outcome;",
+        "      try {",
+        "        bool ok = PaseoSocketOwner.VerifyOwnedByCurrentUser(",
+        '          () => { trace.Add("find"); findCalls++; return findCalls == 1 ? firstPid : secondPid; },',
+        '          pid => { trace.Add("open:" + pid); return new IntPtr(openHandle); },',
+        '          handle => { trace.Add("token:" + handle.ToInt64()); if (throwInToken) throw new InvalidOperationException("boom"); return tokenMatches; },',
+        '          handle => { trace.Add("close:" + handle.ToInt64()); }',
+        "        );",
+        '        outcome = ok ? "allow" : "deny";',
+        "      } catch {",
+        '        outcome = "error";',
+        "      }",
+        '      return outcome + "|" + string.Join(",", trace);',
+        "    }",
+        "  }",
+        "}",
+      ].join(" ");
+
+      const script = [
+        "$ErrorActionPreference = 'Stop';",
+        `Add-Type -TypeDefinition '${WINDOWS_OWNER_CSHARP} ${driverCSharp}';`,
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 200, 42, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 0, 42, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 42, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 0, $true, $false));",
+        "[Console]::Out.WriteLine([PaseoSocketOwnerTest.Driver]::Run(100, 100, 42, $false, $true));",
+      ].join(" ");
+
+      const { stdout } = await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", script],
+        { encoding: "utf8", timeout: 30_000, windowsHide: true },
+      );
+
+      expect(stdout.trim().split(/\r?\n/u)).toEqual([
+        "deny|find,open:100,find,close:42",
+        "deny|find,open:100,find,close:42",
+        "allow|find,open:100,find,token:42,close:42",
+        "deny|find,open:100",
+        "error|find,open:100,find,token:42,close:42",
+      ]);
+    },
+    30_000,
+  );
+
+  test.runIf(process.platform === "win32")(
+    "identifies a real loopback connection of this Windows user",
+    async () => {
+      const server = net.createServer();
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const serverPort = (server.address() as AddressInfo).port;
+      const client = net.connect(serverPort, "127.0.0.1");
+      const [accepted] = (await once(server, "connection")) as [Socket];
+      const verify = createOsSocketOwnerVerifier();
+
+      try {
+        const clientPort = accepted.remotePort!;
+        expect(await verify({ clientPort, serverPort })).toBe(true);
+        expect(await verify({ clientPort: serverPort, serverPort: clientPort })).toBe(true);
+        expect(await verify({ clientPort, serverPort: clientPort })).toBe(false);
+      } finally {
+        verify.dispose?.();
+        client.destroy();
+        accepted.destroy();
+        server.close();
+      }
+    },
+    60_000,
+  );
 });

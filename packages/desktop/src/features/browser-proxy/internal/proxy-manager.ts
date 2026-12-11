@@ -109,7 +109,8 @@ function isExpectedResolvedProxy(resolved: string, socksPort: number): boolean {
 }
 
 export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): BrowserProxyManager {
-  const verifySocketOwner = deps.verifySocketOwner ?? createOsSocketOwnerVerifier();
+  const verifySocketOwner =
+    deps.verifySocketOwner ?? createOsSocketOwnerVerifier({ log: deps.log });
   const openTunnelWire =
     deps.openTunnelWire ??
     ((input) => openTunnelWireConnection({ target: input.target, ticket: input.ticket }));
