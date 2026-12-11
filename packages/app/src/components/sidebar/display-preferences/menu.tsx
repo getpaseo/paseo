@@ -400,6 +400,16 @@ export function SidebarDisplayPreferencesMenu({
               {t("sidebar.display.sort.label")}
             </MenuSubTrigger>
           ) : null}
+          {preferences.grouping === "project" ? (
+            <MenuItem
+              selected={preferences.nestProjects}
+              closeOnSelect={false}
+              onSelect={preferences.toggleNestProjects}
+              testID="sidebar-display-nest-projects"
+            >
+              {t("sidebar.display.nestProjects")}
+            </MenuItem>
+          ) : null}
           <MenuSubTrigger
             id="titleSource"
             value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}

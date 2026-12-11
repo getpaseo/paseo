@@ -27,6 +27,7 @@ test("display preferences and workspace kebabs open action sheets on compact lay
     await expect(page.getByRole("menuitem")).toHaveText([
       /^Grouping/,
       /^Sort/,
+      "Nest projects by directory",
       /^Title/,
       "Show",
       "Project",

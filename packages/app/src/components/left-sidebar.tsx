@@ -533,6 +533,7 @@ function SidebarWorkspaceBody({
     workspaceGroups,
     projectIconTargets,
     pinnedGroups,
+    projectDepthByViewKey,
     collapsedProjectKeys,
     toggleProjectCollapsed,
     groupMode,
@@ -573,6 +574,7 @@ function SidebarWorkspaceBody({
             workspaceGroups={workspaceGroups}
             projectIconTargets={projectIconTargets}
             pinnedGroups={pinnedGroups}
+            projectDepthByViewKey={projectDepthByViewKey}
             projects={projects}
             hasProjectsBeforeFilter={hasProjectsBeforeFilter}
             hasActiveProjectFilter={resolvedProjectFilters.length > 0}

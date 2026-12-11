@@ -143,6 +143,7 @@ export interface SidebarListModel extends SidebarWorkspacesListResult {
   workspaceGroups: SidebarWorkspaceGroup[];
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
+  projectDepthByViewKey: ReadonlyMap<string, number>;
   collapsedProjectKeys: ReadonlySet<string>;
   toggleProjectCollapsed: (projectViewKey: string) => void;
   shortcutModel: SidebarShortcutModel;
@@ -171,6 +172,7 @@ export function SidebarModelProvider({
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
+  const nestProjects = useSidebarViewStore((state) => state.nestProjects);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
@@ -269,14 +271,17 @@ export function SidebarModelProvider({
     visibleWorkspaceKeys,
   ]);
   const pinnedKeys = usePinnedSidebarKeys(filteredProjects, { enabled: modelActive });
+  const nestedCollapsedProjectKeys =
+    groupMode === "project" && nestProjects ? collapsedProjectKeys : undefined;
   const structuralProjection = useMemo(
     () =>
       buildSidebarStructuralProjection({
         projects: filteredProjects,
         pinnedKeys,
         pinnedWorkspaceOrder,
+        nestedCollapsedProjectKeys,
       }),
-    [filteredProjects, pinnedKeys, pinnedWorkspaceOrder],
+    [filteredProjects, nestedCollapsedProjectKeys, pinnedKeys, pinnedWorkspaceOrder],
   );
   // Project mode renders rows from structural placements and reads entries per block/row, so
   // status updates must not rebuild workspaceGroups or shortcutModel in project mode.
@@ -354,6 +359,7 @@ export function SidebarModelProvider({
       workspaceGroups,
       projectIconTargets: structuralProjection.projectIconTargets,
       pinnedGroups: structuralProjection.pinnedGroups,
+      projectDepthByViewKey: structuralProjection.projectDepthByViewKey,
       collapsedProjectKeys,
       toggleProjectCollapsed,
       shortcutModel,
