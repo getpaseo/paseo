@@ -90,6 +90,7 @@ interface PluginServiceDependencies {
   usageAgents?: AgentUsageLookup;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
+  compileCacheDirectory?: string;
   runtime?: PluginRuntimePort;
   managedSources?: ManagedPluginSources;
   builtinPlugins?: BuiltinPluginLoader;
@@ -161,6 +162,7 @@ export class PluginService {
       dependencies.runtime ??
       new PluginRuntime(logger, daemonVersion, {
         settingsDirectory: dependencies.settingsDirectory,
+        compileCacheDirectory: dependencies.compileCacheDirectory,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
           for (const listener of this.settingsListeners) listener(pluginId, settingsId);
@@ -346,29 +348,43 @@ export class PluginService {
       this.logger.fatal({ requiredPlugins: enabledRequired }, message);
       throw new Error(message);
     }
-    await this.builtinPlugins.load(async (plugin) => {
+    const publishBuiltin = async (
+      plugin: BuiltinPlugin,
+      startPromise: Promise<unknown>,
+      publishTurn: Promise<unknown>,
+    ): Promise<void> => {
       try {
-        await this.runtime.startBuiltinPlugin?.(plugin);
+        await startPromise;
+        await publishTurn;
         await this.publishProviderRegistrations(plugin.id, plugin.directory);
         this.publishUsageSources(plugin.id);
         this.publishTunnelProviders(plugin.id);
       } catch (error) {
         this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
       }
-    });
-    if (config.pluginsEnabled === true) {
+    };
+    if (typeof this.builtinPlugins.entries === "function") {
       let earlierPublished: Promise<unknown> = Promise.resolve();
       await Promise.all(
-        Object.entries(config.plugins ?? {})
-          .filter(([, source]) => source.enabled !== false)
-          .map(async ([pluginId]) => {
-            const publishTurn = earlierPublished;
-            const starting = this.startConfigured(pluginId, publishTurn);
-            earlierPublished = Promise.all([publishTurn, starting]);
-            await starting;
-            this.notify(pluginId);
-          }),
+        this.builtinPlugins.entries().map((plugin) => {
+          const publishTurn = earlierPublished;
+          const starting = Promise.resolve(this.runtime.startBuiltinPlugin?.(plugin));
+          const publishing = publishBuiltin(plugin, starting, publishTurn);
+          earlierPublished = publishing;
+          return publishing;
+        }),
       );
+    } else {
+      await this.builtinPlugins.load((plugin) =>
+        publishBuiltin(
+          plugin,
+          Promise.resolve(this.runtime.startBuiltinPlugin?.(plugin)),
+          Promise.resolve(),
+        ),
+      );
+    }
+    if (config.pluginsEnabled === true) {
+      await this.startConfiguredPlugins({ notifyDisabled: false });
       if (enabledRequired.length > 0) {
         const running = new Set(this.runtime.catalog().map((plugin) => plugin.id));
         const failed = enabledRequired.filter((pluginId) => !running.has(pluginId));
@@ -816,11 +832,25 @@ export class PluginService {
     }
     void this.enqueue(async () => {
       this.globalStartsBlocked = false;
-      for (const [pluginId, source] of Object.entries(this.configStore.get().plugins ?? {})) {
-        if (source.enabled !== false) await this.startConfigured(pluginId);
-        this.notify(pluginId);
-      }
+      await this.startConfiguredPlugins({ notifyDisabled: true });
     }).catch((error) => this.logger.error({ err: error }, "Failed to enable plugins"));
+  }
+
+  private async startConfiguredPlugins(options: { notifyDisabled: boolean }): Promise<void> {
+    let earlierPublished: Promise<unknown> = Promise.resolve();
+    await Promise.all(
+      Object.entries(this.configStore.get().plugins ?? {}).map(async ([pluginId, source]) => {
+        if (source.enabled === false) {
+          if (options.notifyDisabled) this.notify(pluginId);
+          return;
+        }
+        const publishTurn = earlierPublished;
+        const starting = this.startConfigured(pluginId, publishTurn);
+        earlierPublished = Promise.all([publishTurn, starting]);
+        await starting;
+        this.notify(pluginId);
+      }),
+    );
   }
 
   private async startConfigured(pluginId: string, publishTurn?: Promise<unknown>): Promise<void> {

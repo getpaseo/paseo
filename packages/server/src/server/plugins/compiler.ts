@@ -1,5 +1,6 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { createRequire } from "node:module";
+import os from "node:os";
 import { pathToFileURL } from "node:url";
 import pLimit from "p-limit";
 import { ZodError } from "zod";
@@ -30,6 +31,7 @@ interface TaskResult {
 }
 
 const IDLE_TIMEOUT_MS = 1_000;
+export const DEFAULT_COMPILER_CONCURRENCY = Math.min(4, Math.max(1, os.availableParallelism() - 1));
 const source = import.meta.url.endsWith(".ts");
 const workerUrl = new URL(
   source ? "./compiler-worker.ts" : "./compiler-worker.js",
@@ -42,43 +44,66 @@ const workerExecArgv = source
 interface CompilerProcess {
   child: ChildProcess;
   exited: Promise<void>;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  retired: boolean;
 }
 
-// Reuse the process during a build batch, then release TypeScript's heap.
-// esbuild starts a native child. Terminating a worker thread closes its libuv
-// loop before it can reap that child, leaving a zombie under the daemon PID.
+// Reuse a bounded pool of compiler workers during a startup or reload batch, then release
+// TypeScript and esbuild memory once idle. esbuild starts a native child; disconnecting IPC
+// lets the worker exit cleanly instead of leaving a zombie under the daemon PID.
 export class PluginCompiler {
-  private readonly queue = pLimit(1);
-  private worker: CompilerProcess | null = null;
-  private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private stopping: Promise<unknown> = Promise.resolve();
+  private readonly queue: ReturnType<typeof pLimit>;
+  private readonly idleWorkers: CompilerProcess[] = [];
+  private readonly workers = new Set<CompilerProcess>();
 
-  constructor(private readonly forkWorker: typeof fork = fork) {}
+  constructor(
+    private readonly forkWorker: typeof fork = fork,
+    concurrency = DEFAULT_COMPILER_CONCURRENCY,
+  ) {
+    this.queue = pLimit(Math.max(1, concurrency));
+  }
 
   run<T extends CompilerTask>(
     task: T,
     onLog?: (data: Record<string, unknown>, message: string) => void,
   ): Promise<TaskResult[T["kind"]]> {
     return this.queue(async () => {
-      if (this.idleTimer) clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-      await this.stopping;
-      const worker = this.worker ?? this.startWorker();
+      const worker = this.takeWorker() ?? this.startWorker();
       worker.child.ref();
       worker.child.channel?.ref();
       try {
         return await this.request<T>(worker, task, onLog);
       } finally {
-        if (this.worker === worker) {
+        if (!worker.retired && worker.child.connected && this.workers.has(worker)) {
           worker.child.unref();
           worker.child.channel?.unref();
-          this.idleTimer = setTimeout(() => this.stopWorker(worker), IDLE_TIMEOUT_MS);
-          this.idleTimer.unref();
+          this.scheduleIdleStop(worker);
         } else {
-          await this.stopping;
+          await worker.exited;
         }
       }
     });
+  }
+
+  private takeWorker(): CompilerProcess | null {
+    while (this.idleWorkers.length > 0) {
+      const worker = this.idleWorkers.pop()!;
+      if (worker.idleTimer) {
+        clearTimeout(worker.idleTimer);
+        worker.idleTimer = null;
+      }
+      if (!worker.retired && worker.child.connected) {
+        return worker;
+      }
+    }
+    return null;
+  }
+
+  private scheduleIdleStop(worker: CompilerProcess): void {
+    if (worker.idleTimer) clearTimeout(worker.idleTimer);
+    worker.idleTimer = setTimeout(() => this.stopWorker(worker), IDLE_TIMEOUT_MS);
+    worker.idleTimer.unref();
+    this.idleWorkers.push(worker);
   }
 
   private startWorker(): CompilerProcess {
@@ -94,19 +119,22 @@ export class PluginCompiler {
         if (child.pid === undefined) resolve();
       });
     });
-    const worker = { child, exited };
-    this.worker = worker;
+    const worker: CompilerProcess = { child, exited, idleTimer: null, retired: false };
+    this.workers.add(worker);
     child.once("disconnect", () => this.stopWorker(worker));
     void exited.then(() => this.stopWorker(worker));
     return worker;
   }
 
   private stopWorker(worker: CompilerProcess): void {
-    if (this.worker !== worker) return;
-    this.worker = null;
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = null;
-    this.stopping = worker.exited;
+    worker.retired = true;
+    if (worker.idleTimer) {
+      clearTimeout(worker.idleTimer);
+      worker.idleTimer = null;
+    }
+    const index = this.idleWorkers.indexOf(worker);
+    if (index !== -1) this.idleWorkers.splice(index, 1);
+    this.workers.delete(worker);
     // Close IPC so the compiler can finish any in-flight work and exit. Its
     // pipes close with it, ending esbuild's service.
     if (worker.child.connected) worker.child.disconnect();

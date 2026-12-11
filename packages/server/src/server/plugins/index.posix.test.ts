@@ -1836,6 +1836,72 @@ export default function contribute(plugin: unknown) {
 
     expect((await readFile(cleanupFile, "utf8")).trim().split("\n")).toHaveLength(4);
   });
+
+  it("starts built-in plugins concurrently while publishing providers in deterministic list order", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-builtin-order-"));
+    roots.push(home);
+    const builtinRoot = path.join(home, "builtins");
+    await mkdir(path.join(builtinRoot, "first-builtin"), { recursive: true });
+    await mkdir(path.join(builtinRoot, "second-builtin"), { recursive: true });
+
+    const firstGate = Promise.withResolvers<void>();
+    const secondGate = Promise.withResolvers<void>();
+    const startedIds: string[] = [];
+    const publishQueryOrder: string[] = [];
+    const activeBuiltins = new Set<string>();
+    const providersByPlugin: Record<string, readonly PluginProviderMetadata[]> = {
+      "first-builtin": [{ id: "provider-a", label: "First A" }],
+      "second-builtin": [{ id: "provider-b", label: "Second B" }],
+    };
+
+    const runtime: TestPluginRuntime = {
+      ...emptyUsageRuntime,
+      catalog: () => [...activeBuiltins].map((id) => ({ id, clientBundle: "bundle" })),
+      invoke: async () => undefined,
+      getLogs: () => [],
+      clearLogs: () => undefined,
+      getProviderRegistrations: (pluginId) => {
+        publishQueryOrder.push(pluginId);
+        return activeBuiltins.has(pluginId) ? (providersByPlugin[pluginId] ?? []) : [];
+      },
+      startBuiltinPlugin: async ({ id }) => {
+        startedIds.push(id);
+        await (id === "first-builtin" ? firstGate.promise : secondGate.promise);
+        activeBuiltins.add(id);
+      },
+      stopPluginById: async (pluginId) => activeBuiltins.delete(pluginId),
+      stopAll: async () => {
+        activeBuiltins.clear();
+      },
+      subscribe: () => () => undefined,
+      bindPaseoSessionHost: () => undefined,
+    };
+
+    const service = createService(
+      home,
+      {},
+      {
+        runtime,
+        builtinPlugins: new BuiltinPluginLoader(builtinRoot, ["first-builtin", "second-builtin"]),
+      },
+    );
+
+    const starting = service.start();
+    await expect.poll(() => startedIds).toEqual(["first-builtin", "second-builtin"]);
+
+    // Even when the second built-in finishes startup first, it waits to publish in list order.
+    secondGate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(publishQueryOrder).toEqual([]);
+
+    firstGate.resolve();
+    await starting;
+    expect(publishQueryOrder).toEqual(["first-builtin", "second-builtin"]);
+    expect(service.getProviderRegistrations().map((provider) => provider.id)).toEqual([
+      "provider-a",
+      "provider-b",
+    ]);
+  });
 });
 
 describe("PluginService registry source resolution", () => {
