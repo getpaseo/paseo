@@ -105,6 +105,7 @@ import {
   type BottomAnchorRouteRequest,
 } from "./bottom-anchor-controller";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
 import { AssistantFileLinkResolverProvider, createInlinePathOpener } from "@/assistant-file-links";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
@@ -847,6 +848,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           return (
             <ToolCallSlot
               itemId={item.id}
+              agentId={agentId}
+              itemTimestampMs={item.timestamp.getTime()}
               onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
               toolName={data.name}
               mcp={data.mcp}
@@ -868,6 +871,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         return (
           <ToolCallSlot
             itemId={item.id}
+            agentId={agentId}
+            itemTimestampMs={item.timestamp.getTime()}
             onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
             toolName={data.toolName}
             args={data.arguments}
@@ -880,7 +885,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         );
       },
-      [context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [agentId, context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity
@@ -1435,6 +1440,8 @@ interface ToolCallSlotProps extends Omit<
   "onInlineDetailsExpandedChange"
 > {
   itemId: string;
+  agentId?: string;
+  itemTimestampMs?: number;
   onInlineDetailsExpandedChangeByItemId: (itemId: string, expanded: boolean) => void;
 }
 
@@ -1479,6 +1486,8 @@ function ThoughtSlot({
 
 function ToolCallSlot({
   itemId,
+  agentId,
+  itemTimestampMs,
   onInlineDetailsExpandedChangeByItemId,
   ...rest
 }: ToolCallSlotProps) {
@@ -1486,8 +1495,17 @@ function ToolCallSlot({
     (expanded: boolean) => onInlineDetailsExpandedChangeByItemId(itemId, expanded),
     [onInlineDetailsExpandedChangeByItemId, itemId],
   );
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: agentId ? createAssistantImageOccurrenceKey({ agentId, itemId }) : undefined,
+      itemTimestampMs,
+    }),
+    [agentId, itemId, itemTimestampMs],
+  );
   return (
-    <ToolCall {...rest} itemId={itemId} onInlineDetailsExpandedChange={handleExpandedChange} />
+    <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+      <ToolCall {...rest} itemId={itemId} onInlineDetailsExpandedChange={handleExpandedChange} />
+    </MarkdownOccurrenceContext.Provider>
   );
 }
 
@@ -1690,6 +1708,16 @@ function PermissionRequestCard({
     [isMobile],
   );
 
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: createAssistantImageOccurrenceKey({
+        agentId: permission.agentId,
+        itemId: `permission:${permission.request.id}`,
+      }),
+    }),
+    [permission.agentId, permission.request.id],
+  );
+
   if (request.kind === "question") {
     const responseFailed =
       permissionMutation.isError &&
@@ -1697,12 +1725,14 @@ function PermissionRequestCard({
       permissionMutation.variables?.requestId === permission.request.id;
     const responseError = responseFailed ? t("message.question.responseFailed") : null;
     return (
-      <QuestionFormCard
-        permission={permission}
-        onRespond={handleResponse}
-        isResponding={isResponding}
-        responseError={responseError}
-      />
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <QuestionFormCard
+          permission={permission}
+          onRespond={handleResponse}
+          isResponding={isResponding}
+          responseError={responseError}
+        />
+      </MarkdownOccurrenceContext.Provider>
     );
   }
 
@@ -1742,39 +1772,43 @@ function PermissionRequestCard({
 
   if (isPlanRequest && planMarkdown) {
     return (
-      <PlanCard
-        title={title}
-        description={description}
-        text={planMarkdown}
-        outcome="pending"
-        footer={footer}
-        testID="permission-plan-card"
-        disableOuterSpacing
-      />
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <PlanCard
+          title={title}
+          description={description}
+          text={planMarkdown}
+          outcome="pending"
+          footer={footer}
+          testID="permission-plan-card"
+          disableOuterSpacing
+        />
+      </MarkdownOccurrenceContext.Provider>
     );
   }
 
   return (
-    <View style={permissionStyles.container}>
-      <Text style={permissionStyles.title}>{title}</Text>
+    <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+      <View style={permissionStyles.container}>
+        <Text style={permissionStyles.title}>{title}</Text>
 
-      {description ? <Text style={permissionStyles.description}>{description}</Text> : null}
+        {description ? <Text style={permissionStyles.description}>{description}</Text> : null}
 
-      {planMarkdown ? (
-        <PlanCard
-          title={t("agentStream.permission.proposedPlan")}
-          text={planMarkdown}
-          testID="permission-plan-card"
-          disableOuterSpacing
-        />
-      ) : null}
+        {planMarkdown ? (
+          <PlanCard
+            title={t("agentStream.permission.proposedPlan")}
+            text={planMarkdown}
+            testID="permission-plan-card"
+            disableOuterSpacing
+          />
+        ) : null}
 
-      {!isPlanRequest ? (
-        <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
-      ) : null}
+        {!isPlanRequest ? (
+          <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
+        ) : null}
 
-      {footer}
-    </View>
+        {footer}
+      </View>
+    </MarkdownOccurrenceContext.Provider>
   );
 }
 

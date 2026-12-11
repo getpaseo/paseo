@@ -368,7 +368,7 @@ export class V2Timeline {
       this.content.set(imageKey, "");
       const imageItem = await renderProviderImageOutputAsAssistantMarkdown(
         { url: image.uri, mimeType: image.mime },
-        { materialize: materializeProviderImage },
+        { materialize: materializeProviderImage, toolCallId: part.id, imageIndex: index },
       );
       if (imageItem) push(imageItem);
     }

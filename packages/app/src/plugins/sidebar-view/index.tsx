@@ -6,6 +6,7 @@ import { router } from "expo-router";
 import { useMemo, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
@@ -219,16 +220,25 @@ function SidebarView({
     () => ({ workspace: activeWorkspace, agent: activeAgent }),
     [activeWorkspace, activeAgent],
   );
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-sidebar-view:${entry.plugin.serverId}:${entry.plugin.id}:${entry.view.id}`,
+      ephemeral: true,
+    }),
+    [entry.plugin.id, entry.plugin.serverId, entry.view.id],
+  );
   const Component = entry.view.Component;
   return (
     <PluginEnvironmentProvider environment={environment}>
-      <Component
-        theme={theme}
-        layout={layout}
-        active={active}
-        navigation={navigation}
-        dismiss={dismiss}
-      />
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <Component
+          theme={theme}
+          layout={layout}
+          active={active}
+          navigation={navigation}
+          dismiss={dismiss}
+        />
+      </MarkdownOccurrenceContext.Provider>
     </PluginEnvironmentProvider>
   );
 }
