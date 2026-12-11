@@ -265,7 +265,7 @@ export function useIsolatedBottomSheetVisibility({
   return {
     sheetRef: setSheetRef,
     handleSheetChange,
-    handleSheetClosed,
+    handleSheetClosed: canClose ? handleSheetClosed : undefined,
     handleSheetDismiss,
   };
 }

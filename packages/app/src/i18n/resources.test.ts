@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
@@ -38,7 +39,9 @@ function canonicalKeys(value: unknown): string[] {
     ...new Set(
       keys.map((key) => {
         const baseKey = key.replace(pluralSuffixPattern, "");
-        return baseKey !== key && keySet.has(baseKey) ? baseKey : key;
+        const isPluralForm =
+          baseKey !== key && (keySet.has(baseKey) || keySet.has(`${baseKey}_other`));
+        return isPluralForm ? baseKey : key;
       }),
     ),
   ].sort();
@@ -184,6 +187,30 @@ describe("translation resources", () => {
     for (const key of arabicProviderUsagePluralKeys) {
       for (const suffix of arabicPluralSuffixes) {
         expect(arabicStrings[`${key}_${suffix}`]).toBeTypeOf("string");
+      }
+    }
+  });
+
+  it("says the heartbeat count in the selected language for every count", async () => {
+    const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
+    const i18n = createInstance();
+    await i18n.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: Object.fromEntries(
+        Object.entries({ en, ...locales }).map(([locale, resource]) => [
+          locale,
+          { translation: resource },
+        ]),
+      ),
+    });
+    const english = i18n.getFixedT("en");
+    for (const locale of Object.keys(locales)) {
+      const t = i18n.getFixedT(locale);
+      for (let count = 0; count <= 120; count++) {
+        expect(t("sidebar.heartbeatCount", { count }), `${locale} ${count}`).not.toBe(
+          english("sidebar.heartbeatCount", { count }),
+        );
       }
     }
   });
@@ -438,9 +465,6 @@ describe("translation resources", () => {
     expect(en.workspace.browser.controls.enterUrl).toBe("Enter URL");
     expect(en.workspace.terminal.hostDisconnected).toBe("Host is not connected");
     expect(en.panels.file.directoryMissing).toBe("Workspace directory not found.");
-    expect(en.openProject.tiles.importSession.description).toBe(
-      "Open a Claude Code, Codex or other session you started in a terminal",
-    );
   });
 
   it("includes workspace Git and review keys for the Batch 4B migration", () => {
@@ -479,7 +503,6 @@ describe("translation resources", () => {
     );
     expect(en.newWorkspace.title).toBe("New workspace");
     expect(en.newWorkspace.refPicker.searchBranches).toBe("Search branches");
-    expect(en.openProject.tiles.addProject.title).toBe("Add a project");
   });
 
   it("includes provider selector and pairing keys for the Batch 4D migration", () => {
@@ -588,7 +611,8 @@ describe("translation resources", () => {
       pending: "Pending: {{count}}",
     });
     expect(en.sidebar.project.empty.title).toBe("No projects yet");
-    expect(en.sidebar.project.empty.description).toBe("Add a project to get started");
+    expect(en.sidebar.project.empty.addProjectDescription).toBe("Open a folder or repo");
+    expect(en.sidebar.project.empty.importSessionDescription).toBe("Continue a past agent session");
     expect(en.settings.projectList.hostLoadFailed).toBe(
       "Couldn't load projects from host {{hostName}}: {{message}}",
     );
@@ -851,5 +875,22 @@ describe("translation resources", () => {
     expect(en.startup.logs.loading).toBe("Loading daemon logs...");
     expect(en.startup.logs.unavailable).toBe("No daemon logs available.");
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
+  });
+
+  it("registers the proper-noun Nikus theme label across all 9 locales", () => {
+    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.settings.appearance.theme.options.nikus).toBe("Nikus");
+    }
+  });
+
+  it("localizes project removal danger zone keys across all 9 locales", () => {
+    expect(en.settings.project.dangerZone).toBe("Danger zone");
+    expect(en.settings.project.removeHint).toBe(
+      "Removes this project from Paseo without deleting files on disk",
+    );
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
+      expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
+    }
   });
 });

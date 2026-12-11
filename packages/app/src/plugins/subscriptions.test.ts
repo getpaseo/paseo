@@ -6,6 +6,7 @@ import type { SubscriptionObserver } from "@getpaseo/client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { expect, it } from "vitest";
 import { z } from "zod";
+import { createMutableServerChannel } from "./server-channel";
 import { createPluginSubscribe } from "./subscriptions";
 
 const changes = defineSubscription({
@@ -186,4 +187,191 @@ it("releases on its signal, on its remover, and when the installation stops", as
   expect(byLifetime.received).toEqual(["path:a.ts"]);
   lifetime.abort();
   await byLifetime.host.released;
+});
+
+function createClientMock() {
+  const subscriptions: HostSubscription[] = [];
+  const client = {
+    observePluginRpc: (...[pluginId, method, input, options]: Observed) => {
+      expect(pluginId).toBe("diffs");
+      const subscription = new HostSubscription(method, input, options?.signal);
+      subscriptions.push(subscription);
+      return subscription.handle() as unknown as ReturnType<DaemonClient["observePluginRpc"]>;
+    },
+  } as unknown as DaemonClient;
+  return { client, subscriptions };
+}
+
+it("survives C1 -> null -> C2 failover and C1 -> C2 swaps without closing subscribers", async () => {
+  const c1 = createClientMock();
+  const c2 = createClientMock();
+  const c3 = createClientMock();
+  const channel = createMutableServerChannel("host-a", c1.client);
+  const lifetime = new AbortController();
+  const subscribe = createPluginSubscribe({
+    channel,
+    pluginId: "diffs",
+    lifetime: lifetime.signal,
+  });
+
+  const received: string[] = [];
+  const closed: PluginSubscriptionClosed[] = [];
+  const handle = subscribePluginRpc(
+    changes,
+    subscribe,
+    { ref: "main" },
+    (event) =>
+      received.push(event instanceof Uint8Array ? `bytes:${[...event]}` : `path:${event.path}`),
+    { onClosed: (result) => closed.push(result) },
+  );
+
+  expect(c1.subscriptions).toHaveLength(1);
+  c1.subscriptions[0]!.acknowledge();
+  await handle.ready;
+  c1.subscriptions[0]!.event({ path: "from-c1.ts" });
+  expect(received).toEqual(["path:from-c1.ts"]);
+
+  // Failover step 1: C1 -> null detaches C1 silently without invoking onClosed.
+  channel.setClient(null);
+  await c1.subscriptions[0]!.released;
+  expect(closed).toEqual([]);
+  // Late events from detached C1 are ignored.
+  c1.subscriptions[0]!.event({ path: "stale-c1.ts" });
+  expect(received).toEqual(["path:from-c1.ts"]);
+
+  // Failover step 2: null -> C2 automatically re-subscribes on C2.
+  channel.setClient(c2.client);
+  expect(c2.subscriptions).toHaveLength(1);
+  expect(c2.subscriptions[0]!.method).toBe("diff.watch");
+  expect(c2.subscriptions[0]!.input).toEqual({ ref: "main" });
+  c2.subscriptions[0]!.acknowledge();
+  c2.subscriptions[0]!.event({ path: "from-c2.ts" });
+  c2.subscriptions[0]!.bytes(new Uint8Array([9, 8]));
+  expect(received).toEqual(["path:from-c1.ts", "path:from-c2.ts", "bytes:9,8"]);
+  expect(closed).toEqual([]);
+
+  // Make-before-break C2 -> C3 directly detaches C2 and attaches C3 without closing subscriber.
+  channel.setClient(c3.client);
+  await c2.subscriptions[0]!.released;
+  expect(c3.subscriptions).toHaveLength(1);
+  c3.subscriptions[0]!.acknowledge();
+  c3.subscriptions[0]!.event({ path: "from-c3.ts" });
+  expect(received).toEqual(["path:from-c1.ts", "path:from-c2.ts", "bytes:9,8", "path:from-c3.ts"]);
+  expect(closed).toEqual([]);
+
+  // Unsubscribing releases C3 cleanly.
+  handle();
+  await c3.subscriptions[0]!.released;
+  expect(closed).toEqual([]);
+});
+
+it("waits for C2 when subscribed while client is null and honors signal abort offline", async () => {
+  const c2 = createClientMock();
+  const channel = createMutableServerChannel("host-a", null);
+  const lifetime = new AbortController();
+  const subscribe = createPluginSubscribe({
+    channel,
+    pluginId: "diffs",
+    lifetime: lifetime.signal,
+  });
+
+  // Subscribing while offline and aborting before reconnect stays silent and rejects ready.
+  const abortOffline = new AbortController();
+  const offlineClosed: PluginSubscriptionClosed[] = [];
+  const abortedOffline = subscribePluginRpc(
+    changes,
+    subscribe,
+    { ref: "offline-aborted" },
+    () => {},
+    { signal: abortOffline.signal, onClosed: (result) => offlineClosed.push(result) },
+  );
+  abortOffline.abort();
+  await expect(abortedOffline.ready).rejects.toThrow("Subscription released");
+  expect(offlineClosed).toEqual([]);
+
+  // Subscribing while offline then connecting C2 attaches and delivers events.
+  const received: string[] = [];
+  const closed: PluginSubscriptionClosed[] = [];
+  const waiting = subscribePluginRpc(
+    changes,
+    subscribe,
+    { ref: "pending" },
+    (event) => received.push(event instanceof Uint8Array ? "bytes" : event.path),
+    { onClosed: (result) => closed.push(result) },
+  );
+  expect(closed).toEqual([]);
+
+  channel.setClient(c2.client);
+  expect(c2.subscriptions).toHaveLength(1);
+  expect(c2.subscriptions[0]!.input).toEqual({ ref: "pending" });
+  c2.subscriptions[0]!.acknowledge();
+  await waiting.ready;
+  c2.subscriptions[0]!.event({ path: "arrived.ts" });
+  expect(received).toEqual(["arrived.ts"]);
+
+  lifetime.abort();
+  await c2.subscriptions[0]!.released;
+  expect(closed).toEqual([]);
+});
+
+it("keeps ready pending across C1 -> C2 before ack and still surfaces real daemon errors on C2", async () => {
+  const c1 = createClientMock();
+  const c2 = createClientMock();
+  const channel = createMutableServerChannel("host-a", c1.client);
+  const lifetime = new AbortController();
+  const subscribe = createPluginSubscribe({
+    channel,
+    pluginId: "diffs",
+    lifetime: lifetime.signal,
+  });
+
+  const closed: PluginSubscriptionClosed[] = [];
+  const handle = subscribePluginRpc(changes, subscribe, { ref: "main" }, () => {}, {
+    onClosed: (result) => closed.push(result),
+  });
+
+  // Swap before C1 ever acknowledged — ready must NOT reject.
+  channel.setClient(null);
+  await c1.subscriptions[0]!.released;
+  expect(closed).toEqual([]);
+
+  channel.setClient(c2.client);
+  c2.subscriptions[0]!.acknowledge();
+  await handle.ready;
+  expect(closed).toEqual([]);
+
+  // A genuine daemon close error on C2 still surfaces to onClosed.
+  c2.subscriptions[0]!.closed("handler crashed");
+  expect(closed).toEqual([{ error: new Error("handler crashed") }]);
+  await c2.subscriptions[0]!.released;
+
+  // A genuine daemon refusal on C2 also surfaces to onClosed and rejects ready.
+  const refusedClosed: PluginSubscriptionClosed[] = [];
+  const refused = subscribePluginRpc(changes, subscribe, { ref: "bad" }, () => {}, {
+    onClosed: (result) => refusedClosed.push(result),
+  });
+  c2.subscriptions[1]!.refuseWith(new Error("unknown method"));
+  await expect(refused.ready).rejects.toThrow("unknown method");
+  expect(refusedClosed).toEqual([{ error: new Error("unknown method") }]);
+});
+
+it("does not throw synchronously when subscribing after the installation lifetime has aborted", async () => {
+  const c1 = createClientMock();
+  const channel = createMutableServerChannel("host-a", c1.client);
+  const lifetime = new AbortController();
+  const subscribe = createPluginSubscribe({
+    channel,
+    pluginId: "diffs",
+    lifetime: lifetime.signal,
+  });
+  lifetime.abort();
+
+  const closed: PluginSubscriptionClosed[] = [];
+  const handle = subscribePluginRpc(changes, subscribe, { ref: "main" }, () => {}, {
+    onClosed: (result) => closed.push(result),
+  });
+
+  await expect(handle.ready).rejects.toThrow("Subscription released");
+  expect(c1.subscriptions).toHaveLength(0);
+  expect(closed).toEqual([]);
 });

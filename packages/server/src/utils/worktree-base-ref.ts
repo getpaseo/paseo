@@ -48,8 +48,10 @@ async function readRefs(cwd: string, git: RunGitCommand): Promise<Snapshot> {
   const heads = new Map<string, string>();
   for (const [ref, target] of symrefs) {
     if (!ref.startsWith("refs/remotes/") || !ref.endsWith("/HEAD")) continue;
+    const remote = ref.slice("refs/remotes/".length, -"/HEAD".length);
+    if (isSyntheticPrRemote(remote)) continue;
     if (target.startsWith("refs/remotes/") && refs.has(target)) {
-      heads.set(ref.slice("refs/remotes/".length, -"/HEAD".length), target);
+      heads.set(remote, target);
     }
   }
   return { refs, upstreams, heads, remotes };
@@ -58,6 +60,10 @@ function tracked(s: Snapshot, branch: string): string | undefined {
   const upstream = s.upstreams.get(`refs/heads/${branch}`);
   return upstream?.startsWith("refs/remotes/") && s.refs.has(upstream) ? upstream : undefined;
 }
+export function isSyntheticPrRemote(remote: string): boolean {
+  return remote.startsWith("paseo-pr-");
+}
+
 function remoteForBranch(s: Snapshot, branch: string): string | undefined {
   const cached = (remote: string) => {
     const ref = `refs/remotes/${remote}/${branch}`;
@@ -65,7 +71,10 @@ function remoteForBranch(s: Snapshot, branch: string): string | undefined {
   };
   const origin = cached("origin");
   if (origin) return origin;
-  const matches = s.remotes.map(cached).filter((ref): ref is string => !!ref);
+  const matches = s.remotes
+    .filter((remote) => !isSyntheticPrRemote(remote))
+    .map(cached)
+    .filter((ref): ref is string => !!ref);
   return matches.length === 1 ? matches[0] : undefined;
 }
 async function currentBranch(cwd: string, git: RunGitCommand): Promise<string | null> {

@@ -1,5 +1,12 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useHosts } from "@/runtime/host-runtime";
+import { DEFAULT_HOST_ICON, type HostBadgeModel } from "@/hosts/appearance";
+import { useHostBadges } from "@/hosts/use-host-badges";
+import {
+  selectWorkspaceMetaFacts,
+  WorkspaceMetaLine,
+} from "@/components/sidebar/workspace-meta-row";
+import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -21,8 +28,9 @@ import { useAgentFactsLine } from "@/panels/agent-facts-line";
 import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
-import type { SubagentRow } from "./select";
+import type { PaseoSubagentRow, SubagentRow } from "./select";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
+import { isInOtherWorkspace, selectSubagentMetaItems } from "./workspace-meta";
 import {
   buildSubagentPillPresentation,
   buildSubagentRowPresentationData,
@@ -39,6 +47,8 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 
 export interface SubagentsTrackProps {
   serverId: string;
+  /** The workspace whose pane lists these subagents; rows from elsewhere say where they run. */
+  workspaceId: string;
   rows: SubagentRow[];
   onOpenSubagent: (address: AgentAddress) => void;
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
@@ -71,6 +81,7 @@ function useRowPresentation(row: SubagentRow, serverId: string): WorkspaceTabPre
 
 export function SubagentsTrack({
   serverId,
+  workspaceId,
   rows,
   onOpenSubagent,
   onOpenProviderSubagent,
@@ -82,6 +93,8 @@ export function SubagentsTrack({
 }: SubagentsTrackProps): ReactElement | null {
   const { t } = useTranslation();
   const sheetPanePage = useSheetPanePage();
+  const hostBadges = useHostBadges({ enabled: true });
+  const currentProjectId = useWorkspaceFields(serverId, workspaceId, selectProjectId);
 
   const isArchivingFinished = archiveFinishedStatus.kind === "archiving";
   const isArchiveFinishedFailed = archiveFinishedStatus.kind === "failed";
@@ -117,6 +130,9 @@ export function SubagentsTrack({
           key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
           row={row}
           serverId={serverId}
+          workspaceId={workspaceId}
+          currentProjectId={currentProjectId}
+          hostBadges={hostBadges}
           onOpenSubagent={onOpenSubagent}
           onOpenProviderSubagent={onOpenProviderSubagent}
           sheetTabId={sheets[index]?.tab.tabId ?? null}
@@ -188,6 +204,9 @@ function ArchiveFinishedRow({
 
 interface SubagentsTrackRowProps {
   serverId: string;
+  workspaceId: string;
+  currentProjectId: string | null;
+  hostBadges: ReadonlyMap<string, HostBadgeModel>;
   row: SubagentRow;
   onOpenSubagent: (address: AgentAddress) => void;
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
@@ -199,6 +218,9 @@ interface SubagentsTrackRowProps {
 
 function SubagentsTrackRow({
   serverId,
+  workspaceId,
+  currentProjectId,
+  hostBadges,
   row,
   onOpenSubagent,
   onOpenProviderSubagent,
@@ -239,7 +261,15 @@ function SubagentsTrackRow({
           </Text>
           {row.kind === "paseo" ? (
             <>
-              <SubagentFacts rowId={row.id} text={rowServerId !== serverId ? hostLabel : ""} />
+              <SubagentLocation
+                row={row}
+                serverId={serverId}
+                workspaceId={workspaceId}
+                currentProjectId={currentProjectId}
+                hostBadge={hostBadges.get(rowServerId) ?? null}
+                hostLabel={hostLabel}
+                compact={isCompact}
+              />
               <PaseoSubagentFacts serverId={rowServerId} agentId={row.id} />
             </>
           ) : (
@@ -266,9 +296,11 @@ function SubagentsTrackRow({
       isCompact,
       onDetachSubagent,
       presentation,
-      row.kind,
-      row.id,
+      row,
       serverId,
+      workspaceId,
+      currentProjectId,
+      hostBadges,
       rowServerId,
       hostLabel,
     ],
@@ -284,6 +316,84 @@ function SubagentsTrackRow({
       {renderRow}
     </ComposerTrackRow>
   );
+}
+
+/**
+ * Where a subagent runs, when that is not where its parent does. A row in this workspace says
+ * nothing. A row elsewhere gets the workspace's meta line — host, project, branch, change request,
+ * CI, diff — and a row whose workspace this client does not know falls back to the host name,
+ * which is all the row could say before it knew about workspaces.
+ */
+function SubagentLocation({
+  row,
+  serverId,
+  workspaceId,
+  currentProjectId,
+  hostBadge,
+  hostLabel,
+  compact,
+}: {
+  row: PaseoSubagentRow;
+  serverId: string;
+  workspaceId: string;
+  currentProjectId: string | null;
+  hostBadge: HostBadgeModel | null;
+  hostLabel: string;
+  compact: boolean;
+}) {
+  const rowServerId = row.address.serverId;
+  const crossHost = rowServerId !== serverId;
+  const elsewhere = isInOtherWorkspace({
+    serverId,
+    workspaceId,
+    rowServerId,
+    rowWorkspaceId: row.workspaceId,
+  });
+  const facts = useWorkspaceFields(
+    elsewhere ? rowServerId : null,
+    elsewhere ? (row.workspaceId ?? null) : null,
+    selectWorkspaceMetaFacts,
+  );
+  const items = useMemo(
+    () =>
+      selectSubagentMetaItems({
+        facts,
+        currentProjectId,
+        crossHost,
+        compact,
+      }),
+    [facts, currentProjectId, crossHost, compact],
+  );
+  // The sidebar's badge rules hide the local daemon, and a host the user chose to hide. A row on
+  // another host always says which one, so it falls back to a plain labelled badge.
+  const badge = useMemo(
+    () =>
+      hostBadge ??
+      (crossHost
+        ? {
+            serverId: rowServerId,
+            label: hostLabel,
+            color: "none" as const,
+            icon: DEFAULT_HOST_ICON,
+            showLabel: true,
+          }
+        : null),
+    [hostBadge, crossHost, rowServerId, hostLabel],
+  );
+
+  if (!items) {
+    return <SubagentFacts rowId={row.id} text={crossHost ? hostLabel : ""} />;
+  }
+  if (items.length === 0) return null;
+  return (
+    <View testID={`subagents-track-row-meta-${row.id}`}>
+      <WorkspaceMetaLine items={items} hostBadge={badge} />
+    </View>
+  );
+}
+
+function selectProjectId(workspace: { projectId: string }): string {
+  return workspace.projectId;
 }
 
 /** The same facts line the agent's sheet shows when it opens without its composer. */

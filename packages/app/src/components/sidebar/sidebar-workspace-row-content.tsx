@@ -1,5 +1,5 @@
 import { memo, useMemo, useCallback, useState, type ReactNode } from "react";
-import { Text, View, type ViewStyle } from "react-native";
+import { Text, View, type PointerEvent, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Check from "lucide-react-native/icons/check";
@@ -21,6 +21,8 @@ import {
   type WorkspaceServiceSummary,
 } from "@/components/sidebar/workspace-meta-row";
 import { WorkspaceHoverCard } from "@/components/workspace-hover-card";
+import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import {
@@ -29,7 +31,9 @@ import {
 } from "@/components/sidebar/workspace-trailing";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import { WorkspaceHeartbeatCount } from "@/components/sidebar/workspace-heartbeat-count";
 import { WorkspaceWaitingCount } from "@/components/sidebar/workspace-waiting-count";
+import { SIDEBAR_ROW_TITLE_LINE } from "@/components/sidebar/sidebar-metrics";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
@@ -85,15 +89,26 @@ export function SidebarWorkspaceRowFrame({
     isHovered: boolean;
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
-    hoverHandlers: { onPointerEnter: () => void; onPointerLeave: () => void };
+    hoverHandlers: {
+      onPointerEnter: (event: PointerEvent) => void;
+      onPointerLeave: (event: PointerEvent) => void;
+    };
   }) => ReactNode;
 }) {
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
-  const handlePointerEnter = useCallback(() => {
-    if (!contextMenuOpen) setIsHovered(true);
-  }, [contextMenuOpen]);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const handlePointerEnter = useCallback(
+    (event: PointerEvent) => {
+      if (!isHoverPointer(event)) return;
+      if (!contextMenuOpen) setIsHovered(true);
+    },
+    [contextMenuOpen],
+  );
+  const handlePointerLeave = useCallback((event: PointerEvent) => {
+    if (!isHoverPointer(event)) return;
+    setIsHovered(false);
+  }, []);
   const handleContextMenuOpenChange = useCallback((open: boolean) => {
     setContextMenuOpen(open);
     if (open) setIsHovered(false);
@@ -102,6 +117,16 @@ export function SidebarWorkspaceRowFrame({
     () => ({ onPointerEnter: handlePointerEnter, onPointerLeave: handlePointerLeave }),
     [handlePointerEnter, handlePointerLeave],
   );
+  const content = children({
+    isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
+    contextMenuOpen,
+    onContextMenuOpenChange: handleContextMenuOpenChange,
+    hoverHandlers,
+  });
+
+  if (revealsWithoutHover) {
+    return content;
+  }
 
   return (
     <WorkspaceHoverCard
@@ -110,12 +135,7 @@ export function SidebarWorkspaceRowFrame({
       isDragging={isDragging}
       disabled={contextMenuOpen || isEditingTitle || isSelectionMode || showArchiveIndicator}
     >
-      {children({
-        isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
-        contextMenuOpen,
-        onContextMenuOpenChange: handleContextMenuOpenChange,
-        hoverHandlers,
-      })}
+      {content}
     </WorkspaceHoverCard>
   );
 }
@@ -133,6 +153,7 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "workspaceKind"
   | "labels"
   | "waitingOn"
+  | "heartbeatCount"
   | "prHint"
 >;
 
@@ -246,6 +267,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             <WorkspaceTitleTrailing
               workspaceKey={workspace.workspaceKey}
               waitingOn={workspace.waitingOn}
+              heartbeatCount={workspace.heartbeatCount}
             >
               {children}
             </WorkspaceTitleTrailing>
@@ -306,17 +328,22 @@ function useRowTextStyles({
   );
 }
 
-/** The right end of the title line: the waiting count, then the slot for the time or diff. */
+/**
+ * The right end of the title line: the waiting count, the heartbeat count, then the slot for the
+ * time or diff.
+ */
 function WorkspaceTitleTrailing({
   workspaceKey,
   waitingOn,
+  heartbeatCount,
   children,
 }: {
   workspaceKey: string;
   waitingOn: number;
+  heartbeatCount: number;
   children?: ReactNode;
 }) {
-  const { waitingCount: showWaitingCount } = useSidebarRowItems();
+  const { waitingCount: showWaitingCount, heartbeats: showHeartbeats } = useSidebarRowItems();
   return (
     <View style={styles.workspaceTitleTrailing}>
       {showWaitingCount && waitingOn > 0 ? (
@@ -324,6 +351,14 @@ function WorkspaceTitleTrailing({
           <WorkspaceWaitingCount
             count={waitingOn}
             testID={`sidebar-workspace-waiting-count-${workspaceKey}`}
+          />
+        </View>
+      ) : null}
+      {showHeartbeats && heartbeatCount > 0 ? (
+        <View style={styles.titleLineBadge}>
+          <WorkspaceHeartbeatCount
+            count={heartbeatCount}
+            testID={`sidebar-workspace-heartbeat-count-${workspaceKey}`}
           />
         </View>
       ) : null}
@@ -711,7 +746,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
 }
 
 // The status dot centres on the title's first line, so both share its line height.
-const TITLE_LINE_HEIGHT = 20;
+const TITLE_LINE_HEIGHT = SIDEBAR_ROW_TITLE_LINE;
 
 const styles = StyleSheet.create((theme) => ({
   workspaceRowContent: {
