@@ -5188,6 +5188,10 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
   projectIconRevision: z.string().optional(),
   projectRootPath: z.string(),
   projectKind: z.enum(["git", "non_git", "directory"]),
+  // Every workspace the project has had, archived ones included, is a background workspace.
+  // Clients that hide background workspaces also hide such a project while it has none to show.
+  // COMPAT(projectBackground): added in v0.21.2, remove optional after 2027-06-11.
+  projectBackground: z.boolean().optional(),
   // COMPAT(directorySync): sequence of this latest directory projection.
   syncSeq: z.number().int().positive().optional(),
 });

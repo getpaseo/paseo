@@ -281,4 +281,36 @@ describe("sidebar model", () => {
 
     expect(listRenders).toBe(0);
   });
+
+  it("hides an empty background project while background workspaces are hidden", () => {
+    act(() => {
+      seedTwoProjects();
+      const emptyProject = {
+        projectCustomName: null,
+        projectKind: "non_git" as const,
+      };
+      useSessionStore.getState().upsertProject(SERVER_ID, {
+        ...emptyProject,
+        projectId: "prj-background",
+        projectDisplayName: "Background experiments",
+        projectRootPath: "/repo/prj-background",
+        projectBackground: true,
+      });
+      useSessionStore.getState().upsertProject(SERVER_ID, {
+        ...emptyProject,
+        projectId: "prj-added",
+        projectDisplayName: "Added project",
+        projectRootPath: "/repo/prj-added",
+      });
+    });
+    const { result } = renderHook(() => useSidebarListModel(), { wrapper: Provider });
+    const projectNames = result.current.projects.map((project) => project.projectName);
+
+    expect(useSidebarViewStore.getState().showBackground).toBe(false);
+    expect(projectNames).toContain("Added project");
+    expect(projectNames).not.toContain("Background experiments");
+    expect(result.current.allProjects.map((project) => project.projectName)).toContain(
+      "Background experiments",
+    );
+  });
 });

@@ -74,6 +74,8 @@ export interface SidebarProjectEntry {
   iconWorkingDir: string;
   hosts: WorkspaceStructureHostPlacement[];
   workspaces: SidebarWorkspacePlacement[];
+  /** Every workspace the project has had is a background workspace. */
+  background?: true;
 }
 
 export interface SidebarWorkspacePlacementModel {
@@ -429,6 +431,7 @@ export function buildSidebarProjectsFromStructure(input: {
       iconWorkingDir: project.iconWorkingDir,
       hosts: project.hosts,
       workspaceKeys: project.workspaceKeys,
+      ...(project.background ? { background: true as const } : {}),
     })),
   });
 }
@@ -452,6 +455,7 @@ export function buildSidebarProjectsFromHostProjects(input: {
         workspaceKey,
       }),
     ),
+    ...(project.background ? { background: true as const } : {}),
   }));
 }
 

@@ -110,6 +110,8 @@ export interface WorkspaceDirectoryDeps {
   };
   workspaceRegistry: {
     listActive(): Promise<PersistedWorkspaceRecord[]>;
+    /** Active and archived records. */
+    listAll(): Promise<PersistedWorkspaceRecord[]>;
     get(id: string): Promise<PersistedWorkspaceRecord | null>;
     isPublicationDeferred?(workspaceId: string): boolean;
   };
@@ -197,6 +199,22 @@ export function workspaceIdsForProjects(
     if (projectIds.has(workspace.projectId)) workspaceIds.add(workspace.workspaceId);
   }
   return Array.from(workspaceIds);
+}
+
+/**
+ * Projects whose every workspace, archived ones included, is a background workspace. A project
+ * with no workspace records at all is not one: it was added on its own and shows while empty.
+ */
+export function listBackgroundProjectIds(
+  workspaces: Iterable<PersistedWorkspaceRecord>,
+): Set<string> {
+  const background = new Set<string>();
+  const foreground = new Set<string>();
+  for (const workspace of workspaces) {
+    (workspace.background ? background : foreground).add(workspace.projectId);
+  }
+  for (const projectId of foreground) background.delete(projectId);
+  return background;
 }
 
 const MATCH_CLASS_CURSOR_ORDER: Record<MatchClass, number> = {
@@ -910,18 +928,21 @@ export class WorkspaceDirectory {
   async listEmptyProjects(options?: {
     includeBackground?: boolean;
   }): Promise<WorkspaceProjectDescriptor[]> {
+    // Archived records too: they decide whether the project is a background project.
     const [persistedWorkspaces, persistedProjects] = await Promise.all([
-      this.deps.workspaceRegistry.listActive(),
+      this.deps.workspaceRegistry.listAll(),
       this.deps.projectRegistry.list(),
     ]);
     return this.emptyProjectsFromRecords(persistedWorkspaces, persistedProjects, options);
   }
 
+  /** `persistedWorkspaces` includes archived records; only active ones keep a project non-empty. */
   private emptyProjectsFromRecords(
     persistedWorkspaces: PersistedWorkspaceRecord[],
     persistedProjects: PersistedProjectRecord[],
     options?: { includeBackground?: boolean },
   ): WorkspaceProjectDescriptor[] {
+    const backgroundProjectIds = listBackgroundProjectIds(persistedWorkspaces);
     // A project whose only workspaces are hidden reads as empty to that caller.
     const projectIdsWithActiveWorkspaces = new Set(
       persistedWorkspaces
@@ -937,15 +958,19 @@ export class WorkspaceDirectory {
       .filter(
         (project) => !project.archivedAt && !projectIdsWithActiveWorkspaces.has(project.projectId),
       )
-      .map((project) => ({
-        projectId: project.projectId,
-        projectKey: project.projectKey ?? undefined,
-        projectDisplayName: resolveProjectDisplayName(project),
-        projectCustomName: project.customName ?? null,
-        projectCustomIconRevision: project.customIconRevision ?? null,
-        projectRootPath: project.rootPath,
-        projectKind: project.kind,
-      }));
+      .map((project) => {
+        const descriptor: WorkspaceProjectDescriptor = {
+          projectId: project.projectId,
+          projectKey: project.projectKey ?? undefined,
+          projectDisplayName: resolveProjectDisplayName(project),
+          projectCustomName: project.customName ?? null,
+          projectCustomIconRevision: project.customIconRevision ?? null,
+          projectRootPath: project.rootPath,
+          projectKind: project.kind,
+        };
+        if (backgroundProjectIds.has(project.projectId)) descriptor.projectBackground = true;
+        return descriptor;
+      });
   }
 
   async listObservationTargets(): Promise<
@@ -1181,14 +1206,15 @@ export class WorkspaceDirectory {
   }> {
     const filter = normalizeFetchWorkspacesFilter(request);
     const sort = this.pager.normalizeSort(request.sort);
-    const [persistedWorkspaces, persistedProjects] = await Promise.all([
+    const [persistedWorkspaces, allPersistedWorkspaces, persistedProjects] = await Promise.all([
       this.deps.workspaceRegistry.listActive(),
+      this.deps.workspaceRegistry.listAll(),
       this.deps.projectRegistry.list(),
     ]);
     const limit = request.page?.limit ?? 200;
     const cursorToken = request.page?.cursor;
     const emptyProjects = this.resolveFetchEmptyProjects({
-      persistedWorkspaces,
+      persistedWorkspaces: allPersistedWorkspaces,
       persistedProjects,
       filter,
       cursorToken,

@@ -217,6 +217,8 @@ export interface ProjectDescriptor {
   projectIconRevision?: string;
   projectRootPath: string;
   projectKind: WorkspaceDescriptorPayload["projectKind"];
+  /** Every workspace the project has had is a background workspace. */
+  projectBackground?: boolean;
 }
 
 export function normalizeProjectDescriptor(
@@ -231,6 +233,7 @@ export function normalizeProjectDescriptor(
     projectIconRevision: payload.projectIconRevision,
     projectRootPath: payload.projectRootPath,
     projectKind: payload.projectKind,
+    ...(payload.projectBackground ? { projectBackground: true } : {}),
   };
 }
 

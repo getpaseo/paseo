@@ -309,6 +309,7 @@ import {
 import type { ForgeService } from "../services/forge-service.js";
 import {
   compareWorkspaceObservationPriority,
+  listBackgroundProjectIds,
   projectWorkspaceDescriptorRecord,
   resolveWorkspaceDescriptorName,
   resolveWorkspaceRootAgent,
@@ -7188,10 +7189,17 @@ export class Session {
     this.enqueueOutboundWorkspacePayloads(subscription, payloadsToEmit);
   }
 
+  /**
+   * `backgroundProjectIds` lets a caller describing many projects scan the workspace records once.
+   */
   private async buildProjectDescriptor(
     project: PersistedProjectRecord,
+    backgroundProjectIds?: ReadonlySet<string>,
   ): Promise<WorkspaceProjectDescriptorPayload> {
     const icon = await this.projectIcons.snapshot(project);
+    const isBackground = (
+      backgroundProjectIds ?? listBackgroundProjectIds(await this.workspaceRegistry.listAll())
+    ).has(project.projectId);
     return {
       projectId: project.projectId,
       ...(project.projectKey ? { projectKey: project.projectKey } : {}),
@@ -7201,6 +7209,7 @@ export class Session {
       projectIconRevision: icon.revision,
       projectRootPath: project.rootPath,
       projectKind: project.kind,
+      ...(isBackground ? { projectBackground: true } : {}),
     };
   }
 
@@ -7936,10 +7945,11 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "project.list.request" }>,
   ): Promise<void> {
     try {
+      const backgroundProjectIds = listBackgroundProjectIds(await this.workspaceRegistry.listAll());
       const projects = await Promise.all(
         (await this.projectRegistry.list())
           .filter((project) => !project.archivedAt)
-          .map((project) => this.buildProjectDescriptor(project)),
+          .map((project) => this.buildProjectDescriptor(project, backgroundProjectIds)),
       );
       const synchronized = request.sync
         ? this.directorySync.synchronizeProjects(projects, request.sync)
