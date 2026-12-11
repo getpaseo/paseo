@@ -48,7 +48,8 @@ function schedulePersistPinnedUploads(): void {
     });
     pinnedWriteQueue = pinnedWriteQueue
       .catch(() => undefined)
-      .then(() => AsyncStorage.setItem(PINNED_UPLOAD_STORAGE_KEY, payload));
+      .then(() => AsyncStorage.setItem(PINNED_UPLOAD_STORAGE_KEY, payload))
+      .catch(() => undefined);
   }, 250);
 }
 
