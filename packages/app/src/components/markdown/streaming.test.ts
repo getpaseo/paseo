@@ -98,6 +98,14 @@ describe("streaming Markdown split", () => {
       previous = head.length;
     }
   });
+  it.each([
+    ["-   item\n", "  # Next block\n"],
+    ["- first\n-   second\n", "  # Next block\n"],
+    ["- first\n - second\n", "  # Next block\n"],
+    ["Paragraph\r# Heading\n", "Next paragraph\n"],
+  ])("settles earlier blocks before a separate trailing block", (head, tail) => {
+    expect(splitOnce(head + tail)).toEqual({ head, tail });
+  });
   it("preserves the indentation that controls fence content and list continuation", () => {
     for (const tail of ["   ```ts\n   const n = 1;\n", "   - first\n     continued\n"]) {
       expect(splitOnce(`Intro.\n\n${tail}`)).toEqual({ head: "Intro.\n\n", tail });

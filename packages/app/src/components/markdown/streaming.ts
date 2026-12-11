@@ -189,7 +189,18 @@ function scanFencedCodeEnd(open: string, i: number, lineEnd: number, ch: number)
   return len + 1;
 }
 
-function scanBulletListEnd(open: string, lineEnd: number, ch: number): number {
+function hasSimpleBulletSeparator(open: string, marker: number, lineEnd: number): boolean {
+  return (
+    marker + 2 < lineEnd &&
+    open.charCodeAt(marker + 1) === 32 &&
+    open.charCodeAt(marker + 2) !== 32 &&
+    open.charCodeAt(marker + 2) !== 9
+  );
+}
+
+function scanBulletListEnd(open: string, marker: number, lineEnd: number, ch: number): number {
+  // Extra separator whitespace can move the item's content indentation.
+  if (!hasSimpleBulletSeparator(open, marker, lineEnd)) return -1;
   const len = open.length;
   let p = lineEnd + 1;
   let sawBlank = false;
@@ -214,10 +225,9 @@ function scanBulletListEnd(open: string, lineEnd: number, ch: number): number {
       continue;
     }
     const isSameMarker =
-      sp <= 3 &&
+      sp === 0 &&
       c === ch &&
-      k + 1 < nextEnd &&
-      (open.charCodeAt(k + 1) === 32 || open.charCodeAt(k + 1) === 9) &&
+      hasSimpleBulletSeparator(open, k, nextEnd) &&
       !isThematicBreakLine(open, k, nextEnd, ch);
     if (!isSameMarker) return -1;
     p = nextEnd + 1;
@@ -271,7 +281,7 @@ function scanFastBlockEnd(open: string, i: number, lineEnd: number, spaces: numb
     i + 1 < lineEnd &&
     (open.charCodeAt(i + 1) === 32 || open.charCodeAt(i + 1) === 9)
   ) {
-    return scanBulletListEnd(open, lineEnd, ch);
+    return scanBulletListEnd(open, i, lineEnd, ch);
   }
   if (ch === 124 || ch === 62) return scanPrefixedBlockEnd(open, lineEnd, ch);
   if (isPlainParagraphStarter(ch) && !hasPipeInRange(open, i, lineEnd)) {
@@ -289,8 +299,14 @@ function scanFastBlockEnd(open: string, i: number, lineEnd: number, spaces: numb
 function tryFastSettle(open: string): number {
   const len = open.length;
   if (len === 0) return 0;
-  // Bail on potential link reference definitions, HTML, or block math delimiters.
-  if (open.includes("]:") || open.includes("<") || open.includes("$$") || open.includes("\\[")) {
+  // A lone CR is a CommonMark line ending, but the fast scanner advances at LF.
+  if (
+    open.includes("]:") ||
+    open.includes("<") ||
+    open.includes("$$") ||
+    open.includes("\\[") ||
+    /\r(?!\n)/.test(open)
+  ) {
     return -1;
   }
 
