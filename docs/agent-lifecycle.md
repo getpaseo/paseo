@@ -12,6 +12,17 @@ initializing → idle → running → idle (or error → closed)
 
 Each live agent in `AgentManager` carries a `lastStatus` of `initializing`, `idle`, `running`, or `error`. `closed` is the persisted, resumable state for an agent record that has no live provider runtime. State transitions persist to disk and stream to subscribed clients via WebSocket.
 
+## Creation does not wait for the provider to boot
+
+Provider processes take seconds to start: about 3 s for Claude on Opus, about 4 s for `cursor-agent`'s `session/new`. Register the agent first and let the boot finish behind it, so the user sees the session while the provider starts.
+
+- **Clients hand over at `agent_ready`.** The create response comes back only after the initial prompt has started, which waits for the provider. The draft swaps to the real agent at the `agent_ready` creation event instead (`trackAgentCreation` in `packages/app/src/composer/draft/create-agent-request.ts`). A host without creation events falls back to the response.
+- **ACP providers start deferred on create.** `createAgentSession` passes `deferStartup`. The ACP session returns at once and boots in the background; calls that need the provider wait inside the session. A boot failure lands on the agent as a `turn_failed` without a turn id, so the agent shows an error instead of the create failing.
+- **Switch, reload and resume stay eager.** Switching records the new session id before it commits, and resume reads history before registration; neither can use a session that is still starting.
+- **Claude's `startTurn` still waits for its CLI.** The turn lifecycle and its tests assume the query exists when `startTurn` resolves. The app hand-over hides that wait without changing it.
+
+The daemon logs `agent.create.command_timing`, `agent.create.timing` and `provider.claude.turn_timing` at info level; read those before changing any of this.
+
 ## Daemon restart recovery
 
 Restart recovery is off by default. Enable `agents.resumeOnStartup` in host config or

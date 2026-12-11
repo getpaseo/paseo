@@ -2,7 +2,76 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AttachmentMetadata, AttachmentStore } from "@/attachments/types";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
-import { requestWorkspaceDraftAgent } from "./create-agent-request";
+import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
+import { requestWorkspaceDraftAgent, trackAgentCreation } from "./create-agent-request";
+
+function agentPayload(id: string): AgentSnapshotPayload {
+  return { id } as unknown as AgentSnapshotPayload;
+}
+
+function creationEvent(
+  phase: CreationSnapshot["phase"],
+  agent?: AgentSnapshotPayload,
+): CreationSnapshot {
+  return {
+    kind: "agent",
+    idempotencyKey: "draft-key",
+    revision: 1,
+    phase,
+    workspaceId: "ws-1",
+    agentId: "agent-new",
+    ...(agent ? { agent } : {}),
+    error: null,
+  };
+}
+
+function controlledCreation() {
+  let emit!: (snapshot: CreationSnapshot) => void;
+  let finish!: (agent: AgentSnapshotPayload) => void;
+  let fail!: (error: Error) => void;
+  const creation = trackAgentCreation((onEvent) => {
+    emit = onEvent;
+    return new Promise<AgentSnapshotPayload>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+  });
+  return { creation, emit, finish, fail };
+}
+
+describe("trackAgentCreation", () => {
+  it("hands over the agent when the host registers it, before the initial prompt has started", async () => {
+    const { creation, emit } = controlledCreation();
+    emit(creationEvent("accepted"));
+    emit(creationEvent("agent_ready", agentPayload("agent-new")));
+
+    await expect(creation.ready).resolves.toEqual(agentPayload("agent-new"));
+  });
+
+  it("waits for the result from a host that sends no creation events", async () => {
+    const { creation, finish } = controlledCreation();
+    finish(agentPayload("agent-legacy"));
+
+    await expect(creation.ready).resolves.toEqual(agentPayload("agent-legacy"));
+  });
+
+  it("fails when creation fails before the agent exists", async () => {
+    const { creation, emit, fail } = controlledCreation();
+    emit(creationEvent("accepted"));
+    fail(new Error("provider unavailable"));
+
+    await expect(creation.ready).rejects.toThrow("provider unavailable");
+  });
+
+  it("keeps the handed-over agent when creation fails after it", async () => {
+    const { creation, emit, fail } = controlledCreation();
+    emit(creationEvent("agent_ready", agentPayload("agent-new")));
+    fail(new Error("initial prompt failed"));
+
+    await expect(creation.ready).resolves.toEqual(agentPayload("agent-new"));
+    await expect(creation.result).rejects.toThrow("initial prompt failed");
+  });
+});
 
 function createFakeStore(
   bytesById: Record<string, Uint8Array>,

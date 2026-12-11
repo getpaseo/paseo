@@ -809,6 +809,14 @@ export interface AgentCreateSessionOptions {
    * Providers that validate against runtime-advertised models must accept these.
    */
   configuredModelIds?: readonly string[];
+  /**
+   * Return before the provider process is ready and finish starting it in the background, so
+   * the agent can be registered while a slow provider boots. Calls that need the provider wait
+   * for it; a startup failure arrives as a `turn_failed` event without a turn id. The session
+   * reports what it opened with through `thread_started`, `mode_changed` and `options_changed`.
+   * Providers that start quickly ignore it.
+   */
+  deferStartup?: boolean;
 }
 
 /** What a resumed session is for: driving the agent, or reading what it already did. */

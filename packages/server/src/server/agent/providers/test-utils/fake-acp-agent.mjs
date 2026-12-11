@@ -6,6 +6,11 @@
 //   moves:   { [configId]: { [id]: value } } writes that also move another select, announced
 //            by a config_option_update after the write is answered
 //   adds:    { [configId]: option[] } writes that make more selects appear, announced the same way
+//   newSession: { holdUntil?: path, error?: message } session/new answers once the file at
+//            holdUntil exists, and fails with error when one is given
+//   echo:    prompts answer with an agent message "ok:<prompt text>"
+import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Readable, Writable } from "node:stream";
 import { AgentSideConnection, ndJsonStream } from "@agentclientprotocol/sdk";
 
@@ -25,6 +30,11 @@ export const connection = new AgentSideConnection(
       return { protocolVersion: 1, agentCapabilities: {} };
     },
     async newSession() {
+      const hold = scenario.newSession?.holdUntil;
+      if (hold) {
+        while (!existsSync(hold)) await sleep(10);
+      }
+      if (scenario.newSession?.error) throw new Error(scenario.newSession.error);
       return { sessionId: "session-1", modes: null, models: null, configOptions: options };
     },
     async setSessionConfigOption({ sessionId, configId, value }) {
@@ -51,7 +61,17 @@ export const connection = new AgentSideConnection(
     async authenticate() {
       return {};
     },
-    async prompt() {
+    async prompt({ sessionId, prompt }) {
+      if (scenario.echo) {
+        const text = prompt.map((block) => (block.type === "text" ? block.text : "")).join("");
+        await agentConnection.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `ok:${text}` },
+          },
+        });
+      }
       return { stopReason: "end_turn" };
     },
     async cancel() {},

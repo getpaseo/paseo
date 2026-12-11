@@ -1,14 +1,12 @@
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { create } from "zustand";
+import type { AgentCreation } from "@/composer/draft/create-agent-request";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
 
 export interface PendingWorkspaceDraftSubmission {
-  /** Already-running creation. Mounting the draft only observes its result. */
-  agentCreation?: {
-    result: Promise<AgentSnapshotPayload>;
-  };
+  /** Already-running creation. Mounting the draft only observes it. */
+  agentCreation?: AgentCreation;
   serverId: string;
   workspaceId: string;
   draftId: string;
