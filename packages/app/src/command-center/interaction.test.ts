@@ -374,4 +374,37 @@ describe("Command Center interaction", () => {
     expect(model.getSnapshot().activeId).toBe("a");
     expect(offsets).toEqual([]);
   });
+
+  it("queues Enter pressed while a deferred query projection has not committed yet", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("sched");
+    // Enter fires before useDeferredValue commits the projection (and while archived search is pending).
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(confirmed).toEqual([]);
+    publish(["action:schedules", "workspace:1"], true, { followWhileLoading: false });
+    expect(confirmed).toEqual(["action:schedules"]);
+  });
+
+  it("queues arrow movement and Enter during a deferred query update without losing either", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("item");
+    expect(model.move("next")).toBe(true);
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(confirmed).toEqual([]);
+    publish(["first", "second"]);
+    expect(model.getSnapshot().activeId).toBe("second");
+    expect(confirmed).toEqual(["second"]);
+  });
+
+  it("clears a queued Enter safely when the deferred projection lands with zero near-band hits", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("archived-only");
+    expect(model.confirm(onConfirm)).toBe(true);
+    // Projection lands with 0 near-band hits while remote search is still pending: clear confirm.
+    publish([], true, { followWhileLoading: false });
+    expect(confirmed).toEqual([]);
+    // Late archived hit must not trigger the cleared Enter.
+    publish(["archived-1"], false, { followWhileLoading: false });
+    expect(confirmed).toEqual([]);
+  });
 });
