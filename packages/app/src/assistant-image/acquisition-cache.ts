@@ -1,7 +1,7 @@
 import { createPreviewAttachmentId } from "@/attachments/utils";
 
 export interface AssistantImageAcquisitionCache<T> {
-  acquire(key: string, locate: () => Promise<T>): Promise<T>;
+  acquire(key: string, locate: () => Promise<T>, scopeKey?: string): Promise<T>;
   acquireRetained(
     key: string,
     locate: () => Promise<T>,
@@ -101,7 +101,7 @@ export function createAssistantImageAcquisitionCache<T>(input: {
     while (entries.size > input.capacity) {
       let evicted = false;
       for (const [key, entry] of entries) {
-        if (entry.activeConsumers > 0 || isScopeRetained(entry.scopeKey)) {
+        if (!entry.resolved || entry.activeConsumers > 0 || isScopeRetained(entry.scopeKey)) {
           continue;
         }
         evict(key, entry);
@@ -161,8 +161,8 @@ export function createAssistantImageAcquisitionCache<T>(input: {
   };
 
   return {
-    acquire(key, locate) {
-      return acquireEntry(key, locate, false).pending;
+    acquire(key, locate, scopeKey) {
+      return acquireEntry(key, locate, false, scopeKey).pending;
     },
     acquireRetained(key, locate, scopeKey) {
       const entry = acquireEntry(key, locate, true, scopeKey);

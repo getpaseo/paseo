@@ -76,6 +76,10 @@ export function useMarkdownSource(
     occurrenceContext.ephemeral === true;
   const occurrenceKey = explicitOccurrence ?? ownOccurrence;
   const targetCache = isEphemeral ? ephemeralUrls : urls;
+  useEffect(
+    () => (isEphemeral ? retainEphemeralMarkdownOccurrence(occurrenceKey) : undefined),
+    [isEphemeral, occurrenceKey],
+  );
   const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
   const { commandNames, forgeReferencePattern, destinations = "host" } = links;
   const httpsOnly = destinations === "https";
@@ -127,11 +131,15 @@ export function useMarkdownSource(
       gcTime: 0,
       queryFn: async () => {
         if (!acquisition) throw new Error("No image acquisition");
-        return targetCache.acquire(acquisition.key, async () => {
-          const { attachment, preDecoded } = await acquisition.locate();
-          const uri = await resolveAttachmentPreviewUrl(attachment);
-          return { attachment, uri, preDecoded };
-        });
+        return targetCache.acquire(
+          acquisition.key,
+          async () => {
+            const { attachment, preDecoded } = await acquisition.locate();
+            const uri = await resolveAttachmentPreviewUrl(attachment);
+            return { attachment, uri, preDecoded };
+          },
+          isEphemeral ? occurrenceKey : undefined,
+        );
       },
     })),
   );
