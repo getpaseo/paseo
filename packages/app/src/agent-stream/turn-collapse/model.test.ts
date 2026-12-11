@@ -283,6 +283,124 @@ describe("collapseTurns", () => {
     expect(result.hostIdByFoldedMessageId.has("steer")).toBe(false);
   });
 
+  it("keeps the reply to a mid-turn message visible when work is folded", () => {
+    const tail = [
+      user("prompt"),
+      shell("work"),
+      reply("note"),
+      user("steer"),
+      shell("in-flight"),
+      pluginReply("answer", "left"),
+      pluginReply("answer", "right"),
+      shell("more"),
+      reply("later"),
+      reply("done"),
+    ];
+    for (const item of tail) item.turnId = "same-turn";
+    const result = collapse(tail);
+    expect(ids(result.tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "steer",
+      "math/answer/left",
+      "math/answer/right",
+      "done",
+    ]);
+    expect(result.hostIdByFoldedMessageId.has("answer")).toBe(false);
+    expect(result.hostIdByFoldedMessageId.get("later")).toBe("prompt");
+
+    const expanded = collapse(tail, { expandedHostIds: new Set(["prompt"]) });
+    expect(ids(expanded.tail)).toEqual(ids(tail).toSpliced(1, 0, "turn-summary:prompt"));
+    expect(expanded.nestedItemIds.has("math/answer/left")).toBe(false);
+    expect(expanded.nestedItemIds.has("later")).toBe(true);
+  });
+
+  it("does not fold a turn whose only earlier reply answers a mid-turn message", () => {
+    const tail = [user("prompt"), user("steer"), reply("answer"), reply("done")];
+    for (const item of tail) item.turnId = "same-turn";
+    expect(collapse(tail).tail).toBe(tail);
+  });
+
+  it("keeps a plugin-rendered mid-turn message and its answer outside the fold", () => {
+    const steerCard = { ...pluginReply("steer"), source: user("steer") };
+    const tail = [user("prompt"), shell("work"), steerCard, reply("answer"), reply("done")];
+    for (const item of tail) item.turnId = "same-turn";
+    const result = collapse(tail);
+    expect(ids(result.tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      steerCard.id,
+      "answer",
+      "done",
+    ]);
+    expect(result.hostIdByFoldedMessageId.has("steer")).toBe(false);
+    expect(result.hostIdByFoldedMessageId.has("answer")).toBe(false);
+
+    const expanded = collapse(tail, { expandedHostIds: new Set(["prompt"]) });
+    expect([...expanded.nestedItemIds]).toEqual(["work"]);
+  });
+
+  it("keeps the answer when a lifecycle event comes between the message and the answer", () => {
+    const compaction = {
+      kind: "compaction",
+      id: "compact",
+      timestamp: at,
+      status: "completed",
+    } satisfies StreamItem;
+    const tail: StreamItem[] = [
+      user("prompt"),
+      shell("work"),
+      user("steer"),
+      compaction,
+      shell("in-flight"),
+      reply("answer"),
+      shell("more"),
+      reply("done"),
+    ];
+    for (const item of tail) item.turnId = "same-turn";
+    expect(ids(collapse(tail).tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "steer",
+      "compact",
+      "answer",
+      "done",
+    ]);
+  });
+
+  it("keeps every card of the answer when other rows split it", () => {
+    const tail = [
+      user("prompt"),
+      user("steer"),
+      pluginReply("answer", "left"),
+      shell("between"),
+      pluginReply("answer", "right"),
+      reply("done"),
+    ];
+    for (const item of tail) item.turnId = "same-turn";
+    const result = collapse(tail);
+    expect(ids(result.tail)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      "steer",
+      "math/answer/left",
+      "math/answer/right",
+      "done",
+    ]);
+    expect(result.hostIdByFoldedMessageId.has("answer")).toBe(false);
+  });
+
+  it("folds replies that follow a delivered notification", () => {
+    const notification = shell("child-finished");
+    if (notification.payload.source !== "agent") throw new Error("Expected agent tool");
+    notification.payload.data.name = "agent_finished";
+    const tail = [user("prompt"), shell("work"), notification, reply("narration"), reply("done")];
+    for (const item of tail) item.turnId = "same-turn";
+    const result = collapse(tail);
+    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "child-finished", "done"]);
+    expect(result.hostIdByFoldedMessageId.get("narration")).toBe("prompt");
+  });
+
   it("reveals every raw call inside an expanded turn", () => {
     const calls = [shell("one"), shell("two")];
     const result = collapse([user("prompt"), calls[0]!, reply("done")], {
