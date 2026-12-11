@@ -99,6 +99,7 @@ export const es: TranslationResources = {
       workspacePlaceholder: "Buscar espacios de trabajo...",
       actionPlaceholder: "Buscar acciones...",
       searchingFiles: "Buscando archivos...",
+      clearSearch: "Borrar búsqueda",
       noMatches: "No hay coincidencias",
       actions: "Comportamiento",
       agent: "Agente",
@@ -1415,7 +1416,6 @@ export const es: TranslationResources = {
     },
     filterEmpty: {
       title: "Ningún espacio de trabajo coincide",
-      description: "Cambia o borra los filtros de la barra lateral para ver espacios de trabajo.",
       clear: "Borrar filtros",
     },
     archived: {
@@ -1426,6 +1426,9 @@ export const es: TranslationResources = {
     },
     pinned: {
       title: "Anclados",
+    },
+    plugins: {
+      title: "Plugins",
     },
     host: {
       noHost: "Sin anfitrión",
@@ -1438,6 +1441,7 @@ export const es: TranslationResources = {
       hosts: "Hosts",
       settings: "Ajustes",
       closeSidebar: "Cerrar barra lateral",
+      more: "Más",
       moreActions: "Más acciones",
     },
     footer: {
@@ -1489,7 +1493,8 @@ export const es: TranslationResources = {
       },
       empty: {
         title: "Aún no hay proyectos",
-        description: "Añade un proyecto para empezar",
+        addProjectDescription: "Abre una carpeta o repositorio",
+        importSessionDescription: "Continúa una sesión de agente anterior",
       },
     },
     workspace: {
@@ -1835,26 +1840,6 @@ export const es: TranslationResources = {
       loading: "Cargando registros de demonio...",
       unavailable: "No hay registros de demonios disponibles.",
       loadFailed: "No se pueden cargar registros de demonio:{{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Agregar un proyecto",
-        description: "Abra una carpeta en su máquina",
-      },
-      importSession: {
-        title: "Importar sesión",
-        description: "Incorporar sesionesCLIexternas recientes",
-      },
-      setupProviders: {
-        title: "Proveedores de configuración",
-        description: "ConfigurarClaude Code,Codexy más",
-      },
-      pairDevice: {
-        title: "Emparejar dispositivo",
-        description: "Conecta tu teléfono a este demonio",
-      },
     },
   },
   projectPicker: {
@@ -3177,6 +3162,7 @@ export const es: TranslationResources = {
           midnight: "Medianoche",
           claude: "claudio",
           ghostty: "fantasmal",
+          nikus: "Nikus",
           pureBlack: "Negro puro",
           auto: "Sistema",
         },
@@ -3205,6 +3191,12 @@ export const es: TranslationResources = {
           title: "Pie",
           description:
             "Elige qué filas aparecen en la parte inferior de la barra lateral y en qué orden. Añadir proyecto y la fila de iconos siempre se muestran",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "Menú Más",
         },
         moveUp: "Mover hacia arriba",
         moveDown: "Mover hacia abajo",
@@ -3904,6 +3896,8 @@ export const es: TranslationResources = {
         saving: "Guardando...",
         cancel: "Cancelar",
       },
+      dangerZone: "Zona de peligro",
+      removeHint: "Quita este proyecto de Paseo sin eliminar los archivos en el disco",
     },
   },
   externalProtocolPrompt: {

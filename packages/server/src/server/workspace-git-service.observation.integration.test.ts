@@ -1683,3 +1683,113 @@ test("working-tree observation stays responsive with thousands of ignored direct
     watch?.unsubscribe();
   }
 }, 30_000);
+
+test("real git packed-refs rewrites scope refreshes to affected worktrees only", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-packed-refs-real-")));
+  const origin = path.join(root, "origin.git");
+  const repo = path.join(root, "repo");
+  const wtA = path.join(root, "wt-a");
+  const wtB = path.join(root, "wt-b");
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+
+  execFileSync("git", ["init", "--bare", "-b", "main", origin], { stdio: "pipe" });
+  mkdirSync(repo, { recursive: true });
+  runGit(repo, "init", "-b", "main");
+  runGit(repo, "config", "user.email", "test@paseo.local");
+  runGit(repo, "config", "user.name", "Paseo Test");
+  writeFileSync(path.join(repo, "README.md"), "base\n");
+  runGit(repo, "add", ".");
+  runGit(repo, "commit", "-m", "base");
+  runGit(repo, "remote", "add", "origin", origin);
+  runGit(repo, "push", "-u", "origin", "main");
+  runGit(repo, "branch", "unused-packed");
+  runGit(repo, "worktree", "add", "-b", "feat-a", wtA, "main");
+  runGit(repo, "worktree", "add", "-b", "feat-b", wtB, "main");
+  writeFileSync(path.join(repo, "EXTRA.md"), "extra\n");
+  runGit(repo, "add", "EXTRA.md");
+  runGit(repo, "commit", "-m", "advance main");
+  const nextSha = runGit(repo, "rev-parse", "HEAD");
+  runGit(repo, "pack-refs", "--all");
+
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+  });
+  const wtSnapshots = { a: [] as string[], b: [] as string[] };
+  const subA = service.registerWorkspace({ cwd: wtA }, (snapshot) => {
+    wtSnapshots.a.push(snapshot.git.headSha ?? "");
+  });
+  const subB = service.registerWorkspace({ cwd: wtB }, (snapshot) => {
+    wtSnapshots.b.push(snapshot.git.headSha ?? "");
+  });
+  cleanup.push(async () => {
+    subA.unsubscribe();
+    subB.unsubscribe();
+    await service.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  startGitCommandMetrics();
+  try {
+    await Promise.all([
+      service.getSnapshot(wtA, { includeForge: false }),
+      service.getSnapshot(wtB, { includeForge: false }),
+    ]);
+    await expect
+      .poll(() => service.getMetrics(), { timeout: 10_000 })
+      .toMatchObject({
+        repositoryTargetCount: 1,
+        repositoryWorkspaceLinkCount: 2,
+        workspaceObservationSetupInFlightCount: 0,
+        workspaceRefreshInFlightCount: 0,
+        fetchInFlightCount: 0,
+        fileObserver: expect.objectContaining({ activeObservationCount: 3 }),
+      });
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    stopGitCommandMetrics();
+
+    // 1. Delete an unrelated packed branch ref and re-pack: neither active worktree should refresh.
+    startGitCommandMetrics();
+    runGit(repo, "update-ref", "-d", "refs/heads/unused-packed");
+    runGit(repo, "pack-refs", "--all");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await waitForGitCommandMetricsIdle({ quietMs: 400, timeoutMs: 10_000 });
+    const unusedBranchRefreshCmds = stopGitCommandMetrics().submissions.filter(
+      (cmd) =>
+        cmd.args[0] !== "for-each-ref" &&
+        (realpathSync(cmd.cwd) === wtA || realpathSync(cmd.cwd) === wtB),
+    );
+    expect(unusedBranchRefreshCmds).toEqual([]);
+
+    // 2. Move only refs/heads/feat-a in packed-refs: only wtA updates, wtB stays idle.
+    startGitCommandMetrics();
+    runGit(repo, "update-ref", "refs/heads/feat-a", nextSha);
+    runGit(repo, "pack-refs", "--all");
+    await expect
+      .poll(async () => (await service.getSnapshot(wtA, { includeForge: false })).git.headSha, {
+        timeout: 10_000,
+      })
+      .toBe(nextSha);
+    await waitForGitCommandMetricsIdle({ quietMs: 400, timeoutMs: 10_000 });
+    const moveCmds = stopGitCommandMetrics().submissions;
+    const wtARefreshCmds = moveCmds.filter(
+      (cmd) => cmd.args[0] !== "for-each-ref" && realpathSync(cmd.cwd) === wtA,
+    );
+    const wtBRefreshCmds = moveCmds.filter(
+      (cmd) => cmd.args[0] !== "for-each-ref" && realpathSync(cmd.cwd) === wtB,
+    );
+    expect(wtARefreshCmds.length).toBeGreaterThan(0);
+    expect(wtBRefreshCmds).toEqual([]);
+  } finally {
+    try {
+      stopGitCommandMetrics();
+    } catch {
+      // Metrics may already be stopped.
+    }
+  }
+}, 30_000);

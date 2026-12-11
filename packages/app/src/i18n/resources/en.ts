@@ -96,6 +96,7 @@ export const en = {
       workspacePlaceholder: "Search workspaces...",
       actionPlaceholder: "Search actions...",
       searchingFiles: "Searching files...",
+      clearSearch: "Clear search",
       noMatches: "No matches",
       actions: "Actions",
       agent: "Agent",
@@ -1390,7 +1391,6 @@ export const en = {
     },
     filterEmpty: {
       title: "No workspaces match",
-      description: "Change or clear the sidebar filters to see workspaces.",
       clear: "Clear filters",
     },
     archived: {
@@ -1401,6 +1401,9 @@ export const en = {
     },
     pinned: {
       title: "Pinned",
+    },
+    plugins: {
+      title: "Plugins",
     },
     host: {
       noHost: "No host",
@@ -1413,6 +1416,7 @@ export const en = {
       hosts: "Hosts",
       settings: "Settings",
       closeSidebar: "Close sidebar",
+      more: "More",
       moreActions: "More actions",
     },
     footer: {
@@ -1464,7 +1468,8 @@ export const en = {
       },
       empty: {
         title: "No projects yet",
-        description: "Add a project to get started",
+        addProjectDescription: "Open a folder or repo",
+        importSessionDescription: "Continue a past agent session",
       },
     },
     workspace: {
@@ -1815,26 +1820,6 @@ export const en = {
       loading: "Loading daemon logs...",
       unavailable: "No daemon logs available.",
       loadFailed: "Unable to load daemon logs: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Add a project",
-        description: "Open a folder on your machine",
-      },
-      importSession: {
-        title: "Import session",
-        description: "Open a Claude Code, Codex or other session you started in a terminal",
-      },
-      setupProviders: {
-        title: "Setup providers",
-        description: "Configure Claude Code, Codex, and more",
-      },
-      pairDevice: {
-        title: "Pair device",
-        description: "Connect your phone to this daemon",
-      },
     },
   },
   projectPicker: {
@@ -2937,7 +2922,12 @@ export const en = {
         errorTitle: "Unable to load plugin logs",
         empty: "No plugin output yet",
       },
-      status: { running: "running", disabled: "disabled", failed: "failed" },
+      status: { running: "running", disabled: "disabled", failed: "failed", required: "required" },
+      required: {
+        label: "Required",
+        description: "Stop daemon if this plugin fails",
+        saving: "Saving…",
+      },
       actions: {
         menu: "Actions for {{name}}",
         settings: "Settings",
@@ -2956,6 +2946,8 @@ export const en = {
         enable: "Enabled {{name}}",
         disable: "Disabled {{name}}",
         remove: "Uninstalled {{name}}",
+        required: "Marked {{name}} as required",
+        unrequired: "{{name}} is no longer required",
         kept: "Kept {{name}}",
         globalEnabled: "Plugins enabled",
         globalDisabled: "Plugins disabled",
@@ -3265,6 +3257,7 @@ export const en = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Pure black",
           auto: "System",
         },
@@ -3291,6 +3284,12 @@ export const en = {
           title: "Footer",
           description:
             "Choose which rows appear at the bottom of the sidebar and in what order. Add project and the icon row always show",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "More menu",
         },
         moveUp: "Move up",
         moveDown: "Move down",
@@ -3985,6 +3984,8 @@ export const en = {
         saving: "Saving...",
         cancel: "Cancel",
       },
+      dangerZone: "Danger zone",
+      removeHint: "Removes this project from Paseo without deleting files on disk",
     },
   },
   externalProtocolPrompt: {

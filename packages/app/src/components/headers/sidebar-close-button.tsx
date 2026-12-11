@@ -48,11 +48,7 @@ export function SidebarCloseButton({
         accessibilityLabel={label}
         accessibilityState={accessibilityState}
       >
-        <ThemedX
-          size={iconButtonChromeGlyphSize("large")}
-          strokeWidth={1.5}
-          uniProps={mutedIconColorMapping}
-        />
+        <ThemedX size={iconButtonChromeGlyphSize("large")} uniProps={mutedIconColorMapping} />
       </HeaderToggleButton>
     </IconButtonChromeProvider>
   );

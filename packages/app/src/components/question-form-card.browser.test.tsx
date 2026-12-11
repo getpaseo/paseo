@@ -125,7 +125,10 @@ describe("QuestionFormCard other answers", () => {
     card.type("durian");
     card.submit();
 
-    expect(card.submittedAnswers()).toEqual({ Fruits: "Apple, Cherry, durian" });
+    expect(card.submittedAnswers()).toEqual({
+      Fruits: "Apple, Cherry, durian",
+      "Which fruits do you like?": "Apple, Cherry, durian",
+    });
   });
 
   it("keeps the typed other answer when options are checked afterwards (multi-select)", () => {
@@ -137,7 +140,10 @@ describe("QuestionFormCard other answers", () => {
 
     expect(card.otherInput().value).toBe("durian");
     card.submit();
-    expect(card.submittedAnswers()).toEqual({ Fruits: "Apple, Banana, durian" });
+    expect(card.submittedAnswers()).toEqual({
+      Fruits: "Apple, Banana, durian",
+      "Which fruits do you like?": "Apple, Banana, durian",
+    });
   });
 
   it("replaces the selected option with the typed other answer (single-select)", () => {
@@ -147,7 +153,10 @@ describe("QuestionFormCard other answers", () => {
     card.type("OpenCode");
     card.submit();
 
-    expect(card.submittedAnswers()).toEqual({ Provider: "OpenCode" });
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "OpenCode",
+      "Which provider?": "OpenCode",
+    });
   });
 
   it("clears the typed other answer on screen when an option is picked afterwards (single-select)", () => {
@@ -158,7 +167,10 @@ describe("QuestionFormCard other answers", () => {
 
     expect(card.otherInput().value).toBe("");
     card.submit();
-    expect(card.submittedAnswers()).toEqual({ Provider: "Codex" });
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "Codex",
+      "Which provider?": "Codex",
+    });
   });
 });
 
@@ -174,7 +186,39 @@ describe("QuestionFormCard explicit navigation", () => {
     card.check("Apple");
     expect(card.onRespond).not.toHaveBeenCalled();
     card.submit();
-    expect(card.submittedAnswers()).toEqual({ Provider: "Codex", Fruits: "Apple" });
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "Codex",
+      "Which provider?": "Codex",
+      Fruits: "Apple",
+      "Which fruits do you like?": "Apple",
+    });
+  });
+
+  it("keeps both answers when two questions share a header", () => {
+    const card = mountCard(
+      {
+        question: "Did the check pass?",
+        header: "Check",
+        options: [{ label: "Passed" }, { label: "Something failed" }],
+        multiSelect: false,
+      },
+      [
+        {
+          question: "Roll it out?",
+          header: "Check",
+          options: [{ label: "Yes" }, { label: "Not yet" }],
+          multiSelect: false,
+        },
+      ],
+    );
+    card.check("Passed");
+    act(() => card.view.getByRole("button", { name: "Next" }).click());
+    card.check("Not yet");
+    card.submit();
+    expect(card.submittedAnswers()).toMatchObject({
+      "Did the check pass?": "Passed",
+      "Roll it out?": "Not yet",
+    });
   });
 
   it("selects an option when its description is clicked without submitting", () => {
