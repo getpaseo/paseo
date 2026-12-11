@@ -50,6 +50,23 @@ describe("useMountedTabSet", () => {
     expect(mountedIds(result)).toEqual(["third", "second"]);
   });
 
+  it("does not count a retained tab twice against the recent tab cap", () => {
+    const { result, rerender } = renderHook(
+      ({ activeTabId }) =>
+        useMountedTabSet({
+          activeTabId,
+          allTabIds: ["recent", "retained", "new"],
+          retainedTabIds: new Set(["retained"]),
+          cap: 3,
+        }),
+      { initialProps: { activeTabId: "recent" } },
+    );
+
+    rerender({ activeTabId: "retained" });
+    rerender({ activeTabId: "new" });
+    expect(mountedIds(result)).toEqual(["new", "retained", "recent"]);
+  });
+
   it("keeps retained panels mounted beyond the normal cap", () => {
     const { result, rerender } = renderHook(
       ({ activeTabId }) =>

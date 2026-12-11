@@ -16,6 +16,7 @@ const RESIDENT_VIEWPORT_HEIGHT = 800;
 const residentWebviewsByBrowserId = new Map<string, HTMLElement>();
 const residentSurfacesByBrowserId = new Map<string, HTMLElement>();
 const residentWebviewSizesByBrowserId = new Map<string, { width: number; height: number }>();
+const paneOwnedSurfaces = new WeakMap<HTMLElement, HTMLElement>();
 const presentedSurfaces = new WeakSet<HTMLElement>();
 const pointerSuspensions = new Set<symbol>();
 
@@ -292,6 +293,36 @@ export function applyInactiveBrowserWebviewViewport(
   applyResidentWebviewStyle(webview, trimNonEmpty(browserId));
 }
 
+/** Mount a user-opened browser in its pane without moving an attached guest. */
+export function mountPaneBrowserWebview(
+  browserId: string,
+  webview: HTMLElement,
+  host: HTMLElement,
+): void {
+  const surface = host.ownerDocument.createElement("div");
+  surface.setAttribute(BROWSER_SURFACE_ATTRIBUTE, browserId);
+  Object.assign(surface.style, {
+    width: "100%",
+    height: "100%",
+    overflow: "hidden",
+  });
+  paneOwnedSurfaces.set(webview, surface);
+  residentWebviewsByBrowserId.set(browserId, webview);
+  residentSurfacesByBrowserId.set(browserId, surface);
+  surface.appendChild(webview);
+  host.appendChild(surface);
+}
+
+/** A retained pane owns visibility; never park its mounted guest in the document root. */
+export function setPaneBrowserWebviewVisible(webview: HTMLElement, visible: boolean): boolean {
+  const pane = paneOwnedSurfaces.get(webview);
+  if (!pane?.isConnected) return false;
+  if (visible) presentedSurfaces.add(pane);
+  else presentedSurfaces.delete(pane);
+  applySurfacePointerEvents(pane);
+  return true;
+}
+
 export function presentBrowserWebview(
   browserId: string,
   webview: HTMLElement,
@@ -305,6 +336,14 @@ export function presentBrowserWebview(
   }
   const ownerDocument = readDocument();
   if (!ownerDocument) {
+    return;
+  }
+  if (setPaneBrowserWebviewVisible(webview, true)) {
+    clearResidentWebviewParkingStyle(webview);
+    applyBrowserWebviewDimensions(
+      webview,
+      viewport.mode === "responsive" ? anchor.getBoundingClientRect() : viewport,
+    );
     return;
   }
   const surface = getBrowserSurface(normalizedBrowserId, ownerDocument);
