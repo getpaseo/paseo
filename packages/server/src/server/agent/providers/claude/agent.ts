@@ -7696,7 +7696,7 @@ function createAsyncMessageInput<T>(): AsyncMessageInput<T> {
   };
 }
 
-interface ClaudeSessionCandidate {
+export interface ClaudeSessionCandidate {
   path: string;
   mtime: Date;
   cacheKey: string;
@@ -7737,6 +7737,153 @@ async function pathExists(target: string): Promise<boolean> {
 interface ClaudeSessionDiscoveryOptions {
   rootIsProjectDir: boolean;
   logger: Logger;
+}
+
+function sortClaudeSessionCandidatesFallback(
+  candidates: readonly ClaudeSessionCandidate[],
+  limit: number,
+): ClaudeSessionCandidate[] {
+  return candidates
+    .slice()
+    .sort((a, b) => b.mtime.getTime() - a.mtime.getTime())
+    .slice(0, limit);
+}
+
+function siftDownClaudeSessionHeap(
+  heapTimes: Float64Array,
+  heapIndices: Uint32Array,
+  size: number,
+  startPos: number,
+  time: number,
+  index: number,
+): void {
+  let pos = startPos;
+  const half = size >>> 1;
+  while (pos < half) {
+    let child = (pos << 1) + 1;
+    let childTime = heapTimes[child]!;
+    let childIndex = heapIndices[child]!;
+    const right = child + 1;
+    if (right < size) {
+      const rightTime = heapTimes[right]!;
+      const rightIndex = heapIndices[right]!;
+      if (rightTime < childTime || (rightTime === childTime && rightIndex > childIndex)) {
+        child = right;
+        childTime = rightTime;
+        childIndex = rightIndex;
+      }
+    }
+    if (time < childTime || (time === childTime && index > childIndex)) {
+      break;
+    }
+    heapTimes[pos] = childTime;
+    heapIndices[pos] = childIndex;
+    pos = child;
+  }
+  heapTimes[pos] = time;
+  heapIndices[pos] = index;
+}
+
+function selectTopOneClaudeSessionCandidate(
+  candidates: readonly ClaudeSessionCandidate[],
+): ClaudeSessionCandidate[] {
+  let bestIndex = 0;
+  let bestTime = candidates[0]!.mtime.getTime();
+  if (Number.isNaN(bestTime)) {
+    return sortClaudeSessionCandidatesFallback(candidates, 1);
+  }
+  for (let i = 1; i < candidates.length; i += 1) {
+    const time = candidates[i]!.mtime.getTime();
+    if (time <= bestTime) continue;
+    if (Number.isNaN(time)) {
+      return sortClaudeSessionCandidatesFallback(candidates, 1);
+    }
+    bestTime = time;
+    bestIndex = i;
+  }
+  return [candidates[bestIndex]!];
+}
+
+function selectTopKClaudeSessionCandidatesHeap(
+  candidates: readonly ClaudeSessionCandidate[],
+  k: number,
+): ClaudeSessionCandidate[] {
+  const heapTimes = new Float64Array(k);
+  const heapIndices = new Uint32Array(k);
+  for (let i = 0; i < k; i += 1) {
+    const time = candidates[i]!.mtime.getTime();
+    if (Number.isNaN(time)) {
+      return sortClaudeSessionCandidatesFallback(candidates, k);
+    }
+    heapTimes[i] = time;
+    heapIndices[i] = i;
+  }
+  for (let i = (k >>> 1) - 1; i >= 0; i -= 1) {
+    siftDownClaudeSessionHeap(heapTimes, heapIndices, k, i, heapTimes[i]!, heapIndices[i]!);
+  }
+  let rootTime = heapTimes[0]!;
+  for (let i = k; i < candidates.length; i += 1) {
+    const time = candidates[i]!.mtime.getTime();
+    if (time <= rootTime) continue;
+    if (Number.isNaN(time)) {
+      return sortClaudeSessionCandidatesFallback(candidates, k);
+    }
+    siftDownClaudeSessionHeap(heapTimes, heapIndices, k, 0, time, i);
+    rootTime = heapTimes[0]!;
+  }
+  const result: ClaudeSessionCandidate[] = [];
+  for (let pos = k - 1; pos > 0; pos -= 1) {
+    result.push(candidates[heapIndices[0]!]!);
+    siftDownClaudeSessionHeap(heapTimes, heapIndices, pos, 0, heapTimes[pos]!, heapIndices[pos]!);
+  }
+  result.push(candidates[heapIndices[0]!]!);
+  result.reverse();
+  return result;
+}
+
+function selectTopKClaudeSessionCandidatesFull(
+  candidates: readonly ClaudeSessionCandidate[],
+  k: number,
+): ClaudeSessionCandidate[] {
+  const len = candidates.length;
+  const times = new Float64Array(len);
+  const indices: number[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const time = candidates[i]!.mtime.getTime();
+    if (Number.isNaN(time)) {
+      return sortClaudeSessionCandidatesFallback(candidates, k);
+    }
+    times[i] = time;
+    indices.push(i);
+  }
+  indices.sort((a, b) => times[b]! - times[a]! || a - b);
+  const result: ClaudeSessionCandidate[] = [];
+  for (let i = 0; i < k; i += 1) {
+    result.push(candidates[indices[i]!]!);
+  }
+  return result;
+}
+
+export function selectRecentClaudeSessionCandidates(
+  candidates: readonly ClaudeSessionCandidate[],
+  limit: number,
+): ClaudeSessionCandidate[] {
+  const len = candidates.length;
+  const maxResults = Math.floor(limit);
+  if (len === 0 || !(maxResults > 0)) {
+    return [];
+  }
+  if (len === 1) {
+    return [candidates[0]!];
+  }
+  const k = maxResults < len ? maxResults : len;
+  if (k === 1) {
+    return selectTopOneClaudeSessionCandidate(candidates);
+  }
+  if (k < len && k <= len >>> 1) {
+    return selectTopKClaudeSessionCandidatesHeap(candidates, k);
+  }
+  return selectTopKClaudeSessionCandidatesFull(candidates, k);
 }
 
 async function collectRecentClaudeSessions(
@@ -7806,7 +7953,7 @@ async function collectRecentClaudeSessions(
       `Cannot discover Claude sessions: access was denied to ${permissionErrors.length} paths and no transcripts could be discovered. ${permissionErrors[0]!.message}`,
     );
   }
-  return candidates.sort((a, b) => b.mtime.getTime() - a.mtime.getTime()).slice(0, limit);
+  return selectRecentClaudeSessionCandidates(candidates, limit);
 }
 
 const CLAUDE_SESSION_UUID_PATTERN =
