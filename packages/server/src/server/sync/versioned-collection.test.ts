@@ -174,72 +174,33 @@ describe("VersionedCollection", () => {
     expect(collection.readAfter(-1).reason).toBe("cursor_expired");
   });
 
-  test("skips fingerprinting on unchanged object references in replace and replaceAll", () => {
-    let fingerprintCalls = 0;
+  test("publishes in-place updates through replace and replaceAll", () => {
     const collection = new VersionedCollection<{ id: string; title: string }>({
       getId: (value) => value.id,
-      fingerprint: (value) => {
-        fingerprintCalls += 1;
-        return JSON.stringify(value);
-      },
     });
+    const item = { id: "a", title: "Alpha" };
+    expect(collection.replace(item)?.seq).toBe(1);
 
-    const a = { id: "a", title: "Alpha" };
-    const b = { id: "b", title: "Beta" };
-    const c = { id: "c", title: "Gamma" };
+    item.title = "Beta";
+    expect(collection.replace(item)?.seq).toBe(2);
 
-    expect(collection.replaceAll([a, b])).toEqual({
-      upserts: [
-        { seq: 1, value: a },
-        { seq: 2, value: b },
-      ],
+    item.title = "Gamma";
+    expect(collection.replaceAll([item])).toEqual({
+      upserts: [{ seq: 3, value: item }],
       removals: [],
-      headSeq: 2,
+      headSeq: 3,
     });
-    expect(fingerprintCalls).toBe(0);
-
-    // Identical references: zero fingerprint calls, no seq advance
-    expect(collection.replace(a)).toBeNull();
-    expect(collection.replaceAll([a, b])).toEqual({ upserts: [], removals: [], headSeq: 2 });
-    expect(fingerprintCalls).toBe(0);
-
-    // Different reference with identical content: computes previous + next fingerprint, returns null
-    expect(collection.replace({ id: "a", title: "Alpha" })).toBeNull();
-    expect(fingerprintCalls).toBe(2);
-
-    // Another equal-content replacement reuses cached previous fingerprint (only 1 call)
-    expect(collection.replace({ id: "a", title: "Alpha" })).toBeNull();
-    expect(fingerprintCalls).toBe(3);
-
-    // Changed content advances seq; replaceAll removes missing "b" and inserts "c"
-    const aUpdated = { id: "a", title: "Alpha 2" };
-    expect(collection.replaceAll([aUpdated, c])).toEqual({
-      upserts: [
-        { seq: 3, value: aUpdated },
-        { seq: 4, value: c },
-      ],
-      removals: [{ id: "b", seq: 5 }],
-      headSeq: 5,
-    });
-    expect(fingerprintCalls).toBe(4);
   });
 
-  test("supports custom isSameValue comparator and maxTombstones=0 edge case", () => {
-    let fingerprintCalls = 0;
+  test("supports a custom fingerprint and expires removals when maxTombstones is zero", () => {
     const collection = new VersionedCollection<{ id: string; payload: { n: number } }>({
       getId: (value) => value.id,
-      isSameValue: (prev, next) => prev.payload === next.payload,
-      fingerprint: (value) => {
-        fingerprintCalls += 1;
-        return JSON.stringify(value.payload);
-      },
+      fingerprint: (value) => JSON.stringify(value.payload),
       maxTombstones: 0,
     });
 
-    const payload = { n: 42 };
-    collection.replace({ id: "x", payload });
-    expect(collection.replace({ id: "x", payload })).toBeNull();
-    expect(fingerprintCalls).toBe(0);
+    expect(collection.replace({ id: "x", payload: { n: 42 } })?.seq).toBe(1);
+    expect(collection.replace({ id: "x", payload: { n: 42 } })).toBeNull();
 
     // Removing with maxTombstones=0 expires immediately
     expect(collection.remove("x")).toEqual({ kind: "remove", seq: 2, id: "x" });

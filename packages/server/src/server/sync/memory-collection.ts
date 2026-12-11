@@ -107,24 +107,11 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
   });
   const entryId = (entry: Entry<TItem, TMeta>): string =>
     entry.kind === "meta" ? META_ID : `${ITEM_PREFIX}${entry.id}`;
-  const entryFingerprint = (entry: Entry<TItem, TMeta>): string =>
-    entry.kind === "meta" ? JSON.stringify(entry.meta) : JSON.stringify(entry.item);
-  const isSameEntry = (previous: Entry<TItem, TMeta>, next: Entry<TItem, TMeta>): boolean => {
-    if (previous === next) return true;
-    if (previous.kind === "meta") return next.kind === "meta" && previous.meta === next.meta;
-    return next.kind === "item" && previous.item === next.item;
-  };
-
   const createPartition = (key: string, args: TArgs): Part => ({
     key,
     args,
     epoch: randomUUID(),
-    entries: new VersionedCollection({
-      getId: entryId,
-      fingerprint: entryFingerprint,
-      isSameValue: isSameEntry,
-      maxTombstones: options.maxTombstones,
-    }),
+    entries: new VersionedCollection({ getId: entryId, maxTombstones: options.maxTombstones }),
     subscribers: new Set(),
     loaded: false,
     dirty: false,

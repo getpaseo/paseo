@@ -32,7 +32,7 @@ export type PublishedChange<T> =
 
 interface StoredValue<T> extends VersionedValue<T> {
   id: string;
-  fingerprint: string | undefined;
+  fingerprint: string;
   seen: number;
   prev: StoredValue<T> | null;
   next: StoredValue<T> | null;
@@ -48,7 +48,6 @@ interface StoredTombstone {
 interface VersionedCollectionOptions<T> {
   getId(value: T): string;
   fingerprint?(value: T): string;
-  isSameValue?(previous: T, next: T): boolean;
   maxTombstones?: number;
 }
 
@@ -62,7 +61,6 @@ export class VersionedCollection<T> {
   private tombstonesTail: StoredTombstone | null = null;
   private readonly getId: (value: T) => string;
   private readonly fingerprint: (value: T) => string;
-  private readonly isSameValue?: (previous: T, next: T) => boolean;
   private readonly maxTombstones: number;
   private expiredThroughSeq = 0;
   private nextSeq = 0;
@@ -71,7 +69,6 @@ export class VersionedCollection<T> {
   constructor(options: VersionedCollectionOptions<T>) {
     this.getId = options.getId;
     this.fingerprint = options.fingerprint ?? ((value) => JSON.stringify(value));
-    this.isSameValue = options.isSameValue;
     this.maxTombstones = options.maxTombstones ?? 5_000;
   }
 
@@ -84,7 +81,7 @@ export class VersionedCollection<T> {
   }
 
   replace(value: T): Extract<PublishedChange<T>, { kind: "upsert" }> | null {
-    return this.replaceWithId(this.getId(value), value);
+    return this.replaceWithId(this.getId(value), value, 0);
   }
 
   remove(id: string): Extract<PublishedChange<T>, { kind: "remove" }> | null {
@@ -98,52 +95,12 @@ export class VersionedCollection<T> {
     let retainedCount = 0;
     const upserts: VersionedValue<T>[] = [];
     const removals: VersionedRemoval[] = [];
-    const isSameValue = this.isSameValue;
 
     for (const value of values) {
       const id = this.getId(value);
-      const previous = this.valuesById.get(id);
-      if (previous !== undefined) {
-        if (previous.seen !== mark) {
-          previous.seen = mark;
-          retainedCount += 1;
-        }
-        if (isSameValue ? isSameValue(previous.value, value) : previous.value === value) {
-          continue;
-        }
-        const previousFingerprint = (previous.fingerprint ??= this.fingerprint(previous.value));
-        const fingerprint = this.fingerprint(value);
-        if (previousFingerprint === fingerprint) continue;
-
-        const seq = this.advance();
-        previous.seq = seq;
-        previous.fingerprint = fingerprint;
-        previous.value = value;
-        this.moveValueToTail(previous);
-        upserts.push({ seq, value });
-        continue;
-      }
-
-      const seq = this.advance();
-      const node: StoredValue<T> = {
-        id,
-        seq,
-        fingerprint: undefined,
-        seen: mark,
-        value,
-        prev: null,
-        next: null,
-      };
-      this.appendValue(node);
-      this.valuesById.set(id, node);
-      retainedCount += 1;
-
-      const tombstone = this.tombstonesById.get(id);
-      if (tombstone) {
-        this.unlinkTombstone(tombstone);
-        this.tombstonesById.delete(id);
-      }
-      upserts.push({ seq, value });
+      if (this.valuesById.get(id)?.seen !== mark) retainedCount += 1;
+      const change = this.replaceWithId(id, value, mark);
+      if (change) upserts.push({ seq: change.seq, value: change.value });
     }
 
     if (retainedCount < this.valuesById.size) {
@@ -183,15 +140,13 @@ export class VersionedCollection<T> {
   private replaceWithId(
     id: string,
     value: T,
+    mark: number,
   ): Extract<PublishedChange<T>, { kind: "upsert" }> | null {
+    const fingerprint = this.fingerprint(value);
     const previous = this.valuesById.get(id);
     if (previous !== undefined) {
-      if (this.isSameValue ? this.isSameValue(previous.value, value) : previous.value === value) {
-        return null;
-      }
-      const previousFingerprint = (previous.fingerprint ??= this.fingerprint(previous.value));
-      const fingerprint = this.fingerprint(value);
-      if (previousFingerprint === fingerprint) return null;
+      previous.seen = mark;
+      if (previous.fingerprint === fingerprint) return null;
 
       const seq = this.advance();
       previous.seq = seq;
@@ -205,8 +160,8 @@ export class VersionedCollection<T> {
     const node: StoredValue<T> = {
       id,
       seq,
-      fingerprint: undefined,
-      seen: 0,
+      fingerprint,
+      seen: mark,
       value,
       prev: null,
       next: null,
