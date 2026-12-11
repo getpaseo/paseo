@@ -99,6 +99,7 @@ export const ja: TranslationResources = {
       workspacePlaceholder: "ワークスペースを検索...",
       actionPlaceholder: "アクションを検索...",
       searchingFiles: "ファイルを検索中...",
+      searchingArchived: "アーカイブを検索中…",
       clearSearch: "検索をクリア",
       noMatches: "一致なし",
       actions: "アクション",

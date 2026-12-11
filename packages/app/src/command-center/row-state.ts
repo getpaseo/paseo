@@ -38,12 +38,16 @@ export function useCommandCenterPointerHover(): boolean {
  * The characters of `text` the query marks. A keystroke that leaves them the same does not
  * re-render the text.
  */
-export function useQueryHighlightRanges(text: string): readonly MatchRange[] {
+export function useQueryHighlightRanges(
+  text: string,
+  options?: { typoTolerant?: boolean },
+): readonly MatchRange[] {
   const interaction = useContext(RowStateContext);
+  const typoTolerant = options?.typoTolerant ?? false;
   const selectRanges = useCallback(
     (snapshot: ReturnType<CommandCenterInteraction["getSnapshot"]>) =>
-      findHighlightRanges(snapshot.query, text),
-    [text],
+      findHighlightRanges(snapshot.query, text, typoTolerant ? { typoTolerant: true } : undefined),
+    [text, typoTolerant],
   );
   return useSyncExternalStoreWithSelector(
     interaction.subscribe,

@@ -60,9 +60,14 @@ function agentSearchFields(
   return { visible: [workspace.title, workspace.subtitle, agent.title], hidden: [] };
 }
 
-function scoreCandidate(query: string, fields: CommandCenterSearchFields): Candidate | null {
-  const score = scoreSearchFields(query, fields);
-  const matchClass = searchFieldsMatchClass(query, fields);
+function scoreCandidate(
+  query: string,
+  fields: CommandCenterSearchFields,
+  typoTolerant: boolean,
+): Candidate | null {
+  const options = typoTolerant ? { typoTolerant: true } : undefined;
+  const score = scoreSearchFields(query, fields, options);
+  const matchClass = searchFieldsMatchClass(query, fields, options);
   return score && matchClass ? { matchClass, score } : null;
 }
 
@@ -102,10 +107,14 @@ interface AgentMatch extends Candidate {
  * text, so a query split across the two finds it. Agents arrive most recent first, so a tie
  * keeps the newer one.
  */
-function agentMatch(workspace: CommandCenterWorkspaceResult, query: string): AgentMatch | null {
+function agentMatch(
+  workspace: CommandCenterWorkspaceResult,
+  query: string,
+  typoTolerant: boolean,
+): AgentMatch | null {
   let best: AgentMatch | null = null;
   for (const agent of workspace.agents) {
-    const candidate = scoreCandidate(query, agentSearchFields(workspace, agent));
+    const candidate = scoreCandidate(query, agentSearchFields(workspace, agent), typoTolerant);
     if (candidate && (!best || compareCandidates(candidate, best) < 0)) {
       best = { agent, ...candidate };
     }
@@ -113,10 +122,15 @@ function agentMatch(workspace: CommandCenterWorkspaceResult, query: string): Age
   return best;
 }
 
+export interface WorkspaceRankOptions {
+  keepUnmatched?: boolean;
+  typoTolerant?: boolean;
+}
+
 export type WorkspaceRanker = (
   workspaces: readonly CommandCenterWorkspaceResult[],
   query: string,
-  options?: { keepUnmatched?: boolean },
+  options?: WorkspaceRankOptions,
 ) => readonly CommandCenterWorkspaceResult[];
 
 /**
@@ -161,15 +175,28 @@ export function createWorkspaceRanker(): WorkspaceRanker {
 
   const rankings = new WeakMap<
     readonly CommandCenterWorkspaceResult[],
-    { query: string; keepUnmatched: boolean; ranked: readonly CommandCenterWorkspaceResult[] }
+    {
+      query: string;
+      keepUnmatched: boolean;
+      typoTolerant: boolean;
+      ranked: readonly CommandCenterWorkspaceResult[];
+    }
   >();
 
   return (workspaces, query, options = {}) => {
     const keepUnmatched = options.keepUnmatched ?? false;
+    const typoTolerant = options.typoTolerant ?? false;
     const last = rankings.get(workspaces);
-    if (last && last.query === query && last.keepUnmatched === keepUnmatched) return last.ranked;
-    const ranked = rank(workspaces, query, keepUnmatched);
-    rankings.set(workspaces, { query, keepUnmatched, ranked });
+    if (
+      last &&
+      last.query === query &&
+      last.keepUnmatched === keepUnmatched &&
+      last.typoTolerant === typoTolerant
+    ) {
+      return last.ranked;
+    }
+    const ranked = rank(workspaces, query, keepUnmatched, typoTolerant);
+    rankings.set(workspaces, { query, keepUnmatched, typoTolerant, ranked });
     return ranked;
   };
 
@@ -177,6 +204,7 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     workspaces: readonly CommandCenterWorkspaceResult[],
     query: string,
     keepUnmatched: boolean,
+    typoTolerant: boolean,
   ): CommandCenterWorkspaceResult[] {
     if (!query.trim()) return [...workspaces].sort(compareByRecency);
 
@@ -185,9 +213,9 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     for (const workspace of workspaces) {
       const changeRequestHit =
         changeRequestNumber !== null && workspace.changeRequestNumber === changeRequestNumber;
-      const own = scoreCandidate(query, ownSearchFields(workspace));
+      const own = scoreCandidate(query, ownSearchFields(workspace), typoTolerant);
       // A change-request hit is the workspace's own answer to the query.
-      const throughAgent = changeRequestHit ? null : agentMatch(workspace, query);
+      const throughAgent = changeRequestHit ? null : agentMatch(workspace, query, typoTolerant);
       // An agent is named only when it matches in a closer class than the workspace's own text.
       if (
         throughAgent &&

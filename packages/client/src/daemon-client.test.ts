@@ -12530,4 +12530,45 @@ describe("agent queue RPCs and observation", () => {
       }),
     );
   });
+
+  test("listArchivedWorkspaces aborts pre-aborted and in-flight requests via AbortSignal", async () => {
+    const { client, transport } = await connectQueueClient({ workspaceArchiveList: true });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      client.listArchivedWorkspaces({ limit: 20, query: "billing", signal: preAborted.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(transport.sent).toHaveLength(0);
+
+    const controller = new AbortController();
+    const pending = client.listArchivedWorkspaces({
+      limit: 20,
+      query: "billing",
+      includeBackground: true,
+      signal: controller.signal,
+    });
+    const sentFrame = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toEqual({
+        type: "workspace.archive.list.request",
+        requestId: expect.any(String),
+        limit: 20,
+        query: "billing",
+        includeBackground: true,
+      });
+      return sent;
+    });
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+
+    // A late wire response after abort is harmlessly ignored.
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "workspace.archive.list.response",
+        payload: { requestId: sentFrame.requestId, workspaces: [], hasMore: false },
+      }),
+    );
+  });
 });

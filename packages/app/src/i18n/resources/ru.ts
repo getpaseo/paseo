@@ -99,6 +99,7 @@ export const ru: TranslationResources = {
       workspacePlaceholder: "Поиск рабочих пространств...",
       actionPlaceholder: "Поиск действий...",
       searchingFiles: "Поиск файлов...",
+      searchingArchived: "Поиск в архиве…",
       clearSearch: "Очистить поиск",
       noMatches: "Нет совпадений",
       actions: "Действия",
