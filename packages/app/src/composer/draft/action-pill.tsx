@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { Button } from "@/components/ui/button";
-import { composerPillStyles } from "@/composer/pill-styles";
+import { pillStyles } from "@/components/ui/pill";
 
 interface ComposerDraftActionPillProps {
   testID: string;
@@ -25,8 +25,8 @@ export function ComposerDraftActionPill({
       accessibilityLabel={label}
       onPress={onPress}
       disabled={disabled}
-      style={composerPillStyles.body}
-      textStyle={composerPillStyles.label}
+      style={pillStyles.body}
+      textStyle={pillStyles.label}
       leftIcon={icon}
     >
       {label}

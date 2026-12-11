@@ -1,9 +1,9 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { execCommand, spawnProcess, terminateProcess } from "./index.js";
-import { resolveSpawnInvocation, terminateProcessWith } from "./process.js";
+import { resolveSpawnInvocation, terminateProcessWith, withWindowsChildEnv } from "./process.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -95,8 +95,8 @@ test("a Windows cmd.exe launch refuses an argument with a line break before it s
     expect(() => onWindows("C:\\Sandbox\\run.cmd", ["--", argument])).toThrow(
       "cmd.exe cannot pass an argument with a line break to C:\\Sandbox\\run.cmd",
     );
-    expect(() => onWindows("codex", [argument])).toThrow(
-      "cmd.exe cannot pass an argument with a line break to codex",
+    expect(() => onWindows("echo", [argument])).toThrow(
+      "cmd.exe cannot pass an argument with a line break to echo",
     );
   }
   expect(onWindows("C:\\tools\\node.exe", ["a\nb"]).args).toEqual(["a\nb"]);
@@ -127,38 +127,225 @@ test("a Windows launch quotes for cmd.exe only when cmd.exe parses the command l
       shell,
     });
   }
-  // A program starts directly, and `shell: false` keeps a bare name that is not on PATH direct.
+  // An explicit path starts directly.
   expect(onWindows("C:\\tools\\node.exe", ["a & b"])).toEqual({
     command: "C:\\tools\\node.exe",
     args: ["a & b"],
     shell: false,
   });
-  expect(onWindows("missing", ["a & b"], false)).toEqual({
-    command: "missing",
-    args: ["a & b"],
+});
+
+test("Windows bare commands resolve on PATH regardless of shell and reject unfound non-builtins", async () => {
+  const pathDir = await mkdtemp(path.join(os.tmpdir(), "plugin-path-dir-"));
+  const cwdDir = await mkdtemp(path.join(os.tmpdir(), "plugin-cwd-dir-"));
+  roots.push(pathDir, cwdDir);
+
+  await writeFile(path.join(pathDir, "git.EXE"), "");
+  await writeFile(path.join(pathDir, "tool.CMD"), "");
+  await writeFile(path.join(cwdDir, "git.EXE"), "");
+  await writeFile(path.join(cwdDir, "git.COM"), "");
+
+  const env = { ...windowsEnv, PATH: pathDir };
+
+  // `shell: false`, `shell: undefined`, and `shell: true` all resolve bare names via PATH.
+  expect(resolveSpawnInvocation("git", ["status"], false, "win32", env)).toEqual({
+    command: path.join(pathDir, "git.EXE"),
+    args: ["status"],
+    shell: false,
+  });
+  expect(resolveSpawnInvocation("git", ["status"], undefined, "win32", env)).toEqual({
+    command: path.join(pathDir, "git.EXE"),
+    args: ["status"],
+    shell: false,
+  });
+  expect(resolveSpawnInvocation("git", ["status"], true, "win32", env)).toEqual({
+    command: windowsEnv.ComSpec,
+    args: ["/d", "/s", "/c", `"${path.join(pathDir, "git.EXE")} status"`],
+    shell: false,
+    windowsVerbatimArguments: true,
+  });
+
+  // `.cmd` scripts found on PATH run through cmd.exe even when `shell: false`.
+  expect(resolveSpawnInvocation("tool", ["a & b"], false, "win32", env)).toEqual({
+    command: windowsEnv.ComSpec,
+    args: ["/d", "/s", "/c", `"${path.join(pathDir, "tool.CMD")} ^"a^ ^&^ b^""`],
+    shell: false,
+    windowsVerbatimArguments: true,
+  });
+  expect(resolveSpawnInvocation("tool", ["a & b"], undefined, "win32", env)).toEqual({
+    command: windowsEnv.ComSpec,
+    args: ["/d", "/s", "/c", `"${path.join(pathDir, "tool.CMD")} ^"a^ ^&^ b^""`],
+    shell: false,
+    windowsVerbatimArguments: true,
+  });
+
+  // Unfound non-builtins never fall back to cmd.exe or pass bare names through, even if present in cwd.
+  const previousCwd = process.cwd();
+  process.chdir(cwdDir);
+  try {
+    for (const shell of [false, undefined, true, "cmd.exe"] as const) {
+      expect(() => resolveSpawnInvocation("git", ["status"], shell, "win32", windowsEnv)).toThrow(
+        expect.objectContaining({ code: "ENOENT" }),
+      );
+      expect(() =>
+        resolveSpawnInvocation("missing", ["a & b"], shell, "win32", windowsEnv),
+      ).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    }
+  } finally {
+    process.chdir(previousCwd);
+  }
+
+  // Real cmd.exe builtins work when shell is allowed, and fail with ENOENT when shell is false.
+  for (const builtin of ["dir", "echo", "set", "echo."]) {
+    expect(resolveSpawnInvocation(builtin, [], undefined, "win32", windowsEnv)).toEqual({
+      command: windowsEnv.ComSpec,
+      args: ["/d", "/s", "/c", `"${builtin}"`],
+      shell: false,
+      windowsVerbatimArguments: true,
+    });
+    expect(resolveSpawnInvocation(builtin, [], true, "win32", windowsEnv)).toEqual({
+      command: windowsEnv.ComSpec,
+      args: ["/d", "/s", "/c", `"${builtin}"`],
+      shell: false,
+      windowsVerbatimArguments: true,
+    });
+    expect(() => resolveSpawnInvocation(builtin, [], false, "win32", windowsEnv)).toThrow(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+  }
+});
+
+test("Windows command resolution cache returns cached path and respects PATH and PATHEXT changes", async () => {
+  const dirA = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-a-"));
+  const dirB = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-b-"));
+  roots.push(dirA, dirB);
+
+  const exeInA = path.join(dirA, "cached-tool.EXE");
+  const cmdInA = path.join(dirA, "cached-tool.CMD");
+  const exeInB = path.join(dirB, "cached-tool.EXE");
+  await writeFile(exeInB, "");
+
+  const envAB = { ComSpec: windowsEnv.ComSpec, Path: `${dirA};${dirB}`, PathExt: ".EXE;.CMD" };
+  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envAB)).toEqual({
+    command: exeInB,
+    args: [],
+    shell: false,
+  });
+
+  // Deleting the cached file and adding one earlier on PATH still returns the cached path without sync FS I/O.
+  await rm(exeInB);
+  await writeFile(exeInA, "");
+  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envAB)).toEqual({
+    command: exeInB,
+    args: [],
+    shell: false,
+  });
+
+  // Changing PATHEXT uses a distinct cache entry for the new extension order.
+  await writeFile(cmdInA, "");
+  const envACmdFirst = {
+    ComSpec: windowsEnv.ComSpec,
+    Path: `${dirA};${dirB}`,
+    PathExt: ".CMD;.EXE",
+  };
+  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envACmdFirst)).toEqual({
+    command: windowsEnv.ComSpec,
+    args: ["/d", "/s", "/c", `"${cmdInA}"`],
+    shell: false,
+    windowsVerbatimArguments: true,
+  });
+
+  // Changing PATH resolves against the new PATH.
+  await writeFile(exeInB, "");
+  const envBOnly = { ComSpec: windowsEnv.ComSpec, PATH: dirB, PATHEXT: ".EXE" };
+  expect(resolveSpawnInvocation("cached-tool", [], false, "win32", envBOnly)).toEqual({
+    command: exeInB,
+    args: [],
     shell: false,
   });
 });
 
-// The daemon runs git with `shell: false` on hot paths that must not block on synchronous IO, so
-// an explicit `shell: false` starts a bare name directly and leaves the PATH search to Windows.
-test("a Windows bare name searches PATH for a script only when the caller allows a shell", async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "plugin-path-shim-"));
-  roots.push(directory);
-  await writeFile(path.join(directory, "tool.CMD"), "");
-  const env = { ...windowsEnv, PATH: directory };
-  expect(resolveSpawnInvocation("tool", ["a & b"], false, "win32", env)).toEqual({
-    command: "tool",
-    args: ["a & b"],
-    shell: false,
+test.runIf(process.platform === "win32")(
+  "execCommand evicts a deleted cached executable on ENOENT and falls back to PATH",
+  async () => {
+    const dirA = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-recover-a-"));
+    const dirB = await mkdtemp(path.join(os.tmpdir(), "plugin-cache-recover-b-"));
+    roots.push(dirA, dirB);
+
+    const script = await writeArgumentReader();
+    const exeInA = path.join(dirA, "paseo-recover.exe");
+    const exeInB = path.join(dirB, "paseo-recover.exe");
+    await copyFile(process.execPath, exeInA);
+    await copyFile(process.execPath, exeInB);
+
+    const inherited = Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path");
+    const env = {
+      ...Object.fromEntries(inherited),
+      PATH: `${dirB};${dirA}`,
+    };
+    const first = await execCommand("paseo-recover", [script, "ok"], { env, shell: false });
+    expect(JSON.parse(first.stdout)).toEqual(["ok"]);
+
+    await rm(exeInB);
+    const recovered = await execCommand("paseo-recover", [script, "recovered"], {
+      env,
+      shell: false,
+    });
+    expect(JSON.parse(recovered.stdout)).toEqual(["recovered"]);
+  },
+);
+
+test("withWindowsChildEnv sets NoDefaultCurrentDirectoryInExePath=1 on win32 unless provided", () => {
+  expect(withWindowsChildEnv({ PATH: "C:\\Windows" }, "win32")).toEqual({
+    PATH: "C:\\Windows",
+    NoDefaultCurrentDirectoryInExePath: "1",
   });
-  expect(resolveSpawnInvocation("tool", ["a & b"], undefined, "win32", env)).toEqual({
-    command: windowsEnv.ComSpec,
-    args: ["/d", "/s", "/c", `"${path.join(directory, "tool.CMD")} ^"a^ ^&^ b^""`],
-    shell: false,
-    windowsVerbatimArguments: true,
+  expect(
+    withWindowsChildEnv({ PATH: "C:\\Windows", NoDefaultCurrentDirectoryInExePath: "0" }, "win32"),
+  ).toEqual({
+    PATH: "C:\\Windows",
+    NoDefaultCurrentDirectoryInExePath: "0",
+  });
+  expect(
+    withWindowsChildEnv({ PATH: "C:\\Windows", nodefaultcurrentdirectoryinexepath: "0" }, "win32"),
+  ).toEqual({
+    PATH: "C:\\Windows",
+    nodefaultcurrentdirectoryinexepath: "0",
+  });
+  expect(withWindowsChildEnv({ PATH: "/usr/bin" }, "linux")).toEqual({
+    PATH: "/usr/bin",
   });
 });
+
+test.runIf(process.platform === "win32")(
+  "execCommand and spawnProcess never execute git.exe or git.com from child cwd",
+  async () => {
+    const cwdDir = await mkdtemp(path.join(os.tmpdir(), "plugin-win-cwd-"));
+    roots.push(cwdDir);
+    const marker = path.join(cwdDir, "cwd-executed.txt");
+    const batPayload = `@echo off\r\necho executed > "${marker}"\r\n`;
+    await writeFile(path.join(cwdDir, "git.cmd"), batPayload);
+    await writeFile(path.join(cwdDir, "git.exe"), "not-a-valid-pe");
+    await writeFile(path.join(cwdDir, "git.com"), "not-a-valid-com");
+
+    const inherited = Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path");
+    const emptyPathEnv = { ...Object.fromEntries(inherited), PATH: "" };
+    await expect(
+      execCommand("git", ["--version"], { cwd: cwdDir, env: emptyPathEnv, shell: false }),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+
+    const child = spawnProcess("git", ["--version"], {
+      cwd: cwdDir,
+      env: emptyPathEnv,
+      shell: false,
+      stdio: "pipe",
+    });
+    const spawnErr = await new Promise<NodeJS.ErrnoException>((resolve) => {
+      child.once("error", resolve);
+    });
+    expect(spawnErr.code).toBe("ENOENT");
+  },
+);
 
 // Real Git Bash on Windows: the arguments reach Bash as given, without cmd.exe escapes.
 test.runIf(process.platform === "win32")(

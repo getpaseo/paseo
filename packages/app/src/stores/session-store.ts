@@ -146,6 +146,8 @@ export interface WorkspaceDescriptor {
   statusEnteredAt: Date | null;
   /** What the workspace's agents wait on in total. Absent from older daemons. */
   waitingOn?: number;
+  /** The active heartbeats on the workspace's agents. Absent from older daemons. */
+  heartbeatCount?: number;
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
@@ -194,6 +196,7 @@ export function normalizeWorkspaceDescriptor(
     status: payload.status,
     statusEnteredAt,
     waitingOn: payload.waitingOn,
+    heartbeatCount: payload.heartbeatCount,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),

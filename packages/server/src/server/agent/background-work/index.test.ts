@@ -48,6 +48,42 @@ describe("AgentBackgroundWorkStore", () => {
     expect(store.summary("agent-a")).toBeUndefined();
   });
 
+  test("counts the heartbeats among daemon work, apart from what counts as running", () => {
+    const store = new AgentBackgroundWorkStore();
+    const stop = async () => {};
+    const heartbeat = (id: string) => ({
+      agentId: "agent-a",
+      namespace: "heartbeat" as const,
+      id,
+      kind: "heartbeat",
+      description: null,
+      startedAt: T0,
+      countsAsRunning: false,
+      stop,
+    });
+    store.apply("agent-a", [{ id: "bash-1", kind: "shell", description: null }], T0);
+    store.setDaemonBackgroundWork(heartbeat("hb-1"));
+    store.setDaemonBackgroundWork(heartbeat("hb-2"));
+    store.setDaemonBackgroundWork({
+      agentId: "agent-a",
+      namespace: "change-request-watch",
+      id: "pr-1",
+      kind: "change-request-watch",
+      description: null,
+      startedAt: T0,
+      countsAsRunning: false,
+      stop,
+    });
+
+    expect(store.summary("agent-a")).toEqual({ count: 4, runningCount: 1, heartbeatCount: 2 });
+
+    store.removeDaemonBackgroundWork({ agentId: "agent-a", namespace: "heartbeat", id: "hb-1" });
+    expect(store.summary("agent-a")).toEqual({ count: 3, runningCount: 1, heartbeatCount: 1 });
+
+    store.removeDaemonBackgroundWork({ agentId: "agent-a", namespace: "heartbeat", id: "hb-2" });
+    expect(store.summary("agent-a")).toEqual({ count: 2, runningCount: 1 });
+  });
+
   test("keeps the first occurrence of a duplicated id", () => {
     const store = new AgentBackgroundWorkStore();
 

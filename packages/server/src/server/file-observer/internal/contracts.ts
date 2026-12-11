@@ -28,6 +28,7 @@ export interface ObservationBackend {
 
 export interface ObservationHost {
   root: string;
+  precision: "exact" | "changes";
   metrics: ObserverMetrics;
   isActive(): boolean;
   isIgnored(path: string): boolean;
