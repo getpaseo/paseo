@@ -104,6 +104,15 @@ export interface LoopbackAgentEndpoint {
   getTerminalActivityUrl(): string | null;
 }
 
+/**
+ * Terminal activity hooks send small uncompressed JSON payloads over loopback,
+ * so body inflation is disabled on this unauthenticated route. `/mcp/agents`
+ * keeps standard `express.json()` parsing for general MCP HTTP clients.
+ */
+export function createTerminalActivityJsonParser(): express.RequestHandler {
+  return express.json({ inflate: false });
+}
+
 export function createLoopbackAgentEndpoint(
   options: LoopbackAgentEndpointOptions,
 ): LoopbackAgentEndpoint {
@@ -153,7 +162,7 @@ export function createLoopbackAgentEndpoint(
     internalApp.delete("/mcp/agents", parseJson, options.handleAgentMcpRequest);
     internalApp.post(
       "/api/terminal-activity",
-      express.json({ inflate: false }),
+      createTerminalActivityJsonParser(),
       options.handleTerminalActivityRequest,
     );
 

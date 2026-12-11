@@ -47,6 +47,7 @@ import {
 export { parseListenString, formatListenTarget, type ListenTarget } from "./listeners.js";
 import {
   createLoopbackAgentEndpoint,
+  createTerminalActivityJsonParser,
   isLoopbackRemoteAddress,
   type LoopbackAgentEndpoint,
 } from "./loopback-agent-endpoint.js";
@@ -887,7 +888,7 @@ async function assemblePaseoDaemon({
   // Local, harmless, and token-gated; deliberately skips daemon auth.
   app.post(
     "/api/terminal-activity",
-    express.json({ inflate: false }),
+    createTerminalActivityJsonParser(),
     handleTerminalActivityRequest,
   );
 
