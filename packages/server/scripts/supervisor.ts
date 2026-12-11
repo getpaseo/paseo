@@ -5,6 +5,7 @@ import {
   type RotatingFileStream,
 } from "rotating-file-stream";
 import { signalProcessTree } from "../src/utils/tree-kill.js";
+import { isDaemonStartupErrorMessage } from "../src/server/daemon-startup-error.js";
 
 const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
 const WORKER_TERMINATION_GRACE_MS = 10_000;
@@ -389,8 +390,13 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     });
 
     child.on("message", (msg: unknown) => {
+      if (child !== currentChild) return;
+      if (isDaemonStartupErrorMessage(msg)) {
+        if (!reachedReady && process.connected) process.send?.(msg, () => {});
+        return;
+      }
       const lifecycleMessage = parseLifecycleMessage(msg);
-      if (!lifecycleMessage || child !== currentChild) {
+      if (!lifecycleMessage) {
         return;
       }
 
