@@ -1660,4 +1660,62 @@ describe("voice-only speak MCP delivery", () => {
     },
     30_000,
   );
+
+  test("second client arming voice mode on an agent another client already armed", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-home-"));
+    const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-static-"));
+    const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-cwd-"));
+    const port = await getAvailablePort();
+    const baseClients = createTestAgentClients();
+    const daemon = await createPaseoDaemon(
+      {
+        listen: `127.0.0.1:${port}`,
+        paseoHome,
+        corsAllowedOrigins: [],
+        hostnames: true,
+        mcpEnabled: true,
+        mcpInjectIntoAgents: false,
+        staticDir,
+        mcpDebug: false,
+        agentClients: {
+          ...baseClients,
+          claude: new VoiceRecordingAgentClient(baseClients.claude!, [], true),
+        },
+        agentStoragePath: path.join(paseoHome, "agents"),
+      },
+      pino({ level: "silent" }),
+      { speechService: createFakeVoiceSpeechService([]) },
+    );
+    await daemon.start();
+    const clientA = new DaemonClient({ url: `ws://127.0.0.1:${port}/ws` });
+    const clientB = new DaemonClient({ url: `ws://127.0.0.1:${port}/ws` });
+    try {
+      await clientA.connect();
+      await clientB.connect();
+      const agent = await daemon.agentManager.createAgent(
+        {
+          provider: "claude",
+          cwd: agentCwd,
+          model: "claude-test-model",
+          modeId: "bypassPermissions",
+        },
+        undefined,
+        { workspaceId: undefined },
+      );
+
+      await clientA.setVoiceMode(true, agent.id);
+      await expect(clientB.setVoiceMode(true, agent.id)).resolves.toMatchObject({
+        enabled: true,
+        agentId: agent.id,
+        accepted: true,
+      });
+    } finally {
+      await clientA.close();
+      await clientB.close();
+      await daemon.stop();
+      await rm(paseoHome, { recursive: true, force: true });
+      await rm(staticDir, { recursive: true, force: true });
+      await rm(agentCwd, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
