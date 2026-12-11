@@ -93,30 +93,54 @@ describe("OS loopback socket owner verification", () => {
     expect(disposedCount).toBe(1);
   });
 
+  test("looks up macOS socket owners with the system lsof instead of PATH", async () => {
+    const commands: string[] = [];
+    const verify = createOsSocketOwnerVerifier({
+      platform: "darwin",
+      getCurrentUid: () => 501,
+      execFile: async (command) => {
+        commands.push(command);
+        if (command !== "/usr/sbin/lsof") {
+          throw new Error("spawn ENOEXEC");
+        }
+        return { stdout: ["p1234", "u501", "n127.0.0.1:50000->127.0.0.1:8080"].join("\n") };
+      },
+    });
+
+    expect(await verify({ clientPort: 50000, serverPort: 8080 })).toBe(true);
+    expect(commands).toEqual(["/usr/sbin/lsof"]);
+  });
+
   test.runIf(process.platform === "darwin")(
     "admits the current user's loopback connection when PATH shadows lsof with a broken binary",
     async () => {
       const dir = await mkdtemp(join(tmpdir(), "paseo-lsof-"));
       const server = net.createServer();
-      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-      const client = net.connect((server.address() as net.AddressInfo).port, "127.0.0.1");
-      await new Promise<void>((resolve) => client.once("connect", resolve));
+      let client: net.Socket | undefined;
       try {
+        await new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", resolve);
+        });
+        const serverPort = (server.address() as net.AddressInfo).port;
+        client = net.connect(serverPort, "127.0.0.1");
+        await new Promise<void>((resolve, reject) => {
+          client!.once("error", reject);
+          client!.once("connect", resolve);
+        });
+
         const brokenLsof = join(dir, "lsof");
         await writeFile(brokenLsof, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01]));
         await chmod(brokenLsof, 0o755);
         vi.stubEnv("PATH", `${dir}:${process.env.PATH ?? ""}`);
 
         const verify = createOsSocketOwnerVerifier({ platform: "darwin" });
-        expect(
-          await verify({
-            clientPort: client.localPort!,
-            serverPort: (server.address() as net.AddressInfo).port,
-          }),
-        ).toBe(true);
+        expect(await verify({ clientPort: client.localPort!, serverPort })).toBe(true);
       } finally {
-        client.destroy();
-        await new Promise((resolve) => server.close(resolve));
+        client?.destroy();
+        if (server.listening) {
+          await new Promise((resolve) => server.close(resolve));
+        }
         await rm(dir, { recursive: true, force: true });
       }
     },
