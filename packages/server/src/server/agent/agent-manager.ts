@@ -1251,6 +1251,8 @@ export class AgentManager {
   private readonly providerEnabled = new Map<AgentProvider, boolean>();
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
+  private readonly agentRegistrationOrder = new Map<string, number>();
+  private nextAgentRegistrationOrder = 0;
   private readonly timeline: AgentTimeline;
   private readonly providerSubagents: ProviderSubagentStore;
   /**
@@ -2127,9 +2129,12 @@ export class AgentManager {
       batch.length = 0;
     };
     const batchSize = 128;
-    const runningParents = this.runningProviderSubagents;
-    const parents =
-      runningParents.size >= batchSize ? [...runningParents.keys()] : runningParents.keys();
+    // Preserve agent registration order without scanning inactive parents.
+    const parents = Array.from(this.runningProviderSubagents.keys()).sort(
+      (left, right) =>
+        (this.agentRegistrationOrder.get(left) ?? Number.MAX_SAFE_INTEGER) -
+        (this.agentRegistrationOrder.get(right) ?? Number.MAX_SAFE_INTEGER),
+    );
     let scanned = 0;
     for (const parentId of parents) {
       if (++scanned % 8_192 === 0) {
@@ -6541,6 +6546,9 @@ export class AgentManager {
 
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
+      if (!this.agents.has(resolvedAgentId)) {
+        this.agentRegistrationOrder.set(resolvedAgentId, this.nextAgentRegistrationOrder++);
+      }
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       // The agent now runs this launch, so its plugin open describes the running session.
@@ -6862,6 +6870,7 @@ export class AgentManager {
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
     this.agents.delete(agent.id);
+    this.agentRegistrationOrder.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
