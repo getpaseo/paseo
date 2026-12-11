@@ -1,7 +1,14 @@
 export const CLIENT_CAPS = {
   terminalChunkedReplay: "terminal_chunked_replay",
   binaryChunkingV1: "binary_chunking_v1",
+  // COMPAT(frameCodecs): added in v0.20.0, keep negotiation for codec evolvability; remove
+  // uncompressed-only peer assumptions only after client/daemon floor >= v0.20.0 (2027-06-05).
+  frameCodecs: "frame_codecs",
   helloRejection: "hello_rejection",
+  // COMPAT(evolvableHelloRejection): added in v0.20.0, remove after 2027-06-03 once client floor >= v0.20.0.
+  // Clients advertising this accept open hello.rejected reason/accepts/message payloads; older
+  // hello_rejection-only clients require legacy reasons, accepts restricted to ["password"] | [], and no message.
+  evolvableHelloRejection: "evolvable_hello_rejection",
   // COMPAT(ownedSubscriptions): added in v0.8.0, remove legacy ownership after 2027-03-09.
   ownedSubscriptions: "owned_subscriptions",
   // Clients outside the Paseo app version series can explicitly accept provider IDs.
@@ -66,6 +73,10 @@ export const CLIENT_CAPS = {
   // An agent sender's steer means wait-for-turn-end from clients without it, because older
   // CLIs and connected hosts send an explicit steer for every default agent send.
   agentActiveTurnBehaviors: "agent_active_turn_behaviors",
+  // COMPAT(workspaceWaitingStatus): added in v0.21.0, remove after 2027-06-06 once client floor >= v0.21.0.
+  // Older clients validate workspace `status` against a closed enum and drop a workspace carrying
+  // "waiting"; the daemon sends them "running", which is what they showed for this state before.
+  workspaceWaitingStatus: "workspace_waiting_status",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

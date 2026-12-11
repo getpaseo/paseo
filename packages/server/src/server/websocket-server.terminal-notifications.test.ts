@@ -139,6 +139,8 @@ function createServer(
     setAgentAttentionCallback: vi.fn(),
     subscribe: vi.fn(() => () => {}),
     onStop: () => () => {},
+    setQueuedFollowUpHook: vi.fn(),
+    releasePendingTurnClaim: vi.fn(),
     getAgent: vi.fn(() => null),
     getLastAssistantMessage: vi.fn(async () => null),
     getMetricsSnapshot: vi.fn(() => ({
@@ -189,7 +191,6 @@ function createServer(
       })),
       dispose: vi.fn(),
     }),
-    undefined,
     undefined,
     undefined,
     undefined,

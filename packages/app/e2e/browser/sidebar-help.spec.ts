@@ -9,6 +9,12 @@ import {
   serveChangelog,
   showAllChanges,
 } from "../support/helpers/changelog";
+import {
+  chooseFromPhoneMore,
+  phoneFloatingControls,
+  phoneMoreRow,
+  phoneMoreSheet,
+} from "../support/helpers/phone-sidebar";
 
 const DISCORD_DESTINATION =
   /^https:\/\/(?:discord\.gg\/jz8T2uahpH|discord\.com\/invite\/jz8T2uahpH)(?:[/?#]|$)/;
@@ -184,14 +190,14 @@ test("keeps diagnostics available from Settings after globalizing the sheet", as
 test.describe("compact sidebar help", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
-  test("footer buttons provide finger-sized targets and accept taps beyond the glyph", async ({
+  test("floating controls provide finger-sized targets and accept taps beyond the glyph", async ({
     page,
   }) => {
     await gotoAppShell(page);
-    await openCompactSidebar(page);
-    await expectFingerSizedFooterTargets(page);
-    await tapHelpNearTargetEdge(page);
-    await expect(page.getByTestId("sidebar-help-menu")).toBeVisible();
+    await page.getByRole("button", { name: "Open menu", exact: true }).click();
+    await expectFingerSizedFloatingControls(page);
+    await tapMoreNearTargetEdge(page);
+    await phoneMoreRow(page, "Help and support").click();
     await page.getByTestId("sidebar-help-diagnostics").click();
     await expectDiagnosticReport(page);
   });
@@ -200,35 +206,51 @@ test.describe("compact sidebar help", () => {
     await gotoAppShell(page);
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
 
-    await openHelpMenu(page);
+    await chooseFromPhoneMore(page, "Help and support");
+    await expect(page.getByTestId("sidebar-help-diagnostics")).toBeVisible();
     await expect(page.getByTestId("sidebar-help-shortcuts")).toHaveCount(0);
     await page.getByTestId("sidebar-help-diagnostics").click();
     await expectDiagnosticReport(page);
   });
 });
 
-async function openCompactSidebar(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Open menu", exact: true }).click();
-  await expect(page.getByTestId("sidebar-footer-bottom-line")).toBeVisible();
-}
-
 const MIN_TARGET_SIZE = 44;
+// Capsule buttons are 40×40 concentric circles centered inside the 46px interior (with vertical
+// hitSlop on native) and meet edge to edge so the whole capsule presses.
+const CAPSULE_PITCH = 40;
 
-async function expectFingerSizedFooterTargets(page: Page): Promise<void> {
-  const buttons = page.getByTestId("sidebar-footer-bottom-line").getByRole("button");
-  await expect(buttons).toHaveCount(5);
-  for (const button of await buttons.all()) {
-    const bounds = await button.boundingBox();
-    // Layout can report a 44pt box as 43.99999, so compare at a hundredth of a point.
-    expect(bounds?.width).toBeGreaterThanOrEqual(MIN_TARGET_SIZE - 0.01);
-    expect(bounds?.height).toBeGreaterThanOrEqual(MIN_TARGET_SIZE - 0.01);
-    // Glyphs stay at the composer toolbar size (some optically smaller); only the target grows.
-    const glyphWidth = await button.locator("svg").first().getAttribute("width");
-    expect(Number(glyphWidth)).toBeLessThanOrEqual(20);
+async function expectFingerSizedFloatingControls(page: Page): Promise<void> {
+  const buttons = phoneFloatingControls(page).getByRole("button");
+  await expect(buttons).toHaveCount(4);
+  // One frame's boxes: the drawer can still be sliding between separate reads.
+  const boxes = await buttons.evaluateAll((elements) =>
+    elements.map((element) => {
+      const { x, width, height } = element.getBoundingClientRect();
+      return { name: element.getAttribute("aria-label"), x, width, height };
+    }),
+  );
+  expect(boxes.map((box) => box.name)).toEqual(["Search", "Settings", "More", "New workspace"]);
+  const capsule = boxes.slice(0, 3);
+  const newWorkspace = boxes[3]!;
+  // Layout can report a 40pt/44pt box as 39.99999/43.99999, so compare at a hundredth of a point.
+  for (const box of capsule) {
+    expect(Math.abs(box.width - CAPSULE_PITCH)).toBeLessThan(0.01);
+    expect(Math.abs(box.height - CAPSULE_PITCH)).toBeLessThan(0.01);
   }
+  for (const [index, box] of capsule.slice(1).entries()) {
+    const previous = capsule[index]!;
+    expect(Math.abs(box.x - (previous.x + previous.width))).toBeLessThan(0.01);
+  }
+  expect(newWorkspace.width).toBeGreaterThanOrEqual(MIN_TARGET_SIZE - 0.01);
+  expect(newWorkspace.height).toBeGreaterThanOrEqual(MIN_TARGET_SIZE - 0.01);
 }
 
-async function tapHelpNearTargetEdge(page: Page): Promise<void> {
-  const button = page.getByRole("button", { name: "Help and support", exact: true });
-  await button.tap({ position: { x: 40, y: 40 } });
+/**
+ * A tap near the bottom edge of More's circle, below its glyph, still opens the sheet. The tap
+ * stays off the corners: the button and the capsule are rounded, and a rounded corner takes no taps.
+ */
+async function tapMoreNearTargetEdge(page: Page): Promise<void> {
+  const button = phoneFloatingControls(page).getByRole("button", { name: "More", exact: true });
+  await button.tap({ position: { x: CAPSULE_PITCH / 2, y: CAPSULE_PITCH - 3 } });
+  await expect(phoneMoreSheet(page)).toBeVisible();
 }

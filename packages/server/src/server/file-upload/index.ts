@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { appendFile, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
-import type { UploadedImage } from "@getpaseo/protocol/messages";
+import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 
 export const MAX_UPLOADED_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -73,6 +73,31 @@ export async function readUploadedImageFile(input: {
   } finally {
     await handle.close();
   }
+}
+
+/** Saves an image a client sent inline, so records can name the file instead of its bytes. */
+export async function writeUploadedImage(input: {
+  paseoHome: string;
+  data: string;
+  mimeType: string;
+}): Promise<UploadedFileAttachment & { role: "image" }> {
+  const bytes = Buffer.from(input.data, "base64");
+  const id = `upload_${randomUUID()}`;
+  const subtype = input.mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "bin";
+  const fileName = `image.${subtype}`;
+  const directory = join(input.paseoHome, "uploads", id);
+  const path = join(directory, fileName);
+  await mkdir(directory, { recursive: true });
+  await writeFile(path, bytes);
+  return {
+    type: "uploaded_file",
+    role: "image",
+    id,
+    fileName,
+    mimeType: input.mimeType,
+    size: bytes.byteLength,
+    path,
+  };
 }
 
 interface FileUploadStoreOptions {
@@ -192,6 +217,7 @@ export class FileUploadStore {
   }
 
   private async startWriting(upload: PendingUpload): Promise<void> {
+    if (upload.started) throw new Error("Upload begin frame repeated.");
     await mkdir(join(this.paseoHome, "uploads", upload.id), { recursive: true });
     await writeFile(upload.path, new Uint8Array());
     upload.started = true;
@@ -212,6 +238,7 @@ export class FileUploadStore {
   }
 
   private async completeUpload(upload: PendingUpload): Promise<FileUploadResponse> {
+    if (!upload.started) throw new Error("Upload ended before file begin.");
     this.clearPendingUpload(upload);
     if (upload.receivedBytes !== upload.size) {
       await this.removeUploadDirectory(upload);
@@ -220,6 +247,7 @@ export class FileUploadStore {
         `Upload size mismatch: expected ${upload.size}, received ${upload.receivedBytes}.`,
       );
     }
+    await assertUploadedFileMatches(upload);
     upload.completed = true;
     return buildUploadResponse(upload, null);
   }
@@ -287,6 +315,18 @@ function buildUploadResponse(upload: PendingUpload, error: string | null): FileU
       error,
     },
   };
+}
+
+// lstat, not stat: the receipt must describe the path itself, not whatever a link points to.
+async function assertUploadedFileMatches(upload: PendingUpload): Promise<void> {
+  const stats = await lstat(upload.path).catch(() => null);
+  if (!stats) throw new Error("Uploaded file is missing on disk.");
+  if (!stats.isFile()) throw new Error("Uploaded file is not a regular file.");
+  if (stats.size !== upload.size) {
+    throw new Error(
+      `Uploaded file size mismatch: expected ${upload.size}, found ${stats.size} on disk.`,
+    );
+  }
 }
 
 // Most file systems cap a single file name at 255 bytes.

@@ -176,4 +176,56 @@ describe("ProviderSubagentStore", () => {
     expect(page.rows.at(-1)?.seq).toBe(101);
     expect(page.hasOlder).toBe(false);
   });
+
+  test("applyBatch commits consecutive timeline entries for a child in one recordChildEntries call", async () => {
+    const timeline = new AgentTimeline();
+    let recordCalls = 0;
+    const origRecord = timeline.recordChildEntries.bind(timeline);
+    timeline.recordChildEntries = ((scope, entries) => {
+      recordCalls += 1;
+      return origRecord(scope, entries);
+    }) as typeof timeline.recordChildEntries;
+
+    const subagents = new ProviderSubagentStore(timeline);
+    const updates = await subagents.applyBatch("parent-a", [
+      {
+        provider: "opencode",
+        event: {
+          type: "upsert",
+          id: "child-1",
+          title: "Worker",
+          status: "running",
+          timestamp: "2026-07-12T10:00:00.000Z",
+        },
+      },
+      ...Array.from({ length: 50 }, (_, index) => ({
+        provider: "opencode" as const,
+        event: {
+          type: "timeline" as const,
+          id: "child-1",
+          item: {
+            type: "assistant_message" as const,
+            text: `chunk-${index}`,
+            messageId: `m-${index}`,
+          },
+          timestamp: "2026-07-12T10:00:01.000Z",
+        },
+      })),
+      {
+        provider: "opencode",
+        event: {
+          type: "upsert",
+          id: "child-1",
+          status: "completed",
+          timestamp: "2026-07-12T10:00:02.000Z",
+        },
+      },
+    ]);
+
+    expect(recordCalls).toBe(1);
+    expect(updates).toHaveLength(52);
+    expect(updates[0]?.type).toBe("upsert");
+    expect(updates.at(-1)?.type).toBe("upsert");
+    expect((await subagents.fetchTimeline("parent-a", "child-1")).rows).toHaveLength(50);
+  });
 });

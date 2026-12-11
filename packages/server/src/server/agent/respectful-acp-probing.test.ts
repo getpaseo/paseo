@@ -15,7 +15,11 @@ import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
 const tempDirs: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  await Promise.all(
+    tempDirs
+      .splice(0)
+      .map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })),
+  );
 });
 
 async function createTempDir(prefix: string): Promise<string> {
@@ -30,6 +34,7 @@ async function createFakeAcpExecutable(options: {
   logFile: string;
   models: Array<{ value: string; name: string }>;
   version?: string;
+  startupDelayMs?: number;
 }): Promise<string> {
   const filePath = path.join(options.dir, options.name);
   const script = `#!/usr/bin/env node
@@ -37,6 +42,10 @@ const { appendFileSync } = require("node:fs");
 const { createInterface } = require("node:readline");
 
 const args = process.argv.slice(2);
+const startupDelayMs = ${options.startupDelayMs ?? 0};
+if (startupDelayMs > 0 && args.includes("acp")) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, startupDelayMs);
+}
 appendFileSync(
   ${JSON.stringify(options.logFile)},
   JSON.stringify({ kind: "spawn", args, cwd: process.cwd() }) + "\\n",
@@ -137,6 +146,7 @@ describe("respectful ACP probing", () => {
       dir,
       name: "fake-acp",
       logFile,
+      startupDelayMs: 1_400,
       models: [{ value: "model-v1", name: "Model V1" }],
     });
 
@@ -157,7 +167,10 @@ describe("respectful ACP probing", () => {
       // The global read binds the probe first, as the daemon's warm-up does. When all four start
       // together, launch resolution timing decides which read runs the probe and in which cwd.
       const globalRead = manager1.getProvider({ provider: "fake-acp", wait: true });
-      await expect.poll(async () => acpSpawns(await readEvents(logFile))).toHaveLength(1);
+      // The Windows shim and Node startup can exceed Vitest's default one-second poll.
+      await expect
+        .poll(async () => acpSpawns(await readEvents(logFile)), { timeout: 10_000 })
+        .toHaveLength(1);
       await Promise.all([
         globalRead,
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-1"), wait: true }),

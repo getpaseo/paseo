@@ -351,6 +351,29 @@ describe("classifyForResolution", () => {
       },
     });
   });
+
+  it.each([
+    ["C:/paseo-link-test/claude code", "C:/repo", "C:/paseo-link-test/claude code"],
+    ["/tmp/my folder", "/Users/test/project", "/tmp/my folder"],
+    ["docs/my file.md", "/Users/test/project", "/Users/test/project/docs/my file.md"],
+  ])(
+    "opens markdown link destinations written with spaces: %s",
+    (href, workspaceRoot, expected) => {
+      expect(classifyForResolution({ href }, { workspaceRoot })).toMatchObject({
+        kind: "resolved",
+        value: { kind: "file", target: { path: expected } },
+      });
+    },
+  );
+
+  it("ignores inline code containing spaces", () => {
+    const result = classifyForResolution(
+      { href: "my file.md", text: "my file.md", sourceType: "inline-code" },
+      CONTEXT,
+    );
+
+    expect(result).toEqual({ kind: "resolved", value: { kind: "ignored" } });
+  });
 });
 
 describe("fetchDaemonResolution", () => {

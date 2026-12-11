@@ -32,10 +32,23 @@ export interface StatusRingProps {
  */
 export function StatusRingFrame({ backdrop, children }: StatusRingProps & { children: ReactNode }) {
   return (
-    <View style={[styles.frame, getBackdropStyle(backdrop)]} testID="status-ring">
+    <StatusMarkFrame backdrop={backdrop} testID="status-ring">
       <View style={styles.track} />
       {children}
       <View style={styles.centerDot} />
+    </StatusMarkFrame>
+  );
+}
+
+/** The box and knockout every busy mark is drawn in, so running and waiting fill the same space. */
+export function StatusMarkFrame({
+  backdrop,
+  children,
+  testID,
+}: StatusRingProps & { children: ReactNode; testID: string }) {
+  return (
+    <View style={[styles.frame, getBackdropStyle(backdrop)]} testID={testID}>
+      {children}
     </View>
   );
 }
@@ -46,6 +59,10 @@ function getBackdropStyle(backdrop: SurfaceBackdrop | null | undefined) {
       return styles.backdropSurface0;
     case "surface1":
       return styles.backdropSurface1;
+    case "surfaceHover":
+      return styles.backdropSurfaceHover;
+    case "surfaceSelected":
+      return styles.backdropSurfaceSelected;
     case "surfaceSidebar":
       return styles.backdropSurfaceSidebar;
     case "surfaceSidebarHover":
@@ -90,6 +107,8 @@ export const styles = StyleSheet.create((theme) => {
     },
     backdropSurface0: { backgroundColor: theme.colors.surface0 },
     backdropSurface1: { backgroundColor: theme.colors.surface1 },
+    backdropSurfaceHover: { backgroundColor: theme.colors.surfaceHover },
+    backdropSurfaceSelected: { backgroundColor: theme.colors.surfaceSelected },
     backdropSurfaceSidebar: { backgroundColor: theme.colors.surfaceSidebar },
     backdropSurfaceSidebarHover: { backgroundColor: theme.colors.surfaceSidebarHover },
     backdropSurfaceSidebarSelected: { backgroundColor: theme.colors.surfaceSidebarSelected },

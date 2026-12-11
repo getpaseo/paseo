@@ -10,6 +10,7 @@ import {
   finishSetup,
   goToSetupStep,
   hostGivesAgentsPaseoTools,
+  hostToolGroups,
   openAppAsNewUser,
   openRelayPairingFromSetup,
   closeRelayPairing,
@@ -24,6 +25,7 @@ import {
   recordFirstLaunch,
   setupModal,
   setupPrimaryButton,
+  setHostTools,
   setupSheet,
   showSetupAgainFromSettings,
   skipSetup,
@@ -48,6 +50,7 @@ import { createTempDirectory, createTempGitRepo } from "../support/helpers/works
 const MIDNIGHT_MUTED_FOREGROUND = "rgb(154, 157, 176)";
 
 test("a new user is walked through setup once", async ({ page }, testInfo) => {
+  test.setTimeout(180_000);
   const host = await startSetupHost("fresh");
   const repo = await createTempGitRepo("onboarding-folder-");
 
@@ -87,6 +90,24 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
       await expectSetupStep(page, "Your providers");
     });
 
+    await test.step("a removed provider can be added back with Remove enabled", async () => {
+      const detail = setupSheet(page, "provider-settings-sheet");
+      const remove = detail.getByRole("button", { name: "Remove", exact: true });
+
+      await openAddProvider(page);
+      await installAcpCatalogProvider(page, "Junie");
+      page.once("dialog", (dialog) => void dialog.accept());
+      await remove.click();
+      await expect(detail).toHaveCount(0);
+
+      await openAddProvider(page);
+      await installAcpCatalogProvider(page, "Junie");
+      await expect(remove).toHaveText("Remove");
+      await expect(remove).toBeEnabled();
+      await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
+      await expect(detail).toHaveCount(0);
+    });
+
     await test.step("with no agent history, Add project opens the regular flow and the folder shows as added", async () => {
       await continueSetup(page);
       await expectSetupStep(page, "Add your projects");
@@ -123,33 +144,6 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
   } finally {
     await host.close();
     await repo.cleanup();
-  }
-});
-
-test("a provider removed in setup can be added back and removed again", async ({ page }) => {
-  test.setTimeout(180_000);
-  const host = await startSetupHost("re-add");
-  const detail = setupSheet(page, "provider-settings-sheet");
-  const remove = detail.getByTestId("provider-remove");
-  page.on("dialog", (dialog) => void dialog.accept());
-
-  try {
-    await openAppAsNewUser(page, host);
-    await continueSetup(page);
-    await expectSetupStep(page, "Your providers");
-
-    await openAddProvider(page);
-    await installAcpCatalogProvider(page, "Junie");
-    await remove.click();
-    await expect(detail).toHaveCount(0);
-
-    // Adding it back opens the same provider's sheet, which must not still be removing it.
-    await openAddProvider(page);
-    await installAcpCatalogProvider(page, "Junie");
-    await expect(remove).toHaveText("Remove");
-    await expect(remove).toBeEnabled();
-  } finally {
-    await host.close();
   }
 });
 
@@ -426,6 +420,30 @@ test("setup choices carry over to Settings and the phone step pairs over relay",
   }
 });
 
+test("setup offers only Enable tools and keeps the host's tool groups", async ({ page }) => {
+  const host = await startSetupHost("tool-groups");
+
+  try {
+    await setHostTools(host, { groups: { schedules: false, browser: true } });
+    await openAppAsNewUser(page, host);
+    await expectSetupStep(page, "Welcome to Paseo");
+    await goToSetupStep(page, "Orchestration");
+    await expectSetupStep(page, "Let agents use Paseo");
+    await expect(paseoToolsSwitch(setupModal(page))).toBeChecked();
+    // Setup offers only the main switch; tool groups live in Settings.
+    await expect(
+      setupModal(page).getByRole("switch", { name: "Browser", exact: true }),
+    ).toHaveCount(0);
+    await continueSetup(page);
+    await expectSetupStep(page, "Take your agents with you");
+
+    await expect.poll(() => hostGivesAgentsPaseoTools(host), { timeout: 30_000 }).toBe(true);
+    expect(await hostToolGroups(host)).toMatchObject({ schedules: false, browser: true });
+  } finally {
+    await host.close();
+  }
+});
+
 test("with no skills picked, skills read as off and Continue moves on", async ({ page }) => {
   const host = await startSetupHost("no-skills");
 
@@ -463,6 +481,7 @@ test("in the compact layout, Finish on Orchestration applies its switches", asyn
   const primary = (label: string) => page.getByRole("button", { name: label, exact: true });
 
   try {
+    await setHostTools(host, { enabled: false });
     await openAppAsNewUser(page, host);
     await step("Welcome to Paseo");
     await primary("Continue").click();
@@ -471,7 +490,7 @@ test("in the compact layout, Finish on Orchestration applies its switches", asyn
     await step("Add your projects");
     await primary("Continue").click();
 
-    // The setup host starts with Paseo tools off; the switch starts on.
+    // The host has tools off; the setup switch still starts on.
     expect(await hostGivesAgentsPaseoTools(host)).toBe(false);
     await step("Let agents use Paseo");
     await expect(paseoToolsSwitch(page)).toBeChecked();

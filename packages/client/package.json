@@ -1,8 +1,13 @@
 {
   "name": "@getpaseo/client",
-  "version": "0.18.2",
+  "version": "0.20.3",
   "description": "Paseo client SDK package",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/client"
+  },
   "files": [
     "dist",
     "!dist/**/*.map",
@@ -48,7 +53,8 @@
   },
   "scripts": {
     "clean": "node ../../scripts/clean-package-dist.mjs",
-    "build": "npm run build --workspace=@getpaseo/protocol && npm run build --workspace=@getpaseo/relay && tsc -p tsconfig.json --incremental false",
+    "build": "npm run build --workspace=@getpaseo/protocol && npm run build --workspace=@getpaseo/relay && npm run build:only",
+    "build:only": "tsc -p tsconfig.json --incremental false",
     "build:clean": "npm run clean && npm run build",
     "prepack": "npm run build:clean",
     "typecheck": "tsgo --noEmit",
@@ -57,10 +63,10 @@
     "measure:diff-materialization": "tsx scripts/measure-diff-materialization.ts"
   },
   "dependencies": {
-    "@getpaseo/protocol": "0.18.2",
-    "@getpaseo/relay": "0.18.2",
-    "ws": "^8.20.0",
-    "zod": "^4.4.3"
+    "@getpaseo/protocol": "0.20.3",
+    "@getpaseo/relay": "0.20.3",
+    "ws": "8.20.0",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "^20.9.0",

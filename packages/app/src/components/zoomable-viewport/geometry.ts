@@ -67,8 +67,9 @@ export function fitContentSize(
   );
   const fitScale = Math.min(availableWidth / content.width, availableHeight / content.height);
   return {
-    width: content.width * fitScale,
-    height: content.height * fitScale,
+    // A fitted edge can round past the available size after scaling.
+    width: Math.min(availableWidth, content.width * fitScale),
+    height: Math.min(availableHeight, content.height * fitScale),
   };
 }
 
@@ -83,6 +84,26 @@ function clampOffset(offset: number, maximum: number): number {
   return Math.min(maximum, Math.max(-maximum, offset));
 }
 
+function panBounds(
+  fittedContent: ViewportSize,
+  viewport: ViewportSize,
+  scale: number,
+): ViewportPoint {
+  return {
+    x: Math.max(0, (fittedContent.width * scale - viewport.width) / 2),
+    y: Math.max(0, (fittedContent.height * scale - viewport.height) / 2),
+  };
+}
+
+export function canPanContent(
+  scale: number,
+  fittedContent: ViewportSize,
+  viewport: ViewportSize,
+): boolean {
+  const bounds = panBounds(fittedContent, viewport, scale);
+  return bounds.x > 0 || bounds.y > 0;
+}
+
 export function clampTransform(
   transform: ViewportTransform,
   fittedContent: ViewportSize,
@@ -90,12 +111,11 @@ export function clampTransform(
   limits: ViewportScaleLimits,
 ): ViewportTransform {
   const scale = clampScale(transform.scale, limits);
-  const maxX = Math.max(0, (fittedContent.width * scale - viewport.width) / 2);
-  const maxY = Math.max(0, (fittedContent.height * scale - viewport.height) / 2);
+  const bounds = panBounds(fittedContent, viewport, scale);
   return {
     scale,
-    x: clampOffset(transform.x, maxX),
-    y: clampOffset(transform.y, maxY),
+    x: clampOffset(transform.x, bounds.x),
+    y: clampOffset(transform.y, bounds.y),
   };
 }
 

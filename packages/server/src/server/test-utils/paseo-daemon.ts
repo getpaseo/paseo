@@ -52,7 +52,6 @@ interface TestPaseoDaemonOptions {
   auth?: PaseoDaemonConfig["auth"];
   pushNotificationSender?: PushNotificationSender;
   pushNotifications?: PushNotifications;
-  serviceProxy?: PaseoDaemonConfig["serviceProxy"];
   webUi?: PaseoDaemonConfig["webUi"];
   trustedProxies?: PaseoDaemonConfig["trustedProxies"];
   agentProfiles?: AgentProfile[];
@@ -64,6 +63,7 @@ interface TestPaseoDaemonOptions {
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
   plugins?: PaseoDaemonConfig["plugins"];
+  onLifecycleIntent?: PaseoDaemonConfig["onLifecycleIntent"];
 }
 
 export interface TestPaseoDaemon {
@@ -219,7 +219,6 @@ async function prepareTestDaemonConfig(
     auth: options.auth,
     pushNotificationSender: options.pushNotificationSender,
     pushNotifications: options.pushNotifications,
-    serviceProxy: options.serviceProxy,
     webUi: options.webUi,
     trustedProxies: options.trustedProxies,
     openai: options.openai,
@@ -244,6 +243,7 @@ async function prepareTestDaemonConfig(
     pluginsEnabled: options.pluginsEnabled,
     plugins: options.plugins,
     pluginRegistryUrl: options.pluginRegistryUrl,
+    onLifecycleIntent: options.onLifecycleIntent,
   };
   return { config, paseoHomeRoot, paseoHome, staticDir, createdDirs };
 }

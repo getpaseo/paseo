@@ -616,8 +616,17 @@ function applyTimelineReplacePath(args: {
         }
       : null;
   const sideEffects: TimelineReducerSideEffect[] = [];
-  if (bootstrapPolicy.catchUpCursor) {
-    sideEffects.push({ type: "catch_up", cursor: bootstrapPolicy.catchUpCursor });
+  // Only schedule a follow-up catch-up after a bootstrap tail when live rows already overtook the
+  // snapshot while it was in flight; otherwise the live subscription delivers seq endSeq + 1 next.
+  const catchUpCursor = bootstrapPolicy.catchUpCursor;
+  if (
+    catchUpCursor &&
+    currentHead.some((item) => {
+      const itemCursor = item.timelineCursor;
+      return itemCursor?.epoch === catchUpCursor.epoch && itemCursor.seq > catchUpCursor.endSeq;
+    })
+  ) {
+    sideEffects.push({ type: "catch_up", cursor: catchUpCursor });
   }
   return {
     tail,
@@ -2037,7 +2046,34 @@ interface StreamStatePatch {
   tail?: StreamItem[];
   head?: StreamItem[];
   acknowledgedClientMessageIds?: readonly string[];
+  deliveredQueueMessageIds?: readonly string[];
   taskSnapshot?: TodoEntry[];
+}
+
+const DELIVERED_TOOL_CALL_PREFIXES = ["paseo-agent-message:", "paseo-change-request:"] as const;
+
+function extractDeliveredQueueMessageIds(events: readonly AgentStreamReducerEvent[]): string[] {
+  const ids: string[] = [];
+  for (const { event } of events) {
+    if (event.type !== "timeline") continue;
+    if (event.item.type === "user_message" && event.turnId) {
+      if (event.item.clientMessageId) ids.push(event.item.clientMessageId);
+      if (event.item.messageId && event.item.messageId !== event.item.clientMessageId) {
+        ids.push(event.item.messageId);
+      }
+      continue;
+    }
+    if (event.item.type === "tool_call") {
+      const callId = event.item.callId;
+      for (const prefix of DELIVERED_TOOL_CALL_PREFIXES) {
+        if (callId.startsWith(prefix)) {
+          ids.push(callId.slice(prefix.length));
+          break;
+        }
+      }
+    }
+  }
+  return ids;
 }
 
 export function deriveAgentStreamTurnLiveness(
@@ -2050,11 +2086,21 @@ export function deriveAgentStreamTurnLiveness(
         type: "stream_open",
         turn: { turnId: event.turnId ?? null, startedAt: timestamp },
       });
-    } else if (
-      event.type === "turn_completed" ||
-      event.type === "turn_failed" ||
-      event.type === "turn_canceled"
-    ) {
+    } else if (event.type === "timeline" && event.item.type === "user_message" && event.turnId) {
+      // Accepted queued user prompts broadcast before turn_started; opening liveness on the prompt
+      // itself anchors the running turn to its prompt on the very first commit.
+      transitions.push({
+        type: "stream_open",
+        turn: { turnId: event.turnId, startedAt: timestamp },
+        fromPrompt: true,
+      });
+    } else if (event.type === "turn_completed" || event.type === "turn_canceled") {
+      transitions.push({
+        type: "stream_close",
+        turnId: event.turnId ?? null,
+        ...(event.nextTurnPending ? { nextTurnPending: true } : {}),
+      });
+    } else if (event.type === "turn_failed") {
       transitions.push({ type: "stream_close", turnId: event.turnId ?? null });
     }
   }
@@ -2143,10 +2189,12 @@ export function createSessionAgentStreamReducerQueue(
         if (event.type !== "rewind" || seq === undefined || epoch === undefined) continue;
         useSessionStore.getState().recordAgentTimelineRewind(serverId, agentId, { epoch, seq });
       }
+      const deliveredQueueMessageIds = extractDeliveredQueueMessageIds(events);
       if (
         result.changedTail ||
         result.changedHead ||
         result.acknowledgedClientMessageIds.length > 0 ||
+        deliveredQueueMessageIds.length > 0 ||
         result.taskSnapshot !== undefined
       ) {
         setAgentStreamState(serverId, agentId, {
@@ -2155,6 +2203,7 @@ export function createSessionAgentStreamReducerQueue(
           ...(result.acknowledgedClientMessageIds.length > 0
             ? { acknowledgedClientMessageIds: result.acknowledgedClientMessageIds }
             : {}),
+          ...(deliveredQueueMessageIds.length > 0 ? { deliveredQueueMessageIds } : {}),
           ...(result.taskSnapshot !== undefined ? { taskSnapshot: result.taskSnapshot } : {}),
         });
       }

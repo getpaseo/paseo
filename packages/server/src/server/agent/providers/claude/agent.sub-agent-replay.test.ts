@@ -612,22 +612,129 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
       expect(statuses).toContain("running");
     });
 
+    // Claude Code 2.1.271+ ends an auto-mode child with a SubagentHandback call, so its last
+    // assistant entry has stop_reason "tool_use", never "end_turn". The sidecar then says
+    // `finished: true`. The parent has no task notification when its session ended before
+    // Claude wrote one.
+    function handbackChild(options: { isError?: boolean; trailing?: string[] } = {}): string[] {
+      return [
+        JSON.stringify({
+          type: "assistant",
+          isSidechain: true,
+          agentId: AGENT_ID,
+          sessionId: "replay-session",
+          timestamp: "2026-07-26T06:27:50.000Z",
+          message: {
+            role: "assistant",
+            stop_reason: "tool_use",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_handback",
+                name: "SubagentHandback",
+                input: { message: "The requested report is ready." },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: "user",
+          isSidechain: true,
+          agentId: AGENT_ID,
+          timestamp: "2026-07-26T06:28:01.000Z",
+          message: {
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu_handback",
+                content: "OK",
+                is_error: options.isError === true,
+              },
+            ],
+          },
+        }),
+        ...(options.trailing ?? []),
+      ];
+    }
+
+    const finishedMeta = JSON.stringify({ toolUseId: TOOL_USE_ID, finished: true });
+
+    test("completes a finished child that ended on SubagentHandback with no parent notification", async () => {
+      writeSession({
+        parentLines: backgroundLaunch(),
+        meta: finishedMeta,
+        sidechainLines: handbackChild(),
+      });
+
+      expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({
+        id: TOOL_USE_ID,
+        status: "completed",
+      });
+    });
+
+    test("keeps the parent's recorded outcome over a finished SubagentHandback child", async () => {
+      writeSession({
+        parentLines: [...backgroundLaunch(), taskNotification({ status: "failed" })],
+        meta: finishedMeta,
+        sidechainLines: handbackChild(),
+      });
+
+      expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({ status: "failed" });
+    });
+
+    test.each([
+      {
+        case: "the sidecar does not say the child finished",
+        meta: JSON.stringify({ toolUseId: TOOL_USE_ID }),
+        sidechainLines: handbackChild(),
+      },
+      {
+        case: "the handback call failed",
+        meta: finishedMeta,
+        sidechainLines: handbackChild({ isError: true }),
+      },
+      {
+        case: "the child worked again after the handback",
+        meta: finishedMeta,
+        sidechainLines: handbackChild({
+          trailing: [
+            JSON.stringify({
+              type: "user",
+              isSidechain: true,
+              agentId: AGENT_ID,
+              timestamp: "2026-07-26T06:29:00.000Z",
+              message: { role: "user", content: [{ type: "text", text: "Carry on." }] },
+            }),
+          ],
+        }),
+      },
+    ])("stays running when $case", async ({ meta, sidechainLines }) => {
+      writeSession({ parentLines: backgroundLaunch(), meta, sidechainLines });
+
+      expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({
+        id: TOOL_USE_ID,
+        status: "running",
+      });
+    });
+
     function taskNotification({
       status,
       form = "user",
       includeToolUseId = true,
       taskIds = [AGENT_ID],
       quoted = false,
+      summary = "Background task ended",
     }: {
       status: string;
       form?: string;
       includeToolUseId?: boolean;
       taskIds?: string[];
       quoted?: boolean;
+      summary?: string;
     }): string {
       const toolUseTag = includeToolUseId ? `<tool-use-id>${TOOL_USE_ID}</tool-use-id>\n` : "";
       const taskTags = taskIds.map((id) => `<task-id>${id}</task-id>`).join("\n");
-      const notification = `<task-notification>\n${taskTags}\n${toolUseTag}<status>${status}</status>\n<summary>Background task ended</summary>\n</task-notification>`;
+      const notification = `<task-notification>\n${taskTags}\n${toolUseTag}<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>`;
       const text = quoted ? `Explain this log.\n${notification}` : notification;
       const records = {
         user: {
@@ -792,6 +899,60 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
         status: "completed",
       });
     });
+
+    test.each(["queue-operation", "user"])(
+      "keeps a resumed child's queued completion after a restart stop in a %s record",
+      async (form) => {
+        function resume(id: string): string[] {
+          return [
+            parentEntry([
+              {
+                type: "tool_use",
+                id,
+                name: "SendMessage",
+                input: { to: "sleep-probe", message: "Continue the task." },
+              },
+            ]),
+            JSON.stringify({
+              type: "user",
+              message: {
+                content: [{ type: "tool_result", tool_use_id: id, content: "Message delivered." }],
+              },
+              toolUseResult: { success: true, resumedAgentId: AGENT_ID },
+            }),
+          ];
+        }
+
+        const stopped = taskNotification({
+          status: "stopped",
+          form,
+          includeToolUseId: false,
+          summary: `Background agent "Sleep probe" didn't finish before the previous session ended`,
+        });
+        const explicitStop = taskNotification({ status: "stopped", includeToolUseId: false });
+        const completion = taskNotification({
+          status: "completed",
+          form: "queue-operation",
+        }).replace(TOOL_USE_ID, "toolu_resume");
+        const history = [...backgroundLaunch(), stopped, ...resume("toolu_resume"), completion];
+
+        for (const [later, status] of [
+          [[], "completed"],
+          [[stopped], "completed"],
+          [[explicitStop], "canceled"],
+          [[...resume("toolu_resume_again"), stopped], "canceled"],
+        ] as const) {
+          writeSession({
+            parentLines: [...history, ...later],
+            sidechainLines: [sidechainEntry({ stopReason: "end_turn" })],
+          });
+          expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({
+            id: TOOL_USE_ID,
+            status,
+          });
+        }
+      },
+    );
 
     test("completes a child resumed by name through SendMessage after a recorded stop", async () => {
       const name = "probe-sleeper";

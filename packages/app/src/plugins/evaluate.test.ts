@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 // eslint-disable-next-line no-restricted-imports -- verify plugin runtime does not leak raw ReactNative.
 import * as ReactNative from "react-native";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import {
   OMITTED_REACT_NATIVE_EXPORTS,
@@ -10,6 +10,7 @@ import {
   runPluginClientBundle,
   type PluginClientRuntime,
 } from "./evaluate";
+import type { EvaluatedPlugin } from "./types";
 
 const runtime = {
   paseo: {},
@@ -28,6 +29,11 @@ const runtime = {
 
 function evaluatePluginClientBundle(id: string, source: string) {
   return runPluginClientBundle({ serverId: "test-host", pluginId: id }, source, runtime);
+}
+
+/** The plugin's Command Center items that run `onSelect` rather than an action. */
+function selectItems(plugin: Pick<EvaluatedPlugin, "commandCenterItems">) {
+  return plugin.commandCenterItems.flatMap((item) => ("action" in item ? [] : [item]));
 }
 
 function bundle(body: string): string {
@@ -111,15 +117,19 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addSidebarHeaderItem({ id: "main", title: "Main", Component }),
           plugin.addSidebarFooterItem({ id: "status", title: "Status", Component }),
           plugin.addWorkspaceRowBadgeItem({ id: "status", title: "Status", icon: "Blocks", Component }),
+          plugin.addComposerPillItem({ id: "pill-item", title: "Pill", Component }),
           plugin.addWorkspacePanel({ id: "panel", title: "Panel", icon: "Blocks", context: "workspace", Component }),
           plugin.addCommandCenterItem({ id: "command", title: "Command", icon: "Blocks", context: "global", onSelect() {} }),
           plugin.addSlashCommand({ name: "review", description: "Review", argumentHint: "", context: "workspace", onSubmit() {} }),
           plugin.addComposerPill({ id: "pill", workspaceId: "workspace", agentId: "agent", button: { title: "Pill", icon: "Scan", behavior: { kind: "action", onPress() {} } } }).remove,
           plugin.addAttachmentSource({ id: "issues", title: "Issues", icon: "Blocks", pickerTitle: "Attach issue", searchPlaceholder: "Search", search: { name: "issues.search", input: {}, output: {} } }),
           plugin.addTheme({ id: "night", name: "Night", appearance: "dark", colors: { background: "#000", foreground: "#fff", raised: "#111", control: "#222", border: "#333", mutedForeground: "#aaa", ring: "#555" } }),
+          plugin.addChatFooterItem({ id: "footer", Component }),
           plugin.addTimelineTransformer({ id: "transformer", query: { itemType: "tool_call" }, transform() { return { items: [] }; } }),
           plugin.addTimelineRenderer({ kind: "card", version: 1, schema, Component }),
           plugin.onNotificationOpen(function handleOpen() {}),
+          plugin.addSidebarView({ id: "view", title: "View", Component }),
+          plugin.sidebarView.subscribe(function handleViewChange() {}),
         ];
       `),
       {
@@ -144,14 +154,17 @@ describe("evaluatePluginClientBundle", () => {
         plugin.sidebarItems.header,
         plugin.sidebarItems.footer,
         plugin.workspaceRowBadgeItems,
+        plugin.composerPillItems,
         plugin.workspacePanels,
         plugin.commandCenterItems,
         plugin.clientSlashCommands,
         plugin.attachmentSources,
         plugin.themes,
+        plugin.chatFooterItems,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
+        plugin.sidebarViews,
       ].every((items) => items.length === 1),
     ).toBe(true);
     expect(pillCount).toBe(1);
@@ -166,14 +179,17 @@ describe("evaluatePluginClientBundle", () => {
         plugin.sidebarItems.header,
         plugin.sidebarItems.footer,
         plugin.workspaceRowBadgeItems,
+        plugin.composerPillItems,
         plugin.workspacePanels,
         plugin.commandCenterItems,
         plugin.clientSlashCommands,
         plugin.attachmentSources,
         plugin.themes,
+        plugin.chatFooterItems,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
+        plugin.sidebarViews,
       ].every((items) => items.length === 0),
     ).toBe(true);
     expect(pillCount).toBe(0);
@@ -208,19 +224,31 @@ describe("evaluatePluginClientBundle", () => {
     ]);
   });
 
-  it("rejects unknown timeline item types", () => {
-    expect(() =>
-      evaluatePluginClientBundle(
+  it("warns and skips only the timeline transformer with an unknown item type", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const plugin = evaluatePluginClientBundle(
         "reports",
         bundle(`
+          plugin.addScreen({ id: "main", title: "Main", Component: function Screen() { return null; } });
           plugin.addTimelineTransformer({
             id: "bad-query",
             query: { itemType: "settled" },
             transform() { return { items: [] }; },
           });
+          plugin.addTimelineTransformer({
+            id: "good-query",
+            query: { itemType: "tool_call" },
+            transform() { return { items: [] }; },
+          });
         `),
-      ),
-    ).toThrow("Timeline transformer bad-query has invalid item type: settled");
+      );
+      expect(plugin.surfaces.map((s) => s.id)).toEqual(["main"]);
+      expect(plugin.timelineTransformers.map((t) => t.id)).toEqual(["good-query"]);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("collects screens and sidebar header and footer items", () => {
@@ -333,6 +361,43 @@ describe("evaluatePluginClientBundle", () => {
         row(`id: "status", title: "Status", icon: "Blocks", Component: "Item"`),
       ),
     ).toThrow("Workspace row badge item status is not a component");
+  });
+
+  it("collects composer pill items, releases ids on removal, and rejects invalid or duplicate ones", () => {
+    const plugin = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        const Item = require("react").memo(function Item() { return null; });
+        const remove = plugin.addComposerPillItem({ id: "inbox", title: " Inbox ", Component: Item });
+        remove();
+        plugin.addComposerPillItem({ id: "inbox", title: " Inbox ", Component: Item });
+      `),
+    );
+    expect(plugin.composerPillItems.map(({ id, title }) => ({ id, title }))).toEqual([
+      { id: "inbox", title: "Inbox" },
+    ]);
+
+    const item = (fields: string) =>
+      bundle(`function Item() { return null; } plugin.addComposerPillItem({ ${fields} });`);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`
+          function Item() { return null; }
+          plugin.addComposerPillItem({ id: "inbox", title: "One", Component: Item });
+          plugin.addComposerPillItem({ id: "inbox", title: "Two", Component: Item });
+        `),
+      ),
+    ).toThrow("Duplicate composer pill item: inbox");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "Inbox", title: "Inbox", Component: Item`)),
+    ).toThrow("Invalid composer pill item id: Inbox");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "inbox", title: " ", Component: Item`)),
+    ).toThrow("Composer pill item inbox has no title");
+    expect(() =>
+      evaluatePluginClientBundle("example", item(`id: "inbox", title: "Inbox", Component: "Item"`)),
+    ).toThrow("Composer pill item inbox is not a component");
   });
 
   it("expands the addSurface and addSidebarItem aliases to a screen and a legacy header item", () => {
@@ -449,7 +514,7 @@ describe("evaluatePluginClientBundle", () => {
       },
     ]);
     expect(
-      plugin.commandCenterItems.map(({ id, title, icon, context }) => ({
+      selectItems(plugin).map(({ id, title, icon, context }) => ({
         id,
         title,
         icon,
@@ -473,6 +538,42 @@ describe("evaluatePluginClientBundle", () => {
       { id: "agent", context: "agent" },
       { id: "legacy", context: "agent" },
     ]);
+  });
+
+  it("collects params schema and identity on workspace and agent panels and rejects invalid values", () => {
+    const plugin = evaluatePluginClientBundle(
+      "panels",
+      bundle(`
+      const { z } = require("zod");
+      const Component = () => null;
+      const schema = z.object({ prNumber: z.number() });
+      const identity = (p) => String(p.prNumber);
+      plugin.addWorkspacePanel({ id: "pr", title: "PR", icon: "File", params: schema, identity, Component });
+      plugin.addAgentPanel({ id: "review", title: "Review", icon: "File", params: schema, identity, Component });
+    `),
+    );
+    expect(plugin.workspacePanels[0]?.paramsSchema).toBeDefined();
+    expect(plugin.workspacePanels[0]?.identity).toBeTypeOf("function");
+    expect(plugin.workspacePanels[1]?.paramsSchema).toBeDefined();
+    expect(plugin.workspacePanels[1]?.identity).toBeTypeOf("function");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "panels",
+        bundle(`
+        plugin.addWorkspacePanel({ id: "bad-schema", title: "Bad", icon: "File", params: {}, Component: () => null });
+      `),
+      ),
+    ).toThrow("Workspace panel bad-schema has invalid params schema");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "panels",
+        bundle(`
+        plugin.addWorkspacePanel({ id: "bad-identity", title: "Bad", icon: "File", identity: "nope", Component: () => null });
+      `),
+      ),
+    ).toThrow("Workspace panel bad-identity has invalid identity function");
   });
 
   it("registers inline SVG and component icons", () => {
@@ -508,7 +609,7 @@ describe("evaluatePluginClientBundle", () => {
     );
 
     expect(plugin.workspacePanels[0]?.icon).toEqual({ svg });
-    expect(plugin.commandCenterItems[0]?.icon).toHaveProperty("name", "BadgeIcon");
+    expect(selectItems(plugin)[0]?.icon).toHaveProperty("name", "BadgeIcon");
     expect(plugin.attachmentSources[0]?.icon).toEqual({ svg });
   });
 
@@ -541,26 +642,50 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow(message);
   });
 
-  it("normalizes and validates workspace panel locations", () => {
-    const plugin = evaluatePluginClientBundle(
-      "review",
-      bundle(`
-        function ReviewPanel() { return null; }
-        plugin.addWorkspacePanel({
-          id: "review",
-          title: "Review",
-          icon: "Scan",
-          context: "agent",
-          locations: ["workspace", "explorer"],
-          Component: ReviewPanel,
-        });
-      `),
-    );
-    expect(plugin.workspacePanels[0]?.locations).toEqual(["workspace", "explorer"]);
+  it("normalizes, filters unknown, and validates workspace panel locations", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const plugin = evaluatePluginClientBundle(
+        "review",
+        bundle(`
+          function ReviewPanel() { return null; }
+          plugin.addWorkspacePanel({
+            id: "review",
+            title: "Review",
+            icon: "Scan",
+            context: "agent",
+            locations: ["workspace", "explorer"],
+            Component: ReviewPanel,
+          });
+          plugin.addWorkspacePanel({
+            id: "partial",
+            title: "Partial",
+            icon: "Scan",
+            context: "workspace",
+            locations: ["workspace", "sidebar"],
+            Component: ReviewPanel,
+          });
+          plugin.addWorkspacePanel({
+            id: "future-only",
+            title: "Future only",
+            icon: "Scan",
+            context: "workspace",
+            locations: ["sidebar"],
+            Component: ReviewPanel,
+          });
+        `),
+      );
+      expect(plugin.workspacePanels.map((p) => [p.id, p.locations])).toEqual([
+        ["review", ["workspace", "explorer"]],
+        ["partial", ["workspace"]],
+      ]);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
 
     for (const [locations, message] of [
       ["[]", "must support at least one location"],
-      ['["sidebar"]', "has invalid location: sidebar"],
       ['["explorer", "explorer"]', "has duplicate locations"],
     ] as const) {
       expect(() =>
@@ -579,6 +704,42 @@ describe("evaluatePluginClientBundle", () => {
           `),
         ),
       ).toThrow(message);
+    }
+  });
+
+  it("validates minWidth on addWorkspacePanel and addAgentPanel", () => {
+    const plugin = evaluatePluginClientBundle(
+      "panels",
+      bundle(`
+        const Component = () => null;
+        plugin.addWorkspacePanel({ id: "wide", title: "Wide", icon: "File", locations: ["explorer"], minWidth: 480, Component });
+        plugin.addAgentPanel({ id: "agent-wide", title: "Agent", icon: "File", locations: ["explorer"], minWidth: 520, Component });
+        plugin.addWorkspacePanel({ id: "default-width", title: "Default", icon: "File", Component });
+      `),
+    );
+    expect(plugin.workspacePanels.map(({ id, minWidth }) => ({ id, minWidth }))).toEqual([
+      { id: "wide", minWidth: 480 },
+      { id: "agent-wide", minWidth: 520 },
+      { id: "default-width", minWidth: undefined },
+    ]);
+
+    for (const invalid of ["0", "-10", "NaN", "Infinity", "-Infinity", '"480"', "null"]) {
+      expect(() =>
+        evaluatePluginClientBundle(
+          "panels",
+          bundle(
+            `plugin.addWorkspacePanel({ id: "bad", title: "Bad", icon: "File", minWidth: ${invalid}, Component: () => null });`,
+          ),
+        ),
+      ).toThrow("minWidth");
+      expect(() =>
+        evaluatePluginClientBundle(
+          "panels",
+          bundle(
+            `plugin.addAgentPanel({ id: "bad", title: "Bad", icon: "File", minWidth: ${invalid}, Component: () => null });`,
+          ),
+        ),
+      ).toThrow("minWidth");
     }
   });
 
@@ -699,14 +860,16 @@ describe("evaluatePluginClientBundle", () => {
     expect(plugin.themes[0]?.colors.accent).toBe("#cba6f7");
   });
 
-  it("rejects a theme with a color that is not a hex value", () => {
-    expect(() =>
-      evaluatePluginClientBundle(
+  it("warns and skips an unsupported theme without crashing the plugin, and strips unknown theme keys", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const plugin = evaluatePluginClientBundle(
         "catppuccin",
         bundle(`
+          plugin.addScreen({ id: "main", title: "Main", Component: function Screen() { return null; } });
           plugin.addTheme({
-            id: "mocha",
-            name: "Catppuccin Mocha",
+            id: "bad-hex",
+            name: "Bad Hex",
             appearance: "dark",
             colors: {
               background: "rebeccapurple",
@@ -718,9 +881,46 @@ describe("evaluatePluginClientBundle", () => {
               ring: "#6c7086",
             },
           });
+          plugin.addTheme({
+            id: "future-appearance",
+            name: "High Contrast",
+            appearance: "high-contrast",
+            colors: {
+              background: "#000000",
+              foreground: "#ffffff",
+              raised: "#111111",
+              control: "#222222",
+              border: "#333333",
+              mutedForeground: "#aaaaaa",
+              ring: "#ffffff",
+            },
+          });
+          plugin.addTheme({
+            id: "mocha",
+            name: "Mocha",
+            appearance: "dark",
+            extraTop: true,
+            colors: {
+              background: "#1e1e2e",
+              foreground: "#cdd6f4",
+              raised: "#313244",
+              control: "#45475a",
+              border: "#45475a",
+              mutedForeground: "#a6adc8",
+              ring: "#6c7086",
+              futureToken: "#ffffff",
+            },
+          });
         `),
-      ),
-    ).toThrow("Must be a hex color");
+      );
+      expect(plugin.surfaces.map((s) => s.id)).toEqual(["main"]);
+      expect(plugin.themes.map((t) => t.id)).toEqual(["mocha"]);
+      expect(plugin.themes[0]).not.toHaveProperty("extraTop");
+      expect(plugin.themes[0]?.colors).not.toHaveProperty("futureToken");
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("rejects duplicate theme ids", () => {
@@ -798,10 +998,10 @@ describe("evaluatePluginClientBundle", () => {
     const plugin = evaluatePluginClientBundle(
       "example",
       `(function(require) {
-        const { Icon, Modal, useToast, SettingsSection, SidebarRow, StreamedText } = require("@getpaseo/plugin/client/ui");
+        const { Icon, ProjectIcon, ProviderIcon, Modal, useToast, SettingsSection, SidebarRow, ComposerPill, StreamedText, HtmlFrame } = require("@getpaseo/plugin/client/ui");
         const module = { exports: {} };
         module.exports.default = function(plugin) {
-          if (typeof Icon !== "function" || typeof Modal !== "function" || typeof Modal.Content !== "function" || typeof useToast !== "function" || typeof SettingsSection !== "function" || typeof SidebarRow !== "function" || typeof StreamedText !== "function") {
+          if (typeof Icon !== "function" || typeof ProjectIcon !== "function" || typeof ProviderIcon !== "function" || typeof Modal !== "function" || typeof Modal.Content !== "function" || typeof useToast !== "function" || typeof SettingsSection !== "function" || typeof SidebarRow !== "function" || typeof ComposerPill !== "function" || typeof StreamedText !== "function" || !HtmlFrame || typeof HtmlFrame.render !== "function") {
             throw new Error("React Native plugin UI is incomplete");
           }
           plugin.addSurface("main", function Surface() { return null; });
@@ -836,7 +1036,8 @@ describe("evaluatePluginClientBundle", () => {
         `(function(require) {
       const shared = require("@getpaseo/plugin");
       const client = require("@getpaseo/plugin/client");
-      const { ExternalLink, Loading, Markdown } = require("@getpaseo/plugin/client/ui");
+      const { AgentChat, ExternalLink, Loading, Markdown } = require("@getpaseo/plugin/client/ui");
+      if (typeof AgentChat !== "function") throw new Error("AgentChat");
       if (typeof Markdown !== "function") throw new Error("Markdown");
       if (typeof ExternalLink !== "function") throw new Error("ExternalLink");
       if (typeof Loading !== "function") throw new Error("Loading");
@@ -1063,8 +1264,8 @@ it("binds imported getters to each originating installation across delayed callb
     hostRuntime("second"),
   );
   // Both callbacks run after the second bundle has evaluated.
-  await first.commandCenterItems[0].onSelect({} as never);
-  await second.commandCenterItems[0].onSelect({} as never);
+  await selectItems(first)[0].onSelect({} as never);
+  await selectItems(second)[0].onSelect({} as never);
   expect(calls).toEqual([
     "first/entry-host",
     "second/entry-host",
@@ -1086,8 +1287,40 @@ describe("file panels", () => {
     await plugin.cleanup();
     expect(plugin.filePanels).toEqual([]);
   });
+  it("warns and ignores unknown matcher keys, and skips only the file panel when no known matcher remains", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const plugin = evaluatePluginClientBundle(
+        "files",
+        bundle(`
+          plugin.addScreen({ id: "main", title: "Main", Component: function Screen() { return null; } });
+          plugin.addFilePanel({
+            id: "future-only",
+            title: "Future",
+            icon: "FileText",
+            files: { pattern: "*.pdf" },
+            Component() { return null; },
+          });
+          plugin.addFilePanel({
+            id: "mixed",
+            title: "Mixed",
+            icon: "FileText",
+            files: { extensions: ["pdf"], glob: ["*.pdf"] },
+            Component() { return null; },
+          });
+        `),
+      );
+      expect(plugin.surfaces.map((s) => s.id)).toEqual(["main"]);
+      expect(plugin.filePanels.map((p) => ({ id: p.id, files: p.files }))).toEqual([
+        { id: "mixed", files: { extensions: ["pdf"] } },
+      ]);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each([
-    ['files: { extensions: ["pdf"] }', 'files: { pattern: "*.pdf" }', "selector"],
     ['files: { extensions: ["pdf"] }', 'files: { extensions: [".pdf"] }', "selector"],
     ['files: { extensions: ["pdf"] }', 'files: { extensions: ["*"] }', "selector"],
     ['files: { extensions: ["pdf"] }', 'files: { extensions: ["foo/bar"] }', "selector"],
@@ -1118,5 +1351,222 @@ describe("file panels", () => {
         bundle(`plugin.addFilePanel(${source}); plugin.addFilePanel(${source})`),
       ),
     ).toThrow("Duplicate file panel");
+  });
+
+  it("validates minWidth on addFilePanel", () => {
+    const withMinWidth = panel.replace(
+      'files: { extensions: ["pdf"] }',
+      'files: { extensions: ["pdf"] }, minWidth: 480',
+    );
+    const plugin = evaluatePluginClientBundle(
+      "files",
+      bundle(`plugin.addFilePanel(${withMinWidth})`),
+    );
+    expect(plugin.filePanels[0]?.minWidth).toBe(480);
+
+    for (const invalid of ["0", "-5", "NaN", "Infinity", '"480"', "null"]) {
+      const bad = panel.replace(
+        'files: { extensions: ["pdf"] }',
+        `files: { extensions: ["pdf"] }, minWidth: ${invalid}`,
+      );
+      expect(() =>
+        evaluatePluginClientBundle("files", bundle(`plugin.addFilePanel(${bad})`)),
+      ).toThrow("minWidth");
+    }
+  });
+});
+
+describe("actions and keybindings", () => {
+  const OPEN = `plugin.addAction({ id: "open", title: "Open Inbox", icon: "Inbox", context: "global", run() {} })`;
+
+  it("collects actions and keybindings, the first binding taking the action's id", () => {
+    const plugin = evaluatePluginClientBundle(
+      "inbox",
+      bundle(`
+        ${OPEN};
+        plugin.addAction({ id: "decision.next", title: "Next decision", context: "global" });
+        plugin.addKeybinding({ action: "open", combo: "Mod+Shift+I" });
+        plugin.addKeybinding({ action: "open", combo: "Mod+Shift+O", id: "open.alternate" });
+        plugin.addKeybinding({ action: "decision.next", combo: "J", when: { scope: "list" } });
+      `),
+    );
+
+    expect(plugin.actions.map((action) => [action.id, action.context])).toEqual([
+      ["open", "global"],
+      ["decision.next", "global"],
+    ]);
+    expect(plugin.keybindings).toEqual([
+      { id: "open", action: "open", combo: "Mod+Shift+I" },
+      { id: "open.alternate", action: "open", combo: "Mod+Shift+O" },
+      { id: "decision.next", action: "decision.next", combo: "J", scope: "list" },
+    ]);
+  });
+
+  it("refuses a keybinding the user could never keep", () => {
+    const cases: Array<[string, string]> = [
+      [`plugin.addKeybinding({ action: "missing", combo: "J" })`, 'Unknown action "missing"'],
+      [
+        `${OPEN}; plugin.addKeybinding({ action: "open", combo: "J" }); plugin.addKeybinding({ action: "open", combo: "K" })`,
+        "needs its own id",
+      ],
+      [`${OPEN}; plugin.addKeybinding({ action: "open", combo: "Mod+Nope" })`, "Invalid combo"],
+      [
+        `${OPEN}; plugin.addKeybinding({ action: "open", combo: "J", when: { scope: "Bad Scope" } })`,
+        "Invalid",
+      ],
+    ];
+    for (const [body, message] of cases) {
+      expect(() => evaluatePluginClientBundle("inbox", bundle(body))).toThrow(message);
+    }
+  });
+
+  it("warns and skips a keybinding with unknown when predicate keys instead of firing unconditionally or crashing", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const plugin = evaluatePluginClientBundle(
+        "inbox",
+        bundle(`
+          ${OPEN};
+          plugin.addKeybinding({ action: "open", combo: "J", when: { editable: false } });
+          plugin.addKeybinding({ action: "open", combo: "K", id: "open.scoped", when: { scope: "list", platform: "desktop" } });
+          plugin.addKeybinding({ action: "open", combo: "Mod+Shift+I" });
+        `),
+      );
+      expect(plugin.actions.map((a) => a.id)).toEqual(["open"]);
+      expect(plugin.keybindings).toEqual([{ id: "open", action: "open", combo: "Mod+Shift+I" }]);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("warns and skips contributions with unknown context or unknown Lucide icon without aborting setup", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const plugin = evaluatePluginClientBundle(
+        "inbox",
+        bundle(`
+          function Panel() { return null; }
+          plugin.addScreen({ id: "main", title: "Main", Component: Panel });
+          plugin.addWorkspacePanel({ id: "bad-ctx", title: "Bad", icon: "Scan", context: "terminal", Component: Panel });
+          plugin.addAction({ id: "term-action", title: "Term", context: "terminal", run() {} });
+          plugin.addKeybinding({ action: "term-action", combo: "J" });
+          plugin.addCommandCenterItem({ id: "cc-term", action: "term-action" });
+          plugin.addCommandCenterItem({ id: "cc-manual", title: "Manual", icon: "FutureIcon", context: "terminal", onSelect() {} });
+          plugin.addSlashCommand({ name: "term-cmd", description: "Term", context: "terminal", onSubmit() {} });
+          plugin.addAction({ id: "ok-action", title: "Ok", icon: "FutureLucideIcon", context: "global", run() {} });
+        `),
+      );
+      expect(plugin.surfaces.map((s) => s.id)).toEqual(["main"]);
+      expect(plugin.workspacePanels).toEqual([]);
+      expect(plugin.actions.map((a) => [a.id, a.icon])).toEqual([
+        ["ok-action", "FutureLucideIcon"],
+      ]);
+      expect(plugin.keybindings).toEqual([]);
+      expect(plugin.commandCenterItems).toEqual([]);
+      expect(plugin.clientSlashCommands).toEqual([]);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("refuses an invalid or duplicate action", () => {
+    expect(() => evaluatePluginClientBundle("inbox", bundle(`${OPEN}; ${OPEN}`))).toThrow(
+      "Duplicate action: open",
+    );
+    expect(() =>
+      evaluatePluginClientBundle(
+        "inbox",
+        bundle(`plugin.addAction({ id: "Open/Now", title: "Open", context: "global" })`),
+      ),
+    ).toThrow("Invalid action id");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "inbox",
+        bundle(`plugin.addAction({ id: "open", title: "Open", context: 123 })`),
+      ),
+    ).toThrow("Action open has invalid context");
+  });
+
+  it("frees an action's and a keybinding's id on removal", () => {
+    const plugin = evaluatePluginClientBundle(
+      "inbox",
+      bundle(`
+        const removeAction = plugin.addAction({ id: "open", title: "Open", context: "global" });
+        const removeBinding = plugin.addKeybinding({ action: "open", combo: "J" });
+        removeBinding();
+        removeAction();
+        ${OPEN};
+        plugin.addKeybinding({ action: "open", combo: "K" });
+      `),
+    );
+    expect(plugin.keybindings).toEqual([{ id: "open", action: "open", combo: "K" }]);
+  });
+
+  it("adds a Command Center item that runs an action", () => {
+    const plugin = evaluatePluginClientBundle(
+      "inbox",
+      bundle(
+        `${OPEN}; plugin.addCommandCenterItem({ id: "open-inbox", action: "open", keywords: [" decisions "] })`,
+      ),
+    );
+    expect(plugin.commandCenterItems).toEqual([
+      { id: "open-inbox", action: "open", keywords: ["decisions"] },
+    ]);
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "inbox",
+        bundle(`plugin.addCommandCenterItem({ id: "open-inbox", action: "missing" })`),
+      ),
+    ).toThrow('Unknown action "missing"');
+    expect(() =>
+      evaluatePluginClientBundle(
+        "inbox",
+        bundle(
+          `${OPEN}; plugin.addCommandCenterItem({ id: "open-inbox", action: "open", context: "global", onSelect() {} })`,
+        ),
+      ),
+    ).toThrow("Command Center item open-inbox runs an action");
+  });
+
+  it("refuses a handler or badge for an action the plugin did not add", () => {
+    expect(() =>
+      evaluatePluginClientBundle(
+        "inbox",
+        bundle(`require("@getpaseo/plugin/client").useActionHandler("missing", () => {})`),
+      ),
+    ).toThrow('Unknown action "missing"');
+    expect(() =>
+      evaluatePluginClientBundle(
+        "inbox",
+        bundle(`require("@getpaseo/plugin/client/ui").Shortcut({ action: "missing" })`),
+      ),
+    ).toThrow('Unknown action "missing"');
+  });
+
+  it("accepts wrapped memo and forwardRef chat footer item components and rejects duplicates", () => {
+    const plugin = evaluatePluginClientBundle(
+      "wrapped-footers",
+      bundle(`
+        const React = require("react");
+        const MemoFooter = React.memo(function MemoFooter() { return null; });
+        const RefFooter = React.forwardRef(function RefFooter() { return null; });
+        plugin.addChatFooterItem({ id: "memo", Component: MemoFooter });
+        plugin.addChatFooterItem({ id: "ref", Component: RefFooter });
+      `),
+    );
+    expect(plugin.chatFooterItems.map((entry) => entry.id)).toEqual(["memo", "ref"]);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "wrapped-footers",
+        bundle(`
+          function Footer() { return null; }
+          plugin.addChatFooterItem({ id: "dup", Component: Footer });
+          plugin.addChatFooterItem({ id: "dup", Component: Footer });
+        `),
+      ),
+    ).toThrow("Duplicate chat footer item: dup");
   });
 });

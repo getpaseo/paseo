@@ -1,3 +1,4 @@
+import { getIndicatorSteps } from "@/components/indicator-motion/steps";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 
 // The running indicator is a status dot with a rotating ring around it, and the whole set of
@@ -26,10 +27,38 @@ export const STATUS_RING_FRAME_SIZE = STATUS_RING_SIZE + STATUS_RING_HALO_INSET 
 export const STATUS_RING_TRACK_OPACITY = 0.3;
 export const STATUS_RING_HEAD_OPACITY = 0.9;
 
+// The waiting mark keeps the running ring's stroke and colour but drops the dot and the motion:
+// one circle stroked with a dash pattern, so each dash is a short arc with its ends cut along the
+// radius. Nothing is in flight, so nothing turns.
+//
+// It is drawn smaller than the running ring and centred in the same frame. The frame and its
+// knockout stay the size the running ring needs, so nothing around the mark moves; the difference
+// is negative space between the ring and the icon art the knockout sits on.
+//
+// Wherever the ring is drawn, and at whatever diameter, it keeps STATUS_RING_STROKE: only the
+// radius changes with the size, so a large ring never reads thinner than a small one.
+export const STATUS_WAITING_DASH_COUNT = 8;
+export const STATUS_WAITING_RING_SIZE = 10;
+export const STATUS_WAITING_RING_RADIUS = (STATUS_WAITING_RING_SIZE - STATUS_RING_STROKE) / 2;
+// A dash and the gap after it are the same length, so the 8 dashes and 8 gaps close the circle
+// with nothing left over at the start point.
+export function statusWaitingDashLength(radius: number): number {
+  return (2 * Math.PI * radius) / STATUS_WAITING_DASH_COUNT / 2;
+}
+// A stroked circle starts at three o'clock. Half a dash short of twelve puts a dash, not a gap,
+// across the top, so the mark is symmetric about both axes.
+export const STATUS_WAITING_START_ANGLE = -90 - 360 / STATUS_WAITING_DASH_COUNT / 4;
+
 // One period for every ring in the app. Each platform runs the rings off one clock that does not
 // depend on when a ring mounted, so a row that appears mid-flight lands in step with the rings
 // already turning.
 export const STATUS_RING_PERIOD_MS = 900;
+
+// The quarter takes thirty positions a second, not one per display refresh: 27 per turn, on the
+// indicators' step grid. A window is redrawn every time the ring moves, so a ring that moves with
+// the display holds the whole window at the display's rate for as long as an agent runs. Each
+// position is one the smooth turn passes through, 1.2 px further along a 12 px ring.
+export const STATUS_RING_STEPS = getIndicatorSteps(STATUS_RING_PERIOD_MS);
 
 /**
  * Re-anchors a corner status dot's offset for the ring that replaces it.

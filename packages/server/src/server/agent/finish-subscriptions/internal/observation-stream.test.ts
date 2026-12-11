@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import {
@@ -9,6 +9,8 @@ import {
 } from "../../host-operations/index.js";
 import { buildStoredAgentPayload } from "../../agent-projections.js";
 import { openFinishObservation } from "./observation-stream.js";
+import { PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
+import { createReportTracker } from "./report-tracker.js";
 
 class Host implements HostObservation {
   handler?: Parameters<HostObservation["observe"]>[1];
@@ -57,13 +59,18 @@ function permission(id: string): AgentStreamEvent {
     request: { id, provider: "codex", name: "Write", kind: "tool", input: { path: id } },
   };
 }
-async function scenario() {
+afterEach(() => vi.useRealTimers());
+
+async function scenario(holdPermissionNotices?: () => boolean) {
   const host = new Host();
   const controller = new AbortController();
   const observation = await openFinishObservation(
     { use: async (_server, action) => action(host) },
     { id: "watch", callerAgentId: "parent", childAgentId: "child" },
     controller.signal,
+    undefined,
+    undefined,
+    holdPermissionNotices,
   );
   return { host, observation, controller };
 }
@@ -246,3 +253,123 @@ test.each([
     expect(error).toMatchObject({ reason });
   },
 );
+
+test("snapshots reportedToCaller on turn completion and resets on subsequent tool work or a new turn", async () => {
+  const host = new Host();
+  const controller = new AbortController();
+  const tracker = createReportTracker({ remote: false });
+  const observation = await openFinishObservation(
+    { use: async (_server, action) => action(host) },
+    { id: "watch", callerAgentId: "parent", childAgentId: "child" },
+    controller.signal,
+    tracker,
+  );
+  const toolEvent = (
+    callId: string,
+    name: string,
+    status: "running" | "completed",
+  ): AgentStreamEvent => ({
+    type: "timeline",
+    provider: "codex",
+    item: {
+      type: "tool_call",
+      callId,
+      name,
+      status,
+      error: null,
+      detail: { type: "unknown", input: null, output: null },
+    },
+  });
+  try {
+    // Parallel Read + send_agent_prompt: Read finishing after markReported does not clear the mark.
+    host.handler!(null, toolEvent("read-1", "Read", "running"));
+    host.handler!(null, toolEvent("send-1", "paseo_send_agent_prompt", "running"));
+    tracker.markReported();
+    host.handler!(null, toolEvent("send-1", "paseo_send_agent_prompt", "completed"));
+    host.handler!(null, toolEvent("read-1", "Read", "completed"));
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+
+    // Even if turn 2 starts before the consumer reads turn 1, turn 1 retains reportedToCaller: true.
+    host.handler!(null, { type: "turn_started", provider: "codex" });
+    expect((await observation.next()).reportedToCaller).toBe(true);
+
+    // Turn 2 sends a progress update, then runs Bash before finishing: reportedToCaller becomes false.
+    host.handler!(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "running"));
+    tracker.markReported();
+    host.handler!(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "completed"));
+    host.handler!(null, toolEvent("bash-2", "Bash", "running"));
+    host.handler!(null, toolEvent("bash-2", "Bash", "completed"));
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    expect((await observation.next()).reportedToCaller).toBe(false);
+  } finally {
+    await observation.close();
+  }
+});
+
+async function settles(promise: Promise<unknown>): Promise<boolean> {
+  let done = false;
+  void promise.then(() => (done = true));
+  await vi.advanceTimersByTimeAsync(0);
+  return done;
+}
+
+test("with a permission hook registered, a permission request is held for the grace period", async () => {
+  vi.useFakeTimers();
+  const { host, observation } = await scenario(() => true);
+  try {
+    host.emit("running", permission("first"));
+    const next = observation.next();
+    expect(await settles(next)).toBe(false);
+    await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS - 1);
+    expect(await settles(next)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await next).status).toBe("permission");
+  } finally {
+    await observation.close();
+  }
+});
+
+test("with a permission hook registered, each request is held from its own arrival", async () => {
+  vi.useFakeTimers();
+  const { host, observation } = await scenario(() => true);
+  try {
+    host.emit("running", permission("first"));
+    host.emit("running", permission("second"));
+    const next = observation.next();
+    await vi.advanceTimersByTimeAsync(1_500);
+    host.emit("running", { type: "permission_resolved", provider: "codex", requestId: "first" });
+    await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS - 1_500);
+    expect(await settles(next)).toBe(true);
+    expect((await next).status).toBe("permission");
+  } finally {
+    await observation.close();
+  }
+});
+
+test("with a permission hook registered, a request resolved within the grace period is dropped", async () => {
+  vi.useFakeTimers();
+  const { host, observation } = await scenario(() => true);
+  try {
+    host.emit("running", permission("first"));
+    const next = observation.next();
+    await vi.advanceTimersByTimeAsync(1_500);
+    host.emit("running", { type: "permission_resolved", provider: "codex", requestId: "first" });
+    await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS);
+    expect(await settles(next)).toBe(false);
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    expect((await next).status).toBe("idle");
+  } finally {
+    await observation.close();
+  }
+});
+
+test("without a permission hook, a permission request is delivered immediately", async () => {
+  vi.useFakeTimers();
+  const { host, observation } = await scenario(() => false);
+  try {
+    host.emit("running", permission("first"));
+    expect((await observation.next()).status).toBe("permission");
+  } finally {
+    await observation.close();
+  }
+});
