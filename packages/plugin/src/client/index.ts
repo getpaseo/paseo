@@ -34,6 +34,7 @@ export type {
   PluginAgentPanelProps,
   PluginClientOpenPanelOptions,
   PluginClientContext,
+  PluginModelPickerFilter,
   PluginClientContribution,
   PluginWorkspacePanelContribution,
   PluginSettingsScreenContribution,

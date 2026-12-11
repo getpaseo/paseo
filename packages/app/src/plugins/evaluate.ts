@@ -16,6 +16,7 @@ import * as Zod from "zod";
 import { type PluginCleanup } from "@getpaseo/plugin";
 import {
   type PluginClientContext,
+  type PluginModelPickerFilter,
   type PluginAgentPanelContribution,
   type PluginPanelParamsSchema,
   type PluginWorkspacePanelContribution as WorkspacePanelInput,
@@ -193,6 +194,7 @@ export function runPluginClientBundle(
   onChange: () => void = () => undefined,
 ): EvaluatedPlugin {
   const id = installation.pluginId;
+  const modelPickerFilters: PluginModelPickerFilter[] = [];
   const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
     surfaces: [],
     settingsScreens: [],
@@ -453,6 +455,27 @@ export function runPluginClientBundle(
         collector.surfaces,
         { id: normalizedId, title, Component: contribution.Component },
         () => surfaceIds.delete(normalizedId),
+      );
+    },
+    addModelPickerFilter(filter) {
+      const ids = (values: readonly string[]) => {
+        if (
+          !Array.isArray(values) ||
+          !values.every((value) => typeof value === "string" && value.trim().length > 0)
+        ) {
+          throw new Error("Model picker filters require non-empty string IDs");
+        }
+        return [...new Set<string>(values)];
+      };
+      const selectedProviderLabel = filter.selectedProviderLabel?.trim();
+      return register(
+        modelPickerFilters,
+        {
+          hiddenProviderIds: ids(filter.hiddenProviderIds),
+          hiddenProfileIds: ids(filter.hiddenProfileIds),
+          selectedProviderLabel,
+        },
+        () => {},
       );
     },
     addComposerItem(contribution) {
@@ -1044,6 +1067,7 @@ export function runPluginClientBundle(
     legacySidebarItems: collector.legacySidebarItems,
     workspaceRowBadgeItems: collector.workspaceRowBadgeItems,
     filePanels: collector.filePanels,
+    modelPickerFilters,
     composerItems: collector.composerItems,
     composerPillItems: collector.composerPillItems,
     newWorkspaceItems: collector.newWorkspaceItems,

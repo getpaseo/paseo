@@ -3189,6 +3189,25 @@ header has no room for plugin buttons, so each one is a row of the workspace men
 icon and title; its menus and popovers open as pages of that sheet. Placement and overflow are host
 decisions.
 
+## Composer model picker filters
+
+Use `client.addModelPickerFilter` when your plugin offers its own way to select a group of
+providers or agent profiles. Pass exact host IDs. Each registration applies to the desktop and
+compact composer on its installation's host, including picker search.
+
+```ts
+const remove = client.addModelPickerFilter({
+  hiddenProviderIds: ["team-planner"],
+  hiddenProfileIds: ["planner"],
+  selectedProviderLabel: "Current team member",
+});
+```
+
+The selected provider keeps its models and selection identity. Its optional label applies to the
+provider and its model rows. Overlapping registrations hide the union of their IDs; the first
+matching label wins. Return the remover from setup, or call it to replace a registration when
+your configuration changes. The daemon catalog, provider settings and saved profiles stay available.
+
 ## Composer items
 
 `client.addComposerItem({ id, Component })` puts a component in the composer: the agent composer,
