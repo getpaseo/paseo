@@ -3218,12 +3218,17 @@ describe("HostRuntimeStore", () => {
     });
     await store.boot();
 
+    const scope = new Set(["missing", host.serverId]);
+    expect(store.getScopedHosts(scope)).toEqual(store.getHosts());
+    await store.setHostPassword(host.serverId, "test-password");
+    expect(store.getScopedHosts(scope)[0]?.password).toBe("test-password");
     const removal = store.removeHost(host.serverId);
     expect(store.getHosts().map((candidate) => candidate.serverId)).toEqual([host.serverId]);
     revocation.resolve();
     await removal;
 
     expect(store.getHosts()).toEqual([]);
+    expect(store.getScopedHosts(scope)).toEqual([]);
   });
 
   it("revokes push notifications when removing a host's final connection", async () => {

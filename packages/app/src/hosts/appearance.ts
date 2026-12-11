@@ -151,3 +151,18 @@ export function selectHostBadges(input: {
   }
   return badges;
 }
+
+const NO_MACHINE_KINDS: Readonly<Record<string, string | null>> = {};
+
+export function readHostBadgeMachineKinds(
+  hosts: Iterable<Pick<HostAppearanceSource, "serverId">>,
+  sessions: Readonly<Record<string, { serverInfo?: { machineKind?: string | null } | null }>>,
+  enabled: boolean,
+): Readonly<Record<string, string | null>> {
+  if (!enabled) return NO_MACHINE_KINDS;
+  const result: Record<string, string | null> = {};
+  for (const host of hosts) {
+    result[host.serverId] = sessions[host.serverId]?.serverInfo?.machineKind ?? null;
+  }
+  return result;
+}

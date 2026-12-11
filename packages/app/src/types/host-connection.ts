@@ -805,3 +805,15 @@ export function hostHasConnection(host: HostProfile, connection: HostConnection)
 export function registryHasConnection(hosts: HostProfile[], connection: HostConnection): boolean {
   return hosts.some((host) => hostHasConnection(host, connection));
 }
+
+export function selectHostProfiles<Profile>(
+  profiles: Pick<ReadonlyMap<string, Profile>, "get">,
+  serverIds: ReadonlySet<string>,
+): Profile[] {
+  const selected: Profile[] = [];
+  for (const serverId of serverIds) {
+    const profile = profiles.get(serverId);
+    if (profile !== undefined) selected.push(profile);
+  }
+  return selected;
+}
