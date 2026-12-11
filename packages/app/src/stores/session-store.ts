@@ -681,6 +681,7 @@ export interface SessionState {
   // Hydration status
   hasHydratedAgents: boolean;
   hasHydratedWorkspaces: boolean;
+  hasLiveWorkspaceDirectory: boolean;
   hasWorkspaceDirectorySnapshot: boolean;
   /** The cached directory has been read, so whatever it holds is in this session. */
   hasRestoredCachedDirectory: boolean;
@@ -923,6 +924,7 @@ interface SessionStoreActions {
   // Hydration
   setHasHydratedAgents: (serverId: string, hydrated: boolean) => void;
   setHasHydratedWorkspaces: (serverId: string, hydrated: boolean) => void;
+  setHasLiveWorkspaceDirectory: (serverId: string, ready: boolean) => void;
   setHasWorkspaceDirectorySnapshot: (serverId: string, available: boolean) => void;
   markCachedDirectoryRestored: (serverId: string) => void;
   markCachedTimelineRestored: (serverId: string, agentId: string) => void;
@@ -949,6 +951,7 @@ function createInitialSessionState(
     serverInfo: null,
     hasHydratedAgents: false,
     hasHydratedWorkspaces: false,
+    hasLiveWorkspaceDirectory: false,
     hasWorkspaceDirectorySnapshot: false,
     hasRestoredCachedDirectory: false,
     isPlayingAudio: false,
@@ -2357,6 +2360,19 @@ export const useSessionStore = create<SessionStore>()(
             sessions: {
               ...prev.sessions,
               [serverId]: { ...session, hasHydratedWorkspaces: hydrated },
+            },
+          };
+        });
+      },
+
+      setHasLiveWorkspaceDirectory: (serverId, ready) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session || session.hasLiveWorkspaceDirectory === ready) return prev;
+          return {
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, hasLiveWorkspaceDirectory: ready },
             },
           };
         });

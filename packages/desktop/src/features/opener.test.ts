@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
+import type { InternalLinkTarget } from "@getpaseo/protocol/link-classification";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createExternalProtocolPolicy } from "./external-protocol-policy.js";
 import { createExternalUrlOpener } from "./opener.js";
@@ -40,7 +40,7 @@ function windowOpenDetails(
 describe("desktop unified opener", () => {
   it("opens web URLs, routes custom protocols through consent, routes internal paseo:// in-app, and ignores blocked URLs", async () => {
     const openedExternal: string[] = [];
-    const openedInternal: Array<{ target: PaseoInternalLinkTarget; parentWindow: unknown }> = [];
+    const openedInternal: Array<{ target: InternalLinkTarget; parentWindow: unknown }> = [];
     const prompt = vi
       .fn()
       .mockResolvedValueOnce({ allowed: true, alwaysAllow: true })
@@ -84,6 +84,9 @@ describe("desktop unified opener", () => {
     // Navigable paseo:// URLs route internally to the sender window without prompting or touching OS.
     expect(await opener.open("paseo://h/srv-1/agent/agent-2", { parentWindow })).toBe(true);
     expect(await opener.open("paseo://settings/general", { parentWindow })).toBe(true);
+    expect(await opener.open("paseo://h/srv_1/open-workspace?path=%2Frepo", { parentWindow })).toBe(
+      true,
+    );
     expect(openedInternal).toEqual([
       {
         target: { kind: "agent", serverId: "srv-1", agentId: "agent-2" },
@@ -91,6 +94,10 @@ describe("desktop unified opener", () => {
       },
       {
         target: { kind: "route", route: "/settings/general" },
+        parentWindow,
+      },
+      {
+        target: { kind: "workspace-path", target: { serverId: "srv_1", path: "/repo" } },
         parentWindow,
       },
     ]);
@@ -112,7 +119,7 @@ describe("desktop unified opener", () => {
     }
 
     expect(openedExternal).toHaveLength(3);
-    expect(openedInternal).toHaveLength(2);
+    expect(openedInternal).toHaveLength(3);
     expect(prompt).toHaveBeenCalledTimes(2);
   });
 
@@ -149,7 +156,7 @@ describe("desktop unified opener", () => {
 
   it("handles window.open for custom schemes and internal paseo:// links without creating popups", async () => {
     const openedExternal: string[] = [];
-    const openedInternal: PaseoInternalLinkTarget[] = [];
+    const openedInternal: InternalLinkTarget[] = [];
     const prompt = vi.fn().mockResolvedValueOnce({ allowed: true, alwaysAllow: true });
     const { policy } = await createTempPolicy(prompt);
     const opener = createExternalUrlOpener({
@@ -182,7 +189,7 @@ describe("desktop unified opener", () => {
 
   it("allows same-origin main-window navigations and intercepts cross-origin, custom, internal, and file navigations", async () => {
     const openedExternal: string[] = [];
-    const openedInternal: PaseoInternalLinkTarget[] = [];
+    const openedInternal: InternalLinkTarget[] = [];
     const prompt = vi.fn().mockResolvedValueOnce({ allowed: true, alwaysAllow: false });
     const { policy } = await createTempPolicy(prompt);
     const opener = createExternalUrlOpener({

@@ -3218,11 +3218,11 @@ export class HostRuntimeStore {
     await directory.refreshDemand();
   }
 
-  acquireDirectoryDemand(serverId: string): () => void {
+  acquireDirectoryDemand(serverId: string, onWorkspaceReadError?: () => void): () => void {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) return () => undefined;
     const source = {};
-    directory.setDemand(source, true);
+    directory.setDemand(source, true, onWorkspaceReadError);
     return () => directory.setDemand(source, false);
   }
 

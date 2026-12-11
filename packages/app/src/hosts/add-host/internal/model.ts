@@ -44,7 +44,10 @@ export function createAddHostFlow() {
   return {
     store,
     open(options: AddHostOptions = {}) {
-      store.setState({ session: createSession(options) });
+      store.getState().session?.close();
+      const session = createSession(options);
+      store.setState({ session });
+      return session.close;
     },
   };
 }

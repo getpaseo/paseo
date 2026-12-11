@@ -3,6 +3,7 @@ import {
   parseInternalLink,
   type PaseoInternalLinkTarget,
 } from "./internal-link.js";
+import { parseWorkspaceDeepLink, type WorkspaceDeepLinkTarget } from "./workspace-deep-link.js";
 
 export const VALID_EXTERNAL_PROTOCOL_PATTERN = /^[a-z][a-z0-9+.-]*:$/;
 
@@ -36,8 +37,12 @@ const HARD_BLOCKED_EXTERNAL_PROTOCOLS = new Set([
 
 export type LinkBlockReason = "invalid" | "blocked-scheme" | "unroutable-internal";
 
+export type InternalLinkTarget =
+  | PaseoInternalLinkTarget
+  | { kind: "workspace-path"; target: WorkspaceDeepLinkTarget };
+
 export type LinkClassification =
-  | { kind: "internal"; url: string; target: PaseoInternalLinkTarget }
+  | { kind: "internal"; url: string; target: InternalLinkTarget }
   | { kind: "web"; protocol: "http:" | "https:"; url: string }
   | { kind: "external-protocol"; protocol: string; url: string }
   | { kind: "block"; protocol: string | null; reason: LinkBlockReason };
@@ -90,6 +95,14 @@ export function classifyLink(rawUrl: unknown): LinkClassification {
     const target = parseInternalLink(rawUrl);
     if (target) {
       return { kind: "internal", url: parsed.href, target };
+    }
+    const workspace = parseWorkspaceDeepLink(rawUrl);
+    if (workspace) {
+      return {
+        kind: "internal",
+        url: parsed.href,
+        target: { kind: "workspace-path", target: workspace },
+      };
     }
     return { kind: "block", protocol: PASEO_LINK_SCHEME, reason: "unroutable-internal" };
   }
