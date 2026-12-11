@@ -1622,25 +1622,46 @@ function scheduledBackoff(
   return Number.isFinite(earliest) ? { reason, retryAt: earliest } : null;
 }
 
-function compareTargetReports(a: TargetUsageReport, b: TargetUsageReport): number {
-  const rank = (report: TargetUsageReport): number => {
-    if (report.status === "pending") return 0;
-    switch (report.entry.report.status) {
-      case "available":
-        return report.stale ? 4 : 5;
-      case "error":
-        return report.entry.lastSuccessful ? 3 : 1;
-      case "unavailable":
-        return 2;
-      case "not_fetched":
-        return 1;
-    }
-  };
-  const difference = rank(a) - rank(b);
+const localeCollator = new Intl.Collator();
+const canonicalTargetReportJsonCache = new WeakMap<TargetUsageReport, string>();
+
+function compareLocaleStrings(a: string, b: string): number {
+  return a === b ? 0 : localeCollator.compare(a, b);
+}
+
+function targetReportRank(report: TargetUsageReport): number {
+  if (report.status === "pending") return 0;
+  switch (report.entry.report.status) {
+    case "available":
+      return report.stale ? 4 : 5;
+    case "error":
+      return report.entry.lastSuccessful ? 3 : 1;
+    case "unavailable":
+      return 2;
+    case "not_fetched":
+      return 1;
+  }
+}
+
+function cachedCanonicalTargetReportJson(report: TargetUsageReport): string {
+  let json = canonicalTargetReportJsonCache.get(report);
+  if (json === undefined) {
+    json = canonicalJson(report);
+    canonicalTargetReportJsonCache.set(report, json);
+  }
+  return json;
+}
+
+export function compareTargetReports(a: TargetUsageReport, b: TargetUsageReport): number {
+  if (a === b) return 0;
+  const difference = targetReportRank(a) - targetReportRank(b);
   if (difference) return difference;
   const timeA = a.status === "ready" ? (a.entry.successfulAt ?? a.entry.fetchedAt) : "";
   const timeB = b.status === "ready" ? (b.entry.successfulAt ?? b.entry.fetchedAt) : "";
-  return timeA.localeCompare(timeB) || canonicalJson(a).localeCompare(canonicalJson(b));
+  return (
+    compareLocaleStrings(timeA, timeB) ||
+    compareLocaleStrings(cachedCanonicalTargetReportJson(a), cachedCanonicalTargetReportJson(b))
+  );
 }
 
 // The legacy RPC has only an error string; the current app owns its own presentation.
@@ -1760,11 +1781,33 @@ function agentSessionIdentity(session: AgentUsageSession): string {
 }
 
 function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_key, nested) =>
-    nested !== null && typeof nested === "object" && !Array.isArray(nested)
-      ? Object.fromEntries(Object.entries(nested).sort(([a], [b]) => a.localeCompare(b)))
-      : nested,
-  );
+  return JSON.stringify(value, (_key, nested) => {
+    if (nested === null || typeof nested !== "object" || Array.isArray(nested)) {
+      return nested;
+    }
+    const record = nested as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (keys.length <= 1) {
+      return record;
+    }
+    let sorted = true;
+    for (let i = 1; i < keys.length; i += 1) {
+      if (compareLocaleStrings(keys[i - 1]!, keys[i]!) > 0) {
+        sorted = false;
+        break;
+      }
+    }
+    if (sorted) {
+      return record;
+    }
+    keys.sort(compareLocaleStrings);
+    const result: Record<string, unknown> = {};
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      result[key] = record[key];
+    }
+    return result;
+  });
 }
 
 // Account identity groups cards; the ordered login set identifies a fetch result. A manual
