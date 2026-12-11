@@ -469,7 +469,7 @@ interface ChangesPullRequestLinkModel extends Pick<PrHint, "forge" | "number" | 
 }
 
 interface ChangesRepositoryToolbarModel {
-  baseRef: string | null;
+  baseRef: string | null | undefined;
   hasRemote: boolean;
   isWorktree: boolean;
   branchName: string | null;
@@ -498,7 +498,7 @@ interface ChangesHeaderProps {
 }
 
 interface BuildChangesHeaderModelInput {
-  baseRef: string | null;
+  baseRef: string | null | undefined;
   hasRemote: boolean;
   isWorktree: boolean;
   branchName: string | null;
@@ -1540,6 +1540,23 @@ function useDiffDocumentFocusState(input: {
   };
 }
 
+function resolveWorkingImageDiffParams({
+  diffMode,
+  baseRef,
+  files,
+}: {
+  diffMode: string;
+  baseRef: string | null | undefined;
+  files: ReadonlyArray<{ path: string; status?: string; additions: number; deletions: number }>;
+}): { baseRef: string; targetRef: string | undefined; diffRefreshKey: string } {
+  const resolvedBaseRef = diffMode === "uncommitted" ? "HEAD" : (baseRef ?? "HEAD");
+  const targetRef = diffMode === "base" ? "HEAD" : undefined;
+  const diffRefreshKey = `${diffMode}:${resolvedBaseRef}:${targetRef ?? "working"}:${files
+    .map((file) => `${file.path}:${file.status ?? ""}:${file.additions}:${file.deletions}`)
+    .join("|")}`;
+  return { baseRef: resolvedBaseRef, targetRef, diffRefreshKey };
+}
+
 export function ChangesSurface({
   serverId,
   workspaceId,
@@ -1743,9 +1760,21 @@ export function ChangesSurface({
   const diffScrollStateRef = useDiffScrollStateRef(
     `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
   );
+  const {
+    baseRef: imageBaseRef,
+    targetRef: imageTargetRef,
+    diffRefreshKey,
+  } = useMemo(
+    () => resolveWorkingImageDiffParams({ diffMode, baseRef, files }),
+    [diffMode, baseRef, files],
+  );
   const workingMode = useMemo(
     () => ({
       kind: "working" as const,
+      cwd,
+      baseRef: imageBaseRef,
+      targetRef: imageTargetRef,
+      diffRefreshKey,
       reviewActions,
       focusPath: pendingFocusRequest?.path,
       focusRequestId: pendingFocusRequest?.revision,
@@ -1763,6 +1792,10 @@ export function ChangesSurface({
       onRevert: onRevertPath,
     }),
     [
+      cwd,
+      imageBaseRef,
+      imageTargetRef,
+      diffRefreshKey,
       reviewActions,
       pendingFocusRequest?.path,
       pendingFocusRequest?.revision,

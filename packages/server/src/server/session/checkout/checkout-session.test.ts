@@ -1811,3 +1811,62 @@ it("creates a PR from a restored exact base using the host metadata and a forge 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("reads first-parent commit blobs with trailing ^ and rejects unsafe blob refs", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-git-blob-ref-")));
+  const repo = join(root, "repo");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+  try {
+    git(root, "init", "-b", "main", repo);
+    git(repo, "config", "user.name", "Test");
+    git(repo, "config", "user.email", "test@example.com");
+    writeFileSync(join(repo, "img.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]));
+    git(repo, "add", "img.png");
+    git(repo, "commit", "-m", "v1");
+
+    writeFileSync(join(repo, "img.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x02, 0x03]));
+    git(repo, "add", "img.png");
+    git(repo, "commit", "-m", "v2");
+    const headSha = git(repo, "rev-parse", "HEAD");
+
+    const { checkout, emitted } = makeCheckoutSession();
+    await checkout.handleGitBlobRequest({
+      type: "workspace.git.blob.request",
+      cwd: repo,
+      ref: `${headSha}^`,
+      path: "img.png",
+      requestId: "parent-ok",
+    });
+    expect(emitted.at(-1)).toMatchObject({
+      type: "workspace.git.blob.response",
+      payload: {
+        status: "ok",
+        ref: `${headSha}^`,
+        path: "img.png",
+        size: 5,
+        requestId: "parent-ok",
+      },
+    });
+
+    for (const unsafeRef of [`${headSha}^^`, "HEAD~1", "^", "-HEAD", "-HEAD^"]) {
+      await checkout.handleGitBlobRequest({
+        type: "workspace.git.blob.request",
+        cwd: repo,
+        ref: unsafeRef,
+        path: "img.png",
+        requestId: `bad-${unsafeRef}`,
+      });
+      expect(emitted.at(-1)).toMatchObject({
+        type: "workspace.git.blob.response",
+        payload: {
+          status: "error",
+          error: `Invalid commit: ${unsafeRef}`,
+          requestId: `bad-${unsafeRef}`,
+        },
+      });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
