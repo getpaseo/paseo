@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.1 - 2026-12-11
+
+### Fixed
+
+- Fixed Desktop and local CLI on `0.21.0` rejecting the daemon password (and blocking passwordless daemons) when `daemon.listen` uses a non-loopback primary address, and falling back to an explicit password when `local-credential` is rejected ([#12990](https://github.com/getpaseo/paseo/pull/12990))
+
 ## 0.21.0 - 2026-12-11
 
 - **Redesigned mobile sidebar:** The mobile sidebar scrolls as one list with bigger floating capsule controls at the bottom for Search, Settings, More, and long-press `+` recent projects. A calmer top header puts the Paseo lockup alongside one-tap Display and Hosts controls, and native phones get a full-screen Command Center and snappier Settings transitions. ([#12668](https://github.com/getpaseo/paseo/pull/12668), [#12855](https://github.com/getpaseo/paseo/pull/12855), [#12870](https://github.com/getpaseo/paseo/pull/12870), [#12872](https://github.com/getpaseo/paseo/pull/12872), [#12897](https://github.com/getpaseo/paseo/pull/12897), [#12959](https://github.com/getpaseo/paseo/pull/12959), [#12772](https://github.com/getpaseo/paseo/pull/12772))
