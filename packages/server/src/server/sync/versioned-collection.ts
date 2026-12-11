@@ -40,10 +40,13 @@ interface VersionedCollectionOptions<T> {
   maxTombstones?: number;
 }
 
+const RECENT_SEQUENCE_LIMIT = 8_192;
+
 /** Owns latest-state sequencing for one keyed collection: values, tombstones and a head sequence. */
 export class VersionedCollection<T> {
   private readonly valuesById = new Map<string, StoredValue<T>>();
   private readonly tombstonesById = new Map<string, number>();
+  private readonly recentIds: string[] = [];
   private readonly getId: (value: T) => string;
   private readonly fingerprint: (value: T) => string;
   private readonly maxTombstones: number;
@@ -70,7 +73,7 @@ export class VersionedCollection<T> {
     const previous = this.valuesById.get(id);
     if (previous?.fingerprint === fingerprint) return null;
 
-    const seq = this.advance();
+    const seq = this.advance(id);
     this.valuesById.set(id, { seq, fingerprint, value });
     this.tombstonesById.delete(id);
     return { kind: "upsert", seq, value };
@@ -80,7 +83,7 @@ export class VersionedCollection<T> {
     if (!this.valuesById.has(id) && this.tombstonesById.has(id)) return null;
     if (!this.valuesById.delete(id) && !this.tombstonesById.has(id)) return null;
 
-    const seq = this.advance();
+    const seq = this.advance(id);
     this.tombstonesById.delete(id);
     this.tombstonesById.set(id, seq);
     this.trimTombstones();
@@ -97,7 +100,7 @@ export class VersionedCollection<T> {
       const change = this.replace(value);
       if (change) upserts.push({ seq: change.seq, value: change.value });
     }
-    for (const id of Array.from(this.valuesById.keys())) {
+    for (const id of this.valuesById.keys()) {
       if (retainedIds.has(id)) continue;
       const change = this.remove(id);
       if (change) removals.push({ id: change.id, seq: change.seq });
@@ -112,7 +115,7 @@ export class VersionedCollection<T> {
       mode: "snapshot",
       reason,
       headSeq: this.headSeq,
-      values: this.sortedValues(),
+      values: this.valuesAfter(0),
       removals: [],
     };
   }
@@ -121,28 +124,41 @@ export class VersionedCollection<T> {
     if (afterSeq < this.expiredThroughSeq || afterSeq > this.headSeq) {
       return this.readSnapshot("cursor_expired");
     }
+    if (this.headSeq - afterSeq <= RECENT_SEQUENCE_LIMIT) {
+      const values: VersionedValue<T>[] = [];
+      const removals: VersionedRemoval[] = [];
+      for (let seq = Math.floor(afterSeq) + 1; seq <= this.headSeq; seq++) {
+        const id = this.recentIds[seq % RECENT_SEQUENCE_LIMIT]!;
+        const entry = this.valuesById.get(id);
+        if (entry?.seq === seq) values.push({ seq, value: entry.value });
+        else if (this.tombstonesById.get(id) === seq) removals.push({ id, seq });
+      }
+      return { mode: "changes", headSeq: this.headSeq, values, removals };
+    }
+    const removals: VersionedRemoval[] = [];
+    for (const [id, seq] of this.tombstonesById) {
+      if (seq > afterSeq) removals.push({ id, seq });
+    }
     return {
       mode: "changes",
       headSeq: this.headSeq,
-      values: this.sortedValues().filter((entry) => entry.seq > afterSeq),
-      removals: Array.from(this.tombstonesById, ([id, seq]) => ({ id, seq }))
-        .filter((entry) => entry.seq > afterSeq)
-        .sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id)),
+      values: this.valuesAfter(afterSeq),
+      removals,
     };
   }
 
-  private advance(): number {
+  private advance(id: string): number {
     this.nextSeq += 1;
+    this.recentIds[this.nextSeq % RECENT_SEQUENCE_LIMIT] = id;
     return this.nextSeq;
   }
 
-  private sortedValues(): VersionedValue<T>[] {
-    return Array.from(this.valuesById.values())
-      .map(({ seq, value }) => ({ seq, value }))
-      .sort(
-        (left, right) =>
-          left.seq - right.seq || this.getId(left.value).localeCompare(this.getId(right.value)),
-      );
+  private valuesAfter(afterSeq: number): VersionedValue<T>[] {
+    const values: VersionedValue<T>[] = [];
+    for (const { seq, value } of this.valuesById.values()) {
+      if (seq > afterSeq) values.push({ seq, value });
+    }
+    return values.sort((left, right) => left.seq - right.seq);
   }
 
   private trimTombstones(): void {
