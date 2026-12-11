@@ -1,18 +1,55 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { UsageSourceRegistry } from "./index.js";
+import {
+  CLAUDE_ISOLATING_FLAGS as SERVER_CLAUDE_ISOLATING_FLAGS,
+  CODEX_ISOLATING_FLAGS as SERVER_CODEX_ISOLATING_FLAGS,
+  selectProviderUsageEnv,
+} from "./provider-env.js";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CLAUDE_ISOLATING_FLAGS as PLUGIN_CLAUDE_ISOLATING_FLAGS,
   discover as discoverClaude,
   fetchUsage as fetchClaudeUsage,
 } from "../../../../../../plugins/claude-usage-source/server/usage.js";
+import { CODEX_ISOLATING_FLAGS as PLUGIN_CODEX_ISOLATING_FLAGS } from "../../../../../../plugins/codex-usage-source/server/usage.js";
 import { inputSchema as claudeInputSchema } from "../../../../../../plugins/claude-usage-source/shared/input.js";
 import {
+  discover as discoverCursor,
   discoverSession as discoverCursorSession,
   fetchUsage as fetchCursorUsage,
 } from "../../../../../../plugins/cursor-usage-source/server/usage.js";
 import { inputSchema as cursorInputSchema } from "../../../../../../plugins/cursor-usage-source/shared/input.js";
+
+test("target usage returns pending within its budget and warms the cache", async () => {
+  let finish!: (value: unknown) => void;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: () => {
+      fetches++;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  const first = await registry.resolveTargetReports([scope], { maxWaitMs: 10 });
+  expect(first[0]?.[0]).toMatchObject({ id: "test:account", status: "pending" });
+  finish({ status: "available", windows: [] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const second = await registry.resolveTargetReports([scope], { maxWaitMs: 10 });
+  expect(second[0]?.[0]).toMatchObject({
+    id: "test:account",
+    entry: { report: { status: "available" } },
+  });
+  expect(fetches).toBe(1);
+});
 
 test("switching a shared Claude home replaces the account without borrowing its usage", async () => {
   const root = await mkdtemp(join(tmpdir(), "claude-accounts-"));
@@ -288,7 +325,7 @@ test("concurrent requests for the same ID share one vendor fetch", async () => {
   const second = registry.listReports();
   finish({ status: "available", windows: [] });
   const [one, two] = await Promise.all([first, second]);
-  expect(one[0]).toBe(two[0]);
+  expect(one[0]).toEqual(two[0]);
   expect(fetches).toBe(1);
 });
 
@@ -1056,4 +1093,2729 @@ test("streams unrelated usage reports without waiting on a slow provider check a
   expect(
     reports.find((entry) => entry.id === "fast-source:default")?.defaultEnabled,
   ).toBeUndefined();
+});
+
+test("Cursor multi-candidate discovery recovers from a 401 via fetchWithFallback", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cursor-fallback-"));
+  const { createRequire } = await import("node:module");
+  const testRequire = createRequire(import.meta.url);
+  try {
+    const appData = join(root, "AppData", "Roaming");
+    const dbDir = join(appData, "Cursor", "User", "globalStorage");
+    await mkdir(dbDir, { recursive: true });
+    const staleToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-same", nonce: "stale" })).toString("base64url")}.sig`;
+    const freshToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-same", nonce: "fresh" })).toString("base64url")}.sig`;
+
+    const { DatabaseSync } = testRequire("node:sqlite") as {
+      DatabaseSync: new (path: string) => {
+        exec(sql: string): void;
+        prepare(sql: string): { run(...params: unknown[]): void };
+        close(): void;
+      };
+    };
+    const db = new DatabaseSync(join(dbDir, "state.vscdb"));
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+    );
+    db.prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)").run(
+      "cursorAuth/accessToken",
+      staleToken,
+    );
+    db.close();
+
+    await writeFile(
+      join(appData, "Cursor", "auth.json"),
+      JSON.stringify({ accessToken: freshToken }),
+    );
+
+    const seenAuth: string[] = [];
+    const fetchApi: typeof fetch = async (_url, init) => {
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      seenAuth.push(auth);
+      if (auth === `Bearer ${staleToken}`) {
+        return new Response(null, { status: 401 });
+      }
+      if (auth === `Bearer ${freshToken}`) {
+        return Response.json({
+          planUsage: {
+            totalPercentUsed: 31.18,
+            autoPercentUsed: 18.5,
+            apiPercentUsed: 44.2,
+          },
+          billingCycleStart: "2026-11-01T00:00:00.000Z",
+          billingCycleEnd: "2026-12-01T00:00:00.000Z",
+        });
+      }
+      throw new Error("Unexpected token");
+    };
+
+    const discoveredStores: string[] = [];
+    const registry = new UsageSourceRegistry();
+    registry.register({
+      id: "cursor",
+      label: "Cursor",
+      discover: async (scope) => {
+        if (scope.kind !== "global") return [];
+        const accounts = await discoverCursor({
+          platform: "win32",
+          home: root,
+          env: { APPDATA: appData },
+          readKeychain: async () => null,
+        });
+        discoveredStores.push(
+          ...accounts.map((account) => cursorInputSchema.parse(account.input).store),
+        );
+        return accounts;
+      },
+      fetch: (input) => fetchCursorUsage(cursorInputSchema.parse(input), fetchApi),
+    });
+
+    const reports = await registry.listReports();
+    expect(discoveredStores).toEqual(["sqlite", "file"]);
+    expect(reports).toHaveLength(1);
+    expect(new Set(seenAuth)).toEqual(new Set([`Bearer ${staleToken}`, `Bearer ${freshToken}`]));
+    expect(reports[0]?.report).toMatchObject({
+      status: "available",
+      windows: [
+        expect.objectContaining({ id: "plan_usage", usedPct: 31.18 }),
+        expect.objectContaining({ id: "cursor_usage", usedPct: 18.5 }),
+        expect.objectContaining({ id: "third_party_usage", usedPct: 44.2 }),
+      ],
+    });
+    expect(reports[0]?.loginErrors).toBeUndefined();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Cursor macOS discovery recovers from a stale desktop 401 via Keychain fallback", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cursor-mac-fallback-"));
+  const { createRequire } = await import("node:module");
+  const testRequire = createRequire(import.meta.url);
+  try {
+    const dbDir = join(root, "Library", "Application Support", "Cursor", "User", "globalStorage");
+    await mkdir(dbDir, { recursive: true });
+    const staleToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-mac", nonce: "stale" })).toString("base64url")}.sig`;
+    const keychainToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-mac", nonce: "keychain" })).toString("base64url")}.sig`;
+
+    const { DatabaseSync } = testRequire("node:sqlite") as {
+      DatabaseSync: new (path: string) => {
+        exec(sql: string): void;
+        prepare(sql: string): { run(...params: unknown[]): void };
+        close(): void;
+      };
+    };
+    const db = new DatabaseSync(join(dbDir, "state.vscdb"));
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+    );
+    db.prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)").run(
+      "cursorAuth/accessToken",
+      staleToken,
+    );
+    db.close();
+
+    const readKeychain = async () => keychainToken;
+    const seenAuth: string[] = [];
+    const fetchApi: typeof fetch = async (_url, init) => {
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      seenAuth.push(auth);
+      if (auth === `Bearer ${staleToken}`) return new Response(null, { status: 401 });
+      if (auth === `Bearer ${keychainToken}`) {
+        return Response.json({
+          planUsage: { totalPercentUsed: 19.7, autoPercentUsed: 18.9, apiPercentUsed: 42.2 },
+        });
+      }
+      throw new Error("Unexpected token");
+    };
+
+    const discoveredStores: string[] = [];
+    const registry = new UsageSourceRegistry();
+    registry.register({
+      id: "cursor",
+      label: "Cursor",
+      discover: async (scope) => {
+        if (scope.kind !== "global") return [];
+        const accounts = await discoverCursor({
+          platform: "darwin",
+          home: root,
+          env: {},
+          readKeychain,
+        });
+        discoveredStores.push(
+          ...accounts.map((account) => cursorInputSchema.parse(account.input).store),
+        );
+        return accounts;
+      },
+      fetch: (input) =>
+        fetchCursorUsage(cursorInputSchema.parse(input), fetchApi, {
+          platform: "darwin",
+          readKeychain,
+        }),
+    });
+
+    const reports = await registry.listReports();
+    expect(discoveredStores).toEqual(["sqlite", "keychain"]);
+    expect(reports).toHaveLength(1);
+    expect(new Set(seenAuth)).toEqual(new Set([`Bearer ${staleToken}`, `Bearer ${keychainToken}`]));
+    expect(reports[0]?.report).toMatchObject({
+      status: "available",
+      windows: [
+        expect.objectContaining({ id: "plan_usage", usedPct: 19.7 }),
+        expect.objectContaining({ id: "cursor_usage", usedPct: 18.9 }),
+        expect.objectContaining({ id: "third_party_usage", usedPct: 42.2 }),
+      ],
+    });
+    expect(reports[0]?.loginErrors).toBeUndefined();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("#3589: host listings discover configured providers with distinct config dirs after global logins", async () => {
+  let providers = [
+    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } },
+    {
+      provider: "claude",
+      label: "Claude (secure)",
+      env: { CLAUDE_SECURESTORAGE_CONFIG_DIR: "/secure" },
+    },
+    { provider: "claude", label: "Claude (copy)", env: { CLAUDE_CONFIG_DIR: "/default-copy" } },
+    { provider: "codex", label: "Codex (work)", env: { CODEX_HOME: "/codex-work" } },
+  ];
+  const calls: unknown[] = [];
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    providerEnvironments: () => providers,
+  });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude", "pi", "omp"],
+    discover: async (scope) => {
+      if (scope.kind === "global") return [{ key: "default", input: "/default" }];
+      const dir = scope.env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? scope.env.CLAUDE_CONFIG_DIR;
+      if (dir === "/work") return [{ key: "work", input: dir }];
+      if (dir === "/secure") return [{ key: "secure", input: dir }];
+      return [{ key: "default", input: dir }];
+    },
+    fetch: async (input) => {
+      calls.push(input);
+      return input === "/default"
+        ? { status: "unavailable", problem: { kind: "rejected", status: 401 } }
+        : { status: "available", windows: [] };
+    },
+  });
+  registry.register({
+    id: "codex",
+    label: "Codex",
+    providers: ["codex", "opencode", "pi", "omp"],
+    discover: async (scope) => {
+      if (scope.kind === "global") return [];
+      return [{ key: "work", input: scope.env.CODEX_HOME }];
+    },
+    fetch: async (input) => {
+      calls.push(input);
+      return { status: "available", windows: [] };
+    },
+  });
+  const reports = await registry.listReports();
+  expect(reports.map((entry) => [entry.id, entry.report.status])).toEqual([
+    ["claude:default", "available"],
+    ["claude:work", "available"],
+    ["claude:secure", "available"],
+    ["codex:work", "available"],
+  ]);
+  expect(calls).toEqual(["/default", "/default-copy", "/work", "/secure", "/codex-work"]);
+  providers = [];
+  expect((await registry.listReports()).map((entry) => entry.id)).toEqual(["claude:default"]);
+});
+
+test("#3589: configured provider discovery dispatches ONLY to sources whose providers list matches", async () => {
+  const seenBySource = new Map<
+    string,
+    Array<{ kind: string; provider?: string; env?: Record<string, string> }>
+  >();
+  const record = (
+    id: string,
+    scope: { kind: string; provider?: string; env?: Record<string, string> },
+  ) => {
+    const entries = seenBySource.get(id) ?? [];
+    entries.push(scope);
+    seenBySource.set(id, entries);
+  };
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    providerEnvironments: () => [
+      { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/claude-work" } },
+      { provider: "codex", label: "Codex (work)", env: { CODEX_HOME: "/codex-work" } },
+    ],
+  });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude", "pi", "omp"],
+    discover: async (scope) => {
+      record("claude", scope);
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  registry.register({
+    id: "codex",
+    label: "Codex",
+    providers: ["codex", "opencode"],
+    discover: async (scope) => {
+      record("codex", scope);
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  registry.register({
+    id: "third-party-unscoped",
+    label: "Third-Party Unscoped",
+    discover: async (scope) => {
+      record("third-party-unscoped", scope);
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  registry.register({
+    id: "third-party-other",
+    label: "Third-Party Other",
+    providers: ["other"],
+    discover: async (scope) => {
+      record("third-party-other", scope);
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  await registry.listReports();
+
+  expect(seenBySource.get("claude")).toEqual([
+    { kind: "global" },
+    { kind: "session", provider: "claude", env: { CLAUDE_CONFIG_DIR: "/claude-work" } },
+  ]);
+  expect(seenBySource.get("codex")).toEqual([
+    { kind: "global" },
+    { kind: "session", provider: "codex", env: { CODEX_HOME: "/codex-work" } },
+  ]);
+  expect(seenBySource.get("third-party-unscoped")).toEqual([{ kind: "global" }]);
+  expect(seenBySource.get("third-party-other")).toEqual([{ kind: "global" }]);
+});
+
+test("#3589: configured provider discovery strips secret and arbitrary env vars and skips secret-only, token-override, and wrapper providers", async () => {
+  const receivedEnvs: Array<{ source: string; env: Record<string, string> }> = [];
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    providerEnvironments: () => [
+      {
+        provider: "claude",
+        label: "Claude (mixed)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-work",
+          CLAUDE_SECURESTORAGE_CONFIG_DIR: "/claude-secure",
+          XDG_CONFIG_HOME: "/home/alice/.config",
+          XDG_DATA_HOME: "/home/alice/.local/share",
+          OPENCODE_CONFIG_DIR: "/opencode-cfg",
+          OPENCODE_DB: "/opencode-data/opencode.db",
+          OPENAI_API_KEY: "sk-openai-secret",
+          GITHUB_TOKEN: "ghp-secret",
+          MY_SECRET: "arbitrary-secret",
+        },
+        launch: { command: "/opt/claude-nightly/claude", args: [] },
+      },
+      {
+        provider: "codex",
+        label: "Codex (work with OPENAI_API_KEY in shell)",
+        env: {
+          HOME: "/home/alice",
+          CODEX_HOME: "/codex-work",
+          OPENAI_API_KEY: "sk-openai-secret",
+          MY_SECRET: "arbitrary-secret",
+        },
+        launch: { command: "codex", args: [] },
+      },
+      {
+        provider: "claude",
+        label: "Claude (secret-only)",
+        env: {
+          HOME: "/home/alice",
+          ANTHROPIC_API_KEY: "sk-ant-only",
+          MY_SECRET: "only-secret",
+        },
+        configuredEnvKeys: ["ANTHROPIC_API_KEY", "MY_SECRET"],
+      },
+      {
+        provider: "claude",
+        label: "Claude (oauth-token)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-oauth",
+          CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"],
+      },
+      {
+        provider: "claude",
+        label: "Claude (api-key)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-apikey",
+          ANTHROPIC_API_KEY: "sk-ant-api03-key",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"],
+      },
+      {
+        provider: "claude",
+        label: "Claude (auth-token)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-authtoken",
+          ANTHROPIC_AUTH_TOKEN: "auth-token-secret",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "ANTHROPIC_AUTH_TOKEN"],
+      },
+      {
+        provider: "claude",
+        label: "Claude (chrome)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-chrome",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR"],
+        launch: { command: "claude", args: ["--chrome"] },
+      },
+      {
+        provider: "claude",
+        label: "Claude (settings flag)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-settings",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR"],
+        launch: { command: "claude", args: ["--settings", "/tmp/work.json"] },
+      },
+      {
+        provider: "claude",
+        label: "Claude (wrapper)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-wrapper",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR"],
+        launch: { command: "/opt/homebrew/bin/teamclaude", args: ["run", "--"] },
+      },
+      {
+        provider: "claude",
+        label: "Claude (proxy)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-proxy",
+          ANTHROPIC_BASE_URL: "https://llm-proxy.example",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL"],
+      },
+      {
+        provider: "claude",
+        label: "Claude (bedrock)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-bedrock",
+          CLAUDE_CODE_USE_BEDROCK: "1",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK"],
+      },
+      {
+        provider: "claude",
+        label: "Claude (foundry)",
+        env: {
+          HOME: "/home/alice",
+          CLAUDE_CONFIG_DIR: "/claude-foundry",
+          CLAUDE_CODE_USE_FOUNDRY: "true",
+        },
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_FOUNDRY"],
+      },
+      {
+        provider: "codex",
+        label: "Codex (api-key)",
+        env: {
+          HOME: "/home/alice",
+          CODEX_HOME: "/codex-apikey",
+          CODEX_API_KEY: "sk-codex-key",
+        },
+        configuredEnvKeys: ["CODEX_HOME", "CODEX_API_KEY"],
+      },
+      {
+        provider: "codex",
+        label: "Codex (access-token)",
+        env: {
+          HOME: "/home/alice",
+          CODEX_HOME: "/codex-token",
+          CODEX_ACCESS_TOKEN: "at-codex-token",
+        },
+        configuredEnvKeys: ["CODEX_HOME", "CODEX_ACCESS_TOKEN"],
+      },
+      {
+        provider: "codex",
+        label: "Codex (search)",
+        env: {
+          HOME: "/home/alice",
+          CODEX_HOME: "/codex-search",
+        },
+        configuredEnvKeys: ["CODEX_HOME"],
+        launch: { command: "codex", args: ["--search"] },
+      },
+      {
+        provider: "codex",
+        label: "Codex (profile flag)",
+        env: {
+          HOME: "/home/alice",
+          CODEX_HOME: "/codex-profile",
+        },
+        configuredEnvKeys: ["CODEX_HOME"],
+        launch: { command: "codex", args: ["--profile", "work"] },
+      },
+      {
+        provider: "codex",
+        label: "Codex (wrapper)",
+        env: {
+          HOME: "/home/alice",
+          CODEX_HOME: "/codex-wrapper",
+        },
+        configuredEnvKeys: ["CODEX_HOME"],
+        launch: { command: "/opt/homebrew/bin/teamcodex", args: ["run", "--"] },
+      },
+    ],
+  });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async (scope) => {
+      if (scope.kind === "session") receivedEnvs.push({ source: "claude", env: scope.env });
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  registry.register({
+    id: "codex",
+    label: "Codex",
+    providers: ["codex"],
+    discover: async (scope) => {
+      if (scope.kind === "session") receivedEnvs.push({ source: "codex", env: scope.env });
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  await registry.listReports();
+
+  expect(receivedEnvs).toEqual([
+    {
+      source: "claude",
+      env: {
+        HOME: "/home/alice",
+        CLAUDE_CONFIG_DIR: "/claude-work",
+        CLAUDE_SECURESTORAGE_CONFIG_DIR: "/claude-secure",
+        XDG_CONFIG_HOME: "/home/alice/.config",
+        XDG_DATA_HOME: "/home/alice/.local/share",
+        OPENCODE_CONFIG_DIR: "/opencode-cfg",
+        OPENCODE_DB: "/opencode-data/opencode.db",
+      },
+    },
+    {
+      source: "codex",
+      env: {
+        HOME: "/home/alice",
+        CODEX_HOME: "/codex-work",
+      },
+    },
+    {
+      source: "claude",
+      env: {
+        HOME: "/home/alice",
+        CLAUDE_CONFIG_DIR: "/claude-chrome",
+      },
+    },
+    {
+      source: "codex",
+      env: {
+        HOME: "/home/alice",
+        CODEX_HOME: "/codex-search",
+      },
+    },
+  ]);
+});
+
+test("#3589: a failed provider login is named after its provider; one the host already has keeps the host's name", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    providerEnvironments: () => [
+      { provider: "claude", label: "Claude (home)", env: { CLAUDE_CONFIG_DIR: "/default" } },
+      { provider: "claude", label: "Claude (a)", env: { CLAUDE_CONFIG_DIR: "/a" } },
+      { provider: "claude", label: "Claude (b)", env: { CLAUDE_CONFIG_DIR: "/b" } },
+      { provider: "claude", label: "Claude (b again)", env: { CLAUDE_CONFIG_DIR: "/b" } },
+    ],
+  });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async (scope) => {
+      const dir = scope.kind === "global" ? "/default" : scope.env.CLAUDE_CONFIG_DIR;
+      return [{ key: `dir${dir?.replace("/", "-")}`, harness: "Claude", input: dir }];
+    },
+    fetch: async () => ({
+      status: "unavailable",
+      problem: { kind: "expired", expiresAt: "1970-01-01T00:00:01.000Z", refreshedBy: "claude" },
+    }),
+  });
+  const reports = await registry.listReports();
+  expect(
+    reports.map((entry) => [entry.id, entry.loginErrors?.map((login) => login.harness)]),
+  ).toEqual([
+    ["claude:dir-default", ["Claude"]],
+    ["claude:dir-a", ["Claude (a)"]],
+    ["claude:dir-b", ["Claude (b)"]],
+  ]);
+});
+
+test("#3589: a provider's failed discovery keeps only that provider's last logins", async () => {
+  let providers = [
+    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } },
+  ];
+  const failing = new Set<string>();
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: () => false,
+      usageSession: () => null,
+      providerEnvironments: () => providers,
+    },
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async (scope) => {
+      const dir = scope.kind === "global" ? "/default" : scope.env.CLAUDE_CONFIG_DIR;
+      if (dir && failing.has(dir)) throw new Error("Login store temporarily unavailable");
+      return [{ key: dir!.slice(1), input: dir }];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const listIds = async () => (await registry.listReports()).map((entry) => entry.id);
+  expect(await listIds()).toEqual(["claude:default", "claude:work"]);
+  failing.add("/work");
+  expect(await listIds()).toEqual(["claude:default", "claude:work"]);
+  // Renaming a provider keeps its launch environment.
+  providers = [{ provider: "claude", label: "Claude (Work)", env: { CLAUDE_CONFIG_DIR: "/work" } }];
+  expect(await listIds()).toEqual(["claude:default", "claude:work"]);
+  // A changed launch environment has no previous result to keep.
+  providers = [
+    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/other" } },
+  ];
+  failing.add("/other");
+  expect(await listIds()).toEqual(["claude:default"]);
+  failing.clear();
+  providers = [{ provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } }];
+  expect(await listIds()).toEqual(["claude:default", "claude:work"]);
+  // The host's own failed discovery keeps the host's logins, not a disabled provider's.
+  providers = [];
+  failing.add("/default");
+  expect(await listIds()).toEqual(["claude:default"]);
+});
+
+test("#3589: renaming a provider preserves cached usage and recovery history while updating error labels", async () => {
+  let label = "Before";
+  let available = true;
+  let polls = 0;
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    providerEnvironments: () => [
+      { provider: "claude", label, env: { CLAUDE_CONFIG_DIR: "/work" } },
+    ],
+  });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async (scope) =>
+      scope.kind === "global" ? [] : [{ key: "work", input: { path: "/work" } }],
+    fetch: async () => {
+      polls++;
+      return available
+        ? { status: "available", windows: [{ id: "weekly", label: "Weekly", usedPct: 42 }] }
+        : { status: "error", error: "offline" };
+    },
+  });
+  const [success] = await registry.listReports();
+  available = false;
+  label = "After";
+  const [cached] = await registry.listReports();
+  expect(cached?.report).toEqual(success?.report);
+  expect(polls).toBe(1);
+  const [failed] = await registry.listReports({ forceRefresh: true });
+  expect(failed?.lastSuccessful?.report).toEqual(success?.report);
+  expect(failed?.loginErrors?.map((login) => login.harness)).toEqual(["After"]);
+  label = "Renamed again";
+  const [relabeled] = await registry.listReports();
+  expect(polls).toBe(2);
+  expect(relabeled?.lastSuccessful).toEqual(failed?.lastSuccessful);
+  expect(relabeled?.loginErrors?.map((login) => login.harness)).toEqual(["Renamed again"]);
+});
+
+test("unregistering a source drops the accounts each host scope kept for it", async () => {
+  let fails = false;
+  const registry = new UsageSourceRegistry(Date.now, 300_000, { warn: () => {} });
+  const claude = source({
+    id: "claude",
+    providers: ["claude"],
+    discover: async () => {
+      if (fails) throw new Error("Login store temporarily unavailable");
+      return [{ key: "default", input: {} }];
+    },
+  });
+  registry.register(claude);
+  expect((await registry.listReports()).map((entry) => entry.id)).toEqual(["claude:default"]);
+  registry.unregister("claude");
+  registry.register(claude);
+  fails = true;
+  expect(await registry.listReports()).toEqual([]);
+});
+
+test("a failed fetch is retried after 30 seconds, backing off to the five-minute cache", async () => {
+  let now = 0;
+  let fetches = 0;
+  let result: unknown = { status: "error", error: "Claude usage API returned 500" };
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register(
+    source({
+      id: "quota",
+      discover: async () => [{ key: "account", input: {} }],
+      fetch: async () => {
+        fetches++;
+        return result;
+      },
+    }),
+  );
+  const fetchesAt = async (at: number) => {
+    now = at;
+    await registry.listReports();
+    return fetches;
+  };
+  expect(await fetchesAt(0)).toBe(1);
+  expect(await fetchesAt(29_999)).toBe(1);
+  expect(await fetchesAt(30_000)).toBe(2);
+  // The second failure in a row waits twice as long.
+  expect(await fetchesAt(89_999)).toBe(2);
+  expect(await fetchesAt(90_000)).toBe(3);
+  result = { status: "available", windows: [] };
+  expect(await fetchesAt(210_000)).toBe(4);
+  // A success is kept for the full five minutes again.
+  expect(await fetchesAt(509_999)).toBe(4);
+  expect(await fetchesAt(510_000)).toBe(5);
+});
+
+function observedUsageRegistry(now: () => number) {
+  const sessions = new Map([
+    ["working", { provider: "claude", env: { HOME: "/work" }, sessionKey: "launch-1" }],
+    ["elsewhere", { provider: "claude", env: { HOME: "/other" }, sessionKey: "launch-2" }],
+    ["codex-agent", { provider: "codex", env: { HOME: "/work" }, sessionKey: "launch-3" }],
+    ["no-account", { provider: "claude", env: { HOME: "/missing" }, sessionKey: "launch-4" }],
+  ]);
+  const fetched: string[] = [];
+  const registry = new UsageSourceRegistry(now, 300_000, undefined, {
+    hasAgent: (id) => sessions.has(id),
+    usageSession: (id) => sessions.get(id) ?? null,
+  });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async (scope) => {
+      if (scope.kind === "session" && scope.provider !== "claude") return [];
+      if (scope.kind === "session" && scope.env.HOME === "/missing") return [];
+      const key = scope.kind === "session" && scope.env.HOME === "/other" ? "other" : "work";
+      return [{ key, input: key }];
+    },
+    fetch: async (input) => {
+      fetched.push(String(input));
+      return {
+        status: "available",
+        observedAt: "2026-11-27T00:00:00.000Z",
+        windows: [
+          { id: "five_hour", label: "Session", usedPct: 10, remainingPct: 90, tone: "ok" },
+          { id: "weekly", label: "Weekly", usedPct: 50, remainingPct: 50, tone: "ok" },
+          { id: "weekly_model_fable", label: "Weekly · Fable", usedPct: 30, remainingPct: 70 },
+        ],
+      };
+    },
+  });
+  registry.register({
+    id: "codex",
+    label: "Codex",
+    discover: async (scope) => {
+      if (scope.kind === "session" && scope.provider !== "codex") return [];
+      return [{ key: "codex-acct", input: "codex-acct" }];
+    },
+    fetch: async (input) => {
+      fetched.push(String(input));
+      return {
+        status: "available",
+        planLabel: "plus",
+        observedAt: "2026-11-27T00:00:00.000Z",
+        windows: [
+          { id: "five_hour", label: "5-hour", usedPct: 5, remainingPct: 95, tone: "ok" },
+          { id: "weekly", label: "Weekly", usedPct: 20, remainingPct: 80, tone: "ok" },
+        ],
+        balances: [{ id: "credits", label: "Credits", remaining: 10, unit: "credits", tone: "ok" }],
+      };
+    },
+  });
+  return { registry, fetched };
+}
+
+test("usage an agent observes moves only its account's cached report, and keeps windows the observation lacks", async () => {
+  let now = 1_000;
+  const { registry, fetched } = observedUsageRegistry(() => now);
+  const announced: Array<{ id: string; windows: unknown }> = [];
+  registry.subscribe((entry) =>
+    announced.push({
+      id: entry.id,
+      windows: entry.report.status === "available" ? entry.report.windows : null,
+    }),
+  );
+  await registry.listReports();
+  await registry.listReports({ agentId: "elsewhere" });
+  expect(fetched).toEqual(["work", "codex-acct", "other"]);
+
+  now = 61_000;
+  await registry.observeUsage("working", {
+    sourceId: "claude",
+    windows: [
+      {
+        id: "five_hour",
+        label: "Session",
+        usedPct: 73,
+        remainingPct: 27,
+        resetsAt: "2026-11-27T20:40:00.000Z",
+        tone: "warning",
+      },
+      {
+        id: "weekly",
+        label: "Weekly",
+        usedPct: 91,
+        remainingPct: 9,
+        resetsAt: null,
+        tone: "danger",
+      },
+    ],
+  });
+  // Another source's observation and an unknown agent change nothing.
+  await registry.observeUsage("working", {
+    sourceId: "codex",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 1, resetsAt: null }],
+  });
+  await registry.observeUsage("gone", {
+    sourceId: "claude",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 1, resetsAt: null }],
+  });
+
+  const merged = [
+    {
+      id: "five_hour",
+      label: "Session",
+      usedPct: 73,
+      remainingPct: 27,
+      resetsAt: "2026-11-27T20:40:00.000Z",
+      tone: "warning",
+    },
+    { id: "weekly", label: "Weekly", usedPct: 91, remainingPct: 9, resetsAt: null, tone: "danger" },
+    { id: "weekly_model_fable", label: "Weekly · Fable", usedPct: 30, remainingPct: 70 },
+  ];
+  expect(announced).toEqual([{ id: "claude:work", windows: merged }]);
+  const reports = await registry.listReports();
+  expect(fetched).toEqual(["work", "codex-acct", "other"]);
+  const work = reports.find((entry) => entry.id === "claude:work");
+  expect(work).toMatchObject({
+    fetchedAt: new Date(now).toISOString(),
+    successfulAt: new Date(now).toISOString(),
+    report: { status: "available", windows: merged },
+  });
+  // The observation is the newest sample, so the fetch's observation time no longer applies.
+  expect(work?.report).not.toHaveProperty("observedAt");
+  expect(reports.find((entry) => entry.id === "claude:other")?.report).toMatchObject({
+    windows: [{ usedPct: 10 }, { usedPct: 50 }, { usedPct: 30 }],
+  });
+
+  // The cache keeps its fetch time, so the per-model window still refreshes on schedule.
+  now = 301_000;
+  await registry.listReports();
+  expect(fetched.filter((input) => input === "work")).toHaveLength(2);
+});
+
+test("Codex observations update windows, balances, and planLabel on the discovered account's cached report", async () => {
+  let now = 1_000;
+  const { registry } = observedUsageRegistry(() => now);
+  const announced: UsageReportEntry[] = [];
+  registry.subscribe((entry) => announced.push(entry));
+  await registry.listReports();
+
+  now = 31_000;
+  await registry.observeUsage("codex-agent", {
+    sourceId: "codex",
+    planLabel: "pro",
+    windows: [
+      {
+        id: "five_hour",
+        label: "5-hour",
+        usedPct: 31,
+        remainingPct: 69,
+        resetsAt: "2026-11-27T20:40:00.000Z",
+        tone: "ok",
+      },
+      {
+        id: "weekly",
+        label: "Weekly",
+        usedPct: 64,
+        remainingPct: 36,
+        resetsAt: "2026-11-29T02:00:00.000Z",
+        tone: "ok",
+      },
+    ],
+    balances: [{ id: "credits", label: "Credits", remaining: 19.5, unit: "credits", tone: "ok" }],
+  });
+
+  expect(announced).toHaveLength(1);
+  expect(announced[0]).toMatchObject({
+    id: "codex:codex-acct",
+    fetchedAt: new Date(now).toISOString(),
+    successfulAt: new Date(now).toISOString(),
+    report: {
+      status: "available",
+      planLabel: "pro",
+      windows: [
+        {
+          id: "five_hour",
+          label: "5-hour",
+          usedPct: 31,
+          remainingPct: 69,
+          resetsAt: "2026-11-27T20:40:00.000Z",
+          tone: "ok",
+        },
+        {
+          id: "weekly",
+          label: "Weekly",
+          usedPct: 64,
+          remainingPct: 36,
+          resetsAt: "2026-11-29T02:00:00.000Z",
+          tone: "ok",
+        },
+      ],
+      balances: [{ id: "credits", label: "Credits", remaining: 19.5, unit: "credits", tone: "ok" }],
+    },
+  });
+  expect(announced[0]?.report).not.toHaveProperty("observedAt");
+});
+
+test("ignores observations when the agent has no discovered disk account for that source", async () => {
+  let now = 1_000;
+  const { registry, fetched } = observedUsageRegistry(() => now);
+  const announced: string[] = [];
+  registry.subscribe((entry) => announced.push(entry.id));
+
+  await registry.observeUsage("no-account", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 45, resetsAt: null }],
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(fetched).toEqual([]);
+  expect(announced).toEqual([]);
+});
+
+test("an observation never fetches: not without usage, not before a fetch, not with no app listening", async () => {
+  let now = 0;
+  const { registry, fetched } = observedUsageRegistry(() => now);
+  const announced: string[] = [];
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  // No app listening, nothing listed yet.
+  await registry.observeUsage("working", {
+    sourceId: "claude",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 91, resetsAt: null }],
+  });
+  await settle();
+  expect(fetched).toEqual([]);
+
+  // An app listening, but no report fetched to merge into.
+  registry.subscribe((entry) => announced.push(entry.id));
+  await registry.observeUsage("working", {
+    sourceId: "claude",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 91, resetsAt: null }],
+  });
+  await settle();
+  expect(fetched).toEqual([]);
+
+  // A listed report, and observations that carry no usage, as at the end of every turn.
+  await registry.listReports();
+  for (const at of [10_000, 70_000, 130_000]) {
+    now = at;
+    await registry.observeUsage("working", { sourceId: "claude", windows: [] });
+    await settle();
+  }
+  expect(fetched.filter((input) => input === "work")).toEqual(["work"]);
+  expect(announced).toEqual([]);
+});
+
+test("unregister clears failure backoff for that source", async () => {
+  let now = 0;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  const makeSource = () =>
+    source({
+      id: "claude",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => {
+        fetches++;
+        return { status: "error", error: "500" };
+      },
+    });
+  registry.register(makeSource());
+  await registry.listReports();
+  expect(fetches).toBe(1);
+
+  registry.unregister("claude");
+  registry.register(makeSource());
+  now = 1_000;
+  await registry.listReports();
+  expect(fetches).toBe(2);
+});
+
+test("a failure with retryAt is not fetched again before then, except on the user's refresh", async () => {
+  let now = 0;
+  let fetches = 0;
+  const retryAt = new Date(600_000).toISOString();
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register(
+    source({
+      id: "quota",
+      discover: async () => [{ key: "account", input: {} }],
+      fetch: async () => {
+        fetches++;
+        return { status: "error", error: "Rate limited. Try again in 10m.", retryAt };
+      },
+    }),
+  );
+  const [first] = await registry.listReports();
+  expect(first?.report).toEqual({
+    status: "error",
+    error: "Rate limited. Try again in 10m.",
+    retryAt,
+  });
+  for (const at of [30_000, 90_000, 300_000, 599_999]) {
+    now = at;
+    await registry.listReports();
+  }
+  expect(fetches).toBe(1);
+  now = 600_000;
+  await registry.listReports();
+  expect(fetches).toBe(2);
+  // Refresh reaches the source, which owns whether its vendor may be called yet.
+  await registry.listReports({ forceRefresh: true });
+  expect(fetches).toBe(3);
+});
+
+test("an account with one login waiting on retryAt still retries its other failed login on backoff", async () => {
+  let now = 0;
+  const fetched: string[] = [];
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register(
+    source({
+      id: "quota",
+      discover: async () => [
+        { key: "account", input: "limited" },
+        { key: "account", input: "broken" },
+      ],
+      fetch: async (input) => {
+        fetched.push(String(input));
+        return input === "limited"
+          ? { status: "error", error: "Rate limited", retryAt: new Date(3_600_000).toISOString() }
+          : { status: "error", error: "500" };
+      },
+    }),
+  );
+  await registry.listReports();
+  now = 30_000;
+  await registry.listReports();
+  expect(fetched).toEqual(["limited", "broken", "limited", "broken"]);
+});
+
+function manualSource(fetch: () => Promise<unknown>) {
+  let fetches = 0;
+  const registered = {
+    ...source({
+      id: "manual",
+      discover: async () => [{ key: "account", input: {} }],
+      fetch: async () => {
+        fetches++;
+        return fetch();
+      },
+    }),
+    refresh: "manual" as const,
+  };
+  return { registered, fetches: () => fetches };
+}
+
+test("a manual source is listed as not fetched and never fetched by lists, polls or agents", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now, 300_000, undefined, {
+    hasAgent: (id) => id === "working",
+    usageSession: (id) =>
+      id === "working" ? { provider: "claude", env: {}, sessionKey: "s1" } : null,
+  });
+  const manual = manualSource(async () => ({ status: "available", windows: [] }));
+  registry.register(manual.registered);
+
+  const [listed] = await registry.listReports();
+  expect(listed).toMatchObject({
+    id: "manual:account",
+    refresh: "manual",
+    report: { status: "not_fetched" },
+  });
+  for (const at of [30_000, 300_000, 3_600_000]) {
+    now = at;
+    await registry.listReports();
+    await registry.listReports({ agentId: "working" });
+    await registry.listReports({ reportIds: ["manual:account"] });
+  }
+  expect(manual.fetches()).toBe(0);
+  // COMPAT(providerUsageList): the legacy list has no status for a report nobody fetched.
+  expect((await registry.listLegacyUsage()).providers).toEqual([]);
+});
+
+test("a manual source fetches once per explicit refresh and keeps the result for later lists", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  const manual = manualSource(async () => ({
+    status: "available",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 7 }],
+  }));
+  registry.register(manual.registered);
+  await registry.listReports();
+
+  now = 1_000;
+  const [refreshed] = await registry.listReports({
+    reportIds: ["manual:account"],
+    forceRefresh: true,
+  });
+  expect(manual.fetches()).toBe(1);
+  expect(refreshed).toMatchObject({
+    refresh: "manual",
+    successfulAt: new Date(1_000).toISOString(),
+    report: { status: "available", windows: [{ id: "weekly", usedPct: 7 }] },
+  });
+
+  // Long past the five-minute cache, a list still answers from the user's last refresh.
+  now = 24 * 3_600_000;
+  const [later] = await registry.listReports();
+  expect(later?.report.status).toBe("available");
+  expect(later?.successfulAt).toBe(new Date(1_000).toISOString());
+  expect(manual.fetches()).toBe(1);
+
+  // Refreshing the whole host is also the user's click.
+  await registry.listReports({ forceRefresh: true });
+  expect(manual.fetches()).toBe(2);
+});
+
+test("a failed manual refresh is shown without any retry", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  const manual = manualSource(async () => ({
+    status: "error",
+    error: "Usage is not available with API key sign-in",
+  }));
+  registry.register(manual.registered);
+  await registry.listReports();
+  await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true });
+  for (const at of [30_000, 90_000, 300_000, 3_600_000]) {
+    now = at;
+    const [listed] = await registry.listReports();
+    expect(listed?.report).toEqual({
+      status: "error",
+      error: "Usage is not available with API key sign-in",
+    });
+  }
+  expect(manual.fetches()).toBe(1);
+});
+
+test("an agent's observation never refetches a manual source", async () => {
+  const registry = new UsageSourceRegistry(() => 0, 300_000, undefined, {
+    hasAgent: (id) => id === "working",
+    usageSession: (id) =>
+      id === "working" ? { provider: "claude", env: {}, sessionKey: "s1" } : null,
+  });
+  const manual = manualSource(async () => ({ status: "available", windows: [] }));
+  registry.register(manual.registered);
+  registry.subscribe(() => {});
+  await registry.listReports();
+  await registry.observeUsage("working", { sourceId: "manual", windows: [] });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(manual.fetches()).toBe(0);
+});
+
+test("a manual result survives agents joining and leaving the account", async () => {
+  // Each agent launches with its own env, so each one adds a login to the same account.
+  const agents = new Map([
+    ["a", { provider: "antigravity", env: { PASEO_AGENT_ID: "a" }, sessionKey: "a" }],
+  ]);
+  const registry = new UsageSourceRegistry(() => 0, 300_000, undefined, {
+    hasAgent: (id) => agents.has(id),
+    usageSession: (id) => agents.get(id) ?? null,
+  });
+  let fetches = 0;
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: "account", input: scope.env.PASEO_AGENT_ID }] : [],
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  await registry.listReports({ agentId: "a" });
+  await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true });
+
+  agents.set("b", { provider: "antigravity", env: { PASEO_AGENT_ID: "b" }, sessionKey: "b" });
+  const [joined] = await registry.listReports({ agentId: "b" });
+  expect(joined?.report.status).toBe("available");
+  expect((await registry.listReports())[0]?.report.status).toBe("available");
+
+  agents.delete("a");
+  expect((await registry.listReports())[0]?.report.status).toBe("available");
+  expect(fetches).toBe(1);
+});
+
+test("#11529: selectProviderUsageEnv keeps stock binaries with harmless flags and isolates wrapper or account-switching flags", () => {
+  const claudeEnv = { HOME: "/home/alice", CLAUDE_CONFIG_DIR: "/claude-work" };
+  for (const launch of [
+    { command: "claude", args: ["--chrome"] },
+    { command: "C:\\Users\\alice\\.local\\bin\\claude.exe", args: ["--chrome", "-p", "-c"] },
+  ]) {
+    expect(selectProviderUsageEnv({ provider: "claude", env: claudeEnv, launch })).toEqual(
+      claudeEnv,
+    );
+  }
+  for (const launch of [
+    { command: "/home/alice/.local/bin/claude-worker-sdk", args: [] },
+    { command: "claude", args: ["--settings", "/tmp/alt.json"] },
+    { command: "claude", args: ["--settings=/tmp/alt.json"] },
+    { command: "claude", args: ["--setting-sources", "project,local"] },
+    { command: "claude", args: ["--bare"] },
+  ]) {
+    expect(selectProviderUsageEnv({ provider: "claude", env: claudeEnv, launch })).toBeNull();
+  }
+
+  const codexEnv = { HOME: "/home/alice", CODEX_HOME: "/codex-work" };
+  for (const launch of [
+    { command: "codex", args: ["--search"] },
+    { command: "codex.exe", args: ["--no-alt-screen", "-C", "/tmp/work"] },
+  ]) {
+    expect(selectProviderUsageEnv({ provider: "codex", env: codexEnv, launch })).toEqual(codexEnv);
+  }
+  for (const launch of [
+    { command: "/usr/local/bin/codex-proxy-wrapper", args: [] },
+    { command: "codex", args: ["-c", "model_provider=azure"] },
+    { command: "codex", args: ["--config=profile=work"] },
+    { command: "codex", args: ["-p", "work"] },
+    { command: "codex", args: ["--profile", "work"] },
+    { command: "codex", args: ["--oss"] },
+    { command: "codex", args: ["--local-provider", "ollama"] },
+    { command: "codex", args: ["--remote", "ws://127.0.0.1:9000"] },
+    { command: "codex", args: ["--remote-auth-token-env", "TOK"] },
+    { command: "codex", args: ["--startup-sign-out"] },
+  ]) {
+    expect(selectProviderUsageEnv({ provider: "codex", env: codexEnv, launch })).toBeNull();
+  }
+
+  expect(SERVER_CLAUDE_ISOLATING_FLAGS).toEqual(PLUGIN_CLAUDE_ISOLATING_FLAGS);
+  expect(SERVER_CODEX_ISOLATING_FLAGS).toEqual(PLUGIN_CODEX_ISOLATING_FLAGS);
+});
+
+test("target discovery shares the deadline and continues warming after a timeout", async () => {
+  let finish!: (value: unknown) => void;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "slow",
+    label: "Slow",
+    discover: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const scope = { kind: "session", provider: "slow", env: {} } as const;
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toEqual([[]]);
+  finish([{ key: "account", input: {} }]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
+    [{ id: "slow:account", entry: { report: { status: "available" } } }],
+  ]);
+});
+
+test("target reads reuse host account usage and keep target accounts out of the host list", async () => {
+  let fetches = 0;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "shared",
+    label: "Shared",
+    discover: async (scope) =>
+      scope.kind === "global"
+        ? [
+            { key: "account", input: { login: 1 } },
+            { key: "account", input: { login: 2 } },
+          ]
+        : [
+            { key: "account", input: { login: 1 } },
+            { key: "target-only", input: {} },
+          ],
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  expect((await registry.listReports()).map((entry) => entry.id)).toEqual(["shared:account"]);
+  const hostFetches = fetches;
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  const reports = await registry.resolveTargetReports([scope, scope], { maxWaitMs: 100 });
+  expect(reports[0]?.map((entry) => entry.id)).toEqual(["shared:account", "shared:target-only"]);
+  expect(reports[1]).toEqual(reports[0]);
+  expect(fetches).toBe(hostFetches + 1);
+  expect((await registry.listReports()).map((entry) => entry.id)).toEqual(["shared:account"]);
+});
+
+test("stale target usage returns immediately after the deadline and refreshes in the background", async () => {
+  let now = 0;
+  let finish!: (value: unknown) => void;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(() => now, 100);
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () =>
+      ++fetches === 1
+        ? { status: "available", windows: [] }
+        : new Promise((resolve) => {
+            finish = resolve;
+          }),
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  now = 101;
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
+    [{ status: "ready", stale: true }],
+  ]);
+  finish({ status: "available", windows: [] });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 10 })).toMatchObject([
+    [{ status: "ready", stale: false }],
+  ]);
+});
+
+test("manual target readings retain their timestamp until explicit refresh", async () => {
+  let now = 0;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  const scope = { kind: "session", provider: "manual", env: {} } as const;
+  const first = await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  now = 100;
+  const second = await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  expect(first).toEqual(second);
+  expect(fetches).toBe(0);
+  await registry.listReports();
+  await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true });
+  expect(await registry.resolveTargetReports([scope], { maxWaitMs: 100 })).toMatchObject([
+    [{ entry: { report: { status: "available" } } }],
+  ]);
+  expect(fetches).toBe(1);
+});
+
+test("shared account reports do not depend on target order", async () => {
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "shared",
+    label: "Shared",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: "account", input: { provider: scope.provider } }] : [],
+    fetch: async (input) =>
+      (input as { provider: string }).provider === "good"
+        ? { status: "available", windows: [] }
+        : { status: "error", error: "failed" },
+  });
+  const good = { kind: "session", provider: "good", env: {} } as const;
+  const bad = { kind: "session", provider: "bad", env: {} } as const;
+  for (const scopes of [
+    [good, bad],
+    [bad, good],
+  ]) {
+    const reports = await registry.resolveTargetReports(scopes, { maxWaitMs: 100 });
+    expect(reports).toMatchObject([
+      [{ entry: { report: { status: "available" } } }],
+      [{ entry: { report: { status: "available" } } }],
+    ]);
+  }
+});
+
+test("an exact report lookup can refresh an account discovered only by a target", async () => {
+  let fetches = 0;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async (scope) => (scope.kind === "session" ? [{ key: "account", input: {} }] : []),
+    fetch: async () => {
+      fetches++;
+      return { status: "available", windows: [] };
+    },
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  expect(await registry.listReports()).toEqual([]);
+  expect(
+    await registry.listReports({ reportIds: ["manual:account"], forceRefresh: true }),
+  ).toMatchObject([{ report: { status: "available" } }]);
+  expect(fetches).toBe(1);
+  expect(await registry.listReports()).toEqual([]);
+});
+
+test("a slow scope does not hide a ready target at the shared deadline", async () => {
+  let finish!: (scope: { kind: "session"; provider: string; env: {} }) => void;
+  const slow = new Promise<{ kind: "session"; provider: string; env: {} }>((resolve) => {
+    finish = resolve;
+  });
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const fast = { kind: "session", provider: "fast", env: {} } as const;
+  const reports = await registry.resolveTargetReports([Promise.resolve(fast), slow], {
+    maxWaitMs: 20,
+  });
+  expect(reports).toMatchObject([[{ entry: { report: { status: "available" } } }], []]);
+  finish({ kind: "session", provider: "slow", env: {} });
+});
+
+test("abandoned target accounts expire without entering the host list", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: scope.provider, input: {} }] : [],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  await registry.resolveTargetReports([{ kind: "session", provider: "old", env: {} }], {
+    maxWaitMs: 100,
+  });
+  now = 300_001;
+  await registry.resolveTargetReports([{ kind: "session", provider: "new", env: {} }], {
+    maxWaitMs: 100,
+  });
+  expect(await registry.listReports({ reportIds: ["test:old"] })).toEqual([]);
+  expect(await registry.listReports()).toEqual([]);
+});
+
+test("slow source discovery does not hide a ready source", async () => {
+  let finish!: (value: unknown) => void;
+  const registry = new UsageSourceRegistry();
+  registry.register({
+    id: "slow",
+    label: "Slow",
+    discover: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  registry.register({
+    id: "fast",
+    label: "Fast",
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  const reports = await registry.resolveTargetReports([scope], { maxWaitMs: 20 });
+  expect(reports).toMatchObject([
+    [{ id: "fast:account", entry: { report: { status: "available" } } }],
+  ]);
+  finish([]);
+});
+
+test("a batch preserves manual readings for every still-requested scope after idle", async () => {
+  let now = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "manual",
+    label: "Manual",
+    refresh: "manual",
+    discover: async (scope) =>
+      scope.kind === "session" ? [{ key: scope.provider, input: {} }] : [],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const first = { kind: "session", provider: "first", env: {} } as const;
+  const second = { kind: "session", provider: "second", env: {} } as const;
+  await registry.resolveTargetReports([first, second], { maxWaitMs: 100 });
+  await registry.listReports({ reportIds: ["manual:second"], forceRefresh: true });
+  now = 300_001;
+  const results = await registry.resolveTargetReports(
+    [Promise.resolve(first), Promise.resolve(second)],
+    { maxWaitMs: 100 },
+  );
+  expect(results[1]).toMatchObject([{ entry: { report: { status: "available" } } }]);
+});
+
+test("fresh cached readings return while discovery refresh is slow", async () => {
+  let now = 0;
+  let discoveries = 0;
+  let finish!: (value: unknown) => void;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "test",
+    label: "Test",
+    discover: async () =>
+      ++discoveries === 1
+        ? [{ key: "account", input: {} }]
+        : new Promise((resolve) => {
+            finish = resolve;
+          }),
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  const scope = { kind: "session", provider: "test", env: {} } as const;
+  await registry.resolveTargetReports([scope], { maxWaitMs: 100 });
+  now = 60_001;
+  const reading = registry.resolveTargetReports([scope], { maxWaitMs: 1000 });
+  const returned = await Promise.race([
+    reading.then(() => true),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 40)),
+  ]);
+  finish([{ key: "account", input: {} }]);
+  await reading;
+  expect(returned).toBe(true);
+});
+
+test("listReports streams fast sources before a slow source finishes discovery", async () => {
+  let finishSlow!: (value: unknown) => void;
+  const slowStarted = new Promise<void>((resolve) => {
+    void resolve;
+  });
+  let markSlowStarted!: () => void;
+  const slowDiscovering = new Promise<void>((resolve) => {
+    markSlowStarted = resolve;
+  });
+  void slowStarted;
+
+  const registry = new UsageSourceRegistry(Date.now, 300_000, { warn: () => {} });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async () => [{ key: "native", label: "native@example.com", input: "/claude" }],
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "five_hour", label: "5-hour", usedPct: 22 }],
+    }),
+  });
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: () => {
+      markSlowStarted();
+      return new Promise((resolve) => {
+        finishSlow = resolve;
+      });
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  const streamed: string[] = [];
+  const listPromise = registry.listReports({
+    onReport: (entry) => streamed.push(entry.id),
+  });
+
+  await slowDiscovering;
+  await expect.poll(() => streamed, { timeout: 1_000 }).toEqual(["claude:native"]);
+
+  finishSlow([
+    {
+      key: "acct",
+      label: "Anthropic · broker@example.com",
+      input: { accountKey: "acct" },
+      report: { status: "available", windows: [{ id: "5h", label: "5 Hour", usedPct: 5 }] },
+    },
+  ]);
+
+  const all = await listPromise;
+  expect(streamed).toEqual(["claude:native", "omp:acct"]);
+  expect(all.map((entry) => entry.id)).toEqual(["claude:native", "omp:acct"]);
+});
+
+test("failed discovery on a discovery-reported source preserves lastSuccessful without retrying fetch in the same list", async () => {
+  let now = 1_000;
+  let ompFetches = 0;
+  let failDiscovery = false;
+
+  const registry = new UsageSourceRegistry(() => now, 300_000, { warn: () => {} });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude"],
+    discover: async () => [{ key: "native", input: "/claude" }],
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "five_hour", label: "5-hour", usedPct: 12 }],
+    }),
+  });
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: async () => {
+      if (failDiscovery) throw new Error("Oh My Pi usage command timed out.");
+      return [
+        {
+          key: "acct",
+          label: "Anthropic · alice@example.com",
+          input: { accountKey: "acct" },
+          report: {
+            status: "available",
+            windows: [{ id: "5h", label: "5 Hour", usedPct: 20 }],
+          },
+        },
+      ];
+    },
+    fetch: async () => {
+      ompFetches += 1;
+      return { status: "available", windows: [] };
+    },
+  });
+
+  // Initial warm list discovers both reports cleanly without calling omp.fetch.
+  const initial = await registry.listReports();
+  expect(initial.map((entry) => [entry.id, entry.report.status])).toEqual([
+    ["claude:native", "available"],
+    ["omp:acct", "available"],
+  ]);
+  expect(ompFetches).toBe(0);
+
+  // Expire cache and fail OMP discovery: listReports preserves OMP with lastSuccessful and
+  // reports the discovery error directly without retrying omp.fetch in the same request.
+  now += 400_000;
+  failDiscovery = true;
+  const duringFailure = await registry.listReports();
+  expect(ompFetches).toBe(0);
+  expect(duringFailure.find((entry) => entry.id === "claude:native")?.report.status).toBe(
+    "available",
+  );
+  const ompDuringFailure = duringFailure.find((entry) => entry.id === "omp:acct");
+  expect(ompDuringFailure?.report).toEqual({
+    status: "error",
+    error: "Oh My Pi usage command timed out.",
+  });
+  expect(ompDuringFailure?.lastSuccessful?.report).toMatchObject({
+    status: "available",
+    windows: [expect.objectContaining({ id: "5h", usedPct: 20 })],
+  });
+});
+
+test("failed discovery after an agent model switch does not reuse the previous model account", async () => {
+  let model = "anthropic/claude-opus-4-6";
+  let failDiscovery = false;
+
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "agent-1",
+      usageSession: (id) =>
+        id === "agent-1" ? { provider: "omp", model, env: {}, sessionKey: "session-1" } : null,
+    },
+  );
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: async (scope) => {
+      if (scope.kind !== "session") return [];
+      if (failDiscovery) throw new Error("Broker unavailable");
+      const key = scope.model === "openai-codex/gpt-5.4" ? "codex" : "claude";
+      return [
+        {
+          key,
+          input: { key },
+          report: {
+            status: "available",
+            windows: [{ id: "5h", label: "5 Hour", usedPct: 10 }],
+          },
+        },
+      ];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  expect((await registry.listReports({ agentId: "agent-1" })).map((entry) => entry.id)).toEqual([
+    "omp:claude",
+  ]);
+
+  // Switch model to Codex and fail broker discovery: must NOT return the old Anthropic account.
+  model = "openai-codex/gpt-5.4";
+  failDiscovery = true;
+  expect(await registry.listReports({ agentId: "agent-1", forceRefresh: true })).toEqual([]);
+  expect(await registry.listReports()).toEqual([]);
+});
+
+test("overlapping agent usage lookups across a model switch do not erase the newer session reports", async () => {
+  let model = "anthropic/claude-opus-4-6";
+  let releaseOldRequest!: (value: unknown) => void;
+  let holdOldDiscovery = false;
+  let fetches = 0;
+
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "agent-1",
+      usageSession: (id) =>
+        id === "agent-1" ? { provider: "omp", model, env: {}, sessionKey: "session-1" } : null,
+    },
+  );
+  registry.register({
+    id: "omp",
+    label: "Oh My Pi",
+    provider: "omp",
+    providers: ["omp"],
+    discover: async (scope) => {
+      if (scope.kind !== "session") return [];
+      if (holdOldDiscovery && scope.model === "anthropic/claude-opus-4-6") {
+        return new Promise((resolve) => {
+          releaseOldRequest = resolve;
+        });
+      }
+      const key = scope.model === "openai-codex/gpt-5.4" ? "codex" : "claude";
+      return [
+        {
+          key,
+          input: { key },
+          report: {
+            status: "available",
+            windows: [{ id: "5h", label: "5 Hour", usedPct: key === "codex" ? 45 : 10 }],
+          },
+        },
+      ];
+    },
+    fetch: async () => {
+      fetches += 1;
+      return {
+        status: "available",
+        windows: [{ id: "5h", label: "5 Hour", usedPct: 45 }],
+      };
+    },
+  });
+
+  // Seed initial byAgent entry on model 1.
+  const first = await registry.listReports({ agentId: "agent-1" });
+  expect(first.map((entry) => entry.id)).toEqual(["omp:claude"]);
+
+  // Start request A on model 1 (held), switch to model 2, complete request B, then settle A.
+  holdOldDiscovery = true;
+  const staleRequestA = registry.listReports({ agentId: "agent-1" });
+  model = "openai-codex/gpt-5.4";
+  const newerRequestB = await registry.listReports({ agentId: "agent-1" });
+  expect(newerRequestB.map((entry) => entry.id)).toEqual(["omp:codex"]);
+
+  releaseOldRequest([{ key: "claude", input: { key: "claude" } }]);
+  expect(await staleRequestA).toEqual([]);
+
+  // Targeted lookup for model 2's report must still find the cached report without being erased by A.
+  const targeted = await registry.listReports({ reportIds: ["omp:codex"] });
+  expect(targeted.map((entry) => entry.id)).toEqual(["omp:codex"]);
+  expect(fetches).toBe(0);
+});
+
+test("per-source cacheTtlMs overrides the default registry TTL without affecting other sources", async () => {
+  let now = 0;
+  let fastFetches = 0;
+  let slowFetches = 0;
+  const registry = new UsageSourceRegistry(() => now, 300_000);
+  registry.register(
+    source({
+      id: "fast",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => {
+        fastFetches += 1;
+        return { status: "available", windows: [] };
+      },
+    }),
+  );
+  registry.register({
+    ...source({
+      id: "slow",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => {
+        slowFetches += 1;
+        return { status: "available", windows: [] };
+      },
+    }),
+    cacheTtlMs: 900_000,
+  });
+
+  await registry.listReports();
+  expect({ fastFetches, slowFetches }).toEqual({ fastFetches: 1, slowFetches: 1 });
+
+  now = 300_000;
+  await registry.listReports();
+  expect({ fastFetches, slowFetches }).toEqual({ fastFetches: 2, slowFetches: 1 });
+
+  now = 899_999;
+  await registry.listReports();
+  expect({ fastFetches, slowFetches }).toEqual({ fastFetches: 3, slowFetches: 1 });
+
+  now = 900_000;
+  await registry.listReports();
+  expect({ fastFetches, slowFetches }).toEqual({ fastFetches: 3, slowFetches: 2 });
+
+  // Explicit forceRefresh still bypasses the longer per-source TTL.
+  await registry.listReports({ reportIds: ["slow:acct"], forceRefresh: true });
+  expect(slowFetches).toBe(3);
+});
+
+test("scheduled retryAt failures stay calm and available for 30m with cached data, then promote to error without an extra vendor call", async () => {
+  const MIN = 60_000;
+  let now = Date.parse("2026-12-07T08:00:00.000Z");
+  let fetches = 0;
+  let nextResult: unknown = {
+    status: "available",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 20, remainingPct: 80, tone: "ok" }],
+  };
+  const registry = new UsageSourceRegistry(() => now, 300_000);
+  registry.register({
+    ...source({
+      id: "claude",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => {
+        fetches += 1;
+        return nextResult;
+      },
+    }),
+    cacheTtlMs: 15 * MIN,
+  });
+
+  const readOne = async (options?: Parameters<UsageSourceRegistry["listReports"]>[0]) => {
+    const [entry] = await registry.listReports(options);
+    expect(entry).toBeDefined();
+    return entry!;
+  };
+
+  const t0 = now;
+  const initial = await readOne();
+  expect(initial.report.status).toBe("available");
+  expect(initial.successfulAt).toBe(new Date(t0).toISOString());
+  expect(initial.refreshDeferred).toBeUndefined();
+  expect(fetches).toBe(1);
+
+  // 15m: first 429 (+5m wait -> t0 + 20m). Stays available with honest successfulAt + refreshDeferred.
+  now = t0 + 15 * MIN;
+  const retry1 = new Date(t0 + 20 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt: retry1 };
+  const deferred1 = await readOne();
+  expect(fetches).toBe(2);
+  expect(deferred1).toMatchObject({
+    fetchedAt: new Date(t0 + 15 * MIN).toISOString(),
+    successfulAt: new Date(t0).toISOString(),
+    refreshDeferred: { reason: "Rate limited by Claude.", retryAt: retry1 },
+    report: {
+      status: "available",
+      windows: [{ id: "five_hour", usedPct: 20 }],
+    },
+  });
+  expect(deferred1.lastSuccessful).toBeUndefined();
+  expect(deferred1.loginErrors).toBeUndefined();
+
+  // Polling before retry1 serves cache without calling vendor.
+  now = t0 + 17 * MIN;
+  await registry.listReports();
+  expect(fetches).toBe(2);
+
+  // Explicit Refresh during cooldown reaches source (which returns same retryAt) and stays deferred.
+  now = t0 + 18 * MIN;
+  const forced = await readOne({ reportIds: ["claude:acct"], forceRefresh: true });
+  expect(fetches).toBe(3);
+  expect(forced.report.status).toBe("available");
+  expect(forced.fetchedAt).toBe(new Date(t0 + 18 * MIN).toISOString());
+  expect(forced.successfulAt).toBe(new Date(t0).toISOString());
+  expect(forced.refreshDeferred).toEqual({ reason: "Rate limited by Claude.", retryAt: retry1 });
+
+  // 20m: second 429 (+15m wait -> t0 + 35m). Elapsed from backoffStartedAt (15m) is 5m < 30m.
+  now = t0 + 20 * MIN;
+  const retry2 = new Date(t0 + 35 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt: retry2 };
+  const deferred2 = await readOne();
+  expect(fetches).toBe(4);
+  expect(deferred2.report.status).toBe("available");
+  expect(deferred2.refreshDeferred).toEqual({
+    reason: "Rate limited by Claude.",
+    retryAt: retry2,
+  });
+
+  // 35m: third 429 (+30m wait -> t0 + 65m). Elapsed is 20m < 30m, so still transient at 35m.
+  now = t0 + 35 * MIN;
+  const retry3 = new Date(t0 + 65 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt: retry3 };
+  const deferred3 = await readOne();
+  expect(fetches).toBe(5);
+  expect(deferred3.report.status).toBe("available");
+  expect(deferred3.refreshDeferred).toEqual({
+    reason: "Rate limited by Claude.",
+    retryAt: retry3,
+  });
+
+  // 44m59s (29m59s since backoffStartedAt): still transient, no extra vendor call.
+  now = t0 + 45 * MIN - 1_000;
+  const stillDeferred = await readOne();
+  expect(fetches).toBe(5);
+  expect(stillDeferred.report.status).toBe("available");
+  expect(stillDeferred.refreshDeferred).toBeDefined();
+
+  // 45m (30m since backoffStartedAt, while retry3 is still 20m away): promotes to error WITHOUT calling vendor!
+  now = t0 + 45 * MIN;
+  const sustained = await readOne();
+  expect(fetches).toBe(5);
+  expect(sustained).toMatchObject({
+    report: { status: "error", error: "Rate limited by Claude.", retryAt: retry3 },
+    lastSuccessful: {
+      fetchedAt: new Date(t0).toISOString(),
+      report: { status: "available", windows: [{ id: "five_hour", usedPct: 20 }] },
+    },
+  });
+  expect(sustained.refreshDeferred).toBeUndefined();
+
+  // Still waits until retry3 before calling vendor again.
+  now = t0 + 65 * MIN - 1_000;
+  await registry.listReports();
+  expect(fetches).toBe(5);
+
+  // 65m: vendor recovers -> available without refreshDeferred, backoff reset.
+  now = t0 + 65 * MIN;
+  nextResult = {
+    status: "available",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 45, remainingPct: 55, tone: "ok" }],
+  };
+  const recovered = await readOne();
+  expect(fetches).toBe(6);
+  expect(recovered.report).toMatchObject({
+    status: "available",
+    windows: [{ id: "five_hour", usedPct: 45 }],
+  });
+  expect(recovered.refreshDeferred).toBeUndefined();
+  expect(recovered.successfulAt).toBe(new Date(t0 + 65 * MIN).toISOString());
+
+  // 80m: a later 429 starts a fresh 30m transient window.
+  now = t0 + 80 * MIN;
+  const retry4 = new Date(t0 + 85 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt: retry4 };
+  const freshDeferred = await readOne();
+  expect(fetches).toBe(7);
+  expect(freshDeferred.report.status).toBe("available");
+  expect(freshDeferred.refreshDeferred).toEqual({
+    reason: "Rate limited by Claude.",
+    retryAt: retry4,
+  });
+});
+
+test("unscheduled errors (no retryAt) emit error immediately even with cached data", async () => {
+  let now = 0;
+  let nextResult: unknown = {
+    status: "available",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 20, remainingPct: 80 }],
+  };
+  const registry = new UsageSourceRegistry(() => now, 300_000);
+  registry.register(
+    source({
+      id: "claude",
+      discover: async () => [{ key: "acct", input: {} }],
+      fetch: async () => nextResult,
+    }),
+  );
+
+  await registry.listReports();
+  now = 300_000;
+  nextResult = { status: "error", error: "Claude usage API returned 500" };
+  const [failed] = await registry.listReports();
+  expect(failed?.report).toEqual({ status: "error", error: "Claude usage API returned 500" });
+  expect(failed?.refreshDeferred).toBeUndefined();
+  expect(failed?.lastSuccessful?.report.windows[0]?.usedPct).toBe(20);
+});
+
+test("observeUsage keeps updating windows during transient backoff and sustained error without clearing backoff or calling other sources", async () => {
+  const MIN = 60_000;
+  let now = Date.parse("2026-12-07T08:00:00.000Z");
+  const t0 = now;
+  const discoveredScopes: Array<{ sourceId: string; scope: unknown }> = [];
+  let nextResult: unknown = {
+    status: "available",
+    windows: [
+      { id: "five_hour", label: "Session", usedPct: 10, remainingPct: 90, tone: "ok" },
+      { id: "weekly", label: "Weekly", usedPct: 30, remainingPct: 70, tone: "ok" },
+    ],
+  };
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "claude-agent",
+      usageSession: (id) =>
+        id === "claude-agent"
+          ? { provider: "claude", env: { HOME: "/work" }, sessionKey: "session-1" }
+          : null,
+    },
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async (scope) => {
+      discoveredScopes.push({ sourceId: "claude", scope });
+      return [{ key: "work", input: "work" }];
+    },
+    fetch: async () => nextResult,
+  });
+  registry.register({
+    id: "other",
+    label: "Other",
+    discover: async (scope) => {
+      discoveredScopes.push({ sourceId: "other", scope });
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  const announced: UsageReportEntry[] = [];
+  registry.subscribe((entry) => announced.push(entry));
+
+  // Before any report is cached, observeUsage does not even call discover.
+  await registry.observeUsage("claude-agent", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 15, remainingPct: 85 }],
+  });
+  expect(discoveredScopes).toEqual([]);
+
+  // Seed initial report.
+  await registry.listReports();
+  discoveredScopes.length = 0;
+
+  // Enter transient backoff at t0 + 5m (retryAt at t0 + 50m so 30m grace expires before retryAt).
+  now = t0 + 5 * MIN;
+  const retryAt = new Date(t0 + 50 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt };
+  const [deferred] = await registry.listReports();
+  expect(deferred?.report.status).toBe("available");
+  expect(deferred?.refreshDeferred).toEqual({ reason: "Rate limited by Claude.", retryAt });
+  discoveredScopes.length = 0;
+
+  // Live observation during transient backoff: routes offline ONLY to claude, updates bars, keeps refreshDeferred.
+  now = t0 + 10 * MIN;
+  await registry.observeUsage("claude-agent", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 42, remainingPct: 58, tone: "ok" }],
+  });
+  expect(discoveredScopes).toEqual([
+    {
+      sourceId: "claude",
+      scope: {
+        kind: "session",
+        provider: "claude",
+        model: undefined,
+        env: { HOME: "/work" },
+        launch: undefined,
+        offline: true,
+      },
+    },
+  ]);
+  expect(announced).toHaveLength(1);
+  expect(announced[0]).toMatchObject({
+    id: "claude:work",
+    fetchedAt: new Date(t0 + 10 * MIN).toISOString(),
+    successfulAt: new Date(t0 + 10 * MIN).toISOString(),
+    refreshDeferred: { reason: "Rate limited by Claude.", retryAt },
+    report: {
+      status: "available",
+      windows: [
+        { id: "five_hour", usedPct: 42 },
+        { id: "weekly", usedPct: 30 },
+      ],
+    },
+  });
+
+  // 30m after backoffStartedAt (t0 + 35m): promotes to sustained error WITH the observed 42% retained!
+  now = t0 + 35 * MIN;
+  const [sustained] = await registry.listReports();
+  expect(sustained?.report).toEqual({ status: "error", error: "Rate limited by Claude.", retryAt });
+  expect(sustained?.lastSuccessful).toMatchObject({
+    fetchedAt: new Date(t0 + 10 * MIN).toISOString(),
+    report: {
+      status: "available",
+      windows: [
+        { id: "five_hour", usedPct: 42 },
+        { id: "weekly", usedPct: 30 },
+      ],
+    },
+  });
+
+  // Live observation during sustained error: updates lastSuccessful and announces, keeping error status.
+  now = t0 + 40 * MIN;
+  await registry.observeUsage("claude-agent", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 68, remainingPct: 32, tone: "ok" }],
+  });
+  expect(announced).toHaveLength(2);
+  expect(announced[1]).toMatchObject({
+    id: "claude:work",
+    fetchedAt: new Date(t0 + 40 * MIN).toISOString(),
+    report: { status: "error", error: "Rate limited by Claude.", retryAt },
+    lastSuccessful: {
+      fetchedAt: new Date(t0 + 40 * MIN).toISOString(),
+      report: {
+        status: "available",
+        windows: [
+          { id: "five_hour", usedPct: 68 },
+          { id: "weekly", usedPct: 30 },
+        ],
+      },
+    },
+  });
+});
+
+test("observeUsage promotes an elapsed transient backoff to error without waiting for another listReports call", async () => {
+  const MIN = 60_000;
+  let now = Date.parse("2026-12-07T08:00:00.000Z");
+  const t0 = now;
+  let nextResult: unknown = {
+    status: "available",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88, tone: "ok" }],
+  };
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "claude-agent",
+      usageSession: (id) =>
+        id === "claude-agent"
+          ? { provider: "claude", env: { HOME: "/work" }, sessionKey: "session-1" }
+          : null,
+    },
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async () => [{ key: "work", input: "work" }],
+    fetch: async () => nextResult,
+  });
+
+  const announced: UsageReportEntry[] = [];
+  registry.subscribe((entry) => announced.push(entry));
+
+  await registry.listReports();
+
+  // Enter transient backoff with retryAt 60m away.
+  now = t0 + 5 * MIN;
+  const retryAt = new Date(t0 + 65 * MIN).toISOString();
+  nextResult = { status: "error", error: "Rate limited by Claude.", retryAt };
+  const [deferred] = await registry.listReports();
+  expect(deferred?.report.status).toBe("available");
+  expect(deferred?.refreshDeferred).toEqual({ reason: "Rate limited by Claude.", retryAt });
+
+  // 31m into cooldown, without calling listReports(), a live observation arrives -> must promote
+  // to error immediately and announce the error with the live reading in lastSuccessful.
+  now = t0 + 36 * MIN;
+  await registry.observeUsage("claude-agent", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 55, remainingPct: 45, tone: "ok" }],
+  });
+  expect(announced).toHaveLength(1);
+  expect(announced[0]).toMatchObject({
+    id: "claude:work",
+    fetchedAt: new Date(t0 + 36 * MIN).toISOString(),
+    report: { status: "error", error: "Rate limited by Claude.", retryAt },
+    lastSuccessful: {
+      fetchedAt: new Date(t0 + 36 * MIN).toISOString(),
+      report: { status: "available", windows: [{ id: "five_hour", usedPct: 55 }] },
+    },
+  });
+  expect(announced[0]?.refreshDeferred).toBeUndefined();
+});
+
+test("grace-deadline timer promotes and announces a sustained error even when no polls or observations arrive", async () => {
+  vi.useFakeTimers();
+  try {
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-07T08:00:00.000Z");
+    vi.setSystemTime(t0);
+    let fetches = 0;
+    let nextResult: unknown = {
+      status: "available",
+      windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88, tone: "ok" }],
+    };
+    const registry = new UsageSourceRegistry(() => Date.now(), 300_000);
+    registry.register({
+      id: "claude",
+      label: "Claude",
+      discover: async () => [{ key: "work", input: "work" }],
+      fetch: async () => {
+        fetches += 1;
+        return nextResult;
+      },
+    });
+    const announced: UsageReportEntry[] = [];
+    registry.subscribe((entry) => announced.push(entry));
+
+    await registry.listReports();
+    vi.advanceTimersByTime(5 * MIN);
+    const retryAt = new Date(Date.now() + 60 * MIN).toISOString();
+    nextResult = { status: "error", error: "Rate limited by Claude.", retryAt };
+    const [deferred] = await registry.listReports();
+    expect(deferred?.report.status).toBe("available");
+    expect(fetches).toBe(2);
+
+    // Advance 30m with no polls and no live observations: timer promotes and announces without fetching.
+    vi.advanceTimersByTime(30 * MIN);
+    expect(fetches).toBe(2);
+    expect(announced).toHaveLength(1);
+    expect(announced[0]).toMatchObject({
+      id: "claude:work",
+      report: { status: "error", error: "Rate limited by Claude.", retryAt },
+      lastSuccessful: {
+        report: { status: "available", windows: [{ id: "five_hour", usedPct: 12 }] },
+      },
+    });
+    expect(announced[0]?.refreshDeferred).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("grace-deadline timer still promotes and announces when retryAt precedes the 30m deadline and no poll runs", async () => {
+  vi.useFakeTimers();
+  try {
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-07T08:00:00.000Z");
+    vi.setSystemTime(t0);
+    let nextResult: unknown = {
+      status: "available",
+      windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88, tone: "ok" }],
+    };
+    const registry = new UsageSourceRegistry(() => Date.now(), 300_000);
+    registry.register({
+      id: "claude",
+      label: "Claude",
+      discover: async () => [{ key: "work", input: "work" }],
+      fetch: async () => nextResult,
+    });
+    const announced: UsageReportEntry[] = [];
+    registry.subscribe((entry) => announced.push(entry));
+
+    await registry.listReports();
+    vi.advanceTimersByTime(5 * MIN);
+    // First-strike retry 6m out (< 30m grace window), then no polls arrive.
+    const retryAt = new Date(Date.now() + 6 * MIN).toISOString();
+    nextResult = { status: "error", error: "Rate limited by Claude.", retryAt };
+    const [deferred] = await registry.listReports();
+    expect(deferred?.report.status).toBe("available");
+
+    vi.advanceTimersByTime(30 * MIN);
+    expect(announced).toHaveLength(1);
+    expect(announced[0]?.report).toEqual({
+      status: "error",
+      error: "Rate limited by Claude.",
+      retryAt,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an empty offline discovery miss is retried once online discovery identifies the account", async () => {
+  let now = Date.parse("2026-12-07T08:00:00.000Z");
+  let verifiedOnline = false;
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    { warn: () => {} },
+    {
+      hasAgent: (id) => id === "agent-1",
+      usageSession: (id) =>
+        id === "agent-1"
+          ? { provider: "claude", env: { HOME: "/work" }, sessionKey: "session-1" }
+          : null,
+    },
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async (scope) => {
+      if (scope.kind === "session" && scope.offline && !verifiedOnline) return [];
+      return [{ key: "new-acct", input: "new-acct" }];
+    },
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88, tone: "ok" }],
+    }),
+  });
+  const announced: UsageReportEntry[] = [];
+  registry.subscribe((entry) => announced.push(entry));
+
+  // Initial host poll caches the new account; simulate offline miss before online verification.
+  await registry.listReports();
+  await registry.observeUsage("agent-1", {
+    sourceId: "claude",
+    windows: [{ id: "five_hour", label: "Session", usedPct: 40, remainingPct: 60, tone: "ok" }],
+  });
+  expect(announced).toEqual([]);
+
+  // Once online discovery verifies the token, the next live observation from the same agent succeeds.
+  verifiedOnline = true;
+  now += 60_000;
+  await registry.observeUsage("agent-1", {
+    sourceId: "claude",
+    windows: [
+      { id: "five_hour", label: "Session", usedPct: 90, remainingPct: 10, tone: "warning" },
+    ],
+  });
+  expect(announced).toHaveLength(1);
+  expect(announced[0]).toMatchObject({
+    id: "claude:new-acct",
+    report: { status: "available", windows: [{ id: "five_hour", usedPct: 90 }] },
+  });
+});
+
+test("an agent login's promoted error does not broadcast over a healthy multi-login host report for the same account", async () => {
+  vi.useFakeTimers();
+  try {
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-07T08:00:00.000Z");
+    vi.setSystemTime(t0);
+    let loginAFailing = false;
+    const registry = new UsageSourceRegistry(
+      () => Date.now(),
+      300_000,
+      { warn: () => {} },
+      {
+        hasAgent: (id) => id === "agent-1",
+        usageSession: (id) =>
+          id === "agent-1"
+            ? { provider: "claude", env: { HOME: "/work" }, sessionKey: "session-1" }
+            : null,
+      },
+    );
+    registry.register({
+      id: "claude",
+      label: "Claude",
+      discover: async (scope) =>
+        scope.kind === "global"
+          ? [
+              { key: "acct", input: "login-a", harness: "Claude" },
+              { key: "acct", input: "login-b", harness: "Pi" },
+            ]
+          : [{ key: "acct", input: "login-a", harness: "Claude" }],
+      fetch: async (input) => {
+        if (input === "login-a" && loginAFailing) {
+          return {
+            status: "error",
+            error: "Rate limited by Claude.",
+            retryAt: new Date(Date.now() + 60 * MIN).toISOString(),
+          };
+        }
+        return {
+          status: "available",
+          windows: [
+            { id: "five_hour", label: "Session", usedPct: 20, remainingPct: 80, tone: "ok" },
+          ],
+        };
+      },
+    });
+    const announced: UsageReportEntry[] = [];
+    registry.subscribe((entry) => announced.push(entry));
+
+    // Seed both host (login-a + login-b) and agent (login-a only) caches while healthy.
+    await registry.listReports();
+    await registry.listReports({ agentId: "agent-1" });
+
+    // Login A starts failing; host falls back to Login B (healthy), agent enters cooldown.
+    vi.advanceTimersByTime(5 * MIN);
+    loginAFailing = true;
+    const [hostReport] = await registry.listReports();
+    const [agentReport] = await registry.listReports({ agentId: "agent-1" });
+    expect(hostReport?.report.status).toBe("available");
+    expect(hostReport?.refreshDeferred).toBeUndefined();
+    expect(agentReport?.report.status).toBe("available");
+    expect(agentReport?.refreshDeferred).toBeDefined();
+
+    // After 30m, agent's grace timer promotes agent's cache entry to error, but must NOT broadcast
+    // an error that would clobber the healthy host report.
+    vi.advanceTimersByTime(30 * MIN);
+    expect(announced).toEqual([]);
+    const [agentAfterGrace] = await registry.listReports({ agentId: "agent-1" });
+    expect(agentAfterGrace?.report.status).toBe("error");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("grace-deadline timer does not race an in-flight refresh and stamp a newer error over its success", async () => {
+  vi.useFakeTimers();
+  try {
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-07T08:00:00.000Z");
+    vi.setSystemTime(t0);
+    let mode: "initial" | "deferred" | "slow-success" = "initial";
+    let resolveSlowFetch!: (value: unknown) => void;
+    const registry = new UsageSourceRegistry(() => Date.now(), 300_000);
+    registry.register({
+      id: "claude",
+      label: "Claude",
+      discover: async () => [{ key: "work", input: "work" }],
+      fetch: async () => {
+        if (mode === "initial") {
+          return {
+            status: "available",
+            windows: [{ id: "five_hour", label: "Session", usedPct: 12, remainingPct: 88 }],
+          };
+        }
+        if (mode === "deferred") {
+          return {
+            status: "error",
+            error: "Rate limited by Claude.",
+            retryAt: new Date(Date.now() + 6 * MIN).toISOString(),
+          };
+        }
+        return new Promise((resolve) => {
+          resolveSlowFetch = resolve;
+        });
+      },
+    });
+    const announced: UsageReportEntry[] = [];
+    registry.subscribe((entry) => announced.push(entry));
+
+    await registry.listReports();
+    vi.advanceTimersByTime(5 * MIN);
+    mode = "deferred";
+    const [deferred] = await registry.listReports();
+    expect(deferred?.report.status).toBe("available");
+
+    // Start a refresh 1 second before the 30m grace deadline.
+    vi.advanceTimersByTime(30 * MIN - 1_000);
+    mode = "slow-success";
+    const inFlight = registry.listReports({ reportIds: ["claude:work"], forceRefresh: true });
+
+    // Grace deadline passes while the refresh is still waiting on the vendor.
+    vi.advanceTimersByTime(2_000);
+    expect(announced).toEqual([]);
+
+    // Refresh succeeds; no promoted error overwrote it or raced ahead with a newer fetchedAt.
+    resolveSlowFetch({
+      status: "available",
+      windows: [{ id: "five_hour", label: "Session", usedPct: 25, remainingPct: 75 }],
+    });
+    const [recovered] = await inFlight;
+    expect(recovered?.report).toMatchObject({
+      status: "available",
+      windows: [{ id: "five_hour", usedPct: 25 }],
+    });
+    expect(recovered?.refreshDeferred).toBeUndefined();
+    expect(announced).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("deduplicates concurrent shared-scope discovery and respects discoveryTtlMs, empty negative cache, and forceRefresh", async () => {
+  let now = 10_000;
+  let discoverCount = 0;
+  let globalAvailable = false;
+  let resolveSlowDiscover: (() => void) | null = null;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        discoverCount += 1;
+        if (resolveSlowDiscover) {
+          await new Promise<void>((resolve) => {
+            resolveSlowDiscover = resolve;
+          });
+        }
+        return globalAvailable ? [{ key: "acct", input: { id: "acct" } }] : [];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  // Concurrent calls coalesce into a single discover() call and cache empty (negative) results.
+  let releasePending!: () => void;
+  resolveSlowDiscover = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releasePending = resolve;
+  });
+  registry.unregister("omp");
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        discoverCount += 1;
+        await gate;
+        return globalAvailable ? [{ key: "acct", input: { id: "acct" } }] : [];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  const first = registry.listReports();
+  const second = registry.listReports();
+  expect(discoverCount).toBe(1);
+  releasePending();
+  await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
+
+  // Empty result stays cached within discoveryTtlMs even if binary becomes available.
+  globalAvailable = true;
+  now += 30_000;
+  await expect(registry.listReports()).resolves.toEqual([]);
+  expect(discoverCount).toBe(1);
+
+  // forceRefresh: true bypasses the cached discovery immediately.
+  const forced = await registry.listReports({ forceRefresh: true });
+  expect(forced).toHaveLength(1);
+  expect(discoverCount).toBe(2);
+
+  // Cached non-empty discovery persists inside TTL and expires after TTL.
+  now += 30_000;
+  await registry.listReports();
+  expect(discoverCount).toBe(2);
+  now += 35_000;
+  await registry.listReports();
+  expect(discoverCount).toBe(3);
+
+  // invalidateDiscovery clears cached discovery before TTL expires.
+  registry.invalidateDiscovery("omp");
+  await registry.listReports();
+  expect(discoverCount).toBe(4);
+});
+
+test("in-flight normal discovery cannot overwrite a newer forceRefresh result", async () => {
+  let now = 10_000;
+  let releaseOld!: () => void;
+  let callIndex = 0;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          await new Promise<void>((resolve) => {
+            releaseOld = resolve;
+          });
+          return [{ key: "stale", input: { id: "stale" } }];
+        }
+        return [{ key: "fresh", input: { id: "fresh" } }];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  const staleRequest = registry.listReports();
+  const forcedReports = await registry.listReports({ forceRefresh: true });
+  expect(forcedReports.map((entry) => entry.id)).toEqual(["omp:fresh"]);
+
+  releaseOld();
+  const staleReports = await staleRequest;
+  expect(staleReports.map((entry) => entry.id)).toEqual(["omp:stale"]);
+
+  // Cache must still hold the forced result, not the late-resolving stale result.
+  const cachedReports = await registry.listReports();
+  expect(cachedReports.map((entry) => entry.id)).toEqual(["omp:fresh"]);
+  expect(callIndex).toBe(2);
+});
+
+test("concurrent forceRefresh discoveries share one forced probe", async () => {
+  let now = 10_000;
+  let releaseOld!: () => void;
+  const oldGate = new Promise<void>((resolve) => {
+    releaseOld = resolve;
+  });
+  let releaseForced!: () => void;
+  const forcedGate = new Promise<void>((resolve) => {
+    releaseForced = resolve;
+  });
+  let callIndex = 0;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          await oldGate;
+          return [{ key: "stale", input: { id: "stale" } }];
+        }
+        await forcedGate;
+        return [{ key: `fresh-${callIndex}`, input: { id: `fresh-${callIndex}` } }];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  // Start a normal discovery that hangs, then launch two concurrent forceRefresh requests.
+  const staleRequest = registry.listReports();
+  const forcedOne = registry.listReports({ forceRefresh: true });
+  const forcedTwo = registry.listReports({ forceRefresh: true });
+
+  releaseForced();
+  const [oneReports, twoReports] = await Promise.all([forcedOne, forcedTwo]);
+  expect(oneReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(twoReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(callIndex).toBe(2);
+
+  releaseOld();
+  await staleRequest;
+  const cachedReports = await registry.listReports();
+  expect(cachedReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(callIndex).toBe(2);
+});
+
+test("refreshing an expired discoveryCache key at capacity does not evict an unrelated entry", async () => {
+  let now = 0;
+  const sessions = new Map<
+    string,
+    { sessionKey: string; provider: string; env: Record<string, string> }
+  >();
+  for (let i = 0; i < 256; i += 1) {
+    sessions.set(`agent-${i}`, {
+      sessionKey: `session-${i}`,
+      provider: "omp",
+      env: { AGENT_INDEX: String(i) },
+    });
+  }
+
+  let discoverCountAgent0 = 0;
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    {
+      hasAgent: (id) => sessions.has(id),
+      usageSession: (id) => sessions.get(id) ?? null,
+    },
+    20_000,
+    100,
+  );
+  registry.register({
+    id: "omp",
+    label: "omp",
+    providers: ["omp"],
+    discover: async (scope) => {
+      const idx = scope.kind === "session" ? scope.env.AGENT_INDEX : "host";
+      if (idx === "0") {
+        discoverCountAgent0 += 1;
+      }
+      return [{ key: `acct-${idx}`, input: { idx } }];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  // Insert agent-0 first (expires at 100), then agents 1..254 (expire at 150).
+  await registry.listReports({ agentId: "agent-0" });
+  now = 50;
+  for (let i = 1; i < 255; i += 1) {
+    await registry.listReports({ agentId: `agent-${i}` });
+  }
+
+  // At now=110, refresh expired agent-0 below capacity so it updates in place at position 0 (expires at 210),
+  // then insert agent-255 to reach capacity 256.
+  now = 110;
+  await registry.listReports({ agentId: "agent-0" });
+  await registry.listReports({ agentId: "agent-255" });
+  expect(discoverCountAgent0).toBe(2);
+
+  // At now=160, agent-1 (expired, expiresAt=150) refreshes while cache is at capacity (256),
+  // and agent-0 at position 0 is still valid (expiresAt=210).
+  now = 160;
+  await registry.listReports({ agentId: "agent-1" });
+
+  // Refreshing agent-1 must not have evicted unrelated valid agent-0.
+  now = 170;
+  await registry.listReports({ agentId: "agent-0" });
+  expect(discoverCountAgent0).toBe(2);
 });

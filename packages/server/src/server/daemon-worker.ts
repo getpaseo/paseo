@@ -25,6 +25,11 @@ type SupervisorLifecycleMessage =
       type: "paseo:restart";
       reason?: string;
       keepTerminals: boolean;
+    }
+  | {
+      type: "paseo:fatal";
+      reason: string;
+      keepTerminals: false;
     };
 
 interface BootstrapResult {
@@ -111,11 +116,13 @@ function applyCliFlagOverrides(config: ReturnType<typeof loadConfig>): void {
   }
   if (process.argv.includes("--no-mcp")) {
     config.mcpEnabled = false;
+    if (config.tools) config.tools = { ...config.tools, enabled: false };
     cli.mcpEnabled = false;
     override("daemon.mcp.enabled");
   }
   if (process.argv.includes("--no-inject-mcp")) {
     config.mcpInjectIntoAgents = false;
+    if (config.tools) config.tools = { ...config.tools, enabled: false };
     cli.mcpInjectIntoAgents = false;
     override("daemon.mcp.injectIntoAgents");
   }
@@ -220,6 +227,28 @@ async function main() {
   };
 
   const handleLifecycleIntent = (intent: DaemonLifecycleIntent) => {
+    if (intent.type === "fatal") {
+      const fields = {
+        reason: intent.reason,
+        keepTerminals: intent.keepTerminals,
+      };
+      logger.fatal(fields, "Fatal daemon error; shutting down without restart");
+      const sent = sendSupervisorLifecycleMessage({
+        type: "paseo:fatal",
+        reason: intent.reason,
+        keepTerminals: false,
+      });
+      recordLifecycleIntentDispatched(intent.type, fields);
+      if (sent) {
+        return;
+      }
+      beginShutdown("fatal lifecycle intent", {
+        reason: intent.reason,
+        successExitCode: 1,
+        keepTerminals: false,
+      });
+      return;
+    }
     const fields = {
       clientId: intent.clientId,
       requestId: intent.requestId,

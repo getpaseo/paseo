@@ -2,12 +2,14 @@ import type { Locator } from "@playwright/test";
 import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 
 // These actions used to be reachable only from the sidebar workspace ⋯ menu, the workspace header
 // menu, or an unlisted keybind. Rename was the worst of them: its dialog lived inside the sidebar
-// row, so it vanished whenever that row was unmounted — a collapsed section, or focus mode.
+// row, so it vanished whenever that row was unmounted, as in focus mode.
 
 function workspaceRow(page: Page, workspaceId: string): Locator {
   return page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
@@ -25,15 +27,17 @@ async function openWorkspace(page: Page, workspaceId: string): Promise<void> {
   await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
 }
 
-// Collapsing the project section unmounts every workspace row under it, which is exactly the state
-// that used to make the sidebar-owned rename dialog unreachable.
-async function collapseProjectSection(page: Page, project: SeededWorkspace): Promise<void> {
-  const header = page
-    .locator('[data-testid^="sidebar-project-row-"]')
-    .filter({ hasText: project.projectDisplayName });
-  await expect(header).toHaveCount(1, { timeout: 30_000 });
-  await header.click();
-  await expect(workspaceRow(page, project.workspaceId)).toHaveCount(0, { timeout: 10_000 });
+// Focus mode hides the sidebar so every workspace row is off-screen (`RegionSlot` hides it via
+// `display: none` while preserving sidebar state). That is the state where Command Center rename
+// must still work through the global rename host rather than a visible sidebar row.
+async function enterFocusMode(page: Page, workspaceId: string): Promise<void> {
+  await runCommand(page, "focus", "Toggle focus mode");
+  await expect(workspaceRow(page, workspaceId)).toBeHidden({ timeout: 10_000 });
+}
+
+async function leaveFocusMode(page: Page, workspaceId: string): Promise<void> {
+  await runCommand(page, "focus", "Toggle focus mode");
+  await expect(workspaceRow(page, workspaceId)).toBeVisible({ timeout: 10_000 });
 }
 
 // The shared helper clicks the sidebar's search button, which is inside the Workspaces section
@@ -67,15 +71,12 @@ async function rejectNextLabelAssignment(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => {
-      const raw = typeof message === "string" ? message : message.toString("utf8");
-      let request: { type?: string; requestId?: string } | null = null;
-      try {
-        const envelope = JSON.parse(raw) as {
-          type?: string;
-          message?: { type?: string; requestId?: string };
-        };
-        request = envelope.type === "session" ? (envelope.message ?? null) : null;
-      } catch {
+      const envelope = parseWsJsonFrame<{
+        type?: string;
+        message?: { type?: string; requestId?: string };
+      }>(message);
+      const request = envelope?.type === "session" ? (envelope.message ?? null) : null;
+      if (!request) {
         server.send(message);
         return;
       }
@@ -114,7 +115,7 @@ test.describe("Command center workspace management", () => {
     try {
       await gotoAppShell(page);
       await openWorkspace(page, workspace.workspaceId);
-      await collapseProjectSection(page, workspace);
+      await enterFocusMode(page, workspace.workspaceId);
 
       await runCommand(page, "rename", "Rename workspace");
 
@@ -129,12 +130,40 @@ test.describe("Command center workspace management", () => {
       await page.getByTestId("workspace-rename-modal-global-submit").click();
       await expect(input).toHaveCount(0, { timeout: 15_000 });
 
-      // Re-expand the section to read the row back.
-      const header = page
-        .locator('[data-testid^="sidebar-project-row-"]')
-        .filter({ hasText: workspace.projectDisplayName });
-      await header.click();
+      await leaveFocusMode(page, workspace.workspaceId);
       await expect(workspaceRow(page, workspace.workspaceId)).toContainText(customTitle, {
+        timeout: 15_000,
+      });
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  test("keeps Rename workspace ahead of Rename agent across renam and rename", async ({ page }) => {
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "cc-rename-order-",
+      title: "Command center rename order",
+      model: "five-minute-stream",
+    });
+
+    try {
+      await openAgentRoute(page, workspace);
+      const panel = await openCommandCenter(page);
+      const searchInput = panel.getByTestId("command-center-input");
+      const renameWorkspace = action(panel, "Rename workspace");
+      const renameAgent = action(panel, "Rename agent");
+
+      for (const query of ["renam", "rename"]) {
+        await searchInput.fill(query);
+        await expect(renameWorkspace).toBeVisible({ timeout: 15_000 });
+        await expect(renameAgent).toBeVisible({ timeout: 15_000 });
+        const workspaceTop = (await renameWorkspace.boundingBox())?.y ?? Number.NaN;
+        const agentTop = (await renameAgent.boundingBox())?.y ?? Number.NaN;
+        expect(workspaceTop, query).toBeLessThan(agentTop);
+      }
+
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("workspace-rename-modal-global-input")).toBeFocused({
         timeout: 15_000,
       });
     } finally {

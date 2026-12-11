@@ -8,8 +8,17 @@ import { join, relative } from "node:path";
 // workspace root live in their workspace's own node_modules, and patch-package resolves
 // the patch's node_modules/... paths relative to its working directory.
 const patchedPackages = [
+  // Wait 1000 ms (react-navigation#13217) instead of 100 ms for browser popstate after
+  // history.go(n), and track the target entry id + replacement path so a late popstate settles
+  // in place instead of triggering the user-Back resetRoot listener (#9189, expo/expo#50374).
+  // Remove when the installed expo-router includes this fix.
+  {
+    nodeModulesPath: "node_modules/expo-router",
+    patchPrefix: "expo-router+",
+  },
   // Backport for expo-modules-core 57.0.23: https://github.com/expo/expo/pull/49634.
-  // Remove when the installed Expo SDK includes the Activity recreation fix.
+  // Also retain in-flight picker callbacks across same-process Activity recreation (#7557).
+  // Remove when the installed Expo SDK includes both Activity recreation fixes.
   {
     nodeModulesPath: "node_modules/expo-modules-core",
     patchPrefix: "expo-modules-core+",
@@ -17,20 +26,45 @@ const patchedPackages = [
   // Registry cleanup: remove after react-native-unistyles ships
   // https://github.com/jpudysz/react-native-unistyles/pull/1203.
   // Adaptive themes: keep until colorScheme reads no longer consume listener-owned media changes.
+  // Adaptive themes: also keep setAdaptiveThemes(true) from leaving a `:root.<theme>` class that
+  // outranks the OS color scheme rules (#12536, jpudysz/react-native-unistyles#1411).
   // withUnistyles: also keep the uniProps filter until upstream consumes its control prop.
   // Android configuration: backport 3.5.3; remove the two NativePlatform hunks at >= 3.5.3.
   // https://github.com/jpudysz/react-native-unistyles/compare/v3.5.2...v3.5.3
   // Layout constraints: backport of https://github.com/jpudysz/react-native-unistyles/pull/1357
   // (commit from the root the commit hands us, so a concurrent window-size commit is kept).
   // Remove the ShadowTreeManager hunk when the installed release includes that PR.
+  // Web stylesheet: backport of https://github.com/jpudysz/react-native-unistyles/pull/1354
+  // (3.8.0). Classes are added and removed as CSSOM rules, not by rewriting the style tag, which
+  // made the browser restyle the whole document. Remove the web/css hunks at >= 3.8.0.
+  // Breakpoint value unions: distribute ParseNestedObject style-value extraction over unions so
+  // `number | Record<"xs" | "md", number>` (scalar on touch, breakpoint object on pointer)
+  // resolves cleanly to `number` inside StyleSheet.create.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",
   },
+  // Portal state lives in a store that each host subscribes to. As the provider's context value it
+  // changed on every portal add, update and remove, and React searched every fiber under the
+  // provider (the whole app) for consumers. No upstream fix; keep while the app uses this package.
+  // Keyed hosts: backport of https://github.com/gorhom/react-native-portal/pull/62, unreleased
+  // after 1.0.14. Remove the PortalHost hunks when an installed release includes it.
+  {
+    nodeModulesPath: "node_modules/@gorhom/portal",
+    patchPrefix: "@gorhom+portal+",
+  },
+  // Backport of React 19.3.0 to the development builds: clear each render timing after reporting
+  // it. The browser keeps every performance measure for the life of the page, so a development
+  // session held millions of them and gigabytes of memory. Remove when react-dom is >= 19.3.0.
+  {
+    nodeModulesPath: "node_modules/react-dom",
+    patchPrefix: "react-dom+",
+  },
   // Backport of https://github.com/software-mansion/react-native-reanimated/pull/10435
   // (Reanimated 4.7.1): skip synchronous Android prop updates for unmounted view tags
   // instead of throwing and printing a full stack trace on the UI thread per tag per event.
-  // Remove when the installed Reanimated is >= 4.7.1.
+  // Remove the Android hunk when the installed Reanimated is >= 4.7.1.
+  // The web hunks take a fresh exit snapshot before moving children into the clone (#11459).
   {
     nodeModulesPath: "node_modules/react-native-reanimated",
     patchPrefix: "react-native-reanimated+",
@@ -44,6 +78,12 @@ const patchedPackages = [
   // each moved cell a fresh transform host. Reanimated re-applies a view's last animated
   // transform to every React commit, so a reused host painted one frame of new order plus old
   // drag translate (upstream computerjazz/react-native-draggable-flatlist#621, open).
+  // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
+  // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
+  // on launch. No upstream fix.
+  // A nested list measures its position in that container again when a drag begins: content above
+  // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
+  // autoscroll then worked from the old position. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",
@@ -51,6 +91,10 @@ const patchedPackages = [
   // Web pointer capture: capture only pointers the handler still tracks after pointer-down, so a
   // touch-only pan that fails the mouse leaves browser text selection alone. Keep until upstream
   // stops capturing pointers a handler has rejected.
+  // Android mouse buttons: backport of
+  // https://github.com/software-mansion/react-native-gesture-handler/pull/4265 (2.33.0), so a
+  // mouse click reaches Tap and LongPress. Remove the RNGestureHandlerRootView, Extensions and
+  // LongPressGestureHandler hunks at >= 2.33.0.
   {
     nodeModulesPath: "node_modules/react-native-gesture-handler",
     patchPrefix: "react-native-gesture-handler+",
@@ -72,6 +116,14 @@ const patchedPackages = [
   {
     nodeModulesPath: "packages/app/node_modules/react-native-svg",
     patchPrefix: "react-native-svg+",
+    cwd: "packages/app",
+  },
+  // Exports the package's context module as lucide-react-native/context so the app imports
+  // LucideProvider without loading the barrel that evaluates every icon. Remove when an installed
+  // release exports ./context.
+  {
+    nodeModulesPath: "packages/app/node_modules/lucide-react-native",
+    patchPrefix: "lucide-react-native+",
     cwd: "packages/app",
   },
   // Reconcile ResponderEventPlugin trackedTouchCount and ResponderTouchHistoryStore touchBank with
@@ -98,6 +150,14 @@ const patchedPackages = [
   {
     nodeModulesPath: "packages/server/node_modules/@opencode-ai/sdk",
     patchPrefix: "@opencode-ai+sdk+",
+    cwd: "packages/server",
+  },
+  // Windows: wait 30 s instead of 5 s for the ConPTY output worker to report ready. A loaded
+  // machine delays that message past 5 s, and the program then exits with code -1 before it
+  // starts. Upstream keeps 5 s through 1.2.0-beta.18; keep while the server uses node-pty.
+  {
+    nodeModulesPath: "packages/server/node_modules/node-pty",
+    patchPrefix: "node-pty+",
     cwd: "packages/server",
   },
 ];

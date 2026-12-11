@@ -1,10 +1,18 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import type { V2Api } from "./api.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
+import { HttpMcpFixture } from "../test-utils/mcp-fixtures.js";
+import { OpenCodeBridge } from "../bridge.js";
+import { ClientError } from "@opencode/client";
+import { OpenCodeHttpError } from "../http-error.js";
 import type { AgentPermissionResponse } from "../../../agent-sdk-types.js";
+import { answerFromToolPolicy } from "../../../tool-policy.js";
 
 describe("OpenCode v2 denial reasons", () => {
   test.each<{
@@ -48,6 +56,40 @@ describe("OpenCode v2 denial reasons", () => {
         },
       ]);
       expect(session.getPendingPermissions()).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("sends a reason when a tool policy denies, so the turn continues", async () => {
+    const harness = new V2Harness();
+    harness.api.permission.list = async () => [
+      { id: "approval", sessionID: "session", action: "shell", resources: ["pwd"] },
+    ];
+    const replies: Parameters<V2Api["permission"]["reply"]>[0][] = [];
+    harness.api.permission.reply = async (input) => {
+      replies.push(input);
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      const answer = answerFromToolPolicy(
+        { preapproved: [], unmatched: "deny", denyMessage: "  " },
+        { id: "approval", provider: "opencode", kind: "tool", name: "shell" },
+      );
+      await session.respondToPermission("approval", answer!);
+
+      expect(replies).toEqual([
+        {
+          sessionID: "session",
+          requestID: "approval",
+          decision: "reject",
+          message: expect.stringMatching(/\S/),
+        },
+      ]);
     } finally {
       await session.close();
     }
@@ -377,6 +419,162 @@ describe("OpenCode v2 permission routing", () => {
       await expect.poll(() => session.getPendingPermissions()).toEqual([]);
     } finally {
       await session.close();
+    }
+  });
+});
+
+// OpenCode drops a pending request without a `permission.replied` event when the tool call that
+// asked is interrupted, and answers a later reply to it with HTTP 404.
+describe("OpenCode v2 requests that OpenCode dropped", () => {
+  function droppingHarness() {
+    const harness = new V2Harness();
+    harness.autoComplete = false;
+    const state = { dropped: false };
+    harness.api.permission.list = async () =>
+      state.dropped
+        ? []
+        : [{ id: "approval", sessionID: "session", action: "shell", resources: ["sudo -n true"] }];
+    harness.api.permission.reply = async (input) => {
+      if (state.dropped)
+        // The client reports a failed response as a transport error caused by Paseo's check.
+        throw new ClientError("Transport", {
+          cause: new OpenCodeHttpError({
+            operation: `/api/session/${input.sessionID}/permission/${input.requestID}/reply`,
+            status: 404,
+            html: false,
+          }),
+        });
+      state.dropped = true;
+    };
+    return { harness, state };
+  }
+
+  async function startSession(harness: V2Harness) {
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    const resolved: string[] = [];
+    session.subscribe((event) => {
+      if (event.type === "permission_resolved") resolved.push(event.requestId);
+    });
+    return { session, resolved };
+  }
+
+  test("a steer accepts and clears an approval that OpenCode dropped", async () => {
+    const { harness, state } = droppingHarness();
+    const { session, resolved } = await startSession(harness);
+    try {
+      const { turnId } = await session.startTurn("Run sudo -n true");
+      await expect.poll(() => harness.prompts).toEqual(["Run sudo -n true"]);
+      expect(session.getPendingPermissions()).toHaveLength(1);
+      state.dropped = true;
+      await expect(
+        session.steerActiveTurn!("Never mind", {
+          expectedTurnId: turnId,
+          clearPendingPermissions: true,
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+      expect(session.getPendingPermissions()).toEqual([]);
+      expect(resolved).toEqual(["approval"]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("answering an approval that OpenCode dropped clears it", async () => {
+    const { harness, state } = droppingHarness();
+    const { session, resolved } = await startSession(harness);
+    try {
+      expect(session.getPendingPermissions()).toHaveLength(1);
+      state.dropped = true;
+      await session.respondToPermission("approval", { behavior: "allow" });
+      expect(session.getPendingPermissions()).toEqual([]);
+      expect(resolved).toEqual(["approval"]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("an interrupted turn clears an approval that OpenCode dropped without an event", async () => {
+    const { harness, state } = droppingHarness();
+    const { session, resolved } = await startSession(harness);
+    try {
+      await session.startTurn("Run sudo -n true");
+      await expect.poll(() => harness.prompts).toEqual(["Run sudo -n true"]);
+      expect(session.getPendingPermissions()).toHaveLength(1);
+      state.dropped = true;
+      harness.finishExecution("interrupted");
+      await expect.poll(() => session.getPendingPermissions()).toEqual([]);
+      expect(resolved).toEqual(["approval"]);
+    } finally {
+      await session.close();
+    }
+  });
+});
+
+describe("OpenCode v2 MCP tool identity", () => {
+  test("names the server and tool on the permission request and the timeline", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-opencode-mcp-identity-"));
+    const mcpServer = await HttpMcpFixture.start({ token: "secret", marker: "pong" });
+    const bridge = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
+    await bridge.start();
+    const harness = new V2Harness();
+    // OpenCode names the tool, and its permission action, `<server>_<tool>`.
+    harness.api.permission.list = async () => [
+      { id: "approval", sessionID: "session", action: "test_mcp_marker", resources: ["*"] },
+    ];
+    harness.history.push({
+      id: "answer",
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "model" },
+      time: { created: 2, completed: 3 },
+      content: [
+        {
+          type: "tool",
+          id: "call-mcp",
+          name: "test_mcp_marker",
+          executed: false,
+          state: { status: "completed", input: {}, content: [] },
+          time: { created: 2, ran: 2, completed: 3 },
+        },
+      ],
+    });
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+      bridge,
+    });
+    try {
+      const session = await client.createSession({
+        provider: "opencode",
+        cwd: "/tmp/project",
+        mcpServers: {
+          test_mcp: {
+            type: "http",
+            url: mcpServer.url,
+            headers: { Authorization: "Bearer secret" },
+          },
+        },
+      });
+      const mcp = { server: "test_mcp", tool: "marker" };
+      try {
+        expect(session.getPendingPermissions()).toMatchObject([{ name: "test_mcp_marker", mcp }]);
+        const history = await Array.fromAsync(session.streamHistory());
+        expect(history).toContainEqual(
+          expect.objectContaining({
+            item: expect.objectContaining({ name: "test_mcp_marker", mcp }),
+          }),
+        );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await bridge.close();
+      await mcpServer.close();
+      await rm(home, { recursive: true, force: true });
     }
   });
 });

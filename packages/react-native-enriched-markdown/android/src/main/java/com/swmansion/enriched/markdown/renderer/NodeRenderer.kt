@@ -24,6 +24,7 @@ interface NodeRenderer {
 data class RendererConfig(
   val style: StyleConfig,
   val onLatexError: LatexErrorReporter? = null,
+  val measureOnly: Boolean = false,
 )
 
 class RendererFactory(
@@ -107,6 +108,7 @@ class RendererFactory(
       styleConfig = config.style,
       isInline = isInline,
       altText = altText,
+      measureOnly = config.measureOnly,
     )
 
   private val textRenderer = TextRenderer()
@@ -152,7 +154,7 @@ class RendererFactory(
           // genuinely mid-line display math (e.g. `a $$x$$ b`); render it inline
           // rather than dropping it via the TextRenderer fallback.
           put(MarkdownASTNode.NodeType.LatexMathDisplay, mathInlineRenderer)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
           // math not available
         }
       }
