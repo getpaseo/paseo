@@ -702,3 +702,22 @@ describe("LegacySubscriptions dispatch", () => {
     }
   });
 });
+
+test("delivers to a matching event subscription added during dispatch", () => {
+  const legacy = makeLegacy();
+  const original = legacy.start({ type: "fetch_agents_request" } as ObservationRequest);
+  const ids: string[] = [];
+  let added: string | undefined;
+  legacy.receive(agentUpdate("agent"), (message) => {
+    const payload = "payload" in message ? message.payload : message;
+    const id = (payload as { subscriptionId: string }).subscriptionId;
+    ids.push(id);
+    if (id === original.id) {
+      added = legacy.start({
+        type: "session.events.set_subscription.request",
+        events: ["agent_update"],
+      } as ObservationRequest).id;
+    }
+  });
+  expect(ids).toEqual([original.id, added]);
+});

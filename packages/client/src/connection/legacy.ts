@@ -65,6 +65,7 @@ function deliverUpdate(
 export class LegacySubscriptions {
   private readonly interests = new Map<string, IndexedInterest>();
   private nextSeq = 0;
+  private interestRevision = 0;
 
   // Targeted routing indexes updated on start()/release(). Each Set preserves insertion (seq) order.
   private readonly agentUpdateInterests = new Set<IndexedInterest>();
@@ -177,6 +178,7 @@ export class LegacySubscriptions {
     };
     this.interests.set(interest.id, interest);
     this.indexInterest(interest);
+    this.interestRevision++;
     return interest;
   }
 
@@ -230,6 +232,7 @@ export class LegacySubscriptions {
     if (!interest) return null;
     this.interests.delete(id);
     this.unindexInterest(interest);
+    this.interestRevision++;
     const { query } = interest;
     switch (query.type) {
       case "agent.timeline.set_subscription.request":
@@ -332,6 +335,24 @@ export class LegacySubscriptions {
     update: SessionOutboundMessage,
     deliver: (message: SessionOutboundMessage) => void,
   ): void {
+    let lastSeq = -1;
+    let revision: number;
+    const deliverInterest = (interest: IndexedInterest) => {
+      if (this.interestRevision !== revision || interest.seq <= lastSeq) return;
+      lastSeq = interest.seq;
+      deliverUpdate(interest.id, update, deliver);
+    };
+    // Observers can synchronously change registrations during delivery.
+    do {
+      revision = this.interestRevision;
+      this.dispatchInterests(update, deliverInterest);
+    } while (this.interestRevision !== revision);
+  }
+
+  private dispatchInterests(
+    update: SessionOutboundMessage,
+    deliver: (interest: IndexedInterest) => void,
+  ): void {
     const eventSet =
       this.byEvent.size > 0
         ? this.byEvent.get(
@@ -341,16 +362,16 @@ export class LegacySubscriptions {
 
     switch (update.type) {
       case "agent_update":
-        this.deliverMergedSets(this.agentUpdateInterests, eventSet, update, deliver);
+        this.deliverMergedSets(this.agentUpdateInterests, eventSet, deliver);
         return;
       case "workspace_update":
-        this.deliverMergedSets(this.workspaceUpdateInterests, eventSet, update, deliver);
+        this.deliverMergedSets(this.workspaceUpdateInterests, eventSet, deliver);
         return;
       case "workspace.label.update":
-        this.deliverMergedSets(this.workspaceLabelUpdateInterests, eventSet, update, deliver);
+        this.deliverMergedSets(this.workspaceLabelUpdateInterests, eventSet, deliver);
         return;
       case "browser.automation.execute.request":
-        this.deliverMergedSets(this.browserExecuteInterests, eventSet, update, deliver);
+        this.deliverMergedSets(this.browserExecuteInterests, eventSet, deliver);
         return;
       case "fs.file.update":
         this.deliverMergedSingle(
@@ -358,7 +379,6 @@ export class LegacySubscriptions {
             ? this.fileBySubscriptionId.get(update.payload.subscriptionId)
             : undefined,
           eventSet,
-          update,
           deliver,
         );
         return;
@@ -368,25 +388,14 @@ export class LegacySubscriptions {
             ? this.diffBySubscriptionId.get(update.payload.subscriptionId)
             : undefined,
           eventSet,
-          update,
           deliver,
         );
         return;
       case "terminals_changed":
-        this.deliverMergedSets(
-          this.terminalsByCwd.get(update.payload.cwd),
-          eventSet,
-          update,
-          deliver,
-        );
+        this.deliverMergedSets(this.terminalsByCwd.get(update.payload.cwd), eventSet, deliver);
         return;
       case "terminal_stream_exit":
-        this.deliverMergedSets(
-          this.terminalById.get(update.payload.terminalId),
-          eventSet,
-          update,
-          deliver,
-        );
+        this.deliverMergedSets(this.terminalById.get(update.payload.terminalId), eventSet, deliver);
         return;
       case "agent_stream":
       case "agent.timeline.replacement":
@@ -394,13 +403,12 @@ export class LegacySubscriptions {
         this.deliverMergedSets(
           this.timelineByAgentId.get(update.payload.agentId),
           eventSet,
-          update,
           deliver,
         );
         return;
       default:
         if (eventSet) {
-          for (const interest of eventSet) deliverUpdate(interest.id, update, deliver);
+          for (const interest of eventSet) deliver(interest);
         }
         return;
     }
@@ -409,47 +417,45 @@ export class LegacySubscriptions {
   private deliverMergedSingle(
     single: IndexedInterest | undefined,
     eventSet: Set<IndexedInterest> | undefined,
-    update: SessionOutboundMessage,
-    deliver: (message: SessionOutboundMessage) => void,
+    deliver: (interest: IndexedInterest) => void,
   ): void {
     if (!single) {
       if (eventSet) {
-        for (const interest of eventSet) deliverUpdate(interest.id, update, deliver);
+        for (const interest of eventSet) deliver(interest);
       }
       return;
     }
     if (!eventSet) {
-      deliverUpdate(single.id, update, deliver);
+      deliver(single);
       return;
     }
     let deliveredSingle = false;
     for (const interest of eventSet) {
       if (!deliveredSingle && single.seq < interest.seq) {
-        deliverUpdate(single.id, update, deliver);
+        deliver(single);
         deliveredSingle = true;
       }
-      deliverUpdate(interest.id, update, deliver);
+      deliver(interest);
     }
     if (!deliveredSingle) {
-      deliverUpdate(single.id, update, deliver);
+      deliver(single);
     }
   }
 
   private deliverMergedSets(
     primarySet: Set<IndexedInterest> | undefined,
     eventSet: Set<IndexedInterest> | undefined,
-    update: SessionOutboundMessage,
-    deliver: (message: SessionOutboundMessage) => void,
+    deliver: (interest: IndexedInterest) => void,
   ): void {
     const hasPrimary = primarySet !== undefined && primarySet.size > 0;
     if (!hasPrimary) {
       if (eventSet) {
-        for (const interest of eventSet) deliverUpdate(interest.id, update, deliver);
+        for (const interest of eventSet) deliver(interest);
       }
       return;
     }
     if (!eventSet) {
-      for (const interest of primarySet) deliverUpdate(interest.id, update, deliver);
+      for (const interest of primarySet) deliver(interest);
       return;
     }
     const itA = primarySet.values();
@@ -458,19 +464,19 @@ export class LegacySubscriptions {
     let nextB = itB.next();
     while (!nextA.done && !nextB.done) {
       if (nextA.value.seq < nextB.value.seq) {
-        deliverUpdate(nextA.value.id, update, deliver);
+        deliver(nextA.value);
         nextA = itA.next();
       } else {
-        deliverUpdate(nextB.value.id, update, deliver);
+        deliver(nextB.value);
         nextB = itB.next();
       }
     }
     while (!nextA.done) {
-      deliverUpdate(nextA.value.id, update, deliver);
+      deliver(nextA.value);
       nextA = itA.next();
     }
     while (!nextB.done) {
-      deliverUpdate(nextB.value.id, update, deliver);
+      deliver(nextB.value);
       nextB = itB.next();
     }
   }
