@@ -1,3 +1,4 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useMemo } from "react";
 import { useShallow } from "zustand/shallow";
 import { useFetchQueries } from "@/data/query";
@@ -5,10 +6,16 @@ import { useDebouncedSearchQuery } from "@/hooks/use-debounced-value";
 import { useSessionStore } from "@/stores/session-store";
 import { toArchiveErrorMessage } from "./errors";
 import { mergeHostArchives, type ArchivedWorkspace, type HostArchive } from "./hosts";
-import { archivedWorkspacesQueryKey, useArchiveHosts, type ArchiveHostClient } from "./live-hosts";
+import { archivedWorkspacesQueryKey, useArchiveHosts } from "./live-hosts";
 
 const SEARCH_DEBOUNCE_MS = 200;
-const NO_HOSTS: ArchiveHostClient[] = [];
+
+export interface ArchiveSearchHost {
+  serverId: string;
+  client: Pick<DaemonClient, "listArchivedWorkspaces">;
+}
+
+const NO_HOSTS: ArchiveSearchHost[] = [];
 
 export interface HostArchiveRequest {
   limit: number;
@@ -21,15 +28,8 @@ function useStableItems<T>(items: T[]): T[] {
   return useShallow((next: T[]) => next)(items);
 }
 
-function toRequestAbortError(signal: AbortSignal): Error {
-  if (signal.reason instanceof Error && signal.reason.name === "AbortError") {
-    return signal.reason;
-  }
-  return Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
-}
-
 export function useHostArchives(
-  hosts: ArchiveHostClient[],
+  hosts: readonly ArchiveSearchHost[],
   request: HostArchiveRequest,
   options: { retainPerHost?: boolean } = {},
 ): {
@@ -44,9 +44,7 @@ export function useHostArchives(
       ...(options.retainPerHost ? { retainKey: serverId } : {}),
       queryKey: [...archivedWorkspacesQueryKey(serverId), request],
       queryFn: async ({ signal }): Promise<HostArchive> => {
-        if (signal.aborted) throw toRequestAbortError(signal);
         const response = await client.listArchivedWorkspaces({ ...request, signal });
-        if (signal.aborted) throw toRequestAbortError(signal);
         return { serverId, ...response };
       },
       dataShape: "list" as const,
@@ -103,10 +101,12 @@ export function useArchivedWorkspaces(input: {
   query?: string;
   includeBackground: boolean;
   enabled: boolean;
+  hosts?: readonly ArchiveSearchHost[];
 }): ArchivedWorkspaceList {
   const typed = input.query?.trim() ?? "";
   const query = useDebouncedSearchQuery(typed, SEARCH_DEBOUNCE_MS);
-  const connected = useArchiveHosts();
+  const runtimeConnected = useArchiveHosts();
+  const connected = input.hosts ?? runtimeConnected;
   // Someone searching for a workspace wants it whether or not it ran in the background.
   const { archives, pending, error } = useHostArchives(
     input.enabled ? connected : NO_HOSTS,

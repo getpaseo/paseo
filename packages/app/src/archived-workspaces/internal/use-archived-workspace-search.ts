@@ -1,13 +1,14 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/shallow";
-import { useAgentHistory } from "@/hooks/use-agent-history";
+import { type AgentHistoryResult, useAgentHistory } from "@/hooks/use-agent-history";
 import { useDebouncedSearchQuery } from "@/hooks/use-debounced-value";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { groupArchivedWorkspaces, type ActiveWorkspaceIdsByServer } from "./history";
 import { latestArchiveFirst, mergeHostArchives, type ArchivedWorkspace } from "./hosts";
-import { useArchiveHosts, useArchiveListingServerIds, type ArchiveHostClient } from "./live-hosts";
+import { useArchiveHosts, useArchiveListingServerIds } from "./live-hosts";
 import {
+  type ArchiveSearchHost,
   useArchivedWorkspaces,
   useHostArchives,
   useStillArchived,
@@ -18,7 +19,13 @@ const SEARCH_DEBOUNCE_MS = 200;
 export const ARCHIVED_WORKSPACES_LIST_LIMIT = 200;
 const NO_WORKSPACES: Record<string, ReadonlyMap<string, WorkspaceDescriptor>> = {};
 const NO_ARCHIVED_WORKSPACES: ArchivedWorkspace[] = [];
-const NO_HOSTS: ArchiveHostClient[] = [];
+const NO_HOSTS: ArchiveSearchHost[] = [];
+
+export interface ArchivedWorkspaceSearchSources {
+  connectedHosts: readonly ArchiveSearchHost[];
+  historyServerIds?: string[];
+  history?: Pick<AgentHistoryResult, "agents" | "isLoading" | "isPreviousResults">;
+}
 
 export interface ArchivedWorkspaceSearch {
   /** Warm recent slice from connected hosts, ready synchronously once cached. */
@@ -67,26 +74,28 @@ function useActiveWorkspaceIds(enabled: boolean): ActiveWorkspaceIdsByServer {
 // COMPAT(workspaceArchiveList): added in v0.21.0, remove after 2027-06-07.
 function useArchivedWorkspacesFromHistory(
   query: string,
-  options: { enabled: boolean },
+  options: { enabled: boolean; sources?: ArchivedWorkspaceSearchSources },
 ): Omit<ArchivedWorkspaceSearch, "warmWorkspaces"> & { hasHosts: boolean } {
   const trimmed = query.trim();
   const search = useDebouncedSearchQuery(trimmed, SEARCH_DEBOUNCE_MS);
   const hosts = useHosts();
   const listing = useArchiveListingServerIds();
-  const serverIds = useMemo(
+  const runtimeServerIds = useMemo(
     () => hosts.map((host) => host.serverId).filter((id) => !listing.includes(id)),
     [hosts, listing],
   );
+  const serverIds = options.sources?.historyServerIds ?? runtimeServerIds;
   const hasHosts = serverIds.length > 0;
   const enabled = options.enabled && trimmed.length > 0 && hasHosts;
   const activeIds = useActiveWorkspaceIds(enabled);
-  const history = useAgentHistory({
+  const runtimeHistory = useAgentHistory({
     serverIds,
     search,
-    enabled: enabled && search.length > 0,
+    enabled: !options.sources?.history && enabled && search.length > 0,
     searchableHostsOnly: true,
     keepPreviousResults: true,
   });
+  const history = options.sources?.history ?? runtimeHistory;
   const workspaces = useMemo(
     () =>
       enabled
@@ -111,15 +120,17 @@ function useArchivedWorkspacesFromHistory(
  */
 export function useArchivedWorkspaceSearch(
   query: string,
-  options: { enabled: boolean },
+  options: { enabled: boolean; sources?: ArchivedWorkspaceSearchSources },
 ): ArchivedWorkspaceSearch {
   const typed = query.trim();
   const debouncedQuery = useDebouncedSearchQuery(typed, SEARCH_DEBOUNCE_MS);
-  const connected = useArchiveHosts();
+  const runtimeConnected = useArchiveHosts();
+  const connected = options.sources?.connectedHosts ?? runtimeConnected;
   const warm = useArchivedWorkspaces({
     limit: ARCHIVED_WORKSPACES_LIST_LIMIT,
     includeBackground: true,
     enabled: options.enabled,
+    hosts: connected,
   });
 
   // Never fire a remote search RPC until the query has settled past debounce and is non-empty.

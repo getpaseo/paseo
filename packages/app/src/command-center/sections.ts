@@ -109,6 +109,20 @@ function archivedSection(input: CommandCenterSectionsInput): CommandCenterResult
   const warmMatched = input.rankWorkspaces(input.warmArchivedWorkspaces ?? [], input.query, {
     typoTolerant: true,
   });
+  const serverById = new Map(
+    input.archivedWorkspaces.map((workspace) => [workspace.id, workspace]),
+  );
+  const enrichedWarm = warmMatched.map((warmRow) => {
+    const serverSource = serverById.get(warmRow.id);
+    if (!serverSource) return warmRow;
+    // Keep the warm row's position (0px shift) while upgrading to the server's fuller agent list.
+    return (
+      input.rankWorkspaces([serverSource], input.query, {
+        keepUnmatched: input.archivedMatchedByHost,
+        typoTolerant: true,
+      })[0] ?? warmRow
+    );
+  });
   const warmMatchedIds = new Set(warmMatched.map((workspace) => workspace.id));
   const tailCandidates = input.archivedWorkspaces.filter(
     (workspace) => !warmMatchedIds.has(workspace.id),
@@ -122,7 +136,7 @@ function archivedSection(input: CommandCenterSectionsInput): CommandCenterResult
     band: PINNED_SECTION_BAND,
     rank: 3,
     title: input.titles.archived,
-    results: [...warmMatched, ...tailMatched],
+    results: [...enrichedWarm, ...tailMatched],
   };
 }
 

@@ -15,8 +15,14 @@ function workspace(
     archived?: boolean;
     background?: boolean;
     agentTitle?: string;
+    agents?: Array<{ id: string; title: string }>;
   } = {},
 ): CommandCenterWorkspaceResult {
+  const agents =
+    options.agents?.map((agent) => ({ ...agent, provider: "mock" })) ??
+    (options.agentTitle
+      ? [{ id: `${id}-agent`, title: options.agentTitle, provider: "mock" }]
+      : []);
   return {
     kind: "workspace",
     id: `workspace:server:${id}`,
@@ -27,9 +33,7 @@ function workspace(
     project: { viewKey: "project", name: "project", iconDataUri: null },
     changeRequestNumber: null,
     activityAt: new Date(Date.UTC(2026, 9, 30) - (options.daysAgo ?? 0) * 86_400_000),
-    agents: options.agentTitle
-      ? [{ id: `${id}-agent`, title: options.agentTitle, provider: "mock" }]
-      : [],
+    agents,
     matchedAgent: null,
     archived: options.archived ?? false,
     background: options.background ?? false,
@@ -225,6 +229,72 @@ describe("command center tabs", () => {
       "workspace:server:warm-typo",
       "workspace:server:deep-billing",
     ]);
+  });
+
+  it("upgrades a warm-matched workspace with richer agent matches from the server reply while keeping its slot", () => {
+    const warmVersion = workspace("mixed", {
+      daysAgo: 5,
+      title: "Unrelated task",
+      archived: true,
+      agents: [{ id: "latest-chat", title: "Rebillinggate checks" }],
+    });
+    const warmOther = workspace("warm-other", {
+      daysAgo: 10,
+      title: "Billing other",
+      archived: true,
+    });
+    const serverVersion = workspace("mixed", {
+      daysAgo: 5,
+      title: "Unrelated task",
+      archived: true,
+      agents: [
+        { id: "latest-chat", title: "Rebillinggate checks" },
+        { id: "older-chat", title: "Billing cleanup" },
+      ],
+    });
+    const deepTail = workspace("deep-tail", {
+      daysAgo: 20,
+      title: "Billing deep",
+      archived: true,
+    });
+
+    const rankWorkspaces = createWorkspaceRanker();
+    const sections = buildCommandCenterSections({
+      tab: "workspaces",
+      query: "billing",
+      sublist: null,
+      contributions: [],
+      workspaces: [],
+      warmArchivedWorkspaces: [warmVersion, warmOther],
+      archivedWorkspaces: [serverVersion, deepTail],
+      files: [],
+      rankWorkspaces,
+      titles: {
+        recentWorkspaces: "Recent workspaces",
+        workspaces: "Workspaces",
+        archived: "Archived",
+        files: "Files",
+      },
+      archivedMatchedByHost: true,
+      currentWorkspaceId: null,
+      showBackground: false,
+    });
+
+    const archivedResults = sections
+      .find((section) => section.id === "archived")
+      ?.results.filter(
+        (result): result is CommandCenterWorkspaceResult => result.kind === "workspace",
+      );
+    expect(archivedResults?.map((result) => result.id)).toEqual([
+      "workspace:server:warm-other",
+      "workspace:server:mixed",
+      "workspace:server:deep-tail",
+    ]);
+    expect(archivedResults?.[1]?.matchedAgent).toEqual({
+      id: "older-chat",
+      title: "Billing cleanup",
+      provider: "mock",
+    });
   });
 
   it("keeps far-band SearchSources strictly below local Workspaces and Archived in deterministic order", () => {
