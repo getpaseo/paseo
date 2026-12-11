@@ -6,7 +6,6 @@ import {
   type DiffBodies,
   type DiffEnd,
   type DiffFrame,
-  type DiffManifest,
 } from "@getpaseo/protocol/binary-frames/diff";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import type { DiffState } from "./index.js";
@@ -16,9 +15,6 @@ interface PendingDiff {
   bodies: Map<string, DiffBody>;
   bodyCandidates: string[];
   bodyPaths?: Set<string>;
-  entryPaths: Set<string> | null;
-  entriesCopied?: boolean;
-  omitted?: Set<string>;
 }
 
 /** Owns revision assembly. End, rather than a local body count, commits the snapshot. */
@@ -37,7 +33,7 @@ export class DiffStream {
         if (entry.body) bodyCandidates.push(entry.path);
       }
       if (entryPaths.size !== frame.entries.length) throw new Error("Duplicate diff entry");
-      this.pending = { begin: frame, bodies: new Map(), entryPaths, bodyCandidates };
+      this.pending = { begin: frame, bodies: new Map(), bodyCandidates };
       if (!this.committed)
         this.publish({
           phase: "loading",
@@ -48,36 +44,13 @@ export class DiffStream {
     }
     const pending = this.pending;
     if (!pending || frame.revision !== pending.begin.revision) return;
-    if (frame.opcode === DiffOpcode.Manifest) return this.appendManifest(pending, frame);
     if (frame.opcode === DiffOpcode.Bodies) return this.appendBodies(pending, frame);
     this.pending = null;
-    this.complete(pending, frame);
-  }
-
-  private appendManifest(pending: PendingDiff, frame: DiffManifest): void {
-    if (frame.entries.length > 0) {
-      const { entryPaths, bodyCandidates } = pending;
-      if (!entryPaths) throw new Error("Unexpected diff entry chunk");
-      if (!pending.entriesCopied) {
-        pending.begin = { ...pending.begin, entries: [...pending.begin.entries] };
-        pending.entriesCopied = true;
-      }
-      for (const entry of frame.entries) {
-        if (entryPaths.has(entry.path)) throw new Error("Duplicate diff entry");
-        entryPaths.add(entry.path);
-        if (entry.body) bodyCandidates.push(entry.path);
-        pending.begin.entries.push(entry);
-      }
-    }
-    if (frame.omitted.length > 0) {
-      pending.entryPaths = null;
-      pending.omitted ??= new Set();
-      for (const path of frame.omitted) pending.omitted.add(path);
-    }
+    const omitted = frame.omitted.length > 0 ? new Set(frame.omitted) : undefined;
+    this.complete(pending, frame, omitted);
   }
 
   private appendBodies(pending: PendingDiff, frame: DiffBodies): void {
-    pending.entryPaths = null;
     const bodyPaths = (pending.bodyPaths ??= new Set(pending.bodyCandidates));
     pending.bodyCandidates.length = 0;
     for (const body of frame.files) {
@@ -87,7 +60,7 @@ export class DiffStream {
     }
   }
 
-  private complete(pending: PendingDiff, frame: DiffEnd): void {
+  private complete(pending: PendingDiff, frame: DiffEnd, omitted: Set<string> | undefined): void {
     if (frame.error) {
       this.committed = null;
       this.publish({ phase: "error", revision: frame.revision, error: frame.error });
@@ -97,9 +70,6 @@ export class DiffStream {
     let previousByPath: Map<string, ParsedDiffFile> | undefined;
     const entries = pending.begin.entries;
     let files: ParsedDiffFile[] | undefined;
-    pending.entryPaths = null;
-    pending.bodyCandidates.length = 0;
-    const omitted = collectOmitted(pending.omitted, frame.omitted);
     for (let index = 0; index < entries.length; index++) {
       const entry = entries[index]!;
       const atIndex = previous?.[index];
@@ -126,16 +96,6 @@ export class DiffStream {
     };
     this.publish(this.committed);
   }
-}
-
-function collectOmitted(
-  pendingOmitted: Set<string> | undefined,
-  frameOmitted: readonly string[],
-): Set<string> | undefined {
-  if (frameOmitted.length === 0) return pendingOmitted;
-  const omitted = pendingOmitted ?? new Set<string>();
-  for (let i = 0; i < frameOmitted.length; i++) omitted.add(frameOmitted[i]!);
-  return omitted;
 }
 
 function indexFilesByPath(files: readonly ParsedDiffFile[]): Map<string, ParsedDiffFile> {

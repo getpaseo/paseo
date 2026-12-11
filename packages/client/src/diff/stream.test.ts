@@ -3,8 +3,9 @@ import { DiffStream, sameFile } from "./stream.js";
 import {
   decodeDiffFrame,
   DiffOpcode,
-  encodeDiffFrameChunks,
+  encodeDiffFrame,
   type DiffBegin,
+  type DiffBodies,
 } from "@getpaseo/protocol/binary-frames/index";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import type { DiffState } from "./index.js";
@@ -37,30 +38,18 @@ const end = (revision: number) =>
     error: null,
   }) as const;
 
-test("commits large manifests after the last omission chunk", () => {
+test("commits wire-decoded entries and omissions only on End", () => {
   const states: DiffState[] = [];
   const stream = new DiffStream((state) => states.push(state));
-  const entries = Array.from({ length: 9_000 }, (_, index) => ({
-    ...entry,
-    path: `file-${index}`,
-  }));
-  const frames = [
-    ...encodeDiffFrameChunks({ ...begin(1), entries }),
-    ...encodeDiffFrameChunks({
-      ...end(1),
-      diffTooLarge: true,
-      omitted: entries.map((file) => file.path),
-    }),
-  ];
-  expect(frames.length).toBeGreaterThan(2);
-  for (const bytes of frames.slice(0, -1)) stream.receive(decodeDiffFrame(bytes));
+  stream.receive(decodeDiffFrame(encodeDiffFrame(begin(1))));
   expect(states.map((state) => state.phase)).toEqual(["loading"]);
-  stream.receive(decodeDiffFrame(frames.at(-1)!));
-  const ready = states.at(-1);
-  expect(ready?.phase).toBe("ready");
-  if (ready?.phase !== "ready") throw new Error("Expected a committed diff");
-  expect(ready.files).toHaveLength(entries.length);
-  expect(ready.files.at(-1)).toMatchObject({ path: entries.at(-1)?.path, status: "too_large" });
+  stream.receive(
+    decodeDiffFrame(encodeDiffFrame({ ...end(1), diffTooLarge: true, omitted: [entry.path] })),
+  );
+  expect(states.at(-1)).toMatchObject({
+    phase: "ready",
+    files: [{ path: entry.path, status: "too_large" }],
+  });
 });
 test("publishes the initial tree, commits on End and buffers refreshes with stable equal files", () => {
   const states: DiffState[] = [];
@@ -150,31 +139,15 @@ test("inherited bodies survive reorder and metadata-only changes", () => {
   expect(refreshed.files[1]).toBe(ready.files[0]);
 });
 
-test("manifest chunks extend the body index and reject duplicate paths across chunks", () => {
+test("rejects duplicate manifest entries and bodies", () => {
   const states: DiffState[] = [];
   const stream = new DiffStream((state) => states.push(state));
   const second = { ...entry, path: "b.ts" };
-  const initial = begin(1);
-  stream.receive(initial);
-  stream.receive({
-    opcode: DiffOpcode.Manifest,
-    slot: 0,
-    revision: 1,
-    entries: [second],
-    omitted: [],
-  });
-  expect(initial.entries).toEqual([entry]);
-  expect(() =>
-    stream.receive({
-      opcode: DiffOpcode.Manifest,
-      slot: 0,
-      revision: 1,
-      entries: [entry],
-      omitted: [],
-    }),
-  ).toThrow("Duplicate diff entry");
-
-  stream.receive({
+  expect(() => stream.receive({ ...begin(1), entries: [entry, entry] })).toThrow(
+    "Duplicate diff entry",
+  );
+  stream.receive({ ...begin(1), entries: [entry, second] });
+  const frame = {
     opcode: DiffOpcode.Bodies,
     slot: 0,
     revision: 1,
@@ -182,24 +155,11 @@ test("manifest chunks extend the body index and reject duplicate paths across ch
       { path: entry.path, hunks: [] },
       { path: second.path, hunks: [] },
     ],
-  });
-  expect(() =>
-    stream.receive({
-      opcode: DiffOpcode.Bodies,
-      slot: 0,
-      revision: 1,
-      files: [{ path: second.path, hunks: [] }],
-    }),
-  ).toThrow("Duplicate diff body");
-  expect(() =>
-    stream.receive({
-      opcode: DiffOpcode.Manifest,
-      slot: 0,
-      revision: 1,
-      entries: [{ ...entry, path: "c.ts" }],
-      omitted: [],
-    }),
-  ).toThrow("Unexpected diff entry chunk");
+  } satisfies DiffBodies;
+  stream.receive(frame);
+  expect(() => stream.receive({ ...frame, files: [{ path: second.path, hunks: [] }] })).toThrow(
+    "Duplicate diff body",
+  );
   stream.receive(end(1));
   expect(states.at(-1)).toMatchObject({
     phase: "ready",
