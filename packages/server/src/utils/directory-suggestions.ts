@@ -1,4 +1,5 @@
 import path from "node:path";
+import { LRUCache } from "lru-cache";
 import { scorePathMatch, type MatchScore } from "@getpaseo/protocol/search/text-match";
 import { isPathInsideRoot } from "./path.js";
 import { runGitCommand } from "./run-git-command.js";
@@ -106,7 +107,6 @@ interface RankFields {
 }
 
 interface DirectoryListCacheEntry {
-  expiresAt: number;
   modifiedAtMs: number;
   changedAtMs: number;
   entries: RawChildEntry[];
@@ -122,7 +122,8 @@ const MAX_LIMIT = 100;
 const DEFAULT_MAX_DEPTH = 12;
 const DEFAULT_MAX_ENTRIES_SCANNED = 20_000;
 const DIRECTORY_LIST_CACHE_TTL_MS = 8_000;
-const DIRECTORY_LIST_CACHE_MAX_ENTRIES = 4_000;
+const DIRECTORY_LIST_CACHE_MAX_DIRECTORIES = 4_000;
+const DIRECTORY_LIST_CACHE_MAX_CHILDREN = 200_000;
 const GIT_IGNORED_PATHS_CACHE_TTL_MS = 8_000;
 const GIT_IGNORED_PATHS_CACHE_MAX_ENTRIES = 256;
 // Windows does not reliably update directory mtime/ctime when children change,
@@ -160,7 +161,12 @@ const IGNORED_DIRECTORY_NAMES = new Set([
   "__pycache__",
   ".git",
 ]);
-const directoryListCache = new Map<string, DirectoryListCacheEntry>();
+const directoryListCache = new LRUCache<string, DirectoryListCacheEntry>({
+  max: DIRECTORY_LIST_CACHE_MAX_DIRECTORIES,
+  maxSize: DIRECTORY_LIST_CACHE_MAX_CHILDREN,
+  sizeCalculation: (listing) => listing.entries.length + 1,
+  ttl: DIRECTORY_LIST_CACHE_TTL_MS,
+});
 const gitIgnoredPathsCache = new Map<string, GitIgnoredPathsCacheEntry>();
 
 // Discovery and retrieval filter differently, on purpose. Discovery — anything that ranks or
@@ -831,7 +837,6 @@ async function* readChildren(directory: string, input: SearchInput): AsyncGenera
   let rawEntries: RawChildEntry[];
   if (
     cached &&
-    cached.expiresAt > Date.now() &&
     cached.modifiedAtMs === directoryInfo.mtimeMs &&
     cached.changedAtMs === directoryInfo.ctimeMs
   ) {
@@ -853,12 +858,10 @@ async function* readChildren(directory: string, input: SearchInput): AsyncGenera
       .sort((left, right) => left.name.localeCompare(right.name));
     if (CAN_VALIDATE_DIRECTORY_CACHE_FROM_METADATA) {
       directoryListCache.set(directory, {
-        expiresAt: Date.now() + DIRECTORY_LIST_CACHE_TTL_MS,
         modifiedAtMs: directoryInfo.mtimeMs,
         changedAtMs: directoryInfo.ctimeMs,
         entries: rawEntries,
       });
-      pruneCache();
     }
   }
 
@@ -924,16 +927,6 @@ async function resolveChild(directory: string, entry: RawChildEntry): Promise<Ch
 
 function getEntryKind(info: FilesystemInfo | null): DirectorySuggestionKind | null {
   return info?.kind === "directory" || info?.kind === "file" ? info.kind : null;
-}
-
-// Reads already reject stale entries by expiry and by directory metadata, so this only has to
-// bound the map. Sweeping it for expired keys would cost a full pass on every cache miss.
-function pruneCache(): void {
-  while (directoryListCache.size > DIRECTORY_LIST_CACHE_MAX_ENTRIES) {
-    const key = directoryListCache.keys().next().value;
-    if (!key) return;
-    directoryListCache.delete(key);
-  }
 }
 
 function normalizeLimit(limit: number | undefined): number {
