@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -659,6 +660,8 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
     });
     extraPids.add(launched.record.pid);
     expect(launched.record.runtime).toBe(entry.runtime);
+    const pastGrace = new Date(Date.now() - 15 * 60 * 1000);
+    utimesSync(path.dirname(entry.scriptPath), pastGrace, pastGrace);
     const manager = createWorkerTerminalManager({
       worker: await connectTerminalWorker({
         socketPath: launched.record.socketPath,

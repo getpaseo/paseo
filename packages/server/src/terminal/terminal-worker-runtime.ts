@@ -1,17 +1,16 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { access, readdir, rm } from "node:fs/promises";
+import { access, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -22,15 +21,27 @@ import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-w
 // replaces that installation's files, so a worker launched from them would fail its next
 // terminal create (node-pty's spawn-helper, the zsh integration). A built daemon therefore
 // copies the worker bundle, its shell integration and node-pty into
-// $PASEO_HOME/terminal-worker/<paseoVersion>-<content hash>/ and launches the worker from there.
-// The hash keeps two builds of one version (a local rebuild) from sharing a copy. A copy is
-// removed once no worker record names it: after a worker drains, after a kill cleanup, and at
-// daemon start. Dev runs (.ts source) launch from source and copy nothing.
+// $PASEO_HOME/terminal-worker/runtime-<paseoVersion>-<content hash>-<attempt>/ and launches
+// the worker from there. The hash keeps two builds of one version (a local rebuild) from
+// sharing a copy; the random attempt suffix avoids clashing with a locked failed attempt
+// without renaming a directory. Unused copies are removed once past the 10-minute grace
+// window. Dev runs (.ts source) launch from source and copy nothing.
 
 export const TERMINAL_WORKER_BUNDLE_NAME = "terminal-worker.mjs";
-// Written last into a finished copy; a directory without it is an interrupted copy.
+// Written last into a finished copy; a directory without it is still being copied or was
+// interrupted. The marker, not a rename into place, is what publishes a copy: Windows will
+// not rename a directory while a virus scanner holds a file in it.
 const RUNTIME_MARKER = "paseo-terminal-worker-runtime.json";
-const TEMP_PREFIX = ".tmp-";
+const RUNTIME_PREFIX = "runtime-";
+const CURRENT_RUNTIME_DIRECTORY = /^runtime-[A-Za-z0-9._-]+-[0-9a-f]{12}-[0-9a-f]{8}$/;
+// Finished copies written by older daemons (<= 0.20.1); pruned only when RUNTIME_MARKER exists.
+const LEGACY_RUNTIME_DIRECTORY = /^[A-Za-z0-9._-]+-[0-9a-f]{12}$/;
+// Staging directories from older daemons (.tmp-<runtimeName>-<uuid>), pruned only once stale.
+const LEGACY_TEMP_DIRECTORY =
+  /^\.tmp-[A-Za-z0-9._-]+-[0-9a-f]{12}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Wait before pruning an unused copy so neither an in-progress copy nor a copy published
+// between reading worker records and listing directories can be removed out from under a launch.
+const RUNTIME_PRUNE_GRACE_MS = 10 * 60 * 1000;
 
 export class TerminalWorkerRuntimeError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -92,7 +103,7 @@ export function resolveTerminalWorkerEntry(input: {
   });
 }
 
-function runtimeName(input: {
+function runtimeKeyPrefix(input: {
   paseoVersion: string;
   bundleDirectory: string;
   nodePtyDirectory: string;
@@ -101,30 +112,62 @@ function runtimeName(input: {
   hash.update(readFileSync(path.join(input.bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME)));
   hash.update(readFileSync(path.join(input.nodePtyDirectory, "package.json")));
   hash.update(`${process.platform}-${process.arch}`);
-  const version = input.paseoVersion.replace(/[^A-Za-z0-9._-]/g, "_");
-  return `${version}-${hash.digest("hex").slice(0, 12)}`;
+  const version = input.paseoVersion.replace(/[^A-Za-z0-9._-]/g, "_") || "unknown";
+  return `${RUNTIME_PREFIX}${version}-${hash.digest("hex").slice(0, 12)}-`;
+}
+
+function runtimeEntry(root: string, name: string): TerminalWorkerEntry {
+  return {
+    scriptPath: path.join(root, name, TERMINAL_WORKER_BUNDLE_NAME),
+    execArgv: [],
+    runtime: name,
+  };
+}
+
+function findCompleteRuntime(root: string, keyPrefix: string): string | null {
+  const candidates: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (!entry.name.startsWith(keyPrefix) || !CURRENT_RUNTIME_DIRECTORY.test(entry.name)) {
+      continue;
+    }
+    candidates.push(entry.name);
+  }
+  candidates.sort();
+  for (const name of candidates) {
+    if (isCompleteRuntime(path.join(root, name))) return name;
+  }
+  return null;
 }
 
 // Plain fs calls on purpose: inside the desktop app the sources live in app.asar, which
 // Electron's fs reads transparently but newer helpers like cpSync do not.
-function copyTree(source: string, destination: string): void {
-  const stat = statSync(source);
-  if (stat.isDirectory()) {
+function copyTree(
+  source: string,
+  destination: string,
+  writeFile: (filePath: string, data: string | Buffer) => void,
+): void {
+  const sourceStat = statSync(source);
+  if (sourceStat.isDirectory()) {
     mkdirSync(destination, { recursive: true });
     for (const name of readdirSync(source)) {
-      copyTree(path.join(source, name), path.join(destination, name));
+      copyTree(path.join(source, name), path.join(destination, name), writeFile);
     }
     return;
   }
-  writeFileSync(destination, readFileSync(source));
+  writeFile(destination, readFileSync(source));
   // Keeps node-pty's spawn-helper executable.
-  chmodSync(destination, stat.mode & 0o777);
+  chmodSync(destination, sourceStat.mode & 0o777);
 }
 
-function copyNodePty(source: string, destination: string): void {
+function copyNodePty(
+  source: string,
+  destination: string,
+  writeFile: (filePath: string, data: string | Buffer) => void,
+): void {
   mkdirSync(destination, { recursive: true });
-  copyTree(path.join(source, "package.json"), path.join(destination, "package.json"));
-  copyTree(path.join(source, "lib"), path.join(destination, "lib"));
+  copyTree(path.join(source, "package.json"), path.join(destination, "package.json"), writeFile);
+  copyTree(path.join(source, "lib"), path.join(destination, "lib"), writeFile);
   const native = [
     path.join("build", "Release"),
     path.join("prebuilds", `${process.platform}-${process.arch}`),
@@ -135,7 +178,23 @@ function copyNodePty(source: string, destination: string): void {
     );
   }
   for (const relative of native) {
-    copyTree(path.join(source, relative), path.join(destination, relative));
+    copyTree(path.join(source, relative), path.join(destination, relative), writeFile);
+  }
+}
+
+function cleanupAbandonedAttempts(root: string, keyPrefix: string): void {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (!entry.name.startsWith(keyPrefix) || !CURRENT_RUNTIME_DIRECTORY.test(entry.name)) {
+      continue;
+    }
+    const directory = path.join(root, entry.name);
+    if (isCompleteRuntime(directory)) continue;
+    try {
+      rmSync(directory, { recursive: true, force: true });
+    } catch {
+      // Leave locked abandoned attempts for a later prepare or prune once stale.
+    }
   }
 }
 
@@ -143,55 +202,68 @@ function isCompleteRuntime(directory: string): boolean {
   return existsSync(path.join(directory, RUNTIME_MARKER));
 }
 
-/**
- * Copies the worker bundle, its shell integration and node-pty into this home, unless a finished
- * copy of the same content is already there. Returns the entry to launch from the copy.
- */
-export function prepareTerminalWorkerRuntime(input: {
+export interface PrepareTerminalWorkerRuntimeInput {
   paseoHome: string;
   paseoVersion: string;
   bundleDirectory: string;
   nodePtyDirectory: string;
-}): TerminalWorkerEntry {
+  writeFile?: (filePath: string, data: string | Buffer) => void;
+}
+
+/**
+ * Copies the worker bundle, its shell integration and node-pty into this home, unless a finished
+ * copy of the same content is already there. Returns the entry to launch from the copy.
+ */
+export function prepareTerminalWorkerRuntime(
+  input: PrepareTerminalWorkerRuntimeInput,
+): TerminalWorkerEntry {
   const root = terminalWorkerDirectory(input.paseoHome);
   ensurePrivateDirectory(root);
-  const name = runtimeName(input);
-  const directory = path.join(root, name);
-  const entry = {
-    scriptPath: path.join(directory, TERMINAL_WORKER_BUNDLE_NAME),
-    execArgv: [],
-    runtime: name,
-  };
-  if (isCompleteRuntime(directory)) return entry;
+  const keyPrefix = runtimeKeyPrefix(input);
+  const existing = findCompleteRuntime(root, keyPrefix);
+  if (existing) return runtimeEntry(root, existing);
+  cleanupAbandonedAttempts(root, keyPrefix);
 
-  // An interrupted copy left behind: no worker can be running from it.
-  rmSync(directory, { recursive: true, force: true });
-  const temporary = path.join(root, `${TEMP_PREFIX}${name}-${randomUUID()}`);
+  const name = `${keyPrefix}${randomBytes(4).toString("hex")}`;
+  const directory = path.join(root, name);
+  const writeFile = input.writeFile ?? writeFileSync;
+  let created = false;
   try {
-    mkdirSync(temporary, { recursive: true });
+    mkdirSync(directory);
+    created = true;
     copyTree(
       path.join(input.bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME),
-      path.join(temporary, TERMINAL_WORKER_BUNDLE_NAME),
+      path.join(directory, TERMINAL_WORKER_BUNDLE_NAME),
+      writeFile,
     );
     copyTree(
       path.join(input.bundleDirectory, "shell-integration"),
-      path.join(temporary, "shell-integration"),
+      path.join(directory, "shell-integration"),
+      writeFile,
     );
-    copyNodePty(input.nodePtyDirectory, path.join(temporary, "node_modules", "node-pty"));
-    writeFileSync(
-      path.join(temporary, RUNTIME_MARKER),
+    copyNodePty(
+      input.nodePtyDirectory,
+      path.join(directory, "node_modules", "node-pty"),
+      writeFile,
+    );
+    writeFile(
+      path.join(directory, RUNTIME_MARKER),
       `${JSON.stringify({ paseoVersion: input.paseoVersion, copiedAt: new Date().toISOString() })}\n`,
     );
-    renameSync(temporary, directory);
   } catch (error) {
-    rmSync(temporary, { recursive: true, force: true });
-    if (isCompleteRuntime(directory)) return entry;
+    if (created) {
+      try {
+        rmSync(directory, { recursive: true, force: true });
+      } catch {
+        // Report why the copy failed, not this. Prune removes the abandoned directory once stale.
+      }
+    }
     throw new TerminalWorkerRuntimeError(
       `Cannot copy the terminal worker into ${directory}: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
     );
   }
-  return entry;
+  return runtimeEntry(root, name);
 }
 
 // Windows keeps a just-exited worker's files open for a moment, so there a delete that fails with
@@ -205,11 +277,11 @@ const TRANSIENT_REMOVE_ERRORS = new Set<string>(
 const TRANSIENT_REMOVE_WINDOW_MS = 3_000;
 const TRANSIENT_REMOVE_PAUSE_MS = 100;
 
-async function removeCopy(directory: string): Promise<void> {
+async function removeWithRetry(target: string, recursive: boolean): Promise<void> {
   const deadline = Date.now() + TRANSIENT_REMOVE_WINDOW_MS;
   for (;;) {
     try {
-      await rm(directory, { recursive: true, force: true });
+      await rm(target, { recursive, force: true });
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -217,6 +289,13 @@ async function removeCopy(directory: string): Promise<void> {
       await delay(TRANSIENT_REMOVE_PAUSE_MS);
     }
   }
+}
+
+async function removeCopy(directory: string): Promise<void> {
+  // Unpublish first: if a handle blocks deleting the marker, leave the rest of the copy intact
+  // so a later start cannot see the marker and reuse a half-deleted directory.
+  await removeWithRetry(path.join(directory, RUNTIME_MARKER), false);
+  await removeWithRetry(directory, true);
 }
 
 export interface PruneTerminalWorkerRuntimesResult {
@@ -228,9 +307,54 @@ export interface PruneTerminalWorkerRuntimesResult {
   failed: Array<{ directory: string; error: string }>;
 }
 
+async function hasRuntimeMarker(directory: string): Promise<boolean> {
+  try {
+    await access(path.join(directory, RUNTIME_MARKER));
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
+async function isPastGraceWindow(directory: string, nowMs: number): Promise<boolean> {
+  try {
+    const info = await stat(directory);
+    return nowMs - info.mtimeMs >= RUNTIME_PRUNE_GRACE_MS;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function shouldPruneRuntimeDirectory(
+  name: string,
+  directory: string,
+  nowMs: number,
+): Promise<boolean> {
+  if (LEGACY_TEMP_DIRECTORY.test(name) || CURRENT_RUNTIME_DIRECTORY.test(name)) {
+    return isPastGraceWindow(directory, nowMs);
+  }
+  if (LEGACY_RUNTIME_DIRECTORY.test(name)) {
+    if (!(await hasRuntimeMarker(directory))) return false;
+    return isPastGraceWindow(directory, nowMs);
+  }
+  return false;
+}
+
+async function readRuntimeEntries(root: string) {
+  try {
+    return await readdir(root, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 /**
- * Deletes every copy no worker record names. With an unreadable record it deletes nothing: that
- * record could name a copy a live worker runs from.
+ * Deletes unused copies once past the grace window. With an unreadable record it deletes nothing:
+ * that record could name a copy a live worker runs from.
  */
 export async function pruneTerminalWorkerRuntimes(
   paseoHome: string,
@@ -243,28 +367,16 @@ export async function pruneTerminalWorkerRuntimes(
     if ("error" in file) return result;
     if (file.record.runtime) inUse.add(file.record.runtime);
   }
-  let names: string[];
-  try {
-    names = await readdir(root);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return result;
-    throw error;
-  }
-  for (const name of names) {
-    if (inUse.has(name)) continue;
-    const directory = path.join(root, name);
-    if (
-      !name.startsWith(TEMP_PREFIX) &&
-      !(await access(path.join(directory, RUNTIME_MARKER)).then(
-        () => true,
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-          throw error;
-        },
-      ))
-    )
-      continue;
+  const entries = await readRuntimeEntries(root);
+  if (!entries) return result;
+  const nowMs = Date.now();
+  for (const entry of entries) {
+    if (!entry.isDirectory() || inUse.has(entry.name)) continue;
+    const directory = path.join(root, entry.name);
     try {
+      if (!(await shouldPruneRuntimeDirectory(entry.name, directory, nowMs))) {
+        continue;
+      }
       await removeCopy(directory);
       result.removed.push(directory);
     } catch (error) {
