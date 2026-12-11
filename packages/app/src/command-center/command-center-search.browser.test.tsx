@@ -1,13 +1,24 @@
-import React from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ArchivedWorkspacePayload } from "@getpaseo/protocol/messages";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
+import {
+  getHostRuntimeStore,
+  type HostRuntimeController,
+  type HostRuntimeSnapshot,
+} from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
+import type { HostProfile } from "@/types/host-connection";
 import { CommandCenter } from "./command-center";
 import { CommandCenterProvider } from "./provider";
 
@@ -17,110 +28,162 @@ interface PendingRequest {
   resolve(value: { workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }): void;
 }
 
-const state = vi.hoisted(() => ({
-  activeWorkspaces: [] as Array<{
-    id: string;
-    title: string;
-    branch: string;
-    statusEnteredAt: Date;
-  }>,
-  requests: [] as PendingRequest[],
-  navigated: [] as string[],
-}));
+const SERVER_ID = "srv-cc-search-browser";
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 
-vi.mock("@/archived-workspaces/internal/live-hosts", () => ({
-  archivedWorkspacesQueryKey: (serverId: string) => ["archivedWorkspaces", serverId] as const,
-  refreshArchivedWorkspaces: vi.fn(),
-  useArchiveListingServerIds: () => ["srv-1"],
-  useArchiveHosts: () => [
-    {
-      serverId: "srv-1",
-      client: {
-        listArchivedWorkspaces: (options: { query?: string; signal?: AbortSignal }) =>
-          new Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }>(
-            (resolve, reject) => {
-              state.requests.push({ query: options.query, signal: options.signal, resolve });
-              if (options.signal) {
-                if (options.signal.aborted) {
-                  reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
-                  return;
-                }
-                options.signal.addEventListener(
-                  "abort",
-                  () => reject(Object.assign(new Error("Aborted"), { name: "AbortError" })),
-                  { once: true },
-                );
-              }
-            },
-          ),
-      },
-    },
-  ],
-}));
+function syncTestHosts(serverIds: readonly string[]) {
+  const store = getHostRuntimeStore() as unknown as {
+    setHostsAndSync: (hosts: HostProfile[]) => void;
+    markHostRegistryLoaded: () => void;
+  };
+  store.setHostsAndSync(
+    serverIds.map((serverId) => ({
+      serverId,
+      label: "Local",
+      appearance: defaultHostAppearance(),
+      lifecycle: {},
+      connections: [],
+      preferredConnectionId: null,
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    })),
+  );
+  store.markHostRegistryLoaded();
+}
 
-vi.mock("@/hooks/use-projects", () => ({
-  useProjects: () => ({
-    isLoading: false,
-    projects: [
-      {
-        viewKey: "prj-1",
-        projectName: "paseo",
-        hosts: [
-          {
-            serverId: "srv-1",
-            serverName: "Local",
-            projectKey: "prj-1",
-            repoRoot: "/tmp/paseo",
-            workspaces: state.activeWorkspaces.map((w) => ({
-              id: w.id,
-              name: w.title,
-              title: w.title,
-              currentBranch: w.branch,
-              changeRequestNumber: null,
-              statusEnteredAt: w.statusEnteredAt,
-              archivingAt: null,
-              background: false,
-            })),
-          },
-        ],
-      },
-    ],
-  }),
-}));
+function setHostRuntimeState(
+  serverId: string,
+  patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+) {
+  const controllers = (
+    getHostRuntimeStore() as unknown as {
+      controllers: Map<string, HostRuntimeController>;
+    }
+  ).controllers;
+  const controller = controllers.get(serverId);
+  if (!controller) throw new Error(`Missing controller for ${serverId}`);
+  (
+    controller as unknown as {
+      updateSnapshot: (
+        next: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+      ) => void;
+    }
+  ).updateSnapshot(patch);
+}
 
-vi.mock("@/hooks/use-aggregated-agents", () => ({
-  useAggregatedAgents: () => ({ agents: [], isInitialLoad: false }),
-}));
+function createFakeArchiveClient(requests: PendingRequest[]) {
+  const client = new DaemonClient({
+    url: "ws://127.0.0.1:1/cc-search",
+    clientId: "command-center-search-browser-test",
+    reconnect: { enabled: false },
+  });
+  Object.assign(client, {
+    observeEvents: () => ({
+      subscriptionId: "events-cc-search",
+      ready: Promise.resolve({ subscriptionId: "events-cc-search" }),
+      subscribe: () => () => undefined,
+      release: async () => undefined,
+    }),
+    listProjects: async () => ({
+      requestId: "projects",
+      projects: [
+        {
+          id: "prj-1",
+          projectKey: "prj-1",
+          name: "paseo",
+          customName: null,
+          rootPath: "/tmp/paseo",
+          kind: "git" as const,
+        },
+      ],
+      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+    }),
+    fetchWorkspaces: async () => ({
+      requestId: "workspaces",
+      entries: [activeWorkspaceDescriptor()],
+      emptyProjects: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+    }),
+    observeWorkspaces: () => ({
+      subscriptionId: "workspaces-cc-search",
+      ready: Promise.resolve({
+        subscriptionId: "workspaces-cc-search",
+        entries: [activeWorkspaceDescriptor()],
+        emptyProjects: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+      }),
+      subscribe: () => () => undefined,
+      release: async () => undefined,
+    }),
+    fetchAgents: async () => ({
+      requestId: "agents",
+      entries: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      totalCount: 0,
+      hasMore: false,
+      oldestCursor: null,
+      newestCursor: null,
+      sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+    }),
+    observeAgents: () => ({
+      subscriptionId: "agents-cc-search",
+      ready: Promise.resolve({
+        subscriptionId: "agents-cc-search",
+        entries: [],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        totalCount: 0,
+        hasMore: false,
+        oldestCursor: null,
+        newestCursor: null,
+        sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+      }),
+      subscribe: () => () => undefined,
+      release: async () => undefined,
+    }),
+    listArchivedWorkspaces: (options: { query?: string; signal?: AbortSignal }) =>
+      new Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }>(
+        (resolve, reject) => {
+          requests.push({ query: options.query, signal: options.signal, resolve });
+          if (options.signal) {
+            if (options.signal.aborted) {
+              reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+              return;
+            }
+            options.signal.addEventListener(
+              "abort",
+              () => reject(Object.assign(new Error("Aborted"), { name: "AbortError" })),
+              { once: true },
+            );
+          }
+        },
+      ),
+  });
+  return client;
+}
 
-vi.mock("@/hooks/use-agent-history", () => ({
-  useAgentHistory: () => ({ agents: [], isLoading: false, isPreviousResults: false }),
-}));
-
-vi.mock("@/projects/icons", () => ({
-  useProjectIcons: () => new Map(),
-}));
-
-vi.mock("@/runtime/host-runtime", () => ({
-  isHostRuntimeConnected: () => true,
-  useHosts: () => [{ serverId: "srv-1", label: "Local" }],
-  useHostRuntimeConnectionStatuses: () => new Map([["srv-1", "online"]]),
-  useHostRuntimeConnectionStatus: () => "online",
-  useHostRuntimeClient: () => null,
-  useHostRuntimeIsConnected: () => true,
-  getHostRuntimeStore: () => ({ getClient: () => null }),
-}));
-
-vi.mock("@/stores/session-store-hooks", () => ({
-  useHydratedWorkspaceServerIds: () => ["srv-1"],
-  useWorkspaceDirectory: () => null,
-}));
-
-vi.mock("@/stores/navigation-active-workspace-store", () => ({
-  useActiveWorkspaceSelection: () => null,
-  navigateToWorkspace: (target: { serverId: string; workspaceId: string }) => {
-    state.navigated.push(`${target.serverId}:${target.workspaceId}`);
-  },
-}));
+function activeWorkspaceDescriptor(): WorkspaceDescriptor {
+  return {
+    createdAt: null,
+    lastUserMessageAt: null,
+    id: "active-1",
+    projectId: "prj-1",
+    projectDisplayName: "paseo",
+    projectRootPath: "/tmp/paseo",
+    workspaceDirectory: "/tmp/paseo",
+    projectKind: "git",
+    workspaceKind: "local_checkout",
+    name: "Billing dashboard",
+    worktreeSlug: "feat/billing",
+    status: "done",
+    diffStat: null,
+    scripts: [],
+    statusEnteredAt: new Date("2026-12-02T10:00:00.000Z"),
+    archivingAt: null,
+    background: false,
+  };
+}
 
 function archivedPayload(id: string, name: string, archivedAt: string): ArchivedWorkspacePayload {
   return {
@@ -139,45 +202,59 @@ function mountCommandCenter() {
     defaultOptions: { queries: { retry: false } },
   });
   return render(
-    <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={queryClient}>
-        <CoreRegistriesProvider>
-          <CommandCenterProvider>
-            <CommandCenter />
-          </CommandCenterProvider>
-        </CoreRegistriesProvider>
-      </QueryClientProvider>
-    </I18nextProvider>,
+    <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={queryClient}>
+          <CoreRegistriesProvider>
+            <CommandCenterProvider>
+              <CommandCenter />
+            </CommandCenterProvider>
+          </CoreRegistriesProvider>
+        </QueryClientProvider>
+      </I18nextProvider>
+    </SafeAreaInsetsContext.Provider>,
   );
 }
 
-function findRequest(query: string | undefined): PendingRequest | undefined {
-  return state.requests.find((request) => request.query === query);
-}
-
 async function resolveArchiveRequest(
+  requests: PendingRequest[],
   query: string | undefined,
   payload: { workspaces: ArchivedWorkspacePayload[]; hasMore: boolean },
 ) {
-  await waitFor(() => expect(findRequest(query)).toBeDefined());
-  const request = findRequest(query)!;
+  await waitFor(() => expect(requests.find((request) => request.query === query)).toBeDefined());
+  const request = requests.find((entry) => entry.query === query)!;
   await act(async () => {
     request.resolve(payload);
   });
 }
 
 describe("CommandCenter jank-free search", () => {
-  beforeEach(() => {
-    state.activeWorkspaces = [
-      {
-        id: "active-1",
-        title: "Billing dashboard",
-        branch: "feat/billing",
-        statusEnteredAt: new Date("2026-12-02T10:00:00.000Z"),
-      },
-    ];
-    state.requests = [];
-    state.navigated = [];
+  let requests: PendingRequest[];
+
+  beforeEach(async () => {
+    requests = [];
+    syncTestHosts([SERVER_ID]);
+    await waitFor(() =>
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.hasRestoredCachedDirectory).toBe(true),
+    );
+    const client = createFakeArchiveClient(requests);
+    setHostRuntimeState(SERVER_ID, {
+      client,
+      connectionStatus: "online",
+      agentDirectoryStatus: "ready",
+      hasEverLoadedAgentDirectory: true,
+      hasEverSettledConnection: true,
+    });
+    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
+      serverId: SERVER_ID,
+      hostname: "Local",
+      version: "0.20.3",
+      features: { workspaceArchiveList: true },
+    });
+    seedSessionWorkspaces(SERVER_ID, new Map([["active-1", activeWorkspaceDescriptor()]]));
+    useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+    useSessionStore.getState().setAgents(SERVER_ID, new Map());
+
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: true,
       commandCenterTab: "workspaces",
@@ -191,12 +268,14 @@ describe("CommandCenter jank-free search", () => {
       commandCenterTab: "all",
       commandCenterSublist: null,
     });
+    syncTestHosts([]);
+    useSessionStore.getState().clearSession(SERVER_ID);
     cleanup();
   });
 
   it("never shows No matches while remote archived search is pending and keeps Enter safe", async () => {
     const view = mountCommandCenter();
-    await resolveArchiveRequest(undefined, { workspaces: [], hasMore: true });
+    await resolveArchiveRequest(requests, undefined, { workspaces: [], hasMore: true });
 
     const input = await view.findByTestId("command-center-input");
     await userEvent.fill(input, "nonexistent-archive-xyz");
@@ -212,10 +291,12 @@ describe("CommandCenter jank-free search", () => {
 
     // Enter while 0 near-band matches exist and remote search is pending stays safe and keeps panel open.
     await userEvent.keyboard("{Enter}");
-    expect(state.navigated).toEqual([]);
     expect(view.getByTestId("command-center-panel")).toBeTruthy();
 
-    await resolveArchiveRequest("nonexistent-archive-xyz", { workspaces: [], hasMore: false });
+    await resolveArchiveRequest(requests, "nonexistent-archive-xyz", {
+      workspaces: [],
+      hasMore: false,
+    });
 
     // Only once remote search settles with 0 hits does "No matches" render truthfully.
     await waitFor(() => {
@@ -227,7 +308,7 @@ describe("CommandCenter jank-free search", () => {
 
   it("renders warm-200 archived hits at 0ms, appends #201+ tail with 0px shift, and locks activeId", async () => {
     const view = mountCommandCenter();
-    await resolveArchiveRequest(undefined, {
+    await resolveArchiveRequest(requests, undefined, {
       workspaces: [archivedPayload("warm-1", "Billing cleanup", "2026-12-01T10:00:00.000Z")],
       hasMore: true,
     });
@@ -236,8 +317,8 @@ describe("CommandCenter jank-free search", () => {
     await userEvent.fill(input, "billing");
 
     // Both active Workspaces row and warm Archived row appear immediately while deep search runs.
-    const activeRow = await view.findByTestId("command-center-workspace-srv-1:active-1");
-    const warmRow = await view.findByTestId("command-center-workspace-srv-1:warm-1");
+    const activeRow = await view.findByTestId(`command-center-workspace-${SERVER_ID}:active-1`);
+    const warmRow = await view.findByTestId(`command-center-workspace-${SERVER_ID}:warm-1`);
     await waitFor(() => {
       expect(view.getByTestId("command-center-searching-footer").textContent).toBe(
         "Searching archived…",
@@ -248,7 +329,7 @@ describe("CommandCenter jank-free search", () => {
     const warmTopBefore = warmRow.getBoundingClientRect().top;
 
     // Wait for debounced remote query to fire, then resolve with warm overlap + #201+ deep hit.
-    await resolveArchiveRequest("billing", {
+    await resolveArchiveRequest(requests, "billing", {
       workspaces: [
         archivedPayload("warm-1", "Billing cleanup", "2026-12-01T10:00:00.000Z"),
         archivedPayload("deep-205", "Billing legacy 205", "2026-10-01T10:00:00.000Z"),
@@ -256,7 +337,7 @@ describe("CommandCenter jank-free search", () => {
       hasMore: false,
     });
 
-    const deepRow = await view.findByTestId("command-center-workspace-srv-1:deep-205");
+    const deepRow = await view.findByTestId(`command-center-workspace-${SERVER_ID}:deep-205`);
     await waitFor(() => expect(view.queryByTestId("command-center-searching-footer")).toBeNull());
 
     // 0px layout shift on already-visible active and warm archived rows.
@@ -264,8 +345,12 @@ describe("CommandCenter jank-free search", () => {
     expect(warmRow.getBoundingClientRect().top).toBe(warmTopBefore);
     expect(deepRow.getBoundingClientRect().top).toBeGreaterThan(warmTopBefore);
 
-    // Desktop activeId stayed locked on row 0 ("active-1"), so Enter opens "active-1".
+    // Desktop activeId stayed locked on row 0 ("active-1"), so Enter navigates to "active-1".
     await userEvent.keyboard("{Enter}");
-    expect(state.navigated).toEqual(["srv-1:active-1"]);
+    await waitFor(() => expect(view.queryByTestId("command-center-panel")).toBeNull());
+    expect(getLastWorkspaceSelection()).toEqual({
+      serverId: SERVER_ID,
+      workspaceId: "active-1",
+    });
   });
 });
