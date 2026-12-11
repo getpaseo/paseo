@@ -8,6 +8,7 @@ log.transports.console.level = "info";
 log.initialize({ spyRendererConsole: true });
 
 import { inheritLoginShellEnv } from "./login-shell-env.js";
+import { configureLinuxInputMethod } from "./features/linux-input-method.js";
 
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
 import path from "node:path";
@@ -1185,6 +1186,9 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
+  if (configureLinuxInputMethod()) {
+    log.info("[input-method] using reconnectable IBus portal");
+  }
   await app.whenReady();
   installAppSessionPermissions(session.defaultSession, {
     trustedOrigin: APP_TRUSTED_ORIGIN,
