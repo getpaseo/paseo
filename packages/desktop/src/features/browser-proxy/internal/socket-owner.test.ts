@@ -1,4 +1,8 @@
-import { describe, expect, test } from "vitest";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   createOsSocketOwnerVerifier,
   findDarwinLoopbackSocketUid,
@@ -7,6 +11,9 @@ import {
 } from "./socket-owner.js";
 
 describe("OS loopback socket owner verification", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
   test("parses Linux /proc/net/tcp for matching 127.0.0.1 client->server connection UID", () => {
     // 127.0.0.1 in little-endian hex is 0100007F.
     // clientPort = 45678 = 0xB26E, serverPort = 1080 = 0x0438
@@ -85,4 +92,33 @@ describe("OS loopback socket owner verification", () => {
     verify.dispose?.();
     expect(disposedCount).toBe(1);
   });
+
+  test.runIf(process.platform === "darwin")(
+    "admits the current user's loopback connection when PATH shadows lsof with a broken binary",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "paseo-lsof-"));
+      const server = net.createServer();
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const client = net.connect((server.address() as net.AddressInfo).port, "127.0.0.1");
+      await new Promise<void>((resolve) => client.once("connect", resolve));
+      try {
+        const brokenLsof = join(dir, "lsof");
+        await writeFile(brokenLsof, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01]));
+        await chmod(brokenLsof, 0o755);
+        vi.stubEnv("PATH", `${dir}:${process.env.PATH ?? ""}`);
+
+        const verify = createOsSocketOwnerVerifier({ platform: "darwin" });
+        expect(
+          await verify({
+            clientPort: client.localPort!,
+            serverPort: (server.address() as net.AddressInfo).port,
+          }),
+        ).toBe(true);
+      } finally {
+        client.destroy();
+        await new Promise((resolve) => server.close(resolve));
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
