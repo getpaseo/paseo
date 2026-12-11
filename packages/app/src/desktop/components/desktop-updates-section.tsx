@@ -19,7 +19,7 @@ import {
   confirmAndStopDesktopDaemon,
 } from "@/desktop/daemon/desktop-daemon";
 import { useBuiltInDaemonManagement } from "@/desktop/hooks/use-built-in-daemon-management";
-import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
+import { useDaemonLogs, useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings, type DesktopSettings } from "@/desktop/settings/desktop-settings";
 import { resolveAppVersion } from "@/utils/app-version";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
@@ -211,6 +211,7 @@ interface DaemonInfoCardProps {
   handleToggleKeepRunningAfterQuit: () => void;
   isUpdatingKeepRunningAfterQuit: boolean;
   daemonLogs: { logPath?: string } | null;
+  onRetryLogs: (() => void) | null;
   handleCopyLogPath: () => void;
   handleOpenLogs: () => void;
   handleRunCliStatus: () => void;
@@ -232,6 +233,7 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
     handleToggleKeepRunningAfterQuit,
     isUpdatingKeepRunningAfterQuit,
     daemonLogs,
+    onRetryLogs,
     handleCopyLogPath,
     handleOpenLogs,
     handleRunCliStatus,
@@ -276,6 +278,11 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
         hint={daemonLogs?.logPath ?? t("desktop.daemon.logs.unavailable")}
       >
         <View style={styles.actionGroup}>
+          {onRetryLogs ? (
+            <Button variant="outline" onPress={onRetryLogs}>
+              {t("common.actions.retry")}
+            </Button>
+          ) : null}
           {daemonLogs?.logPath ? (
             <Button variant="outline" leftIcon={copyIcon} onPress={handleCopyLogPath}>
               {t("desktop.daemon.logs.copyPath")}
@@ -319,17 +326,25 @@ export function LocalDaemonSection() {
     (updates: Partial<DesktopDaemonSettings>) => updateSettings({ daemon: updates }),
     [updateSettings],
   );
-  const { data, isLoading, error: statusError, setStatus, refetch } = useDaemonStatus();
-
-  const daemonStatus = data?.status ?? null;
-  const daemonLogs = data?.logs ?? null;
+  const {
+    status: daemonStatus,
+    isLoading,
+    error: statusError,
+    setStatus,
+    refetch,
+  } = useDaemonStatus();
+  const { data: daemonLogsData, isError: logsFailed, refetch: refetchLogs } = useDaemonLogs();
+  const daemonLogs = daemonLogsData ?? null;
+  const retryLogs = useCallback(() => {
+    void refetchLogs();
+  }, [refetchLogs]);
   const daemonVersion = daemonStatus?.version ?? null;
   const [isStopping, setIsStopping] = useState(false);
   const handleStop = useCallback(() => {
     setIsStopping(true);
     void confirmAndStopDesktopDaemon()
-      .then((status) => {
-        if (status) setStatus(status);
+      .then((stoppedStatus) => {
+        if (stoppedStatus) setStatus(stoppedStatus);
         return undefined;
       })
       .catch((error) => Alert.alert(t("desktop.daemon.lifecycle.stopFailed"), String(error)))
@@ -338,7 +353,7 @@ export function LocalDaemonSection() {
 
   const daemonVersionMismatch = isVersionMismatch(appVersion, daemonVersion);
   const daemonStatusStateText =
-    statusError ??
+    statusError?.message ??
     (daemonStatus?.status === "running"
       ? t("desktop.daemon.status.running")
       : t("desktop.daemon.status.notRunning"));
@@ -427,6 +442,7 @@ export function LocalDaemonSection() {
             handleToggleKeepRunningAfterQuit={handleToggleKeepRunningAfterQuit}
             isUpdatingKeepRunningAfterQuit={isUpdatingKeepRunningAfterQuit}
             daemonLogs={daemonLogs}
+            onRetryLogs={logsFailed ? retryLogs : null}
             handleCopyLogPath={handleCopyLogPath}
             handleOpenLogs={handleOpenLogs}
             handleRunCliStatus={handleRunCliStatus}
