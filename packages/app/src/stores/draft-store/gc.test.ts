@@ -84,6 +84,29 @@ describe("draft-store attachment GC stream collection", () => {
     expect([...fourth].sort()).toEqual(["img-tail-1", "img-tail-2", "img-tail-3"]);
   });
 
+  it("retains server-scoped daemon upload IDs when sessions share a cached stream", () => {
+    const sharedStream = new Map([
+      [
+        "agent-1",
+        [
+          {
+            kind: "user_message",
+            images: [{ id: "upload-1", storageType: "daemon-upload" as const }],
+          },
+        ],
+      ],
+    ]);
+    const session = { agentStreamTail: sharedStream, agentStreamHead: new Map() };
+
+    const first = new Set<string>();
+    collectSessionsUserImageIds({ server1: session }, first);
+    expect([...first].sort()).toEqual(["daemon-upload-server1-upload-1", "upload-1"]);
+
+    const second = new Set<string>();
+    collectSessionsUserImageIds({ server2: session }, second);
+    expect([...second].sort()).toEqual(["daemon-upload-server2-upload-1", "upload-1"]);
+  });
+
   it("handles empty sessions and streams with no images", () => {
     const empty = new Set<string>();
     collectSessionsUserImageIds({}, empty);

@@ -1,3 +1,5 @@
+import { buildDaemonUploadAttachmentId } from "@/attachments/utils";
+import type { UserMessageImageAttachment } from "@/types/stream";
 import {
   NEW_WORKSPACE_PICKER_ATTACHMENT_OWNER,
   type AttachmentMetadata,
@@ -615,9 +617,11 @@ export function mergeDraftStoreStates(
   };
 }
 
+type StreamImage = Readonly<Pick<UserMessageImageAttachment, "id" | "storageType">>;
+
 export interface StreamItemLike {
   readonly kind: string;
-  readonly images?: ReadonlyArray<{ readonly id: string }>;
+  readonly images?: readonly StreamImage[];
 }
 
 export interface SessionStreamsLike {
@@ -625,58 +629,73 @@ export interface SessionStreamsLike {
   readonly agentStreamHead: ReadonlyMap<string, readonly StreamItemLike[]>;
 }
 
-const streamItemImageIdsCache = new WeakMap<readonly StreamItemLike[], readonly string[]>();
-const streamMapImageIdsCache = new WeakMap<
+const EMPTY_STREAM_IMAGES: readonly StreamImage[] = [];
+const streamItemImagesCache = new WeakMap<readonly StreamItemLike[], readonly StreamImage[]>();
+const streamMapImagesCache = new WeakMap<
   ReadonlyMap<string, readonly StreamItemLike[]>,
-  readonly string[]
+  readonly StreamImage[]
 >();
 const sessionsImageIdsCache = new WeakMap<Record<string, SessionStreamsLike>, readonly string[]>();
 
-function getStreamItemImageIds(stream: readonly StreamItemLike[]): readonly string[] {
+function getStreamItemImages(stream: readonly StreamItemLike[]): readonly StreamImage[] {
   if (stream.length === 0) {
-    return EMPTY_IMAGE_IDS;
+    return EMPTY_STREAM_IMAGES;
   }
-  const cached = streamItemImageIdsCache.get(stream);
+  const cached = streamItemImagesCache.get(stream);
   if (cached !== undefined) {
     return cached;
   }
-  let ids: string[] | undefined;
+  let images: StreamImage[] | undefined;
   for (let i = 0; i < stream.length; i += 1) {
     const item = stream[i];
     if (item.kind !== "user_message" || !item.images || item.images.length === 0) {
       continue;
     }
     for (let j = 0; j < item.images.length; j += 1) {
-      if (!ids) ids = [];
-      ids.push(item.images[j].id);
+      if (!images) images = [];
+      images.push(item.images[j]);
     }
   }
-  const result = ids ?? EMPTY_IMAGE_IDS;
-  streamItemImageIdsCache.set(stream, result);
+  const result = images ?? EMPTY_STREAM_IMAGES;
+  streamItemImagesCache.set(stream, result);
   return result;
 }
 
-function getStreamMapImageIds(
+function getStreamMapImages(
   streams: ReadonlyMap<string, readonly StreamItemLike[]>,
-): readonly string[] {
+): readonly StreamImage[] {
   if (streams.size === 0) {
-    return EMPTY_IMAGE_IDS;
+    return EMPTY_STREAM_IMAGES;
   }
-  const cached = streamMapImageIdsCache.get(streams);
+  const cached = streamMapImagesCache.get(streams);
   if (cached !== undefined) {
     return cached;
   }
-  let ids: string[] | undefined;
+  let images: StreamImage[] | undefined;
   for (const stream of streams.values()) {
-    const streamIds = getStreamItemImageIds(stream);
-    for (let i = 0; i < streamIds.length; i += 1) {
-      if (!ids) ids = [];
-      ids.push(streamIds[i]);
+    const streamImages = getStreamItemImages(stream);
+    for (let i = 0; i < streamImages.length; i += 1) {
+      if (!images) images = [];
+      images.push(streamImages[i]);
     }
   }
-  const result = ids ?? EMPTY_IMAGE_IDS;
-  streamMapImageIdsCache.set(streams, result);
+  const result = images ?? EMPTY_STREAM_IMAGES;
+  streamMapImagesCache.set(streams, result);
   return result;
+}
+
+function appendScopedStreamImageIds(
+  images: readonly StreamImage[],
+  serverId: string,
+  ids: string[],
+): void {
+  for (const image of images) {
+    ids.push(image.id);
+    // A stream cache can be shared across servers, but upload IDs cannot.
+    if (image.storageType === "daemon-upload") {
+      ids.push(buildDaemonUploadAttachmentId(serverId, image.id));
+    }
+  }
 }
 
 export function collectSessionsUserImageIds(
@@ -685,22 +704,14 @@ export function collectSessionsUserImageIds(
 ): void {
   let cached = sessionsImageIdsCache.get(sessions);
   if (cached === undefined) {
-    let ids: string[] | undefined;
+    const ids: string[] = [];
     for (const serverId in sessions) {
       if (!hasOwn(sessions, serverId)) continue;
       const session = sessions[serverId];
-      const tailIds = getStreamMapImageIds(session.agentStreamTail);
-      for (let i = 0; i < tailIds.length; i += 1) {
-        if (!ids) ids = [];
-        ids.push(tailIds[i]);
-      }
-      const headIds = getStreamMapImageIds(session.agentStreamHead);
-      for (let i = 0; i < headIds.length; i += 1) {
-        if (!ids) ids = [];
-        ids.push(headIds[i]);
-      }
+      appendScopedStreamImageIds(getStreamMapImages(session.agentStreamTail), serverId, ids);
+      appendScopedStreamImageIds(getStreamMapImages(session.agentStreamHead), serverId, ids);
     }
-    cached = ids ?? EMPTY_IMAGE_IDS;
+    cached = ids;
     sessionsImageIdsCache.set(sessions, cached);
   }
   for (let i = 0; i < cached.length; i += 1) {

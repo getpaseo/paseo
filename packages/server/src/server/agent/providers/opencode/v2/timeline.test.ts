@@ -139,6 +139,24 @@ test.each(["delta", "snapshot"] as const)(
   },
 );
 
+function retainedBytesAfterSettled(mode: "timeline" | "children"): number {
+  const fixture = fileURLToPath(new URL("../test-utils/v2-settled-memory.ts", import.meta.url));
+  const output = execFileSync(process.execPath, ["--expose-gc", "--import", "tsx", fixture, mode], {
+    encoding: "utf8",
+  });
+  return Number(output);
+}
+
+test.each(["timeline", "children"] as const)(
+  "settled %s history releases message payloads from V8 heap",
+  (mode) => {
+    // Each mode processes ~12.8 MB of settled message text/reasoning/tool payloads.
+    // After settlement and GC, retained heap must be bounded well below the processed volume.
+    expect(retainedBytesAfterSettled(mode)).toBeLessThan(4 * 1024 * 1024);
+  },
+  20_000,
+);
+
 test.each(["snapshot", "stream"] as const)(
   "empty reasoning between two text parts keeps their paragraphs distinct in %s",
   async (mode) => {
