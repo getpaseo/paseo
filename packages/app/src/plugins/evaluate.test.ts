@@ -112,12 +112,16 @@ describe("evaluatePluginClientBundle", () => {
         const Component = React.memo(function Comp() { return null; });
         const schema = { safeParse: (data) => ({ success: true, data }) };
         plugin.addSurface("memo-surface", Component);
+        plugin.addSettingsScreen({ id: "memo-settings", title: "Settings", icon: "Settings", Component });
         plugin.addWorkspacePanel({ id: "memo-panel", title: "Panel", icon: "Blocks", context: "workspace", Component });
+        plugin.addFilePanel({ id: "memo-file", title: "File", icon: "File", files: { extensions: ["json"] }, Component });
         plugin.addTimelineRenderer({ kind: "memo-timeline", version: 1, schema, Component });
       `),
     );
     expect(plugin.surfaces.map((s) => s.id)).toEqual(["memo-surface"]);
+    expect(plugin.settingsScreens.map((s) => s.id)).toEqual(["memo-settings"]);
     expect(plugin.workspacePanels.map((p) => p.id)).toEqual(["memo-panel"]);
+    expect(plugin.filePanels.map((p) => p.id)).toEqual(["memo-file"]);
     expect(plugin.timelineRenderers.map((r) => r.kind)).toEqual(["memo-timeline"]);
   });
 
