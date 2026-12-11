@@ -472,6 +472,7 @@ export const ar: TranslationResources = {
       reasonCharBudget: "حد الأحرف",
     },
     compaction: {
+      unconfirmed: "لم يتأكد ضغط السياق",
       loading: "الضغط...",
       auto: "يتم ضغط السياق تلقائيًا",
       manual: "تم ضغط السياق يدويًا",

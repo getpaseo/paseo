@@ -6965,18 +6965,22 @@ describe("Codex app-server provider", () => {
       turn: { status: "completed" },
     });
 
-    const compactions = events.flatMap((event) =>
-      event.type === "provider_subagent" && event.event.type === "timeline"
-        ? [
-            `${event.event.id} ${event.event.item.type === "compaction" ? event.event.item.status : ""}`,
-          ]
-        : [],
-    );
+    const compactions = events.flatMap((event) => {
+      if (
+        event.type !== "provider_subagent" ||
+        event.event.type !== "timeline" ||
+        event.event.item.type !== "compaction"
+      ) {
+        return [];
+      }
+      const { confirmed, status } = event.event.item;
+      return [`${event.event.id} ${confirmed === false ? "unconfirmed" : status}`];
+    });
     expect(compactions).toEqual([
       "compacted-child loading",
       "turn-ended-child loading",
       "compacted-child completed",
-      "turn-ended-child completed",
+      "turn-ended-child unconfirmed",
     ]);
   });
 
@@ -7820,7 +7824,7 @@ describe("Codex app-server provider", () => {
     ]);
   });
 
-  test("completes a pending Codex compaction when its turn ends", async () => {
+  test("does not report a pending Codex compaction as confirmed when its turn ends", async () => {
     const { appServer, session, events, terminalEvent } = await startCompactionTurnTest();
 
     try {
@@ -7835,9 +7839,11 @@ describe("Codex app-server provider", () => {
 
       expect(
         events.map((event) =>
-          event.type === "timeline" ? `${event.item.type}:${event.item.status}` : event.type,
+          event.type === "timeline" && event.item.type === "compaction"
+            ? `compaction:${event.item.confirmed === false ? "unconfirmed" : event.item.status}`
+            : event.type,
         ),
-      ).toEqual(["compaction:loading", "compaction:completed", "turn_completed"]);
+      ).toEqual(["compaction:loading", "compaction:unconfirmed", "turn_completed"]);
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -7887,9 +7893,11 @@ describe("Codex app-server provider", () => {
 
       expect(
         events.map((event) =>
-          event.type === "timeline" ? `${event.item.type}:${event.item.status}` : event.type,
+          event.type === "timeline" && event.item.type === "compaction"
+            ? `compaction:${event.item.confirmed === false ? "unconfirmed" : event.item.status}`
+            : event.type,
         ),
-      ).toEqual(["compaction:loading", "compaction:completed", "turn_completed"]);
+      ).toEqual(["compaction:loading", "compaction:unconfirmed", "turn_completed"]);
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -7899,29 +7907,34 @@ describe("Codex app-server provider", () => {
   test.each([
     { status: "failed", terminalType: "turn_failed" },
     { status: "interrupted", terminalType: "turn_canceled" },
-  ])("completes a pending compaction before a $status turn", async ({ status, terminalType }) => {
-    const { appServer, session, events, terminalEvent } = await startCompactionTurnTest();
+  ])(
+    "settles an unconfirmed compaction before a $status turn",
+    async ({ status, terminalType }) => {
+      const { appServer, session, events, terminalEvent } = await startCompactionTurnTest();
 
-    try {
-      appServer.startsCompaction({ threadId: "thread-1", itemId: `compact-${status}` });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      appServer.completeTurn({
-        status,
-        error: status === "failed" ? { message: "Compaction failed" } : null,
-      });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await terminalEvent;
+      try {
+        appServer.startsCompaction({ threadId: "thread-1", itemId: `compact-${status}` });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        appServer.completeTurn({
+          status,
+          error: status === "failed" ? { message: "Compaction failed" } : null,
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await terminalEvent;
 
-      expect(
-        events.map((event) =>
-          event.type === "timeline" ? `${event.item.type}:${event.item.status}` : event.type,
-        ),
-      ).toEqual(["compaction:loading", "compaction:completed", terminalType]);
-      appServer.assertNoErrors();
-    } finally {
-      await session.close();
-    }
-  });
+        expect(
+          events.map((event) =>
+            event.type === "timeline" && event.item.type === "compaction"
+              ? `compaction:${event.item.confirmed === false ? "unconfirmed" : event.item.status}`
+              : event.type,
+          ),
+        ).toEqual(["compaction:loading", "compaction:unconfirmed", terminalType]);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   test("emits and dedupes Codex thread/compacted notifications", async () => {
     const session = createSession();

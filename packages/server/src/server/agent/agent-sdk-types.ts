@@ -423,6 +423,8 @@ export interface CompactionTimelineItem {
   [key: string]: unknown;
   type: "compaction";
   status: "loading" | "completed";
+  /** False when the marker stopped loading but the provider did not confirm compaction. */
+  confirmed?: boolean;
   trigger?: "auto" | "manual";
   preTokens?: number;
 }

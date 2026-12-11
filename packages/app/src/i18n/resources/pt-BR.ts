@@ -476,6 +476,7 @@ export const ptBR: TranslationResources = {
       reasonCharBudget: "limite de caracteres",
     },
     compaction: {
+      unconfirmed: "Compactação do contexto não confirmada",
       loading: "Compactando...",
       auto: "Contexto compactado automaticamente",
       manual: "Contexto compactado manualmente",

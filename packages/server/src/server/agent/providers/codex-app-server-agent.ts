@@ -7329,9 +7329,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     return true;
   }
 
-  private settleChildCompaction(childThreadId: string): void {
+  private settleChildCompaction(childThreadId: string, confirmed = true): void {
     if (this.pendingChildCompactionThreadIds.delete(childThreadId)) {
-      this.emitProviderSubagentTimeline(childThreadId, { type: "compaction", status: "completed" });
+      this.emitProviderSubagentTimeline(childThreadId, {
+        type: "compaction",
+        status: "completed",
+        ...(!confirmed ? { confirmed: false } : {}),
+      });
     }
   }
 
@@ -7482,7 +7486,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   ): void {
     const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
     if (subAgentCallId) {
-      if (parsed.threadId) this.settleChildCompaction(parsed.threadId);
+      if (parsed.threadId) this.settleChildCompaction(parsed.threadId, false);
       let status: ToolCallTimelineItem["status"] = "completed";
       if (parsed.status === "failed") {
         status = "failed";
@@ -7492,7 +7496,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emitSubAgentActivityUpdate(subAgentCallId, status);
       return;
     }
-    this.completePendingRootCompactions();
+    this.settleUnconfirmedRootCompactions();
     // What a turn that was not interrupted leaves running, it left on purpose; no later
     // interrupt may end it.
     if (parsed.status !== "interrupted" && this.currentTurnId) {
@@ -7735,21 +7739,24 @@ export class CodexAppServerAgentSession implements AgentSession {
     return undefined;
   }
 
-  private completePendingRootCompactions(): void {
+  private settleUnconfirmedRootCompactions(): void {
     // Some Codex builds end a turn without completing the contextCompaction
-    // item. Close every loading timeline row before emitting the terminal turn.
+    // item. Close the spinner without turning the absence of evidence into success.
     for (const itemId of this.pendingRootCompactionItemIds) {
       this.emitEvent({
         type: "timeline",
         provider: CODEX_PROVIDER,
-        item: this.createContextCompactionTimelineItem("completed", itemId),
+        item: {
+          ...this.createContextCompactionTimelineItem("completed", itemId),
+          confirmed: false,
+        },
       });
     }
     for (let index = 0; index < this.pendingAnonymousRootCompactions; index += 1) {
       this.emitEvent({
         type: "timeline",
         provider: CODEX_PROVIDER,
-        item: this.createContextCompactionTimelineItem("completed"),
+        item: { ...this.createContextCompactionTimelineItem("completed"), confirmed: false },
       });
     }
     this.pendingRootCompactionItemIds.clear();

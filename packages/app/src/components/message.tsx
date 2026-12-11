@@ -1330,6 +1330,7 @@ export const Notification = memo(function Notification({
 
 interface CompactionMarkerProps {
   status: "loading" | "completed";
+  confirmed?: boolean;
   trigger?: "auto" | "manual";
   preTokens?: number;
 }
@@ -1361,10 +1362,11 @@ const compactionStylesheet = StyleSheet.create((theme) => ({
 
 export const CompactionMarker = memo(function CompactionMarker({
   status,
+  confirmed,
   trigger,
   preTokens,
 }: CompactionMarkerProps) {
-  const label = getCompactionMarkerLabel({ status, trigger, preTokens });
+  const label = getCompactionMarkerLabel({ status, confirmed, trigger, preTokens });
 
   return (
     <View style={compactionStylesheet.container}>

@@ -744,6 +744,8 @@ export type ProviderTimelineItem =
   | (ProviderTimelineIdentity & {
       type: "compaction";
       status: "loading" | "completed";
+      /** False when the marker stopped loading but the provider did not confirm compaction. */
+      confirmed?: boolean;
       trigger?: "auto" | "manual";
       preTokens?: number;
     })
@@ -1516,6 +1518,7 @@ const timelineItemSchema: z.ZodType<ProviderTimelineItem> = z.union([
       ...timelineIdentityShape,
       type: z.literal("compaction"),
       status: z.enum(["loading", "completed"]),
+      confirmed: z.boolean().optional(),
       trigger: z.enum(["auto", "manual"]).optional(),
       preTokens: z.number().optional(),
     })

@@ -477,6 +477,7 @@ export const ja: TranslationResources = {
       reasonCharBudget: "文字数上限",
     },
     compaction: {
+      unconfirmed: "コンテキスト圧縮の完了は未確認",
       loading: "コンテキストを圧縮中...",
       auto: "コンテキストが自動的に圧縮されました",
       manual: "コンテキストが手動で圧縮されました",
