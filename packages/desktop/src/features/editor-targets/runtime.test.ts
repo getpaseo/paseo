@@ -1,7 +1,10 @@
-import type { SpawnOptions } from "node:child_process";
+import { execFileSync, type SpawnOptions } from "node:child_process";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { createEditorTargetRuntime } from "./runtime.js";
+import { createEditorTargetRuntime, type WindowsCommandFs } from "./runtime.js";
 
 interface SpawnRecord {
   command: string;
@@ -10,16 +13,278 @@ interface SpawnRecord {
   unrefed: boolean;
 }
 
+function createFakeWindowsCommandFs(input: {
+  directories: Record<string, readonly string[] | NodeJS.ErrnoException>;
+  existingPaths?: ReadonlySet<string>;
+}): WindowsCommandFs {
+  const existing =
+    input.existingPaths ??
+    new Set(
+      Object.entries(input.directories).flatMap(([dir, entries]) =>
+        Array.isArray(entries) ? entries.map((name) => `${dir}/${name}`) : [],
+      ),
+    );
+  return {
+    async readdir(directory) {
+      const entry = input.directories[directory];
+      if (!entry) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      if (!Array.isArray(entry)) throw entry;
+      return entry;
+    },
+    async stat(candidate) {
+      if (!existing.has(candidate)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return {};
+    },
+  };
+}
+
 describe("editor target runtime", () => {
-  it("resolves command aliases and safely launches Windows command scripts", async () => {
-    const records: SpawnRecord[] = [];
+  it("reads Windows PATH lazily, exits before later dirs on a hit, and caches scanned dirs per runtime", async () => {
+    const readdirCalls: string[] = [];
     const runtime = createEditorTargetRuntime({
       platform: "win32",
       env: {
-        PATH: "C:/Program Files/Editors & Tools/bin",
+        PATH: ["C:/first", "C:/first", "\\\\unreachable\\share", "C:/later"].join(";"),
+      },
+      windowsCommandFs: {
+        async readdir(directory) {
+          readdirCalls.push(directory);
+          if (directory === "C:/first") return ["code.cmd"];
+          if (directory === "C:/later") return ["cursor.exe"];
+          throw Object.assign(new Error("UNKNOWN"), { code: "UNKNOWN" });
+        },
+        async stat(candidate) {
+          if (candidate === "C:/first/code.cmd" || candidate === "C:/later/cursor.exe") return {};
+          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        },
+      },
+    });
+
+    expect(await runtime.resolveCommand(["code"])).toBe("C:/first/code.cmd");
+    expect(readdirCalls).toEqual(["C:/first"]);
+
+    expect(await runtime.resolveCommand(["cursor"])).toBe("C:/later/cursor.exe");
+    expect(readdirCalls).toEqual(["C:/first", "\\\\unreachable\\share", "C:/later"]);
+
+    expect(await runtime.resolveCommand(["missing"])).toBeNull();
+    expect(readdirCalls).toEqual(["C:/first", "\\\\unreachable\\share", "C:/later"]);
+  });
+
+  it("falls back to stat when Windows directory listing is denied, but skips missing or unreachable dirs", async () => {
+    const statCalls: string[] = [];
+    const deniedEperm = Object.assign(new Error("EPERM"), { code: "EPERM" });
+    const deniedEacces = Object.assign(new Error("EACCES"), { code: "EACCES" });
+    const unreachable = Object.assign(new Error("UNKNOWN"), { code: "UNKNOWN" });
+    const baseFs = createFakeWindowsCommandFs({
+      directories: {
+        "C:/missing": Object.assign(new Error("ENOENT"), { code: "ENOENT" }),
+        "\\\\unreachable\\share": unreachable,
+        "C:/no-list-eperm": deniedEperm,
+        "C:/no-list-eacces": deniedEacces,
+      },
+      existingPaths: new Set(["C:/no-list-eperm/code.cmd", "C:/no-list-eacces/cursor.exe"]),
+    });
+    const runtime = createEditorTargetRuntime({
+      platform: "win32",
+      env: {
+        PATH: [
+          "C:/missing",
+          "\\\\unreachable\\share",
+          "C:/no-list-eperm",
+          "C:/no-list-eacces",
+        ].join(";"),
+      },
+      windowsCommandFs: {
+        readdir: baseFs.readdir,
+        stat(candidate) {
+          statCalls.push(candidate);
+          return baseFs.stat(candidate);
+        },
+      },
+    });
+
+    expect(await runtime.resolveCommand(["code"])).toBe("C:/no-list-eperm/code.cmd");
+    expect(await runtime.resolveCommand(["cursor"])).toBe("C:/no-list-eacces/cursor.exe");
+    expect(statCalls.some((candidate) => candidate.startsWith("C:/missing/"))).toBe(false);
+    expect(statCalls.some((candidate) => candidate.startsWith("\\\\unreachable\\share/"))).toBe(
+      false,
+    );
+  });
+
+  it("defers case sensitivity to stat and handles explicit extensions, absolute paths, and relative subpaths", async () => {
+    const readdirCalls: string[] = [];
+    const baseFs = createFakeWindowsCommandFs({
+      directories: {
+        "C:/case-sensitive": ["KIRO.cmd"],
+        "C:/dir-a": ["CoDe.CmD", "zed.bat"],
+        "C:/dir-b": ["kiro.cmd", "code.exe"],
+      },
+      // Simulate C:/case-sensitive rejecting lowercase kiro.cmd while C:/dir-a is case-insensitive.
+      existingPaths: new Set([
+        "C:/case-sensitive/KIRO.cmd",
+        "C:/dir-a/code.cmd",
+        "C:/dir-a/zed.bat",
+        "C:/dir-b/kiro.cmd",
+        "C:/dir-b/code.exe",
+        "C:/dir-b/sub/tool.cmd",
+        "C:/Installed/editor.exe",
+      ]),
+    });
+    const runtime = createEditorTargetRuntime({
+      platform: "win32",
+      env: { PATH: "C:/case-sensitive;C:/dir-a;C:/dir-b" },
+      windowsCommandFs: {
+        readdir(directory) {
+          readdirCalls.push(directory);
+          return baseFs.readdir(directory);
+        },
+        stat: baseFs.stat,
+      },
+    });
+
+    expect(await runtime.resolveCommand(["C:/Installed/editor.exe"])).toBe(
+      "C:/Installed/editor.exe",
+    );
+    expect(readdirCalls).toEqual([]);
+
+    expect(await runtime.resolveCommand(["kiro"])).toBe("C:/dir-b/kiro.cmd");
+    expect(await runtime.resolveCommand(["C:/Missing/editor.exe", "code"])).toBe(
+      "C:/dir-a/code.cmd",
+    );
+    expect(await runtime.resolveCommand(["zed.bat"])).toBe("C:/dir-a/zed.bat");
+    expect(await runtime.resolveCommand(["zed.exe"])).toBeNull();
+    expect(await runtime.resolveCommand(["sub/tool"])).toBe("C:/dir-b/sub/tool.cmd");
+  });
+
+  it("preserves Windows PATH, extension, junction, directory, and quote semantics on the real filesystem", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-editor-path-"));
+    try {
+      const first = path.join(root, "first");
+      const second = path.join(root, "second");
+      const junctionTarget = path.join(root, "junction-target");
+      const junctionDir = path.join(root, "junction-dir");
+      const quotedDir = path.join(root, "quoted-dir");
+      await Promise.all([mkdir(first), mkdir(second), mkdir(junctionTarget), mkdir(quotedDir)]);
+      await symlink(junctionTarget, junctionDir, "junction");
+      await symlink(path.join(first, "missing"), path.join(first, "code.exe"), "junction");
+      await writeFile(path.join(first, "code.cmd"), "");
+      await writeFile(path.join(first, "code.bat"), "");
+      await writeFile(path.join(first, "other.exe"), "");
+      await writeFile(path.join(second, "code.exe"), "");
+      await writeFile(path.join(junctionTarget, "cursor.cmd"), "");
+      await mkdir(path.join(second, "zed.exe"));
+      await writeFile(path.join(quotedDir, "trae.cmd"), "");
+
+      const runtime = createEditorTargetRuntime({
+        platform: "win32",
+        env: {
+          PATH: [path.join(root, "missing"), first, second, junctionDir, `"${quotedDir}"`].join(
+            ";",
+          ),
+        },
+      });
+
+      expect(await runtime.resolveCommand(["code", "other"])).toBe(`${first}/code.cmd`);
+      expect(await runtime.resolveCommand(["code.bat"])).toBe(`${first}/code.bat`);
+      expect(await runtime.resolveCommand(["cursor"])).toBe(`${junctionDir}/cursor.cmd`);
+      expect(await runtime.resolveCommand(["zed"])).toBe(`${second}/zed.exe`);
+      expect(await runtime.resolveCommand(["trae"])).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")(
+    "handles non-listable directories and NTFS case-sensitive directories on Windows",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "paseo-editor-win-"));
+      const noListDir = path.join(root, "no-list");
+      const caseSensitiveDir = path.join(root, "case-sensitive");
+      const mixedCaseDir = path.join(root, "mixed-case");
+      const fallbackDir = path.join(root, "fallback");
+      const currentUser = process.env.USERNAME;
+      await Promise.all([
+        mkdir(noListDir),
+        mkdir(caseSensitiveDir),
+        mkdir(mixedCaseDir),
+        mkdir(fallbackDir),
+      ]);
+      try {
+        await writeFile(path.join(noListDir, "code.cmd"), "");
+        await writeFile(path.join(mixedCaseDir, "CuRsOr.CmD"), "");
+        await writeFile(path.join(fallbackDir, "kiro.cmd"), "");
+
+        if (currentUser) {
+          execFileSync("icacls", [noListDir, "/deny", `${currentUser}:(RD)`], { stdio: "pipe" });
+        }
+
+        let caseSensitiveEnabled = false;
+        try {
+          execFileSync("fsutil", ["file", "setCaseSensitiveInfo", caseSensitiveDir, "enable"], {
+            stdio: "pipe",
+          });
+          caseSensitiveEnabled = true;
+        } catch {
+          caseSensitiveEnabled = false;
+        }
+        await writeFile(path.join(caseSensitiveDir, "KIRO.cmd"), "");
+
+        const runtime = createEditorTargetRuntime({
+          platform: "win32",
+          env: { PATH: [noListDir, caseSensitiveDir, mixedCaseDir, fallbackDir].join(";") },
+        });
+
+        expect(await runtime.resolveCommand(["code"])).toBe(`${noListDir}/code.cmd`);
+        expect(await runtime.resolveCommand(["cursor"])).toBe(`${mixedCaseDir}/cursor.cmd`);
+        if (caseSensitiveEnabled) {
+          expect(await runtime.resolveCommand(["kiro"])).toBe(`${fallbackDir}/kiro.cmd`);
+        }
+      } finally {
+        if (currentUser) {
+          try {
+            execFileSync("icacls", [noListDir, "/remove:d", currentUser], { stdio: "pipe" });
+          } catch {
+            // Best-effort ACL restore before cleanup.
+          }
+        }
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("resolves non-Windows commands sequentially through pathExists without Windows extensions", async () => {
+    const checked: string[] = [];
+    const runtime = createEditorTargetRuntime({
+      platform: "linux",
+      env: { PATH: "/first:/second" },
+      pathExists(candidate) {
+        checked.push(candidate);
+        return candidate === "/second/code";
+      },
+    });
+
+    expect(await runtime.resolveCommand(["/missing/code", "code"])).toBe("/second/code");
+    expect(checked).toEqual([
+      "/missing/code",
+      "/first//missing/code",
+      "/second//missing/code",
+      "/first/code",
+      "/second/code",
+    ]);
+  });
+
+  it("resolves command aliases and safely launches Windows command scripts", async () => {
+    const records: SpawnRecord[] = [];
+    const binDir = "C:/Program Files/Editors & Tools/bin";
+    const runtime = createEditorTargetRuntime({
+      platform: "win32",
+      env: {
+        PATH: binDir,
         ELECTRON_RUN_AS_NODE: "1",
       },
-      pathExists: (targetPath) => targetPath === "C:/Program Files/Editors & Tools/bin/code.cmd",
+      windowsCommandFs: createFakeWindowsCommandFs({
+        directories: { [binDir]: ["code.cmd"] },
+      }),
       spawn: (command, args, options) => {
         const record = { command, args, options, unrefed: false };
         records.push(record);
@@ -36,7 +301,7 @@ describe("editor target runtime", () => {
       },
     });
 
-    const command = runtime.resolveCommand(["missing", "code"]);
+    const command = await runtime.resolveCommand(["missing", "code"]);
     if (!command) throw new Error("Expected the editor command to resolve");
     await runtime.spawnDetached({
       command,
@@ -49,7 +314,7 @@ describe("editor target runtime", () => {
         args: ['"C:/repo & workspace"', '"C:/repo/src/file & calculator.ts"'],
         options: {
           detached: true,
-          env: { PATH: "C:/Program Files/Editors & Tools/bin" },
+          env: { PATH: binDir },
           shell: true,
           stdio: "ignore",
         },
