@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.1 - 2026-12-11
+
+### 修复
+
+- 修复在 `0.21.0` 上当 `daemon.listen` 使用非回环主地址时桌面端和本地 CLI 拒绝 daemon 密码（并拦截无密码 daemon）的问题，并在 `local-credential` 被拒绝时回退到显式密码 ([#12990](https://github.com/getpaseo/paseo/pull/12990))
+
 ## 0.21.0 - 2026-12-11
 
 - **全新移动端侧边栏**：移动端侧边栏合并为单一滚动列表，底部配备更大的浮动胶囊控件，提供搜索、**设置**、**更多** 以及长按 `+` 快速打开最近项目。更简洁的顶栏将 Paseo 标志与一键 **显示** 和 **Hosts** 控件排在一起，原生手机还新增了全屏命令中心和更顺滑的 **设置** 切换动画。([#12668](https://github.com/getpaseo/paseo/pull/12668), [#12855](https://github.com/getpaseo/paseo/pull/12855), [#12870](https://github.com/getpaseo/paseo/pull/12870), [#12872](https://github.com/getpaseo/paseo/pull/12872), [#12897](https://github.com/getpaseo/paseo/pull/12897), [#12959](https://github.com/getpaseo/paseo/pull/12959), [#12772](https://github.com/getpaseo/paseo/pull/12772))
