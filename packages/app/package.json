@@ -132,7 +132,7 @@
     "react-native-enriched-markdown": "*",
     "react-native-gesture-handler": "2.32.0",
     "react-native-keyboard-controller": "1.21.12",
-    "react-native-nitro-modules": "0.35.5",
+    "react-native-nitro-modules": "0.37.2",
     "react-native-reanimated": "4.5.5",
     "react-native-safe-area-context": "5.7.0",
     "react-native-screens": "4.26.2",
