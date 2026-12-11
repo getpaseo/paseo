@@ -7,8 +7,9 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import type {
   SettingsRowProps,
   SettingsSwitchProps,
@@ -22,10 +23,12 @@ import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
 import { ControlSizeProvider } from "@/components/ui/control-size";
+import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useSettingsRowLayout } from "./row-density";
+import { SettingsRowTitle } from "./row-label";
+export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
 export { SettingsCollapsibleRow } from "./collapsible-row";
@@ -34,16 +37,32 @@ export type { SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
-export { MenuSettingsRows } from "./row-density";
+export { ListSettingsRows, MenuSettingsRows } from "./row-density";
 
-/** What app screens can add to a plugin-facing row: an accessory beside the label, such as an info tip. */
+export type SettingsRowControlLayout = "intrinsic" | "fill";
+
+/**
+ * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
+ * tip, an icon before the label, and a link to a page outside the app under the hint.
+ */
 interface AppRowExtras {
   labelAccessory?: ReactNode;
   /** An icon before the label, such as the thing the row is about. */
   leading?: ReactNode;
+  /** A page outside the app that helps with this row, drawn under the hint as "Label ↗". */
+  link?: Pick<ExternalLinkProps, "href" | "label" | "accessibilityLabel" | "testID">;
+  /**
+   * How the trailing control participates in adaptive wrapping:
+   * - `"intrinsic"` (default): keeps its content width inline and when wrapped.
+   * - `"fill"`: holds a compact inline width via a 999:1 flex ratio with the label and stretches
+   *   to 100% of the row's inner width when wrapped onto a second line (for text inputs).
+   */
+  controlLayout?: SettingsRowControlLayout;
+  errorTestID?: string;
 }
 
-interface AppSettingsRowProps extends Omit<SettingsRowProps, "hint">, AppRowExtras {
+interface AppSettingsRowProps extends Omit<SettingsRowProps, "label" | "hint">, AppRowExtras {
+  label?: string;
   hint?: ReactNode;
 }
 
@@ -67,35 +86,47 @@ export function SettingsRow({
   leading,
   labelAccessory,
   hint,
+  link,
   error,
+  errorTestID,
+  controlLayout = "intrinsic",
   children,
   testID,
 }: AppSettingsRowProps) {
-  const compact = useIsCompactFormFactor();
   const layout = useSettingsRowLayout();
-  const rowStyle = useMemo(() => [layout.row, compact && styles.compactRow], [compact, layout]);
-  const accessoryTitleStyle = useMemo(() => [layout.title, styles.accessoryLabel], [layout]);
+  const hasSubtext = Boolean(hint || link || error);
+  const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
+  const leadStyle = useMemo(
+    () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
+    [hasSubtext],
+  );
+  const hintStyle = useMemo(
+    () => (label ? layout.hint : [layout.hint, styles.hintOnly]),
+    [label, layout],
+  );
+  const controlStyle = controlLayout === "fill" ? styles.controlFluid : styles.control;
+
   return (
     <View style={rowStyle} testID={testID}>
-      {leading ? <View style={styles.leading}>{leading}</View> : null}
-      <View style={styles.label}>
-        {labelAccessory ? (
-          <View style={styles.labelRow}>
-            <Text style={accessoryTitleStyle}>{label}</Text>
-            {labelAccessory}
-          </View>
-        ) : (
-          <Text style={layout.title}>{label}</Text>
-        )}
-        {typeof hint === "string" ? <Text style={layout.hint}>{hint}</Text> : hint}
-        {error ? (
-          <Text accessibilityRole="alert" style={settingsStyles.rowError}>
-            {error}
-          </Text>
-        ) : null}
+      <View style={leadStyle}>
+        {leading ? <View style={styles.leading}>{leading}</View> : null}
+        <View style={styles.labelColumn}>
+          {label ? <SettingsRowTitle label={label} accessory={labelAccessory} /> : null}
+          {typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint}
+          {link ? (
+            <View style={styles.link}>
+              <ExternalLink {...link} />
+            </View>
+          ) : null}
+          {error ? (
+            <Text accessibilityRole="alert" style={settingsStyles.rowError} testID={errorTestID}>
+              {error}
+            </Text>
+          ) : null}
+        </View>
       </View>
       {children ? (
-        <View style={styles.control}>
+        <View style={controlStyle}>
           <ControlSizeProvider size={layout.controlSize}>{children}</ControlSizeProvider>
         </View>
       ) : null}
@@ -103,7 +134,15 @@ export function SettingsRow({
   );
 }
 
-export function SettingsSwitch({ value, onValueChange, disabled, ...row }: SettingsSwitchProps) {
+/** A switch row. App screens may pass `null` while the value is not known yet; see `Switch`. */
+export function SettingsSwitch({
+  value,
+  onValueChange,
+  disabled,
+  ...row
+}: Omit<SettingsSwitchProps, "onValueChange" | "value"> &
+  Partial<Pick<SettingsSwitchProps, "onValueChange">> &
+  AppRowExtras & { value: boolean | null }) {
   return (
     <SettingsRow {...row}>
       <Switch
@@ -175,7 +214,6 @@ export function SettingsInput({
   ref,
   ...row
 }: SettingsInputProps & AppRowExtras) {
-  const compact = useIsCompactFormFactor();
   const input = useRef<EditingTextInputHandle>(null);
   useImperativeHandle(
     ref,
@@ -188,7 +226,7 @@ export function SettingsInput({
     [],
   );
   return (
-    <SettingsRow {...row}>
+    <SettingsRow controlLayout="fill" {...row}>
       <FormTextInput
         ref={input}
         initialValue={initialValue}
@@ -197,14 +235,17 @@ export function SettingsInput({
         editable={!disabled}
         secureTextEntry={secureTextEntry}
         accessibilityLabel={row.label}
-        size={compact ? "md" : undefined}
-        style={styles.input}
       />
     </SettingsRow>
   );
 }
 
-export function SettingsAction({ actionLabel, onPress, disabled, ...row }: SettingsActionProps) {
+export function SettingsAction({
+  actionLabel,
+  onPress,
+  disabled,
+  ...row
+}: SettingsActionProps & AppRowExtras) {
   return (
     <SettingsRow {...row}>
       <Button variant="outline" onPress={onPress} disabled={disabled}>
@@ -215,19 +256,38 @@ export function SettingsAction({ actionLabel, onPress, disabled, ...row }: Setti
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // A control that wraps under the label gets space above it. Across the row, the leading slot and
-  // the label already carry their own margins, so a column gap would double them.
-  compactRow: { flexWrap: "wrap", rowGap: theme.spacing[3] },
-  // The same leading slot as `SettingsRowHeader`, so icons and labels share rails across row kinds.
-  leading: { marginRight: theme.spacing[3], alignItems: "center", justifyContent: "center" },
-  label: { flexGrow: 1, flexShrink: 1, flexBasis: 160, marginRight: theme.spacing[3] },
-  labelRow: {
-    flexDirection: "row",
+  // Pure Yoga/CSS Flexbox wrapping driven by content and control geometry (no viewport breakpoints,
+  // no onLayout measurement loops). Gaps replace label margins so wrapped rows stay aligned to both
+  // card rails.
+  adaptiveRow: {
     flexWrap: "wrap",
-    alignItems: "center",
-    gap: theme.spacing[2],
+    columnGap: theme.spacing[3],
+    rowGap: theme.spacing[3],
   },
-  accessoryLabel: { flexShrink: 1, minWidth: 0 },
-  control: { flexShrink: 1, maxWidth: "100%" },
-  input: { minWidth: 180 },
+  // Atomic [leading, labelColumn] group so a leading icon never splits from its label on wrap.
+  // `flexGrow: 999` vs `controlFluid`'s `flexGrow: 1` keeps inline fluid inputs at their basis
+  // width on wide cards while allowing wrapped fluid inputs to fill 100% of line 2.
+  lead: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    flexGrow: 999,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  leadPlain: { flexBasis: 100 },
+  leadHinted: { flexBasis: 120 },
+  // The same leading slot as `SettingsRowHeader`, so icons and labels share rails across row kinds.
+  leading: { flexShrink: 0, alignItems: "center", justifyContent: "center" },
+  labelColumn: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
+  hintOnly: { marginTop: 0 },
+  link: { alignItems: "flex-start", marginTop: theme.spacing[1] },
+  control: { flexGrow: 0, flexShrink: 1, minWidth: 0, maxWidth: "100%" },
+  controlFluid: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 240,
+    minWidth: 0,
+    maxWidth: "100%",
+  },
 }));

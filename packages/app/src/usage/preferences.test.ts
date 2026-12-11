@@ -128,3 +128,53 @@ it("reads old selections without losing display or host and preserves an explici
     ).toEqual({ ...DEFAULT_USAGE_PREFERENCES, displayAs: "remaining", serverId: "host", pins });
   }
 });
+
+describe("balance pins", () => {
+  const codexCredits = { sourceId: "codex", balanceId: "credits" };
+  const reports = [
+    {
+      id: "codex:default",
+      sourceId: "codex",
+      sourceLabel: "Codex",
+      account: {},
+      fetchedAt: "2026-10-02T00:00:00Z",
+      report: {
+        status: "available" as const,
+        windows: [{ id: "weekly", label: "Weekly", summary: true, usedPct: 12 }],
+        balances: [
+          { id: "credits", label: "Credits", remaining: 420, unit: "credits" as const },
+          { id: "weekly", label: "Weekly spend", used: 3, unit: "usd" as const },
+        ],
+      },
+    },
+  ];
+
+  it("pins a balance beside the default windows and unpins it again", () => {
+    const pinned = toggleUsagePin({
+      preferences: DEFAULT_USAGE_PREFERENCES,
+      pin: codexCredits,
+      reports,
+    });
+
+    expect(pinned.pins).toEqual([codexWeekly, codexCredits]);
+    expect(isUsagePinned(pinned, codexCredits, reports)).toBe(true);
+    expect(isUsagePinned(DEFAULT_USAGE_PREFERENCES, codexCredits, reports)).toBe(false);
+
+    const unpinned = toggleUsagePin({ preferences: pinned, pin: codexCredits, reports });
+    expect(unpinned.pins).toEqual([codexWeekly]);
+  });
+
+  it("never mistakes a balance pin for a window pin with the same id", () => {
+    const preferences = { ...DEFAULT_USAGE_PREFERENCES, pins: [codexWeekly] };
+
+    expect(isUsagePinned(preferences, { sourceId: "codex", balanceId: "weekly" }, reports)).toBe(
+      false,
+    );
+  });
+
+  it("saves and reads balance pins beside saved window pins", () => {
+    const saved = { ...DEFAULT_USAGE_PREFERENCES, pins: [codexWeekly, codexCredits] };
+
+    expect(UsagePreferencesSchema.parse(JSON.parse(JSON.stringify(saved)))).toEqual(saved);
+  });
+});

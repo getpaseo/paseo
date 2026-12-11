@@ -3,6 +3,7 @@ import type {
   AgentToolDefinition,
   AgentToolResult,
   PluginHookContext,
+  PluginNotifications,
   PluginSessionOpenRequest,
   PluginHookAgent,
 } from "@getpaseo/plugin/server";
@@ -27,9 +28,46 @@ export type SessionOpenWireRequest = Omit<PluginSessionOpenRequest, "tools"> & {
   tools: AgentToolMetadata[];
 };
 
-export interface PluginAgentToolsRuntime {
-  isToolPluginAvailable(pluginId: string, pluginInstanceId: string): boolean;
-  detachTools(agentId: string): void;
+export type PluginSessionOpenResult = SessionOpenWireRequest & {
+  tools: AttachedAgentTool[];
+  mcpServerOwners: Record<string, string>;
+};
+
+/** What an open request says about the agent that can change while its session runs. Plugins cannot change it. */
+export type SessionOpenAgentFacts = Pick<
+  SessionOpenWireRequest,
+  "workspaceId" | "title" | "background" | "labels" | "metadata"
+>;
+
+export interface PluginSessionRefreshOptions {
+  /** Tool names a refreshed plugin tool must not take, beyond the tools other plugins attached. */
+  reservedToolNames(): Promise<ReadonlySet<string>>;
+  /** The agent as it is now, so a rerun callback sees what a reopen would show it. */
+  agentFacts(): Promise<SessionOpenAgentFacts>;
+}
+
+/** What the agent manager asks of plugins about a session: its open, its attached tools, and their calls. */
+export interface PluginSessionsRuntime {
+  /**
+   * Runs every `agent.open.before` callback for a session open and records what each plugin attached. The result
+   * replaces the running session's record once `sessionLaunched` reports that its provider launch took over.
+   */
+  openSession(request: SessionOpenWireRequest): Promise<PluginSessionOpenResult>;
+  /** The provider session launched with the last open's result. */
+  sessionLaunched(agentId: string): void;
+  /** The last open's result did not launch; the session still running keeps its tools. */
+  sessionLaunchFailed(agentId: string): void;
+  /**
+   * Reruns the open of only the plugins that changed since the session opened, swaps in their tools, and reports
+   * whether the session must reopen to apply the rest.
+   */
+  refreshSession(
+    agentId: string,
+    options: PluginSessionRefreshOptions,
+  ): Promise<{ stale: boolean }>;
+  /** The session's tools from running plugin instances. */
+  sessionTools(agentId: string): readonly AttachedAgentTool[];
+  closeSession(agentId: string): void;
   callTool(
     pluginId: string,
     pluginInstanceId: string,
@@ -82,13 +120,15 @@ export class PluginAgentTools {
     this.agents.clear();
   }
 
-  async call(
-    requestId: string,
-    agent: PluginHookAgent,
-    name: string,
-    input: unknown,
-    paseo: PluginHookContext["paseo"],
-  ): Promise<AgentToolResult> {
+  async call(options: {
+    requestId: string;
+    agent: PluginHookAgent;
+    name: string;
+    input: unknown;
+    paseo: PluginHookContext["paseo"];
+    notifications: PluginNotifications;
+  }): Promise<AgentToolResult> {
+    const { requestId, agent, name, input, paseo, notifications } = options;
     const controller = new AbortController();
     this.calls.set(requestId, { agentId: agent.id, controller });
     try {
@@ -96,7 +136,12 @@ export class PluginAgentTools {
       if (!tool) throw new Error(`Agent tool not attached: ${name}`);
       const parsed = await tool.input.parseAsync(input);
       controller.signal.throwIfAborted();
-      const result = await tool.execute(parsed, { agent, paseo, signal: controller.signal });
+      const result = await tool.execute(parsed, {
+        agent,
+        paseo,
+        notifications,
+        signal: controller.signal,
+      });
       controller.signal.throwIfAborted();
       return result;
     } catch (error) {

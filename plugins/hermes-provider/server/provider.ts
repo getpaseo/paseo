@@ -20,6 +20,7 @@ export function createHermesProvider(): ProviderRegistration {
             description: "Approve tool requests without asking.",
             icon: "ShieldOff",
             colorTier: "dangerous",
+            permissionTier: "dangerous",
           },
           nativeMode: "ask",
         },

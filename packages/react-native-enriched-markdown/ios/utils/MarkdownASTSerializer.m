@@ -142,7 +142,7 @@ static void appendTableMarkdown(MarkdownASTNode *node, NSMutableString *buffer)
         continue;
       NSMutableArray<NSString *> *cells = [NSMutableArray arrayWithCapacity:row.children.count];
       for (MarkdownASTNode *cell in row.children) {
-        [cells addObject:markdownFromASTNodeChildren(cell)];
+        [cells addObject:markdownFromTableCell(cell)];
       }
       [buffer appendFormat:@"| %@ |\n", [cells componentsJoinedByString:@" | "]];
       if (!headerDone) {
@@ -194,6 +194,9 @@ static void appendListMarkdown(MarkdownASTNode *node, NSMutableString *buffer, B
     NSString *indent = [@"" stringByPaddingToLength:prefix.length withString:@" " startingAtIndex:0];
     for (NSUInteger l = 0; l < lines.count; l++) {
       [buffer appendString:(l == 0) ? prefix : indent];
+      if (l == 0 && [item.attributes[@"isTask"] isEqualToString:@"true"]) {
+        [buffer appendString:[item.attributes[@"taskChecked"] isEqualToString:@"true"] ? @"[x] " : @"[ ] "];
+      }
       [buffer appendString:lines[l]];
       [buffer appendString:@"\n"];
     }
@@ -318,13 +321,23 @@ NSString *markdownFromASTNode(MarkdownASTNode *node)
   return [buffer copy];
 }
 
-NSString *markdownFromASTNodeChildren(MarkdownASTNode *node)
+NSString *markdownFromTableCell(MarkdownASTNode *cell)
+{
+  if (!cell)
+    return @"";
+  NSMutableString *buffer = [NSMutableString string];
+  serializeChildren(cell, buffer);
+  return [buffer stringByReplacingOccurrencesOfString:@"\\\n" withString:@"<br>"];
+}
+
+NSString *markdownFromBlockquoteBody(MarkdownASTNode *node)
 {
   if (!node)
     return @"";
-  NSMutableString *buffer = [NSMutableString string];
-  serializeChildren(node, buffer);
-  return [buffer copy];
+
+  NSMutableString *body = [NSMutableString string];
+  serializeBlockChildren(node, body);
+  return [body stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
 }
 
 NSString *markdownFromBlockquoteNode(MarkdownASTNode *node)
@@ -342,11 +355,7 @@ NSString *markdownFromBlockquoteNode(MarkdownASTNode *node)
     [result appendFormat:@"> [!%@]\n", [type uppercaseString]];
   }
 
-  NSMutableString *body = [NSMutableString string];
-  serializeBlockChildren(node, body);
-
-  NSString *trimmed = [body stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
-  NSArray<NSString *> *lines = [trimmed componentsSeparatedByString:@"\n"];
+  NSArray<NSString *> *lines = [markdownFromBlockquoteBody(node) componentsSeparatedByString:@"\n"];
   for (NSString *line in lines) {
     [result appendString:@"> "];
     [result appendString:line];

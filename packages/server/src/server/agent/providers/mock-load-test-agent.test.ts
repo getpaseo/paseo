@@ -122,6 +122,28 @@ describe("MockLoadTestAgentClient", () => {
     expect(events.at(-1)).toMatchObject({ type: "turn_completed", provider: "mock" });
   });
 
+  test("a background shell command outlives the turn that started it", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({ provider: "mock", cwd: process.cwd() });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    const run = session.run("Please start a background shell command for 5000ms.");
+    await vi.advanceTimersByTimeAsync(1);
+    await run;
+
+    const types = events.map((event) =>
+      event.type === "background_work" ? `background_work:${event.items?.length}` : event.type,
+    );
+    expect(types.indexOf("background_work:1")).toBeGreaterThan(-1);
+    expect(types.indexOf("background_work:1")).toBeLessThan(types.indexOf("turn_completed"));
+    expect(types.at(-1)).toBe("turn_completed");
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(events.at(-1)).toMatchObject({ type: "background_work", items: [] });
+  });
+
   test("can withhold the provider user-message echo until an immediate interrupt", async () => {
     vi.useFakeTimers();
     const client = new MockLoadTestAgentClient();
@@ -507,6 +529,68 @@ describe("MockLoadTestAgentClient", () => {
     unsubscribe();
   });
 
+  test("closes each code block in two arrivals with a pause after the first backtick", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "e2e-fast-stream",
+    });
+    const deltas: string[] = [];
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "timeline" && event.item.type === "assistant_message") {
+        deltas.push(event.item.text);
+      }
+    });
+
+    const resultPromise = session.run("Stream a code block with a split closing fence.");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(deltas).toEqual([expect.stringContaining("```ts\n"), "`"]);
+    // The lone backtick is all there is for most of the pause.
+    await vi.advanceTimersByTimeAsync(600);
+    expect(deltas.at(-1)).toBe("`");
+    await vi.runAllTimersAsync();
+
+    const finalText = deltas.join("");
+    await expect(resultPromise).resolves.toMatchObject({ finalText, canceled: false });
+    expect(finalText.match(/^```$/gm)).toHaveLength(2);
+    expect(deltas.filter((delta) => delta === "`")).toHaveLength(2);
+    unsubscribe();
+  });
+
+  test("holds one running tool call with no other activity for the requested time", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "e2e-fast-stream",
+    });
+    const activity: string[] = [];
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type !== "timeline") {
+        activity.push(event.type);
+      } else if (event.item.type === "tool_call") {
+        activity.push(`tool_call:${event.item.status}`);
+      } else {
+        activity.push(event.item.type);
+      }
+    });
+
+    const resultPromise = session.run("Hold a running shell tool call for 60000ms.");
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(activity).toEqual(["turn_started", "user_message", "tool_call:running"]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(resultPromise).resolves.toMatchObject({
+      finalText: "Held command completed.",
+      canceled: false,
+    });
+    expect(activity.slice(3, 5)).toEqual(["tool_call:completed", "assistant_message"]);
+    unsubscribe();
+  });
+
   test("agent manager coalesces adjacent assistant tokens into fewer messages", async () => {
     vi.useFakeTimers();
     const workdir = mkdtempSync(join(tmpdir(), "paseo-mock-load-test-"));
@@ -535,7 +619,7 @@ describe("MockLoadTestAgentClient", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await resultPromise;
 
-      const timeline = manager.getTimeline(agent.id);
+      const timeline = await manager.getTimeline(agent.id);
       const assistantMessages = timeline.filter((item) => item.type === "assistant_message");
       const toolCalls = timeline.filter((item) => item.type === "tool_call");
 

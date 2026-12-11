@@ -4,10 +4,16 @@ import { copyFile, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TestInfo } from "@playwright/test";
+import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
+import { loadProtocolSchemas } from "../support/helpers/daemon-client-loader";
 import { expect, test, type Page } from "../support/fixtures";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { addConnectedHostAndReload } from "../support/helpers/hosts";
 import { ImportSessionFlow } from "../support/helpers/import-session";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
   connectNewWorkspaceDaemonClient,
+  loadSessionMessageReaders,
   openProjectViaDaemon,
   type OpenedProject,
 } from "../support/helpers/new-workspace";
@@ -20,16 +26,22 @@ const SCREENSHOT_DIRECTORY = path.join(
 const claudeConfigDirectory = mkdtempSync(path.join(tmpdir(), "paseo-import-flow-claude-"));
 const brokenProvider = "broken-acp";
 
+const disabledProviders = {
+  codex: { enabled: false },
+  copilot: { enabled: false },
+  omp: { enabled: false },
+  opencode: { enabled: false },
+  pi: { enabled: false },
+  antigravity: { enabled: false },
+  muse: { enabled: false },
+};
+
 test.use({
   e2eDaemonConfig: {
     version: 1,
     agents: {
       providers: {
-        codex: { enabled: false },
-        copilot: { enabled: false },
-        omp: { enabled: false },
-        opencode: { enabled: false },
-        pi: { enabled: false },
+        ...disabledProviders,
         [brokenProvider]: {
           extends: "acp",
           label: "Broken ACP",
@@ -124,6 +136,77 @@ test.afterAll(async () => {
   await rm(claudeConfigDirectory, { recursive: true, force: true });
 });
 
+test("a new search starts at page one without requesting the previous larger page", async ({
+  page,
+}) => {
+  const requests = await recordClaudeListRequests(page);
+  const flow = new ImportSessionFlow(page);
+  await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 800 });
+  await flow.openGlobally();
+  requests.length = 0;
+  await flow.search("INVOICE");
+  expect(requests.map(({ query, limit }) => ({ query, limit }))).toEqual([
+    { query: "INVOICE", limit: 15 },
+  ]);
+  await flow.resetSearch();
+  await flow.loadMore();
+  requests.length = 0;
+  await flow.search("invoice");
+  expect(requests.map(({ query, limit }) => ({ query, limit }))).toEqual([
+    { query: "invoice", limit: 15 },
+  ]);
+});
+
+test("Show all starts at page one after loading a larger workspace page", async ({ page }) => {
+  const directory = path.join(
+    claudeConfigDirectory,
+    "projects",
+    scenario.projectRoot.replace(/[^a-zA-Z0-9]/g, "-"),
+  );
+  const fixturePaths: string[] = [];
+  try {
+    for (let index = 0; index < 20; index++) {
+      const id = `fixture-pagination-${index}`;
+      const file = path.join(directory, `${id}.jsonl`);
+      fixturePaths.push(file);
+      const record = {
+        type: "user",
+        uuid: `${id}-user`,
+        sessionId: id,
+        cwd: scenario.projectRoot,
+        message: { role: "user", content: `Pagination fixture ${index}` },
+      };
+      await writeFile(file, `${JSON.stringify(record)}\n`);
+    }
+    const requests = await recordClaudeListRequests(page);
+    const flow = new ImportSessionFlow(page);
+    await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 800 });
+    await flow.openFromWorkspaceHeader();
+    requests.length = 0;
+    await flow.showAll();
+    const rows = page.locator('[data-testid^="import-session-session-claude-"]');
+    await expect(rows.first()).toBeVisible();
+    await expect(page.getByTestId("import-session-load-more")).toBeVisible();
+    await expect(page.getByRole("progressbar")).toHaveCount(0);
+    expect(requests.map(({ cwd, limit }) => ({ cwd, limit }))).toEqual([
+      { cwd: undefined, limit: 15 },
+    ]);
+    await flow.close();
+    await flow.openFromWorkspaceHeader();
+    await page.getByTestId("import-session-load-more").click();
+    await expect(page.getByTestId("import-session-load-more")).toHaveCount(0);
+    await expect(page.getByRole("progressbar")).toHaveCount(0);
+    requests.length = 0;
+    await flow.showAll();
+    await expect(rows.first()).toBeVisible();
+    await expect(page.getByTestId("import-session-load-more")).toBeVisible();
+    await expect(page.getByRole("progressbar")).toHaveCount(0);
+    expect(requests).toEqual([]);
+  } finally {
+    await Promise.all(fixturePaths.map((file) => rm(file, { force: true })));
+  }
+});
+
 test("an open Import Session row keeps its age current", async ({ page }) => {
   await page.clock.install({ time: scenario.importSessionTimestamp + 60_000 });
   const flow = new ImportSessionFlow(page);
@@ -134,6 +217,169 @@ test("an open Import Session row keeps its age current", async ({ page }) => {
   await expect(row).toContainText("1m ago");
   await page.clock.fastForward("03:00");
   await expect(row).toContainText("4m ago");
+});
+
+test("shows listing failure details beside healthy sessions and retries the failed provider", async ({
+  page,
+}, testInfo) => {
+  const frames = await loadSessionMessageReaders();
+  const requests: FetchRecentProviderSessionsRequestMessage[] = [];
+  const completed = new Set<string>();
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      const request = frames.client(payload);
+      if (request?.type === "fetch_recent_provider_sessions_request") {
+        requests.push(request);
+      }
+    });
+    socket.on("framereceived", ({ payload }) => {
+      const response = frames.server(payload);
+      if (response?.type === "fetch_recent_provider_sessions_response") {
+        completed.add(response.payload.requestId);
+      }
+    });
+  });
+  const flow = new ImportSessionFlow(page);
+  for (const width of [1280, 390]) {
+    await flow.openWorkspace(scenario.project.workspaceId, { width, height: 844 });
+    await flow.openGlobally();
+    await flow.expectProviderError("Broken ACP");
+    const healthySession = page.getByTestId(
+      `import-session-session-claude-${scenario.importSessionId}`,
+    );
+    await expect(healthySession).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`listing-failure-${width}.png`) });
+    await expect(page.getByTestId("import-session-provider-errors")).toContainText(
+      "missing-agent-command",
+    );
+
+    const requestOffset = requests.length;
+    await flow.retryProvider(brokenProvider, "Broken ACP");
+    await expect
+      .poll(() => requests.slice(requestOffset).map((request) => request.providers))
+      .toEqual([[brokenProvider]]);
+    const retriedRequest = requests[requestOffset];
+    if (!retriedRequest) throw new Error("Retry did not send a provider listing request");
+    await expect.poll(() => completed.has(retriedRequest.requestId)).toBe(true);
+    await expect(page.getByTestId(`import-session-retry-${brokenProvider}`)).toBeEnabled();
+    await expect(page.getByTestId("import-session-provider-errors")).toContainText(
+      "missing-agent-command",
+    );
+    await expect(healthySession).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`listing-failure-retry-${width}.png`) });
+    await flow.close();
+  }
+});
+
+test("keeps a request timeout visible while retrying the provider", async ({ page }) => {
+  const gate = await installDaemonWebSocketGate(page);
+  const flow = new ImportSessionFlow(page);
+  await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 844 });
+  await page.clock.install();
+
+  await test.step("the first listings time out before any response reaches the sheet", async () => {
+    gate.setServerMessageSuppressed("fetch_recent_provider_sessions_response", true);
+    await flow.openFromWorkspaceHeader();
+    await expect
+      .poll(() => gate.getClientRequestCount("fetch_recent_provider_sessions_request"))
+      .toBeGreaterThanOrEqual(2);
+    await page.clock.fastForward(101_000);
+    await flow.expectProviderError("Claude");
+    await flow.expectProviderRequestTimeout();
+    gate.setServerMessageSuppressed("fetch_recent_provider_sessions_response", false);
+  });
+
+  await test.step("Retry keeps the timeout visible until Claude replies", async () => {
+    gate.holdNextClientRequest("fetch_recent_provider_sessions_request");
+    await flow.startProviderRetry("claude");
+    await gate.waitForHeldClientRequest();
+    await flow.expectProviderRetryPending("claude");
+    await flow.expectProviderError("Claude");
+    await flow.expectProviderRequestTimeout();
+    gate.releaseHeldClientRequest();
+
+    await flow.expectProviderRecovered("Claude");
+    await flow.expectRows({ first: [scenario.importSessionId] });
+    await flow.expectProviderError("Broken ACP");
+  });
+});
+
+test("Import Session keeps listings tied to their host during a switch and a pending import", async ({
+  page,
+}) => {
+  const secondaryHost = await startIsolatedHostDaemon("import-session-secondary", {
+    config: {
+      agents: {
+        providers: {
+          ...disabledProviders,
+          claude: { enabled: false },
+          [brokenProvider]: {
+            extends: "acp",
+            label: "Broken ACP",
+            command: ["missing-secondary-command", "acp"],
+          },
+        },
+      },
+    },
+  });
+  try {
+    const gate = await installDaemonWebSocketGate(page);
+    const flow = new ImportSessionFlow(page);
+    await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 844 });
+    await addConnectedHostAndReload(page, {
+      serverId: secondaryHost.serverId,
+      port: secondaryHost.port,
+      label: "Second import host",
+      primaryLabel: "First import host",
+    });
+
+    await flow.chooseHostForImport("First import host");
+    await expect(page.getByText(/missing-agent-command/)).toBeVisible();
+    await flow.close();
+
+    await flow.chooseHostForImport("Second import host");
+    await expect(page.getByText(/missing-secondary-command/)).toBeVisible();
+    await expect(page.getByText(/missing-agent-command/)).toHaveCount(0);
+    await flow.close();
+
+    await test.step("returning to the original host omits the session imported during the switch", async () => {
+      const sessionId = "fixture-root-04";
+      await flow.chooseHostForImport("First import host");
+      gate.holdNextClientRequest("import_agent_request");
+      await flow.startImport(sessionId);
+      await gate.waitForHeldClientRequest();
+
+      await flow.close();
+      await flow.chooseHostForImport("Second import host");
+      await flow.expectProviderError("Broken ACP");
+      gate.releaseHeldClientRequest();
+      await flow.expectClosed();
+
+      await flow.chooseHostForImport("First import host");
+      await flow.revealSession("fixture-worktree");
+      await flow.expectSessionUnavailable(sessionId);
+      await flow.close();
+      await flow.expectTranscript("Review fixture item 4", "Fixture response 4");
+    });
+  } finally {
+    await secondaryHost.close();
+  }
+});
+
+test("New workspace imports a session into a new workspace beside the one open at its directory", async ({
+  page,
+}, testInfo) => {
+  const flow = new ImportSessionFlow(page);
+  await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 844 });
+
+  await flow.openGlobally();
+  await flow.importSession("fixture-root-07");
+
+  await flow.expectImportedIntoNewWorkspace({
+    existingWorkspaceId: scenario.project.workspaceId,
+    userText: "Review fixture item 7",
+  });
+  await page.screenshot({ path: testInfo.outputPath("new-workspace-import.png") });
 });
 
 test("captures the compact import-session journey", async ({ page }, testInfo) => {
@@ -229,6 +475,27 @@ test("captures the desktop import sheet and command-center entry", async ({ page
   });
 });
 
+async function recordClaudeListRequests(
+  page: Page,
+): Promise<FetchRecentProviderSessionsRequestMessage[]> {
+  const { WSSessionInboundSchema } = await loadProtocolSchemas();
+  const requests: FetchRecentProviderSessionsRequestMessage[] = [];
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      const frame = WSSessionInboundSchema.safeParse(JSON.parse(payload));
+      if (!frame.success) return;
+      const message = frame.data.message;
+      if (
+        message.type === "fetch_recent_provider_sessions_request" &&
+        message.providers?.includes("claude")
+      ) {
+        requests.push(message);
+      }
+    });
+  });
+  return requests;
+}
 test("large import lists keep mounted rows bounded and remain scrollable", async ({
   page,
 }, testInfo) => {
@@ -378,7 +645,13 @@ async function seedClaudeSessions(input: {
   unrelatedDirectory: string;
   importSessionId: string;
 }): Promise<number> {
-  const sessions = [
+  const sessions: {
+    cwd: string;
+    id: string;
+    title: string;
+    prompt: string;
+    answer?: string;
+  }[] = [
     {
       cwd: input.projectRoot,
       id: input.importSessionId,
@@ -403,6 +676,7 @@ async function seedClaudeSessions(input: {
       id: `fixture-root-${String(index + 1).padStart(2, "0")}`,
       title: `Root session ${String(index + 1).padStart(2, "0")}`,
       prompt: index === 7 ? "Investigate invoice rendering" : `Review fixture item ${index + 1}`,
+      ...(index === 3 ? { answer: "Fixture response 4" } : {}),
     })),
   ];
   const newest = Date.now() - 60_000;

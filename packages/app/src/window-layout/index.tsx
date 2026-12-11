@@ -1,12 +1,11 @@
 import type { ReactNode } from "react";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { WindowInsetsContext } from "./context";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 
 export { useWindowLayout } from "./context";
 export { WindowLayoutActions, WindowLayoutActionsHost } from "./actions";
 export { WindowLayoutSurface, WindowLayoutDivisionGap } from "./surface";
 export { useTopBand } from "./context";
-export { WindowSafeArea } from "./window-safe-area";
+export { WindowSafeArea, useWindowSafeAreaInsets } from "./window-safe-area";
 export {
   resolveDesktopDivisionLayout,
   resolveWorkspaceActionPlacement,
@@ -15,6 +14,5 @@ export {
 export type { DesktopDivisionLayout, TopBand, WindowLayout, WindowLayoutRect } from "./model";
 
 export function WindowLayoutProvider({ children }: { children: ReactNode }) {
-  const insets = useSafeAreaInsets();
-  return <WindowInsetsContext.Provider value={insets}>{children}</WindowInsetsContext.Provider>;
+  return <ViewportProvider>{children}</ViewportProvider>;
 }

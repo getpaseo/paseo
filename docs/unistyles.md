@@ -52,6 +52,12 @@ const ThemedBlur = withUnistyles(BlurView);
 
 There is no escape hatch. If none of (1)–(3) fit, the problem is upstream — fix it there or file an issue. The hook is not on the table.
 
+## Native Stylesheets Are Theme-Only
+
+Do not use Unistyles breakpoint objects (`{ xs: ..., md: ... }`) or runtime geometry (`rt.screen`, `rt.insets`, `UnistylesRuntime.breakpoint`) in native `StyleSheet.create` definitions or render logic. Unistyles propagates breakpoint and inset updates on a separate native clock from `ViewportProvider` (`packages/app/src/shell-layout/`), producing multi-frame jumps during rotation and fold/unfold.
+
+Read responsive layout and safe areas from `useShellLayout()`, `useIsCompactFormFactor()`, `useViewportSnapshot()`, or `readCurrentViewportSnapshot()` (for non-hook reads). `packages/app/src/styles/unistyles-native-breakpoints.test.ts` fails CI if any native stylesheet registers breakpoint or runtime-geometry dependencies.
+
 ## How Updates Propagate
 
 For standard React Native components, the [Unistyles Babel plugin](https://www.unistyl.es/v3/other/babel-plugin) rewrites imports such as `View`, `Text`, `Pressable`, and `ScrollView` to Unistyles-aware component factories. On native, those factories borrow the component ref and register the `style` prop with the ShadowRegistry. The upstream ["Why my view doesn't update?"](https://www.unistyl.es/v3/guides/why-my-view-doesnt-update) guide describes this as the ShadowTree update path that avoids unnecessary React re-renders.
@@ -86,7 +92,7 @@ mounts—never at module evaluation time.
 
 ## Dynamic Pixel Styles On Web
 
-Avoid feeding changing pixel values such as `{ top, left }`, `{ maxHeight }`, or `{ minWidth }` into the `style` prop of Unistyles-managed React Native components on web. The web runtime hashes each distinct style object by value and appends a CSS rule to `#unistyles-web`; those rules are not reclaimed during the page lifetime, so pointer-driven positioning can turn into steady stylesheet growth.
+Avoid feeding changing pixel values such as `{ top, left }`, `{ maxHeight }`, or `{ minWidth }` into the `style` prop of Unistyles-managed React Native components on web. The web runtime hashes each distinct style object by value and inserts a CSS rule into `#unistyles-web` for it, then deletes the rule when the last element using it unmounts. Pointer-driven positioning turns into a rule insert and delete per move.
 
 Use the inline style escape hatch below for high-churn values. Do not split a component into plain/web/native variants just to keep one measured value out of the CSS registry. Raw DOM wrappers are reserved for real DOM infrastructure, such as terminal hosts, virtualized web rows, or third-party drag wrappers.
 
@@ -224,6 +230,7 @@ Quick confirmation in DevTools console:
 ```js
 [...document.styleSheets]
   .flatMap((s) => [...(s.cssRules || [])])
+  .flatMap((r) => (r.cssRules ? [...r.cssRules] : [r]))
   .map((r) => r.cssText)
   .filter((t) => t.includes("unistyles") && t.includes("> *"));
 ```
@@ -277,7 +284,7 @@ Do not import `theme` from `@/styles/theme` for live UI colors. That export is a
 Wrap the icon (or other leaf component) with `withUnistyles` instead, so only that node re-renders when the theme changes:
 
 ```tsx
-import { ChevronDown } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
@@ -365,6 +372,14 @@ CSS variables then follow the OS theme while `withUnistyles` props retain the ol
 colors. Keep this patch until upstream reads the scheme through separate lists.
 The desktop browser E2E checks both transition directions in an isolated Electron
 process, because Playwright's focus emulation prevents real hidden-page behavior.
+
+The stylesheet patch backports upstream PR #1354 (3.8.0). Unistyles 3.2.4 rewrote
+the whole text of `#unistyles-web` whenever a class was added or removed, and
+the browser then restyled the entire document: about 5 ms each time, several
+times for one hover card. The backport changes one CSSOM rule per class instead.
+The tag therefore has no text; read its rules through `sheet.cssRules`. Classes
+without a media query sit inside an `@media all` group. Assert on the stylesheet
+in E2E with `packages/app/e2e/support/helpers/shared-stylesheet.ts`.
 
 Register every dependency patch in `scripts/postinstall-patches.mjs`. A file in
 `patches/` is inert unless that script knows which installed package activates

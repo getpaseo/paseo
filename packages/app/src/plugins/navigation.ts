@@ -1,16 +1,98 @@
 import { buildPluginSettingsRoute } from "./settings/routes";
 import { router } from "expo-router";
-import type { PluginPanelLocation } from "@getpaseo/plugin/client";
+import { useCallback } from "react";
+import type {
+  PluginOpenScreenInput,
+  PluginPanelLocation,
+  PluginScreenParams,
+} from "@getpaseo/plugin/client";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { pluginScreensHostKey, rememberPluginContributionHost } from "./contribution-host";
 import { buildPluginSurfaceRoute } from "./routes";
+import { parsePluginOpenScreenInput } from "./surface-contribution";
+import type { InstalledPlugin } from "./types";
 import type { PluginNavigation } from "./actions";
 
-export function createPluginNavigation(input: {
+function pushPluginScreenRoute(input: {
   serverId: string;
-  workspaceId: string | null;
-}): PluginNavigation {
+  pluginId: string;
+  screenId: string;
+  params?: PluginScreenParams;
+  navigate?: (route: string) => void;
+  rememberHost?: (contributionId: string, serverId: string) => void;
+}): void {
+  const {
+    serverId,
+    pluginId,
+    screenId,
+    params,
+    navigate,
+    rememberHost = rememberPluginContributionHost,
+  } = input;
+  rememberHost(pluginScreensHostKey(pluginId), serverId);
+  usePanelStore.getState().showMobileAgent();
+  const route = buildPluginSurfaceRoute(
+    serverId,
+    pluginId,
+    { kind: "surface", id: screenId },
+    params,
+  );
+  if (navigate) {
+    navigate(route);
+  } else {
+    router.push(route);
+  }
+}
+
+export function openPluginScreen(input: {
+  plugin: InstalledPlugin;
+  screen: PluginOpenScreenInput;
+  beforeNavigate?: () => void;
+  navigate?: (route: string) => void;
+  rememberHost?: (contributionId: string, serverId: string) => void;
+}): void {
+  const { plugin, screen, beforeNavigate, navigate, rememberHost } = input;
+  const { screenId, params } = parsePluginOpenScreenInput(plugin, screen);
+  beforeNavigate?.();
+  pushPluginScreenRoute({
+    serverId: plugin.serverId,
+    pluginId: plugin.id,
+    screenId,
+    params,
+    navigate,
+    rememberHost,
+  });
+}
+
+export function usePluginOpenScreen(
+  plugin: InstalledPlugin | null,
+): (input: PluginOpenScreenInput) => void {
+  return useCallback(
+    (screen: PluginOpenScreenInput) => {
+      if (!plugin) throw new Error("Plugin is unavailable");
+      openPluginScreen({ plugin, screen });
+    },
+    [plugin],
+  );
+}
+
+export type PluginNavigationRoute = string | ReturnType<typeof buildPluginSettingsRoute>;
+
+export function createPluginNavigation(
+  input: {
+    serverId: string;
+    workspaceId: string | null;
+  },
+  deps?: {
+    navigate?: (route: PluginNavigationRoute) => void;
+    rememberHost?: (contributionId: string, serverId: string) => void;
+  },
+): PluginNavigation {
   const { serverId, workspaceId } = input;
+  const navigate = deps?.navigate;
+  const rememberHost = deps?.rememberHost;
   function placement(location: PluginPanelLocation) {
     if (location !== "explorer") return undefined;
     if (!workspaceId) throw new Error("No active workspace");
@@ -21,28 +103,54 @@ export function createPluginNavigation(input: {
   }
   return {
     openSettings(pluginId, screenId) {
-      router.push(buildPluginSettingsRoute(serverId, pluginId, screenId));
+      usePanelStore.getState().showMobileAgent();
+      const route = buildPluginSettingsRoute(serverId, pluginId, screenId);
+      if (navigate) {
+        navigate(route);
+      } else {
+        router.push(route);
+      }
     },
     openSurface(pluginId, surfaceId, params) {
-      router.push(
-        buildPluginSurfaceRoute(serverId, pluginId, { kind: "surface", id: surfaceId }, params),
-      );
+      pushPluginScreenRoute({
+        serverId,
+        pluginId,
+        screenId: surfaceId,
+        params,
+        navigate,
+        rememberHost,
+      });
     },
-    openWorkspacePanel(pluginId, panelId, location) {
+    openWorkspacePanel(pluginId, panelId, location, resolved) {
       if (!workspaceId) throw new Error("No active workspace");
       navigateToWorkspace({
         serverId,
         workspaceId,
-        target: { kind: "plugin", pluginId, panelId, context: "workspace" },
+        target: {
+          kind: "plugin",
+          pluginId,
+          panelId,
+          context: "workspace",
+          ...(resolved?.params !== undefined ? { params: resolved.params } : {}),
+          ...(resolved?.identityKey !== undefined ? { identityKey: resolved.identityKey } : {}),
+        },
         placement: placement(location),
       });
     },
-    openAgentPanel(pluginId, panelId, agentId, location) {
+    openAgentPanel(pluginId, panelId, agentId, location, resolved) {
       if (!workspaceId) throw new Error("No active workspace");
       navigateToWorkspace({
         serverId,
         workspaceId,
-        target: { kind: "plugin", pluginId, panelId, context: "agent", agentId },
+        target: {
+          kind: "plugin",
+          pluginId,
+          panelId,
+          context: "agent",
+          agentId,
+          ...(resolved?.params !== undefined ? { params: resolved.params } : {}),
+          ...(resolved?.identityKey !== undefined ? { identityKey: resolved.identityKey } : {}),
+        },
         placement: placement(location),
       });
     },

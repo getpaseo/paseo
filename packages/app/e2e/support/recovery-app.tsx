@@ -42,7 +42,7 @@ const screens = {
   "./_layout.tsx": { default: Layout },
   "./index.tsx": { default: Startup },
   "./broken.tsx": { default: BrokenWorkspace },
-  "./open-project.tsx": { default: Picker },
+  "./new.tsx": { default: Picker },
   "./healthy.tsx": { default: HealthyWorkspace },
 };
 const context: ComponentProps<typeof RootRouter>["context"] = Object.assign(
