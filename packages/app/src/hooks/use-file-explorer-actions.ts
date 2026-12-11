@@ -12,6 +12,7 @@ import {
   expandWorkspaceExplorerPaths,
   listWorkspaceExplorerDirectory,
   normalizeWorkspaceValue,
+  reloadWorkspaceExplorerDirectoryBatch,
   revealWorkspaceExplorerEntry,
   showWorkspaceExplorerEntry,
   showWorkspaceExplorerHiddenFiles,
@@ -208,6 +209,12 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       invalidateExplorerDirectoryListings(updateExplorerState, retainedPaths),
     [updateExplorerState],
   );
+  const reloadDirectoryBatch = useCallback(
+    async (paths: readonly string[]) => {
+      if (tree) await reloadWorkspaceExplorerDirectoryBatch(tree, paths);
+    },
+    [tree],
+  );
 
   return {
     workspaceStateKey,
@@ -215,6 +222,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
     revealEntry,
     requestDirectoryListing,
     invalidateDirectoryListings,
+    reloadDirectoryBatch,
     requestFileDownloadToken,
     requestFileBytes,
     createEntry,
