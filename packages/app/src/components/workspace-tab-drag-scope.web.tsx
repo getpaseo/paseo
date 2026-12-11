@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { View, Text } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -39,6 +39,11 @@ import { acceptsWorkspaceTabDrop } from "./workspace-tab-drag-policy";
 import { WorkspaceTabDragContext } from "./workspace-tab-drag-context";
 import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
 import { getOverlayRoot } from "@/lib/overlay-root";
+import { getIsElectronRuntimeMac } from "@/constants/layout";
+import {
+  guardWorkspaceTabMouseDrag,
+  WORKSPACE_TAB_DRAG_DISTANCE,
+} from "./workspace-tab-mouse-drag";
 interface WorkspaceTabDragData {
   kind: "workspace-tab";
   paneId: string;
@@ -200,11 +205,25 @@ export function WorkspaceTabDragScope({
   const [activeDragTabId, setActiveDragTabId] = useState<string | null>(null);
   const [dropPreview, setDropPreview] = useState<SplitDropZoneHover | null>(null);
   const [tabDropPreview, setTabDropPreview] = useState<TabDropPreview | null>(null);
+  const stopMouseDragGuard = useRef<(() => void) | undefined>(undefined);
+  const handlePointerActivation = useCallback(({ event }: { event: Event }) => {
+    stopMouseDragGuard.current?.();
+    if (
+      getIsElectronRuntimeMac() &&
+      event instanceof PointerEvent &&
+      event.pointerType === "mouse"
+    ) {
+      stopMouseDragGuard.current = guardWorkspaceTabMouseDrag(window, event);
+    }
+  }, []);
+  useEffect(() => () => stopMouseDragGuard.current?.(), []);
+
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: {
-        distance: 8,
+        distance: WORKSPACE_TAB_DRAG_DISTANCE,
       },
+      onActivation: handlePointerActivation,
     }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
