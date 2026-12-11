@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="packages/website/public/logo.svg" width="64" height="64" alt="Paseo 로고">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/marks/paseo-white.svg">
+    <img src="assets/brand/marks/paseo-black.svg" width="64" height="64" alt="Paseo 로고">
+  </picture>
 </p>
 
 <h1 align="center">Paseo</h1>
