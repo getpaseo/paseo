@@ -945,9 +945,10 @@ function StatusWorkspaceRowInnerContent({
     ...dragAttributes
   } = dragHandleProps?.attributes ?? {};
 
-  const serviceSummary = showsServiceStatus
-    ? selectWorkspaceServiceSummary(workspace.scripts)
-    : null;
+  const serviceSummary = useMemo(
+    () => (showsServiceStatus ? selectWorkspaceServiceSummary(workspace.scripts) : null),
+    [showsServiceStatus, workspace.scripts],
+  );
 
   const rowSelected = isSelectionMode ? isBulkSelected : selected;
   const accessibilityState = useMemo(
