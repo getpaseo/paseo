@@ -17,6 +17,7 @@ export function commandId(): string {
 }
 
 interface PendingRequest {
+  method: string;
   resolve(value: unknown): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
@@ -147,7 +148,7 @@ export class MspConnection {
         this.pending.delete(id);
         reject(new MuseError("timeout", `Muse ${method} timed out`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { method, resolve, reject, timer });
       this.write({ jsonrpc: "2.0", id, method, params });
     });
     return schema.parse(response);
@@ -212,7 +213,12 @@ export class MspConnection {
     if (frame.error) {
       let kind = frame.error.data?.kind ?? "rpc";
       if (frame.error.code === -32020) kind = "sessionNotFound";
-      pending.reject(new MuseError(kind, frame.error.message, undefined, frame.error.data?.reason));
+      pending.reject(
+        new MuseError(kind, frame.error.message, undefined, frame.error.data?.reason, {
+          method: pending.method,
+          code: frame.error.code,
+        }),
+      );
     } else pending.resolve(frame.result);
   }
   private fail(error: MuseError): void {

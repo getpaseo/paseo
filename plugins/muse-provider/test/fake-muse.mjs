@@ -123,6 +123,10 @@ function controlResponse(frame) {
     return true;
   }
   if (process.env.MUSE_TEST_HANG === frame.method) return true;
+  if (frame.method === "usage/refresh" && process.env.MUSE_TEST_USAGE_REFRESH) {
+    respond(frame, JSON.parse(process.env.MUSE_TEST_USAGE_REFRESH));
+    return true;
+  }
   if (frame.method === "session/setReasoningEffort") {
     respond(frame, { status: "accepted", commandId: frame.params.commandId });
     return true;
