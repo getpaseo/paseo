@@ -14,6 +14,7 @@ import {
   runAlternateSendAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
+  shouldBlurComposerOnSubmit,
   stopRealtimeVoice,
 } from "./state";
 
@@ -629,5 +630,25 @@ describe("resolveComposerSubmitBehavior", () => {
     expect(resolveComposerSubmitBehavior(true, "enter", true)).toBeUndefined();
     expect(resolveComposerSubmitBehavior(true, "mod-enter", false)).toBeUndefined();
     expect(resolveComposerSubmitBehavior(false, "enter", false)).toBeUndefined();
+  });
+});
+
+describe("shouldBlurComposerOnSubmit", () => {
+  it("keeps focus on desktop runtimes regardless of hardware keyboard presence", () => {
+    expect(
+      shouldBlurComposerOnSubmit({ hasSoftwareKeyboard: false, hardwareKeyboardPresent: false }),
+    ).toBe(false);
+    expect(
+      shouldBlurComposerOnSubmit({ hasSoftwareKeyboard: false, hardwareKeyboardPresent: true }),
+    ).toBe(false);
+  });
+
+  it("keeps focus on native when a hardware keyboard is connected and blurs otherwise", () => {
+    expect(
+      shouldBlurComposerOnSubmit({ hasSoftwareKeyboard: true, hardwareKeyboardPresent: true }),
+    ).toBe(false);
+    expect(
+      shouldBlurComposerOnSubmit({ hasSoftwareKeyboard: true, hardwareKeyboardPresent: false }),
+    ).toBe(true);
   });
 });

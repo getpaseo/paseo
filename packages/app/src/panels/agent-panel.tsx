@@ -58,7 +58,8 @@ import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import { hasSoftwareKeyboard } from "@/keyboard";
+import { hasSoftwareKeyboard, useHardwareKeyboardPresent } from "@/keyboard";
+import { shouldBlurComposerOnSubmit } from "@/composer/input/state";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
 import {
@@ -1877,6 +1878,11 @@ function AgentComposer({
   placeholder,
 }: AgentComposerProps & AgentComposerSurfaceProps) {
   const isCompactFormFactor = useIsCompactFormFactor();
+  const hardwareKeyboardPresent = useHardwareKeyboardPresent();
+  const blurOnSubmit = shouldBlurComposerOnSubmit({
+    hasSoftwareKeyboard,
+    hardwareKeyboardPresent,
+  });
   const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
     COMPACT_CONTENT_WIDTH,
     { initialIsBelow: isCompactFormFactor },
@@ -1887,7 +1893,7 @@ function AgentComposer({
         agentId={agentId}
         serverId={serverId}
         workspaceId={workspaceId}
-        blurOnSubmit={hasSoftwareKeyboard}
+        blurOnSubmit={blurOnSubmit}
         isPaneFocused={isPaneFocused}
         textSource={agentInputDraft.textSource}
         onChangeText={agentInputDraft.editText}

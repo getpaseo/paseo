@@ -293,3 +293,14 @@ export function resolveComposerSubmitBehavior(
   if (!shouldSubmitOnEnter || sendShortcut !== "enter" || isWebRuntime) return undefined;
   return "submit";
 }
+
+/**
+ * Native platforms dismiss the on-screen keyboard after sending, except when a physical keyboard
+ * is attached so hardware-keyboard users can keep typing like on desktop.
+ */
+export function shouldBlurComposerOnSubmit(input: {
+  hasSoftwareKeyboard: boolean;
+  hardwareKeyboardPresent: boolean;
+}): boolean {
+  return input.hasSoftwareKeyboard && !input.hardwareKeyboardPresent;
+}

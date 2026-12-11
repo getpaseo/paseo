@@ -34,6 +34,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const {
       initialValue = "",
       onChangeText,
+      onBlur,
       onPasteImages,
       onPasteError,
       variant = isInsideBottomSheet ? "bottom-sheet" : "default",
@@ -54,6 +55,8 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     // therefore carried by the replacement's `autoFocus`, which native applies
     // once the view is attached.
     const isAwaitingReplacementRef = useRef(false);
+    const activeRevisionRef = useRef(0);
+    const preserveFocusThroughRevisionRef = useRef(-1);
     const [replacement, setReplacement] = useState({ revision: 0, autoFocus: false });
     // Fabric re-measures the Android input when its `text` prop changes. A native edit only
     // refreshes a cached spannable, and batched IME deletes (Gboard hold-to-delete) leave the
@@ -76,6 +79,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
       () => ({
         focus: () => {
           if (isAwaitingReplacementRef.current) {
+            preserveFocusThroughRevisionRef.current = activeRevisionRef.current;
             setReplacementFocus(true);
             return;
           }
@@ -90,6 +94,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         },
         blur: () => {
           if (isAwaitingReplacementRef.current) {
+            preserveFocusThroughRevisionRef.current = -1;
             setReplacementFocus(false);
             return;
           }
@@ -128,8 +133,11 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           } else {
             inputRef.current?.clear?.();
           }
+          const nextRevision = activeRevisionRef.current + 1;
+          activeRevisionRef.current = nextRevision;
+          preserveFocusThroughRevisionRef.current = autoFocus ? nextRevision : -1;
           isAwaitingReplacementRef.current = true;
-          setReplacement((current) => ({ revision: current.revision + 1, autoFocus }));
+          setReplacement({ revision: nextRevision, autoFocus });
         },
         getNativeRef: () => inputRef.current?.getNativeRef?.() ?? inputRef.current,
       }),
@@ -157,6 +165,22 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
       [onPasteError, onPasteImages],
     );
 
+    const renderedRevision = replacement.revision;
+    const handleBlur = useCallback<NonNullable<EditingTextInputProps["onBlur"]>>(
+      (event) => {
+        // Ignore a delayed unmount blur from the replaced input while the replacement is
+        // restoring focus, so Fabric's async event delivery cannot drop composer focus.
+        if (
+          renderedRevision !== activeRevisionRef.current &&
+          preserveFocusThroughRevisionRef.current === activeRevisionRef.current
+        ) {
+          return;
+        }
+        onBlur?.(event);
+      },
+      [onBlur, renderedRevision],
+    );
+
     const autoFocus = replacement.revision === 0 ? props.autoFocus : replacement.autoFocus;
 
     if (onPasteImages || onPasteError) {
@@ -167,6 +191,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           key={replacement.revision}
           ref={assignInputRef as React.Ref<PasteTextInputInstance>}
           defaultValue={textRef.current}
+          onBlur={onBlur ? handleBlur : undefined}
           onChangeText={handleChangeText}
           onPaste={handlePaste}
         />
@@ -180,6 +205,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           key={replacement.revision}
           ref={assignInputRef as unknown as React.Ref<never>}
           defaultValue={textRef.current}
+          onBlur={onBlur ? handleBlur : undefined}
           onChangeText={handleChangeText}
         />
       );
@@ -191,6 +217,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         key={replacement.revision}
         ref={assignInputRef as React.Ref<TextInput>}
         defaultValue={textRef.current}
+        onBlur={onBlur ? handleBlur : undefined}
         onChangeText={handleChangeText}
       />
     );

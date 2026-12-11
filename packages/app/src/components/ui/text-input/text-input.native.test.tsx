@@ -226,4 +226,54 @@ describe("EditingTextInputNative", () => {
 
     expect(handleRef.current?.getText()).toBe("world");
   });
+
+  it("suppresses an unmount blur from a reset input while focus is being restored", () => {
+    const handleRef = createRef<EditingTextInputHandle>();
+    const onBlur = vi.fn();
+
+    act(() => {
+      root?.render(<EditingTextInput ref={handleRef} initialValue="message" onBlur={onBlur} />);
+    });
+    const originalInput = container?.querySelector("input");
+    if (!originalInput) throw new Error("Expected native input");
+    Object.assign(originalInput, { isFocused: () => true });
+    originalInput.focus();
+
+    act(() => {
+      handleRef.current?.reset();
+      originalInput.blur();
+    });
+
+    expect(onBlur).not.toHaveBeenCalled();
+
+    const replacementInput = container?.querySelector("input");
+    if (!replacementInput) throw new Error("Expected replacement input");
+    expect(document.activeElement).toBe(replacementInput);
+
+    act(() => {
+      replacementInput.blur();
+    });
+
+    expect(onBlur).toHaveBeenCalledOnce();
+  });
+
+  it("still forwards blur from a reset input when focus was not being restored", () => {
+    const handleRef = createRef<EditingTextInputHandle>();
+    const onBlur = vi.fn();
+
+    act(() => {
+      root?.render(<EditingTextInput ref={handleRef} initialValue="message" onBlur={onBlur} />);
+    });
+    const originalInput = container?.querySelector("input");
+    if (!originalInput) throw new Error("Expected native input");
+    Object.assign(originalInput, { isFocused: () => false });
+    originalInput.focus();
+
+    act(() => {
+      handleRef.current?.reset();
+      originalInput.blur();
+    });
+
+    expect(onBlur).toHaveBeenCalledOnce();
+  });
 });
