@@ -92,6 +92,16 @@ describe("passthrough CLI", () => {
     ).toBeNull();
   });
 
+  it("opens the app when the Windows installer relaunches it after an update", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["C:\\Users\\me\\AppData\\Local\\Programs\\Paseo\\Paseo.exe", "--updated"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toBeNull();
+  });
+
   it("preserves CLI flags for direct app invocations", () => {
     expect(
       parsePassthroughCliArgs({
