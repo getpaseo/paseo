@@ -64,6 +64,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
 };
 
 interface CachedOrder {
+  readonly keys: readonly string[];
   readonly rank: ReadonlyMap<string, number>;
   readonly unique: boolean;
   readonly compare: (left: string, right: string) => number;
@@ -72,7 +73,10 @@ interface CachedOrder {
 const EMPTY_DETAIL_SPEC: PaseoToolDetailSpec = {};
 const keyCollator = new Intl.Collator();
 const orderRankCache = new WeakMap<readonly string[], CachedOrder>();
-const includedKeysCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+const includedKeysCache = new WeakMap<
+  readonly string[],
+  { readonly keys: readonly string[]; readonly included: ReadonlySet<string> }
+>();
 const humanizedKeyCache = new Map<string, string>();
 const MAX_HUMANIZED_KEY_CACHE = 512;
 
@@ -80,9 +84,14 @@ function compareKeys(left: string, right: string): number {
   return left === right ? 0 : keyCollator.compare(left, right);
 }
 
+// Readonly array types do not prevent callers from editing an array between calls.
+function matchesCachedKeys(keys: readonly string[], cachedKeys: readonly string[]): boolean {
+  return keys.length === cachedKeys.length && cachedKeys.every((key, index) => key === keys[index]);
+}
+
 function getCachedOrder(order: readonly string[]): CachedOrder {
   let cached = orderRankCache.get(order);
-  if (!cached) {
+  if (!cached || !matchesCachedKeys(order, cached.keys)) {
     const rank = new Map<string, number>();
     for (let i = 0; i < order.length; i += 1) {
       const key = order[i];
@@ -91,6 +100,7 @@ function getCachedOrder(order: readonly string[]): CachedOrder {
       }
     }
     cached = {
+      keys: [...order],
       rank,
       unique: rank.size === order.length,
       compare(left: string, right: string): number {
@@ -106,11 +116,11 @@ function getCachedOrder(order: readonly string[]): CachedOrder {
 
 function getIncludedKeysSet(includedKeys: readonly string[]): ReadonlySet<string> {
   let cached = includedKeysCache.get(includedKeys);
-  if (!cached) {
-    cached = new Set(includedKeys);
+  if (!cached || !matchesCachedKeys(includedKeys, cached.keys)) {
+    cached = { keys: [...includedKeys], included: new Set(includedKeys) };
     includedKeysCache.set(includedKeys, cached);
   }
-  return cached;
+  return cached.included;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

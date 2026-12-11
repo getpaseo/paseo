@@ -203,6 +203,29 @@ function baselineOrderedEntries(
 }
 
 describe("orderedEntries", () => {
+  it("honors ordering and inclusion arrays edited between calls", () => {
+    const payload = { alpha: 1, beta: 2, gamma: 3 };
+    const order = ["alpha", "beta"];
+    const included = ["alpha", "beta"];
+
+    expect(orderedEntries(payload, order, undefined, included)).toEqual([
+      ["alpha", 1],
+      ["beta", 2],
+    ]);
+
+    order.reverse();
+    included[1] = "gamma";
+    expect(orderedEntries(payload, order, undefined, included)).toEqual([
+      ["alpha", 1],
+      ["gamma", 3],
+    ]);
+    expect(orderedEntries(payload, order)).toEqual([
+      ["beta", 2],
+      ["alpha", 1],
+      ["gamma", 3],
+    ]);
+  });
+
   it("handles empty and single-key payloads without unnecessary sorting", () => {
     expect(orderedEntries({})).toEqual([]);
     expect(orderedEntries({ only: undefined })).toEqual([]);
