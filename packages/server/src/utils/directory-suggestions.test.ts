@@ -338,6 +338,30 @@ describe("searchDirectoryEntries", () => {
     ).resolves.toEqual([]);
   });
 
+  it("preserves sibling scan order across files and nested directories", async () => {
+    const root = path.join(searchRoot, "mixed-budget");
+    for (const branch of ["a", "c"]) {
+      mkdirSync(path.join(root, branch), { recursive: true });
+      writeFileSync(path.join(root, branch, "target.txt"), "");
+    }
+    writeFileSync(path.join(root, "b.txt"), "");
+
+    const options = {
+      cwd: root,
+      query: "target",
+      includeFiles: true,
+      includeDirectories: true,
+      maxEntriesScanned: 4,
+    };
+    expect(await searchRelativeDirectoryEntries(options)).toEqual([
+      { path: "a/target.txt", kind: "file" },
+    ]);
+    expect(await searchRelativeDirectoryEntries({ ...options, maxEntriesScanned: 5 })).toEqual([
+      { path: "a/target.txt", kind: "file" },
+      { path: "c/target.txt", kind: "file" },
+    ]);
+  });
+
   it("does not spend the scan budget on excluded entry kinds", async () => {
     const budgetRoot = path.join(searchRoot, "kind-budget");
     const target = path.join(budgetRoot, "z-projects", "paseo-target");
