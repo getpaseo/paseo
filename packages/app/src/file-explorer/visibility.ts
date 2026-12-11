@@ -1,9 +1,10 @@
 import type { ExplorerEntry } from "@/stores/session-store";
 
+// A hidden component starts with a dot, except for "." and "..".
+const HIDDEN_EXPLORER_COMPONENT = /(?:^|\/)\.(?:[^./]|\.[^/])/;
+
 export function isHiddenExplorerPath(path: string): boolean {
-  return path
-    .split("/")
-    .some((segment) => segment !== "." && segment !== ".." && segment.startsWith("."));
+  return HIDDEN_EXPLORER_COMPONENT.test(path);
 }
 
 export function filterVisibleExplorerEntries(
