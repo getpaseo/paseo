@@ -221,15 +221,15 @@ export function decodeWorkspaceIdFromPathSegment(workspaceIdSegment: string): st
     return prefixedDecoded ? normalizeWorkspaceId(prefixedDecoded) : null;
   }
 
-  // COMPAT(legacyPathWorkspaceId): IDs were path-shaped before v0.1.95. Remove when deep-link floor >= v0.2.0.
-  const base64Decoded = tryDecodeBase64UrlNoPadUtf8(decoded);
-  if (base64Decoded && isCleanLegacyPathDecode(base64Decoded)) {
-    return normalizeWorkspaceId(base64Decoded);
+  // Generated IDs begin with bytes that cannot be the start of a UTF-8 legacy path.
+  if (/^wks_[a-f0-9]{16}$/.test(decoded)) {
+    return decoded;
   }
 
-  const relaxedBase64Decoded = decodeBase64UrlNoPadUtf8(decoded);
-  if (relaxedBase64Decoded && isCleanLegacyPathDecode(relaxedBase64Decoded)) {
-    return normalizeWorkspaceId(relaxedBase64Decoded);
+  // COMPAT(legacyPathWorkspaceId): IDs were path-shaped before v0.1.95. Remove when deep-link floor >= v0.2.0.
+  const legacyPath = decodeBase64UrlNoPadUtf8(decoded);
+  if (legacyPath && isCleanLegacyPathDecode(legacyPath)) {
+    return normalizeWorkspaceId(legacyPath);
   }
 
   return normalizeWorkspaceId(decoded);
