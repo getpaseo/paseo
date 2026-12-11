@@ -956,8 +956,12 @@ test.describe("touch composer tracks", () => {
       await page.getByRole("button", { name: "Open menu" }).click();
       await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1 });
       await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
-      await swipeTouch(touch, 180, 10, 400);
-      await expect(page.getByTestId("sidebar-search")).not.toBeInViewport();
+      // The sidebar can reach full view a few frames before its open motion settles, and the close
+      // pan ignores touches until then; swipe again until the sidebar leaves.
+      await expect(async () => {
+        await swipeTouch(touch, 180, 10, 400);
+        await expect(page.getByTestId("sidebar-search")).not.toBeInViewport({ timeout: 1_500 });
+      }).toPass({ timeout: 10_000 });
       await expect(changes).toBeInViewport();
       await changes.click();
       await expect(
