@@ -6,6 +6,7 @@ import {
   RateLimitedError,
   recordRateLimit,
 } from "./rate-limit.js";
+import { fetchTokenUsage, rememberToken, TOKEN_ACCOUNT_LABEL, tokenAccountKey } from "./token.js";
 import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -425,10 +426,22 @@ export async function discover(
       : await sessionRoutes(scope, lookup);
   const accounts: UsageAccount[] = [];
   for (const input of candidates) {
+    if (input.route.store === "token") {
+      // A setup token cannot read the profile API, so its identity is its fingerprint. It needs
+      // no network, so it is emitted offline too: observed usage is routed to it that way.
+      accounts.push({
+        key: tokenAccountKey(input.route.fingerprint),
+        label: TOKEN_ACCOUNT_LABEL,
+        harness: "Claude",
+        provider: "claude",
+        input,
+      });
+      continue;
+    }
     const credentials = await resolveClaudeCredentials(input, lookup);
     if (!credentials) continue;
-    const harness = { pi: "Pi", claude: "Claude", keychain: "Claude" }[input.route.store];
-    const provider = input.route.store === "keychain" ? "claude" : input.route.store;
+    const harness = input.route.store === "pi" ? "Pi" : "Claude";
+    const provider = input.route.store === "pi" ? "pi" : "claude";
     const fallback = { key: hashAccountKey(JSON.stringify(input.route)), harness, provider, input };
     if (credentials.expires !== undefined && credentials.expires <= (lookup.now ?? Date.now)()) {
       accounts.push(fallback);
@@ -547,7 +560,9 @@ async function globalRoutes(
       }
     : lookup;
   const routes: UsageInput[] = [];
-  if (!shouldSuppressLocalClaudeAuth(claudeEnv, scope.launch)) {
+  const token = longLivedToken(claudeEnv, scope.launch);
+  if (token) routes.push(tokenRoute(token));
+  else if (!shouldSuppressLocalClaudeAuth(claudeEnv, scope.launch)) {
     routes.push(await claudeRoute(claudeLookup));
   }
   routes.push({ route: { store: "pi", path: piAuthPath(lookup) } });
@@ -559,6 +574,8 @@ async function sessionRoutes(
   lookup: ClaudeCredentialLookup,
 ): Promise<UsageInput[]> {
   if (scope.provider === "claude") {
+    const token = longLivedToken(scope.env, scope.launch);
+    if (token) return [tokenRoute(token)];
     if (shouldSuppressLocalClaudeAuth(scope.env, scope.launch)) return [];
     return [await claudeRoute(lookup)];
   }
@@ -569,6 +586,26 @@ async function sessionRoutes(
 
 function hasNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+function tokenRoute(token: string): UsageInput {
+  return { route: { store: "token", fingerprint: rememberToken(token) } };
+}
+
+/**
+ * The `claude setup-token` login a launch authenticates with, when CLAUDE_CODE_OAUTH_TOKEN is the
+ * only thing that moves it off the local login store. Anything else that would suppress local
+ * auth (an API key, a proxy token, another endpoint, a wrapper) still suppresses it, because then
+ * the token may not be what the agent actually bills against.
+ */
+function longLivedToken(
+  env: NodeJS.ProcessEnv,
+  launch: UsageScope["launch"] | undefined,
+): string | null {
+  const token = env.CLAUDE_CODE_OAUTH_TOKEN;
+  if (!hasNonEmpty(token)) return null;
+  const { CLAUDE_CODE_OAUTH_TOKEN: _token, ...rest } = env;
+  return shouldSuppressLocalClaudeAuth(rest, launch) ? null : token!.trim();
 }
 
 export const CLAUDE_ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"] as const;
@@ -619,6 +656,7 @@ export async function resolveClaudeCredentials(
   lookup: ClaudeCredentialLookup = {},
 ): Promise<ClaudeCredentialRecord | null> {
   const route = input.route;
+  if (route.store === "token") return null;
   if (route.store === "claude") return readCredentialFile(route.path);
   if (route.store === "keychain")
     return keychainCredentialRecord(lookup, {
@@ -760,12 +798,26 @@ export async function fetchUsage(
     return ClaudeUsageResponseSchema.parse(await res.json());
   }
 
+  if (input.route.store === "token") {
+    try {
+      return await fetchTokenUsage(input.route.fingerprint, {
+        fetchApi,
+        env: credentialLookup.env,
+        now: credentialLookup.now,
+        random: credentialLookup.random,
+      });
+    } catch (error) {
+      if (!(error instanceof RateLimitedError)) throw error;
+      return {
+        status: "error",
+        error: "Rate limited by Claude.",
+        retryAt: new Date(error.until).toISOString(),
+      };
+    }
+  }
   const credentials = await resolveClaudeCredentials(input, credentialLookup);
   if (!credentials) throw new Error("Claude login store no longer exists");
-  const refreshedBy =
-    input.route.store === "claude" || input.route.store === "keychain"
-      ? "claude"
-      : input.route.store;
+  const refreshedBy = input.route.store === "pi" ? "pi" : "claude";
   if (
     credentials.expires !== undefined &&
     credentials.expires <= (credentialLookup.now ?? Date.now)()

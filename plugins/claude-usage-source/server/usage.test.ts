@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchUsage, discover } from "./usage.js";
 import { inputSchema, type UsageInput } from "../shared/input.js";
+import { tokenAccountKey, tokenFingerprint } from "./token.js";
 import { hashAccountKey, type UsageReport } from "@getpaseo/plugin/server/usage";
 
 function credentialInput(directory: string): UsageInput {
@@ -1703,9 +1704,30 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
       }),
     ]);
 
-    // Session scope suppresses disk fallback for env tokens and wrapper commands.
+    // A setup token in the env is reported as its own login instead of the disk login.
+    expect(
+      await discover(
+        {
+          kind: "session",
+          provider: "claude",
+          env: { HOME: home, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-setup" },
+        },
+        lookup,
+        api,
+      ),
+    ).toEqual([
+      {
+        key: tokenAccountKey(tokenFingerprint("sk-ant-oat01-setup")),
+        label: "Long-lived token",
+        harness: "Claude",
+        provider: "claude",
+        input: { route: { store: "token", fingerprint: tokenFingerprint("sk-ant-oat01-setup") } },
+      },
+    ]);
+
+    // Session scope suppresses disk fallback for other env auth and wrapper commands.
     for (const override of [
-      { env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-setup" } },
+      { env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-setup", ANTHROPIC_API_KEY: "sk-ant-key" } },
       { env: { ANTHROPIC_API_KEY: "sk-ant-api03-key" } },
       { env: { ANTHROPIC_AUTH_TOKEN: "bearer-proxy-token" } },
       {
@@ -1753,6 +1775,10 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
         api,
       ),
     ).toEqual([]);
+    const tokenAccount = expect.objectContaining({
+      key: tokenAccountKey(tokenFingerprint("sk-ant-oat01-setup")),
+      label: "Long-lived token",
+    });
     expect(
       await discover(
         {
@@ -1766,14 +1792,14 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
         lookup,
         api,
       ),
-    ).toEqual([]);
+    ).toEqual([tokenAccount]);
     expect(
       await discover(
         { kind: "global" },
         { ...lookup, env: { HOME: home, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-setup" } },
         api,
       ),
-    ).toEqual([]);
+    ).toEqual([tokenAccount]);
     expect(
       await discover(
         { kind: "global" },
