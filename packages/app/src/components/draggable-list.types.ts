@@ -33,6 +33,8 @@ export interface DraggableRenderItemInfo<T> {
 }
 
 export interface DraggableListProps<T> {
+  /** Native virtualized lists mount this cell so an outer scroller can measure and reveal it. */
+  retainedIndex?: number;
   data: T[];
   keyExtractor: (item: T, index: number) => string;
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;

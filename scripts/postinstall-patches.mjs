@@ -74,6 +74,11 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/@legendapp/list",
     patchPrefix: "@legendapp+list+",
   },
+  // Mount a requested nested cell outside its normal window so the sidebar can reveal it.
+  {
+    nodeModulesPath: "node_modules/@react-native/virtualized-lists",
+    patchPrefix: "@react-native+virtualized-lists+",
+  },
   // Native sidebar lists. Besides gesture sessions and panel-gesture arbitration, the drop gives
   // each moved cell a fresh transform host. Reanimated re-applies a view's last animated
   // transform to every React commit, so a reused host painted one frame of new order plus old

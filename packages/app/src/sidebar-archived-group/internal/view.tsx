@@ -56,12 +56,14 @@ import { useRowProjects } from "./use-row-projects";
  */
 export function SidebarArchivedGroup({
   space,
+  onOverlapChange,
   hostBadgeByServerId,
   onNavigate,
   children,
 }: {
   /** The height the group shares with the list above it; null until measured. */
   space: number | null;
+  onOverlapChange: (height: number) => void;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   /** Called before the group opens something that covers the sidebar. */
   onNavigate?: () => void;
@@ -121,6 +123,8 @@ export function SidebarArchivedGroup({
     group && expanded
       ? Math.max(0, openGroupHeight({ group, rowHeight: tallestRow.height, sizing }) - reserved)
       : 0;
+
+  useLayoutEffect(() => onOverlapChange(travel), [onOverlapChange, travel]);
 
   return (
     <>

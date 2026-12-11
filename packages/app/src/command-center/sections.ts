@@ -31,6 +31,7 @@ export interface CommandCenterSectionsInput {
   sublist?: CommandCenterSublist | null;
   query: string;
   rankWorkspaces: WorkspaceRanker;
+  projects?: readonly CommandCenterContribution[];
   workspaces: readonly CommandCenterWorkspaceResult[];
   /** Warm recent archived slice searched synchronously at 0ms in the near band. */
   warmArchivedWorkspaces?: readonly CommandCenterWorkspaceResult[];
@@ -215,8 +216,10 @@ export function buildCommandCenterSections(
     case "all": {
       const actions = buildContributionSections(input.contributions, input.query);
       if (!input.query.trim()) return [recentWorkspacesSection(input), ...actions];
+      const projects = buildContributionSections(input.projects ?? [], input.query);
       return [
         ...actions,
+        ...projects,
         workspacesSection(input),
         archivedSection(input),
         ...buildFarSearchSourceSections(input.farSearchSources ?? []),

@@ -34,6 +34,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useRef,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -64,6 +65,7 @@ import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary"
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
+import { useSidebarJump } from "@/components/sidebar/sidebar-jump";
 import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
@@ -493,6 +495,18 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   });
   useGlobalNewWorkspaceAction();
 
+  const activeWorkspace = parseHostWorkspaceRouteFromPathname(pathname);
+  const activeKey = activeWorkspace
+    ? `${activeWorkspace.serverId}:${activeWorkspace.workspaceId}`
+    : null;
+  // Reloading a workspace or returning from Settings restores the user's folded sections and scroll.
+  const lastWorkspace = useRef(activeKey);
+  useLayoutEffect(() => {
+    if (activeKey && activeKey !== lastWorkspace.current) {
+      useSidebarJump.setState({ pending: { kind: "workspace", key: activeKey } });
+      lastWorkspace.current = activeKey;
+    }
+  }, [activeKey]);
   const desktopSidebarVisible = layout.leading.placement === "dock";
   const sidebarPresentation: LeftSidebarPresentation = layout.leading.placement;
   const sidebarCorners = layout.chromeCorners.leading;
@@ -565,7 +579,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspacePinShortcutHandler />
         <WorkspaceRenameHost />
         <WorkspaceArchiveUndoShortcutHost />
-        <CommandCenter />
+        <CommandCenter canRevealProjects={chromeEnabled} />
         <WorkspaceSwitcherHud />
         <AddProjectFlowHost />
         <HostChooserModal />

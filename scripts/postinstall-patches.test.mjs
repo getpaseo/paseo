@@ -12,6 +12,57 @@ const bin = path.resolve("node_modules", ".bin");
 const packageName = "react-native-draggable-flatlist";
 const patchFile = `${packageName}+4.0.3.patch`;
 
+test("a nested native list mounts its reveal target outside the current window", () => {
+  // The package ships Flow/JSX. Load its real render mask and list with the native view
+  // bindings supplied by RN Web; the mask itself needs no device or fabricated layout.
+  const nodeRequire = createRequire(import.meta.url);
+  const { transformFileSync } = nodeRequire("@babel/core");
+  const loadListModule = (filename) => {
+    const localRequire = createRequire(filename);
+    const { code } = transformFileSync(filename, {
+      babelrc: false,
+      configFile: false,
+      presets: ["module:@react-native/babel-preset"],
+    });
+    const exports = {};
+    vm.compileFunction(code, ["require", "exports", "__DEV__"], { filename })(
+      (id) => {
+        if (id === "react-native") return nodeRequire("react-native-web");
+        if (id.startsWith("react-native/src/private/featureflags/")) return {};
+        return id.startsWith(".") ? loadListModule(localRequire.resolve(id)) : localRequire(id);
+      },
+      exports,
+      false,
+    );
+    return exports;
+  };
+  const List = loadListModule(
+    nodeRequire.resolve("@react-native/virtualized-lists/Lists/VirtualizedList"),
+  ).default;
+  const regions = (itemCount, target) =>
+    List._createRenderMask(
+      {
+        getItemCount: () => itemCount,
+        initialNumToRender: 5,
+        paseoRetainedIndex: target,
+      },
+      { first: 0, last: 4 },
+    )
+      .enumerateRegions()
+      .filter((region) => !region.isSpacer)
+      .map(({ first, last }) => [first, last]);
+  assert.deepEqual(regions(1000, 901), [
+    [0, 4],
+    [901, 901],
+  ]);
+  assert.deepEqual(regions(1000, 700), [
+    [0, 4],
+    [700, 700],
+  ]);
+  assert.deepEqual(regions(15, 901), [[0, 4]]);
+  assert.deepEqual(regions(1000, undefined), [[0, 4]]);
+});
+
 for (const platform of ["ios", "android"]) {
   test(`vendored Markdown ships ${platform} props generated from its native specs`, () => {
     const packageDir = path.resolve("packages/react-native-enriched-markdown");

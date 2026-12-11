@@ -1,0 +1,41 @@
+diff --git a/node_modules/@react-native/virtualized-lists/Lists/VirtualizedListProps.js b/node_modules/@react-native/virtualized-lists/Lists/VirtualizedListProps.js
+--- a/node_modules/@react-native/virtualized-lists/Lists/VirtualizedListProps.js
++++ b/node_modules/@react-native/virtualized-lists/Lists/VirtualizedListProps.js
+@@ -69,6 +69,7 @@
+   getItemCount: (data: any) => number,
+ };
+ type OptionalVirtualizedListProps = {
++  paseoRetainedIndex?: ?number,
+   renderItem?: ?ListRenderItem<Item>,
+   /**
+    * `debug` will turn on extra logging and visual overlays to aid with debugging both usage and
+diff --git a/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js b/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js
+--- a/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js
++++ b/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.js
+@@ -526,6 +526,13 @@
+       const allRegions = [cellsAroundViewport, ...(additionalRegions ?? [])];
+       for (const region of allRegions) {
+         renderMask.addCells(region);
++      }
++
++      // A nested list cannot scroll itself. Mount the requested cell for its outer scroller
++      // without rendering the intervening cells.
++      const retained = props.paseoRetainedIndex;
++      if (retained != null && retained >= 0 && retained < itemCount) {
++        renderMask.addCells({first: retained, last: retained});
+       }
+ 
+       // The initially rendered cells are retained as part of the
+diff --git a/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.d.ts b/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.d.ts
+--- a/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.d.ts
++++ b/node_modules/@react-native/virtualized-lists/Lists/VirtualizedList.d.ts
+@@ -254,6 +254,9 @@
+    */
+   initialNumToRender?: number | undefined;
+ 
++  /** Retain an offscreen cell for measurement by a containing scroll view. */
++  paseoRetainedIndex?: number | undefined;
++
+   /**
+    * Instead of starting at the top with the first item, start at `initialScrollIndex`. This
+    * disables the "scroll to top" optimization that keeps the first `initialNumToRender` items

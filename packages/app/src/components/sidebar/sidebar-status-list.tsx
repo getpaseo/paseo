@@ -13,7 +13,6 @@ import {
   useState,
   type MutableRefObject,
   type ReactNode,
-  type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { View, Text } from "react-native";
@@ -37,7 +36,11 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleX from "lucide-react-native/icons/circle-x";
 import { useToast } from "@/contexts/toast-context";
-import { SidebarListScroll, useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
+import {
+  SidebarListScroll,
+  useSidebarGroupReveal,
+  useSidebarRevealRow,
+} from "@/components/sidebar/sidebar-list-scroll";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
@@ -88,7 +91,8 @@ import {
   useWorkspaceSelectionPress,
 } from "@/sidebar-selection";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
-import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-list";
+import type { DraggableRenderItemInfo } from "@/components/draggable-list";
 import { PieCircleIcon } from "@/components/icons/pie-circle-icon";
 import { WaitingRingIcon } from "@/components/status-ring/waiting";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
@@ -358,7 +362,8 @@ export function SidebarStatusWorkspaceList({
             <SidebarSectionBody first="row" last={canTogglePinnedWorkspaces ? "link" : "row"}>
               {leadingPinnedWorkspace ? renderPinnedWorkspaceRow(leadingPinnedWorkspace) : null}
               {pinnedCollapsed ? null : (
-                <DraggableList
+                <SidebarDraggableList
+                  kind="workspace"
                   testID="sidebar-pinned-list"
                   data={visiblePinnedWorkspaces}
                   keyExtractor={statusWorkspaceKeyExtractor}
@@ -949,6 +954,10 @@ function StatusWorkspaceRowInnerContent({
     ? selectWorkspaceServiceSummary(workspace.scripts)
     : null;
 
+  const revealRow = useSidebarRevealRow(
+    `workspace:${workspace.workspaceKey}`,
+    dragHandleProps?.setActivatorNodeRef,
+  );
   const rowSelected = isSelectionMode ? isBulkSelected : selected;
   const accessibilityState = useMemo(
     () => (isSelectionMode ? { checked: isBulkSelected } : { selected }),
@@ -1021,7 +1030,7 @@ function StatusWorkspaceRowInnerContent({
           <View
             {...dragAttributes}
             {...(disableDrag ? null : dragHandleProps?.listeners)}
-            ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+            {...revealRow}
             style={styles.workspaceRowContainer}
             {...hoverHandlers}
           >
