@@ -914,6 +914,44 @@ describe("runWorktreeAutoTerminals", () => {
     });
   });
 
+  it("reuses the planned port when a stopped service opts in", async () => {
+    writeFileSync(
+      join(repoDir, "paseo.json"),
+      JSON.stringify({
+        scripts: { app: { type: "service", command: "npm run app", reusePortOnRestart: true } },
+      }),
+    );
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const createTerminalCalls: CreateTerminalCall[] = [];
+    const terminalRecords: StubTerminalRecord[] = [];
+    const terminalManager = createStubTerminalManager(createTerminalCalls, terminalRecords);
+    const options = {
+      repoRoot: repoDir,
+      workspaceId: repoDir,
+      branchName: "feature-respawn-service",
+      scriptName: "app",
+      runtimeStore,
+      terminalManager,
+    };
+
+    const first = await spawnWorkspaceScript(options);
+    if (first.port === null) throw new Error("Expected a planned port");
+    terminalRecords[0]?.triggerExit(0);
+
+    // A refresh would have to move off this port. Opted-in launchers handle a
+    // bind failure themselves while keeping the URL peers already use.
+    const listener = createServer();
+    onTestFinished(() => promisify(listener.close.bind(listener))());
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", reject);
+      listener.listen(first.port, "127.0.0.1", resolve);
+    });
+
+    const restarted = await spawnWorkspaceScript(options);
+    expect(restarted.port).toBe(first.port);
+    expect(createTerminalCalls[1]?.env?.PASEO_URL).toBe(`http://localhost:${first.port}`);
+  });
+
   it("fails normalized service env name collisions before terminal creation", async () => {
     writeFileSync(
       join(repoDir, "paseo.json"),

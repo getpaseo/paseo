@@ -147,6 +147,7 @@ export interface ServiceScriptConfig {
   type: "service";
   command: string;
   port?: number; // explicit port override, otherwise auto-assigned
+  reusePortOnRestart?: true;
 }
 
 export type ScriptConfig = PlainScriptConfig | ServiceScriptConfig;
@@ -465,6 +466,10 @@ export function getScriptConfigs(config: PaseoConfig | null): Map<string, Script
       Number.isFinite(entry.port)
     ) {
       scriptConfig.port = entry.port;
+    }
+
+    if (isServiceScript(scriptConfig) && entry.reusePortOnRestart === true) {
+      scriptConfig.reusePortOnRestart = true;
     }
 
     result.set(name, scriptConfig);

@@ -42,10 +42,14 @@ Write-Host @"
 ======================================================
 "@
 
-# Allow any origin in dev so Electron on random ports all work.
-# SECURITY: wildcard CORS is unsafe in production — only acceptable here because
-# the daemon binds to localhost and this script is never used for production.
-$env:PASEO_CORS_ORIGINS = "*"
+$MetroPort = $env:EXPO_PORT
+if (-not $MetroPort) {
+    $PreferredMetroPort = if ($env:RCT_METRO_PORT) { $env:RCT_METRO_PORT } else { "8081" }
+    $MetroPort = (node "$ScriptDir\..\node_modules\get-port-cli\cli.js" $PreferredMetroPort).Trim()
+}
+if (-not $env:PASEO_CORS_ORIGINS) {
+    $env:PASEO_CORS_ORIGINS = "http://localhost:${MetroPort}"
+}
 
 # Configure the app to auto-connect to this daemon on localhost
 $env:APP_VARIANT = "development"
@@ -59,4 +63,4 @@ concurrently `
     --names "daemon,metro" `
     --prefix-colors "cyan,magenta" `
     "npm run dev:server:watch" `
-    "cd packages/app && npx expo start"
+    "cd packages/app && npx expo start --port $MetroPort"

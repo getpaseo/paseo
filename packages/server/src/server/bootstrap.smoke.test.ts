@@ -1025,6 +1025,35 @@ describe("paseo daemon bootstrap", () => {
     }
   });
 
+  test("wildcard CORS allowlist never reflects an arbitrary origin together with credentials", async () => {
+    const metroOrigin = "http://localhost:8081";
+    const daemonHandle = await createTestPaseoDaemon({ corsAllowedOrigins: ["*", metroOrigin] });
+    const { port } = daemonHandle;
+    try {
+      const evil = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(evil.headers.get("access-control-allow-origin")).toBe("*");
+      expect(evil.headers.get("access-control-allow-credentials")).toBeNull();
+
+      const metro = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        headers: { Origin: metroOrigin },
+      });
+      expect(metro.headers.get("access-control-allow-origin")).toBe(metroOrigin);
+      expect(metro.headers.get("access-control-allow-credentials")).toBe("true");
+
+      // Same-origin pages keep the reflected origin and credentials.
+      const sameOrigin = `http://127.0.0.1:${port}`;
+      const same = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        headers: { Origin: sameOrigin },
+      });
+      expect(same.headers.get("access-control-allow-origin")).toBe(sameOrigin);
+      expect(same.headers.get("access-control-allow-credentials")).toBe("true");
+    } finally {
+      await daemonHandle.close();
+    }
+  });
+
   test("relay config changes during Hub enrollment reach the live runtime", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-relay-startup-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");

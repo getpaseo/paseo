@@ -98,7 +98,11 @@ export async function fanOutReconciledWorkspaceUpdates(input: {
   );
 }
 
-import { VoiceAssistantWebSocketServer, isDaemonOriginAllowed } from "./websocket-server.js";
+import {
+  VoiceAssistantWebSocketServer,
+  isDaemonOriginAllowed,
+  isWebSocketSameOrigin,
+} from "./websocket-server.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { createWorkspaceLabelService } from "./workspace-labels/index.js";
 import { createChangeRequestRouter } from "../services/change-request-router.js";
@@ -871,10 +875,17 @@ async function assemblePaseoDaemon({
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     if (origin && isDaemonOriginAllowed(origin, req.headers.host ?? null, allowedOrigins)) {
-      res.setHeader("Access-Control-Allow-Origin", origin);
+      // A "*" allowlist entry authorizes any origin, but must never be reflected together
+      // with credentials: that would let any website make credentialed requests to the daemon.
+      // Only explicitly listed or same-origin pages get the reflected origin plus credentials.
+      const trustedOrigin =
+        allowedOrigins.has(origin) || isWebSocketSameOrigin(origin, req.headers.host ?? null);
+      res.setHeader("Access-Control-Allow-Origin", trustedOrigin ? origin : "*");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-      res.setHeader("Access-Control-Allow-Credentials", "true");
+      if (trustedOrigin) {
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+      }
     }
     if (req.method === "OPTIONS") {
       res.status(204).end();
