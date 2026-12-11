@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page } from "../fixtures";
@@ -11,13 +11,18 @@ import { pluginRequirements } from "./plugin-fixture";
 import { parseWsJsonFrame } from "./ws-frames";
 
 const id = "host-clients";
-const source = `import { useHosts, getPaseoClient, usePaseo } from "@getpaseo/plugin/client";
+const contract = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+export const identify = defineRpc({ name: "host.identify", input: z.object({}), output: z.object({ host: z.string() }) });`;
+const source = `import { useHosts, getPaseoClient, useHostRpc, usePaseo } from "@getpaseo/plugin/client";
+import { identify } from "./shared/rpc";
 import { useState } from "react";
 import { View, Text, Pressable } from "react-native";
 export default function contribute(plugin) {
   function Surface() {
     const hosts = useHosts();
     const selected = usePaseo();
+    const identifyHost = useHostRpc(identify);
     const [result, setResult] = useState("");
     const [subscriptionId, setSubscriptionId] = useState("");
     async function read(serverId) {
@@ -30,6 +35,10 @@ export default function contribute(plugin) {
         setResult((serverId || "selected") + ":plugins=" + Boolean(config.pluginsEnabled));
       } catch (error) { setResult(error.message); }
     }
+    async function identifyOnHost(serverId) {
+      try { setResult((await identifyHost(serverId, {})).host); }
+      catch (error) { setResult(error.message); }
+    }
     async function disposeHost(serverId) {
       await getPaseoClient(serverId).dispose();
       setResult("Disposed:" + serverId);
@@ -37,6 +46,7 @@ export default function contribute(plugin) {
     return <View>
       {hosts.map(host => <View key={host.serverId}>
         <Text>{host.label + ":" + host.status}</Text>
+        <Pressable accessibilityRole="button" onPress={() => identifyOnHost(host.serverId)}><Text>{"Identify " + host.label}</Text></Pressable>
         <Pressable accessibilityRole="button" onPress={() => disposeHost(host.serverId)}><Text>{"Dispose " + host.label}</Text></Pressable>
         <Pressable accessibilityRole="button" onPress={() => read(host.serverId)}><Text>{"Read " + host.label}</Text></Pressable>
       </View>)}
@@ -97,15 +107,29 @@ export async function installHostClientsScenario(page: Page) {
     await primary.close();
     await rm(directory, { recursive: true, force: true });
   }
-  try {
-    await remote.patchDaemonConfig({ pluginsEnabled: false });
+  async function installHostPlugin(client: typeof primary, label: string) {
+    const pluginPath = path.join(directory, label);
+    await mkdir(path.join(pluginPath, "shared"), { recursive: true });
     await writeFile(
-      path.join(directory, "paseo-plugin.json"),
+      path.join(pluginPath, "paseo-plugin.json"),
       JSON.stringify({ id, requirements: pluginRequirements }),
     );
-    await writeFile(path.join(directory, "index.client.tsx"), source);
-    await primary.patchDaemonConfig({ pluginsEnabled: true });
-    await primary.installDirectoryPlugin(directory);
+    await writeFile(path.join(pluginPath, "index.client.tsx"), source);
+    await writeFile(path.join(pluginPath, "shared/rpc.ts"), contract);
+    await writeFile(
+      path.join(pluginPath, "index.server.ts"),
+      `import { identify } from "./shared/rpc";
+export default function contribute(server) {
+  server.handle(identify, async () => ({ host: ${JSON.stringify(label + " RPC")} }));
+  return () => {};
+}`,
+    );
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(pluginPath);
+  }
+  try {
+    await remote.patchDaemonConfig({ pluginsEnabled: false });
+    await installHostPlugin(primary, "Primary");
     await gotoAppShell(page);
     await approveClientPluginsInUi(page, [id]);
     await openHostClients(page);
@@ -134,6 +158,14 @@ export async function installHostClientsScenario(page: Page) {
   return {
     serverId: secondary.serverId,
     close,
+    async identify(label: string, result: string) {
+      await page.getByRole("button", { name: `Identify ${label}`, exact: true }).click();
+      await expect(page.getByText(result, { exact: true }).filter({ visible: true })).toBeVisible();
+    },
+    async installSecondaryPlugin() {
+      await installHostPlugin(remote, "Secondary");
+      await approveClientPluginsInUi(page, [id]);
+    },
     async expectOnline() {
       await expect(
         page.getByText("Primary:online", { exact: true }).filter({ visible: true }),

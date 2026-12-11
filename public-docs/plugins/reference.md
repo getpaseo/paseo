@@ -3883,6 +3883,11 @@ export default function contribute(server: PluginServerContext) {
 }
 ```
 
+To call the same plugin on another connected host, use `useHostRpc(contract)` and pass
+`serverId` from `useHosts()` as the first argument, followed by the RPC input.
+The target needs a running, available installation of the plugin. An unavailable or offline
+target rejects the call without sending it to the surface's selected host.
+
 Inputs are parsed once in the plugin process; outputs are parsed once on the client. Send schema inputs from the client and return output-schema inputs from the handler; schema transforms run at the receiving side. RPC names start with a lowercase letter and contain lowercase letters, numbers, dots, hyphens, or underscores. `useRpc()` returns a typed async function. Use TanStack Query for request state, caching, and mutations.
 
 Backend handlers receive the same `PaseoApi` as `{ paseo }`. Their connection belongs to the subprocess and closes when the plugin stops. It does not subscribe to timelines or catalog events until plugin code subscribes. Follow the [SDK event contract](/docs/sdk/events) for cleanup and timeline replacements. Backend code can use Node APIs and dependencies installed in the plugin directory.
