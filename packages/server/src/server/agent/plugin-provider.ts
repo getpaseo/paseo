@@ -396,6 +396,10 @@ class ProviderRuntime {
     return this.closed;
   }
 
+  get isConnected(): boolean {
+    return this.connection !== null;
+  }
+
   async isAvailable(): Promise<boolean> {
     return (await this.status()).available;
   }
@@ -416,6 +420,10 @@ class ProviderRuntime {
       limit?: number;
     } = {},
   ): Promise<Extract<ProviderEvent, { type: "sessions" }>["sessions"]> {
+    if (!this.connection && this.registration.command && !this.runtimeSettings?.command) {
+      const launch = await this.resolveEffectiveLaunch({ probe: false });
+      if (launch && !launch.resolved) return [];
+    }
     const connection = await this.getConnection();
     if (!connection.capabilities.includes("session.list")) return [];
     const event = await this.complete({ type: "sessions", requestId: randomUUID(), ...input });
@@ -1237,7 +1245,9 @@ class PluginAgentClient implements AgentClient {
   }
 
   get capabilities(): AgentCapabilityFlags {
-    return agentCapabilities(this.runtime.negotiatedCapabilities);
+    return agentCapabilities(this.runtime.negotiatedCapabilities, {
+      connected: this.runtime.isConnected,
+    });
   }
 
   async requireLaunchWrap(): Promise<void> {
@@ -2277,12 +2287,18 @@ class PluginAgentSession implements AgentSession {
   }
 }
 
-function agentCapabilities(capabilities: readonly string[]): AgentCapabilityFlags {
+function agentCapabilities(
+  capabilities: readonly string[],
+  options?: { connected?: boolean },
+): AgentCapabilityFlags {
   const supports = (capability: ProviderCapability) => capabilities.includes(capability);
   return {
     supportsStreaming: true,
     supportsSessionPersistence: supports("session.persistence"),
-    supportsSessionListing: supports("session.list"),
+    // Before an on-demand plugin connects, its capabilities have not been negotiated yet.
+    // Optimistically advertise session listing (matching ACPAgentClient) so Import Session can
+    // connect and query installed plugins; listSessions() checks the negotiated capability.
+    supportsSessionListing: options?.connected === false ? true : supports("session.list"),
     supportsDynamicModes: supports("session.configure"),
     supportsMcpServers: true,
     supportsNativePaseoTools: false,

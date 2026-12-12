@@ -1293,7 +1293,11 @@ class AcpRuntime {
       cursor = page.nextCursor ?? undefined;
       if (!cursor || sessions.length === SESSION_SCAN_LIMIT) break;
     }
-    return sessions.sort((a, b) => sessionUpdatedAt(b) - sessionUpdatedAt(a)).slice(0, wanted);
+    const sorted = sessions.sort((a, b) => sessionUpdatedAt(b) - sessionUpdatedAt(a));
+    // Some ACP agents (such as agy) ignore the `cwd` filter on `session/list` and return sessions
+    // across every workspace. Keep up to SESSION_SCAN_LIMIT rows when a `cwd` filter was requested
+    // so the daemon's realpath-aware workspace filter can match older sessions in that workspace.
+    return cwd ? sorted : sorted.slice(0, wanted);
   }
 
   async drainNotifications(): Promise<void> {

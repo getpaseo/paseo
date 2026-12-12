@@ -1,10 +1,11 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAntigravityProvider } from "./provider.js";
+import { createAntigravityProvider, normalizeAntigravityListedCwd } from "./provider.js";
 
 const directories: string[] = [];
 
@@ -1845,4 +1846,109 @@ it.each([
   } finally {
     await connection.close();
   }
+});
+
+describe("normalizeAntigravityListedCwd", () => {
+  function fakeStat(existingDirs: ReadonlySet<string>) {
+    return async (target: string) => {
+      if (existingDirs.has(target)) {
+        return { isDirectory: () => true };
+      }
+      const error = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
+      error.code = "ENOENT";
+      throw error;
+    };
+  }
+
+  it("strips the leading slash from Windows drive paths even when deleted", async () => {
+    const statPath = fakeStat(new Set(["C:\\Workspace\\my-repo"]));
+    await expect(
+      normalizeAntigravityListedCwd("/C:/Workspace/my-repo", { platform: "win32", statPath }),
+    ).resolves.toBe("C:\\Workspace\\my-repo");
+    await expect(
+      normalizeAntigravityListedCwd("/C:/Workspace/deleted-repo", { platform: "win32", statPath }),
+    ).resolves.toBe("C:\\Workspace\\deleted-repo");
+    // POSIX keeps leading slash intact.
+    await expect(
+      normalizeAntigravityListedCwd("/C:/Workspace/my-repo", { platform: "linux", statPath }),
+    ).resolves.toBe("/C:/Workspace/my-repo");
+  });
+
+  it("decodes percent-encoded Windows and POSIX paths when the decoded directory exists", async () => {
+    const statPath = fakeStat(
+      new Set(["C:\\Workspace\\AI Agent开发", "/Users/dev/My Project", "/Users/dev/foo%20bar"]),
+    );
+    await expect(
+      normalizeAntigravityListedCwd("/C:/Workspace/AI%20Agent%E5%BC%80%E5%8F%91", {
+        platform: "win32",
+        statPath,
+      }),
+    ).resolves.toBe("C:\\Workspace\\AI Agent开发");
+    await expect(
+      normalizeAntigravityListedCwd("file:///C:/Workspace/AI%20Agent%E5%BC%80%E5%8F%91", {
+        platform: "win32",
+        statPath,
+      }),
+    ).resolves.toBe("C:\\Workspace\\AI Agent开发");
+    await expect(
+      normalizeAntigravityListedCwd("/Users/dev/My%20Project", { platform: "darwin", statPath }),
+    ).resolves.toBe("/Users/dev/My Project");
+    // A literal directory containing %20 is preserved untouched.
+    await expect(
+      normalizeAntigravityListedCwd("/Users/dev/foo%20bar", { platform: "darwin", statPath }),
+    ).resolves.toBe("/Users/dev/foo%20bar");
+    // Malformed percent sequences never throw.
+    await expect(
+      normalizeAntigravityListedCwd("/Users/dev/100%ZZ", { platform: "darwin", statPath }),
+    ).resolves.toBe("/Users/dev/100%ZZ");
+  });
+
+  it("rewrites listed Antigravity session cwds over a real ACP connection", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-list-cwd-"));
+    directories.push(root);
+    const nonAsciiDir = path.join(root, "AI Agent开发");
+    await mkdir(nonAsciiDir, { recursive: true });
+    const rawUrlPath = pathToFileURL(nonAsciiDir).pathname; // e.g. /C:/.../AI%20Agent%E5%BC%80%E5%8F%91
+    const rawFileUrl = pathToFileURL(nonAsciiDir).href;
+
+    const { launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") {
+          send({ id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { list: {} } } } });
+        } else if (method === "session/list") {
+          send({
+            id,
+            result: {
+              sessions: [
+                { sessionId: "s-encoded", cwd: ${JSON.stringify(rawUrlPath)}, title: "Encoded CJK", updatedAt: "2026-12-03T10:00:00Z" },
+                { sessionId: "s-url", cwd: ${JSON.stringify(rawFileUrl)}, title: "File URL", updatedAt: "2026-12-03T09:00:00Z" },
+              ],
+            },
+          });
+        }
+      });
+    `);
+
+    const provider = createAntigravityProvider();
+    const connection = await provider.connect({
+      launch,
+      versions: [1],
+      capabilities: ["session.list"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const findSessionsEvent = () => events.find((event) => event.type === "sessions");
+    try {
+      await connection.send({ type: "sessions", requestId: "list-1" });
+      await expect.poll(findSessionsEvent, { timeout: 3_000 }).toBeDefined();
+      const listed = findSessionsEvent();
+      if (listed?.type !== "sessions") throw new Error("Expected sessions event");
+      expect(listed.sessions.map((session) => session.cwd)).toEqual([nonAsciiDir, nonAsciiDir]);
+    } finally {
+      await connection.close();
+    }
+  });
 });
