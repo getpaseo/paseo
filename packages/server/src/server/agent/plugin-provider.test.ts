@@ -295,6 +295,115 @@ function eventsOfType(events: AgentStreamEvent[], type: AgentStreamEvent["type"]
   return events.filter((event) => event.type === type);
 }
 
+describe("Antigravity scheduled activity", () => {
+  async function open(provider = "antigravity") {
+    const harness = createProviderHarness({
+      openChildren(sessionId, emit) {
+        emit({
+          type: "timeline.item",
+          sessionId,
+          item: { type: "reasoning", id: "history", text: "Replayed" },
+        });
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([{ ...harness.registration, id: provider }]);
+    const session = await registry.clients()[provider]!.createSession({ provider, cwd: tmpdir() });
+    const sessionId = harness.inputs.find((input) => input.type === "session.open")!.sessionId;
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    function tool(callId: string, status: "running" | "completed", name = "run_command") {
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        item: {
+          type: "tool_call",
+          id: callId,
+          callId,
+          status,
+          name,
+          detail: { type: "unknown", input: {}, output: null },
+          error: null,
+        },
+      });
+    }
+    function turn(state: "started" | "completed") {
+      harness.emit({ type: "session.turn", sessionId, state, turnId: "user" });
+    }
+    function text(type: "reasoning" | "assistant_message") {
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        item: { type, id: type, text: "Checking" },
+      });
+    }
+    const work = () => eventsOfType(events, "background_work");
+    return { session, events, tool, turn, text, work };
+  }
+
+  test("reports one live background item between prompts and leaves turn history alone", async () => {
+    const { session, events, tool, turn, text, work } = await open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      turn("started");
+      tool("manual", "running");
+      turn("completed");
+      tool("manual", "completed");
+      tool("cron", "running", "schedule");
+      expect(work()).toEqual([]);
+      text("reasoning");
+      expect(work()).toMatchObject([{ items: [{ id: "antigravity-wake" }] }]);
+      tool("a", "running");
+      tool("b", "running");
+      tool("a", "completed");
+      vi.advanceTimersByTime(120_000);
+      expect(work()).toHaveLength(1);
+      tool("b", "completed");
+      vi.advanceTimersByTime(65_000);
+      text("assistant_message");
+      vi.advanceTimersByTime(29_999);
+      expect(work()).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(work()).toMatchObject([{ items: [{ id: "antigravity-wake" }] }, { items: null }]);
+      expect(eventsOfType(events, "turn_started")).toHaveLength(1);
+      expect(eventsOfType(events, "turn_completed")).toHaveLength(1);
+      expect(
+        eventsOfType(await Array.fromAsync(session.streamHistory()), "background_work"),
+      ).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  test("bounds a missing tool result and clears the next wakeup on foreground input", async () => {
+    const { session, tool, turn, work } = await open();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      tool("lost", "running");
+      vi.advanceTimersByTime(300_000);
+      expect(work()).toMatchObject([{ items: [{}] }, { items: null }]);
+      tool("retry", "running");
+      turn("started");
+      expect(work().slice(2)).toMatchObject([{ items: [{}] }, { items: null }]);
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  test("leaves other plugin sessions alone", async () => {
+    const { session, text, tool, work } = await open("plugin-direct");
+    try {
+      text("reasoning");
+      tool("a", "running");
+      expect(work()).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+});
+
 test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
   const harness = createProviderHarness();
   const registry = new PluginAgentClientRegistry(createTestLogger());
